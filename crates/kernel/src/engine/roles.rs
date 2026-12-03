@@ -2933,6 +2933,14 @@ pub(super) fn authorize(
         crate::sql::Command::Drop(name, _) => Some(crate::schema::table_name(name, database)?),
         _ => crate::table_privileges::target(command, database)?.map(|(name, _)| name),
     };
+    if matches!(command, crate::sql::Command::Select(..))
+        && target
+            .as_deref()
+            .is_some_and(|name| view.is_snapshot_relation(name))
+    {
+        // Historical leaves already carry statement-local authorization.
+        return Ok(());
+    }
     if let Some(name) = &target
         && view.temporary(name)?.is_some()
     {
@@ -2948,7 +2956,35 @@ pub(super) fn authorize(
     {
         return Ok(());
     }
-    match inheritance::authorize(view, identity, command, database, cancel) {
+    authorize_active_roles(view, identity, secondary_roles, cancel, |active| {
+        inheritance::authorize(view, active, command, database, cancel)
+    })
+}
+
+pub(super) fn authorize_snapshot_select(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    relation: &str,
+    frozen_ids: (u64, u64),
+    secondary_roles: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    check(view, identity, false, false, cancel)?;
+    let (database_id, table_id) = frozen_ids;
+    let scope = view.snapshot_privilege_scope(relation, database_id, table_id)?;
+    authorize_active_roles(view, identity, secondary_roles, cancel, |active| {
+        inheritance::authorize_snapshot_select(view, active, &scope, cancel)
+    })
+}
+
+fn authorize_active_roles(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    secondary_roles: bool,
+    cancel: &AtomicBool,
+    authorize: impl Fn(&UserSessionIdentity) -> Result<()>,
+) -> Result<()> {
+    match authorize(identity) {
         Ok(()) => return Ok(()),
         Err(error) if error.code == 20101 && !error.fatal && secondary_roles => (),
         Err(error) => return Err(error),
@@ -2956,7 +2992,7 @@ pub(super) fn authorize(
     // MO grants every user public; ALL activates it alongside named roles.
     if identity.role_id != PUBLIC_ROLE_ID {
         let public = select(view, identity, "public", cancel)?;
-        match inheritance::authorize(view, &public, command, database, cancel) {
+        match authorize(&public) {
             Ok(()) => return Ok(()),
             Err(error) if error.code == 20101 && !error.fatal => (),
             Err(error) => return Err(error),
@@ -2966,7 +3002,7 @@ pub(super) fn authorize(
         if role.role_id == identity.role_id {
             continue;
         }
-        match inheritance::authorize(view, &role, command, database, cancel) {
+        match authorize(&role) {
             Ok(()) => return Ok(()),
             Err(error) if error.code == 20101 && !error.fatal => (),
             Err(error) => return Err(error),

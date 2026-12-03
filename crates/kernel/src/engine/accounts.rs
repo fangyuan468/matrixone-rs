@@ -201,6 +201,29 @@ impl Engine {
         let start = tenant_key(account.tenant, "");
         tx.history_check_account_drop(account.tenant)
             .map_err(storage)?;
+        {
+            let view = View::Write(&tx, account.tenant, None);
+            let _column_access = view.column_access();
+            for database in view.databases()? {
+                check_cancel(cancel)?;
+                if view.virtual_system_database(&database)?
+                    || view.subscription(account.tenant, &database)?.is_some()
+                {
+                    continue;
+                }
+                for table in view.tables(&database)? {
+                    check_cancel(cancel)?;
+                    if let Some((tenant, schema)) =
+                        view.column_table(&format!("{database}.{table}"))?
+                    {
+                        let id = schema
+                            .id
+                            .ok_or_else(|| storage("missing relation identity"))?;
+                        crate::storage::column_catalog::detach(&tx, tenant, id).map_err(storage)?;
+                    }
+                }
+            }
+        }
         let end = format!("\x01{:016x}0", account.tenant);
         check_cancel(cancel)?;
         // RocksDB performs range removal within this single transaction. If a

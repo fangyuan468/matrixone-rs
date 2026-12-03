@@ -60,10 +60,39 @@ struct Record {
     schema: Schema,
     tables: Vec<String>,
     dependencies: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_sources"
+    )]
+    historical_sources: Option<HistoricalSources>,
     column_map: String,
     saved_row_count: u64,
     query_row_count: u64,
     rows: Vec<Row>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HistoricalSource {
+    pub tenant: u64,
+    pub relation: String,
+    pub database_id: u64,
+    pub table_id: u64,
+    pub snapshot_id: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoricalSources {
+    historical: Vec<HistoricalSource>,
+    ordinary: Vec<String>,
+}
+
+fn deserialize_sources<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<HistoricalSources>, D::Error> {
+    HistoricalSources::deserialize(deserializer).map(Some)
 }
 
 pub(super) struct Store {
@@ -72,10 +101,36 @@ pub(super) struct Store {
     writing: Mutex<()>,
 }
 
+pub(super) struct SaveDecision<'a> {
+    statement: &'a str,
+    requested: std::cell::Cell<Option<bool>>,
+}
+
+impl<'a> SaveDecision<'a> {
+    pub(super) fn new(statement: &'a str) -> Self {
+        Self {
+            statement,
+            requested: std::cell::Cell::new(None),
+        }
+    }
+
+    fn requested(&self) -> bool {
+        if let Some(requested) = self.requested.get() {
+            return requested;
+        }
+        let requested = save_requested(self.statement);
+        self.requested.set(Some(requested));
+        requested
+    }
+}
+
 pub(super) struct SessionState {
     settings: Settings,
     history: VecDeque<String>,
     dependencies: RefCell<BTreeSet<String>>,
+    historical: std::cell::Cell<bool>,
+    executed_select: std::cell::Cell<bool>,
+    sources: RefCell<Option<HistoricalSources>>,
 }
 impl SessionState {
     pub(super) fn new(settings: Settings) -> Self {
@@ -83,10 +138,21 @@ impl SessionState {
             settings,
             history: VecDeque::with_capacity(HISTORY),
             dependencies: RefCell::new(BTreeSet::new()),
+            historical: std::cell::Cell::new(false),
+            executed_select: std::cell::Cell::new(false),
+            sources: RefCell::new(None),
         }
     }
+    pub(super) fn mark_historical(&self) {
+        self.historical.set(true);
+    }
+    pub(super) fn mark_select(&self) {
+        self.executed_select.set(true);
+    }
+
     fn finish(&mut self, query_id: String) {
         self.dependencies.get_mut().clear();
+        self.sources.get_mut().take();
         if self.history.len() == HISTORY {
             self.history.pop_front();
         }
@@ -154,6 +220,29 @@ fn validate_record(key_value: &str, value: &[u8], live: &BTreeMap<u64, bool>) ->
         || record.schema.fields.len() > 4096
         || record.rows.len() > 100_000
         || record.dependencies.len() > 64
+        || record.historical_sources.as_ref().is_some_and(|sources| {
+            sources.historical.is_empty()
+                || sources.historical.len() > 4096
+                || sources.ordinary.len() > 4096
+                || sources.historical.iter().any(|source| {
+                    source.tenant != record.account_id
+                        || source.database_id == 0
+                        || source.table_id == 0
+                        || source.snapshot_id == 0
+                        || source.relation.len() > MAX_REQUEST
+                        || source
+                            .relation
+                            .split_once('.')
+                            .is_none_or(|(database, table)| {
+                                crate::schema::ident(database).ok().as_deref() != Some(database)
+                                    || crate::schema::ident(table).ok().as_deref() != Some(table)
+                            })
+                })
+                || sources
+                    .ordinary
+                    .iter()
+                    .any(|source| !valid_ordinary_source(source))
+        })
         || record
             .dependencies
             .iter()
@@ -175,6 +264,34 @@ fn validate_record(key_value: &str, value: &[u8], live: &BTreeMap<u64, bool>) ->
     time_text(record.expired_micros)?;
     crate::timestamp::primary(&time_text(record.created_micros)?)?;
     Ok(record)
+}
+
+fn valid_ordinary_source(source: &str) -> bool {
+    if source.is_empty() || source.len() > MAX_SQL_REQUEST {
+        return false;
+    }
+    let sql = format!("SELECT * FROM {source}");
+    let Ok(Statement::Query(query)) = crate::sql::parse(&sql) else {
+        return false;
+    };
+    if query.to_string() != sql {
+        return false;
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    select.from.len() == 1
+        && select.from[0].joins.is_empty()
+        && matches!(
+            &select.from[0].relation,
+            TableFactor::Table {
+                args: None,
+                alias: None,
+                version: None,
+                ..
+            }
+        )
+        && select.from[0].relation.to_string() == source
 }
 
 impl Store {
@@ -327,6 +444,7 @@ impl Store {
         schema: Schema,
         tables: Vec<String>,
         dependencies: Vec<String>,
+        historical_sources: Option<HistoricalSources>,
         column_map: String,
         rows: Vec<Row>,
         query: bool,
@@ -370,6 +488,7 @@ impl Store {
             schema,
             tables,
             dependencies,
+            historical_sources,
             column_map,
             saved_row_count: if save_rows { query_row_count } else { 0 },
             query_row_count,
@@ -603,6 +722,45 @@ fn stored_sources(query: &Query, database: &str) -> Result<Vec<(String, TableFac
     Ok(collect.sources)
 }
 
+fn check_historical_source_shapes(query: &Query) -> Result<()> {
+    struct Check;
+    impl Visitor for Check {
+        type Break = ();
+        fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+            match factor {
+                TableFactor::Table { args: None, .. }
+                | TableFactor::Derived { .. }
+                | TableFactor::NestedJoin { .. } => ControlFlow::Continue(()),
+                TableFactor::Table {
+                    name,
+                    args: Some(_),
+                    ..
+                } if name.0.len() == 1
+                    && [
+                        "result_scan",
+                        "meta_scan",
+                        "generate_series",
+                        "generate_random_int64",
+                        "generate_random_float64",
+                        "unnest",
+                    ]
+                    .iter()
+                    .any(|known| name.0[0].value.eq_ignore_ascii_case(known)) =>
+                {
+                    ControlFlow::Continue(())
+                }
+                _ => ControlFlow::Break(()),
+            }
+        }
+    }
+    if query.visit(&mut Check).is_break() {
+        return Err(Error::unsupported(
+            "saving historical query with an unrecognized source is not implemented",
+        ));
+    }
+    Ok(())
+}
+
 fn saved_command(statement: &str) -> Result<crate::sql::Command> {
     if first_token(statement).is_some_and(
         |token| matches!(token, Token::Word(word) if word.value.eq_ignore_ascii_case("with")),
@@ -651,40 +809,65 @@ impl Reader<'_> {
             let view = View::Read(&tx, self.tenant, None);
             view.check_tenant()?;
             roles::check(&view, identity, false, self.secondary_roles, self.cancel)?;
-            let command = saved_command(&record.statement)?;
-            match command {
-                crate::sql::Command::Select(query, _) => {
-                    for (_, factor) in stored_sources(&query, &record.database)? {
-                        let Statement::Query(mut authorized) =
-                            crate::sql::parse("SELECT * FROM dual")?
-                        else {
-                            unreachable!()
-                        };
-                        let SetExpr::Select(select) = authorized.body.as_mut() else {
-                            unreachable!()
-                        };
-                        let mut factor = factor;
-                        if let TableFactor::Table { alias, .. } = &mut factor {
-                            *alias = None;
+            if let Some(sources) = &record.historical_sources {
+                for source in &sources.historical {
+                    roles::authorize_snapshot_select(
+                        &view,
+                        identity,
+                        &source.relation,
+                        (source.database_id, source.table_id),
+                        self.secondary_roles,
+                        self.cancel,
+                    )?;
+                }
+                for factor in &sources.ordinary {
+                    let command =
+                        crate::sql::compile_stored(&format!("SELECT * FROM {factor}"), false)?;
+                    roles::authorize(
+                        &view,
+                        identity,
+                        &command,
+                        &record.database,
+                        self.secondary_roles,
+                        self.cancel,
+                    )?;
+                }
+            } else {
+                let command = saved_command(&record.statement)?;
+                match command {
+                    crate::sql::Command::Select(query, _) => {
+                        for (_, factor) in stored_sources(&query, &record.database)? {
+                            let Statement::Query(mut authorized) =
+                                crate::sql::parse("SELECT * FROM dual")?
+                            else {
+                                unreachable!()
+                            };
+                            let SetExpr::Select(select) = authorized.body.as_mut() else {
+                                unreachable!()
+                            };
+                            let mut factor = factor;
+                            if let TableFactor::Table { alias, .. } = &mut factor {
+                                *alias = None;
+                            }
+                            select.from = vec![sqlparser::ast::TableWithJoins {
+                                relation: factor,
+                                joins: Vec::new(),
+                            }];
+                            roles::authorize(
+                                &view,
+                                identity,
+                                &crate::sql::Command::Select(*authorized, 0),
+                                &record.database,
+                                self.secondary_roles,
+                                self.cancel,
+                            )?;
                         }
-                        select.from = vec![sqlparser::ast::TableWithJoins {
-                            relation: factor,
-                            joins: Vec::new(),
-                        }];
-                        roles::authorize(
-                            &view,
-                            identity,
-                            &crate::sql::Command::Select(*authorized, 0),
-                            &record.database,
-                            self.secondary_roles,
-                            self.cancel,
-                        )?;
                     }
+                    _ if !matches!(identity.role.as_str(), "moadmin" | "accountadmin") => {
+                        return Err(roles::denied());
+                    }
+                    _ => {}
                 }
-                _ if !matches!(identity.role.as_str(), "moadmin" | "accountadmin") => {
-                    return Err(roles::denied());
-                }
-                _ => {}
             }
         }
         for dependency in &record.dependencies {
@@ -802,7 +985,14 @@ fn generated_uuid() -> Result<String> {
     ))
 }
 
+#[cfg(test)]
+thread_local! {
+    static SAVE_DECISION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn save_requested(statement: &str) -> bool {
+    #[cfg(test)]
+    SAVE_DECISION_CALLS.with(|calls| calls.set(calls.get() + 1));
     let marked = statement.find("/*").and_then(|start| {
         statement[start + 2..].find("*/").map(|end| {
             let tag = statement[start + 2..start + 2 + end].trim();
@@ -897,8 +1087,69 @@ fn normalized_schema(reply: &mut Reply) -> Result<(Schema, String)> {
 }
 
 impl Session {
+    pub(super) fn capture_historical_result_sources(
+        &self,
+        decision: &SaveDecision<'_>,
+        view: &View<'_>,
+        query: &Query,
+        checks: &[Query],
+        identities: &BTreeMap<String, HistoricalSource>,
+    ) -> Result<()> {
+        if !self.query_results.settings.enabled || !decision.requested() {
+            return Ok(());
+        }
+        let mut ordinary = Vec::new();
+        for query in std::iter::once(query).chain(checks) {
+            check_historical_source_shapes(query)?;
+            for (name, mut factor) in stored_sources(query, &self.database)? {
+                if identities.contains_key(&name) {
+                    continue;
+                }
+                if crate::views::definition(view, &name)?.is_some()
+                    || view.temporary(&name)?.is_some()
+                {
+                    return Err(Error::unsupported(
+                        "saving historical queries with view or temporary sources is not implemented",
+                    ));
+                }
+                if let TableFactor::Table {
+                    name: relation,
+                    alias,
+                    ..
+                } = &mut factor
+                {
+                    let (database, table) = name
+                        .split_once('.')
+                        .ok_or_else(|| storage("invalid qualified source"))?;
+                    *relation = sqlparser::ast::ObjectName(vec![
+                        sqlparser::ast::Ident::with_quote('`', database),
+                        sqlparser::ast::Ident::with_quote('`', table),
+                    ]);
+                    *alias = None;
+                }
+                let factor = factor.to_string();
+                if !ordinary.contains(&factor) {
+                    ordinary.push(factor);
+                }
+            }
+        }
+        if identities.is_empty() {
+            return Err(Error::unsupported(
+                "saving historical query without bound sources is not implemented",
+            ));
+        }
+        *self.query_results.sources.borrow_mut() = Some(HistoricalSources {
+            historical: identities.values().cloned().collect(),
+            ordinary,
+        });
+        Ok(())
+    }
+
     pub(super) fn begin_query_result(&mut self) -> Result<String> {
+        self.query_results.historical.set(false);
+        self.query_results.executed_select.set(false);
         self.query_results.dependencies.get_mut().clear();
+        self.query_results.sources.get_mut().take();
         generated_uuid()
     }
 
@@ -910,12 +1161,17 @@ impl Session {
         &mut self,
         query_id: &str,
         statement: &str,
+        decision: &SaveDecision<'_>,
         reply: &mut Reply,
     ) -> Result<()> {
-        if self.query_results.settings.enabled
-            && save_requested(statement)
-            && !reply.columns.is_empty()
+        if self.query_results.settings.enabled && !reply.columns.is_empty() && decision.requested()
         {
+            if self.query_results.historical.get() && self.query_results.sources.borrow().is_none()
+            {
+                return Err(Error::unsupported(
+                    "saving historical snapshot query results is not implemented",
+                ));
+            }
             let (schema, column_map) = normalized_schema(reply)?;
             let role = self.principal.as_ref().map_or(
                 if self.tenant == 0 {
@@ -944,9 +1200,10 @@ impl Session {
                 schema,
                 source_tables,
                 dependencies,
+                self.query_results.sources.get_mut().take(),
                 column_map,
                 reply.rows.clone(),
-                query_statement(statement),
+                self.query_results.executed_select.get() || query_statement(statement),
             )?;
         }
         Ok(())
@@ -1241,13 +1498,194 @@ mod tests {
     }
 
     #[test]
+    fn save_decision_is_lazy_for_cancel_limits_and_disabled_sessions() {
+        use std::sync::atomic::Ordering;
+
+        let path = path("lazy-decision");
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let calls = || SAVE_DECISION_CALLS.with(|count| count.get());
+        let reset = || SAVE_DECISION_CALLS.with(|count| count.set(0));
+        let oversized = format!("SELECT {}", "x".repeat(MAX_SQL_REQUEST));
+
+        for enabled in [false, true] {
+            session
+                .execute(
+                    if enabled {
+                        "SET save_query_result=ON"
+                    } else {
+                        "SET save_query_result=OFF"
+                    },
+                    &[],
+                    false,
+                )
+                .unwrap();
+            reset();
+            let previous_id = session.query_results.history.back().cloned();
+            session.cancel.store(true, Ordering::Release);
+            assert_eq!(
+                session.execute(&oversized, &[], false).unwrap_err().code,
+                1317
+            );
+            assert_eq!(calls(), 0, "cancel must precede save decision");
+            assert_ne!(session.query_results.history.back(), previous_id.as_ref());
+            session.cancel.store(false, Ordering::Release);
+            reset();
+            let previous_id = session.query_results.history.back().cloned();
+            let error = session.execute(&oversized, &[], false).unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert!(error.message.contains("SQL exceeds 4 MiB"));
+            assert_eq!(calls(), 0, "SQL size check must precede save decision");
+            assert_ne!(session.query_results.history.back(), previous_id.as_ref());
+        }
+        session
+            .execute("SET save_query_result=OFF", &[], false)
+            .unwrap();
+        reset();
+        session.execute("SELECT 1", &[], false).unwrap();
+        assert_eq!(calls(), 0, "disabled saving must not inspect SQL");
+        reset();
+        session
+            .execute("SET save_query_result=ON", &[], false)
+            .unwrap();
+        assert_eq!(
+            calls(),
+            0,
+            "SET without result columns must not inspect SQL for saving"
+        );
+        reset();
+        session
+            .execute("/* save_result */ SELECT 1", &[], true)
+            .unwrap();
+        assert_eq!(calls(), 0, "prepare must not inspect SQL for saving");
+        for sql in [
+            "CREATE TABLE hist(id INT PRIMARY KEY)",
+            "INSERT INTO hist VALUES (1)",
+            "CREATE SNAPSHOT saved FOR TABLE default hist",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        session
+            .execute("SET save_query_result=OFF", &[], false)
+            .unwrap();
+        reset();
+        assert_eq!(
+            session
+                .execute("SELECT id FROM hist {snapshot='saved'}", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            calls(),
+            0,
+            "disabled historical source capture must not inspect SQL"
+        );
+        session
+            .execute("SET save_query_result=ON", &[], false)
+            .unwrap();
+        reset();
+        session
+            .execute(
+                "PREPARE p FROM \"SELECT id FROM hist {snapshot='saved'}\"",
+                &[],
+                false,
+            )
+            .unwrap();
+        assert_eq!(calls(), 0, "SQL PREPARE must not inspect SQL for saving");
+        reset();
+        assert_eq!(
+            session.execute("EXECUTE p", &[], false).unwrap().rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            calls(),
+            1,
+            "source capture and saving must reuse one decision"
+        );
+        drop((session, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn saved_history_reads_sealed_and_hot_rows_after_snapshot_drop() {
+        use crate::storage::{column_layout, column_mvcc::CommitOutcome};
+        let path = path("history-sealed");
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE items(id INT PRIMARY KEY)",
+            "INSERT INTO items VALUES (1)",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let tx = engine.db.begin_read().unwrap();
+        let view = View::Read(&tx, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.items").unwrap();
+        drop(access);
+        drop(tx);
+        assert!(matches!(
+            column_layout::try_auto_seal_table(
+                &engine.db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                1,
+                65536,
+                column_layout::SealBudget {
+                    max_rows: 10,
+                    max_bytes: 65536,
+                    max_blocks: 10
+                },
+            )
+            .unwrap(),
+            Some(CommitOutcome::Committed(_))
+        ));
+        for sql in [
+            "INSERT INTO items VALUES (2)",
+            "CREATE SNAPSHOT first FOR TABLE default items",
+            "SET save_query_result = ON",
+            "/* save_result */ SELECT id FROM items {snapshot='first'} ORDER BY id",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let id = match &session
+            .execute("SELECT last_query_id(-1)", &[], false)
+            .unwrap()
+            .rows[0][0]
+        {
+            Cell::Text(id) => id.clone(),
+            _ => panic!("missing query id"),
+        };
+        session.execute("DROP SNAPSHOT first", &[], false).unwrap();
+        assert_eq!(
+            session
+                .execute(
+                    &format!("SELECT * FROM result_scan('{id}') ORDER BY id"),
+                    &[],
+                    false
+                )
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+        );
+        drop((session, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn query_result_fault_child() {
         let Ok(path) = std::env::var("MORS_TEST_QUERY_RESULT_PATH") else {
             return;
         };
-        let engine = Engine::open(Path::new(&path)).unwrap();
-        let mut session = engine.session();
         let operation = std::env::var("MORS_TEST_QUERY_RESULT_OPERATION").unwrap();
+        let engine = if operation == "historical_record" {
+            Engine::open_column_candidate(Path::new(&path)).unwrap()
+        } else {
+            Engine::open(Path::new(&path)).unwrap()
+        };
+        let mut session = engine.session();
         let result = match operation.as_str() {
             "setting" => session.execute("SET GLOBAL save_query_result = ON", &[], false),
             "record" => {
@@ -1256,6 +1694,25 @@ mod tests {
                     .unwrap();
                 session.execute("/* save_result */ SELECT 1 AS n", &[], false)
             }
+            "historical_record" => {
+                session
+                    .execute("CREATE TABLE items(id INT PRIMARY KEY)", &[], false)
+                    .unwrap();
+                session
+                    .execute("INSERT INTO items VALUES (1)", &[], false)
+                    .unwrap();
+                session
+                    .execute("CREATE SNAPSHOT first FOR TABLE default items", &[], false)
+                    .unwrap();
+                session
+                    .execute("SET save_query_result = ON", &[], false)
+                    .unwrap();
+                session.execute(
+                    "/* save_result */ SELECT id FROM items {snapshot='first'}",
+                    &[],
+                    false,
+                )
+            }
             _ => unreachable!(),
         };
         assert!(result.is_err());
@@ -1263,9 +1720,16 @@ mod tests {
 
     #[test]
     fn settings_and_records_survive_failure_and_process_crash_atomically() {
-        for operation in ["setting", "record"] {
+        for operation in ["setting", "record", "historical_record"] {
             for boundary in ["before", "after"] {
-                let stage = format!("{operation}_{boundary}_commit");
+                let stage = format!(
+                    "{}_{boundary}_commit",
+                    if operation == "historical_record" {
+                        "record"
+                    } else {
+                        operation
+                    }
+                );
                 for crash in [false, true] {
                     let path = path(&format!("{stage}-{crash}"));
                     let engine = Engine::open(&path).unwrap();
@@ -1333,9 +1797,37 @@ mod tests {
                             records.iter().unwrap().count(),
                             usize::from(boundary == "after")
                         );
+                        let recovered_id = records.iter().unwrap().next().map(|entry| {
+                            let (key, value) = entry.unwrap();
+                            let record: Record = serde_json::from_slice(value.value()).unwrap();
+                            if operation == "historical_record" {
+                                assert!(record.historical_sources.is_some());
+                            }
+                            key.value()[17..].to_owned()
+                        });
                         drop(records);
                         drop(tx);
                         drop(db);
+                        if operation == "historical_record"
+                            && let Some(id) = recovered_id
+                        {
+                            let engine = Engine::open_column_candidate(&path).unwrap();
+                            let mut session = engine.session();
+                            session
+                                .execute("SET save_query_result = ON", &[], false)
+                                .unwrap();
+                            assert_eq!(
+                                session
+                                    .execute(
+                                        &format!("SELECT * FROM result_scan('{id}')"),
+                                        &[],
+                                        false
+                                    )
+                                    .unwrap()
+                                    .rows,
+                                vec![vec![Cell::Int(1)]]
+                            );
+                        }
                     }
                     fs::remove_dir_all(path).unwrap();
                 }

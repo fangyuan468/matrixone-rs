@@ -42,6 +42,158 @@ pub(crate) fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
     protect_system_database(view, name.split('.').next().unwrap_or_default())
 }
 
+/// Check the complete database DROP scope before any catalog or row mutation.
+/// RESTORE uses the same checks before it starts staging a replacement.
+pub(crate) struct DropDatabasePlan {
+    tables: Vec<String>,
+    column_ranges: Vec<(String, String)>,
+    columns: Vec<(u64, u64)>,
+}
+
+pub(crate) fn preflight_drop_database(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    tenant: u64,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<DropDatabasePlan> {
+    if name == "default" {
+        return Err(Error::unsupported(
+            "local-alpha built-in default database cannot be dropped",
+        ));
+    }
+    protect_system_database(view, name)?;
+    view.check_drop_database(tenant, name)?;
+    view.database_exists(name)?;
+    let tables = if view.subscription(tenant, name)?.is_some() {
+        Vec::new()
+    } else {
+        view.tables(name)?
+    };
+    let mut column_ranges = Vec::new();
+    let mut columns = Vec::new();
+    for table in &tables {
+        check_cancel(cancel)?;
+        let table_name = format!("{name}.{table}");
+        view.without_temporary().schema(&table_name)?;
+        if let Some((column_tenant, schema)) = view.column_table(&table_name)? {
+            if tx
+                .history_registered(&view.key(&table_name))
+                .map_err(storage)?
+            {
+                return Err(Error::unsupported(
+                    "DROP DATABASE containing a history-protected column table is not implemented",
+                ));
+            }
+            let key = view.key(&table_name);
+            column_ranges.push((format!("{key}/"), format!("{key}0")));
+            columns.push((
+                column_tenant,
+                schema
+                    .id
+                    .ok_or_else(|| storage("missing relation identity"))?,
+            ));
+        }
+    }
+    column_ranges.sort_unstable();
+    tx.history_check_database_drop(tenant, crate::object_ids::database_id(tx, &view.key(name))?)
+        .map_err(storage)?;
+    Ok(DropDatabasePlan {
+        tables,
+        column_ranges,
+        columns,
+    })
+}
+
+pub(crate) fn validate_column_schema(schema: &Schema, create_from_table: bool) -> Result<()> {
+    let unsupported = if schema.indexes.iter().any(|index| index.is_fulltext()) {
+        Some("FULLTEXT indexes are not supported on column tables")
+    } else if schema.indexes.iter().any(|index| index.is_ivfflat()) {
+        Some("IVFFLAT indexes are not supported on column tables")
+    } else if schema.indexes.iter().any(|index| !index.is_regular()) {
+        Some("special indexes are not supported on column tables")
+    } else if !schema.foreign_keys.is_empty() {
+        Some("foreign keys are not supported on column tables")
+    } else if schema.primary.is_empty() && !schema.indexes.is_empty() {
+        Some("indexes without a primary key are not supported on column tables")
+    } else if schema
+        .fields
+        .iter()
+        .enumerate()
+        .any(|(i, field)| field.auto_increment && !schema.primary.contains(&i))
+    {
+        Some("auto increment outside the primary key is not supported on column tables")
+    } else if create_from_table {
+        Some("CREATE TABLE AS SELECT or CLONE is not supported on column tables")
+    } else if schema.primary.iter().any(|&i| {
+        matches!(
+            schema.fields[i].kind,
+            Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
+        )
+    }) {
+        Some("JSON and vector primary keys are not supported on column tables")
+    } else {
+        None
+    };
+    if let Some(reason) = unsupported {
+        return Err(Error::unsupported(reason));
+    }
+    Ok(())
+}
+
+/// Validate table-specific DROP protection without modifying the transaction.
+pub(crate) fn preflight_drop_table(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    name: &str,
+    schema: &Schema,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    protect_system_table(view, name)?;
+    crate::foreign_keys::reject_drop(view, name)?;
+    tx.history_check_drop(&view.key(name))
+        .map_err(history_drop_error)?;
+    let column_table = view.column_table(name)?.is_some();
+    let history_registered = tx.history_registered(&view.key(name)).map_err(storage)?;
+    if column_table && history_registered {
+        return Err(Error::unsupported(
+            "DROP of a history-protected column table is not implemented",
+        ));
+    }
+    if history_registered {
+        crate::branch_metadata::reject_history_drop_with_branch(
+            tx,
+            view.tenant(),
+            schema
+                .id
+                .ok_or_else(|| storage("missing relation identity"))?,
+        )?;
+        let start = format!("{}/", view.key(name));
+        let end = format!("{}0", view.key(name));
+        let mut total = 0usize;
+        let mut count = 0usize;
+        for row in tx
+            .open_table(ROWS)
+            .map_err(storage)?
+            .range(start.as_str()..end.as_str())
+            .map_err(storage)?
+        {
+            let (key, value) = row.map_err(storage)?;
+            count += 1;
+            total = total
+                .saturating_add(key.value().len())
+                .saturating_add(value.value().len());
+            if count > crate::types::MAX_SCAN / 64 || total > crate::types::MAX_SCAN {
+                return Err(Error::resource(
+                    "PITR protected DROP exceeds history budget",
+                ));
+            }
+        }
+    }
+    check_cancel(cancel)?;
+    Ok(column_table)
+}
+
 fn current_timestamp_assignment(
     field: &Field,
     expression_scale: Option<usize>,
@@ -3875,60 +4027,28 @@ fn execute_with_columns(
                 "snapshot command bypassed persistent write dispatch",
             )),
             Command::DropDatabase(name, if_exists) => {
-                if name == "default" {
-                    return Err(Error::unsupported(
-                        "local-alpha built-in default database cannot be dropped",
-                    ));
-                }
-                protect_system_database(&view, &name)?;
-                view.check_drop_database(context.tenant, &name)?;
-                if let Err(error) = view.database_exists(&name) {
-                    return if error.code == 1049 && if_exists {
-                        Ok(Reply::default())
-                    } else if error.code == 1049 {
-                        Err(Error::new(
+                let DropDatabasePlan {
+                    tables,
+                    column_ranges,
+                    columns,
+                } = match preflight_drop_database(tx, &view, context.tenant, &name, cancel) {
+                    Ok(plan) => plan,
+                    Err(error) if error.code == 1049 && if_exists => return Ok(Reply::default()),
+                    Err(error) if error.code == 1049 => {
+                        return Err(Error::new(
                             1008,
                             "HY000",
                             format!("Can't drop database '{name}'; database doesn't exist"),
-                        ))
-                    } else {
-                        Err(error)
-                    };
-                }
-                let tables = if view.subscription(context.tenant, &name)?.is_some() {
-                    Vec::new()
-                } else {
-                    view.tables(&name)?
-                };
-                // Database-wide range deletion bypasses per-table DROP. Validate
-                // every relation before deleting any rows, indexes or catalog.
-                let mut column_ranges = Vec::new();
-                for table in &tables {
-                    check_cancel(cancel)?;
-                    let table_name = format!("{name}.{table}");
-                    view.without_temporary().schema(&table_name)?;
-                    if view.column_table(&table_name)?.is_some() {
-                        if tx
-                            .history_registered(&view.key(&table_name))
-                            .map_err(storage)?
-                        {
-                            return Err(Error::unsupported(
-                                "DROP DATABASE containing a history-protected column table is not implemented",
-                            ));
-                        }
-                        let key = view.key(&table_name);
-                        column_ranges.push((format!("{key}/"), format!("{key}0")));
+                        ));
                     }
-                }
-                column_ranges.sort_unstable();
-                tx.history_check_database_drop(
-                    context.tenant,
-                    crate::object_ids::database_id(tx, &view.key(&name))?,
-                )
-                .map_err(storage)?;
+                    Err(error) => return Err(error),
+                };
                 let start = view.key(&format!("{name}."));
                 let end = view.key(&format!("{name}/"));
                 check_cancel(cancel)?;
+                for (tenant, table) in columns {
+                    crate::storage::column_catalog::detach(tx, tenant, table).map_err(storage)?;
+                }
                 // Once mutation starts, finish without cancellation; storage failures
                 // discard the whole write transaction at the session boundary.
                 let mut legacy_ranges = Vec::with_capacity(column_ranges.len() + 1);
@@ -4262,40 +4382,10 @@ fn execute_with_columns(
                     }
                 }
                 if tx.column_candidate() && !create.temporary {
-                    let unsupported = if schema.indexes.iter().any(|index| index.is_fulltext()) {
-                        Some("FULLTEXT indexes are not supported on column tables")
-                    } else if schema.indexes.iter().any(|index| index.is_ivfflat()) {
-                        Some("IVFFLAT indexes are not supported on column tables")
-                    } else if schema.indexes.iter().any(|index| !index.is_regular()) {
-                        Some("special indexes are not supported on column tables")
-                    } else if !schema.foreign_keys.is_empty() {
-                        Some("foreign keys are not supported on column tables")
-                    } else if schema.primary.is_empty() && !schema.indexes.is_empty() {
-                        Some("indexes without a primary key are not supported on column tables")
-                    } else if schema
-                        .fields
-                        .iter()
-                        .enumerate()
-                        .any(|(i, field)| field.auto_increment && !schema.primary.contains(&i))
-                    {
-                        Some(
-                            "auto increment outside the primary key is not supported on column tables",
-                        )
-                    } else if create.query.is_some() || create.clone.is_some() {
-                        Some("CREATE TABLE AS SELECT or CLONE is not supported on column tables")
-                    } else if schema.primary.iter().any(|&i| {
-                        matches!(
-                            schema.fields[i].kind,
-                            Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
-                        )
-                    }) {
-                        Some("JSON and vector primary keys are not supported on column tables")
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = unsupported {
-                        return Err(Error::unsupported(reason));
-                    }
+                    validate_column_schema(
+                        &schema,
+                        create.query.is_some() || create.clone.is_some(),
+                    )?;
                     let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
                     let column_schema = crate::storage::column_catalog::SchemaVersion::new(
                         1,
@@ -4770,47 +4860,16 @@ fn execute_with_columns(
                         Err(e) if if_exists && e.code == 1146 => return Ok(Reply::default()),
                         Err(e) => return Err(e),
                     };
-                    crate::foreign_keys::reject_drop(&view, &name)?;
-                    tx.history_check_drop(&view.key(&name))
-                        .map_err(history_drop_error)?;
-                    let column_table = view.column_table(&name)?.is_some();
-                    if column_table && tx.history_registered(&view.key(&name)).map_err(storage)? {
-                        return Err(Error::unsupported(
-                            "DROP of a history-protected column table is not implemented",
-                        ));
+                    let column_table = preflight_drop_table(tx, &view, &name, &schema, cancel)?;
+                    if column_table {
+                        let table = schema
+                            .id
+                            .ok_or_else(|| storage("missing relation identity"))?;
+                        crate::storage::column_catalog::detach(tx, context.tenant, table)
+                            .map_err(storage)?;
                     }
                     let start = format!("{}/", view.key(&name));
                     let end = format!("{}0", view.key(&name));
-                    if tx.history_registered(&view.key(&name)).map_err(storage)? {
-                        crate::branch_metadata::reject_history_drop_with_branch(
-                            tx,
-                            context.tenant,
-                            schema
-                                .id
-                                .ok_or_else(|| storage("missing relation identity"))?,
-                        )?;
-                        let mut total = 0usize;
-                        let mut count = 0usize;
-                        for row in tx
-                            .open_table(ROWS)
-                            .map_err(storage)?
-                            .range(start.as_str()..end.as_str())
-                            .map_err(storage)?
-                        {
-                            let (key, value) = row.map_err(storage)?;
-                            count += 1;
-                            total = total
-                                .saturating_add(key.value().len())
-                                .saturating_add(value.value().len());
-                            if count > crate::types::MAX_SCAN / 64 || total > crate::types::MAX_SCAN
-                            {
-                                return Err(Error::resource(
-                                    "PITR protected DROP exceeds history budget",
-                                ));
-                            }
-                        }
-                    }
-                    check_cancel(cancel)?;
                     if !column_table {
                         tx.open_table(ROWS)
                             .map_err(storage)?

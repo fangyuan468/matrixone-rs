@@ -154,6 +154,19 @@ impl<'a> ReadView<'a> {
         })
     }
 
+    pub(crate) fn borrow_named_snapshot_baseline(
+        snapshot: &'a ReadTransaction,
+    ) -> io::Result<Self> {
+        match gc_watermark(snapshot)? {
+            Some(_) => Self::borrow_snapshot(snapshot),
+            None => Ok(Self {
+                snapshot: ReadSnapshot::Borrowed(snapshot),
+                read_seq: 0,
+                catalog_root: 0,
+            }),
+        }
+    }
+
     fn bind(snapshot: ReadSnapshot<'a>) -> io::Result<Self> {
         let read_seq = read_u64(snapshot.get().column_get(WATERMARK)?)?
             .ok_or_else(|| invalid("missing column commit watermark"))?;
@@ -222,6 +235,7 @@ impl SessionViews {
 }
 
 /// Layout guard and its replacement, stored atomically with the publication.
+#[derive(Clone, Copy)]
 pub(crate) struct Generation {
     pub(crate) scope: u64,
     pub(crate) expected: u64,
@@ -341,6 +355,33 @@ impl<'a> Publisher<'a> {
         Self::publish_checked_in(tx, id, generation, None, Some(expected_seq), apply, || {})
     }
 
+    /// Publish a replacement spanning several independently guarded layouts.
+    /// The caller owns the staged objects until this outcome is known.
+    pub(crate) fn publish_restore_in(
+        tx: WriteTransaction,
+        id: u64,
+        generations: &[Generation],
+        expected_seq: u64,
+        apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+        on_unknown: impl FnOnce(),
+    ) -> CommitOutcome {
+        Self::publish_checked_many_in(
+            tx,
+            id,
+            generations,
+            None,
+            Some(expected_seq),
+            apply,
+            (
+                || {
+                    #[cfg(feature = "restore-crash-test")]
+                    restore_crash_checkpoint("before_commit");
+                },
+                on_unknown,
+            ),
+        )
+    }
+
     fn publish_checked_in(
         tx: WriteTransaction,
         id: u64,
@@ -350,12 +391,34 @@ impl<'a> Publisher<'a> {
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
         on_unknown: impl FnOnce(),
     ) -> CommitOutcome {
+        Self::publish_checked_many_in(
+            tx,
+            id,
+            generation.as_slice(),
+            root,
+            expected_seq,
+            apply,
+            (|| {}, on_unknown),
+        )
+    }
+
+    fn publish_checked_many_in(
+        tx: WriteTransaction,
+        id: u64,
+        generations: &[Generation],
+        root: Option<u64>,
+        expected_seq: Option<u64>,
+        apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+        (before_commit, on_unknown): (impl FnOnce(), impl FnOnce()),
+    ) -> CommitOutcome {
         match tx.with_commit_lock(|tx| {
-            let seq = match Self::prepare_in(&tx, id, generation, root, expected_seq, apply) {
-                Ok((seq, false)) => return CommitOutcome::Committed(seq),
-                Ok((seq, true)) => seq,
-                Err(error) => return CommitOutcome::Rejected(error),
-            };
+            let seq =
+                match Self::prepare_columns_many(&tx, id, generations, root, expected_seq, apply) {
+                    Ok((seq, false)) => return CommitOutcome::Committed(seq),
+                    Ok((seq, true)) => seq,
+                    Err(error) => return CommitOutcome::Rejected(error),
+                };
+            before_commit();
             match tx.commit_locked_with_unknown(on_unknown) {
                 Ok(()) => CommitOutcome::Committed(seq),
                 Err(crate::rocks::CommitFailure::Rejected(error)) => CommitOutcome::Rejected(error),
@@ -388,6 +451,17 @@ impl<'a> Publisher<'a> {
         expected_seq: Option<u64>,
         apply: impl FnOnce(&C, u64) -> io::Result<()>,
     ) -> io::Result<(u64, bool)> {
+        Self::prepare_columns_many(tx, id, generation.as_slice(), root, expected_seq, apply)
+    }
+
+    fn prepare_columns_many<C: PublicationColumns>(
+        tx: &C,
+        id: u64,
+        generations: &[Generation],
+        root: Option<u64>,
+        expected_seq: Option<u64>,
+        apply: impl FnOnce(&C, u64) -> io::Result<()>,
+    ) -> io::Result<(u64, bool)> {
         let current = read_u64(tx.lock(WATERMARK)?)?
             .ok_or_else(|| invalid("missing column commit watermark"))?;
         let result_key = txn_key(id);
@@ -400,7 +474,11 @@ impl<'a> Publisher<'a> {
             }
             return Ok((existing, false));
         }
-        if let Some(ref generation) = generation {
+        let mut seen = std::collections::BTreeSet::new();
+        for generation in generations {
+            if !seen.insert(generation.scope) {
+                return Err(invalid("duplicate column layout generation guard"));
+            }
             let key = generation_key(generation.scope);
             let actual = read_u64(tx.get(&key)?)?.unwrap_or(0);
             if actual != generation.expected || generation.next <= actual {
@@ -414,7 +492,7 @@ impl<'a> Publisher<'a> {
             return Err(io::Error::other("column bulk commit sequence conflict"));
         }
         apply(tx, seq)?;
-        if let Some(generation) = generation {
+        for generation in generations {
             tx.put(
                 &generation_key(generation.scope),
                 &generation.next.to_be_bytes(),
@@ -426,6 +504,18 @@ impl<'a> Publisher<'a> {
         tx.put(WATERMARK, &seq.to_be_bytes())?;
         tx.put(&result_key, &seq.to_be_bytes())?;
         Ok((seq, true))
+    }
+}
+
+// Explicitly instrumented test binaries park the RESTORE worker at this
+// boundary so the test can stop the service before the SQL acknowledgment.
+#[cfg(feature = "restore-crash-test")]
+pub(crate) fn restore_crash_checkpoint(stage: &str) {
+    if std::env::var("MORS_RESTORE_CRASH_STAGE").as_deref() == Ok(stage) {
+        eprintln!("MORS_RESTORE_CRASH operation=RESTORE stage={stage}");
+        loop {
+            std::thread::park();
+        }
     }
 }
 
@@ -449,6 +539,99 @@ mod tests {
             CommitOutcome::Committed(seq) => seq,
             CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error) => panic!("{error}"),
         }
+    }
+
+    #[test]
+    fn restore_publication_checks_all_generations_before_applying() {
+        let db = memory_db();
+        let publisher = Publisher::open(&db).unwrap();
+        let guards = [
+            Generation {
+                scope: 10,
+                expected: 0,
+                next: 1,
+            },
+            Generation {
+                scope: 20,
+                expected: 1,
+                next: 2,
+            },
+        ];
+        let tx = db.begin_write().unwrap();
+        assert!(matches!(
+            Publisher::publish_restore_in(
+                tx,
+                100,
+                &guards,
+                1,
+                |_, _| panic!("stale guard must reject before apply"),
+                || panic!("rejection is not unknown")
+            ),
+            CommitOutcome::Rejected(_)
+        ));
+        assert_eq!(publisher.read_view().unwrap().read_seq, 0);
+        let tx = db.begin_write().unwrap();
+        assert_eq!(Publisher::current_generation_in(&tx, 10).unwrap(), 0);
+        drop(tx);
+
+        let guards = [
+            Generation {
+                scope: 10,
+                expected: 0,
+                next: 1,
+            },
+            Generation {
+                scope: 20,
+                expected: 0,
+                next: 1,
+            },
+        ];
+        let tx = db.begin_write().unwrap();
+        assert_eq!(
+            committed(Publisher::publish_restore_in(
+                tx,
+                101,
+                &guards,
+                1,
+                |tx, seq| {
+                    tx.open_table(DATA)?.insert("restore", seq)?;
+                    Ok(())
+                },
+                || panic!("unexpected unknown")
+            )),
+            1
+        );
+        let tx = db.begin_write().unwrap();
+        assert_eq!(Publisher::current_generation_in(&tx, 10).unwrap(), 1);
+        assert_eq!(Publisher::current_generation_in(&tx, 20).unwrap(), 1);
+        drop(tx);
+        assert_eq!(publisher.resolve(101).unwrap(), Some(1));
+
+        let duplicate = [
+            Generation {
+                scope: 10,
+                expected: 1,
+                next: 2,
+            },
+            Generation {
+                scope: 10,
+                expected: 1,
+                next: 2,
+            },
+        ];
+        let tx = db.begin_write().unwrap();
+        assert!(matches!(
+            Publisher::publish_restore_in(
+                tx,
+                102,
+                &duplicate,
+                2,
+                |_, _| panic!("duplicate guard must reject"),
+                || {}
+            ),
+            CommitOutcome::Rejected(_)
+        ));
+        assert_eq!(publisher.read_view().unwrap().read_seq, 1);
     }
 
     #[test]

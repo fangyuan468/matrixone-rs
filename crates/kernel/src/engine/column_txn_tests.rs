@@ -11,6 +11,171 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn v2_restore_native_budget_row_statement_and_commit_history() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WriteTransaction::set_restore_native_limit_for_test(None);
+        }
+    }
+    let _reset = Reset;
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-native-row-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.t(id INT PRIMARY KEY, v INT)",
+        "INSERT INTO app.t VALUES(1,10)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.t VALUES(2,20)",
+        "BEGIN",
+        "INSERT INTO app.t VALUES(3,30)",
+        "SAVEPOINT staged_prior",
+    ] {
+        sql(&mut session, statement);
+    }
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1235, "{error:?}");
+    sql(&mut session, "RELEASE SAVEPOINT staged_prior");
+    WriteTransaction::set_restore_native_limit_for_test(Some(100));
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM app.t ORDER BY id")
+            .rows
+            .len(),
+        3
+    );
+    WriteTransaction::set_restore_native_limit_for_test(Some(1024 * 1024));
+    sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 1);
+    let Some(Transaction::Write(tx)) = &session.transaction else {
+        panic!("expected native transaction")
+    };
+    tx.limit_next_native_write_for_test();
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 1);
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 2);
+    for statement in [
+        "CREATE TABLE default.audit(id INT PRIMARY KEY, v INT)",
+        "INSERT INTO default.audit VALUES(1,10)",
+        "CREATE PITR p FOR TABLE default audit RANGE 1 'h'",
+        "BEGIN",
+        "RESTORE DATABASE app{snapshot=saved}",
+        "UPDATE default.audit SET v=99 WHERE id=1",
+    ] {
+        sql(&mut session, statement);
+    }
+    let Some(Transaction::Write(tx)) = &session.transaction else {
+        panic!("expected native transaction")
+    };
+    tx.limit_next_native_write_for_test();
+    let error = session.execute("COMMIT", &[], false).unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM default.audit").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 2);
+    sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 1);
+    sql(&mut session, "INSERT INTO app.t VALUES(4,40)");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_native_budget_publish_cleans_multiple_staged_objects() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-native-publish-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.a(id INT PRIMARY KEY)",
+        "CREATE TABLE app.b(id INT PRIMARY KEY)",
+        "INSERT INTO app.a VALUES(1)",
+        "INSERT INTO app.b VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.a VALUES(2)",
+        "INSERT INTO app.b VALUES(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    TEST_RESTORE_LIMIT_AT_PUBLISH.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(r17b_mobj_files(&root), before);
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM app.{table}"))
+                .rows
+                .len(),
+            2
+        );
+    }
+    sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM app.{table}"))
+                .rows
+                .len(),
+            1
+        );
+    }
+    let restore_size = TEST_RESTORE_PUBLISH_SIZE.with(|size| size.get());
+    assert!(restore_size > 256);
+    for table in ["a", "b"] {
+        sql(&mut session, &format!("INSERT INTO app.{table} VALUES(2)"));
+    }
+    let before = r17b_mobj_files(&root);
+    WriteTransaction::set_restore_native_limit_for_test(Some(restore_size / 2));
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    WriteTransaction::set_restore_native_limit_for_test(None);
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(r17b_mobj_files(&root), before);
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM app.{table}"))
+                .rows
+                .len(),
+            2
+        );
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn w3a_publication_boundaries_survive_process_kill() {
     const PATH_ENV: &str = "MORS_W3A_KILL_PATH";
     const MODE_ENV: &str = "MORS_W3A_KILL_MODE";
@@ -725,6 +890,106 @@ fn column_sql_transaction_create_survives_process_kill() {
             }
             drop(session);
             drop(engine);
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn named_snapshot_catalog_and_root_survive_process_kill_together() {
+    use crate::storage::column_catalog;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    const DIRECTORY: &str = "MORS_TEST_NAMED_SNAPSHOT_KILL_DIRECTORY";
+    const STATEMENT: &str = "MORS_TEST_NAMED_SNAPSHOT_KILL_STATEMENT";
+    const CREATE: &str = "CREATE SNAPSHOT saved FOR TABLE default t";
+    const DROP: &str = "DROP SNAPSHOT saved";
+
+    if let Some(path) = std::env::var_os(DIRECTORY) {
+        let path = std::path::PathBuf::from(path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        sql(&mut engine.session(), &std::env::var(STATEMENT).unwrap());
+        std::fs::write(path.join("ready"), b"committed").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+
+    for creating in [true, false] {
+        for committed in [false, true] {
+            let path = r17b_test_path(&format!("snapshot-kill-{creating}-{committed}"));
+            {
+                let engine = Engine::open_column_candidate(&path).unwrap();
+                engine.column_maintenance.as_ref().unwrap().stop_for_test();
+                let mut session = engine.session();
+                sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+                sql(&mut session, "INSERT INTO t VALUES(1,10)");
+                if !creating {
+                    sql(&mut session, CREATE);
+                    sql(&mut session, "UPDATE t SET v=20 WHERE id=1");
+                }
+            }
+            let marker = path.join("ready");
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "engine::column_txn_tests::named_snapshot_catalog_and_root_survive_process_kill_together",
+                    "--nocapture",
+                ])
+                .env(DIRECTORY, &path)
+                .env(STATEMENT, if creating { CREATE } else { DROP });
+            if !committed {
+                command.env("MORS_TEST_COLUMN_SQL_EMPTY_BEFORE_COMMIT", &marker);
+            }
+            let mut child = command.spawn().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !marker.exists() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "child exited before snapshot checkpoint (creating={creating}, committed={committed})"
+                );
+                if Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!(
+                        "snapshot checkpoint timed out (creating={creating}, committed={committed})"
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child.kill().unwrap();
+            assert!(!child.wait().unwrap().success());
+            {
+                let engine = Engine::open_column_candidate(&path).unwrap();
+                engine.column_maintenance.as_ref().unwrap().stop_for_test();
+                let mut session = engine.session();
+                let tx = engine.db.begin_read().unwrap();
+                let view = View::Read(&tx, 0, None);
+                let _access = view.column_access();
+                let table = view.schema("default.t").unwrap().id.unwrap();
+                let present = creating == committed;
+                let mut root_count = 0;
+                column_catalog::visit_named_roots(&tx, |tenant, owner, _, _, _| {
+                    assert_eq!((tenant, owner), (0, table));
+                    root_count += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(root_count, usize::from(present));
+                assert_eq!(
+                    sql(&mut session, "SHOW SNAPSHOTS").rows.len(),
+                    usize::from(present)
+                );
+                let history = "SELECT v FROM t {snapshot='saved'} WHERE id=1";
+                if present {
+                    assert_eq!(sql(&mut session, history).rows, vec![vec![Cell::Int(10)]]);
+                } else {
+                    assert!(session.execute(history, &[], false).is_err());
+                }
+            }
             std::fs::remove_dir_all(path).unwrap();
         }
     }
@@ -1724,15 +1989,11 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
         .execute("INSERT INTO t VALUES(4,40),(4,41)", &[], false)
         .unwrap_err();
     assert_eq!(error.code, 1062);
-    for statement in [
-        "INSERT IGNORE INTO t VALUES(5,50)",
-        "CREATE SNAPSHOT saved FOR TABLE default t",
-    ] {
-        assert!(
-            session.execute(statement, &[], false).is_err(),
-            "unexpected success: {statement}"
-        );
-    }
+    assert!(
+        session
+            .execute("INSERT IGNORE INTO t VALUES(5,50)", &[], false)
+            .is_err()
+    );
     sql(&mut session, "BEGIN");
     sql(&mut session, "INSERT INTO t VALUES(6,60)");
     sql(&mut session, "ROLLBACK");
@@ -5354,6 +5615,546 @@ fn r17b_mobj_files(root: &Path) -> Vec<std::path::PathBuf> {
     }
 }
 
+#[test]
+fn v2_restore_gc_preserves_snapshot_and_reclaims_replaced_objects() {
+    for database_restore in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-v2-restore-gc-{}-{:?}-{database_restore}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        if database_restore {
+            sql(&mut session, "CREATE DATABASE d");
+            sql(&mut session, "USE d");
+        }
+        let database = if database_restore { "d" } else { "default" };
+        for statement in [
+            "CREATE TABLE t(id INT PRIMARY KEY, v INT)".to_owned(),
+            "INSERT INTO t VALUES(1,10)".to_owned(),
+            format!("CREATE SNAPSHOT seed FOR DATABASE {database}"),
+            format!("RESTORE TABLE {database}.t{{snapshot='seed'}}"),
+            format!("CREATE SNAPSHOT held FOR DATABASE {database}"),
+        ] {
+            sql(&mut session, &statement);
+        }
+        let root = engine
+            .db
+            .begin_read()
+            .unwrap()
+            .create_column_object_root()
+            .unwrap()
+            .to_path_buf();
+        let old = r17b_mobj_files(&root);
+        assert!(!old.is_empty(), "first restore must publish an object");
+        sql(&mut session, "INSERT INTO t VALUES(2,20)");
+        let restore = if database_restore {
+            "RESTORE DATABASE d{snapshot='held'}"
+        } else {
+            "RESTORE TABLE default.t{snapshot='held'}"
+        };
+        sql(&mut session, restore);
+        let current: Vec<_> = r17b_mobj_files(&root)
+            .into_iter()
+            .filter(|file| !old.contains(file))
+            .collect();
+        assert!(
+            !current.is_empty(),
+            "second restore must publish a new object"
+        );
+        crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+        assert!(old.iter().all(|file| file.exists()));
+        assert!(current.iter().all(|file| file.exists()));
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t {snapshot='held'}").rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t").rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        sql(&mut session, "DROP SNAPSHOT held");
+        sql(&mut session, "DROP SNAPSHOT seed");
+        crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+        assert!(old.iter().all(|file| !file.exists()));
+        assert!(current.iter().all(|file| file.exists()));
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t").rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        drop(session);
+        drop(engine);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        if database_restore {
+            sql(&mut session, "USE d");
+        }
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t").rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn v2_restored_account_drop_detaches_only_target_and_respects_readers() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-account-drop-gc-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut sys = engine.session();
+    for name in ["source_gc", "target_gc"] {
+        sql(
+            &mut sys,
+            &format!("CREATE ACCOUNT {name} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+        );
+    }
+    let tenant = |name| {
+        engine
+            .internal_account_admin(name, "admin")
+            .unwrap()
+            .unwrap()
+            .tenant
+    };
+    let mut source = engine.session_for_tenant(tenant("source_gc")).unwrap();
+    let mut target = engine.session_for_tenant(tenant("target_gc")).unwrap();
+    for session in [&mut source, &mut target] {
+        sql(session, "CREATE DATABASE app");
+        sql(session, "CREATE TABLE app.t(id INT PRIMARY KEY)");
+        sql(session, "INSERT INTO app.t VALUES(1)");
+    }
+    sql(&mut sys, "CREATE SNAPSHOT saved_gc FOR ACCOUNT source_gc");
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    sql(
+        &mut sys,
+        "RESTORE ACCOUNT source_gc{snapshot=saved_gc} TO ACCOUNT target_gc",
+    );
+    let restored: Vec<_> = r17b_mobj_files(&root)
+        .into_iter()
+        .filter(|file| !before.contains(file))
+        .collect();
+    assert!(!restored.is_empty());
+    sql(&mut target, "CREATE SNAPSHOT held_gc FOR ACCOUNT target_gc");
+    crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+    assert!(restored.iter().all(|file| file.exists()));
+    assert_eq!(
+        sql(&mut target, "SELECT id FROM app.t {snapshot='held_gc'}").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let reader = engine.db.begin_read().unwrap();
+    sql(&mut sys, "DROP ACCOUNT target_gc");
+    assert!(crate::storage::column_catalog::try_reclaim_unreachable_objects(&engine.db).is_err());
+    assert!(restored.iter().all(|file| file.exists()));
+    drop(reader);
+    crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+    assert!(restored.iter().all(|file| file.exists()));
+    sql(&mut sys, "DROP SNAPSHOT held_gc");
+    assert_eq!(
+        sql(&mut source, "SELECT id FROM app.t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    drop(target);
+    drop(source);
+    drop(sys);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+    assert!(restored.iter().all(|file| !file.exists()));
+    let source_tenant = engine
+        .internal_account_admin("source_gc", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut source = engine.session_for_tenant(source_tenant).unwrap();
+    assert_eq!(
+        sql(&mut source, "SELECT id FROM app.t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert!(restored.iter().all(|file| !file.exists()));
+    drop(source);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_sql_index_probes_and_commit_outcomes() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-restore-fault-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE t(id INT PRIMARY KEY, a INT, b INT, KEY ordinary(a), UNIQUE KEY uniq(b))",
+        "INSERT INTO t VALUES(1,10,20)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO t VALUES(2,11,21)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    crate::snapshots::CANCEL_RESTORE_AFTER_STAGE.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE TABLE default.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1317);
+    session.cancel.store(false, Ordering::Release);
+    assert_eq!(r17b_mobj_files(&root), before);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows.len(),
+        2
+    );
+    FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE TABLE default.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(!error.fatal, "{error:?}");
+    assert_eq!(r17b_mobj_files(&root), before);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut session, "RESTORE TABLE default.t{snapshot='saved'}");
+    for predicate in ["a=10", "b=20"] {
+        crate::exec_guard::reset_stats();
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM t WHERE {predicate}")).rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert!(
+            crate::exec_guard::snapshot_stats().secondary_index_lookups > 0,
+            "{predicate}"
+        );
+    }
+    sql(&mut session, "INSERT INTO t VALUES(3,30,40)");
+    let before_unknown = r17b_mobj_files(&root);
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE TABLE default.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(
+        error.fatal && error.message.contains("txn_id="),
+        "{error:?}"
+    );
+    let txn_id: u64 = error
+        .message
+        .split("txn_id=")
+        .nth(1)
+        .unwrap()
+        .split(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(engine.stopped.load(Ordering::Acquire));
+    let after_unknown = r17b_mobj_files(&root);
+    assert!(
+        after_unknown
+            .iter()
+            .any(|path| !before_unknown.contains(path))
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert!(
+        Publisher::open(&engine.db)
+            .unwrap()
+            .resolve(txn_id)
+            .unwrap()
+            .is_some()
+    );
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t {snapshot='saved'}").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_sql_block_budget_cleans_staged_objects() {
+    use crate::storage::column_layout::bulk_load::{BulkLoadLimits, FORCE_BULK_LOAD_LIMITS};
+    struct ResetLimits;
+    impl Drop for ResetLimits {
+        fn drop(&mut self) {
+            FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+        }
+    }
+    let _reset = ResetLimits;
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-restore-budget-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE t(id INT PRIMARY KEY)",
+        "INSERT INTO t VALUES(1),(2)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO t VALUES(3)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    FORCE_BULK_LOAD_LIMITS.with(|limits| {
+        *limits.borrow_mut() = Some(BulkLoadLimits {
+            max_block_rows: 1,
+            max_blocks: 1,
+            ..BulkLoadLimits::default()
+        })
+    });
+    let error = session
+        .execute("RESTORE TABLE default.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(error.message.contains("block limit"), "{error:?}");
+    FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+    assert_eq!(r17b_mobj_files(&root), before);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows.len(),
+        3
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_sql_missing_database_identity_is_atomic_on_failure_and_unknown() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-restore-db-fault-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.t(id INT PRIMARY KEY)",
+        "INSERT INTO app.t VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "DROP DATABASE app",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.set(true));
+    assert!(
+        session
+            .execute("RESTORE TABLE app.t{snapshot='saved'}", &[], false)
+            .is_err()
+    );
+    assert_eq!(r17b_mobj_files(&root), before);
+    assert!(session.execute("SELECT * FROM app.t", &[], false).is_err());
+    assert!(
+        !sql(&mut session, "SHOW DATABASES")
+            .rows
+            .iter()
+            .any(|row| row.contains(&Cell::Text("app".into())))
+    );
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    assert!(
+        session
+            .execute("RESTORE TABLE app.t{snapshot='saved'}", &[], false)
+            .unwrap_err()
+            .fatal
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM app.t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut session, "RESTORE TABLE app.t{snapshot='saved'}");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_database_multiple_targets_budget_failure_and_unknown() {
+    use crate::storage::column_layout::bulk_load::{BulkLoadLimits, FORCE_BULK_LOAD_LIMITS};
+    struct ResetLimits;
+    impl Drop for ResetLimits {
+        fn drop(&mut self) {
+            FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+        }
+    }
+    let _reset = ResetLimits;
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-restore-multiple-fault-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.a(id INT PRIMARY KEY, x INT, y INT, KEY ordinary(x), UNIQUE KEY uniq(y))",
+        "CREATE TABLE app.b(id INT PRIMARY KEY)",
+        "INSERT INTO app.a VALUES(1,10,20)",
+        "INSERT INTO app.b VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.a VALUES(2,11,21)",
+        "INSERT INTO app.b VALUES(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    FORCE_BULK_LOAD_LIMITS.with(|limits| {
+        *limits.borrow_mut() = Some(BulkLoadLimits {
+            max_blocks: 1,
+            ..BulkLoadLimits::default()
+        })
+    });
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert!(error.message.contains("cumulative"), "{error:?}");
+    FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+    assert_eq!(r17b_mobj_files(&root), before);
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id FROM app.{table} ORDER BY id")
+            )
+            .rows
+            .len(),
+            2
+        );
+    }
+    FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.set(true));
+    assert!(
+        session
+            .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+            .is_err()
+    );
+    assert_eq!(r17b_mobj_files(&root), before);
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id FROM app.{table} ORDER BY id")
+            )
+            .rows
+            .len(),
+            2
+        );
+    }
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert!(
+        error.fatal && error.message.contains("txn_id="),
+        "{error:?}"
+    );
+    let id: u64 = error
+        .message
+        .split("txn_id=")
+        .nth(1)
+        .unwrap()
+        .split(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(engine.stopped.load(Ordering::Acquire));
+    assert!(
+        r17b_mobj_files(&root)
+            .iter()
+            .filter(|path| !before.contains(path))
+            .count()
+            >= 2
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert!(
+        Publisher::open(&engine.db)
+            .unwrap()
+            .resolve(id)
+            .unwrap()
+            .is_some()
+    );
+    let mut session = engine.session();
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM app.{table}")).rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+    for predicate in ["x=10", "y=20"] {
+        crate::exec_guard::reset_stats();
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id FROM app.a WHERE {predicate}")
+            )
+            .rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert!(
+            crate::exec_guard::snapshot_stats().secondary_index_lookups > 0,
+            "{predicate}"
+        );
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 fn r17b_lineitem_csv(rows: usize) -> String {
     let mut out = String::with_capacity(rows * 128);
     for idx in 0..rows {
@@ -7576,6 +8377,245 @@ fn staged_commit_admission_timeout_and_cancel_preserve_transaction() {
         drop(reader);
         drop(session);
         drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn snapshot_v2_column_scopes_freeze_and_reopen() {
+    let path = std::env::temp_dir().join(format!("mors-snapshot-v2-{}", std::process::id()));
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE a(id INT PRIMARY KEY, v INT)");
+        sql(
+            &mut session,
+            "CREATE TABLE b(id INT PRIMARY KEY AUTO_INCREMENT, v INT, KEY idx(v)) AUTO_INCREMENT=70",
+        );
+        sql(&mut session, "CREATE DATABASE otherdb");
+        sql(&mut session, "CREATE DATABASE emptydb");
+        sql(&mut session, "CREATE TABLE otherdb.c(id INT PRIMARY KEY)");
+        sql(&mut session, "INSERT INTO a VALUES(1,10),(2,12)");
+        seal_int_rows(&engine, "default.a", &[1, 2]);
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "UPDATE a SET v=20 WHERE id=1");
+        sql(
+            &mut session,
+            "CREATE SNAPSHOT snap_table FOR TABLE default a",
+        );
+        {
+            let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+                panic!("missing writer")
+            };
+            let view = View::Write(tx, 0, None);
+            let a = crate::snapshots::v2::lookup_relation(&view, 0, "snap_table", "default.a")
+                .unwrap()
+                .unwrap();
+            assert!(
+                crate::snapshots::v2::lookup_relation(&view, 0, "snap_table", "default.b")
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                crate::snapshots::v2::lookup_relation(&view, 0, "snap_table", "otherdb.c").is_err()
+            );
+            let mut rows = Vec::new();
+            let mut overlays = Vec::new();
+            crate::storage::column_catalog::visit_frozen(
+                tx,
+                0,
+                a.table_id,
+                a.snapshot_id,
+                |row| {
+                    rows.push(row);
+                    Ok(())
+                },
+                |overlay| {
+                    overlays.push(overlay);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].row.as_ref().unwrap()[1], Cell::Int(20));
+            assert_eq!(overlays.len(), 1);
+        }
+        sql(&mut session, "UPDATE a SET v=30 WHERE id=1");
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT v FROM a {snapshot='snap_table'} WHERE id=2",
+            )
+            .rows,
+            vec![vec![Cell::Int(12)]],
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT COUNT(*) FROM a {snapshot='snap_table'}",
+            )
+            .rows,
+            vec![vec![Cell::Int(2)]],
+        );
+        {
+            let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+                panic!("missing writer")
+            };
+            let view = View::Write(tx, 0, None);
+            let a = crate::snapshots::v2::lookup_relation(&view, 0, "snap_table", "default.a")
+                .unwrap()
+                .unwrap();
+            let mut values = Vec::new();
+            crate::storage::column_catalog::visit_frozen(
+                tx,
+                0,
+                a.table_id,
+                a.snapshot_id,
+                |row| {
+                    values.push(row.row.unwrap()[1].clone());
+                    Ok(())
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(values, vec![Cell::Int(20)]);
+        }
+        sql(&mut session, "COMMIT");
+        sql(&mut session, "INSERT INTO b(v) VALUES(99)");
+        sql(&mut session, "CREATE SNAPSHOT snap_db FOR DATABASE default");
+        sql(&mut session, "CREATE SNAPSHOT snap_account FOR ACCOUNT sys");
+        sql(&mut session, "CREATE SNAPSHOT snap_cluster FOR CLUSTER");
+        sql(
+            &mut session,
+            "CREATE SNAPSHOT snap_empty FOR DATABASE emptydb",
+        );
+        assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 5);
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 5);
+        {
+            let tx = engine.db.begin_read().unwrap();
+            let view = View::Read(&tx, 0, None);
+            for (snapshot, next) in [("snap_table", 70), ("snap_db", 71)] {
+                let saved = crate::snapshots::v2::lookup_relation(&view, 0, snapshot, "default.b")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(saved.auto_increment_next.get(&0), Some(&next));
+            }
+        }
+        for name in [
+            "snap_table",
+            "snap_db",
+            "snap_account",
+            "snap_cluster",
+            "snap_empty",
+        ] {
+            sql(&mut session, &format!("DROP SNAPSHOT {name}"));
+        }
+        assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn snapshot_v2_private_new_table_and_rollback() {
+    let path = std::env::temp_dir().join(format!("mors-snapshot-new-{}", std::process::id()));
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(&mut session, "BEGIN");
+        sql(
+            &mut session,
+            "CREATE TABLE fresh(id INT PRIMARY KEY, v INT)",
+        );
+        sql(&mut session, "INSERT INTO fresh VALUES(1,10)");
+        sql(
+            &mut session,
+            "CREATE SNAPSHOT private_snap FOR TABLE default fresh",
+        );
+        {
+            let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+                panic!("missing writer")
+            };
+            let view = View::Write(tx, 0, None);
+            let member =
+                crate::snapshots::v2::lookup_relation(&view, 0, "private_snap", "default.fresh")
+                    .unwrap()
+                    .unwrap();
+            let mut rows = Vec::new();
+            crate::storage::column_catalog::visit_frozen(
+                tx,
+                0,
+                member.table_id,
+                member.snapshot_id,
+                |row| {
+                    rows.push(row);
+                    Ok(())
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].row.as_ref().unwrap()[1], Cell::Int(10));
+        }
+        sql(&mut session, "ROLLBACK");
+        assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn snapshot_v2_reopen_rejects_missing_root_or_sql_member() {
+    for missing_root in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-snapshot-corrupt-{}-{missing_root}",
+            std::process::id()
+        ));
+        {
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let mut session = engine.session();
+            sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
+            sql(&mut session, "CREATE SNAPSHOT saved FOR TABLE default t");
+            drop(session);
+            let tx = engine.db.begin_write().unwrap();
+            let view = View::Write(&tx, 0, None);
+            let relation = crate::snapshots::v2::lookup_relation(&view, 0, "saved", "default.t")
+                .unwrap()
+                .unwrap();
+            if missing_root {
+                crate::storage::column_catalog::release_named(
+                    &tx,
+                    0,
+                    relation.table_id,
+                    relation.snapshot_id,
+                )
+                .unwrap();
+            } else {
+                let definition =
+                    crate::kv::TableDefinition::<&[u8], &[u8]>::new("snapshot_tables_v2");
+                let mut key = Vec::new();
+                key.extend_from_slice(&relation.snapshot_id.to_be_bytes());
+                key.extend_from_slice(&0u64.to_be_bytes());
+                key.extend_from_slice(&relation.table_id.to_be_bytes());
+                tx.open_table(definition)
+                    .unwrap()
+                    .remove(key.as_slice())
+                    .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        assert!(Engine::open_column_candidate(&path).is_err());
         std::fs::remove_dir_all(path).unwrap();
     }
 }

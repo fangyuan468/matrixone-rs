@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Fixture, sql};
-use mors_kernel::engine::{Cell, Engine, Session};
+use mors_kernel::engine::{Cell, Engine, Session, TransactionIsolation};
 use std::sync::Arc;
 
 fn count(session: &mut mors_kernel::engine::Session, statement: &str) -> i64 {
@@ -28,6 +28,1018 @@ fn admin(engine: &Arc<Engine>, account: &str) -> Session {
         .unwrap()
         .tenant;
     engine.session_for_tenant(tenant).unwrap()
+}
+
+fn legacy_empty_account_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    let mut sys = fixture.session();
+    create_account(&mut sys, "legacy_empty");
+    sql(
+        &mut sys,
+        "CREATE SNAPSHOT legacy_saved FOR ACCOUNT legacy_empty",
+    );
+    drop(sys);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    fixture
+}
+
+#[test]
+fn legacy_empty_account_restore_after_column_target_appears() {
+    let mut fixture = legacy_empty_account_fixture();
+    let mut target = admin(fixture.engine.as_ref().unwrap(), "legacy_empty");
+    sql(&mut target, "CREATE DATABASE later");
+    sql(&mut target, "CREATE TABLE later.t(id INT PRIMARY KEY)");
+    sql(&mut target, "INSERT INTO later.t VALUES (1)");
+    let mut sys = fixture.session();
+    sql(&mut sys, "BEGIN");
+    sql(
+        &mut sys,
+        "RESTORE ACCOUNT legacy_empty{snapshot=legacy_saved}",
+    );
+    sql(&mut sys, "ROLLBACK");
+    assert_eq!(count(&mut target, "SELECT count(*) FROM later.t"), 1);
+    sql(
+        &mut sys,
+        "RESTORE ACCOUNT legacy_empty{snapshot=legacy_saved}",
+    );
+    assert!(target.execute("SELECT * FROM later.t", &[], false).is_err());
+    drop(target);
+    drop(sys);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut target = admin(fixture.engine.as_ref().unwrap(), "legacy_empty");
+    assert!(target.execute("SELECT * FROM later.t", &[], false).is_err());
+}
+
+#[test]
+fn legacy_cluster_restore_after_column_target_appears() {
+    let mut fixture = Fixture::new();
+    let mut sys = fixture.session();
+    create_account(&mut sys, "legacy_cluster");
+    sql(&mut sys, "CREATE SNAPSHOT legacy_cluster_saved FOR CLUSTER");
+    drop(sys);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut target = admin(fixture.engine.as_ref().unwrap(), "legacy_cluster");
+    sql(&mut target, "CREATE DATABASE later");
+    sql(&mut target, "CREATE TABLE later.t(id INT PRIMARY KEY)");
+    sql(&mut target, "INSERT INTO later.t VALUES (1)");
+    let mut sys = fixture.session();
+    sql(&mut sys, "RESTORE CLUSTER{snapshot=legacy_cluster_saved}");
+    assert!(target.execute("SELECT * FROM later.t", &[], false).is_err());
+}
+
+#[test]
+fn restore_cluster_rejects_other_tenants_for_both_snapshot_formats() {
+    for column in [false, true] {
+        let mut fixture = Fixture::new();
+        if column {
+            fixture.engine.take();
+            fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+        }
+        let mut sys = fixture.session();
+        for name in ["tenant_a", "tenant_b"] {
+            create_account(&mut sys, name);
+        }
+        sql(&mut sys, "CREATE SNAPSHOT saved FOR CLUSTER");
+        drop(sys);
+        fixture.engine.take();
+        fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+        let mut a = admin(fixture.engine.as_ref().unwrap(), "tenant_a");
+        let mut b = admin(fixture.engine.as_ref().unwrap(), "tenant_b");
+        for session in [&mut a, &mut b] {
+            sql(session, "CREATE DATABASE app");
+            sql(session, "CREATE TABLE app.t(id INT PRIMARY KEY)");
+            sql(session, "INSERT INTO app.t VALUES (1)");
+        }
+        let error = a
+            .execute("RESTORE CLUSTER{snapshot=saved}", &[], false)
+            .unwrap_err();
+        assert_eq!(error.code, 20101);
+        assert_eq!(count(&mut a, "SELECT count(*) FROM app.t"), 1);
+        assert_eq!(count(&mut b, "SELECT count(*) FROM app.t"), 1);
+        let mut sys = fixture.session();
+        sql(&mut sys, "RESTORE CLUSTER{snapshot=saved}");
+        assert!(a.execute("SELECT * FROM app.t", &[], false).is_err());
+        assert!(b.execute("SELECT * FROM app.t", &[], false).is_err());
+    }
+}
+
+#[test]
+fn v2_table_restore_rejects_session_temporary_shadow() {
+    for column in [false, true] {
+        let mut fixture = Fixture::new();
+        if column {
+            fixture.engine.take();
+            fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+        }
+        let mut session = fixture.session();
+        let mut observer = fixture.session();
+        sql(&mut session, "CREATE TABLE default.t(id INT PRIMARY KEY)");
+        sql(&mut session, "INSERT INTO default.t VALUES (1)");
+        sql(&mut session, "CREATE SNAPSHOT saved FOR DATABASE default");
+        sql(&mut session, "INSERT INTO default.t VALUES (2)");
+        sql(
+            &mut session,
+            "CREATE TEMPORARY TABLE default.t(id INT PRIMARY KEY)",
+        );
+        sql(&mut session, "INSERT INTO default.t VALUES (3)");
+        let restore = "RESTORE TABLE default.t{snapshot=saved}";
+        assert!(session.execute(restore, &[], false).is_err());
+        assert_eq!(
+            count(&mut session, "SELECT count(*) FROM default.t WHERE id=3"),
+            1
+        );
+        assert_eq!(count(&mut observer, "SELECT count(*) FROM default.t"), 2);
+        sql(&mut session, "DROP TABLE default.t");
+        sql(&mut session, restore);
+        assert_eq!(count(&mut observer, "SELECT count(*) FROM default.t"), 1);
+    }
+}
+
+#[test]
+fn legacy_restore_preserves_default_database_contents() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE default.kept(id INT PRIMARY KEY)",
+    );
+    sql(&mut session, "INSERT INTO default.kept VALUES (1)");
+    sql(
+        &mut session,
+        "CREATE SNAPSHOT account_saved FOR ACCOUNT sys",
+    );
+    sql(&mut session, "CREATE SNAPSHOT cluster_saved FOR CLUSTER");
+    sql(&mut session, "INSERT INTO default.kept VALUES (2)");
+
+    let error = session
+        .execute(
+            "RESTORE DATABASE default{snapshot=account_saved}",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(error.message.contains("default database cannot be dropped"));
+    assert_eq!(count(&mut session, "SELECT count(*) FROM default.kept"), 2);
+
+    sql(&mut session, "RESTORE ACCOUNT sys{snapshot=account_saved}");
+    assert_eq!(count(&mut session, "SELECT count(*) FROM default.kept"), 2);
+    sql(&mut session, "RESTORE CLUSTER{snapshot=cluster_saved}");
+    assert_eq!(count(&mut session, "SELECT count(*) FROM default.kept"), 2);
+}
+
+#[test]
+fn account_restore_preflights_all_database_pitr_before_replacement() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for database in ["a_first", "z_protected"] {
+        sql(&mut session, &format!("CREATE DATABASE {database}"));
+        sql(
+            &mut session,
+            &format!("CREATE TABLE {database}.t(id INT PRIMARY KEY)"),
+        );
+        sql(
+            &mut session,
+            &format!("INSERT INTO {database}.t VALUES (1)"),
+        );
+    }
+    sql(&mut session, "CREATE SNAPSHOT saved FOR ACCOUNT sys");
+    sql(&mut session, "CREATE SNAPSHOT cluster_saved FOR CLUSTER");
+    sql(&mut session, "INSERT INTO a_first.t VALUES (2)");
+    sql(
+        &mut session,
+        "CREATE PITR guarded FOR TABLE z_protected t RANGE 1 'h'",
+    );
+    for statement in [
+        "RESTORE ACCOUNT sys{snapshot=saved}",
+        "RESTORE CLUSTER{snapshot=cluster_saved}",
+    ] {
+        sql(&mut session, "BEGIN");
+        let error = session.execute(statement, &[], false).unwrap_err();
+        assert!(error.message.contains("history-protected"), "{error:?}");
+        assert_eq!(count(&mut session, "SELECT count(*) FROM a_first.t"), 2);
+        assert_eq!(count(&mut session, "SELECT count(*) FROM z_protected.t"), 1);
+        sql(&mut session, "COMMIT");
+        assert_eq!(count(&mut session, "SELECT count(*) FROM a_first.t"), 2);
+    }
+}
+
+#[test]
+fn database_snapshot_create_show_drop_rollback_and_reopen() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE DATABASE example");
+    sql(&mut session, "CREATE TABLE example.t(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO example.t VALUES (1)");
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "CREATE SNAPSHOT discarded FOR DATABASE example",
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+    sql(&mut session, "CREATE SNAPSHOT saved FOR DATABASE example");
+    let shown = sql(&mut session, "SHOW SNAPSHOTS");
+    assert_eq!(shown.rows.len(), 1);
+    assert_eq!(shown.rows[0][0], Cell::Text("saved".into()));
+    assert_eq!(shown.rows[0][2], Cell::Text("database".into()));
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "DROP SNAPSHOT saved");
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 1);
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 1);
+    sql(&mut session, "DROP SNAPSHOT saved");
+    assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+}
+
+#[test]
+fn legacy_snapshot_and_v2_database_coexist_after_reopen() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE DATABASE example");
+    sql(&mut session, "CREATE TABLE example.t(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO example.t VALUES (1)");
+    sql(&mut session, "CREATE SNAPSHOT old FOR TABLE example t");
+    sql(&mut session, "CREATE SNAPSHOT newer FOR DATABASE example");
+    sql(&mut session, "INSERT INTO example.t VALUES (2)");
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM example.t {snapshot='old'}"
+        ),
+        1
+    );
+    sql(&mut session, "DROP SNAPSHOT newer");
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM example.t {snapshot='old'}"
+        ),
+        1
+    );
+}
+
+#[test]
+fn row_only_v2_snapshot_preserves_service_layout_on_reopen() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE source(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO source VALUES (1)");
+    sql(&mut session, "CREATE SNAPSHOT saved FOR DATABASE default");
+    sql(&mut session, "INSERT INTO source VALUES (2)");
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(
+        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).unwrap(),
+    );
+    let mut session = fixture.session();
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM source {snapshot='saved'}"
+        ),
+        1
+    );
+    sql(&mut session, "CREATE TABLE next_table (id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO next_table VALUES (7)");
+    sql(&mut session, "CREATE TABLE clone_table CLONE next_table");
+    sql(
+        &mut session,
+        "CREATE TABLE copy_table AS SELECT id FROM next_table",
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM clone_table"), 1);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM copy_table"), 1);
+}
+
+#[test]
+fn v2_row_table_restore_exact_sequence_indexes_transactions_and_reopen() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE source(id INT PRIMARY KEY AUTO_INCREMENT, v VARCHAR(20), UNIQUE KEY u(v), KEY ordinary(v))",
+        "CREATE TABLE sibling(id INT PRIMARY KEY)",
+        "INSERT INTO source VALUES(NULL,'saved')",
+        "INSERT INTO sibling VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO source VALUES(NULL,'later')",
+        "INSERT INTO sibling VALUES(2)",
+        "BEGIN",
+        "RESTORE TABLE default.source{snapshot='saved'}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 1);
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 2);
+    sql(
+        &mut session,
+        "RESTORE TABLE default.source{snapshot='saved'}",
+    );
+    assert_eq!(sql(&mut session, "SHOW INDEX FROM source").rows.len(), 3);
+    sql(&mut session, "INSERT INTO source VALUES(NULL,'restored')");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM source WHERE v='restored'").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert!(
+        session
+            .execute("INSERT INTO source VALUES(NULL,'saved')", &[], false)
+            .is_err()
+    );
+    sql(
+        &mut session,
+        "RESTORE TABLE default.source{snapshot='saved'}",
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 1);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM sibling"), 2);
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM sibling {snapshot='saved'}"
+        ),
+        1
+    );
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "RESTORE TABLE default.source{snapshot='saved'}",
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 1);
+    sql(&mut session, "DROP TABLE source");
+    sql(&mut session, "CREATE TABLE source(id INT PRIMARY KEY)");
+    let error = session
+        .execute("RESTORE TABLE default.source{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(error.message.contains("identity changed"), "{error:?}");
+}
+
+#[test]
+fn v2_table_restore_rejects_column_source_without_mutating_user_transaction() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE source(id INT PRIMARY KEY)",
+        "INSERT INTO source VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO source VALUES(2)",
+        "BEGIN",
+    ] {
+        sql(&mut session, statement);
+    }
+    let error = session
+        .execute("RESTORE TABLE default.source{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1235);
+    assert!(
+        error.message.contains("column snapshot restore"),
+        "{error:?}"
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 2);
+    sql(&mut session, "COMMIT");
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 2);
+}
+
+#[test]
+fn v2_column_table_restore_rebuilds_indexes_sequence_and_preserves_history() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE source(id INT PRIMARY KEY AUTO_INCREMENT, v VARCHAR(20), UNIQUE KEY u(v), KEY ordinary(v))",
+        "CREATE TABLE sibling(id INT PRIMARY KEY)",
+        "INSERT INTO source VALUES(NULL,'saved')",
+        "INSERT INTO sibling VALUES(1)",
+        "CREATE SNAPSHOT saved FOR ACCOUNT sys",
+        "INSERT INTO source VALUES(NULL,'later')",
+        "INSERT INTO sibling VALUES(2)",
+        "RESTORE TABLE default.source{snapshot='saved'}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM source WHERE v='saved'").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 1);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM sibling"), 2);
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM sibling {snapshot='saved'}"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM source {snapshot='saved'}"
+        ),
+        1
+    );
+    sql(&mut session, "INSERT INTO source VALUES(NULL,'restored')");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM source WHERE v='restored'").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert!(
+        session
+            .execute("INSERT INTO source VALUES(NULL,'saved')", &[], false)
+            .is_err()
+    );
+    sql(
+        &mut session,
+        "RESTORE TABLE default.source{snapshot='saved'}",
+    );
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 1);
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM source {snapshot='saved'}"
+        ),
+        1
+    );
+}
+
+#[test]
+fn v2_column_table_restore_without_primary_and_empty() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE duplicates(v INT)",
+        "CREATE TABLE empty_table(id INT PRIMARY KEY AUTO_INCREMENT)",
+        "INSERT INTO duplicates VALUES(1),(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO duplicates VALUES(2)",
+        "INSERT INTO empty_table VALUES(3)",
+        "RESTORE TABLE default.duplicates{snapshot='saved'}",
+        "RESTORE TABLE default.empty_table{snapshot='saved'}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM duplicates WHERE v=1"),
+        2
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM duplicates"), 2);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM empty_table"), 0);
+    sql(&mut session, "UPDATE duplicates SET v=5 WHERE v=1");
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM duplicates WHERE v=5"),
+        2
+    );
+    sql(&mut session, "DELETE FROM duplicates WHERE v=5");
+    assert_eq!(count(&mut session, "SELECT count(*) FROM duplicates"), 0);
+    sql(&mut session, "INSERT INTO empty_table VALUES(NULL)");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM empty_table").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut session,
+        "RESTORE TABLE default.duplicates{snapshot='saved'}",
+    );
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM duplicates WHERE v=1"),
+        2
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM empty_table").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn v2_column_restore_reads_frozen_cold_hot_and_private_changes() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE t(id INT PRIMARY KEY, v INT)",
+        "INSERT INTO t VALUES(1,10),(2,20),(3,30)",
+        "CREATE SNAPSHOT first FOR TABLE default t",
+        "RESTORE TABLE default.t{snapshot='first'}",
+        "INSERT INTO t VALUES(4,40)",
+        "BEGIN",
+        "UPDATE t SET v=11 WHERE id=1",
+        "DELETE FROM t WHERE id=2",
+        "INSERT INTO t VALUES(5,50)",
+        "CREATE SNAPSHOT frozen FOR DATABASE default",
+        "UPDATE t SET v=12 WHERE id=1",
+        "INSERT INTO t VALUES(6,60)",
+        "COMMIT",
+        "INSERT INTO t VALUES(7,70)",
+        "RESTORE TABLE default.t{snapshot='frozen'}",
+    ] {
+        sql(&mut session, statement);
+    }
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Int(11)],
+        vec![Cell::Int(3), Cell::Int(30)],
+        vec![Cell::Int(4), Cell::Int(40)],
+        vec![Cell::Int(5), Cell::Int(50)],
+    ];
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
+        expected
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,v FROM t {snapshot='frozen'} ORDER BY id"
+        )
+        .rows,
+        expected
+    );
+}
+
+#[test]
+fn v2_column_table_restore_recreates_missing_database_and_checks_identity() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.t(id INT PRIMARY KEY)",
+        "INSERT INTO app.t VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "DROP DATABASE app",
+        "RESTORE TABLE app.t{snapshot='saved'}",
+        "RESTORE TABLE app.t{snapshot='saved'}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.t"), 1);
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM app.t {snapshot='saved'}"
+        ),
+        1
+    );
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    sql(&mut session, "RESTORE TABLE app.t{snapshot='saved'}");
+    sql(&mut session, "DROP DATABASE app");
+    sql(&mut session, "CREATE DATABASE app");
+    let error = session
+        .execute("RESTORE TABLE app.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(
+        error.message.contains("database identity changed"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn v2_column_database_restore_replaces_all_tables_and_preserves_snapshot() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.a(id INT PRIMARY KEY, v INT, KEY k(v))",
+        "CREATE TABLE app.b(id INT PRIMARY KEY)",
+        "INSERT INTO app.a VALUES(1,10)",
+        "INSERT INTO app.b VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.a VALUES(2,20)",
+        "INSERT INTO app.b VALUES(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    sql(&mut session, "BEGIN");
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert!(error.message.contains("autocommit"), "{error:?}");
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.a"), 2);
+    for _ in 0..2 {
+        sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
+    }
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM app.a WHERE v=10"),
+        1
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.b"), 1);
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM app.a {snapshot='saved'}"
+        ),
+        1
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.b"), 1);
+}
+
+#[test]
+fn v2_column_account_restore_replaces_multiple_databases() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE aa",
+        "CREATE DATABASE bb",
+        "CREATE TABLE aa.t(id INT PRIMARY KEY)",
+        "CREATE TABLE bb.t(id INT PRIMARY KEY)",
+        "INSERT INTO aa.t VALUES(1)",
+        "INSERT INTO bb.t VALUES(1)",
+        "CREATE SNAPSHOT saved FOR ACCOUNT sys",
+        "INSERT INTO aa.t VALUES(2)",
+        "INSERT INTO bb.t VALUES(2)",
+        "CREATE DATABASE extra",
+        "RESTORE ACCOUNT sys{snapshot=saved}",
+        "RESTORE ACCOUNT sys{snapshot=saved}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(count(&mut session, "SELECT count(*) FROM aa.t"), 1);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM bb.t"), 1);
+    assert!(
+        session
+            .execute("SELECT * FROM extra.t", &[], false)
+            .is_err()
+    );
+}
+
+#[test]
+fn v2_column_cluster_restore_replaces_two_tenants() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap().clone();
+    let mut sys = fixture.session();
+    create_account(&mut sys, "tenant_a");
+    create_account(&mut sys, "tenant_b");
+    let mut a = admin(&engine, "tenant_a");
+    let mut b = admin(&engine, "tenant_b");
+    for session in [&mut a, &mut b] {
+        for statement in [
+            "CREATE DATABASE app",
+            "CREATE TABLE app.t(id INT PRIMARY KEY)",
+            "INSERT INTO app.t VALUES(1)",
+        ] {
+            sql(session, statement);
+        }
+    }
+    sql(&mut sys, "CREATE SNAPSHOT saved FOR CLUSTER");
+    sql(&mut a, "INSERT INTO app.t VALUES(2)");
+    sql(&mut b, "INSERT INTO app.t VALUES(2)");
+    create_account(&mut sys, "new_after_snapshot");
+    let error = sys
+        .execute("RESTORE CLUSTER{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert!(error.message.contains("topology changed"), "{error:?}");
+    assert_eq!(count(&mut a, "SELECT count(*) FROM app.t"), 2);
+    assert_eq!(count(&mut b, "SELECT count(*) FROM app.t"), 2);
+    sql(&mut sys, "DROP ACCOUNT new_after_snapshot");
+    sql(&mut sys, "RESTORE CLUSTER{snapshot=saved}");
+    assert_eq!(count(&mut a, "SELECT count(*) FROM app.t"), 1);
+    assert_eq!(count(&mut b, "SELECT count(*) FROM app.t"), 1);
+}
+
+#[test]
+fn v2_column_database_restore_missing_and_empty_database_identity() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "DROP DATABASE app",
+        "RESTORE DATABASE app{snapshot=saved}",
+        "RESTORE DATABASE app{snapshot=saved}",
+        "CREATE TABLE app.t(id INT PRIMARY KEY)",
+        "RESTORE DATABASE app{snapshot=saved}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert!(session.execute("SELECT * FROM app.t", &[], false).is_err());
+    sql(&mut session, "DROP DATABASE app");
+    sql(&mut session, "CREATE DATABASE app");
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert!(
+        error.message.contains("database identity changed"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn v2_column_default_database_restore_keeps_database_and_replaces_tables() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE a(id INT PRIMARY KEY)",
+        "CREATE TABLE b(id INT PRIMARY KEY)",
+        "INSERT INTO a VALUES(1)",
+        "INSERT INTO b VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO a VALUES(2)",
+        "INSERT INTO b VALUES(2)",
+        "CREATE TABLE extra(id INT PRIMARY KEY)",
+        "RESTORE DATABASE default{snapshot=saved}",
+        "RESTORE DATABASE default{snapshot=saved}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(count(&mut session, "SELECT count(*) FROM a"), 1);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM b"), 1);
+    assert!(session.execute("SELECT * FROM extra", &[], false).is_err());
+}
+
+#[test]
+fn v2_column_account_preflight_rejects_late_recreated_identity_without_mutation() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE aa",
+        "CREATE DATABASE zz",
+        "CREATE TABLE aa.t(id INT PRIMARY KEY)",
+        "CREATE TABLE zz.t(id INT PRIMARY KEY)",
+        "INSERT INTO aa.t VALUES(1)",
+        "INSERT INTO zz.t VALUES(1)",
+        "CREATE SNAPSHOT saved FOR ACCOUNT sys",
+        "INSERT INTO aa.t VALUES(2)",
+        "DROP TABLE zz.t",
+        "CREATE TABLE zz.t(id INT PRIMARY KEY)",
+        "INSERT INTO zz.t VALUES(7)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let error = session
+        .execute("RESTORE ACCOUNT sys{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert!(
+        error.message.contains("table identity changed"),
+        "{error:?}"
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM aa.t"), 2);
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM zz.t WHERE id=7"),
+        1
+    );
+}
+
+#[test]
+fn v2_column_account_restore_to_existing_account() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap().clone();
+    let mut sys = fixture.session();
+    create_account(&mut sys, "source_account");
+    create_account(&mut sys, "target_account");
+    let mut source = admin(&engine, "source_account");
+    let mut target = admin(&engine, "target_account");
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.a(id INT PRIMARY KEY)",
+        "CREATE TABLE app.b(id INT PRIMARY KEY)",
+        "INSERT INTO app.a VALUES(1)",
+        "INSERT INTO app.b VALUES(2)",
+    ] {
+        sql(&mut source, statement);
+    }
+    sql(
+        &mut source,
+        "CREATE SNAPSHOT saved FOR ACCOUNT source_account",
+    );
+    sql(&mut target, "CREATE DATABASE old");
+    sql(
+        &mut sys,
+        "RESTORE ACCOUNT source_account{snapshot=saved} TO ACCOUNT target_account",
+    );
+    assert_eq!(count(&mut target, "SELECT count(*) FROM app.a"), 1);
+    assert_eq!(count(&mut target, "SELECT count(*) FROM app.b"), 1);
+    sql(
+        &mut sys,
+        "RESTORE ACCOUNT source_account{snapshot=saved} TO ACCOUNT target_account",
+    );
+    sql(&mut target, "DROP TABLE app.b");
+    sql(&mut target, "CREATE TABLE app.b(id INT PRIMARY KEY)");
+    let error = sys
+        .execute(
+            "RESTORE ACCOUNT source_account{snapshot=saved} TO ACCOUNT target_account",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("table identity changed"),
+        "{error:?}"
+    );
+    assert_eq!(count(&mut target, "SELECT count(*) FROM app.a"), 1);
+}
+
+#[test]
+fn v2_column_empty_account_restore_removes_later_databases() {
+    let mut fixture = Fixture::new();
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap().clone();
+    let mut sys = fixture.session();
+    create_account(&mut sys, "empty_account");
+    let mut account = admin(&engine, "empty_account");
+    sql(
+        &mut account,
+        "CREATE SNAPSHOT saved FOR ACCOUNT empty_account",
+    );
+    sql(&mut account, "CREATE DATABASE later");
+    sql(&mut account, "CREATE TABLE later.t(id INT PRIMARY KEY)");
+    sql(
+        &mut account,
+        "RESTORE ACCOUNT empty_account{snapshot=saved}",
+    );
+    assert!(
+        account
+            .execute("SELECT * FROM later.t", &[], false)
+            .is_err()
+    );
+}
+
+#[test]
+fn v2_row_database_restore_preserves_row_layout_and_transaction_rollback() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.a(id INT PRIMARY KEY, v INT, KEY k(v))",
+        "CREATE TABLE app.b(id INT PRIMARY KEY)",
+        "INSERT INTO app.a VALUES(1,10)",
+        "INSERT INTO app.b VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.a VALUES(2,20)",
+        "INSERT INTO app.b VALUES(2)",
+        "BEGIN",
+        "RESTORE DATABASE app{snapshot=saved}",
+        "ROLLBACK",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.a"), 2);
+    sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(
+        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).unwrap(),
+    );
+    let mut session = fixture.session();
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM app.a WHERE v=10"),
+        1
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.b"), 1);
+    sql(&mut session, "CREATE TABLE app.copy CLONE app.a");
+}
+
+#[test]
+fn v2_restore_mixed_frozen_row_and_column_tables_to_column_layout() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.old(id INT PRIMARY KEY)",
+        "INSERT INTO app.old VALUES(1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE app.new(id INT PRIMARY KEY)",
+        "INSERT INTO app.new VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.old VALUES(2)",
+        "INSERT INTO app.new VALUES(2)",
+        "RESTORE DATABASE app{snapshot=saved}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.old"), 1);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.new"), 1);
+}
+
+#[test]
+fn v2_row_table_restore_rejects_view_dependency_before_replacement() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE source(id INT PRIMARY KEY)",
+        "INSERT INTO source VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO source VALUES(2)",
+        "CREATE VIEW dependent AS SELECT id FROM source",
+    ] {
+        sql(&mut session, statement);
+    }
+    let error = session
+        .execute("RESTORE TABLE default.source{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1235);
+    assert!(error.message.contains("views"), "{error:?}");
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 2);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM dependent"), 2);
+}
+
+#[test]
+fn v2_row_table_restore_missing_empty_and_duplicate_rows() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE duplicates(v INT)",
+        "CREATE TABLE empty_table(id INT PRIMARY KEY)",
+        "INSERT INTO duplicates VALUES(7),(7)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "DROP TABLE duplicates",
+        "INSERT INTO empty_table VALUES(9)",
+        "RESTORE TABLE default.duplicates{snapshot='saved'}",
+        "RESTORE TABLE default.empty_table{snapshot='saved'}",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM duplicates WHERE v=7"),
+        2
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM empty_table"), 0);
+    sql(
+        &mut session,
+        "RESTORE TABLE default.duplicates{snapshot='saved'}",
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM duplicates"), 2);
+}
+
+#[test]
+fn v2_row_table_restore_rejects_recreated_database() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.t(id INT PRIMARY KEY)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "DROP DATABASE app",
+        "CREATE DATABASE app",
+        "CREATE TABLE app.t(id INT PRIMARY KEY)",
+        "INSERT INTO app.t VALUES(42)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let error = session
+        .execute("RESTORE TABLE app.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(
+        error.message.contains("database identity changed"),
+        "{error:?}"
+    );
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM app.t WHERE id=42"),
+        1
+    );
 }
 
 #[test]

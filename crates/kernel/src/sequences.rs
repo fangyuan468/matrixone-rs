@@ -3,7 +3,7 @@ use crate::kv::{Database, ReadableDatabase, ReadableTable, TableDefinition, Writ
 use crate::storage::{CATALOG, FORMAT};
 use crate::types::*;
 use std::{
-    collections::{HashMap, HashSet, hash_map::RandomState},
+    collections::{BTreeMap, HashMap, HashSet, hash_map::RandomState},
     hash::BuildHasher,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -222,10 +222,10 @@ impl Sequences {
         required(&counters, &key).map(Some)
     }
 
-    /// MO clones each auto-increment column's allocation-block high water independently.
-    pub(crate) fn clone_starts(&self, schema: &Schema) -> Result<HashMap<usize, u64>> {
+    /// Read each column's next value from one sequence-store snapshot.
+    pub(crate) fn next_values(&self, schema: &Schema) -> Result<BTreeMap<usize, u64>> {
         let Some(object) = schema.sequence else {
-            return Ok(HashMap::new());
+            return Ok(BTreeMap::new());
         };
         let guard = self.lock(false)?;
         let tx = guard.as_ref().unwrap().begin_read().map_err(storage)?;
@@ -237,7 +237,16 @@ impl Sequences {
             .filter(|(_, field)| field.auto_increment)
             .map(|(index, field)| {
                 let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
-                let next = required(&counters, &key)?;
+                Ok((index, required(&counters, &key)?))
+            })
+            .collect()
+    }
+
+    /// MO clones each auto-increment column's allocation-block high water independently.
+    pub(crate) fn clone_starts(&self, schema: &Schema) -> Result<HashMap<usize, u64>> {
+        self.next_values(schema)?
+            .into_iter()
+            .map(|(index, next)| {
                 let start = (next / 10_000)
                     .checked_mul(10_000)
                     .and_then(|base| base.checked_add(10_001))

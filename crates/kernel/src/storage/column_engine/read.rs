@@ -919,12 +919,7 @@ pub(crate) struct BaseVersion {
 
 /// A committed replacement or tombstone. Records are ordered by offset and
 /// then descending commit sequence, as in the persistent coverage index.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Coverage {
-    pub(crate) offset: u32,
-    pub(crate) row_id: u64,
-    pub(crate) begin_seq: u64,
-}
+pub(crate) use super::column_layout::{Coverage, DeltaRow, ScanInputs};
 
 /// A transaction's final effective replacement or deletion for a block row.
 /// Rolled-back and superseded private writes must already have been removed by
@@ -969,6 +964,14 @@ fn scan_checkpoint(cancel: &AtomicBool, stop: Option<&AtomicBool>) -> Result<()>
         return Err(crate::types::Error::resource("parallel scan stopped"));
     }
     Ok(())
+}
+
+fn historical_io_error(error: std::io::Error) -> crate::types::Error {
+    if error.kind() == std::io::ErrorKind::Interrupted {
+        crate::types::Error::new(1317, "70100", "query interrupted")
+    } else {
+        storage(error)
+    }
 }
 
 fn retain_visible_base_impl(
@@ -2342,7 +2345,11 @@ mod tests {
             .execute("CREATE TABLE s(id INT PRIMARY KEY)", &[], false)
             .unwrap();
         let temporary_snapshot = temporary_engine.test_db().begin_read().unwrap();
-        let temporary_view = View::Read(&new_snap, 0, Some(&temporary_snapshot));
+        let temporary_view = View::Read(
+            &new_snap,
+            0,
+            crate::storage::ViewLayers::temporary(Some(&temporary_snapshot)),
+        );
         assert!(
             temporary_view
                 .with_scan("default.s", &ScanSpec::default(), &budget, &cancel, |_| Ok(
@@ -2622,15 +2629,6 @@ mod tests {
     }
 }
 
-/// The owner supplies a complete coverage stream and the independently read
-/// visible delta rows from the same `view`. A tombstone has no payload. This
-/// boundary deliberately does not infer a physical encoding for write's rows.
-pub(crate) struct DeltaRow {
-    pub(crate) row_id: u64,
-    pub(crate) begin_seq: u64,
-    pub(crate) row: Option<crate::types::Row>,
-}
-
 /// A comparison already bound to a stable column ID and its exact SQL kind.
 /// Callers may construct numeric comparisons only when the binder has proved
 /// that SQL comparison and the column's sort/equality encoding agree (no
@@ -2754,12 +2752,6 @@ impl PrunePredicate {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ScanInputs {
-    pub(crate) coverage: std::collections::BTreeMap<u64, Vec<Coverage>>,
-    pub(crate) deltas: Vec<DeltaRow>,
-}
-
 /// A committed base version, or a transaction-local insertion with no base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RowIdentity {
@@ -2805,6 +2797,60 @@ fn cell_decoded_bytes(cell: &crate::types::Cell) -> Result<usize> {
         Cell::Int(_) | Cell::UInt(_) | Cell::Float(_) | Cell::Time(_) => Ok(8),
         _ => cell_payload(cell),
     }
+}
+
+fn cell_retained_payload(cell: &crate::types::Cell) -> Option<usize> {
+    use crate::types::Cell;
+    match cell {
+        Cell::Decimal(v)
+        | Cell::Date(v)
+        | Cell::DateTime(v)
+        | Cell::Timestamp(v)
+        | Cell::Json(v)
+        | Cell::Text(v) => Some(v.capacity()),
+        Cell::Binary(v) => Some(v.capacity()),
+        Cell::Vector(v) => v.capacity().checked_mul(std::mem::size_of::<f32>()),
+        Cell::Vector64(v) => v.capacity().checked_mul(std::mem::size_of::<f64>()),
+        _ => Some(0),
+    }
+}
+
+fn reserve_historical_delta(
+    deltas: &mut Vec<DeltaRow>,
+    used: &mut usize,
+    budget: usize,
+) -> std::io::Result<()> {
+    if deltas.len() == deltas.capacity() {
+        let error = || {
+            std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        };
+        let capacity = deltas.capacity().checked_mul(2).ok_or_else(error)?.max(4);
+        let new_bytes = capacity
+            .checked_mul(std::mem::size_of::<DeltaRow>())
+            .ok_or_else(error)?;
+        // Reallocation may temporarily retain the old buffer as well as the new one.
+        if used
+            .checked_add(new_bytes)
+            .filter(|n| *n <= budget)
+            .is_none()
+        {
+            return Err(error());
+        }
+        let old_capacity = deltas.capacity();
+        deltas
+            .try_reserve_exact(capacity - deltas.len())
+            .map_err(|_| error())?;
+        let extra = (deltas.capacity() - old_capacity)
+            .checked_mul(std::mem::size_of::<DeltaRow>())
+            .ok_or_else(error)?;
+        *used = used
+            .checked_add(extra)
+            .filter(|n| *n <= budget)
+            .ok_or_else(error)?;
+    }
+    Ok(())
 }
 
 fn charge_batch_sizes(
@@ -3020,6 +3066,7 @@ pub(crate) fn scan_rows(
 ) -> Result<ReadTrace> {
     scan_rows_impl(
         view, tenant, table, request, may_match, predicate, emit, None, None, None, None, None,
+        None,
     )
 }
 
@@ -3055,6 +3102,242 @@ pub(crate) fn scan_rows_bounded(
         None,
         None,
         None,
+        None,
+        Some((batch_bytes, wide)),
+    )
+}
+
+/// Scan one named root using its committed directory and frozen private rows.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // SQL binding is implemented in the next slice.
+pub(crate) fn scan_rows_bounded_at(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    request: ScanRowsRequest<'_>,
+    stop: Option<&AtomicBool>,
+    may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
+    predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    batch_bytes: usize,
+    wide: &mut WideRowVisitor<'_>,
+) -> Result<ReadTrace> {
+    scan_named_rows_bounded(
+        view,
+        super::column_catalog::NamedSnapshotRead::Committed(view.snapshot()),
+        tenant,
+        table,
+        snapshot,
+        request,
+        stop,
+        may_match,
+        predicate,
+        emit,
+        batch_bytes,
+        wide,
+    )
+}
+
+/// Read a root created by the same SQL writer. Only the freeze records and a
+/// newly created table's empty catalog come from the writer's private state.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // SQL binding is implemented in the next slice.
+pub(crate) fn scan_staged_named_rows_bounded(
+    writer: &crate::kv::WriteTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    request: ScanRowsRequest<'_>,
+    stop: Option<&AtomicBool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    batch_bytes: usize,
+    wide: &mut WideRowVisitor<'_>,
+) -> Result<ReadTrace> {
+    use super::{column_catalog as catalog, column_mvcc as mvcc};
+    check_cancel(request.scan.cancel)?;
+    let reader =
+        catalog::staged_named_snapshot_read(writer, tenant, table).map_err(historical_io_error)?;
+    let view = mvcc::ReadView::borrow_named_snapshot_baseline(reader.snapshot())
+        .map_err(historical_io_error)?;
+    scan_named_rows_bounded(
+        &view,
+        reader,
+        tenant,
+        table,
+        snapshot,
+        request,
+        stop,
+        |_| Ok(true),
+        |_| Ok(true),
+        emit,
+        batch_bytes,
+        wide,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_named_rows_bounded(
+    view: &super::column_mvcc::ReadView<'_>,
+    reader: super::column_catalog::NamedSnapshotRead<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    request: ScanRowsRequest<'_>,
+    stop: Option<&AtomicBool>,
+    may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
+    predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    batch_bytes: usize,
+    wide: &mut WideRowVisitor<'_>,
+) -> Result<ReadTrace> {
+    use super::{column_catalog as catalog, column_layout as layout};
+    scan_checkpoint(request.scan.cancel, stop)?;
+    let check = || {
+        if request
+            .scan
+            .cancel
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "query interrupted",
+            ))
+        } else if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            Err(std::io::Error::other(
+                crate::types::GenerationBudgetExceeded("parallel scan stopped"),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    if !request.private.is_empty() || !request.scan.inputs.deltas.is_empty() {
+        return Err(corrupt("historical scan requires its own private inputs"));
+    }
+    let mut used = 0usize;
+    let (read_seq, pinned) = catalog::load_pinned_catalog_checked(
+        reader,
+        tenant,
+        table,
+        snapshot,
+        check,
+        request.scan.budget,
+        &mut used,
+    )
+    .map_err(historical_io_error)?;
+    scan_checkpoint(request.scan.cancel, stop)?;
+    let mut inputs = layout::scan_coverage_at(
+        view,
+        tenant,
+        table,
+        request.scan.budget,
+        &mut used,
+        request.scan.cancel,
+        stop,
+    )
+    .map_err(historical_io_error)?;
+    layout::for_each_hot_at(
+        view,
+        tenant,
+        table,
+        read_seq,
+        pinned.generation,
+        request.scan.budget,
+        &mut used,
+        request.scan.cancel,
+        stop,
+        |row, used| {
+            if let Some(cells) = &row.row {
+                *used = used
+                    .checked_add(
+                        cells
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<crate::types::Cell>()),
+                    )
+                    .ok_or_else(|| {
+                        std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                            "historical scan budget overflow",
+                        ))
+                    })?;
+                for cell in cells {
+                    *used = used
+                        .checked_add(cell_retained_payload(cell).ok_or_else(|| {
+                            std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                                "historical scan budget overflow",
+                            ))
+                        })?)
+                        .ok_or_else(|| {
+                            std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                                "historical scan budget overflow",
+                            ))
+                        })?;
+                }
+            }
+            if *used > request.scan.budget {
+                return Err(std::io::Error::other(
+                    crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
+                ));
+            }
+            reserve_historical_delta(&mut inputs.deltas, used, request.scan.budget)?;
+            inputs.deltas.push(DeltaRow {
+                row_id: row.row_id,
+                begin_seq: row.begin_seq,
+                row: row.row,
+            });
+            Ok(true)
+        },
+    )
+    .map_err(historical_io_error)?;
+    scan_checkpoint(request.scan.cancel, stop)?;
+    let mut private = Vec::new();
+    catalog::visit_verified_frozen_snapshot(
+        reader,
+        tenant,
+        table,
+        snapshot,
+        &pinned,
+        check,
+        request.scan.budget,
+        &mut used,
+        |row| {
+            check()?;
+            private.push(PrivateRow {
+                row_id: row.row_id,
+                begin_seq: None,
+                row: row.row,
+            });
+            Ok(())
+        },
+    )
+    .map_err(historical_io_error)?;
+    scan_checkpoint(request.scan.cancel, stop)?;
+    let scan = ScanRequest {
+        inputs: &inputs,
+        budget: request
+            .scan
+            .budget
+            .checked_sub(used)
+            .ok_or_else(|| crate::types::Error::resource("historical scan budget exceeded"))?,
+        ..request.scan
+    };
+    let request = ScanRowsRequest {
+        scan,
+        private: &private,
+        target: request.target,
+    };
+    scan_rows_impl(
+        view,
+        tenant,
+        table,
+        request,
+        may_match,
+        predicate,
+        emit,
+        None,
+        Some(&pinned),
+        stop,
+        None,
+        Some(read_seq),
         Some((batch_bytes, wide)),
     )
 }
@@ -3072,6 +3355,7 @@ fn scan_rows_impl(
     shared_catalog: Option<&super::column_catalog::CatalogSnapshot<'_>>,
     stop: Option<&AtomicBool>,
     cold_predicate: Option<&ColdPredicate<'_>>,
+    historical_seq: Option<u64>,
     mut bounded: Option<(usize, &mut WideRowVisitor<'_>)>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
@@ -3093,7 +3377,18 @@ fn scan_rows_impl(
         cancel,
     } = scan;
     let check = || scan_checkpoint(cancel, stop);
+    let continue_after_output = |output: Result<bool>| -> Result<bool> {
+        let keep_going = output?;
+        check_cancel(cancel)?;
+        Ok(keep_going && !stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)))
+    };
+    let mut emit_checked =
+        |batch, identities: &[RowIdentity]| continue_after_output(emit(batch, identities));
     check()?;
+    let read_seq = historical_seq.unwrap_or(view.read_seq);
+    if read_seq > view.read_seq {
+        return Err(corrupt("historical sequence exceeds watermark"));
+    }
     if projection.len() != schema.fields.len() || predicate_columns.len() != schema.fields.len() {
         return Err(corrupt("invalid column scan projection"));
     }
@@ -3111,7 +3406,7 @@ fn scan_rows_impl(
         {
             return Err(corrupt("invalid private row width"));
         }
-        if entry.begin_seq.is_some_and(|seq| seq > view.read_seq) {
+        if entry.begin_seq.is_some_and(|seq| seq > read_seq) {
             return Err(corrupt("private base version is newer than read view"));
         }
     }
@@ -3141,16 +3436,22 @@ fn scan_rows_impl(
     #[allow(unused_mut)]
     let mut trace = ReadTrace::default();
     let mut pages = catalog.block_pages();
+    let mut directory_used = 0;
     let mut one = single_block;
     loop {
         check()?;
         // A worker receives one already enumerated block; normal scans page the catalog.
         let block = if single_block.is_some() {
             one.take().cloned()
+        } else if historical_seq.is_some() {
+            pages
+                .next_budgeted(budget, &mut directory_used)
+                .map_err(historical_io_error)?
         } else {
             pages.next_page(1).map_err(storage)?.into_iter().next()
         };
         let Some(block) = block else { break };
+        let budget = budget.saturating_sub(directory_used);
         if block.schema_version != catalog.schema.version {
             return Err(corrupt("historical column schema mapping is unavailable"));
         }
@@ -3188,7 +3489,7 @@ fn scan_rows_impl(
             let remaining = budget
                 .checked_sub(used)
                 .ok_or_else(|| crate::types::Error::resource("column scan budget exceeded"))?;
-            let bytes = catalog::read_column(
+            let (bytes, overhead) = catalog::read_column_accounted(
                 view.snapshot(),
                 tenant,
                 table,
@@ -3220,6 +3521,7 @@ fn scan_rows_impl(
                 .checked_mul(std::mem::size_of::<Cell>())
                 .and_then(|v| uncompressed.checked_mul(2).and_then(|u| v.checked_add(u)))
                 .and_then(|v| v.checked_add(bytes.len()))
+                .and_then(|v| v.checked_add(overhead))
                 .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?;
             if cost > remaining {
                 #[cfg(test)]
@@ -3237,21 +3539,21 @@ fn scan_rows_impl(
                     kind,
                     block.schema_version,
                     &bytes,
-                    remaining - bytes.len(),
+                    remaining - bytes.len() - overhead,
                 )?)
             } else if crate::batch::CompactFixedColumn::new(kind, 0).is_some() {
                 ScanColumn::Fixed(format::decode_fixed_column_bounded(
                     kind,
                     block.schema_version,
                     &bytes,
-                    remaining - bytes.len(),
+                    remaining - bytes.len() - overhead,
                 )?)
             } else {
                 ScanColumn::Cells(format::decode_column_bounded(
                     kind,
                     block.schema_version,
                     &bytes,
-                    remaining - bytes.len(),
+                    remaining - bytes.len() - overhead,
                 )?)
             };
             if values.len() != block.rows as usize {
@@ -3285,7 +3587,7 @@ fn scan_rows_impl(
                 .get(&block.block_id)
                 .map_or(&[], Vec::as_slice),
             &[],
-            view.read_seq,
+            read_seq,
             cancel,
             stop,
         )?;
@@ -3335,7 +3637,7 @@ fn scan_rows_impl(
             check()?;
             let next_window = ordinal as usize / BATCH_ROWS;
             if next_window != window && batch.rows() != 0 {
-                if !emit(batch, &identities)? {
+                if !emit_checked(batch, &identities)? {
                     return Ok(trace);
                 }
                 identities.clear();
@@ -3359,7 +3661,7 @@ fn scan_rows_impl(
                     && (batch_used.saturating_add(row_used) > *target
                         || batch_used.saturating_add(row_used) > budget.saturating_sub(used))
                 {
-                    if !emit(batch, &identities)? {
+                    if !emit_checked(batch, &identities)? {
                         return Ok(trace);
                     }
                     identities.clear();
@@ -3375,13 +3677,13 @@ fn scan_rows_impl(
                         }
                     }
                     let version = base[offset as usize];
-                    if !wide(
+                    if !continue_after_output(wide(
                         row,
                         RowIdentity {
                             row_id: version.row_id,
                             begin_seq: Some(version.begin_seq),
                         },
-                    )? {
+                    ))? {
                         return Ok(trace);
                     }
                     continue;
@@ -3411,7 +3713,7 @@ fn scan_rows_impl(
                 begin_seq: Some(version.begin_seq),
             });
             if batch.rows() == BATCH_ROWS {
-                if !emit(batch, &identities)? {
+                if !emit_checked(batch, &identities)? {
                     return Ok(trace);
                 }
                 identities.clear();
@@ -3419,18 +3721,27 @@ fn scan_rows_impl(
                 batch = DataBatch::new_empty(schema, Some(projection))?;
             }
         }
-        if batch.rows() != 0 && !emit(batch, &identities)? {
+        if batch.rows() != 0 && !emit_checked(batch, &identities)? {
             return Ok(trace);
         }
     }
     if single_block.is_some() {
         return Ok(trace);
     }
+    let budget = budget.saturating_sub(directory_used);
     // Independently evaluate deltas, including when all old blocks were pruned.
     let mut latest: BTreeMap<u64, &DeltaRow> = BTreeMap::new();
-    for delta in &inputs.deltas {
-        check_cancel(cancel)?;
-        if delta.begin_seq > view.read_seq {
+    for (index, delta) in inputs.deltas.iter().enumerate() {
+        check()?;
+        if historical_seq.is_some() {
+            if delta.begin_seq > read_seq
+                || index > 0 && inputs.deltas[index - 1].row_id >= delta.row_id
+            {
+                return Err(corrupt("historical delta order or sequence mismatch"));
+            }
+            continue;
+        }
+        if delta.begin_seq > read_seq {
             continue;
         }
         if let Some(old) = latest.get(&delta.row_id) {
@@ -3445,9 +3756,12 @@ fn scan_rows_impl(
     }
     let mut batch = DataBatch::new_empty(schema, Some(projection))?;
     let mut identities = Vec::new();
-    let mut batch_used = 0;
-    for delta in latest.values() {
-        check_cancel(cancel)?;
+    let mut batch_used = 0usize;
+    // Historical input is already unique and ordered by the position scan.
+    // Reusing it directly avoids allocating a second tree while it is retained.
+    let historical = inputs.deltas.iter().filter(|_| historical_seq.is_some());
+    for delta in historical.chain(latest.values().copied()) {
+        check()?;
         if is_private(delta.row_id) || target.is_some_and(|wanted| wanted != delta.row_id) {
             continue;
         }
@@ -3455,8 +3769,45 @@ fn scan_rows_impl(
         if row.len() != schema.fields.len() {
             return Err(corrupt("invalid delta row width"));
         }
-        if !predicate(row)? {
+        let matches = predicate(row)?;
+        check()?;
+        if !matches {
             continue;
+        }
+        if let Some((target_bytes, wide)) = bounded.as_mut() {
+            let mut row_used = 0;
+            charge_batch(
+                &mut row_used,
+                budget,
+                row.iter()
+                    .zip(projection)
+                    .filter_map(|(cell, required)| required.then_some(cell)),
+            )?;
+            if batch.rows() != 0 && batch_used.saturating_add(row_used) > *target_bytes {
+                if !emit_checked(batch, &identities)? {
+                    return Ok(trace);
+                }
+                identities.clear();
+                batch_used = 0;
+                batch = DataBatch::new_empty(schema, Some(projection))?;
+            }
+            if row_used > *target_bytes {
+                let projected = row
+                    .iter()
+                    .zip(projection)
+                    .map(|(cell, required)| if *required { cell.clone() } else { Cell::Null })
+                    .collect();
+                if !continue_after_output(wide(
+                    projected,
+                    RowIdentity {
+                        row_id: delta.row_id,
+                        begin_seq: Some(delta.begin_seq),
+                    },
+                ))? {
+                    return Ok(trace);
+                }
+                continue;
+            }
         }
         charge_batch(
             &mut batch_used,
@@ -3476,7 +3827,7 @@ fn scan_rows_impl(
             begin_seq: Some(delta.begin_seq),
         });
         if batch.rows() == BATCH_ROWS {
-            if !emit(batch, &identities)? {
+            if !emit_checked(batch, &identities)? {
                 return Ok(trace);
             }
             identities.clear();
@@ -3484,20 +3835,57 @@ fn scan_rows_impl(
             batch = DataBatch::new_empty(schema, Some(projection))?;
         }
     }
-    if batch.rows() != 0 && !emit(batch, &identities)? {
+    if batch.rows() != 0 && !emit_checked(batch, &identities)? {
         return Ok(trace);
     }
     let mut batch = DataBatch::new_empty(schema, Some(projection))?;
     identities.clear();
     batch_used = 0;
     for entry in private {
-        check_cancel(cancel)?;
+        check()?;
         if target.is_some_and(|wanted| wanted != entry.row_id) {
             continue;
         }
         let Some(row) = &entry.row else { continue };
-        if !predicate(row)? {
+        let matches = predicate(row)?;
+        check()?;
+        if !matches {
             continue;
+        }
+        if let Some((target_bytes, wide)) = bounded.as_mut() {
+            let mut row_used = 0;
+            charge_batch(
+                &mut row_used,
+                budget,
+                row.iter()
+                    .zip(projection)
+                    .filter_map(|(cell, required)| required.then_some(cell)),
+            )?;
+            if batch.rows() != 0 && batch_used.saturating_add(row_used) > *target_bytes {
+                if !emit_checked(batch, &identities)? {
+                    return Ok(trace);
+                }
+                identities.clear();
+                batch_used = 0;
+                batch = DataBatch::new_empty(schema, Some(projection))?;
+            }
+            if row_used > *target_bytes {
+                let projected = row
+                    .iter()
+                    .zip(projection)
+                    .map(|(cell, required)| if *required { cell.clone() } else { Cell::Null })
+                    .collect();
+                if !continue_after_output(wide(
+                    projected,
+                    RowIdentity {
+                        row_id: entry.row_id,
+                        begin_seq: entry.begin_seq,
+                    },
+                ))? {
+                    return Ok(trace);
+                }
+                continue;
+            }
         }
         charge_batch(
             &mut batch_used,
@@ -3517,7 +3905,7 @@ fn scan_rows_impl(
             begin_seq: entry.begin_seq,
         });
         if batch.rows() == BATCH_ROWS {
-            if !emit(batch, &identities)? {
+            if !emit_checked(batch, &identities)? {
                 return Ok(trace);
             }
             identities.clear();
@@ -3526,8 +3914,9 @@ fn scan_rows_impl(
         }
     }
     if batch.rows() != 0 {
-        emit(batch, &identities)?;
+        emit_checked(batch, &identities)?;
     }
+    check_cancel(cancel)?;
     Ok(trace)
 }
 
@@ -3778,6 +4167,7 @@ fn parallel_count_cold_attempt(
                             Some(stop),
                             None,
                             None,
+                            None,
                         )
                         .map(|trace| (counts, batches, trace, std::thread::current().id()));
                         #[cfg(test)]
@@ -4021,6 +4411,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                             Some(block),
                             Some(catalog),
                             Some(stop),
+                            None,
                             None,
                             None,
                         )
@@ -4325,6 +4716,7 @@ fn parallel_aggregate_cold_attempt<
                             Some(stop),
                             predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
                             None,
+                            None,
                         )
                     };
                     let result = if let Some(predicate) = predicate {
@@ -4544,6 +4936,46 @@ thread_local! {
 
 #[cfg(test)]
 mod rocks_scan_tests {
+    #[test]
+    fn historical_delta_reserves_vec_growth_before_allocating() {
+        use super::{DeltaRow, reserve_historical_delta};
+        let mut rows = Vec::new();
+        let mut used = 0;
+        let slot = std::mem::size_of::<DeltaRow>();
+        let error = reserve_historical_delta(&mut rows, &mut used, 4 * slot - 1).unwrap_err();
+        assert!(
+            error
+                .get_ref()
+                .unwrap()
+                .is::<crate::types::GenerationBudgetExceeded>()
+        );
+        assert_eq!(rows.capacity(), 0);
+        assert_eq!(used, 0);
+        reserve_historical_delta(&mut rows, &mut used, 4 * slot).unwrap();
+        assert_eq!(used, rows.capacity() * slot);
+        for row_id in 1..=4 {
+            rows.push(DeltaRow {
+                row_id,
+                begin_seq: 1,
+                row: None,
+            });
+        }
+        let old_capacity = rows.capacity();
+        let old_used = used;
+        let growth_peak = used + old_capacity * 2 * slot;
+        let error = reserve_historical_delta(&mut rows, &mut used, growth_peak - 1).unwrap_err();
+        assert!(
+            error
+                .get_ref()
+                .unwrap()
+                .is::<crate::types::GenerationBudgetExceeded>()
+        );
+        assert_eq!(rows.capacity(), old_capacity);
+        assert_eq!(used, old_used);
+        reserve_historical_delta(&mut rows, &mut used, growth_peak).unwrap();
+        assert_eq!(used, rows.capacity() * slot);
+    }
+
     // A minimal reducer exercises storage failure and cancellation independently
     // of SQL aggregate types.
     pub(super) struct TestReducer;
@@ -5352,6 +5784,61 @@ mod rocks_scan_tests {
 
 #[cfg(test)]
 mod authoritative_tests {
+    #[test]
+    fn historical_sql_count_many_hot_rows_after_drop() {
+        use crate::engine::Engine;
+        use crate::storage::{View, column_catalog};
+        use crate::types::Cell;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-historical-hot-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        session.execute("CREATE TABLE sample(id INT PRIMARY KEY, a INT, b INT, c INT, d INT, e INT, f INT, g INT, h INT, i INT, j INT, k INT, flag VARCHAR(4), status VARCHAR(4), ship VARCHAR(16), note VARCHAR(64))", &[], false).unwrap();
+        for start in (0..6005).step_by(100) {
+            let values = (start..(start + 100).min(6005))
+                .map(|i| format!("({i},1,2,3,4,5,6,7,8,9,10,11,'N','O','1996-01-02','synthetic lineitem comment')"))
+                .collect::<Vec<_>>()
+                .join(",");
+            session
+                .execute(&format!("INSERT INTO sample VALUES {values}"), &[], false)
+                .unwrap();
+        }
+        let snapshot = engine.test_db().begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.sample").unwrap();
+        assert_eq!(
+            column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap())
+                .unwrap()
+                .block_count,
+            0
+        );
+        drop(access);
+        drop(snapshot);
+        session
+            .execute("CREATE SNAPSHOT kept FOR TABLE default sample", &[], false)
+            .unwrap();
+        session.execute("DROP TABLE sample", &[], false).unwrap();
+        assert_eq!(
+            session
+                .execute("SELECT COUNT(*) FROM sample {snapshot='kept'}", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(6005)]]
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn prefix_late_projection_preserves_visible_batch_boundary() {
         use crate::engine::Engine;
@@ -8129,6 +8616,86 @@ mod authoritative_tests {
                     row: Some(vec![Cell::Int(99), Cell::Int(991)]),
                 },
             ];
+            // A callback can stop a scan while the next oversized row is pending.
+            for private_mode in [false, true] {
+                for cancel_mode in [false, true] {
+                    let cancel = AtomicBool::new(false);
+                    let stop = AtomicBool::new(false);
+                    let small = vec![Cell::Int(1), Cell::Int(10)];
+                    let large = vec![Cell::Text("x".repeat(4096)), Cell::Int(20)];
+                    let mut bounded_inputs = ScanInputs::default();
+                    let mut private_rows = Vec::new();
+                    if private_mode {
+                        private_rows.push(PrivateRow {
+                            row_id: 100,
+                            begin_seq: None,
+                            row: Some(small),
+                        });
+                        private_rows.push(PrivateRow {
+                            row_id: 101,
+                            begin_seq: None,
+                            row: Some(large),
+                        });
+                    } else {
+                        bounded_inputs.deltas.push(DeltaRow {
+                            row_id: 100,
+                            begin_seq: a,
+                            row: Some(small),
+                        });
+                        bounded_inputs.deltas.push(DeltaRow {
+                            row_id: 101,
+                            begin_seq: a,
+                            row: Some(large),
+                        });
+                    }
+                    let mut emits = 0;
+                    let mut wide_calls = 0;
+                    let result = scan_rows_impl(
+                        &view,
+                        1,
+                        2,
+                        ScanRowsRequest {
+                            scan: ScanRequest {
+                                schema: &schema,
+                                projection: &[true, true],
+                                predicate_columns: &[false, false],
+                                inputs: &bounded_inputs,
+                                budget: 1_000_000,
+                                cancel: &cancel,
+                            },
+                            private: &private_rows,
+                            target: None,
+                        },
+                        |_| Ok(false),
+                        |_| Ok(true),
+                        |_, _| {
+                            emits += 1;
+                            if cancel_mode {
+                                cancel.store(true, std::sync::atomic::Ordering::Release);
+                            } else {
+                                stop.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                            Ok(true)
+                        },
+                        None,
+                        None,
+                        Some(&stop),
+                        None,
+                        None,
+                        Some((512, &mut |_, _| {
+                            wide_calls += 1;
+                            Ok(true)
+                        })),
+                    );
+                    if cancel_mode {
+                        assert_eq!(result.unwrap_err().code, 1317);
+                    } else {
+                        assert!(result.is_ok());
+                    }
+                    assert_eq!(emits, 1);
+                    assert_eq!(wide_calls, 0);
+                }
+            }
             let run =
                 |v: &mvcc::ReadView<'_>, private: &[PrivateRow], target, filter: i64, budget| {
                     let inputs = layout::scan_inputs(v, 1, 2, 100, 1_000_000).unwrap();
@@ -8168,6 +8735,22 @@ mod authoritative_tests {
                     trace.map(|trace| (out, trace))
                 };
             let (old, _) = run(&sealed, &[], None, 1, 1_000_000).unwrap();
+            let cold = catalog::catalog_snapshot(sealed.snapshot(), 1, 2)
+                .unwrap()
+                .block_by_id(10)
+                .unwrap();
+            let first = cold
+                .columns
+                .iter()
+                .find(|column| column.column_id == crate::storage::column_format::ROW_ID_COLUMN)
+                .unwrap();
+            let scratch = cold.rows as usize
+                * (std::mem::size_of::<BaseVersion>()
+                    + 2 * std::mem::size_of::<u32>()
+                    + std::mem::size_of::<RowIdentity>());
+            let error = run(&sealed, &[], None, 1, scratch + first.bytes as usize - 1).unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert_eq!(error.message, "column scan budget exceeded");
             assert_eq!(
                 old,
                 vec![(

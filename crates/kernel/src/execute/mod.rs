@@ -649,6 +649,10 @@ mod route_tests {
             "CREATE TABLE sales (id INT PRIMARY KEY, amount DECIMAL(10,2), discount DECIMAL(4,2), eligible INT)",
         );
         sql(&mut writer, "INSERT INTO sales VALUES (1, 10, 0.25, 1)");
+        sql(
+            &mut writer,
+            "CREATE SNAPSHOT initial FOR TABLE default sales",
+        );
         sql(&mut writer, "CREATE ROLE restricted");
         sql(
             &mut writer,
@@ -701,6 +705,17 @@ mod route_tests {
         sql(&mut writer, "ROLLBACK");
         sql(&mut rr, "ROLLBACK");
         sql(&mut rc, "ROLLBACK");
+
+        LAST_ROUTE.set(None);
+        assert_eq!(
+            sql(
+                &mut writer,
+                "SELECT SUM(amount * discount) FROM sales {snapshot='initial'} WHERE eligible > 0",
+            )
+            .rows,
+            vec![vec![Cell::Decimal("2.5000".into())]]
+        );
+        assert_eq!(LAST_ROUTE.get(), None);
 
         let peers = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {

@@ -32,6 +32,48 @@ pub(crate) const ENABLE_MCOL_LZ4_WRITE: bool = true;
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
+
+// JSON records may expand into many separately allocated cells or tree nodes.
+// Reserve a conservative decoding and reserialization allowance before copying.
+fn budgeted_get(
+    view: &ReadTransaction,
+    key: &[u8],
+    budget: usize,
+    used: &std::cell::Cell<usize>,
+) -> Result<Option<Vec<u8>>> {
+    charge_read(key, budget, used, |limit| {
+        view.column_get_bounded(key, limit)
+    })
+}
+
+fn charge_read(
+    key: &[u8],
+    budget: usize,
+    used: &std::cell::Cell<usize>,
+    read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Vec<u8>>> {
+    let expansion = if key.get(1) == Some(&(KeyKind::Column as u8)) {
+        1
+    } else {
+        16
+    };
+    let remaining = budget.saturating_sub(used.get());
+    let value = read(remaining / expansion).map_err(|e| {
+        if e.kind() == io::ErrorKind::InvalidData
+            && e.to_string() == "column engine value exceeds read bound"
+        {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        } else {
+            e
+        }
+    })?;
+    if let Some(bytes) = &value {
+        used.set(used.get() + bytes.len() * expansion);
+    }
+    Ok(value)
+}
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -87,6 +129,81 @@ fn decode_snapshot_record<T: DeserializeOwned>(magic: &[u8; 4], bytes: &[u8]) ->
         return Err(invalid("snapshot record checksum mismatch"));
     }
     serde_json::from_slice(payload).map_err(|error| invalid(error.to_string()))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Position {
+    Hot { key: Vec<u8> },
+    Block { block: u64, offset: u32 },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositionBefore {
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    begin_seq: u64,
+    replacement_generation: u64,
+    position: Position,
+}
+
+pub(crate) fn encode_position_before(key: &[u8], position: Position) -> Result<Vec<u8>> {
+    let (tenant, table, row_id, begin_seq, replacement_generation) =
+        super::column_format::parse_position_before_key(key)
+            .ok_or_else(|| invalid("invalid position before key"))?;
+    let value = PositionBefore {
+        tenant,
+        table,
+        row_id,
+        begin_seq,
+        replacement_generation,
+        position,
+    };
+    validate_position_before(&value)?;
+    encode_snapshot_record(b"MPB1", &value)
+}
+
+fn validate_position_before(value: &PositionBefore) -> Result<()> {
+    if value.row_id == 0 || value.begin_seq == 0 || value.replacement_generation == 0 {
+        return Err(invalid("invalid position before identity"));
+    }
+    match &value.position {
+        Position::Hot { key } => {
+            if key.len() < 34
+                || !key.starts_with(&table_prefix(KeyKind::Row, value.tenant, value.table))
+                || key[key.len() - 16..key.len() - 8] != value.row_id.to_be_bytes()
+                || key[key.len() - 8..] != (!value.begin_seq).to_be_bytes()
+            {
+                return Err(invalid("invalid position before hot key"));
+            }
+        }
+        Position::Block { block, .. } if *block == 0 => {
+            return Err(invalid("invalid position before block"));
+        }
+        Position::Block { .. } => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_position_before(key: &[u8], bytes: &[u8]) -> Result<Position> {
+    let identity = super::column_format::parse_position_before_key(key)
+        .ok_or_else(|| invalid("invalid position before key"))?;
+    let value: PositionBefore = decode_snapshot_record(b"MPB1", bytes)?;
+    if identity
+        != (
+            value.tenant,
+            value.table,
+            value.row_id,
+            value.begin_seq,
+            value.replacement_generation,
+        )
+    {
+        return Err(invalid("position before identity mismatch"));
+    }
+    validate_position_before(&value)?;
+    Ok(value.position)
 }
 
 fn push_len(out: &mut Vec<u8>, len: usize) -> Result<()> {
@@ -957,6 +1074,69 @@ impl BlockPages<'_> {
         }
     }
 
+    pub(crate) fn next_budgeted(
+        &mut self,
+        budget: usize,
+        used: &mut usize,
+    ) -> Result<Option<BlockMeta>> {
+        if self.done {
+            return Ok(None);
+        }
+        let catalog = self.catalog;
+        let mut prefix = table_prefix(KeyKind::Block, catalog.tenant, catalog.table);
+        prefix.extend_from_slice(&catalog.generation.to_be_bytes());
+        let mut start = prefix.clone();
+        if let Some(id) = self.after {
+            start.extend_from_slice(&id.to_be_bytes());
+            start.push(0);
+        }
+        let key = catalog.view.column_next_key(&prefix, &start)?;
+        if self.remaining == 0 {
+            if key.is_some() || self.indexed_seen != catalog.block_indexed_count {
+                return Err(invalid("unexpected block directory entry or indexed count"));
+            }
+            self.done = true;
+            return Ok(None);
+        }
+        let key = key.ok_or_else(|| invalid("missing published block directory entry"))?;
+        let id = key
+            .strip_prefix(prefix.as_slice())
+            .and_then(|suffix| suffix.try_into().ok())
+            .map(u64::from_be_bytes)
+            .ok_or_else(|| invalid("invalid block directory key"))?;
+        let spent = std::cell::Cell::new(*used);
+        let value = budgeted_get(catalog.view, &key, budget, &spent)?
+            .ok_or_else(|| invalid("missing published block directory entry"))?;
+        let block = decode_block(&value)?;
+        let mut schemas = BTreeMap::new();
+        if block.schema_version != catalog.schema.version {
+            let value = budgeted_get(
+                catalog.view,
+                &schema_key(catalog.tenant, catalog.table, block.schema_version),
+                budget,
+                &spent,
+            )?
+            .ok_or_else(|| invalid("missing block schema"))?;
+            let schema: SchemaVersion = decode(&value)?;
+            schema.validate()?;
+            if schema.version != block.schema_version {
+                return Err(invalid("schema reference mismatch"));
+            }
+            schemas.insert(block.schema_version, schema);
+        }
+        let block = catalog.decode_validated_block(id, &value, &mut schemas)?;
+        if block.block_indexed {
+            self.indexed_seen = self
+                .indexed_seen
+                .checked_add(1)
+                .ok_or_else(|| invalid("block-indexed count overflow"))?;
+        }
+        self.remaining -= 1;
+        self.after = Some(id);
+        *used = spent.get();
+        Ok(Some(block))
+    }
+
     /// Read at most one page of block metadata from the original snapshot.
     pub(crate) fn next_page(&mut self, limit: usize) -> Result<Vec<BlockMeta>> {
         if limit == 0 {
@@ -1270,6 +1450,14 @@ pub(crate) fn publish(
     )
 }
 
+/// Remove the live generation when its SQL binding is dropped. Named roots
+/// still own their frozen generations until they are explicitly released.
+pub(crate) fn detach(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<()> {
+    let head: Head = load_tx(tx, &head_key(tenant, table))?;
+    let schema: SchemaVersion = load_tx(tx, &schema_key(tenant, table, head.schema_version))?;
+    publish(tx, tenant, table, head.generation, &schema, &[])
+}
+
 /// Resolve the table root and schema. Block metadata and column data are read on demand.
 pub(crate) fn catalog_snapshot(
     view: &ReadTransaction,
@@ -1329,32 +1517,43 @@ pub(crate) fn catalog_snapshot_for_scan<'a>(
     })
 }
 
-fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
+fn has_legacy_named_roots(tx: &WriteTransaction) -> Result<bool> {
+    for key in tx.column_keys(&[1, KeyKind::Table as u8])? {
+        if key.len() != 19 || key[18] != 2 {
+            continue;
+        }
+        let retention: Retention = decode(
+            &tx.column_get(&key)?
+                .ok_or_else(|| invalid("missing retention"))?,
+        )?;
+        if retention
+            .roots
+            .values()
+            .any(|root| root.kind == RootKind::NamedSnapshot)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
     let mut format = tx.open_table(crate::storage::FORMAT)?;
     let version = format.get("version")?.map_or(1, |v| v.value());
     if !(1..=NAMED_SNAPSHOT_FORMAT_VERSION).contains(&version) {
         return Err(invalid("unsupported database format"));
     }
     if version < NAMED_SNAPSHOT_FORMAT_VERSION {
-        for key in tx.column_keys(&[1, KeyKind::Table as u8])? {
-            if key.len() != 19 || key[18] != 2 {
-                continue;
-            }
-            let retention: Retention = decode(
-                &tx.column_get(&key)?
-                    .ok_or_else(|| invalid("missing retention"))?,
-            )?;
-            if retention
-                .roots
-                .values()
-                .any(|root| root.kind == RootKind::NamedSnapshot)
-            {
-                return Err(invalid(
-                    "legacy named root cannot be upgraded without a frozen generation",
-                ));
-            }
+        if has_legacy_named_roots(tx)? {
+            return Err(invalid(
+                "legacy named root cannot be upgraded without a frozen generation",
+            ));
         }
         format.insert("version", NAMED_SNAPSHOT_FORMAT_VERSION)?;
+    }
+    // An empty column database can reach v88 before its first MVCC row.
+    if tx.column_candidate() && format.get("column_service")?.is_none() {
+        format.insert("column_service", 1)?;
     }
     Ok(())
 }
@@ -1640,13 +1839,56 @@ pub(crate) fn catalog_snapshot_at<'a>(
     table: u64,
     pinned: &PinnedGenerationRef,
 ) -> Result<CatalogSnapshot<'a>> {
+    catalog_snapshot_at_checked(view, tenant, table, pinned, |key| view.column_get(key))
+}
+
+/// Inspect a pin staged by this writer; its records are not yet in the
+/// committed column read snapshot.
+pub(crate) fn staged_pin_schema_version(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    pinned: &PinnedGenerationRef,
+    sql_schema: &crate::types::Schema,
+) -> Result<u64> {
     let pin = validate_pin(
-        |key| view.column_get(key),
-        None,
+        |key| tx.column_get(key),
+        Some(tx.column_read_snapshot()),
         tenant,
         table,
         pinned.generation,
     )?;
+    if pin.digest != pinned.manifest_digest {
+        return Err(invalid("pinned generation digest mismatch"));
+    }
+    let schema: SchemaVersion = decode(&pin.schema)?;
+    validate_frozen_sql_schema(&schema, sql_schema)?;
+    Ok(pin.head.schema_version)
+}
+
+pub(crate) fn validate_frozen_sql_schema(
+    schema: &SchemaVersion,
+    sql: &crate::types::Schema,
+) -> Result<()> {
+    let fields: Vec<_> = schema.columns.iter().map(|column| &column.field).collect();
+    if serde_json::to_vec(&fields).map_err(|e| invalid(e.to_string()))?
+        != serde_json::to_vec(&sql.fields).map_err(|e| invalid(e.to_string()))?
+        || serde_json::to_vec(&schema.indexes).map_err(|e| invalid(e.to_string()))?
+            != serde_json::to_vec(&sql.indexes).map_err(|e| invalid(e.to_string()))?
+    {
+        return Err(invalid("frozen SQL and column schemas differ"));
+    }
+    Ok(())
+}
+
+fn catalog_snapshot_at_checked<'a>(
+    view: &'a ReadTransaction,
+    tenant: u64,
+    table: u64,
+    pinned: &PinnedGenerationRef,
+    get: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>,
+) -> Result<CatalogSnapshot<'a>> {
+    let pin = validate_pin(get, None, tenant, table, pinned.generation)?;
     if pin.digest != pinned.manifest_digest {
         return Err(invalid("pinned generation digest mismatch"));
     }
@@ -1780,7 +2022,10 @@ pub(crate) fn read_column(
     let size = usize::try_from(reference.bytes)
         .map_err(|_| invalid("column payload length exceeds address space"))?;
     if size > budget {
-        return Err(io::Error::other("column payload exceeds read budget"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "column payload exceeds budget",
+        ));
     }
     let key = column_key(tenant, table, block, reference.column_id);
     // The small location record may be larger than a tiny MCOL payload.
@@ -1803,6 +2048,60 @@ pub(crate) fn read_column(
     Ok(payload)
 }
 
+/// Bound and charge location metadata as well as the encoded payload.
+pub(crate) fn read_column_accounted(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    reference: &ColumnRef,
+    budget: usize,
+) -> Result<(Vec<u8>, usize)> {
+    let exhausted = || io::Error::new(io::ErrorKind::InvalidInput, "column payload exceeds budget");
+    if reference.bytes > budget as u64 {
+        return Err(exhausted());
+    }
+    let get = |key: Vec<u8>, limit| {
+        view.column_get_bounded(key, limit).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData
+                && error.to_string() == "column engine value exceeds read bound"
+            {
+                exhausted()
+            } else {
+                error
+            }
+        })
+    };
+    let bytes = get(
+        column_key(tenant, table, block, reference.column_id),
+        budget,
+    )?
+    .ok_or_else(|| invalid("missing published column location"))?;
+    let marker = get(object_block_key(tenant, table, block), budget - bytes.len())?;
+    let marker_len = marker.as_ref().map_or(0, Vec::len);
+    let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
+    let (payload, overhead) = match location {
+        None => (check_payload(Some(bytes), reference)?, marker_len),
+        Some(location) => {
+            let overhead = bytes.len() + marker_len;
+            if reference.bytes > (budget - overhead) as u64 {
+                return Err(exhausted());
+            }
+            let (payload, directory_used) =
+                read_object_column_accounted(view, &location, reference, budget - overhead)?;
+            (payload, overhead + directory_used)
+        }
+    };
+    if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
+        let format = view.open_table(crate::storage::FORMAT)?;
+        let version = format.get("version")?.map_or(1, |v| v.value());
+        if version < COMPRESSED_MCOL_FORMAT_VERSION {
+            return Err(invalid("compressed MCOL requires database format 87"));
+        }
+    }
+    Ok((payload, overhead))
+}
+
 fn read_object_column(
     view: &ReadTransaction,
     location: &ObjectLocation,
@@ -1820,6 +2119,26 @@ fn read_object_column(
         directory_index: location.directory_index,
     };
     check_payload(Some(objects.read(&range, budget)?), reference)
+}
+
+fn read_object_column_accounted(
+    view: &ReadTransaction,
+    location: &ObjectLocation,
+    reference: &ColumnRef,
+    budget: usize,
+) -> Result<(Vec<u8>, usize)> {
+    let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
+    let range = super::column_objects::ObjectRange {
+        object_id: location.object_id,
+        block_id: location.block_id,
+        column_id: location.column_id,
+        offset: location.offset,
+        len: location.len,
+        checksum: location.checksum,
+        directory_index: location.directory_index,
+    };
+    let (payload, used) = objects.read_accounted(&range, budget)?;
+    Ok((check_payload(Some(payload), reference)?, used))
 }
 
 /// Validate every persistent SQL relation against the same pre-start snapshot.
@@ -1924,9 +2243,11 @@ pub(crate) fn inspect_table(
 
 // Root mutations acquire this same key. D must also synchronize active view
 // registration and any GC watermark advance with this lock before deletion.
+const TABLE_RETENTION: u8 = 2;
+
 fn retention_key(tenant: u64, table: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
-    key.push(2);
+    key.push(TABLE_RETENTION);
     key
 }
 fn retirement_key(tenant: u64, table: u64, task: u64) -> Vec<u8> {
@@ -2282,44 +2603,103 @@ fn validate_overlay_slot(
     table: u64,
     overlay: &FrozenOverlay,
 ) -> Result<()> {
-    let mut pages = catalog.block_pages();
-    loop {
-        let blocks = pages.next_page(128)?;
-        if blocks.is_empty() {
-            return Err(invalid("frozen overlay block missing"));
+    validate_overlay_slot_checked(
+        view,
+        catalog,
+        tenant,
+        table,
+        overlay,
+        || Ok(()),
+        usize::MAX,
+        &std::cell::Cell::new(0),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_overlay_slot_checked(
+    view: &ReadTransaction,
+    catalog: &CatalogSnapshot<'_>,
+    tenant: u64,
+    table: u64,
+    overlay: &FrozenOverlay,
+    check: impl Fn() -> Result<()>,
+    budget: usize,
+    used: &std::cell::Cell<usize>,
+) -> Result<()> {
+    check()?;
+    let key = block_key(tenant, table, catalog.generation, overlay.block_id);
+    let bytes = budgeted_get(view, &key, budget, used)?
+        .ok_or_else(|| invalid("frozen overlay block missing"))?;
+    let block = decode_block(&bytes)?;
+    let mut schemas = BTreeMap::new();
+    if block.schema_version != catalog.schema.version {
+        check()?;
+        let bytes = budgeted_get(
+            view,
+            &schema_key(tenant, table, block.schema_version),
+            budget,
+            used,
+        )?
+        .ok_or_else(|| invalid("missing block schema"))?;
+        let schema: SchemaVersion = decode(&bytes)?;
+        schema.validate()?;
+        if schema.version != block.schema_version {
+            return Err(invalid("schema reference mismatch"));
         }
-        for block in blocks {
-            if block.block_id != overlay.block_id {
-                continue;
-            }
-            let reference = block
-                .columns
-                .iter()
-                .find(|column| column.column_id == super::column_format::ROW_ID_COLUMN)
-                .ok_or_else(|| invalid("missing hidden row ID column"))?;
-            let bytes = read_column(
-                view,
-                tenant,
-                table,
-                block.block_id,
-                reference,
-                crate::types::MAX_SCAN,
-            )?;
-            let actual = super::column_format::decode_column_cell_at(
-                &crate::types::Kind::Uint64,
-                block.schema_version,
-                &bytes,
-                block.rows,
-                overlay.offset,
-                crate::types::MAX_SCAN,
-            )
-            .map_err(|error| invalid(format!("{error:?}")))?;
-            if actual != crate::types::Cell::UInt(overlay.row_id) {
-                return Err(invalid("frozen overlay row ID mismatch"));
-            }
-            return Ok(());
-        }
+        schemas.insert(block.schema_version, schema);
     }
+    let block = catalog.decode_validated_block(overlay.block_id, &bytes, &mut schemas)?;
+    check()?;
+    let reference = block
+        .columns
+        .iter()
+        .find(|column| column.column_id == super::column_format::ROW_ID_COLUMN)
+        .ok_or_else(|| invalid("missing hidden row ID column"))?;
+    let (bytes, overhead) = read_column_accounted(
+        view,
+        tenant,
+        table,
+        block.block_id,
+        reference,
+        budget.saturating_sub(used.get()),
+    )
+    .map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidInput
+            && error.to_string().contains("exceeds budget")
+        {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        } else {
+            error
+        }
+    })?;
+    used.set(used.get() + bytes.len() + overhead);
+    let actual = super::column_format::decode_column_cell_at(
+        &crate::types::Kind::Uint64,
+        block.schema_version,
+        &bytes,
+        block.rows,
+        overlay.offset,
+        budget.saturating_sub(used.get()),
+    )
+    .map_err(|error| {
+        if error.code == 1037 {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        } else {
+            invalid(format!("{error:?}"))
+        }
+    })?;
+    if bytes.len() >= 32 && bytes[9] != 0 {
+        let decoded = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+        used.set(used.get() + decoded);
+    }
+    if actual != crate::types::Cell::UInt(overlay.row_id) {
+        return Err(invalid("frozen overlay row ID mismatch"));
+    }
+    Ok(())
 }
 
 pub(crate) fn visit_frozen(
@@ -2349,26 +2729,99 @@ pub(crate) fn visit_frozen_snapshot(
     table: u64,
     snapshot: u64,
     row_fn: impl FnMut(FrozenRow) -> Result<()>,
+    overlay_fn: impl FnMut(FrozenOverlay) -> Result<()>,
+) -> Result<()> {
+    visit_frozen_snapshot_checked(
+        view,
+        tenant,
+        table,
+        snapshot,
+        || Ok(()),
+        usize::MAX,
+        &mut 0,
+        row_fn,
+        overlay_fn,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_frozen_snapshot_checked(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    check: impl Fn() -> Result<()>,
+    budget: usize,
+    used: &mut usize,
+    row_fn: impl FnMut(FrozenRow) -> Result<()>,
     mut overlay_fn: impl FnMut(FrozenOverlay) -> Result<()>,
 ) -> Result<()> {
-    let retention = retention_snapshot(view, tenant, table)?;
+    check()?;
+    let spent = std::cell::Cell::new(*used);
+    let get = |key: &[u8]| {
+        check()?;
+        budgeted_get(view, key, budget, &spent)
+    };
+    let retention = match get(&retention_key(tenant, table))? {
+        Some(bytes) => decode(&bytes)?,
+        None => Retention::default(),
+    };
     let root = retention
         .named
         .get(&snapshot)
         .ok_or_else(|| invalid("missing named snapshot root"))?;
-    verify_frozen_summary(|key| view.column_get(key), tenant, table, snapshot, root)?;
-    visit_frozen_with(
-        |key| view.column_get(key),
+    verify_frozen_summary(get, tenant, table, snapshot, root)?;
+    let result = visit_frozen_with(get, tenant, table, snapshot, row_fn, |overlay| {
+        check()?;
+        let catalog = catalog_snapshot_at_checked(view, tenant, table, &root.pinned, get)?;
+        validate_overlay_slot_checked(
+            view, &catalog, tenant, table, &overlay, &check, budget, &spent,
+        )?;
+        overlay_fn(overlay)
+    });
+    *used = spent.get();
+    result
+}
+
+// The same RocksDB snapshot was already checked by load_pinned_catalog_checked.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_verified_frozen_snapshot(
+    reader: NamedSnapshotRead<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    catalog: &CatalogSnapshot<'_>,
+    check: impl Fn() -> Result<()>,
+    budget: usize,
+    used: &mut usize,
+    row_fn: impl FnMut(FrozenRow) -> Result<()>,
+) -> Result<()> {
+    let spent = std::cell::Cell::new(*used);
+    let result = visit_frozen_with(
+        |key| {
+            check()?;
+            reader.get(key, budget, &spent)
+        },
         tenant,
         table,
         snapshot,
         row_fn,
         |overlay| {
-            let catalog = catalog_snapshot_at(view, tenant, table, &root.pinned)?;
-            validate_overlay_slot(view, &catalog, tenant, table, &overlay)?;
-            overlay_fn(overlay)
+            check()?;
+            validate_overlay_slot_checked(
+                reader.snapshot(),
+                catalog,
+                tenant,
+                table,
+                &overlay,
+                &check,
+                budget,
+                &spent,
+            )
         },
-    )
+    );
+    *used = spent.get();
+    result
 }
 
 fn frozen_summary(
@@ -2606,6 +3059,76 @@ fn lock_retention(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<Rete
         None => Ok(Retention::default()),
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PositionBeforeNeed {
+    None,
+    Required { legacy_named_root: bool },
+}
+
+pub(crate) fn has_older_pin_for_version(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    begin_seq: u64,
+    next_gen: u64,
+) -> Result<PositionBeforeNeed> {
+    let retention = lock_retention(tx, tenant, table)?;
+    let count = retention
+        .roots
+        .values()
+        .filter(|root| root.kind == RootKind::NamedSnapshot)
+        .count();
+    if count > retention.named.len() {
+        return Ok(PositionBeforeNeed::Required {
+            legacy_named_root: true,
+        });
+    }
+    if count != retention.named.len()
+        || retention.named.iter().any(|(id, root)| {
+            retention
+                .roots
+                .get(&root_key(RootKind::NamedSnapshot, &id.to_string()))
+                != Some(&RetentionRoot {
+                    kind: RootKind::NamedSnapshot,
+                    read_seq: root.read_seq,
+                })
+        })
+    {
+        return Err(invalid("unmatched named snapshot root"));
+    }
+    let needed = retention
+        .roots
+        .values()
+        .any(|root| root.kind != RootKind::NamedSnapshot)
+        || retention
+            .named
+            .values()
+            .any(|root| root.read_seq >= begin_seq && root.pinned.generation < next_gen);
+    Ok(if needed {
+        PositionBeforeNeed::Required {
+            legacy_named_root: false,
+        }
+    } else {
+        PositionBeforeNeed::None
+    })
+}
+
+pub(crate) fn put_position_before(
+    tx: &WriteTransaction,
+    key: Vec<u8>,
+    position: Position,
+    legacy_named_root: bool,
+) -> Result<()> {
+    let encoded = encode_position_before(&key, position)?;
+    if tx.column_lock(&key)?.is_some_and(|old| old != encoded) {
+        return Err(invalid("position before already differs"));
+    }
+    if !legacy_named_root {
+        upgrade_snapshot_format(tx)?;
+    }
+    tx.column_put(key, encoded)
+}
 /// Atomically bind a durable protection to a logical version. A reused name
 /// is idempotent only when its complete root is identical.
 pub(crate) fn retain(
@@ -2772,6 +3295,169 @@ pub(crate) fn retention_snapshot(
     }
 }
 
+pub(crate) fn named_root_snapshot(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+) -> Result<NamedSnapshotRoot> {
+    retention_snapshot(view, tenant, table)?
+        .named
+        .remove(&snapshot)
+        .ok_or_else(|| invalid("missing named snapshot root"))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NamedSnapshotRead<'a> {
+    Committed(&'a ReadTransaction),
+    Staged {
+        writer: &'a WriteTransaction,
+        new_table: bool,
+    },
+}
+
+impl<'a> NamedSnapshotRead<'a> {
+    pub(crate) fn snapshot(self) -> &'a ReadTransaction {
+        match self {
+            Self::Committed(snapshot) => snapshot,
+            Self::Staged { writer, .. } => writer.column_read_snapshot(),
+        }
+    }
+
+    fn get(
+        self,
+        key: &[u8],
+        budget: usize,
+        used: &std::cell::Cell<usize>,
+    ) -> Result<Option<Vec<u8>>> {
+        use super::column_format::{
+            TABLE_FROZEN_OVERLAY, TABLE_FROZEN_ROW, TABLE_PINNED_GENERATION,
+        };
+        if let Self::Staged { writer, new_table } = self
+            && (new_table
+                || key.get(1).copied() == Some(KeyKind::Table as u8)
+                    && matches!(
+                        key.get(18).copied(),
+                        Some(
+                            TABLE_RETENTION
+                                | TABLE_PINNED_GENERATION
+                                | TABLE_FROZEN_ROW
+                                | TABLE_FROZEN_OVERLAY
+                        )
+                    ))
+        {
+            return charge_read(key, budget, used, |limit| {
+                writer.column_get_bounded(key, limit)
+            });
+        }
+        budgeted_get(self.snapshot(), key, budget, used)
+    }
+}
+
+pub(crate) fn staged_named_snapshot_read<'a>(
+    writer: &'a WriteTransaction,
+    tenant: u64,
+    table: u64,
+) -> Result<NamedSnapshotRead<'a>> {
+    writer.require_column_exclusive()?;
+    let new_table = !has_catalog(writer.column_read_snapshot(), tenant, table)?;
+    if new_table && !writer.is_new_column_table(tenant, table) {
+        return Err(invalid("missing committed snapshot table identity"));
+    }
+    Ok(NamedSnapshotRead::Staged { writer, new_table })
+}
+
+pub(crate) fn load_pinned_catalog<'a>(
+    view: &'a ReadTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+) -> Result<(u64, CatalogSnapshot<'a>)> {
+    load_pinned_catalog_checked(
+        NamedSnapshotRead::Committed(view),
+        tenant,
+        table,
+        snapshot,
+        || Ok(()),
+        usize::MAX,
+        &mut 0,
+    )
+}
+
+pub(crate) fn load_pinned_catalog_checked<'a>(
+    reader: NamedSnapshotRead<'a>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    check: impl Fn() -> Result<()>,
+    budget: usize,
+    used: &mut usize,
+) -> Result<(u64, CatalogSnapshot<'a>)> {
+    check()?;
+    let spent = std::cell::Cell::new(*used);
+    let get = |key: &[u8]| {
+        check()?;
+        reader.get(key, budget, &spent)
+    };
+    let view = reader.snapshot();
+    let retention = match get(&retention_key(tenant, table))? {
+        Some(bytes) => decode(&bytes)?,
+        None => Retention::default(),
+    };
+    let root = retention
+        .named
+        .get(&snapshot)
+        .ok_or_else(|| invalid("missing named snapshot root"))?;
+    if snapshot == 0
+        || root.read_seq < retention.floor
+        || retention
+            .roots
+            .get(&root_key(RootKind::NamedSnapshot, &snapshot.to_string()))
+            != Some(&RetentionRoot {
+                kind: RootKind::NamedSnapshot,
+                read_seq: root.read_seq,
+            })
+    {
+        return Err(invalid("named root mismatch"));
+    }
+    let watermark = match super::column_mvcc::gc_watermark(view)? {
+        Some(watermark) => watermark,
+        None if matches!(
+            reader,
+            NamedSnapshotRead::Staged {
+                new_table: true,
+                ..
+            }
+        ) =>
+        {
+            0
+        }
+        None => return Err(invalid("missing column watermark")),
+    };
+    if root.read_seq > watermark
+        || matches!(reader, NamedSnapshotRead::Staged { .. }) && root.read_seq != watermark
+    {
+        return Err(invalid("named root exceeds watermark"));
+    }
+    verify_frozen_summary(get, tenant, table, snapshot, root)?;
+    check()?;
+    let catalog = catalog_snapshot_at_checked(view, tenant, table, &root.pinned, get)?;
+    if matches!(
+        reader,
+        NamedSnapshotRead::Staged {
+            new_table: true,
+            ..
+        }
+    ) && (catalog.generation != 0 || catalog.block_count != 0)
+    {
+        return Err(invalid(
+            "new snapshot table must have an empty committed baseline",
+        ));
+    }
+    *used = spent.get();
+    Ok((root.read_seq, catalog))
+}
+
 /// Check committed roots before any maintenance is allowed to run.
 pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
     for (tenant, table) in gc_tables(view)? {
@@ -2861,13 +3547,50 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
                 }
                 validate_overlay_slot(view, &catalog, tenant, table, &overlay)?;
             }
+            let mut prefix = table_prefix(KeyKind::Table, tenant, table);
+            prefix.push(super::column_format::TABLE_POSITION_BEFORE);
+            let mut start = prefix.clone();
+            let mut selected = BTreeSet::new();
+            loop {
+                let page: Vec<_> = view
+                    .column_page(&prefix, &start, 128)?
+                    .collect::<Result<_>>()?;
+                if page.is_empty() {
+                    break;
+                }
+                for (key, value) in &page {
+                    let (_, _, row, seq, generation) =
+                        super::column_format::parse_position_before_key(key)
+                            .ok_or_else(|| invalid("invalid position before key"))?;
+                    let position = decode_position_before(key, value)?;
+                    if seq <= root.read_seq
+                        && generation > root.pinned.generation
+                        && selected.insert((row, seq))
+                        && let Position::Block { block, offset } = position
+                        && !block_rows.get(&block).is_some_and(|rows| offset < *rows)
+                    {
+                        return Err(invalid("position before outside pinned blocks"));
+                    }
+                }
+                start = page.last().unwrap().0.to_vec();
+                start.push(0);
+            }
         }
         let mut prefix = table_prefix(KeyKind::Table, tenant, table);
         prefix.push(super::column_format::TABLE_POSITION_BEFORE);
-        if let Some((key, _)) = view.column_page(&prefix, &prefix, 1)?.next().transpose()? {
-            super::column_format::parse_position_before_key(&key)
-                .ok_or_else(|| invalid("invalid position before key"))?;
-            return Err(invalid("position before records are not supported"));
+        let mut start = prefix.clone();
+        loop {
+            let page: Vec<_> = view
+                .column_page(&prefix, &start, 128)?
+                .collect::<Result<_>>()?;
+            if page.is_empty() {
+                break;
+            }
+            for (key, value) in &page {
+                decode_position_before(key, value)?;
+            }
+            start = page.last().unwrap().0.to_vec();
+            start.push(0);
         }
         let mut prefix = table_prefix(KeyKind::Table, tenant, table);
         prefix.push(super::column_format::TABLE_PINNED_GENERATION);
@@ -2956,6 +3679,22 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
                 start = key;
                 start.push(0);
             }
+        }
+    }
+    Ok(())
+}
+
+/// Enumerate named roots through the column catalog owner after its normal
+/// integrity inspection, so the SQL owner can verify membership both ways.
+pub(crate) fn visit_named_roots(
+    view: &ReadTransaction,
+    mut visit: impl FnMut(u64, u64, u64, &NamedSnapshotRoot, &SchemaVersion) -> Result<()>,
+) -> Result<()> {
+    for (tenant, table) in gc_tables(view)? {
+        let retention = retention_snapshot(view, tenant, table)?;
+        for (id, root) in &retention.named {
+            let pinned = catalog_snapshot_at(view, tenant, table, &root.pinned)?;
+            visit(tenant, table, *id, root, &pinned.schema)?;
         }
     }
     Ok(())
@@ -4491,6 +5230,41 @@ mod tests {
     }
 
     #[test]
+    fn frozen_row_is_bounded_before_decoding() {
+        let root = TestDir::new();
+        let db = root.open();
+        let tx = db.begin_write().unwrap();
+        write_frozen_row(
+            &tx,
+            1,
+            2,
+            7,
+            FrozenRow {
+                row_id: 3,
+                sort_key: vec![9],
+                row: Some(vec![crate::types::Cell::Text("x".repeat(100_000))]),
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        for budget in [1, 10_000] {
+            let used = std::cell::Cell::new(0);
+            let error = visit_frozen_with(
+                |key| budgeted_get(&view, key, budget, &used),
+                1,
+                2,
+                7,
+                |_| panic!("oversized row decoded"),
+                |_| panic!("unexpected overlay"),
+            )
+            .unwrap_err();
+            assert_eq!(crate::types::storage(error).code, 1037);
+            assert!(used.get() <= budget);
+        }
+    }
+
+    #[test]
     fn frozen_delta_is_transactional_and_clearable() {
         let root = TestDir::new();
         let db = root.open();
@@ -5113,10 +5887,16 @@ mod tests {
     }
 
     #[test]
-    fn v88_open_rejects_missing_segments_and_corrupt_roots() {
+    fn v88_column_inspection_rejects_missing_segments_and_corrupt_roots() {
         let root = TestDir::new();
         drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
         let store = root.0.join(crate::storage::DATABASE_FILE);
+        // This physical fixture has no SQL snapshot catalog. The engine also
+        // checks the correspondence between physical roots and SQL members.
+        let inspect_roots = || {
+            let db = Database::builder().create(&store).unwrap();
+            inspect_named_roots(&db.begin_read().unwrap())
+        };
         let saved_segment;
         let saved_retention;
         let saved_row;
@@ -5201,7 +5981,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
-        drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
+        inspect_roots().unwrap();
         {
             let db = Database::builder().create(&store).unwrap();
             let tx = db.begin_write().unwrap();
@@ -5209,7 +5989,7 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         }
-        assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+        assert!(inspect_roots().is_err());
         {
             let db = Database::builder().create(&store).unwrap();
             let tx = db.begin_write().unwrap();
@@ -5224,7 +6004,7 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
         }
-        assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+        assert!(inspect_roots().is_err());
         {
             let db = Database::builder().create(&store).unwrap();
             let tx = db.begin_write().unwrap();
@@ -5239,14 +6019,14 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         }
-        assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+        assert!(inspect_roots().is_err());
         {
             let db = Database::builder().create(&store).unwrap();
             let tx = db.begin_write().unwrap();
             tx.column_delete(retention_key(1, 2)).unwrap();
             tx.commit().unwrap();
         }
-        assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+        assert!(inspect_roots().is_err());
     }
 
     #[test]
@@ -6520,7 +7300,12 @@ mod tests {
             [0, 42]
         );
         assert!(read_column(&snapshot, 1, 2, block.block_id, &block.columns[2], 2).is_err());
-        assert!(read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 1).is_err());
+        assert_eq!(
+            read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
     #[test]
     fn durable_roots_and_retirement_are_atomic_and_idempotent() {

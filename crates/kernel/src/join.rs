@@ -7341,6 +7341,11 @@ fn select_impl(
             )
         } else {
             let name = table_name(crate::sql::relation(table)?, context.database)?;
+            if uses_fulltext && view.is_snapshot_relation(&name) {
+                return Err(Error::unsupported(
+                    "full-text searches on historical relations are not implemented",
+                ));
+            }
             let source_schema = view.schema(&name)?;
             crate::sql::validate_index_hints(table, &source_schema)?;
             let stored_view = source_schema.view && view.virtual_system_table(&name)?.is_none();
@@ -7393,7 +7398,8 @@ fn select_impl(
         let row_key = matches!(input, Input::Stored(_, true));
         let primary = match &input {
             Input::Stored(name, false)
-                if view.temporary(name)?.is_none()
+                if !view.is_snapshot_relation(name)
+                    && view.temporary(name)?.is_none()
                     && view.virtual_system_table(name)?.is_none() =>
             {
                 source_schema.primary.clone()

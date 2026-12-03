@@ -633,6 +633,33 @@ pub(super) fn may_create(
     if yes { Ok(()) } else { Err(denied()) }
 }
 
+pub(super) fn authorize_snapshot_select(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    scope: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let roles = std::iter::once(identity.role_id).chain(
+        inherited(view, identity, cancel)?
+            .into_iter()
+            .map(|(role, _)| role),
+    );
+    for role in roles {
+        check_cancel(cancel)?;
+        if crate::table_privileges::allows(
+            view,
+            identity.tenant,
+            scope,
+            role,
+            crate::table_privileges::SELECT,
+        )? || crate::ownership::owns_table(view, identity.tenant, scope, role)?
+        {
+            return Ok(());
+        }
+    }
+    Err(denied())
+}
+
 /// MO also permits reading a supported single-source view when the active role
 /// owns, or holds ALL on, its ultimate base table. Ordinary SELECT is not enough.
 fn view_base_owner_or_all(

@@ -7,6 +7,34 @@ use std::ops::RangeInclusive;
 
 const PREFIX: &[u8] = b"\x05column/";
 
+#[cfg(test)]
+thread_local! {
+    static COPY_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static HOT_KEY_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn column_hot_key_trace(reset: bool) -> usize {
+    HOT_KEY_TRACE.with(|trace| {
+        let value = trace.get();
+        if reset {
+            trace.set(0);
+        }
+        value
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn column_copy_trace(reset: bool) -> (usize, usize) {
+    COPY_TRACE.with(|trace| {
+        let value = trace.get();
+        if reset {
+            trace.set((0, 0));
+        }
+        value
+    })
+}
+
 impl super::Database {
     /// Only the SQL spill namespace is ownerless after a process restart.
     pub(crate) fn reclaim_sql_private_fragments(&self) -> Result<()> {
@@ -63,7 +91,26 @@ pub(super) fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
             "invalid v1 column engine key",
         ));
     }
+    #[cfg(test)]
+    if logical.starts_with(&[1, 4]) {
+        HOT_KEY_TRACE.with(|trace| trace.set(trace.get() + 1));
+    }
     Ok([PREFIX, logical].concat())
+}
+
+fn copy_column_value(value: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    if value.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "column engine value exceeds read bound",
+        ));
+    }
+    #[cfg(test)]
+    COPY_TRACE.with(|trace| {
+        let (keys, values) = trace.get();
+        trace.set((keys, values + 1));
+    });
+    Ok(value.to_vec())
 }
 
 impl ReadTransaction {
@@ -122,8 +169,22 @@ impl ReadTransaction {
         self.scan_borrowed_record(&key, read)
     }
 
+    /// Bytes allocated for the physical form of a logical column key.
+    pub(crate) fn column_physical_key_bytes(key: &[u8]) -> Option<usize> {
+        PREFIX.len().checked_add(key.len())
+    }
+
     /// Find the first logical key at or after `from` without copying its value.
     pub(crate) fn column_next_key(&self, prefix: &[u8], from: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.column_next_key_bounded(prefix, from, usize::MAX)
+    }
+
+    pub(crate) fn column_next_key_bounded(
+        &self,
+        prefix: &[u8],
+        from: &[u8],
+        max_len: usize,
+    ) -> Result<Option<Vec<u8>>> {
         if !from.starts_with(prefix) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -135,10 +196,22 @@ impl ReadTransaction {
         let mut iter = self.snapshot.raw_iterator();
         iter.seek(first);
         iter.status().map_err(io::Error::other)?;
-        Ok(iter
-            .key()
-            .filter(|key| key.starts_with(&physical_prefix))
-            .map(|key| key[PREFIX.len()..].to_vec()))
+        let Some(key) = iter.key().filter(|key| key.starts_with(&physical_prefix)) else {
+            return Ok(None);
+        };
+        let logical = &key[PREFIX.len()..];
+        if logical.len() > max_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "column engine key exceeds read bound",
+            ));
+        }
+        #[cfg(test)]
+        COPY_TRACE.with(|trace| {
+            let (keys, values) = trace.get();
+            trace.set((keys + 1, values));
+        });
+        Ok(Some(logical.to_vec()))
     }
 
     pub(crate) fn column_get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
@@ -179,15 +252,7 @@ impl ReadTransaction {
         self.snapshot
             .get_pinned(key)
             .map_err(io::Error::other)?
-            .map(|value| {
-                if value.len() > max_bytes {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "column engine value exceeds read bound",
-                    ));
-                }
-                Ok(value.to_vec())
-            })
+            .map(|value| copy_column_value(&value, max_bytes))
             .transpose()
     }
 
@@ -307,13 +372,25 @@ impl WriteTransaction {
     }
 
     pub(crate) fn column_get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
+        self.column_get_bounded(key, usize::MAX)
+    }
+
+    pub(crate) fn column_get_bounded(
+        &self,
+        key: impl AsRef<[u8]>,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let fetch = || {
+            self.tx
+                .get_pinned(physical_key(key.as_ref())?)
+                .map_err(io::Error::other)?
+                .map(|value| copy_column_value(&value, max_bytes))
+                .transpose()
+        };
         #[cfg(test)]
         if self.test_closed_access.get() {
             reject_private(key.as_ref())?;
-            return self
-                .tx
-                .get(physical_key(key.as_ref())?)
-                .map_err(io::Error::other);
+            return fetch();
         }
         // A writer can already own native keys. Waiting for the gate here
         // can prevent the publisher from acquiring one of those keys.
@@ -329,9 +406,7 @@ impl WriteTransaction {
             .visibility
             .try_read()
             .inspect_err(|_| self.poisoned.set(true))?;
-        self.tx
-            .get(physical_key(key.as_ref())?)
-            .map_err(io::Error::other)
+        fetch()
     }
 
     pub(crate) fn column_lock(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
@@ -391,16 +466,12 @@ impl WriteTransaction {
 
     pub(crate) fn column_put(&self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Result<()> {
         reject_private(key.as_ref())?;
-        self.tx
-            .put(physical_key(key.as_ref())?, value)
-            .map_err(io::Error::other)
+        self.physical_put(physical_key(key.as_ref())?, value)
     }
 
     pub(crate) fn column_delete(&self, key: impl AsRef<[u8]>) -> Result<()> {
         reject_private(key.as_ref())?;
-        self.tx
-            .delete(physical_key(key.as_ref())?)
-            .map_err(io::Error::other)
+        self.physical_delete(physical_key(key.as_ref())?)
     }
 }
 

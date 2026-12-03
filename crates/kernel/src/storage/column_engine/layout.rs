@@ -17,6 +17,25 @@ use std::{
 
 type Result<T> = io::Result<T>;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Coverage {
+    pub(crate) offset: u32,
+    pub(crate) row_id: u64,
+    pub(crate) begin_seq: u64,
+}
+
+pub(crate) struct DeltaRow {
+    pub(crate) row_id: u64,
+    pub(crate) begin_seq: u64,
+    pub(crate) row: Option<Row>,
+}
+
+#[derive(Default)]
+pub(crate) struct ScanInputs {
+    pub(crate) coverage: BTreeMap<u64, Vec<Coverage>>,
+    pub(crate) deltas: Vec<DeltaRow>,
+}
+
 /// A failed durable identity reservation may need reconciliation after reopen.
 #[derive(Debug)]
 pub(crate) struct ReservationFailure(String);
@@ -287,10 +306,304 @@ fn decode_hot(data: &[u8]) -> Result<HotRow> {
         row,
     })
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) enum Position {
-    Hot { key: Vec<u8> },
-    Block { block: u64, offset: u32 },
+pub(crate) use catalog::Position;
+
+#[allow(clippy::too_many_arguments)]
+fn stage_position_move(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    begin_seq: u64,
+    next_gen: u64,
+    previous: Position,
+    next: Position,
+) -> Result<()> {
+    if let catalog::PositionBeforeNeed::Required { legacy_named_root } =
+        catalog::has_older_pin_for_version(tx, tenant, table, begin_seq, next_gen)?
+    {
+        let key = format::position_before_key(tenant, table, row_id, begin_seq, next_gen);
+        catalog::put_position_before(tx, key, previous, legacy_named_root)?;
+    }
+    tx.column_put(
+        format::row_position_key(tenant, table, row_id, begin_seq),
+        encode(&next)?,
+    )
+}
+
+pub(crate) fn position_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    begin_seq: u64,
+    generation: u64,
+) -> Result<Option<Position>> {
+    if let Some(position) =
+        position_before_at(view, tenant, table, row_id, begin_seq, generation, None)?
+    {
+        return Ok(Some(position));
+    }
+    view.snapshot()
+        .column_get(format::row_position_key(tenant, table, row_id, begin_seq))?
+        .map(|bytes| decode(&bytes))
+        .transpose()
+}
+
+// Covers simultaneously live logical/physical lookup keys, including Vec
+// growth while appending the exclusive-seek byte. Both key formats are fixed
+// at 34 and 43 bytes; oversized keys are rejected before they are copied.
+const POSITION_KEY_SCRATCH: usize = 512;
+
+fn require_position_scratch(used: usize, budget: usize) -> Result<()> {
+    if budget
+        .checked_sub(used)
+        .is_none_or(|n| n < POSITION_KEY_SCRATCH)
+    {
+        return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+            "historical scan budget exceeded",
+        )));
+    }
+    Ok(())
+}
+
+fn position_checkpoint(
+    cancel: &std::sync::atomic::AtomicBool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<()> {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "query interrupted",
+        ));
+    }
+    if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+            "parallel scan stopped",
+        )));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn position_before_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    begin_seq: u64,
+    generation: u64,
+    mut bounded: Option<(
+        &std::sync::atomic::AtomicBool,
+        Option<&std::sync::atomic::AtomicBool>,
+        &mut usize,
+        usize,
+    )>,
+) -> Result<Option<Position>> {
+    if let Some((cancel, stop, used, budget)) = bounded.as_ref() {
+        position_checkpoint(cancel, *stop)?;
+        require_position_scratch(**used, *budget)?;
+    }
+    let lookup = format::position_before_key(tenant, table, row_id, begin_seq, 0);
+    let prefix = &lookup[..lookup.len() - 8];
+    let mut start = prefix.to_vec();
+    let mut selected = None;
+    let mut selected_charge = 0usize;
+    loop {
+        if let Some((cancel, stop, _, _)) = bounded.as_ref() {
+            position_checkpoint(cancel, *stop)?;
+        }
+        if let Some((_, _, used, budget)) = bounded.as_ref() {
+            require_position_scratch((**used).saturating_add(selected_charge), *budget)?;
+        }
+        let Some(key) = view
+            .snapshot()
+            .column_next_key_bounded(prefix, &start, 43)?
+        else {
+            break;
+        };
+        let value = if let Some((_, _, used, budget)) = bounded.as_mut() {
+            let value_budget = budget
+                .checked_sub(**used)
+                .and_then(|n| n.checked_sub(selected_charge))
+                .and_then(|n| n.checked_sub(POSITION_KEY_SCRATCH))
+                // Four lengths cover the encoded value and geometric old/new
+                // buffers, including parser scratch for malformed JSON. This
+                // is a per-record peak, not a cumulative retained charge.
+                .map(|remaining| remaining / 4)
+                .ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                })?;
+            view.snapshot()
+                .column_get_bounded(&key, value_budget)
+                .map_err(|e| {
+                    if e.kind() == io::ErrorKind::InvalidData {
+                        io::Error::other(crate::types::GenerationBudgetExceeded(
+                            "historical scan budget exceeded",
+                        ))
+                    } else {
+                        e
+                    }
+                })?
+                .ok_or_else(|| invalid("missing position before"))?
+        } else {
+            view.snapshot()
+                .column_get(&key)?
+                .ok_or_else(|| invalid("missing position before"))?
+        };
+        let (_, _, _, _, replacement) = format::parse_position_before_key(&key)
+            .ok_or_else(|| invalid("invalid position before key"))?;
+        let position = catalog::decode_position_before(&key, &value)?;
+        drop(value);
+        if replacement > generation && selected.is_none() {
+            selected_charge = match &position {
+                Position::Hot { key } => key.capacity(),
+                Position::Block { .. } => 0,
+            };
+            selected = Some(position);
+        }
+        start = key;
+        start.push(0);
+    }
+    if let Some((_, _, used, budget)) = bounded {
+        *used = used
+            .checked_add(selected_charge)
+            .filter(|n| *n <= budget)
+            .ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                ))
+            })?;
+    }
+    Ok(selected)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn for_each_hot_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    read_seq: u64,
+    generation: u64,
+    max_bytes: usize,
+    used: &mut usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+    mut emit: impl FnMut(HotRow, &mut usize) -> Result<bool>,
+) -> Result<()> {
+    if read_seq > view.read_seq {
+        return Err(invalid("historical sequence exceeds watermark"));
+    }
+    position_checkpoint(cancel, stop)?;
+    require_position_scratch(*used, max_bytes)?;
+    let prefix = format::table_prefix(format::KeyKind::RowPosition, tenant, table);
+    let mut start = prefix.clone();
+    let mut selected = None;
+    loop {
+        position_checkpoint(cancel, stop)?;
+        require_position_scratch(*used, max_bytes)?;
+        let Some(key) = view
+            .snapshot()
+            .column_next_key_bounded(&prefix, &start, 34)?
+        else {
+            break;
+        };
+        start = key.clone();
+        start.push(0);
+        let value_budget = max_bytes
+            .checked_sub(*used)
+            .and_then(|n| n.checked_sub(POSITION_KEY_SCRATCH))
+            .map(|remaining| remaining / 4)
+            .ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                ))
+            })?;
+        let value = view
+            .snapshot()
+            .column_get_bounded(&key, value_budget)
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                } else {
+                    e
+                }
+            })?
+            .ok_or_else(|| invalid("missing row position"))?;
+        // Position records and their before-images are scratch for this row.
+        // Keep them reserved while decoding and emitting, then retain only the
+        // allocation charged by the consumer for rows it actually keeps.
+        let value_charge = value.capacity();
+        let mut scratch_used = *used + POSITION_KEY_SCRATCH + value_charge;
+        {
+            let suffix = &key[prefix.len()..];
+            if suffix.len() != 16 {
+                return Err(invalid("invalid row position key"));
+            }
+            let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
+            let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
+            if id == 0 || seq == 0 {
+                return Err(invalid("invalid row position identity"));
+            }
+            if seq > read_seq || selected == Some(id) {
+                continue;
+            }
+            selected = Some(id);
+            let before = position_before_at(
+                view,
+                tenant,
+                table,
+                id,
+                seq,
+                generation,
+                Some((cancel, stop, &mut scratch_used, max_bytes)),
+            )?;
+            let position = match before {
+                Some(position) => position,
+                None => {
+                    let position: Position = decode(&value)?;
+                    if let Position::Hot { key } = &position {
+                        scratch_used += key.capacity();
+                    }
+                    position
+                }
+            };
+            drop(value);
+            scratch_used -= value_charge;
+            if let Position::Hot { key } = position {
+                let key_charge = key.capacity();
+                let remaining = max_bytes.checked_sub(scratch_used).ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                })?;
+                let (row, _) =
+                    read_hot_key_with_expansion(view, tenant, table, id, seq, key, remaining, 64)?;
+                scratch_used -= key_charge;
+                if row.row.is_some() {
+                    scratch_used = scratch_used
+                        .checked_add(row.sort_key.capacity())
+                        .filter(|used| *used <= max_bytes)
+                        .ok_or_else(|| {
+                            io::Error::other(crate::types::GenerationBudgetExceeded(
+                                "historical scan budget exceeded",
+                            ))
+                        })?;
+                    let before_emit = scratch_used;
+                    let keep_going = emit(row, &mut scratch_used)?;
+                    *used += scratch_used - before_emit;
+                    if !keep_going {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct BlockPosition {
@@ -307,6 +620,95 @@ struct Head {
 }
 
 pub(crate) use crate::rocks::ColumnRowMutation as RowMutation;
+
+/// Register the per-row locations required by non-indexed restored blocks.
+/// Only a new private table may receive these rows before publication.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_restored_cold_rows(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    block: u64,
+    first_row: u64,
+    rows: u32,
+    seq: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> crate::types::Result<()> {
+    if !tx.is_new_column_table(tenant, table)
+        || index != u64::MAX
+        || block == 0
+        || first_row == 0
+        || rows == 0
+        || seq == 0
+    {
+        return Err(crate::types::storage("invalid restored cold row identity"));
+    }
+    let tk = token_key(tenant, table);
+    let old_token = token(tx.column_lock(&tk).map_err(crate::types::storage)?)
+        .map_err(crate::types::storage)?;
+    let next_token = old_token
+        .checked_add(u64::from(rows))
+        .ok_or_else(|| crate::types::storage("layout token exhausted"))?;
+    for offset in 0..rows {
+        crate::types::check_cancel(cancel)?;
+        let row = first_row
+            .checked_add(u64::from(offset))
+            .ok_or_else(|| crate::types::storage("row identity exhausted"))?;
+        let sort_key = format::sort_key_field(&Kind::Uint64, &Cell::UInt(row))?;
+        let head = head_key(tenant, table, row);
+        let position = format::row_position_key(tenant, table, row, seq);
+        let primary = format::index_key(tenant, table, index, &sort_key, row, seq);
+        if tx
+            .column_get(&head)
+            .map_err(crate::types::storage)?
+            .is_some()
+            || tx
+                .column_get(&position)
+                .map_err(crate::types::storage)?
+                .is_some()
+            || tx
+                .column_get(&primary)
+                .map_err(crate::types::storage)?
+                .is_some()
+        {
+            return Err(crate::types::storage("restored cold row identity reused"));
+        }
+        tx.column_put(
+            head,
+            encode(&Head {
+                begin_seq: seq,
+                sort_key,
+                deleted: false,
+                blocks: vec![BlockPosition {
+                    block,
+                    offset,
+                    begin_seq: seq,
+                }],
+            })
+            .map_err(crate::types::storage)?,
+        )
+        .map_err(crate::types::storage)?;
+        tx.column_put(
+            position,
+            encode(&Position::Block { block, offset }).map_err(crate::types::storage)?,
+        )
+        .map_err(crate::types::storage)?;
+        tx.column_put(primary, [1]).map_err(crate::types::storage)?;
+    }
+    let marker = meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]);
+    if hot_index_enabled(
+        tx.column_get(&marker).map_err(crate::types::storage)?,
+        old_token,
+    )
+    .map_err(crate::types::storage)?
+    {
+        tx.column_put(marker, next_token.to_be_bytes())
+            .map_err(crate::types::storage)?;
+    }
+    tx.column_put(tk, next_token.to_be_bytes())
+        .map_err(crate::types::storage)
+}
 
 /// Call only inside `Publisher::publish_in` while holding the SQL row/key and
 /// constraint locks. expected=None means a never-used RowId, not a deleted row.
@@ -1285,6 +1687,19 @@ fn locate_block_indexed_row(
     let Some(cat) = catalog_if_present(view.snapshot(), tenant, table)? else {
         return Ok(None);
     };
+    locate_block_indexed_row_in(view, tenant, table, row_id, expected_seq, max_bytes, &cat)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn locate_block_indexed_row_in(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    expected_seq: Option<u64>,
+    max_bytes: usize,
+    cat: &catalog::CatalogSnapshot<'_>,
+) -> Result<Option<(catalog::BlockMeta, u32, u64)>> {
     if cat.block_indexed_count == 0 {
         return Ok(None);
     }
@@ -1455,6 +1870,29 @@ pub(crate) fn lookup_primary_index_only(
     max_items: usize,
     max_bytes: usize,
 ) -> Result<BTreeMap<u64, (u64, bool)>> {
+    lookup_primary_index_only_at(
+        view,
+        tenant,
+        table,
+        index,
+        key,
+        max_items,
+        max_bytes,
+        view.read_seq,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_primary_index_only_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    key: &[u8],
+    max_items: usize,
+    max_bytes: usize,
+    read_seq: u64,
+) -> Result<BTreeMap<u64, (u64, bool)>> {
     let mut prefix = format::table_prefix(format::KeyKind::Index, tenant, table);
     prefix.extend_from_slice(&index.to_be_bytes());
     prefix.extend_from_slice(key);
@@ -1466,11 +1904,214 @@ pub(crate) fn lookup_primary_index_only(
         }
         let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
         let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
-        if seq <= view.read_seq && latest.get(&id).is_none_or(|(s, _)| seq > *s) {
+        if seq <= read_seq && latest.get(&id).is_none_or(|(s, _)| seq > *s) {
             latest.insert(id, (seq, v[0] == 1));
         }
     }
     Ok(latest)
+}
+
+/// Lookup using the named root and its frozen private rows. A private result
+/// has no committed begin sequence; its payload belongs to the frozen root.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    index: u64,
+    key: &[u8],
+    primary: &[usize],
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<Option<(u64, Option<u64>)>> {
+    let (read_seq, cat) = catalog::load_pinned_catalog(view.snapshot(), tenant, table, snapshot)?;
+    let mut latest = lookup_primary_index_only_at(
+        view, tenant, table, index, key, max_items, max_bytes, read_seq,
+    )?;
+    let mut pages = cat.block_pages();
+    loop {
+        let blocks = pages.next_page(128)?;
+        if blocks.is_empty() {
+            break;
+        }
+        for block in blocks {
+            if !block.block_indexed {
+                continue;
+            }
+            let Some((offset, id, seq)) =
+                binary_search_block_indexed(view, tenant, table, &cat, &block, key, max_bytes)?
+            else {
+                continue;
+            };
+            if seq > read_seq {
+                continue;
+            }
+            let start = format::row_position_key(tenant, table, id, read_seq);
+            let prefix = &start[..start.len() - 8];
+            if let Some((k, _)) = view
+                .snapshot()
+                .column_page(prefix, &start, 1)?
+                .next()
+                .transpose()?
+            {
+                if k.len() != start.len() {
+                    return Err(invalid("invalid row position key"));
+                }
+                let current_seq = !u64::from_be_bytes(k[prefix.len()..].try_into().unwrap());
+                if current_seq > seq {
+                    continue;
+                }
+                if current_seq == seq
+                    && position_at(view, tenant, table, id, seq, cat.generation)?
+                        != Some(Position::Block {
+                            block: block.block_id,
+                            offset,
+                        })
+                {
+                    return Err(invalid("historical block row position mismatch"));
+                }
+            }
+            let start = format::overlay_key(tenant, table, block.block_id, offset, read_seq);
+            let prefix = &start[..start.len() - 8];
+            if let Some((k, value)) = view
+                .snapshot()
+                .column_page(prefix, &start, 1)?
+                .next()
+                .transpose()?
+            {
+                if k.len() != start.len()
+                    || value.len() != 8
+                    || u64::from_be_bytes(value.as_ref().try_into().unwrap()) != id
+                {
+                    return Err(invalid("invalid historical coverage"));
+                }
+                let overlay_seq = !u64::from_be_bytes(k[prefix.len()..].try_into().unwrap());
+                if overlay_seq > seq {
+                    continue;
+                }
+            }
+            if latest
+                .get(&id)
+                .is_none_or(|(index_seq, _)| *index_seq < seq)
+            {
+                latest.insert(id, (seq, true));
+            }
+        }
+    }
+    let mut private = BTreeMap::new();
+    let mut private_bytes = 0usize;
+    catalog::visit_frozen_snapshot(
+        view.snapshot(),
+        tenant,
+        table,
+        snapshot,
+        |row| {
+            let size = serde_json::to_vec(&row)
+                .map_err(|e| invalid(e.to_string()))?
+                .len();
+            private_bytes = private_bytes
+                .checked_add(size)
+                .ok_or_else(|| invalid("private lookup budget overflow"))?;
+            if private.len() >= max_items || private_bytes > max_bytes {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "private lookup budget exceeded",
+                )));
+            }
+            private.insert(row.row_id, row);
+            Ok(())
+        },
+        |_| Ok(()),
+    )?;
+    let mut found = None;
+    for (id, (seq, live)) in latest {
+        if !live || private.contains_key(&id) {
+            continue;
+        }
+        let start = format::row_position_key(tenant, table, id, read_seq);
+        let prefix = &start[..start.len() - 8];
+        if let Some((position_key, _)) = view
+            .snapshot()
+            .column_page(prefix, &start, 1)?
+            .next()
+            .transpose()?
+        {
+            if position_key.len() != start.len() {
+                return Err(invalid("invalid row position key"));
+            }
+            let latest_seq = !u64::from_be_bytes(position_key[prefix.len()..].try_into().unwrap());
+            if latest_seq > seq {
+                continue;
+            }
+        }
+        let Some(row) = read_version_projected_at(
+            view,
+            tenant,
+            table,
+            id,
+            seq,
+            max_bytes,
+            None,
+            Some((read_seq, &cat)),
+        )?
+        else {
+            continue;
+        };
+        let mut kinds = Vec::new();
+        let mut values = Vec::new();
+        for &column in primary {
+            kinds.push(
+                cat.schema
+                    .columns
+                    .get(column)
+                    .ok_or_else(|| invalid("invalid historical primary column"))?
+                    .field
+                    .kind
+                    .clone(),
+            );
+            values.push(
+                row.get(column)
+                    .ok_or_else(|| invalid("invalid historical row width"))?
+                    .clone(),
+            );
+        }
+        if format::sort_key(&kinds, &values).map_err(|e| invalid(e.message))? == key
+            && found.replace((id, Some(seq))).is_some()
+        {
+            return Err(invalid("multiple visible primary key owners"));
+        }
+    }
+    for (_, row) in private {
+        if let Some(values) = row.row {
+            let mut kinds = Vec::new();
+            let mut parts = Vec::new();
+            for &column in primary {
+                kinds.push(
+                    cat.schema
+                        .columns
+                        .get(column)
+                        .ok_or_else(|| invalid("invalid historical primary column"))?
+                        .field
+                        .kind
+                        .clone(),
+                );
+                parts.push(
+                    values
+                        .get(column)
+                        .ok_or_else(|| invalid("invalid historical row width"))?
+                        .clone(),
+                );
+            }
+            let actual = format::sort_key(&kinds, &parts).map_err(|e| invalid(e.message))?;
+            if actual != row.sort_key {
+                return Err(invalid("frozen row primary key mismatch"));
+            }
+            if actual == key && found.replace((row.row_id, None)).is_some() {
+                return Err(invalid("multiple visible primary key owners"));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Visible index entries for an exact, complete canonical key. SQL uniqueness
@@ -1658,9 +2299,39 @@ fn read_hot_key(
     key: Vec<u8>,
     budget: usize,
 ) -> Result<(HotRow, usize)> {
+    read_hot_key_with_expansion(view, tenant, table, row, seq, key, budget, 1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_hot_key_with_expansion(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row: u64,
+    seq: u64,
+    key: Vec<u8>,
+    budget: usize,
+    expansion: usize,
+) -> Result<(HotRow, usize)> {
+    // Historical scans hold the decoded logical key while Rocks constructs its
+    // physical namespace key. Reserve that allocation before entering Rocks.
+    let budget = if expansion > 1 {
+        budget
+            .checked_sub(
+                crate::rocks::ReadTransaction::column_physical_key_bytes(&key)
+                    .unwrap_or(usize::MAX),
+            )
+            .ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "hot row read budget exceeded",
+                ))
+            })?
+    } else {
+        budget
+    };
     let bytes = view
         .snapshot()
-        .column_get_bounded(&key, budget)
+        .column_get_bounded(&key, budget / expansion)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::InvalidData
                 && error.to_string() == "column engine value exceeds read bound"
@@ -1693,8 +2364,7 @@ pub(crate) fn scan_inputs(
     table: u64,
     max_items: usize,
     max_bytes: usize,
-) -> Result<super::column_engine_read::ScanInputs> {
-    use super::column_engine_read::{DeltaRow, ScanInputs};
+) -> Result<ScanInputs> {
     let indexed = hot_index_enabled(
         view.snapshot()
             .column_get(meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]))?,
@@ -1767,8 +2437,7 @@ pub(crate) fn scan_coverage(
     table: u64,
     max_items: usize,
     max_bytes: usize,
-) -> Result<super::column_engine_read::ScanInputs> {
-    use super::column_engine_read::ScanInputs;
+) -> Result<ScanInputs> {
     let mut inputs = ScanInputs::default();
     let prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
     for (key, bytes) in page_all(view, &prefix, max_items, max_bytes)? {
@@ -1957,6 +2626,95 @@ pub(crate) fn visit_hot_rows(
             })
         })
     })
+}
+
+pub(crate) fn scan_coverage_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    max_bytes: usize,
+    used: &mut usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ScanInputs> {
+    let mut inputs = ScanInputs::default();
+    let prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
+    let mut start = prefix.clone();
+    let mut count = 0usize;
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "query interrupted",
+            ));
+        }
+        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "parallel scan stopped",
+            )));
+        }
+        let Some(key) = view.snapshot().column_next_key(&prefix, &start)? else {
+            break;
+        };
+        count += 1;
+        let remaining = max_bytes
+            .checked_sub(*used)
+            .and_then(|n| n.checked_sub(key.len()))
+            .ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                ))
+            })?;
+        let bytes = view
+            .snapshot()
+            .column_get_bounded(&key, remaining)
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                } else {
+                    e
+                }
+            })?
+            .ok_or_else(|| invalid("missing coverage record"))?;
+        *used += key.len() + bytes.len();
+        if count > 100_000 {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            )));
+        }
+        let suffix = &key[prefix.len()..];
+        if suffix.len() != 20 || bytes.len() != 8 {
+            return Err(invalid("invalid coverage record"));
+        }
+        let block = u64::from_be_bytes(suffix[..8].try_into().unwrap());
+        let offset = u32::from_be_bytes(suffix[8..12].try_into().unwrap());
+        let seq = !u64::from_be_bytes(suffix[12..].try_into().unwrap());
+        let row_id = u64::from_be_bytes(bytes.as_slice().try_into().unwrap());
+        if seq <= view.read_seq {
+            *used = used
+                .checked_add(std::mem::size_of::<Coverage>())
+                .ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                })?;
+            if *used > max_bytes {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                )));
+            }
+            inputs.coverage.entry(block).or_default().push(Coverage {
+                offset,
+                row_id,
+                begin_seq: seq,
+            });
+        }
+        start = key;
+        start.push(0);
+    }
+    Ok(inputs)
 }
 
 pub(crate) struct SealCandidate {
@@ -2549,12 +3307,31 @@ impl SealCandidate {
                 begin_seq: row.begin_seq,
             });
             tx.column_put(hk, encode(&head)?)?;
-            tx.column_put(
-                format::row_position_key(self.tenant, self.table, row.row_id, row.begin_seq),
-                encode(&Position::Block {
+            let previous = Position::Hot {
+                key: format::row_key(
+                    self.tenant,
+                    self.table,
+                    &row.sort_key,
+                    row.row_id,
+                    row.begin_seq,
+                ),
+            };
+            let next_gen = self
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| invalid("layout generation exhausted"))?;
+            stage_position_move(
+                tx,
+                self.tenant,
+                self.table,
+                row.row_id,
+                row.begin_seq,
+                next_gen,
+                previous,
+                Position::Block {
                     block: self.meta.block_id,
                     offset,
-                })?,
+                },
             )?;
             if hot_index_enabled(
                 tx.column_get(meta_key(
@@ -3094,17 +3871,28 @@ pub(crate) fn publish_compact(
                     begin_seq: row.begin_seq,
                 });
                 tx.column_put(key, encode(&head)?)?;
-                tx.column_put(
-                    format::row_position_key(
-                        candidate.tenant,
-                        candidate.table,
-                        row.row_id,
-                        row.begin_seq,
-                    ),
-                    encode(&Position::Block {
+                let position_key = format::row_position_key(
+                    candidate.tenant,
+                    candidate.table,
+                    row.row_id,
+                    row.begin_seq,
+                );
+                let previous: Position = decode(
+                    &tx.column_get(position_key)?
+                        .ok_or_else(|| invalid("missing compact row position"))?,
+                )?;
+                stage_position_move(
+                    tx,
+                    candidate.tenant,
+                    candidate.table,
+                    row.row_id,
+                    row.begin_seq,
+                    next,
+                    previous,
+                    Position::Block {
                         block: meta.block_id,
                         offset,
-                    })?,
+                    },
                 )?;
             }
         }
@@ -3269,33 +4057,139 @@ pub(crate) fn read_version_projected(
     budget: usize,
     projection: Option<&[bool]>,
 ) -> Result<Option<Row>> {
+    read_version_projected_at(view, tenant, table, row_id, seq, budget, projection, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_version_projected_named(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    row_id: u64,
+    seq: Option<u64>,
+    budget: usize,
+    projection: Option<&[bool]>,
+) -> Result<Option<Row>> {
+    let (read_seq, cat) = catalog::load_pinned_catalog(view.snapshot(), tenant, table, snapshot)?;
+    let mut private = None;
+    catalog::visit_frozen_snapshot(
+        view.snapshot(),
+        tenant,
+        table,
+        snapshot,
+        |row| {
+            if row.row_id == row_id {
+                private = Some(row.row);
+            }
+            Ok(())
+        },
+        |_| Ok(()),
+    )?;
+    if let Some(row) = private {
+        if let Some(ref row) = row {
+            if row.len() != cat.schema.columns.len() {
+                return Err(invalid("invalid frozen row width"));
+            }
+            if serde_json::to_vec(row)
+                .map_err(|e| invalid(e.to_string()))?
+                .len()
+                > budget
+            {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "row read budget exceeded",
+                )));
+            }
+        }
+        return Ok(row.map(|mut row| {
+            if let Some(projection) = projection {
+                for (index, cell) in row.iter_mut().enumerate() {
+                    if !projection.get(index).copied().unwrap_or(true) {
+                        *cell = Cell::Null;
+                    }
+                }
+            }
+            row
+        }));
+    }
+    let seq = seq.ok_or_else(|| invalid("missing committed row sequence"))?;
+    read_version_projected_at(
+        view,
+        tenant,
+        table,
+        row_id,
+        seq,
+        budget,
+        projection,
+        Some((read_seq, &cat)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_version_projected_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    seq: u64,
+    budget: usize,
+    projection: Option<&[bool]>,
+    historical: Option<(u64, &catalog::CatalogSnapshot<'_>)>,
+) -> Result<Option<Row>> {
     if seq > view.read_seq {
         return Err(invalid("row version not visible to view"));
     }
-    let (meta, offset, cat) = if let Some(bytes) = view
-        .snapshot()
-        .column_get(format::row_position_key(tenant, table, row_id, seq))?
-    {
-        match decode::<Position>(&bytes)? {
-            Position::Hot { key } => {
-                return Ok(read_hot_key(view, tenant, table, row_id, seq, key, budget)?
-                    .0
-                    .row);
+    if historical.is_some_and(|(read_seq, _)| seq > read_seq || read_seq > view.read_seq) {
+        return Err(invalid("row version not visible to historical view"));
+    }
+    let pos = if let Some((_, cat)) = historical {
+        position_at(view, tenant, table, row_id, seq, cat.generation)?
+    } else {
+        view.snapshot()
+            .column_get(format::row_position_key(tenant, table, row_id, seq))?
+            .map(|bytes| decode::<Position>(&bytes))
+            .transpose()?
+    };
+    let pos = match pos {
+        Some(Position::Hot { key }) => {
+            let mut row = read_hot_key(view, tenant, table, row_id, seq, key, budget)?
+                .0
+                .row;
+            if historical.is_some()
+                && let (Some(row), Some(projection)) = (&mut row, projection)
+            {
+                for (index, cell) in row.iter_mut().enumerate() {
+                    if !projection.get(index).copied().unwrap_or(true) {
+                        *cell = Cell::Null;
+                    }
+                }
             }
+            return Ok(row);
+        }
+        other => other,
+    };
+    let owned_catalog;
+    let cat = if let Some((_, cat)) = historical {
+        cat
+    } else {
+        owned_catalog = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+        &owned_catalog
+    };
+    let (meta, offset) = if let Some(pos) = pos {
+        match pos {
+            Position::Hot { .. } => unreachable!(),
             Position::Block { block, offset } => {
-                let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
                 let meta = cat.block_by_id(block)?;
-                (meta, offset, cat)
+                (meta, offset)
             }
         }
     } else {
         let Some((meta, offset, _)) =
-            locate_block_indexed_row(view, tenant, table, row_id, Some(seq), budget)?
+            locate_block_indexed_row_in(view, tenant, table, row_id, Some(seq), budget, cat)?
         else {
             return Err(invalid("missing row position"));
         };
-        let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
-        (meta, offset, cat)
+        (meta, offset)
     };
     let block = meta.block_id;
     if offset >= meta.rows || meta.schema_version != cat.schema.version {
@@ -3905,6 +4799,72 @@ mod tests {
         seqs
     }
     #[test]
+    fn legacy_named_root_allows_seal_and_compact() {
+        for version in 84..=87 {
+            let dir = path(&format!("legacy-root-moves-{version}"));
+            {
+                let db = Database::builder().create(&dir).unwrap();
+                let publisher = mvcc::Publisher::open(&db).unwrap();
+                let tx = db.begin_write().unwrap();
+                tx.open_table(crate::storage::FORMAT)
+                    .unwrap()
+                    .insert("version", version)
+                    .unwrap();
+                tx.commit().unwrap();
+                let (_, cat) = schema();
+                committed(
+                    publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)),
+                );
+                make_small_blocks(&db, &publisher);
+                let seq = put(&db, 32, 5, None, 5, Some(50));
+                let tx = db.begin_write().unwrap();
+                assert_eq!(
+                    tx.open_table(crate::storage::FORMAT)
+                        .unwrap()
+                        .get("version")
+                        .unwrap()
+                        .unwrap()
+                        .value(),
+                    version
+                );
+                catalog::retain(
+                    &tx,
+                    1,
+                    2,
+                    "legacy",
+                    catalog::RetentionRoot {
+                        kind: catalog::RootKind::NamedSnapshot,
+                        read_seq: 0,
+                    },
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                let view = publisher.read_view().unwrap();
+                let candidate =
+                    prepare_seal(&view, 1, 2, 50, &[0], &[(5, seq)], compact_budget()).unwrap();
+                drop(view);
+                committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
+                let view = publisher.read_view().unwrap();
+                let candidate = prepare_compact(&view, 1, 2, 52, 2, compact_budget())
+                    .unwrap()
+                    .unwrap();
+                drop(view);
+                committed(publish_compact(db.begin_write().unwrap(), 53, candidate));
+                let tx = db.begin_read().unwrap();
+                assert_eq!(
+                    tx.open_table(crate::storage::FORMAT)
+                        .unwrap()
+                        .get("version")
+                        .unwrap()
+                        .unwrap()
+                        .value(),
+                    version
+                );
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    #[test]
     fn point_directory_get_is_constant_for_cold_blocks() {
         let dir = path("point-directory-get");
         {
@@ -4201,6 +5161,318 @@ mod tests {
                 )
             },
         ))
+    }
+
+    #[test]
+    fn historical_wide_hot_key_reserves_decode_and_physical_key() {
+        let dir = path("wide-position-budget");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let field: Field = serde_json::from_value(serde_json::json!({
+                "name":"id", "kind":{"Varbinary":32732}, "nullable":false
+            }))
+            .unwrap();
+            let cat = catalog::SchemaVersion::new(1, vec![field], vec![]).unwrap();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let cell = Cell::Binary(vec![1; 32732]);
+            let sort_key =
+                format::sort_key(&[Kind::Varbinary(32732)], std::slice::from_ref(&cell)).unwrap();
+            let tx = db.begin_write().unwrap();
+            let seq = committed(mvcc::Publisher::publish_in(tx, 2, None, None, |tx, seq| {
+                commit_row(
+                    tx,
+                    1,
+                    2,
+                    Some(7),
+                    seq,
+                    RowMutation {
+                        row_id: 1,
+                        expected: None,
+                        sort_key: sort_key.clone(),
+                        row: Some(vec![cell.clone()]),
+                    },
+                )
+            }));
+            let view = publisher.read_view().unwrap();
+            let read_seq = view.read_seq;
+            let generation = catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            let logical = format::row_key(1, 2, &sort_key, 1, seq);
+            assert_eq!(logical.len(), 32769);
+            let raw = view
+                .snapshot()
+                .column_get(format::row_position_key(1, 2, 1, seq))
+                .unwrap()
+                .unwrap();
+            let Position::Hot { key: decoded } = decode(&raw).unwrap() else {
+                panic!("expected hot")
+            };
+            assert_eq!(decoded.capacity(), 65536);
+            let cancel = AtomicBool::new(false);
+            let mut used = 0;
+            crate::rocks::column_copy_trace(true);
+            let error = for_each_hot_at(
+                &view,
+                1,
+                2,
+                read_seq,
+                generation,
+                POSITION_KEY_SCRATCH + 4 * raw.len() - 1,
+                &mut used,
+                &cancel,
+                None,
+                |_, _| panic!("unexpected row"),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
+            let physical =
+                crate::rocks::ReadTransaction::column_physical_key_bytes(&logical).unwrap();
+            crate::rocks::column_hot_key_trace(true);
+            let error =
+                read_hot_key_with_expansion(&view, 1, 2, 1, seq, logical.clone(), physical - 1, 64)
+                    .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_hot_key_trace(true), 0);
+            let mut seen = 0;
+            for_each_hot_at(
+                &view,
+                1,
+                2,
+                read_seq,
+                generation,
+                16 * 1024 * 1024,
+                &mut used,
+                &cancel,
+                None,
+                |row, scratch| {
+                    assert_eq!(*scratch, POSITION_KEY_SCRATCH + row.sort_key.capacity());
+                    assert_eq!(row.row, Some(vec![cell.clone()]));
+                    seen += 1;
+                    Ok(false)
+                },
+            )
+            .unwrap();
+            assert_eq!(seen, 1);
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            let pin = catalog::pin_generation(&tx, 1, 2, 77, read_seq).unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::NamedSnapshotRoot {
+                    read_seq,
+                    pinned: pin,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            let candidate =
+                prepare_seal(&view, 1, 2, 50, &[0], &[(1, seq)], compact_budget()).unwrap();
+            drop(view);
+            committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
+            let view = publisher.read_view().unwrap();
+            let before_key = format::position_before_key(1, 2, 1, seq, generation + 1);
+            let before = view.snapshot().column_get(&before_key).unwrap().unwrap();
+            let mut used = 0;
+            crate::rocks::column_copy_trace(true);
+            let error = position_before_at(
+                &view,
+                1,
+                2,
+                1,
+                seq,
+                generation,
+                Some((
+                    &cancel,
+                    None,
+                    &mut used,
+                    POSITION_KEY_SCRATCH + 4 * before.len() - 1,
+                )),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
+            let mut seen = 0;
+            for_each_hot_at(
+                &view,
+                1,
+                2,
+                read_seq,
+                generation,
+                16 * 1024 * 1024,
+                &mut used,
+                &cancel,
+                None,
+                |row, scratch| {
+                    assert_eq!(*scratch, POSITION_KEY_SCRATCH + row.sort_key.capacity());
+                    assert_eq!(row.row, Some(vec![cell.clone()]));
+                    seen += 1;
+                    Ok(false)
+                },
+            )
+            .unwrap();
+            assert_eq!(seen, 1);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn historical_position_copy_reserves_keys_and_decode_before_read() {
+        let dir = path("position-copy-budget");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let seq = put(&db, 2, 1, None, 1, Some(10));
+            let before_key = format::position_before_key(1, 2, 1, seq, 2);
+            let position = Position::Hot {
+                key: format::row_key(1, 2, &key(1), 1, seq),
+            };
+            let before = catalog::encode_position_before(&before_key, position).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.column_put(before_key, before.clone()).unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            let position_value = view
+                .snapshot()
+                .column_get(format::row_position_key(1, 2, 1, seq))
+                .unwrap()
+                .unwrap();
+            let cancel = AtomicBool::new(false);
+            crate::rocks::column_copy_trace(true);
+            let mut used = 0;
+            let budget = 34 + position_value.len();
+            assert!(budget < POSITION_KEY_SCRATCH);
+            let error = for_each_hot_at(
+                &view,
+                1,
+                2,
+                view.read_seq,
+                0,
+                budget,
+                &mut used,
+                &cancel,
+                None,
+                |_, _| panic!("unexpected row"),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (0, 0));
+
+            let budget = POSITION_KEY_SCRATCH + 2 * position_value.len() - 1;
+            let error = for_each_hot_at(
+                &view,
+                1,
+                2,
+                view.read_seq,
+                0,
+                budget,
+                &mut used,
+                &cancel,
+                None,
+                |_, _| panic!("unexpected row"),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
+
+            let cancelled = AtomicBool::new(true);
+            let error = for_each_hot_at(
+                &view,
+                1,
+                2,
+                view.read_seq,
+                0,
+                0,
+                &mut used,
+                &cancelled,
+                None,
+                |_, _| panic!("unexpected row"),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            let error = position_before_at(
+                &view,
+                1,
+                2,
+                1,
+                seq,
+                0,
+                Some((&cancelled, None, &mut used, 0)),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(crate::rocks::column_copy_trace(true), (0, 0));
+
+            let mut used = 0;
+            let budget = POSITION_KEY_SCRATCH + 2 * before.len() - 1;
+            let error = position_before_at(
+                &view,
+                1,
+                2,
+                1,
+                seq,
+                0,
+                Some((&cancel, None, &mut used, budget)),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
+            assert!(
+                position_before_at(
+                    &view,
+                    1,
+                    2,
+                    1,
+                    seq,
+                    0,
+                    Some((&cancel, None, &mut used, 8192))
+                )
+                .unwrap()
+                .is_some()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -4763,6 +6035,832 @@ mod tests {
             _ => panic!(),
         });
         result
+    }
+
+    #[test]
+    fn position_before_rejects_damage_and_mismatched_identity() {
+        let key = format::position_before_key(1, 2, 3, 4, 5);
+        let position = Position::Hot {
+            key: format::row_key(1, 2, &[], 3, 4),
+        };
+        let encoded = catalog::encode_position_before(&key, position.clone()).unwrap();
+        assert_eq!(
+            catalog::decode_position_before(&key, &encoded).unwrap(),
+            position
+        );
+        let mut damaged = encoded.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(catalog::decode_position_before(&key, &damaged).is_err());
+        assert!(catalog::decode_position_before(&key[..key.len() - 1], &encoded).is_err());
+        let different_key = format::position_before_key(1, 2, 3, 4, 6);
+        assert!(catalog::decode_position_before(&different_key, &encoded).is_err());
+    }
+
+    #[test]
+    fn staged_history_reads_frozen_values_without_a_published_table() {
+        use super::super::column_engine_read as read;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = path("staged-history-empty-baseline");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let tx = db.begin_write().unwrap();
+            let (schema, catalog) = schema();
+            mvcc::Publisher::initialize_in(&tx).unwrap();
+            catalog::create(&tx, 1, 2, &catalog).unwrap();
+            assert!(catalog::staged_named_snapshot_read(&tx, 1, 2).is_err());
+            tx.record_new_column_table(1, 2);
+
+            let pinned = catalog::pin_generation(&tx, 1, 2, 77, 0).unwrap();
+            catalog::write_frozen_row(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::FrozenRow {
+                    row_id: 1,
+                    sort_key: key(1),
+                    row: Some(vec![Cell::Int(1), Cell::Int(10)]),
+                },
+            )
+            .unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::NamedSnapshotRoot {
+                    read_seq: 0,
+                    pinned,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            commit_row(
+                &tx,
+                1,
+                2,
+                Some(7),
+                1,
+                RowMutation {
+                    row_id: 1,
+                    expected: None,
+                    sort_key: key(1),
+                    row: Some(vec![Cell::Int(1), Cell::Int(20)]),
+                },
+            )
+            .unwrap();
+
+            let inputs = read::ScanInputs::default();
+            let cancel = AtomicBool::new(false);
+            let mut rows = Vec::new();
+            read::scan_staged_named_rows_bounded(
+                &tx,
+                1,
+                2,
+                77,
+                read::ScanRowsRequest {
+                    scan: read::ScanRequest {
+                        schema: &schema,
+                        projection: &[true, true],
+                        predicate_columns: &[false, false],
+                        inputs: &inputs,
+                        budget: 65536,
+                        cancel: &cancel,
+                    },
+                    private: &[],
+                    target: None,
+                },
+                None,
+                |batch, identities| {
+                    assert_eq!(identities.len(), 1);
+                    assert_eq!(identities[0].row_id, 1);
+                    rows.push(batch.row(0).value(1)?.into_cell());
+                    Ok(true)
+                },
+                65536,
+                &mut |_, _| panic!("unexpected wide row"),
+            )
+            .unwrap();
+            assert_eq!(rows, [Cell::Int(10)]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn named_history_checks_signals_after_cold_window_emit() {
+        use super::super::column_engine_read as read;
+        use crate::batch::BATCH_ROWS;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = path("named-history-window-emit");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (schema, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let last = BATCH_ROWS as u64 + 1;
+            let seq = committed(publisher.publish(2, None, None, |tx, seq| {
+                for row_id in 1..=last {
+                    commit_row(
+                        tx,
+                        1,
+                        2,
+                        Some(7),
+                        seq,
+                        RowMutation {
+                            row_id,
+                            expected: None,
+                            sort_key: key(row_id as i64),
+                            row: Some(vec![Cell::Int(row_id as i64), Cell::Int(0)]),
+                        },
+                    )?;
+                }
+                Ok(())
+            }));
+            let hot = publisher.read_view().unwrap();
+            let ids: Vec<_> = (1..=last).map(|row_id| (row_id, seq)).collect();
+            let candidate = prepare_seal(
+                &hot,
+                1,
+                2,
+                10,
+                &schema.primary,
+                &ids,
+                SealBudget {
+                    max_rows: ids.len(),
+                    ..compact_budget()
+                },
+            )
+            .unwrap();
+            drop(hot);
+            let read_seq = committed(publish_seal(db.begin_write().unwrap(), 3, 2, candidate));
+            let tx = db.begin_write().unwrap();
+            let pinned = catalog::pin_generation(&tx, 1, 2, 77, read_seq).unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::NamedSnapshotRoot {
+                    read_seq,
+                    pinned,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            let inputs = read::ScanInputs::default();
+
+            for (signal, keep_going) in [
+                (None, true),
+                (Some(true), true),
+                (Some(true), false),
+                (Some(false), true),
+            ] {
+                let cancel = AtomicBool::new(false);
+                let stop = AtomicBool::new(false);
+                let mut emitted = Vec::new();
+                let trace = read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, false],
+                            predicate_columns: &[true, false],
+                            inputs: &inputs,
+                            budget: 16 * 1024 * 1024,
+                            cancel: &cancel,
+                        },
+                        private: &[],
+                        target: None,
+                    },
+                    Some(&stop),
+                    |_| Ok(true),
+                    |row| Ok(row[0] == Cell::Int(1) || row[0] == Cell::Int(last as i64)),
+                    |_, ids| {
+                        assert_eq!(ids.len(), 1);
+                        emitted.push(ids[0].row_id);
+                        match signal {
+                            Some(true) => cancel.store(true, Ordering::Release),
+                            Some(false) => stop.store(true, Ordering::Release),
+                            None => {}
+                        }
+                        Ok(keep_going)
+                    },
+                    usize::MAX,
+                    &mut |_, _| panic!("unexpected wide row"),
+                );
+                if signal == Some(true) {
+                    assert_eq!(trace.unwrap_err().code, 1317);
+                } else {
+                    assert_eq!(trace.unwrap().blocks, [10]);
+                }
+                if signal.is_some() {
+                    assert_eq!(emitted, [1]);
+                } else {
+                    assert_eq!(emitted, [1, last]);
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn named_history_survives_moves_gc_and_reopen() {
+        use super::super::column_engine_read as read;
+        let dir = path("named-history");
+        let (cold, hot5, generation, read_seq);
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            cold = make_small_blocks(&db, &publisher);
+            put(&db, 31, 4, None, 4, Some(40));
+            hot5 = put(&db, 32, 5, None, 5, Some(50));
+            put(&db, 33, 6, None, 6, Some(60));
+            put(&db, 34, 8, None, 8, Some(80));
+            let view = publisher.read_view().unwrap();
+            read_seq = view.read_seq;
+            generation = catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            let pin = catalog::pin_generation(&tx, 1, 2, 77, read_seq).unwrap();
+            for (id, value) in [(1, Some(111)), (4, None), (6, Some(66))] {
+                catalog::write_frozen_row(
+                    &tx,
+                    1,
+                    2,
+                    77,
+                    catalog::FrozenRow {
+                        row_id: id,
+                        sort_key: key(id as i64),
+                        row: value.map(|value| vec![Cell::Int(id as i64), Cell::Int(value)]),
+                    },
+                )
+                .unwrap();
+            }
+            catalog::write_frozen_overlay(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::FrozenOverlay {
+                    block_id: 21,
+                    offset: 0,
+                    row_id: 1,
+                },
+            )
+            .unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::NamedSnapshotRoot {
+                    read_seq,
+                    pinned: pin,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            put(&db, 40, 2, Some(cold[1]), 22, Some(22));
+            put(&db, 41, 3, Some(cold[2]), 3, None);
+            put(&db, 42, 7, None, 7, Some(70));
+            let view = publisher.read_view().unwrap();
+            let candidate =
+                prepare_seal(&view, 1, 2, 50, &[0], &[(5, hot5)], compact_budget()).unwrap();
+            drop(view);
+            committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
+            let view = publisher.read_view().unwrap();
+            let middle_seq = view.read_seq;
+            let middle_generation = catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            let pin = catalog::pin_generation(&tx, 1, 2, 78, middle_seq).unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                78,
+                catalog::NamedSnapshotRoot {
+                    read_seq: middle_seq,
+                    pinned: pin,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            let candidate = prepare_compact(&view, 1, 2, 52, 2, compact_budget())
+                .unwrap()
+                .unwrap();
+            drop(view);
+            committed(publish_compact(db.begin_write().unwrap(), 53, candidate));
+            catalog::try_reclaim_unreachable_objects(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            assert!(matches!(
+                position_at(&view, 1, 2, 5, hot5, generation).unwrap(),
+                Some(Position::Hot { .. })
+            ));
+            assert_eq!(
+                position_at(&view, 1, 2, 5, hot5, middle_generation).unwrap(),
+                Some(Position::Block {
+                    block: 50,
+                    offset: 0
+                })
+            );
+            let current_generation = catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            assert!(current_generation > middle_generation);
+            assert_eq!(
+                position_at(&view, 1, 2, 5, hot5, current_generation).unwrap(),
+                Some(Position::Block {
+                    block: 52,
+                    offset: 1
+                })
+            );
+            assert_eq!(
+                read_version_projected_named(&view, 1, 2, 78, 5, Some(hot5), 65536, None).unwrap(),
+                Some(vec![Cell::Int(5), Cell::Int(50)])
+            );
+            assert_eq!(
+                position_at(&view, 1, 2, 1, cold[0], generation).unwrap(),
+                Some(Position::Block {
+                    block: 21,
+                    offset: 0
+                })
+            );
+        }
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            catalog::inspect_named_roots(view.snapshot()).unwrap();
+            assert!(matches!(
+                position_at(&view, 1, 2, 5, hot5, generation).unwrap(),
+                Some(Position::Hot { .. })
+            ));
+            assert_eq!(
+                position_at(&view, 1, 2, 1, cold[0], generation).unwrap(),
+                Some(Position::Block {
+                    block: 21,
+                    offset: 0
+                })
+            );
+            assert_eq!(
+                read_version_projected_named(&view, 1, 2, 77, 1, None, 65536, Some(&[false, true]))
+                    .unwrap(),
+                Some(vec![Cell::Null, Cell::Int(111)])
+            );
+            for (row_id, seq, expected) in
+                [(1, None, 111), (2, Some(cold[1]), 20), (5, Some(hot5), 50)]
+            {
+                assert_eq!(
+                    read_version_projected_named(
+                        &view,
+                        1,
+                        2,
+                        77,
+                        row_id,
+                        seq,
+                        65536,
+                        Some(&[false])
+                    )
+                    .unwrap(),
+                    Some(vec![Cell::Null, Cell::Int(expected)])
+                );
+            }
+            assert_eq!(
+                read_version_projected_named(&view, 1, 2, 77, 4, None, 65536, None).unwrap(),
+                None
+            );
+            assert_eq!(
+                read_version_projected_named(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    5,
+                    Some(hot5),
+                    65536,
+                    Some(&[false, true])
+                )
+                .unwrap(),
+                Some(vec![Cell::Null, Cell::Int(50)])
+            );
+            assert_eq!(
+                read_version_projected_named(&view, 1, 2, 77, 2, Some(cold[1]), 65536, None)
+                    .unwrap(),
+                Some(vec![Cell::Int(2), Cell::Int(20)])
+            );
+            let (schema, _) = schema();
+            let inputs = read::ScanInputs::default();
+            let cancel = AtomicBool::new(false);
+            let check_budget = |budget, cancel: &AtomicBool, stop: Option<&AtomicBool>| {
+                read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, true],
+                            predicate_columns: &[false, false],
+                            inputs: &inputs,
+                            budget,
+                            cancel,
+                        },
+                        private: &[],
+                        target: None,
+                    },
+                    stop,
+                    |_| Ok(true),
+                    |_| Ok(true),
+                    |_, _| Ok(true),
+                    usize::MAX,
+                    &mut |_, _| panic!("unexpected wide row"),
+                )
+            };
+            let stopped = AtomicBool::new(true);
+            assert_eq!(check_budget(1, &stopped, None).unwrap_err().code, 1317);
+            assert_eq!(
+                check_budget(1, &cancel, Some(&stopped)).unwrap_err().code,
+                1037
+            );
+            assert_eq!(check_budget(1, &cancel, None).unwrap_err().code, 1037);
+            // Find the exact historical-input threshold at which the first cold
+            // block is reached, then leave only its row scratch, not a column.
+            let reaches_cold = |budget: usize| {
+                let reached = std::cell::Cell::new(false);
+                let result = read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, true],
+                            predicate_columns: &[false, false],
+                            inputs: &inputs,
+                            budget,
+                            cancel: &cancel,
+                        },
+                        private: &[],
+                        target: None,
+                    },
+                    None,
+                    |_| {
+                        reached.set(true);
+                        Ok(true)
+                    },
+                    |_| Ok(true),
+                    |_, _| Ok(true),
+                    usize::MAX,
+                    &mut |_, _| Ok(true),
+                );
+                (reached.get(), result)
+            };
+            let (mut low, mut high) = (0, 16 * 1024 * 1024);
+            assert!(reaches_cold(high).0);
+            while low + 1 < high {
+                let mid = low + (high - low) / 2;
+                if reaches_cold(mid).0 {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            let scratch = std::mem::size_of::<read::BaseVersion>()
+                + 2 * std::mem::size_of::<u32>()
+                + std::mem::size_of::<read::RowIdentity>();
+            let (reached, result) = reaches_cold(high + scratch);
+            assert!(reached);
+            let error = result.unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert_eq!(error.message, "column scan budget exceeded");
+            // With all objects warm, find the smallest successful history scan.
+            // Evicting the pinned cold block must make that same budget fail.
+            assert!(check_budget(16 * 1024 * 1024, &cancel, None).is_ok());
+            let (mut low, mut high) = (0, 16 * 1024 * 1024);
+            while low + 1 < high {
+                let mid = low + (high - low) / 2;
+                if check_budget(mid, &cancel, None).is_ok() {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            assert!(check_budget(high, &cancel, None).is_ok());
+            let objects = super::super::column_objects::ColumnObjects::open(
+                view.snapshot().column_object_root().unwrap(),
+            )
+            .unwrap();
+            objects.evict_for_test(21);
+            assert_eq!(check_budget(high, &cancel, None).unwrap_err().code, 1037);
+            for (target, accepts) in [(1, false), (1, true), (5, false), (5, true)] {
+                let stop = AtomicBool::new(false);
+                let mut called = 0;
+                let mut emitted = 0;
+                let result = read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, true],
+                            predicate_columns: &[false, false],
+                            inputs: &inputs,
+                            budget: 16 * 1024 * 1024,
+                            cancel: &cancel,
+                        },
+                        private: &[],
+                        target: Some(target),
+                    },
+                    Some(&stop),
+                    |_| Ok(true),
+                    |_| {
+                        called += 1;
+                        stop.store(true, std::sync::atomic::Ordering::Release);
+                        Ok(accepts)
+                    },
+                    |_, _| {
+                        emitted += 1;
+                        Ok(true)
+                    },
+                    usize::MAX,
+                    &mut |_, _| panic!("unexpected wide row"),
+                );
+                let error = result.unwrap_err();
+                assert_eq!(error.code, 1037);
+                assert_eq!(called, 1, "target {target}: {error:?}");
+                assert_eq!(emitted, 0);
+            }
+            for trigger in [1, 5] {
+                let stop = AtomicBool::new(false);
+                let mut reached = false;
+                let mut after_stop = 0;
+                let result = read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, true],
+                            predicate_columns: &[true, false],
+                            inputs: &inputs,
+                            budget: 16 * 1024 * 1024,
+                            cancel: &cancel,
+                        },
+                        private: &[],
+                        target: None,
+                    },
+                    Some(&stop),
+                    |_| Ok(true),
+                    |row| {
+                        if stop.load(std::sync::atomic::Ordering::Acquire) {
+                            after_stop += 1;
+                        }
+                        if row[0] == Cell::Int(trigger) {
+                            reached = true;
+                            stop.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        Ok(true)
+                    },
+                    |_, _| Ok(true),
+                    usize::MAX,
+                    &mut |_, _| panic!("unexpected wide row"),
+                );
+                assert_eq!(result.unwrap_err().code, 1037);
+                assert!(reached, "trigger {trigger} was not reached");
+                assert_eq!(after_stop, 0);
+            }
+            let mut actual = Vec::new();
+            read::scan_rows_bounded_at(
+                &view,
+                1,
+                2,
+                77,
+                read::ScanRowsRequest {
+                    scan: read::ScanRequest {
+                        schema: &schema,
+                        projection: &[true, true],
+                        predicate_columns: &[false, false],
+                        inputs: &inputs,
+                        budget: 1024 * 1024,
+                        cancel: &cancel,
+                    },
+                    private: &[],
+                    target: None,
+                },
+                None,
+                |_| Ok(true),
+                |_| Ok(true),
+                |batch, _| {
+                    for i in 0..batch.rows() {
+                        actual.push(
+                            (0..2)
+                                .map(|col| batch.row(i).value(col).unwrap().into_cell())
+                                .collect::<Row>(),
+                        );
+                    }
+                    Ok(true)
+                },
+                usize::MAX,
+                &mut |_, _| panic!("unexpected wide row"),
+            )
+            .unwrap();
+            actual.sort_by_key(|row| match row[0] {
+                Cell::Int(n) => n,
+                _ => panic!(),
+            });
+            assert_eq!(
+                actual,
+                vec![
+                    vec![Cell::Int(1), Cell::Int(111)],
+                    vec![Cell::Int(2), Cell::Int(20)],
+                    vec![Cell::Int(3), Cell::Int(30)],
+                    vec![Cell::Int(5), Cell::Int(50)],
+                    vec![Cell::Int(6), Cell::Int(66)],
+                    vec![Cell::Int(8), Cell::Int(80)]
+                ]
+            );
+            for expected in &actual {
+                let Cell::Int(id) = expected[0] else { panic!() };
+                let (row_id, seq) = lookup_at(&view, 1, 2, 77, 7, &key(id), &[0], 100, 1024 * 1024)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row_id, id as u64);
+                assert_eq!(
+                    read_version_projected_named(&view, 1, 2, 77, row_id, seq, 1024 * 1024, None)
+                        .unwrap()
+                        .as_ref(),
+                    Some(expected)
+                );
+            }
+            for id in [4, 7, 22] {
+                assert!(
+                    lookup_at(&view, 1, 2, 77, 7, &key(id), &[0], 100, 1024 * 1024)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert_eq!(
+                rows(&view, &schema),
+                vec![
+                    vec![Cell::Int(1), Cell::Int(10)],
+                    vec![Cell::Int(4), Cell::Int(40)],
+                    vec![Cell::Int(5), Cell::Int(50)],
+                    vec![Cell::Int(6), Cell::Int(60)],
+                    vec![Cell::Int(7), Cell::Int(70)],
+                    vec![Cell::Int(8), Cell::Int(80)],
+                    vec![Cell::Int(22), Cell::Int(22)],
+                ]
+            );
+            assert_eq!(
+                lookup(&view, 1, 2, 7, &key(22), 100, 1024 * 1024)
+                    .unwrap()
+                    .unwrap()
+                    .0,
+                2
+            );
+            drop(view);
+            let (_, other_schema) = self::schema();
+            committed(publisher.publish(200, None, None, |tx, _| {
+                catalog::create(tx, 1, 3, &other_schema)
+            }));
+            let other_seq = committed(publisher.publish(201, None, None, |tx, seq| {
+                commit_row(
+                    tx,
+                    1,
+                    3,
+                    Some(7),
+                    seq,
+                    RowMutation {
+                        row_id: 1,
+                        expected: None,
+                        sort_key: key(1),
+                        row: Some(vec![Cell::Int(1), Cell::Int(10)]),
+                    },
+                )
+            }));
+            let other_view = publisher.read_view().unwrap();
+            let other_candidate = prepare_seal(
+                &other_view,
+                1,
+                3,
+                900,
+                &[0],
+                &[(1, other_seq)],
+                compact_budget(),
+            )
+            .unwrap();
+            drop(other_view);
+            committed(publish_seal(
+                db.begin_write().unwrap(),
+                202,
+                3,
+                other_candidate,
+            ));
+            let cold_prefix_key = format::position_before_key(1, 2, 1, cold[0], 0);
+            let cold_prefix = &cold_prefix_key[..cold_prefix_key.len() - 8];
+            let cold_before = db
+                .begin_read()
+                .unwrap()
+                .column_next_key(cold_prefix, cold_prefix)
+                .unwrap()
+                .unwrap();
+            let original = db
+                .begin_read()
+                .unwrap()
+                .column_get(&cold_before)
+                .unwrap()
+                .unwrap();
+            drop(db);
+            for position in [
+                Position::Block {
+                    block: 21,
+                    offset: 1,
+                },
+                Position::Block {
+                    block: u64::MAX,
+                    offset: 0,
+                },
+                Position::Block {
+                    block: 52,
+                    offset: 0,
+                },
+                Position::Block {
+                    block: 900,
+                    offset: 0,
+                },
+            ] {
+                let db = Database::builder().create(&dir).unwrap();
+                let tx = db.begin_write().unwrap();
+                tx.column_put(
+                    &cold_before,
+                    catalog::encode_position_before(&cold_before, position).unwrap(),
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                drop(db);
+                let db = Database::builder().create(&dir).unwrap();
+                assert!(catalog::inspect_named_roots(&db.begin_read().unwrap()).is_err());
+            }
+            let db = Database::builder().create(&dir).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.column_put(&cold_before, original).unwrap();
+            tx.commit().unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let before = format::position_before_key(1, 2, 5, hot5, generation + 1);
+            let truncated = &before[..before.len() - 1];
+            let tx = db.begin_write().unwrap();
+            tx.column_put(truncated, b"damaged").unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            assert!(position_at(&view, 1, 2, 5, hot5, generation).is_err());
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            tx.column_delete(truncated).unwrap();
+            tx.commit().unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.column_put(&before, b"corrupt").unwrap();
+            tx.commit().unwrap();
+            drop(db);
+            let db = Database::builder().create(&dir).unwrap();
+            assert_eq!(
+                catalog::inspect_named_roots(&db.begin_read().unwrap())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

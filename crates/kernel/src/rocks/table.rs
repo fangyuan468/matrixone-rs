@@ -240,7 +240,7 @@ impl<'a> Source<'a> {
                 Self::Read(_) => {
                     return Err(io::Error::other(format!("missing table {}", def.name())));
                 }
-                Self::Write(tx) => tx.tx.put(marker, types).map_err(io::Error::other)?,
+                Self::Write(tx) => tx.physical_put(marker, types)?,
             },
         }
         Ok(Table {
@@ -398,7 +398,7 @@ impl WriteTransaction {
         }
         let mut table = self.open_table(def)?;
         table.retain(|_, _| false)?;
-        self.tx.delete(key).map_err(io::Error::other)?;
+        self.physical_delete(key)?;
         Ok(true)
     }
 }

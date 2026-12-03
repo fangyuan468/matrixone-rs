@@ -974,6 +974,20 @@ impl<DB> Transaction<'_, DB> {
         DBRawIteratorWithThreadMode::new_cf(self, cf_handle.inner(), readopts)
     }
 
+    /// Returns the serialized size of the transaction's current write batch.
+    pub fn writebatch_data_size(&self) -> usize {
+        // SAFETY: RocksDB returns an allocated wrapper borrowing the live
+        // transaction's batch. data() exposes its existing buffer and length;
+        // no pointer is dereferenced or retained, and only the wrapper is freed.
+        unsafe {
+            let wi = ffi::rocksdb_transaction_get_writebatch_wi(self.inner);
+            let mut len = 0;
+            let _ = ffi::rocksdb_writebatch_wi_data(wi, ptr::from_mut(&mut len));
+            ffi::rocksdb_free(wi as *mut c_void);
+            len
+        }
+    }
+
     pub fn get_writebatch(&self) -> WriteBatchWithTransaction<true> {
         unsafe {
             let wi = ffi::rocksdb_transaction_get_writebatch_wi(self.inner);
