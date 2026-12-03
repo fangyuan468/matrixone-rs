@@ -1813,8 +1813,8 @@ pub(crate) fn scan_block_coverage(
     let table_prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
     let mut prefix = table_prefix.clone();
     prefix.extend_from_slice(&block.to_be_bytes());
-    let mut entries = Vec::<Coverage>::new();
     let mut ticket = budget.reserve(0)?;
+    let mut entries = Vec::<Coverage>::new();
     view.snapshot().column_visit_prefix(&prefix, |key, bytes| {
         crate::types::check_cancel(cancel)?;
         let (found_block, entry) =
@@ -1912,7 +1912,7 @@ pub(crate) fn visit_hot_rows(
                 .and_then(|n| n.checked_add(1024))
                 .ok_or_else(|| crate::types::Error::resource("hot metadata budget overflow"))
         };
-        let (pos, _pos_ticket) = if indexed {
+        let (pos_value, pos_ticket) = if indexed {
             let pos_key = format::row_position_key(tenant, table, id, seq);
             snapshot.column_with_pinned(&pos_key, |bytes| {
                 let ticket = budget.reserve(metadata_bound(bytes.len())?)?;
@@ -1928,6 +1928,8 @@ pub(crate) fn visit_hot_rows(
                 ticket,
             )
         };
+        let _pos_ticket = pos_ticket;
+        let pos = pos_value;
         snapshot.column_with_pinned(&head_key(tenant, table, id), |bytes| {
             let _head_ticket = budget.reserve(metadata_bound(bytes.len())?)?;
             let head: Head = decode(bytes).map_err(crate::types::storage)?;

@@ -112,9 +112,18 @@ impl ReadTransaction {
         key: &[u8],
         read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
     ) -> crate::types::Result<T> {
-        let key = physical_key(key).map_err(crate::types::storage)?;
-        self.scan_borrowed_record(&key, read)?
+        self.column_with_optional_pinned(key, read)?
             .ok_or_else(|| crate::types::storage("missing column engine value"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn column_with_optional_pinned<T>(
+        &self,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
+    ) -> crate::types::Result<Option<T>> {
+        let key = physical_key(key).map_err(crate::types::storage)?;
+        self.scan_borrowed_record(&key, read)
     }
 
     /// Find the first logical key at or after `from` without copying its value.

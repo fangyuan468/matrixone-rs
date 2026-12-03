@@ -173,6 +173,7 @@ struct CachedColumn {
 struct ColdBlock {
     meta: super::column_catalog::BlockMeta,
     state: std::sync::Mutex<ColdState>,
+    _meta_ticket: crate::batch::lease::Reservation,
 }
 
 #[cfg(test)]
@@ -370,8 +371,10 @@ impl<'a> ScanSource<'a> {
         if spec.batch_rows == 0 {
             return Err(corrupt("scan spec batch_rows must be positive"));
         }
-        let (catalog, catalog_ticket) =
+        let (catalog_value, catalog_ticket_value) =
             catalog::catalog_snapshot_for_scan(view.snapshot(), tenant, table, budget)?;
+        let catalog_ticket = catalog_ticket_value;
+        let catalog = catalog_value;
         if catalog.schema.columns.len() != schema.fields.len()
             || catalog
                 .schema
@@ -421,9 +424,11 @@ impl<'a> ScanSource<'a> {
         let mut pages = catalog.block_pages();
         loop {
             check_cancel(cancel)?;
-            let Some((block, _block_ticket)) = pages.next_scan_block(budget)? else {
+            let Some((block_value, block_ticket)) = pages.next_scan_block(budget)? else {
                 break;
             };
+            let _block_ticket = block_ticket;
+            let block = block_value;
             let scratch_bytes = (block.rows as usize)
                 .checked_mul(std::mem::size_of::<BaseVersion>() + std::mem::size_of::<u32>())
                 .ok_or_else(|| crate::types::Error::resource("morsel scratch overflow"))?;
@@ -464,10 +469,13 @@ impl<'a> ScanSource<'a> {
                     .saturating_add((col.len() * std::mem::size_of::<u64>()) as u64);
                 Ok((col, ticket))
             };
-            let (ids, _ids_ticket, versions, _ver_ticket, visibility_bytes) = {
+            let (ids_value, ids_ticket, versions_value, ver_ticket, visibility_bytes) = {
                 let mut metrics = self.metrics.lock().unwrap();
                 let before = metrics.metrics;
-                let (ids, ids_ticket) = load_internal(format::ROW_ID_COLUMN, &mut metrics)?;
+                let (ids_value, ids_ticket_value) =
+                    load_internal(format::ROW_ID_COLUMN, &mut metrics)?;
+                let ids_ticket = ids_ticket_value;
+                let ids = ids_value;
                 let (versions, ver_ticket) = load_internal(format::BEGIN_SEQ_COLUMN, &mut metrics)?;
                 let bytes = ReadBytes {
                     compressed: metrics.metrics.compressed_bytes - before.compressed_bytes,
@@ -475,6 +483,10 @@ impl<'a> ScanSource<'a> {
                 };
                 (ids, ids_ticket, versions, ver_ticket, bytes)
             };
+            let _ids_ticket = ids_ticket;
+            let ids = ids_value;
+            let _ver_ticket = ver_ticket;
+            let versions = versions_value;
             let mut base = Vec::with_capacity(block.rows as usize);
             for offset in 0..block.rows as usize {
                 check_cancel(cancel)?;
@@ -490,8 +502,10 @@ impl<'a> ScanSource<'a> {
             }
             drop((ids, _ids_ticket, versions, _ver_ticket));
             let mut visible: Vec<u32> = (0..block.rows).collect();
-            let (coverage, coverage_ticket) =
+            let (coverage_value, coverage_ticket_value) =
                 layout::scan_block_coverage(view, tenant, table, block.block_id, budget, cancel)?;
+            let coverage_ticket = coverage_ticket_value;
+            let coverage = coverage_value;
             retain_visible_base_impl(
                 &base,
                 &mut visible,
@@ -521,6 +535,7 @@ impl<'a> ScanSource<'a> {
                         .take(self.schema.fields.len())
                         .collect(),
                 }),
+                _meta_ticket: _block_ticket,
             };
             for visible_offsets in visible.chunks(self.batch_rows) {
                 if !self.deliver(
@@ -624,7 +639,7 @@ impl<'a> ScanSource<'a> {
             metrics.record_column(block.block_id, col_id, input.bytes.len())?;
         }
         if is_fixed_span_kind(&field.kind) {
-            let (values, ticket) = format::decode_fixed_span(
+            let (values_value, ticket_value) = format::decode_fixed_span(
                 &field.kind,
                 block.schema_version,
                 &input.bytes,
@@ -633,6 +648,8 @@ impl<'a> ScanSource<'a> {
                 &self.budget,
                 cancel,
             )?;
+            let ticket = ticket_value;
+            let values = values_value;
             let mut metrics = self.metrics.lock().unwrap();
             metrics.metrics.decoded_bytes = metrics
                 .metrics
@@ -719,10 +736,16 @@ impl<'a> ScanSource<'a> {
 
     // Visibility inputs are read once per cold block, and hot input once per
     // morsel; assign each to the first successfully returned chunk that uses it.
-    fn claim_input_bytes(&self, morsel: &Morsel<'_>, mask: Option<&ColumnMask>) -> ReadBytes {
+    fn claim_input_bytes(
+        &self,
+        morsel: &Morsel<'_>,
+        mask: Option<&ColumnMask>,
+        cancel: &AtomicBool,
+    ) -> Result<ReadBytes> {
         match &morsel.kind {
             MorselKind::Cold { block, .. } => {
                 let mut state = block.state.lock().unwrap();
+                check_cancel(cancel)?;
                 let mut bytes = std::mem::take(&mut state.visibility_bytes);
                 if let Some(mask) = mask {
                     for (column, required) in state.columns.iter_mut().zip(&mask.columns) {
@@ -731,9 +754,13 @@ impl<'a> ScanSource<'a> {
                         }
                     }
                 }
-                bytes
+                Ok(bytes)
             }
-            MorselKind::Hot { .. } => std::mem::take(&mut *morsel.hot_bytes.lock().unwrap()),
+            MorselKind::Hot { .. } => {
+                let mut bytes = morsel.hot_bytes.lock().unwrap();
+                check_cancel(cancel)?;
+                Ok(std::mem::take(&mut *bytes))
+            }
         }
     }
 
@@ -779,7 +806,7 @@ impl<'a> ScanSource<'a> {
                 return Ok(DecodedChunk {
                     morsel_id: morsel.id(),
                     chunk,
-                    read_bytes: self.claim_input_bytes(morsel, None),
+                    read_bytes: self.claim_input_bytes(morsel, None, cancel)?,
                     is_hot: morsel.is_hot(),
                 });
             }
@@ -893,7 +920,7 @@ impl<'a> ScanSource<'a> {
         if let Some(selection) = sel {
             chunk.select(selection.selection.copy_for(&self.budget)?)?;
         }
-        let read_bytes = self.claim_input_bytes(morsel, Some(mask));
+        let read_bytes = self.claim_input_bytes(morsel, Some(mask), cancel)?;
         Ok(DecodedChunk {
             morsel_id: morsel.id(),
             chunk,
@@ -1159,7 +1186,7 @@ mod tests {
     }
     #[test]
     fn w4_p1b1_catalog_budget_and_subscription_identity() {
-        use crate::{batch::lease::Budget, engine::Engine, storage::View};
+        use crate::{batch::lease::Budget, engine::Engine, kv::ReadableTable, storage::View};
         let path = std::env::temp_dir().join(format!("mors-w4-p1b1-schema-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         let engine = Engine::open_column_candidate(&path).unwrap();
@@ -1212,6 +1239,52 @@ mod tests {
         assert_eq!(err.code, 1037);
         assert_eq!(tiny.used(), 0);
         let budget = Budget::new(8 * 1024 * 1024);
+        assert_eq!(
+            view.with_scan(
+                "missing.items",
+                &ScanSpec::default(),
+                &budget,
+                &cancel,
+                |_| Ok(())
+            )
+            .unwrap_err()
+            .code,
+            1049
+        );
+        assert_eq!(
+            view.with_scan(
+                "mo_catalog.mo_account",
+                &ScanSpec::default(),
+                &budget,
+                &cancel,
+                |_| Ok(())
+            )
+            .unwrap_err()
+            .code,
+            1064
+        );
+        assert_eq!(
+            view.with_scan(
+                "mo_catalog.mo_pitr",
+                &ScanSpec::default(),
+                &budget,
+                &cancel,
+                |_| Ok(())
+            )
+            .unwrap_err()
+            .code,
+            1146
+        );
+        View::Read(&snapshot, publisher_id, None)
+            .with_scan(
+                "source.items",
+                &ScanSpec::default(),
+                &budget,
+                &cancel,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(budget.used(), 0);
         let mut table_id = 0;
         view.with_scan(
             "shared.items",
@@ -1240,8 +1313,98 @@ mod tests {
         .unwrap();
         assert_eq!(budget.used(), 0);
         drop(snapshot);
+
+        // The subscription fits, but a large publication does not. A malformed
+        // publication distinguishes reservation failure from JSON decoding.
+        let db = engine.test_db();
+        let publication_key =
+            crate::publication_storage::publication_key(publisher_id, "shared_items");
+        let subscription_key =
+            crate::publication_storage::subscription_key(subscriber_id, "shared");
+        let snap = db.begin_read().unwrap();
+        let publication = crate::publication_storage::read_publication(
+            &snap
+                .open_table(crate::publication_storage::PUBLICATIONS)
+                .unwrap(),
+            publisher_id,
+            "shared_items",
+        )
+        .unwrap()
+        .unwrap();
+        let sub_len = snap
+            .open_table(crate::publication_storage::SUBSCRIPTIONS)
+            .unwrap()
+            .get(subscription_key.as_str())
+            .unwrap()
+            .unwrap()
+            .value()
+            .len();
+        drop(snap);
+        let mut large = publication.clone();
+        large.comment = "x".repeat(32 * 1024);
+        let large_bytes = serde_json::to_vec(&large).unwrap();
+        let tight = Budget::new(sub_len * 128 + 4096 + 1024);
+        let malformed = vec![b'!'; 32 * 1024];
+        for bytes in [&large_bytes, &malformed] {
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::publication_storage::PUBLICATIONS)
+                .unwrap()
+                .insert(publication_key.as_str(), bytes.as_slice())
+                .unwrap();
+            tx.commit().unwrap();
+            let snap = db.begin_read().unwrap();
+            let view = View::Read(&snap, subscriber_id, None);
+            assert_eq!(
+                view.with_scan(
+                    "shared.items",
+                    &ScanSpec::default(),
+                    &tight,
+                    &cancel,
+                    |_| Ok(())
+                )
+                .unwrap_err()
+                .code,
+                1037
+            );
+            assert_eq!(tight.used(), 0);
+            let result = view.with_scan(
+                "shared.items",
+                &ScanSpec::default(),
+                &budget,
+                &cancel,
+                |_| {
+                    assert!(budget.used() >= (sub_len + large_bytes.len()) * 128 + 8192);
+                    Ok(())
+                },
+            );
+            if bytes == &large_bytes {
+                result.unwrap();
+                let error = view
+                    .with_scan(
+                        "shared.items",
+                        &ScanSpec::default(),
+                        &budget,
+                        &cancel,
+                        |_| Err(crate::types::Error::resource("synthetic early exit")),
+                    )
+                    .unwrap_err();
+                assert_eq!(error.code, 1037);
+            } else {
+                assert_ne!(result.unwrap_err().code, 1037);
+            }
+            assert_eq!(budget.used(), 0);
+        }
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::publication_storage::PUBLICATIONS)
+            .unwrap()
+            .insert(
+                publication_key.as_str(),
+                serde_json::to_vec(&publication).unwrap().as_slice(),
+            )
+            .unwrap();
+        tx.commit().unwrap();
         let marker = crate::storage::column_catalog::layout_key(publisher_id, table_id);
-        for value in [None, Some(&[2u8][..])] {
+        for value in [None, Some(&[2u8][..]), Some(&[2u8, 3][..])] {
             let tx = engine.test_db().begin_write().unwrap();
             if let Some(value) = value {
                 tx.column_put(&marker, value).unwrap();
@@ -1702,6 +1865,46 @@ mod tests {
             })
         })
         .unwrap();
+        // Force an empty-selection decoder to wait behind the ownership lock.
+        // Its allocation proves it passed the entry cancellation check.
+        let cancelled = view
+            .with_scan("default.items", &spec, &budget, &cancel, |source| {
+                source.for_each_morsel(&cancel, |morsel| {
+                    let MorselKind::Cold { block, .. } = &morsel.kind else {
+                        panic!("expected cold morsel")
+                    };
+                    let guard = block.state.lock().unwrap();
+                    let before = budget.used();
+                    let empty = SelectionVector::Range { start: 0, len: 0 };
+                    std::thread::scope(|scope| {
+                        let worker = scope.spawn(|| {
+                            source.decode(
+                                morsel,
+                                &pred_mask,
+                                Some(morsel.bind_selection(&empty)),
+                                &cancel,
+                            )
+                        });
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(10);
+                        while budget.used() == before && std::time::Instant::now() < deadline {
+                            std::thread::yield_now();
+                        }
+                        let waiting = budget.used() > before;
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                        drop(guard);
+                        let result = worker.join().unwrap();
+                        assert!(waiting, "decoder did not reach the ownership lock");
+                        assert_eq!(result.err().unwrap().code, 1317);
+                    });
+                    assert!(block.state.lock().unwrap().visibility_bytes.compressed > 0);
+                    Ok(false)
+                })
+            })
+            .unwrap_err();
+        assert_eq!(cancelled.code, 1317);
+        cancel.store(false, std::sync::atomic::Ordering::Release);
+        assert_eq!(budget.used(), 0);
         view.with_scan("default.items", &spec, &budget, &cancel, |source| {
             let pressure = budget.reserve(budget.remaining() - 100)?;
             let used = budget.used();
@@ -2148,6 +2351,29 @@ mod tests {
         assert_eq!(count_rows(&old_snap), vec![Cell::Int(1)]);
         assert_eq!(count_rows(&new_snap), vec![Cell::Int(1), Cell::Int(2)]);
         assert_eq!(budget.used(), 0);
+
+        // A temporary relation shadows the same qualified persistent name.
+        let temporary_path = path.with_extension("temporary");
+        let _ = std::fs::remove_dir_all(&temporary_path);
+        let temporary_engine = Engine::open_column_candidate(&temporary_path).unwrap();
+        let mut temporary_session = temporary_engine.session();
+        temporary_session
+            .execute("CREATE TABLE s(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        let temporary_snapshot = temporary_engine.test_db().begin_read().unwrap();
+        let temporary_view = View::Read(&new_snap, 0, Some(&temporary_snapshot));
+        assert!(
+            temporary_view
+                .with_scan("default.s", &ScanSpec::default(), &budget, &cancel, |_| Ok(
+                    ()
+                ))
+                .unwrap_err()
+                .message
+                .contains("temporary")
+        );
+        assert_eq!(budget.used(), 0);
+        drop((temporary_snapshot, temporary_session, temporary_engine));
+        let _ = std::fs::remove_dir_all(temporary_path);
 
         // Explicit write transaction view must be rejected as unsupported.
         let write_tx = db.begin_write().unwrap();

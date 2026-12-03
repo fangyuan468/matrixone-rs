@@ -273,6 +273,27 @@ impl ReadTransaction {
             .ok_or_else(|| crate::types::storage("iterator missing value"))?;
         read(value).map(Some)
     }
+    #[cfg(test)]
+    pub(crate) fn scan_table_record<V: Value>(
+        &self,
+        def: TableDefinition<&'static str, V>,
+        key: &str,
+        read: impl FnOnce(&[u8]) -> crate::types::Result<()>,
+    ) -> crate::types::Result<bool> {
+        let table = self.open_table(def).map_err(crate::types::storage)?;
+        let logical = key_bytes::<&str>(&table.prefix, &key);
+        let physical = super::generation::physical_key(table.source, &logical)
+            .map_err(crate::types::storage)?;
+        Ok(self
+            .scan_borrowed_record(&physical, |bytes| {
+                if !V::valid(bytes) {
+                    return Err(crate::types::storage("invalid typed table value"));
+                }
+                read(bytes)
+            })?
+            .is_some())
+    }
+
     /// Borrow the authoritative SQL catalog value while reserving its decoded schema.
     #[cfg(test)]
     pub(crate) fn scan_catalog_schema(

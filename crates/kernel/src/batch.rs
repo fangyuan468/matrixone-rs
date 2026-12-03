@@ -2300,9 +2300,13 @@ impl DataChunk {
         &self.selected
     }
     pub(crate) fn from_batch(batch: DataBatch, ticket: lease::Reservation) -> Result<Self> {
-        let physical_len = u32::try_from(batch.rows).map_err(|_| bad("batch too large"))?;
-        let budget = ticket.budget();
-        let columns = lease::FlatLease::from_batch(batch, ticket)?
+        let owner = lease::Owner {
+            batch,
+            _ticket: ticket,
+        };
+        let physical_len = u32::try_from(owner.batch.rows).map_err(|_| bad("batch too large"))?;
+        let budget = owner._ticket.budget();
+        let columns = lease::FlatLease::from_batch(owner)?
             .into_iter()
             .map(ChunkVector::Flat)
             .collect();

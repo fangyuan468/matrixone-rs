@@ -1316,13 +1316,15 @@ pub(crate) fn catalog_snapshot_for_scan<'a>(
     table: u64,
     budget: &crate::batch::lease::Budget,
 ) -> crate::types::Result<(CatalogSnapshot<'a>, crate::batch::lease::Reservation)> {
-    let (head, _head_ticket) = view.column_with_pinned(&head_key(tenant, table), |bytes| {
+    let (head_value, head_ticket) = view.column_with_pinned(&head_key(tenant, table), |bytes| {
         let ticket = budget.reserve(scan_metadata_bound(bytes.len())?)?;
         Ok((
             decode::<Head>(bytes).map_err(crate::types::storage)?,
             ticket,
         ))
     })?;
+    let _head_ticket = head_ticket;
+    let head = head_value;
     view.column_with_pinned(&schema_key(tenant, table, head.schema_version), |bytes| {
         let ticket = budget.reserve(scan_metadata_bound(bytes.len())?)?;
         let catalog = catalog_snapshot(view, tenant, table).map_err(crate::types::storage)?;

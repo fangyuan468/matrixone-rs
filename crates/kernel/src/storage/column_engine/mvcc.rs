@@ -133,7 +133,25 @@ impl ReadView<'static> {
 impl<'a> ReadView<'a> {
     /// Bind column metadata to the read snapshot already selected by SQL.
     pub(crate) fn borrow_snapshot(snapshot: &'a ReadTransaction) -> io::Result<Self> {
-        Self::bind(ReadSnapshot::Borrowed(snapshot))
+        let read_metadata = |key| {
+            let bytes = snapshot.column_get_bounded(key, 8).map_err(|error| {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    invalid("invalid column commit metadata length")
+                } else {
+                    error
+                }
+            })?;
+            read_u64(bytes)
+        };
+        let read_seq =
+            read_metadata(WATERMARK)?.ok_or_else(|| invalid("missing column commit watermark"))?;
+        let catalog_root =
+            read_metadata(ROOT)?.ok_or_else(|| invalid("missing column catalog root"))?;
+        Ok(Self {
+            snapshot: ReadSnapshot::Borrowed(snapshot),
+            read_seq,
+            catalog_root,
+        })
     }
 
     fn bind(snapshot: ReadSnapshot<'a>) -> io::Result<Self> {

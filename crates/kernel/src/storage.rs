@@ -1080,7 +1080,11 @@ impl View<'_> {
         run: impl FnOnce(column_engine_read::ScanSource<'_>) -> Result<()>,
     ) -> Result<()> {
         check_cancel(cancel)?;
-        if self.temporary(name)?.is_some() {
+        if let Self::Read(_, tenant, Some(temporary)) | Self::Write(_, tenant, Some(temporary)) =
+            self
+            && temporary.scan_table_record(CATALOG, &tenant_key(*tenant, name), |_| Ok(()))?
+        {
+            self.database_exists(name.split('.').next().unwrap())?;
             return Err(Error::unsupported(
                 "vectorized morsel scan does not support temporary tables",
             ));
@@ -1105,7 +1109,56 @@ impl View<'_> {
         if let Some((database, _)) = name.split_once('.') {
             self.database_exists(database)?;
         }
-        let (tenant, key) = self.read_relation(name)?;
+        // Keep the reservations through resolution and schema binding, including errors.
+        let reservations = std::cell::RefCell::new(Vec::new());
+        let mut version = 1;
+        tx.scan_table_record(FORMAT, "version", |bytes| {
+            version = u64::from_le_bytes(bytes.try_into().unwrap());
+            Ok(())
+        })?;
+        let resolved = if version >= crate::publication_storage::VERSION {
+            let read = |definition, key: String| -> Result<Option<Vec<u8>>> {
+                let mut result = None;
+                tx.scan_table_record(definition, &key, |bytes| {
+                    let bound = bytes
+                        .len()
+                        .checked_mul(128)
+                        .and_then(|v| v.checked_add(4096))
+                        .ok_or_else(|| Error::resource("publication metadata budget overflow"))?;
+                    let ticket = budget.reserve(bound)?;
+                    result = Some(bytes.to_vec());
+                    reservations.borrow_mut().push(ticket);
+                    Ok(())
+                })?;
+                Ok(result)
+            };
+            crate::publication_storage::resolve_relation_with(
+                self.tenant(),
+                name,
+                |tenant, database| {
+                    read(
+                        crate::publication_storage::SUBSCRIPTIONS,
+                        crate::publication_storage::subscription_key(tenant, database),
+                    )?
+                    .map(|bytes| crate::publication_storage::valid_record(&bytes))
+                    .transpose()
+                },
+                |tenant, publication| {
+                    read(
+                        crate::publication_storage::PUBLICATIONS,
+                        crate::publication_storage::publication_key(tenant, publication),
+                    )?
+                    .map(|bytes| crate::publication_storage::valid_record(&bytes))
+                    .transpose()
+                },
+            )?
+        } else {
+            None
+        };
+        let (tenant, key) = resolved.map_or_else(
+            || (self.tenant(), self.key(name)),
+            |resolved| (resolved.tenant, tenant_key(resolved.tenant, &resolved.name)),
+        );
         // Fields drop in declaration order, so the charge outlives the schema.
         struct ChargedSchema {
             schema: Schema,
@@ -1123,22 +1176,18 @@ impl View<'_> {
                 "vectorized morsel scan requires a column table",
             ));
         };
-        let marker = tx
-            .column_get(column_catalog::layout_key(tenant, table))
-            .map_err(storage)?;
-        match marker.as_deref() {
-            Some([1]) if self.column_allowed() => {}
-            None => {
-                return Err(Error::unsupported(
-                    "vectorized morsel scan requires a column table",
-                ));
-            }
-            other => {
-                column_catalog::require_legacy_layout(other)?;
-                return Err(Error::unsupported(
-                    "vectorized morsel scan requires a column table",
-                ));
-            }
+        let marker =
+            tx.column_with_optional_pinned(&column_catalog::layout_key(tenant, table), |bytes| {
+                if bytes == [1] && self.column_allowed() {
+                    return Ok(true);
+                }
+                column_catalog::require_legacy_layout(Some(bytes))?;
+                Ok(false)
+            })?;
+        if marker != Some(true) {
+            return Err(Error::unsupported(
+                "vectorized morsel scan requires a column table",
+            ));
         }
         let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
         if spec.batch_rows == 0 {
@@ -1624,12 +1673,20 @@ impl View<'_> {
         }
         let key = self.key(name);
         let exists = match self {
-            Self::Read(tx, _, _) => tx
-                .open_table(DATABASES)
-                .map_err(storage)?
-                .get(key.as_str())
-                .map_err(storage)?
-                .is_some(),
+            Self::Read(tx, _, _) => {
+                #[cfg(test)]
+                {
+                    tx.scan_table_record(DATABASES, &key, |_| Ok(()))?
+                }
+                #[cfg(not(test))]
+                {
+                    tx.open_table(DATABASES)
+                        .map_err(storage)?
+                        .get(key.as_str())
+                        .map_err(storage)?
+                        .is_some()
+                }
+            }
             Self::Write(tx, _, _) => tx
                 .open_table(DATABASES)
                 .map_err(storage)?
@@ -3436,7 +3493,34 @@ impl View<'_> {
         Ok(names)
     }
     pub(crate) fn database_exists(&self, name: &str) -> Result<()> {
-        if self.databases()?.iter().any(|s| s == name) {
+        let key = self.key(name);
+        let exists = if self.tenant() == 0 && name.starts_with('\x01') {
+            false
+        } else {
+            match self {
+                Self::Read(tx, _, _) => {
+                    #[cfg(test)]
+                    {
+                        tx.scan_table_record(DATABASES, &key, |_| Ok(()))?
+                    }
+                    #[cfg(not(test))]
+                    {
+                        tx.open_table(DATABASES)
+                            .map_err(storage)?
+                            .get(key.as_str())
+                            .map_err(storage)?
+                            .is_some()
+                    }
+                }
+                Self::Write(tx, _, _) => tx
+                    .open_table(DATABASES)
+                    .map_err(storage)?
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .is_some(),
+            }
+        };
+        if exists || self.virtual_system_database(name)? {
             Ok(())
         } else {
             Err(Error::new(

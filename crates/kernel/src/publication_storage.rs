@@ -230,7 +230,15 @@ pub(crate) fn read_active_publication(
         subscription.pub_tenant,
         &subscription.pub_name,
     )?;
-    if status(&subscription, publication.as_ref()) != 0 {
+    check_active_publication(&subscription, publication, database)
+}
+
+fn check_active_publication(
+    subscription: &Subscription,
+    publication: Option<Publication>,
+    database: &str,
+) -> Result<Option<Publication>> {
+    if status(subscription, publication.as_ref()) != 0 {
         return Err(Error::new(
             1105,
             "HY000",
@@ -246,13 +254,29 @@ pub(crate) fn resolve_relation(
     tenant: u64,
     name: &str,
 ) -> Result<Option<ResolvedRelation>> {
+    resolve_relation_with(
+        tenant,
+        name,
+        |tenant, database| read_subscription(subscriptions, tenant, database),
+        |tenant, name| read_publication(publications, tenant, name),
+    )
+}
+
+pub(crate) fn resolve_relation_with(
+    tenant: u64,
+    name: &str,
+    mut subscription: impl FnMut(u64, &str) -> Result<Option<Subscription>>,
+    mut publication: impl FnMut(u64, &str) -> Result<Option<Publication>>,
+) -> Result<Option<ResolvedRelation>> {
     let Some((database, table)) = name.split_once('.') else {
         return Ok(None);
     };
-    let Some(publication) = read_active_publication(subscriptions, publications, tenant, database)?
-    else {
+    let Some(subscription) = subscription(tenant, database)? else {
         return Ok(None);
     };
+    let publication = publication(subscription.pub_tenant, &subscription.pub_name)?;
+    let publication = check_active_publication(&subscription, publication, database)?
+        .expect("active subscription has a publication");
     if !published_table(&publication, table) {
         return Err(Error::new(1146, "42S02", format!("no such table {name}")));
     }

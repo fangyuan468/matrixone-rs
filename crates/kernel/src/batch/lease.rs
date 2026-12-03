@@ -67,9 +67,9 @@ impl Drop for Reservation {
     }
 }
 
-struct Owner {
-    batch: DataBatch,
-    _ticket: Reservation,
+pub(super) struct Owner {
+    pub(super) batch: DataBatch,
+    pub(super) _ticket: Reservation,
 }
 #[derive(Clone)]
 pub(crate) struct FlatLease {
@@ -79,7 +79,8 @@ pub(crate) struct FlatLease {
     len: usize,
 }
 impl FlatLease {
-    pub(super) fn from_batch(batch: DataBatch, mut ticket: Reservation) -> Result<Vec<Self>> {
+    pub(super) fn from_batch(mut owner: Owner) -> Result<Vec<Self>> {
+        let batch = &owner.batch;
         if !batch.complete_columns()
             && batch
                 .columns
@@ -96,16 +97,13 @@ impl FlatLease {
             .checked_mul(std::mem::size_of::<FlatLease>() + std::mem::size_of::<ChunkVector>())
             .and_then(|n| n.checked_add(std::mem::size_of::<Owner>() + 128))
             .ok_or_else(|| Error::resource("batch metadata budget overflow"))?;
-        ticket.resize(
+        owner._ticket.resize(
             batch
                 .allocation_bytes()
                 .checked_add(metadata)
                 .ok_or_else(|| Error::resource("batch budget overflow"))?,
         )?;
-        let owner = Arc::new(Owner {
-            batch,
-            _ticket: ticket,
-        });
+        let owner = Arc::new(owner);
         Ok((0..n)
             .map(|column| Self {
                 owner: owner.clone(),
