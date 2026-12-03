@@ -137,6 +137,13 @@ struct BuildMetrics {
     peak_bytes: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BuildState {
+    Building,
+    Ready,
+    Failed,
+}
+
 struct CompactHashTable<'a> {
     layout: &'a KeyLayout,
     projected: &'a [SlotId],
@@ -149,7 +156,7 @@ struct CompactHashTable<'a> {
     rows: usize,
     payload_len: usize,
     peak: usize,
-    failed: bool,
+    state: BuildState,
     #[cfg(test)]
     force_collision: bool,
 }
@@ -173,7 +180,7 @@ impl<'a> CompactHashTable<'a> {
             rows: 0,
             payload_len: 0,
             peak: 0,
-            failed: false,
+            state: BuildState::Building,
             #[cfg(test)]
             force_collision: false,
         })
@@ -204,14 +211,21 @@ impl<'a> CompactHashTable<'a> {
         Ok(Some(h.finish()))
     }
     fn build(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
-        if self.failed {
-            return Err(bad("join build already failed"));
+        if self.state != BuildState::Building {
+            return Err(bad("join build is not open"));
         }
-        let result = self.build_inner(chunk, cancel);
-        if result.is_err() {
-            self.failed = true;
+        // A partially applied batch must not become probeable after an error.
+        self.state = BuildState::Failed;
+        self.build_inner(chunk, cancel)?;
+        self.state = BuildState::Building;
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        if self.state != BuildState::Building {
+            return Err(bad("join build is not open"));
         }
-        result
+        self.state = BuildState::Ready;
+        Ok(())
     }
     fn build_inner(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
         if !chunk.budget().same_as(&self.budget) {
@@ -476,8 +490,10 @@ impl Probe<'_> {
         emit: &mut dyn FnMut(MatchRef<'_>) -> Result<Flow>,
     ) -> Result<Flow> {
         let table = self.table;
-        if table.failed {
-            return Err(bad("join build failed"));
+        match table.state {
+            BuildState::Ready => {}
+            BuildState::Building => return Err(bad("join build is incomplete")),
+            BuildState::Failed => return Err(bad("join build failed")),
         }
         if !self.input.budget().same_as(&table.budget) {
             return Err(bad("join budget mismatch"));
@@ -563,6 +579,7 @@ mod tests {
             );
             table.build(&build, &cancel).unwrap();
         }
+        table.finish().unwrap();
         let original = chunk(
             &[
                 vec![Cell::Int(10), Cell::UInt(5)],
@@ -647,6 +664,7 @@ mod tests {
             &budget,
         );
         table.build(&build, &cancel).unwrap();
+        table.finish().unwrap();
         let probe = chunk(
             &[
                 vec![Cell::UInt(u64::MAX)],
@@ -673,6 +691,7 @@ mod tests {
         let mut signed_table =
             CompactHashTable::new(&signed, &[], &budget, ahash::RandomState::new()).unwrap();
         signed_table.build(&build, &cancel).unwrap();
+        signed_table.finish().unwrap();
         let mut signed_found = Vec::new();
         Probe {
             table: &signed_table,
@@ -703,6 +722,7 @@ mod tests {
         let mut unsigned_table =
             CompactHashTable::new(&unsigned, &[], &budget, ahash::RandomState::new()).unwrap();
         unsigned_table.build(&probe, &cancel).unwrap();
+        unsigned_table.finish().unwrap();
         let mut found = Vec::new();
         Probe {
             table: &unsigned_table,
@@ -735,6 +755,7 @@ mod tests {
             &budget,
         );
         table.build(&batch, &cancel).unwrap();
+        table.finish().unwrap();
         drop(batch);
         let probe = chunk(&[vec![Cell::Int(1)]], vec![Kind::Int], &budget);
         let mut seen = 0;
@@ -795,6 +816,7 @@ mod tests {
             &budget,
         );
         table.build(&batch, &cancel).unwrap();
+        table.finish().unwrap();
         for mode in 0..3 {
             let mut calls = 0;
             let mut probe = Probe {
@@ -849,6 +871,48 @@ mod tests {
     }
 
     #[test]
+    fn w4_p1c1_probe_requires_complete_build() {
+        let budget = Budget::new(100_000);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let cancel = AtomicBool::new(false);
+        let batch = chunk(&[vec![Cell::Int(7)]], vec![Kind::Int], &budget);
+        let mut table =
+            CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        table.build(&batch, &cancel).unwrap();
+        let mut probe = Probe {
+            table: &table,
+            input: &batch,
+            state: ProbeState::Ready,
+        };
+        let mut matches = 0;
+        let attempt = probe.run(&cancel, &mut |_| {
+            matches += 1;
+            Ok(Flow::Continue)
+        });
+        assert_eq!(attempt.unwrap_err().message, "join build is incomplete");
+        assert_eq!(matches, 0);
+        assert_eq!(probe.state, ProbeState::Failed);
+
+        table.build(&batch, &cancel).unwrap();
+        table.finish().unwrap();
+        assert!(table.finish().is_err());
+        assert!(table.build(&batch, &cancel).is_err());
+        let mut probe = Probe {
+            table: &table,
+            input: &batch,
+            state: ProbeState::Ready,
+        };
+        let flow = probe
+            .run(&cancel, &mut |_| {
+                matches += 1;
+                Ok(Flow::Continue)
+            })
+            .unwrap();
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(matches, 2);
+    }
+
+    #[test]
     fn w4_p1c1_empty_build_and_probe_observe_cancellation() {
         let budget = Budget::new(100_000);
         let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
@@ -856,6 +920,13 @@ mod tests {
         let batch = chunk(&[], vec![Kind::Int], &budget);
         let mut table =
             CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        assert_eq!(table.build(&batch, &cancel).unwrap_err().code, 1317);
+        assert_eq!(table.state, BuildState::Failed);
+        assert!(table.finish().is_err());
+
+        let mut table =
+            CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        table.finish().unwrap();
         let mut probe = Probe {
             table: &table,
             input: &batch,
@@ -866,8 +937,6 @@ mod tests {
             1317
         );
         assert_eq!(probe.state, ProbeState::Failed);
-        assert_eq!(table.build(&batch, &cancel).unwrap_err().code, 1317);
-        assert!(table.failed);
     }
 
     #[test]
@@ -923,6 +992,7 @@ mod tests {
             CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
         assert_eq!(table.build(&batch, &cancel).unwrap_err().code, 1037);
         assert_eq!(table.metrics().retained_rows, MAX_CHAIN);
+        assert!(table.finish().is_err());
         assert!(
             Probe {
                 table: &table,
