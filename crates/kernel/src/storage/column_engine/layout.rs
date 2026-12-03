@@ -520,8 +520,9 @@ pub(crate) fn for_each_hot_at(
                         "historical scan budget exceeded",
                     ))
                 })?;
-                let (row, bytes) = read_hot_key(view, tenant, table, id, seq, key, remaining)?;
-                *used += bytes;
+                let (row, bytes) =
+                    read_hot_key_with_expansion(view, tenant, table, id, seq, key, remaining, 64)?;
+                *used += bytes * 64;
                 if row.row.is_some() && !emit(row, used)? {
                     return Ok(());
                 }
@@ -2135,9 +2136,23 @@ fn read_hot_key(
     key: Vec<u8>,
     budget: usize,
 ) -> Result<(HotRow, usize)> {
+    read_hot_key_with_expansion(view, tenant, table, row, seq, key, budget, 1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_hot_key_with_expansion(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row: u64,
+    seq: u64,
+    key: Vec<u8>,
+    budget: usize,
+    expansion: usize,
+) -> Result<(HotRow, usize)> {
     let bytes = view
         .snapshot()
-        .column_get_bounded(&key, budget)
+        .column_get_bounded(&key, budget / expansion)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::InvalidData
                 && error.to_string() == "column engine value exceeds read bound"
@@ -3796,11 +3811,8 @@ pub(crate) fn read_version_projected_at(
             if historical.is_some()
                 && let (Some(row), Some(projection)) = (&mut row, projection)
             {
-                if row.len() != projection.len() {
-                    return Err(invalid("invalid row projection"));
-                }
-                for (cell, selected) in row.iter_mut().zip(projection) {
-                    if !selected {
+                for (index, cell) in row.iter_mut().enumerate() {
+                    if !projection.get(index).copied().unwrap_or(true) {
                         *cell = Cell::Null;
                     }
                 }
@@ -4390,46 +4402,69 @@ mod tests {
     }
     #[test]
     fn legacy_named_root_allows_seal_and_compact() {
-        let dir = path("legacy-root-moves");
-        {
-            let db = Database::builder().create(&dir).unwrap();
-            let publisher = mvcc::Publisher::open(&db).unwrap();
-            let tx = db.begin_write().unwrap();
-            tx.open_table(crate::storage::FORMAT)
-                .unwrap()
-                .insert("version", 87)
+        for version in 84..=87 {
+            let dir = path(&format!("legacy-root-moves-{version}"));
+            {
+                let db = Database::builder().create(&dir).unwrap();
+                let publisher = mvcc::Publisher::open(&db).unwrap();
+                let tx = db.begin_write().unwrap();
+                tx.open_table(crate::storage::FORMAT)
+                    .unwrap()
+                    .insert("version", version)
+                    .unwrap();
+                tx.commit().unwrap();
+                let (_, cat) = schema();
+                committed(
+                    publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)),
+                );
+                make_small_blocks(&db, &publisher);
+                let seq = put(&db, 32, 5, None, 5, Some(50));
+                let tx = db.begin_write().unwrap();
+                assert_eq!(
+                    tx.open_table(crate::storage::FORMAT)
+                        .unwrap()
+                        .get("version")
+                        .unwrap()
+                        .unwrap()
+                        .value(),
+                    version
+                );
+                catalog::retain(
+                    &tx,
+                    1,
+                    2,
+                    "legacy",
+                    catalog::RetentionRoot {
+                        kind: catalog::RootKind::NamedSnapshot,
+                        read_seq: 0,
+                    },
+                )
                 .unwrap();
-            tx.commit().unwrap();
-            let (_, cat) = schema();
-            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
-            make_small_blocks(&db, &publisher);
-            let seq = put(&db, 32, 5, None, 5, Some(50));
-            let tx = db.begin_write().unwrap();
-            catalog::retain(
-                &tx,
-                1,
-                2,
-                "legacy",
-                catalog::RetentionRoot {
-                    kind: catalog::RootKind::NamedSnapshot,
-                    read_seq: 0,
-                },
-            )
-            .unwrap();
-            tx.commit().unwrap();
-            let view = publisher.read_view().unwrap();
-            let candidate =
-                prepare_seal(&view, 1, 2, 50, &[0], &[(5, seq)], compact_budget()).unwrap();
-            drop(view);
-            committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
-            let view = publisher.read_view().unwrap();
-            let candidate = prepare_compact(&view, 1, 2, 52, 2, compact_budget())
-                .unwrap()
-                .unwrap();
-            drop(view);
-            committed(publish_compact(db.begin_write().unwrap(), 53, candidate));
+                tx.commit().unwrap();
+                let view = publisher.read_view().unwrap();
+                let candidate =
+                    prepare_seal(&view, 1, 2, 50, &[0], &[(5, seq)], compact_budget()).unwrap();
+                drop(view);
+                committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
+                let view = publisher.read_view().unwrap();
+                let candidate = prepare_compact(&view, 1, 2, 52, 2, compact_budget())
+                    .unwrap()
+                    .unwrap();
+                drop(view);
+                committed(publish_compact(db.begin_write().unwrap(), 53, candidate));
+                let tx = db.begin_read().unwrap();
+                assert_eq!(
+                    tx.open_table(crate::storage::FORMAT)
+                        .unwrap()
+                        .get("version")
+                        .unwrap()
+                        .unwrap()
+                        .value(),
+                    version
+                );
+            }
+            std::fs::remove_dir_all(dir).unwrap();
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn point_directory_get_is_constant_for_cold_blocks() {
@@ -5425,6 +5460,18 @@ mod tests {
                     offset: 0
                 })
             );
+            let current_generation = catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            assert!(current_generation > middle_generation);
+            assert_eq!(
+                position_at(&view, 1, 2, 5, hot5, current_generation).unwrap(),
+                Some(position(&view, 1, 2, 5, hot5).unwrap())
+            );
+            assert_eq!(
+                read_version_projected_named(&view, 1, 2, 78, 5, Some(hot5), 65536, None).unwrap(),
+                Some(vec![Cell::Int(5), Cell::Int(50)])
+            );
             assert_eq!(
                 position_at(&view, 1, 2, 1, cold[0], generation).unwrap(),
                 Some(Position::Block {
@@ -5454,6 +5501,24 @@ mod tests {
                     .unwrap(),
                 Some(vec![Cell::Null, Cell::Int(111)])
             );
+            for (row_id, seq, expected) in
+                [(1, None, 111), (2, Some(cold[1]), 20), (5, Some(hot5), 50)]
+            {
+                assert_eq!(
+                    read_version_projected_named(
+                        &view,
+                        1,
+                        2,
+                        77,
+                        row_id,
+                        seq,
+                        65536,
+                        Some(&[false])
+                    )
+                    .unwrap(),
+                    Some(vec![Cell::Null, Cell::Int(expected)])
+                );
+            }
             assert_eq!(
                 read_version_projected_named(&view, 1, 2, 77, 4, None, 65536, None).unwrap(),
                 None
@@ -5513,6 +5578,87 @@ mod tests {
                 1037
             );
             assert_eq!(check_budget(1, &cancel, None).unwrap_err().code, 1037);
+            for (target, accepts) in [(1, false), (1, true), (5, false), (5, true)] {
+                let stop = AtomicBool::new(false);
+                let mut called = 0;
+                let mut emitted = 0;
+                let result = read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, true],
+                            predicate_columns: &[false, false],
+                            inputs: &inputs,
+                            budget: 16 * 1024 * 1024,
+                            cancel: &cancel,
+                        },
+                        private: &[],
+                        target: Some(target),
+                    },
+                    Some(&stop),
+                    |_| Ok(true),
+                    |_| {
+                        called += 1;
+                        stop.store(true, std::sync::atomic::Ordering::Release);
+                        Ok(accepts)
+                    },
+                    |_, _| {
+                        emitted += 1;
+                        Ok(true)
+                    },
+                    usize::MAX,
+                    &mut |_, _| panic!("unexpected wide row"),
+                );
+                let error = result.unwrap_err();
+                assert_eq!(error.code, 1037);
+                assert_eq!(called, 1, "target {target}: {error:?}");
+                assert_eq!(emitted, 0);
+            }
+            for trigger in [1, 5] {
+                let stop = AtomicBool::new(false);
+                let mut reached = false;
+                let mut after_stop = 0;
+                let result = read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, true],
+                            predicate_columns: &[true, false],
+                            inputs: &inputs,
+                            budget: 16 * 1024 * 1024,
+                            cancel: &cancel,
+                        },
+                        private: &[],
+                        target: None,
+                    },
+                    Some(&stop),
+                    |_| Ok(true),
+                    |row| {
+                        if stop.load(std::sync::atomic::Ordering::Acquire) {
+                            after_stop += 1;
+                        }
+                        if row[0] == Cell::Int(trigger) {
+                            reached = true;
+                            stop.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        Ok(true)
+                    },
+                    |_, _| Ok(true),
+                    usize::MAX,
+                    &mut |_, _| panic!("unexpected wide row"),
+                );
+                assert_eq!(result.unwrap_err().code, 1037);
+                assert!(reached, "trigger {trigger} was not reached");
+                assert_eq!(after_stop, 0);
+            }
             let mut actual = Vec::new();
             read::scan_rows_bounded_at(
                 &view,

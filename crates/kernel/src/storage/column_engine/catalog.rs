@@ -32,6 +32,39 @@ pub(crate) const ENABLE_MCOL_LZ4_WRITE: bool = true;
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
+
+// JSON records may expand into many separately allocated cells or tree nodes.
+// Reserve a conservative decoding and reserialization allowance before copying.
+fn budgeted_get(
+    view: &ReadTransaction,
+    key: &[u8],
+    budget: usize,
+    used: &std::cell::Cell<usize>,
+) -> Result<Option<Vec<u8>>> {
+    let expansion = if key.get(1) == Some(&(KeyKind::Column as u8)) {
+        1
+    } else {
+        16
+    };
+    let remaining = budget.saturating_sub(used.get());
+    let value = view
+        .column_get_bounded(key, remaining / expansion)
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::InvalidData
+                && e.to_string() == "column engine value exceeds read bound"
+            {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                ))
+            } else {
+                e
+            }
+        })?;
+    if let Some(bytes) = &value {
+        used.set(used.get() + bytes.len() * expansion);
+    }
+    Ok(value)
+}
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -983,6 +1016,69 @@ pub(crate) fn set_head_counts_for_test(
 }
 
 impl BlockPages<'_> {
+    pub(crate) fn next_budgeted(
+        &mut self,
+        budget: usize,
+        used: &mut usize,
+    ) -> Result<Option<BlockMeta>> {
+        if self.done {
+            return Ok(None);
+        }
+        let catalog = self.catalog;
+        let mut prefix = table_prefix(KeyKind::Block, catalog.tenant, catalog.table);
+        prefix.extend_from_slice(&catalog.generation.to_be_bytes());
+        let mut start = prefix.clone();
+        if let Some(id) = self.after {
+            start.extend_from_slice(&id.to_be_bytes());
+            start.push(0);
+        }
+        let key = catalog.view.column_next_key(&prefix, &start)?;
+        if self.remaining == 0 {
+            if key.is_some() || self.indexed_seen != catalog.block_indexed_count {
+                return Err(invalid("unexpected block directory entry or indexed count"));
+            }
+            self.done = true;
+            return Ok(None);
+        }
+        let key = key.ok_or_else(|| invalid("missing published block directory entry"))?;
+        let id = key
+            .strip_prefix(prefix.as_slice())
+            .and_then(|suffix| suffix.try_into().ok())
+            .map(u64::from_be_bytes)
+            .ok_or_else(|| invalid("invalid block directory key"))?;
+        let spent = std::cell::Cell::new(*used);
+        let value = budgeted_get(catalog.view, &key, budget, &spent)?
+            .ok_or_else(|| invalid("missing published block directory entry"))?;
+        let block = decode_block(&value)?;
+        let mut schemas = BTreeMap::new();
+        if block.schema_version != catalog.schema.version {
+            let value = budgeted_get(
+                catalog.view,
+                &schema_key(catalog.tenant, catalog.table, block.schema_version),
+                budget,
+                &spent,
+            )?
+            .ok_or_else(|| invalid("missing block schema"))?;
+            let schema: SchemaVersion = decode(&value)?;
+            schema.validate()?;
+            if schema.version != block.schema_version {
+                return Err(invalid("schema reference mismatch"));
+            }
+            schemas.insert(block.schema_version, schema);
+        }
+        let block = catalog.decode_validated_block(id, &value, &mut schemas)?;
+        if block.block_indexed {
+            self.indexed_seen = self
+                .indexed_seen
+                .checked_add(1)
+                .ok_or_else(|| invalid("block-indexed count overflow"))?;
+        }
+        self.remaining -= 1;
+        self.after = Some(id);
+        *used = spent.get();
+        Ok(Some(block))
+    }
+
     /// Read at most one page of block metadata from the original snapshot.
     pub(crate) fn next_page(&mut self, limit: usize) -> Result<Vec<BlockMeta>> {
         if limit == 0 {
@@ -1643,13 +1739,17 @@ pub(crate) fn catalog_snapshot_at<'a>(
     table: u64,
     pinned: &PinnedGenerationRef,
 ) -> Result<CatalogSnapshot<'a>> {
-    let pin = validate_pin(
-        |key| view.column_get(key),
-        None,
-        tenant,
-        table,
-        pinned.generation,
-    )?;
+    catalog_snapshot_at_checked(view, tenant, table, pinned, |key| view.column_get(key))
+}
+
+fn catalog_snapshot_at_checked<'a>(
+    view: &'a ReadTransaction,
+    tenant: u64,
+    table: u64,
+    pinned: &PinnedGenerationRef,
+    get: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>,
+) -> Result<CatalogSnapshot<'a>> {
+    let pin = validate_pin(get, None, tenant, table, pinned.generation)?;
     if pin.digest != pinned.manifest_digest {
         return Err(invalid("pinned generation digest mismatch"));
     }
@@ -1783,7 +1883,10 @@ pub(crate) fn read_column(
     let size = usize::try_from(reference.bytes)
         .map_err(|_| invalid("column payload length exceeds address space"))?;
     if size > budget {
-        return Err(io::Error::other("column payload exceeds read budget"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "column payload exceeds budget",
+        ));
     }
     let key = column_key(tenant, table, block, reference.column_id);
     // The small location record may be larger than a tiny MCOL payload.
@@ -1804,6 +1907,61 @@ pub(crate) fn read_column(
         }
     }
     Ok(payload)
+}
+
+/// Bound and charge location metadata as well as the encoded payload.
+pub(crate) fn read_column_accounted(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    reference: &ColumnRef,
+    budget: usize,
+) -> Result<(Vec<u8>, usize)> {
+    let exhausted = || io::Error::new(io::ErrorKind::InvalidInput, "column payload exceeds budget");
+    if reference.bytes > budget as u64 {
+        return Err(exhausted());
+    }
+    let get = |key: Vec<u8>, limit| {
+        view.column_get_bounded(key, limit).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData
+                && error.to_string() == "column engine value exceeds read bound"
+            {
+                exhausted()
+            } else {
+                error
+            }
+        })
+    };
+    let bytes = get(
+        column_key(tenant, table, block, reference.column_id),
+        budget,
+    )?
+    .ok_or_else(|| invalid("missing published column location"))?;
+    let marker = get(object_block_key(tenant, table, block), budget - bytes.len())?;
+    let marker_len = marker.as_ref().map_or(0, Vec::len);
+    let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
+    let (payload, overhead) = match location {
+        None => (check_payload(Some(bytes), reference)?, marker_len),
+        Some(location) => {
+            let overhead = bytes.len() + marker_len;
+            if reference.bytes > (budget - overhead) as u64 {
+                return Err(exhausted());
+            }
+            (
+                read_object_column(view, &location, reference, budget - overhead)?,
+                overhead,
+            )
+        }
+    };
+    if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
+        let format = view.open_table(crate::storage::FORMAT)?;
+        let version = format.get("version")?.map_or(1, |v| v.value());
+        if version < COMPRESSED_MCOL_FORMAT_VERSION {
+            return Err(invalid("compressed MCOL requires database format 87"));
+        }
+    }
+    Ok((payload, overhead))
 }
 
 fn read_object_column(
@@ -2285,44 +2443,103 @@ fn validate_overlay_slot(
     table: u64,
     overlay: &FrozenOverlay,
 ) -> Result<()> {
-    let mut pages = catalog.block_pages();
-    loop {
-        let blocks = pages.next_page(128)?;
-        if blocks.is_empty() {
-            return Err(invalid("frozen overlay block missing"));
+    validate_overlay_slot_checked(
+        view,
+        catalog,
+        tenant,
+        table,
+        overlay,
+        || Ok(()),
+        usize::MAX,
+        &std::cell::Cell::new(0),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_overlay_slot_checked(
+    view: &ReadTransaction,
+    catalog: &CatalogSnapshot<'_>,
+    tenant: u64,
+    table: u64,
+    overlay: &FrozenOverlay,
+    check: impl Fn() -> Result<()>,
+    budget: usize,
+    used: &std::cell::Cell<usize>,
+) -> Result<()> {
+    check()?;
+    let key = block_key(tenant, table, catalog.generation, overlay.block_id);
+    let bytes = budgeted_get(view, &key, budget, used)?
+        .ok_or_else(|| invalid("frozen overlay block missing"))?;
+    let block = decode_block(&bytes)?;
+    let mut schemas = BTreeMap::new();
+    if block.schema_version != catalog.schema.version {
+        check()?;
+        let bytes = budgeted_get(
+            view,
+            &schema_key(tenant, table, block.schema_version),
+            budget,
+            used,
+        )?
+        .ok_or_else(|| invalid("missing block schema"))?;
+        let schema: SchemaVersion = decode(&bytes)?;
+        schema.validate()?;
+        if schema.version != block.schema_version {
+            return Err(invalid("schema reference mismatch"));
         }
-        for block in blocks {
-            if block.block_id != overlay.block_id {
-                continue;
-            }
-            let reference = block
-                .columns
-                .iter()
-                .find(|column| column.column_id == super::column_format::ROW_ID_COLUMN)
-                .ok_or_else(|| invalid("missing hidden row ID column"))?;
-            let bytes = read_column(
-                view,
-                tenant,
-                table,
-                block.block_id,
-                reference,
-                crate::types::MAX_SCAN,
-            )?;
-            let actual = super::column_format::decode_column_cell_at(
-                &crate::types::Kind::Uint64,
-                block.schema_version,
-                &bytes,
-                block.rows,
-                overlay.offset,
-                crate::types::MAX_SCAN,
-            )
-            .map_err(|error| invalid(format!("{error:?}")))?;
-            if actual != crate::types::Cell::UInt(overlay.row_id) {
-                return Err(invalid("frozen overlay row ID mismatch"));
-            }
-            return Ok(());
-        }
+        schemas.insert(block.schema_version, schema);
     }
+    let block = catalog.decode_validated_block(overlay.block_id, &bytes, &mut schemas)?;
+    check()?;
+    let reference = block
+        .columns
+        .iter()
+        .find(|column| column.column_id == super::column_format::ROW_ID_COLUMN)
+        .ok_or_else(|| invalid("missing hidden row ID column"))?;
+    let (bytes, overhead) = read_column_accounted(
+        view,
+        tenant,
+        table,
+        block.block_id,
+        reference,
+        budget.saturating_sub(used.get()),
+    )
+    .map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidInput
+            && error.to_string().contains("exceeds budget")
+        {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        } else {
+            error
+        }
+    })?;
+    used.set(used.get() + bytes.len() + overhead);
+    let actual = super::column_format::decode_column_cell_at(
+        &crate::types::Kind::Uint64,
+        block.schema_version,
+        &bytes,
+        block.rows,
+        overlay.offset,
+        budget.saturating_sub(used.get()),
+    )
+    .map_err(|error| {
+        if error.code == 1037 {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        } else {
+            invalid(format!("{error:?}"))
+        }
+    })?;
+    if bytes.len() >= 32 && bytes[9] != 0 {
+        let decoded = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+        used.set(used.get() + decoded);
+    }
+    if actual != crate::types::Cell::UInt(overlay.row_id) {
+        return Err(invalid("frozen overlay row ID mismatch"));
+    }
+    Ok(())
 }
 
 pub(crate) fn visit_frozen(
@@ -2354,7 +2571,17 @@ pub(crate) fn visit_frozen_snapshot(
     row_fn: impl FnMut(FrozenRow) -> Result<()>,
     overlay_fn: impl FnMut(FrozenOverlay) -> Result<()>,
 ) -> Result<()> {
-    visit_frozen_snapshot_checked(view, tenant, table, snapshot, || Ok(()), row_fn, overlay_fn)
+    visit_frozen_snapshot_checked(
+        view,
+        tenant,
+        table,
+        snapshot,
+        || Ok(()),
+        usize::MAX,
+        &mut 0,
+        row_fn,
+        overlay_fn,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2364,40 +2591,70 @@ pub(crate) fn visit_frozen_snapshot_checked(
     table: u64,
     snapshot: u64,
     check: impl Fn() -> Result<()>,
+    budget: usize,
+    used: &mut usize,
     row_fn: impl FnMut(FrozenRow) -> Result<()>,
     mut overlay_fn: impl FnMut(FrozenOverlay) -> Result<()>,
 ) -> Result<()> {
     check()?;
-    let retention = retention_snapshot(view, tenant, table)?;
+    let spent = std::cell::Cell::new(*used);
+    let get = |key: &[u8]| {
+        check()?;
+        budgeted_get(view, key, budget, &spent)
+    };
+    let retention = match get(&retention_key(tenant, table))? {
+        Some(bytes) => decode(&bytes)?,
+        None => Retention::default(),
+    };
     let root = retention
         .named
         .get(&snapshot)
         .ok_or_else(|| invalid("missing named snapshot root"))?;
-    verify_frozen_summary(
+    verify_frozen_summary(get, tenant, table, snapshot, root)?;
+    let result = visit_frozen_with(get, tenant, table, snapshot, row_fn, |overlay| {
+        check()?;
+        let catalog = catalog_snapshot_at_checked(view, tenant, table, &root.pinned, get)?;
+        validate_overlay_slot_checked(
+            view, &catalog, tenant, table, &overlay, &check, budget, &spent,
+        )?;
+        overlay_fn(overlay)
+    });
+    *used = spent.get();
+    result
+}
+
+// The same RocksDB snapshot was already checked by load_pinned_catalog_checked.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_verified_frozen_snapshot(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    catalog: &CatalogSnapshot<'_>,
+    check: impl Fn() -> Result<()>,
+    budget: usize,
+    used: &mut usize,
+    row_fn: impl FnMut(FrozenRow) -> Result<()>,
+) -> Result<()> {
+    let spent = std::cell::Cell::new(*used);
+    let result = visit_frozen_with(
         |key| {
             check()?;
-            view.column_get(key)
-        },
-        tenant,
-        table,
-        snapshot,
-        root,
-    )?;
-    visit_frozen_with(
-        |key| {
-            check()?;
-            view.column_get(key)
+            budgeted_get(view, key, budget, &spent)
         },
         tenant,
         table,
         snapshot,
         row_fn,
         |overlay| {
-            let catalog = catalog_snapshot_at(view, tenant, table, &root.pinned)?;
-            validate_overlay_slot(view, &catalog, tenant, table, &overlay)?;
-            overlay_fn(overlay)
+            check()?;
+            validate_overlay_slot_checked(
+                view, catalog, tenant, table, &overlay, &check, budget, &spent,
+            )
         },
-    )
+    );
+    *used = spent.get();
+    result
 }
 
 fn frozen_summary(
@@ -2688,7 +2945,7 @@ pub(crate) fn put_position_before(
         .open_table(crate::storage::FORMAT)?
         .get("version")?
         .map_or(1, |v| v.value());
-    if version != COMPRESSED_MCOL_FORMAT_VERSION || !has_legacy_named_roots(tx)? {
+    if version >= NAMED_SNAPSHOT_FORMAT_VERSION || !has_legacy_named_roots(tx)? {
         upgrade_snapshot_format(tx)?;
     }
     tx.column_put(key, encoded)
@@ -2865,7 +3122,7 @@ pub(crate) fn load_pinned_catalog<'a>(
     table: u64,
     snapshot: u64,
 ) -> Result<(u64, CatalogSnapshot<'a>)> {
-    load_pinned_catalog_checked(view, tenant, table, snapshot, || Ok(()))
+    load_pinned_catalog_checked(view, tenant, table, snapshot, || Ok(()), usize::MAX, &mut 0)
 }
 
 pub(crate) fn load_pinned_catalog_checked<'a>(
@@ -2874,9 +3131,19 @@ pub(crate) fn load_pinned_catalog_checked<'a>(
     table: u64,
     snapshot: u64,
     check: impl Fn() -> Result<()>,
+    budget: usize,
+    used: &mut usize,
 ) -> Result<(u64, CatalogSnapshot<'a>)> {
     check()?;
-    let retention = retention_snapshot(view, tenant, table)?;
+    let spent = std::cell::Cell::new(*used);
+    let get = |key: &[u8]| {
+        check()?;
+        budgeted_get(view, key, budget, &spent)
+    };
+    let retention = match get(&retention_key(tenant, table))? {
+        Some(bytes) => decode(&bytes)?,
+        None => Retention::default(),
+    };
     let root = retention
         .named
         .get(&snapshot)
@@ -2899,21 +3166,14 @@ pub(crate) fn load_pinned_catalog_checked<'a>(
     {
         return Err(invalid("named root exceeds watermark"));
     }
-    verify_frozen_summary(
-        |key| {
-            check()?;
-            view.column_get(key)
-        },
-        tenant,
-        table,
-        snapshot,
-        root,
-    )?;
+    verify_frozen_summary(get, tenant, table, snapshot, root)?;
     check()?;
-    Ok((
+    let result = (
         root.read_seq,
-        catalog_snapshot_at(view, tenant, table, &root.pinned)?,
-    ))
+        catalog_snapshot_at_checked(view, tenant, table, &root.pinned, get)?,
+    );
+    *used = spent.get();
+    Ok(result)
 }
 
 /// Check committed roots before any maintenance is allowed to run.
@@ -4668,6 +4928,41 @@ mod tests {
                     .roots
                     .is_empty()
             );
+        }
+    }
+
+    #[test]
+    fn frozen_row_is_bounded_before_decoding() {
+        let root = TestDir::new();
+        let db = root.open();
+        let tx = db.begin_write().unwrap();
+        write_frozen_row(
+            &tx,
+            1,
+            2,
+            7,
+            FrozenRow {
+                row_id: 3,
+                sort_key: vec![9],
+                row: Some(vec![crate::types::Cell::Text("x".repeat(100_000))]),
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        for budget in [1, 10_000] {
+            let used = std::cell::Cell::new(0);
+            let error = visit_frozen_with(
+                |key| budgeted_get(&view, key, budget, &used),
+                1,
+                2,
+                7,
+                |_| panic!("oversized row decoded"),
+                |_| panic!("unexpected overlay"),
+            )
+            .unwrap_err();
+            assert_eq!(crate::types::storage(error).code, 1037);
+            assert!(used.get() <= budget);
         }
     }
 
@@ -6701,7 +6996,12 @@ mod tests {
             [0, 42]
         );
         assert!(read_column(&snapshot, 1, 2, block.block_id, &block.columns[2], 2).is_err());
-        assert!(read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 1).is_err());
+        assert_eq!(
+            read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
     #[test]
     fn durable_roots_and_retirement_are_atomic_and_idempotent() {

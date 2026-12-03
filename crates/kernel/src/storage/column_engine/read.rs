@@ -787,11 +787,18 @@ pub(crate) fn scan_rows_bounded_at(
     if !request.private.is_empty() || !request.scan.inputs.deltas.is_empty() {
         return Err(corrupt("historical scan requires its own private inputs"));
     }
-    let (read_seq, pinned) =
-        catalog::load_pinned_catalog_checked(view.snapshot(), tenant, table, snapshot, check)
-            .map_err(historical_io_error)?;
-    scan_checkpoint(request.scan.cancel, stop)?;
     let mut used = 0usize;
+    let (read_seq, pinned) = catalog::load_pinned_catalog_checked(
+        view.snapshot(),
+        tenant,
+        table,
+        snapshot,
+        check,
+        request.scan.budget,
+        &mut used,
+    )
+    .map_err(historical_io_error)?;
+    scan_checkpoint(request.scan.cancel, stop)?;
     let mut inputs = layout::scan_coverage_at(
         view,
         tenant,
@@ -851,41 +858,17 @@ pub(crate) fn scan_rows_bounded_at(
     .map_err(historical_io_error)?;
     scan_checkpoint(request.scan.cancel, stop)?;
     let mut private = Vec::new();
-    catalog::visit_frozen_snapshot_checked(
+    catalog::visit_verified_frozen_snapshot(
         view.snapshot(),
         tenant,
         table,
         snapshot,
+        &pinned,
         check,
+        request.scan.budget,
+        &mut used,
         |row| {
             check()?;
-            used = used
-                .checked_add(std::mem::size_of::<PrivateRow>())
-                .ok_or_else(|| {
-                    std::io::Error::other(crate::types::GenerationBudgetExceeded(
-                        "historical scan budget overflow",
-                    ))
-                })?;
-            if let Some(cells) = &row.row {
-                for cell in cells {
-                    used = used
-                        .checked_add(
-                            std::mem::size_of::<crate::types::Cell>()
-                                + cell_payload(cell)
-                                    .map_err(|e| std::io::Error::other(e.message))?,
-                        )
-                        .ok_or_else(|| {
-                            std::io::Error::other(crate::types::GenerationBudgetExceeded(
-                                "historical scan budget overflow",
-                            ))
-                        })?;
-                }
-            }
-            if used > request.scan.budget {
-                return Err(std::io::Error::other(
-                    crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
-                ));
-            }
             private.push(PrivateRow {
                 row_id: row.row_id,
                 begin_seq: None,
@@ -893,7 +876,6 @@ pub(crate) fn scan_rows_bounded_at(
             });
             Ok(())
         },
-        |_| check(),
     )
     .map_err(historical_io_error)?;
     scan_checkpoint(request.scan.cancel, stop)?;
@@ -1015,16 +997,22 @@ fn scan_rows_impl(
     #[allow(unused_mut)]
     let mut trace = ReadTrace::default();
     let mut pages = catalog.block_pages();
+    let mut directory_used = 0;
     let mut one = single_block;
     loop {
         check()?;
         // A worker receives one already enumerated block; normal scans page the catalog.
         let block = if single_block.is_some() {
             one.take().cloned()
+        } else if historical_seq.is_some() {
+            pages
+                .next_budgeted(budget, &mut directory_used)
+                .map_err(historical_io_error)?
         } else {
             pages.next_page(1).map_err(storage)?.into_iter().next()
         };
         let Some(block) = block else { break };
+        let budget = budget.saturating_sub(directory_used);
         if block.schema_version != catalog.schema.version {
             return Err(corrupt("historical column schema mapping is unavailable"));
         }
@@ -1062,7 +1050,7 @@ fn scan_rows_impl(
             let remaining = budget
                 .checked_sub(used)
                 .ok_or_else(|| crate::types::Error::resource("column scan budget exceeded"))?;
-            let bytes = catalog::read_column(
+            let (bytes, overhead) = catalog::read_column_accounted(
                 view.snapshot(),
                 tenant,
                 table,
@@ -1094,6 +1082,7 @@ fn scan_rows_impl(
                 .checked_mul(std::mem::size_of::<Cell>())
                 .and_then(|v| uncompressed.checked_mul(2).and_then(|u| v.checked_add(u)))
                 .and_then(|v| v.checked_add(bytes.len()))
+                .and_then(|v| v.checked_add(overhead))
                 .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?;
             if cost > remaining {
                 #[cfg(test)]
@@ -1111,21 +1100,21 @@ fn scan_rows_impl(
                     kind,
                     block.schema_version,
                     &bytes,
-                    remaining - bytes.len(),
+                    remaining - bytes.len() - overhead,
                 )?)
             } else if crate::batch::CompactFixedColumn::new(kind, 0).is_some() {
                 ScanColumn::Fixed(format::decode_fixed_column_bounded(
                     kind,
                     block.schema_version,
                     &bytes,
-                    remaining - bytes.len(),
+                    remaining - bytes.len() - overhead,
                 )?)
             } else {
                 ScanColumn::Cells(format::decode_column_bounded(
                     kind,
                     block.schema_version,
                     &bytes,
-                    remaining - bytes.len(),
+                    remaining - bytes.len() - overhead,
                 )?)
             };
             if values.len() != block.rows as usize {
@@ -1300,10 +1289,11 @@ fn scan_rows_impl(
     if single_block.is_some() {
         return Ok(trace);
     }
+    let budget = budget.saturating_sub(directory_used);
     // Independently evaluate deltas, including when all old blocks were pruned.
     let mut latest: BTreeMap<u64, &DeltaRow> = BTreeMap::new();
     for delta in &inputs.deltas {
-        check_cancel(cancel)?;
+        check()?;
         if delta.begin_seq > read_seq {
             continue;
         }
@@ -1321,7 +1311,7 @@ fn scan_rows_impl(
     let mut identities = Vec::new();
     let mut batch_used = 0usize;
     for delta in latest.values() {
-        check_cancel(cancel)?;
+        check()?;
         if is_private(delta.row_id) || target.is_some_and(|wanted| wanted != delta.row_id) {
             continue;
         }
@@ -1329,7 +1319,9 @@ fn scan_rows_impl(
         if row.len() != schema.fields.len() {
             return Err(corrupt("invalid delta row width"));
         }
-        if !predicate(row)? {
+        let matches = predicate(row)?;
+        check()?;
+        if !matches {
             continue;
         }
         if let Some((target_bytes, wide)) = bounded.as_mut() {
@@ -1400,12 +1392,14 @@ fn scan_rows_impl(
     identities.clear();
     batch_used = 0;
     for entry in private {
-        check_cancel(cancel)?;
+        check()?;
         if target.is_some_and(|wanted| wanted != entry.row_id) {
             continue;
         }
         let Some(row) = &entry.row else { continue };
-        if !predicate(row)? {
+        let matches = predicate(row)?;
+        check()?;
+        if !matches {
             continue;
         }
         if let Some((target_bytes, wide)) = bounded.as_mut() {
@@ -6115,6 +6109,22 @@ mod authoritative_tests {
                     trace.map(|trace| (out, trace))
                 };
             let (old, _) = run(&sealed, &[], None, 1, 1_000_000).unwrap();
+            let cold = catalog::catalog_snapshot(sealed.snapshot(), 1, 2)
+                .unwrap()
+                .block_by_id(10)
+                .unwrap();
+            let first = cold
+                .columns
+                .iter()
+                .find(|column| column.column_id == crate::storage::column_format::ROW_ID_COLUMN)
+                .unwrap();
+            let scratch = cold.rows as usize
+                * (std::mem::size_of::<BaseVersion>()
+                    + 2 * std::mem::size_of::<u32>()
+                    + std::mem::size_of::<RowIdentity>());
+            let error = run(&sealed, &[], None, 1, scratch + first.bytes as usize - 1).unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert_eq!(error.message, "column scan budget exceeded");
             assert_eq!(
                 old,
                 vec![(
