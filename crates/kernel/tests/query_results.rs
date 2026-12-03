@@ -27,6 +27,204 @@ fn scan(session: &mut Session, id: &str) -> Reply {
 }
 
 #[test]
+fn historical_unmarked_sql_execute_saves_and_rechecks_permissions() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("unmarked-prepared-history"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE hist(id INT PRIMARY KEY)",
+        "INSERT INTO hist VALUES (1)",
+        "CREATE SNAPSHOT saved FOR TABLE default hist",
+        "CREATE ROLE history_exec_reader",
+        "CREATE USER history_exec_user IDENTIFIED BY 'synthetic' DEFAULT ROLE history_exec_reader",
+        "GRANT SELECT ON TABLE default.hist TO history_exec_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "history_exec_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "SET save_query_result=ON");
+    reader
+        .execute(
+            "/* save_result */ SELECT id FROM hist {snapshot='saved'}",
+            &[],
+            true,
+        )
+        .unwrap();
+    let binary_prepare_id = query_id(&mut reader, -1);
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM meta_scan('{binary_prepare_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+    sql(
+        &mut reader,
+        "PREPARE p FROM \"SELECT id FROM hist {snapshot='saved'}\"",
+    );
+    let prepare_id = query_id(&mut reader, -1);
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM meta_scan('{prepare_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT id FROM hist {snapshot='saved'}").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let direct_id = query_id(&mut reader, -1);
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM meta_scan('{direct_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+    sql(&mut reader, "SET save_query_result=OFF");
+    assert_eq!(sql(&mut reader, "EXECUTE p").rows, vec![vec![Cell::Int(1)]]);
+    let disabled_id = query_id(&mut reader, -1);
+    sql(&mut reader, "SET save_query_result=ON");
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM meta_scan('{disabled_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+    assert_eq!(sql(&mut reader, "EXECUTE p").rows, vec![vec![Cell::Int(1)]]);
+    let id = query_id(&mut reader, -1);
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT count(*) FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut reader,
+        "PREPARE empty_p FROM \"SELECT id FROM hist {snapshot='saved'} WHERE id=99\"",
+    );
+    assert!(sql(&mut reader, "EXECUTE empty_p").rows.is_empty());
+    let empty_id = query_id(&mut reader, -1);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT result_path FROM meta_scan('{empty_id}')")
+        )
+        .rows,
+        vec![vec![Cell::Text(String::new())]]
+    );
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM result_scan('{empty_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("empty query result")
+    );
+    sql(&mut reader, "SET save_query_result=OFF");
+    for function in ["result_scan", "meta_scan"] {
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM {function}('{id}')"), &[], false)
+                .unwrap_err()
+                .message
+                .contains("no configure")
+        );
+    }
+    sql(&mut reader, "SET save_query_result=ON");
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE default.hist FROM history_exec_reader",
+    );
+    for function in ["result_scan", "meta_scan"] {
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM {function}('{id}')"), &[], false)
+                .is_err()
+        );
+    }
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE default.hist TO history_exec_reader",
+    );
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT count(*) FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn unmarked_sql_execute_and_show_keep_existing_save_behavior() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "SET save_query_result=ON");
+    sql(&mut session, "PREPARE p FROM 'SELECT 7 AS n'");
+    assert_eq!(
+        sql(&mut session, "EXECUTE p").rows,
+        vec![vec![Cell::Int(7)]]
+    );
+    let id = query_id(&mut session, -1);
+    assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(7)]]);
+    let shown = sql(&mut session, "SHOW VARIABLES LIKE 'save_query_result'");
+    let show_id = query_id(&mut session, -1);
+    assert_eq!(scan(&mut session, &show_id).rows, shown.rows);
+    session
+        .execute("/* save_result */ SELECT 8 AS n", &[], true)
+        .unwrap();
+    let prepare_id = query_id(&mut session, -1);
+    assert!(
+        session
+            .execute(
+                &format!("SELECT * FROM meta_scan('{prepare_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+}
+
+#[test]
 fn historical_prepare_execute_rechecks_bound_database_for_both_scans() {
     let fixture = Fixture::new();
     let engine = Engine::open_service(

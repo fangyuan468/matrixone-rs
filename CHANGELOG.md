@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-03 — 历史结果保存 R2 修复
+
+- Fixed：历史 SELECT 经 SQL PREPARE/EXECUTE 时按外层语句统一选择来源采集和结果保存，未标记的预备查询可按既有 EXECUTE 规则保存并复核授权。
+- Validation：真实 SQL 红绿回归、保存结果及故障重开测试、角色规则和静态检查见本轮交付记录；完整门禁由调用方执行。
+- Limitations：直接未标记 SELECT 仍不保存；既有记录和历史对象身份不迁移。
+
 ### 2026-12-03 — 历史查询保存结果复审修复
 
 - Fixed：保存 PREPARE/EXECUTE 历史查询的实时来源时记录执行绑定的库；CTE 来源采集与预校验使用同一份角色重写结果；零行 EXECUTE SELECT 遵循空结果路径语义。

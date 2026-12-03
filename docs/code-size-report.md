@@ -60,7 +60,7 @@
 | [crates/kernel/src/engine/protected_databases.rs](../crates/kernel/src/engine/protected_databases.rs) | 562 |
 | [crates/kernel/src/engine/publication.rs](../crates/kernel/src/engine/publication.rs) | 680 |
 | [crates/kernel/src/engine/publication_sql.rs](../crates/kernel/src/engine/publication_sql.rs) | 1020 |
-| [crates/kernel/src/engine/query_result.rs](../crates/kernel/src/engine/query_result.rs) | 1698 |
+| [crates/kernel/src/engine/query_result.rs](../crates/kernel/src/engine/query_result.rs) | 1701 |
 | [crates/kernel/src/engine/ready_ingress.rs](../crates/kernel/src/engine/ready_ingress.rs) | 1633 |
 | [crates/kernel/src/engine/relation_catalog.rs](../crates/kernel/src/engine/relation_catalog.rs) | 1874 |
 | [crates/kernel/src/engine/role_grant_options.rs](../crates/kernel/src/engine/role_grant_options.rs) | 170 |
@@ -267,7 +267,7 @@
 | [crates/kernel/tests/privilege_catalog.rs](../crates/kernel/tests/privilege_catalog.rs) | 583 |
 | [crates/kernel/tests/protected_databases.rs](../crates/kernel/tests/protected_databases.rs) | 400 |
 | [crates/kernel/tests/publication_subscription.rs](../crates/kernel/tests/publication_subscription.rs) | 581 |
-| [crates/kernel/tests/query_results.rs](../crates/kernel/tests/query_results.rs) | 1462 |
+| [crates/kernel/tests/query_results.rs](../crates/kernel/tests/query_results.rs) | 1660 |
 | [crates/kernel/tests/quoted_roles.rs](../crates/kernel/tests/quoted_roles.rs) | 92 |
 | [crates/kernel/tests/relation_binding.rs](../crates/kernel/tests/relation_binding.rs) | 146 |
 | [crates/kernel/tests/relation_catalog.rs](../crates/kernel/tests/relation_catalog.rs) | 1635 |
@@ -600,6 +600,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 593 个代码文件，299413 行。
+合计 593 个代码文件，299614 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

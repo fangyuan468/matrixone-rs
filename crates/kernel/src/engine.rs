@@ -1623,7 +1623,7 @@ impl Session {
                 "engine stopped; reopen and reconcile after storage failure",
             ));
         }
-        let query_id = self.begin_query_result()?;
+        let query_id = self.begin_query_result(sql, prepare)?;
         self.statement_deadline =
             Instant::now().checked_add(Duration::from_secs(self.lock_wait_timeout));
         let _query_telemetry = crate::batch::QueryTelemetry::start(&query_id);
@@ -2560,7 +2560,7 @@ impl Session {
                             }) => {
                                 if !prepare {
                                     self.capture_historical_result_sources(
-                                        sql, &view, query, checks, identities,
+                                        &view, query, checks, identities,
                                     )?;
                                 }
                                 (

@@ -105,6 +105,7 @@ pub(super) struct SessionState {
     settings: Settings,
     history: VecDeque<String>,
     dependencies: RefCell<BTreeSet<String>>,
+    save_requested: bool,
     historical: std::cell::Cell<bool>,
     executed_select: std::cell::Cell<bool>,
     sources: RefCell<Option<HistoricalSources>>,
@@ -115,6 +116,7 @@ impl SessionState {
             settings,
             history: VecDeque::with_capacity(HISTORY),
             dependencies: RefCell::new(BTreeSet::new()),
+            save_requested: false,
             historical: std::cell::Cell::new(false),
             executed_select: std::cell::Cell::new(false),
             sources: RefCell::new(None),
@@ -1059,13 +1061,12 @@ fn normalized_schema(reply: &mut Reply) -> Result<(Schema, String)> {
 impl Session {
     pub(super) fn capture_historical_result_sources(
         &self,
-        statement: &str,
         view: &View<'_>,
         query: &Query,
         checks: &[Query],
         identities: &BTreeMap<String, HistoricalSource>,
     ) -> Result<()> {
-        if !self.query_results.settings.enabled || !save_requested(statement) {
+        if !self.query_results.settings.enabled || !self.query_results.save_requested {
             return Ok(());
         }
         let mut ordinary = Vec::new();
@@ -1115,7 +1116,9 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn begin_query_result(&mut self) -> Result<String> {
+    pub(super) fn begin_query_result(&mut self, statement: &str, prepare: bool) -> Result<String> {
+        // SQL EXECUTE runs an inner statement but saves according to the client statement.
+        self.query_results.save_requested = !prepare && save_requested(statement);
         self.query_results.historical.set(false);
         self.query_results.executed_select.set(false);
         self.query_results.dependencies.get_mut().clear();
@@ -1134,7 +1137,7 @@ impl Session {
         reply: &mut Reply,
     ) -> Result<()> {
         if self.query_results.settings.enabled
-            && save_requested(statement)
+            && self.query_results.save_requested
             && !reply.columns.is_empty()
         {
             if self.query_results.historical.get() && self.query_results.sources.borrow().is_none()
