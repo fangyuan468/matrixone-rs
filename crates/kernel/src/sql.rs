@@ -733,6 +733,78 @@ fn parse_mo_with_update(parser: &mut Parser) -> std::result::Result<Statement, P
 struct CteSource {
     query: Query,
     alias: TableAlias,
+    id: Option<CteId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CteId {
+    pub(crate) scope: usize,
+    pub(crate) ordinal: usize,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // Retained for the D2 planner, not yet used by execution.
+pub(crate) struct CteReference {
+    // Preorder ordinal among original table factors in this query, excluding
+    // factors introduced by inlining. Qualified physical names count too.
+    pub(crate) factor: usize,
+    pub(crate) id: CteId,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // Retained for the D2 planner, not yet used by execution.
+pub(crate) struct CteDeclaration {
+    pub(crate) id: CteId,
+    pub(crate) query: Query,
+    pub(crate) input: Query,
+    pub(crate) alias: TableAlias,
+    pub(crate) references: Vec<CteReference>,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // Retained for the D2 planner, not yet used by execution.
+pub(crate) struct ReadSelectCtes {
+    pub(crate) root: Query,
+    pub(crate) references: Vec<CteReference>,
+    pub(crate) declarations: Vec<CteDeclaration>,
+    expanded: Option<Query>,
+}
+
+impl ReadSelectCtes {
+    // An additional bound-input check must not evaluate session variables,
+    // volatile functions or dependent subqueries while merely planning.
+    pub(crate) fn inputs_safe_to_recheck(&self) -> bool {
+        struct Safe;
+        impl Visitor for Safe {
+            type Break = ();
+            fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+                match expr {
+                    Expr::Identifier(id) if crate::bind::is_unquoted_variable(id) => {
+                        ControlFlow::Break(())
+                    }
+                    Expr::CompoundIdentifier(ids)
+                        if ids.first().is_some_and(crate::bind::is_unquoted_variable) =>
+                    {
+                        ControlFlow::Break(())
+                    }
+                    Expr::Function(function)
+                        if !["sum", "min", "max", "count", "avg"]
+                            .iter()
+                            .any(|name| function.name.to_string().eq_ignore_ascii_case(name)) =>
+                    {
+                        ControlFlow::Break(())
+                    }
+                    Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. } => {
+                        ControlFlow::Break(())
+                    }
+                    _ => ControlFlow::Continue(()),
+                }
+            }
+        }
+        self.declarations
+            .iter()
+            .all(|declaration| declaration.input.visit(&mut Safe).is_continue())
+    }
 }
 
 // Inline a non-recursive CTE as the existing derived-source boundary. CTE
@@ -744,6 +816,8 @@ struct ExpandCtes<'a> {
     query_depth: usize,
     inlined_depth: Option<usize>,
     inline_next_query: bool,
+    factor: usize,
+    references: Vec<CteReference>,
 }
 
 impl ExpandCtes<'_> {
@@ -753,6 +827,8 @@ impl ExpandCtes<'_> {
             query_depth: 0,
             inlined_depth: None,
             inline_next_query: false,
+            factor: 0,
+            references: Vec::new(),
         }
     }
 }
@@ -781,6 +857,8 @@ impl VisitorMut for ExpandCtes<'_> {
         if self.inlined_depth.is_some() {
             return ControlFlow::Continue(());
         }
+        let factor_index = self.factor;
+        self.factor += 1;
         let TableFactor::Table {
             name,
             alias,
@@ -815,6 +893,12 @@ impl VisitorMut for ExpandCtes<'_> {
                 "CTE relation options are not implemented",
             ));
         }
+        if let Some(id) = source.id {
+            self.references.push(CteReference {
+                factor: factor_index,
+                id,
+            });
+        }
         let alias = match alias {
             Some(alias) => TableAlias {
                 name: alias.name.clone(),
@@ -840,6 +924,15 @@ fn lower_nonrecursive_with(
     statement: &mut Statement,
     checks: &mut Vec<(Query, TableAlias)>,
     validate: bool,
+) -> Result<()> {
+    lower_nonrecursive_with_capture(statement, checks, validate, None)
+}
+
+fn lower_nonrecursive_with_capture(
+    statement: &mut Statement,
+    checks: &mut Vec<(Query, TableAlias)>,
+    validate: bool,
+    mut captured: Option<&mut Option<ReadSelectCtes>>,
 ) -> Result<()> {
     // A view's query has the same declaration scope as a top-level SELECT.
     // Keep the CREATE VIEW wrapper for its own shape check and source text;
@@ -887,8 +980,15 @@ fn lower_nonrecursive_with(
         }));
     }
 
+    let capture =
+        captured.is_some() && !update && matches!(query.body.as_ref(), SetExpr::Select(_));
+    let mut original_root = capture.then(|| query.as_ref().clone());
+    if let Some(root) = &mut original_root {
+        root.with = None;
+    }
+    let mut declarations = Vec::new();
     let mut sources = HashMap::new();
-    for cte in &with.cte_tables {
+    for (ordinal, cte) in with.cte_tables.iter().enumerate() {
         if cte.from.is_some() || cte.materialized.is_some() {
             return Err(Error::unsupported("CTE option is not implemented"));
         }
@@ -899,10 +999,10 @@ fn lower_nonrecursive_with(
                 cte.alias.name.value
             )));
         }
-        let mut query = cte.query.as_ref().clone();
-        if let ControlFlow::Break(error) =
-            VisitMut::visit(&mut query, &mut ExpandCtes::new(&sources))
-        {
+        let original = cte.query.as_ref().clone();
+        let mut query = original.clone();
+        let mut expand = ExpandCtes::new(&sources);
+        if let ControlFlow::Break(error) = VisitMut::visit(&mut query, &mut expand) {
             return Err(error);
         }
         // Validate every declaration, including an unused one, before the WITH
@@ -914,11 +1014,22 @@ fn lower_nonrecursive_with(
             }
         }
         checks.push((query.clone(), cte.alias.clone()));
+        let id = CteId { scope: 0, ordinal };
+        if capture {
+            declarations.push(CteDeclaration {
+                id,
+                query: original,
+                input: query.clone(),
+                alias: cte.alias.clone(),
+                references: expand.references,
+            });
+        }
         sources.insert(
             key,
             CteSource {
                 query,
                 alias: cte.alias.clone(),
+                id: capture.then_some(id),
             },
         );
     }
@@ -936,23 +1047,67 @@ fn lower_nonrecursive_with(
         *statement = update;
     } else {
         query.with = None;
-        if let ControlFlow::Break(error) = VisitMut::visit(query, &mut ExpandCtes::new(&sources)) {
+        let mut expand = ExpandCtes::new(&sources);
+        if let ControlFlow::Break(error) = VisitMut::visit(query, &mut expand) {
             return Err(error);
+        }
+        if let (Some(output), Some(root)) = (captured.as_mut(), original_root) {
+            **output = Some(ReadSelectCtes {
+                root,
+                references: expand.references,
+                declarations,
+                expanded: Some(query.as_ref().clone()),
+            });
         }
     }
     Ok(())
 }
 
+// Capture only the scope supported by the existing WITH lowering. References
+// are collected by the very visitor that chooses and inlines their source.
+pub(crate) fn capture_read_ctes(root: &Query) -> Result<Option<ReadSelectCtes>> {
+    let Some(with) = &root.with else {
+        return Ok(None);
+    };
+    if with.recursive || !matches!(root.body.as_ref(), SetExpr::Select(_)) {
+        return Ok(None);
+    }
+    struct NestedWith(usize, bool);
+    impl Visitor for NestedWith {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            if self.0 != 0 && query.with.is_some() {
+                self.1 = true;
+            }
+            self.0 += 1;
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.0 -= 1;
+            ControlFlow::Continue(())
+        }
+    }
+    let mut nested = NestedWith(0, false);
+    let _ = root.visit(&mut nested);
+    if nested.1 {
+        return Ok(None);
+    }
+    let mut statement = Statement::Query(Box::new(root.clone()));
+    let mut captured = None;
+    lower_nonrecursive_with_capture(&mut statement, &mut Vec::new(), true, Some(&mut captured))?;
+    Ok(captured)
+}
+
 // Inlining can remove, duplicate or reorder placeholders. Until parameters are
 // bound to declaration identities, reject only those transformations rather
 // than execute a statement with the wrong values or parameter count.
-fn validate_cte_parameter_order(statement: &Statement) -> Result<()> {
+fn validate_cte_parameter_order(statement: &Statement) -> Result<Option<Vec<Query>>> {
     let query = match statement {
         Statement::Query(query) | Statement::CreateView { query, .. } => query,
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     if query.with.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     struct Mark(Vec<String>);
     impl VisitorMut for Mark {
@@ -993,9 +1148,10 @@ fn validate_cte_parameter_order(statement: &Statement) -> Result<()> {
     let mut before = Mark(Vec::new());
     let _ = VisitMut::visit(&mut marked, &mut before);
     if before.0.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    lower_nonrecursive_with(&mut marked, &mut Vec::new(), false)?;
+    let mut checks = Vec::new();
+    lower_nonrecursive_with(&mut marked, &mut checks, false)?;
     let mut after = Read(Vec::new());
     let _ = marked.visit(&mut after);
     if before.0 != after.0 {
@@ -1003,13 +1159,131 @@ fn validate_cte_parameter_order(statement: &Statement) -> Result<()> {
             "CTE parameter expansion changes parameter order or count",
         ));
     }
-    Ok(())
+    Ok(Some(checks.into_iter().map(|(query, _)| query).collect()))
+}
+
+// The parameter-order check already marked each original placeholder before
+// lowering. Bind each checked input by those original positions, including
+// earlier declarations inlined into a later declaration.
+fn bind_captured_ctes(
+    mut ctes: ReadSelectCtes,
+    mut original: Statement,
+    params: &[Cell],
+    marked_checks: Option<Vec<Query>>,
+) -> Option<ReadSelectCtes> {
+    let mut bind = Bind {
+        params,
+        count: 0,
+        prepare: false,
+        shape: false,
+        cte_check: false,
+    };
+    if VisitMut::visit(&mut original, &mut bind).is_break()
+        || bind.count != params.len()
+        || normalize_dual(&mut original).is_err()
+    {
+        return None;
+    }
+    let Statement::Query(mut root) = original else {
+        return None;
+    };
+    let with = root.with.take()?;
+    if with.cte_tables.len() != ctes.declarations.len() {
+        return None;
+    }
+    ctes.root = *root;
+    for (declaration, original) in ctes.declarations.iter_mut().zip(with.cte_tables) {
+        declaration.query = *original.query;
+    }
+    if let Some(checks) = marked_checks {
+        if checks.len() != ctes.declarations.len() {
+            return None;
+        }
+        struct Parameters<'a> {
+            params: &'a [Cell],
+            values: Vec<Cell>,
+        }
+        impl VisitorMut for Parameters<'_> {
+            type Break = ();
+            fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+                let value = match expr {
+                    Expr::Value(Value::Placeholder(value))
+                    | Expr::MatchAgainst {
+                        match_value: Value::Placeholder(value),
+                        ..
+                    } => value,
+                    _ => return ControlFlow::Continue(()),
+                };
+                let Some(index) = value
+                    .strip_prefix("__mors_cte_parameter_")
+                    .and_then(|n| n.parse::<usize>().ok())
+                else {
+                    return ControlFlow::Break(());
+                };
+                let Some(cell) = self.params.get(index) else {
+                    return ControlFlow::Break(());
+                };
+                self.values.push(cell.clone());
+                *value = "?".into();
+                ControlFlow::Continue(())
+            }
+        }
+        for (declaration, mut input) in ctes.declarations.iter_mut().zip(checks) {
+            let mut selected = Parameters {
+                params,
+                values: Vec::new(),
+            };
+            if VisitMut::visit(&mut input, &mut selected).is_break() {
+                return None;
+            }
+            let mut bind = Bind {
+                params: &selected.values,
+                count: 0,
+                prepare: false,
+                shape: false,
+                cte_check: false,
+            };
+            if VisitMut::visit(&mut input, &mut bind).is_break()
+                || bind.count != selected.values.len()
+            {
+                return None;
+            }
+            declaration.input = input;
+        }
+    }
+    for declaration in &mut ctes.declarations {
+        let mut input = Statement::Query(Box::new(declaration.input.clone()));
+        if normalize_dual(&mut input).is_err() {
+            return None;
+        }
+        let Statement::Query(input) = input else {
+            return None;
+        };
+        declaration.input = *input;
+    }
+    Some(ctes)
 }
 
 // MatrixOne preprocessCte binds every declaration in declaration order, even
 // when no outer relation references it (query_builder.go, Apache-2.0). Keep
 // these checks separate from the inlined executable tree so their binding runs
 // against the same catalog view and security context as the enclosing query.
+pub(crate) fn cte_check_input(query: Query, alias: TableAlias) -> Query {
+    let mut select = empty_select();
+    select
+        .projection
+        .push(SelectItem::Wildcard(Default::default()));
+    select.from.push(TableWithJoins {
+        relation: TableFactor::Derived {
+            lateral: false,
+            subquery: Box::new(query),
+            alias: Some(alias),
+        },
+        joins: Vec::new(),
+    });
+    bare_query(SetExpr::Select(Box::new(select)))
+}
+
 pub(crate) fn cte_check_queries(sql: &str) -> Result<Vec<Query>> {
     let (mut statement, _, _, _) = parse_details(sql, false)?;
     let mut checks = Vec::new();
@@ -1017,20 +1291,7 @@ pub(crate) fn cte_check_queries(sql: &str) -> Result<Vec<Query>> {
     checks
         .into_iter()
         .map(|(query, alias)| {
-            let mut select = empty_select();
-            select
-                .projection
-                .push(SelectItem::Wildcard(Default::default()));
-            select.from.push(TableWithJoins {
-                relation: TableFactor::Derived {
-                    lateral: false,
-                    subquery: Box::new(query),
-                    alias: Some(alias),
-                },
-                joins: Vec::new(),
-            });
-            let mut statement =
-                Statement::Query(Box::new(bare_query(SetExpr::Select(Box::new(select)))));
+            let mut statement = Statement::Query(Box::new(cte_check_input(query, alias)));
             let mut shape = statement.clone();
             let mut shape_bind = Bind {
                 params: &[],
@@ -4204,7 +4465,17 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
 }
 
 pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Command> {
-    compile_with_legacy_strings(sql, params, prepare, false, None)
+    compile_with_legacy_strings(sql, params, prepare, false, None, None)
+}
+
+pub(crate) fn compile_with_ctes(
+    sql: &str,
+    params: &[Cell],
+    prepare: bool,
+) -> Result<(Command, Option<ReadSelectCtes>)> {
+    let mut ctes = None;
+    let command = compile_with_legacy_strings(sql, params, prepare, false, None, Some(&mut ctes))?;
+    Ok((command, ctes))
 }
 
 pub(crate) fn compile_remapped(
@@ -4214,7 +4485,7 @@ pub(crate) fn compile_remapped(
     database: &str,
     rules: &BTreeMap<String, Query>,
 ) -> Result<Command> {
-    compile_with_legacy_strings(sql, params, prepare, false, Some((database, rules)))
+    compile_with_legacy_strings(sql, params, prepare, false, Some((database, rules)), None)
 }
 
 pub(crate) fn apply_rewrites(
@@ -4301,7 +4572,7 @@ pub(crate) fn validate_subquery(query: &Query) -> Result<()> {
 }
 
 pub(crate) fn compile_stored(sql: &str, prepare: bool) -> Result<Command> {
-    compile_with_legacy_strings(sql, &[], prepare, true, None)
+    compile_with_legacy_strings(sql, &[], prepare, true, None, None)
 }
 
 fn compile_with_legacy_strings(
@@ -4310,6 +4581,7 @@ fn compile_with_legacy_strings(
     prepare: bool,
     legacy: bool,
     rewrites: Option<(&str, &BTreeMap<String, Query>)>,
+    captured: Option<&mut Option<ReadSelectCtes>>,
 ) -> Result<Command> {
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
@@ -4344,9 +4616,32 @@ fn compile_with_legacy_strings(
         reject_native_table_versions(&statement)?;
     }
     validate_select_locks(&statement)?;
+    let original = if captured.is_some() && !prepare && !legacy && !snapshot_syntax {
+        match &statement {
+            Statement::Query(query) if query.with.is_some() => Some(statement.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let mut retained = None;
+    let mut marked_checks = None;
     if !legacy {
-        validate_cte_parameter_order(&statement)?;
-        lower_nonrecursive_with(&mut statement, &mut Vec::new(), true)?;
+        marked_checks = validate_cte_parameter_order(&statement)?;
+        if original.is_some()
+            && let Statement::Query(query) = &statement
+        {
+            retained = capture_read_ctes(query)?;
+        }
+        if let Some(ctes) = &mut retained {
+            statement = Statement::Query(Box::new(
+                ctes.expanded
+                    .take()
+                    .expect("capture retains the lowered query"),
+            ));
+        } else {
+            lower_nonrecursive_with(&mut statement, &mut Vec::new(), true)?;
+        }
     }
     if !matches!(statement, Statement::Query(_)) {
         struct IndexHints;
@@ -4580,6 +4875,12 @@ fn compile_with_legacy_strings(
     if let Command::CreateView(_, _, source) = &mut command {
         let sql = sql.trim();
         *source = format!("{};", sql.strip_suffix(';').unwrap_or(sql).trim_end());
+    }
+    if matches!(command, Command::Select(..))
+        && let (Some(output), Some(original), Some(ctes)) = (captured, original, retained)
+    {
+        // Ordinary compilation remains authoritative for errors and counts.
+        *output = bind_captured_ctes(ctes, original, params, marked_checks);
     }
     Ok(command)
 }
@@ -5983,5 +6284,110 @@ mod snapshot_source_tests {
         ] {
             assert!(compile(sql, &[], true).is_err(), "{sql}");
         }
+    }
+}
+
+#[cfg(test)]
+mod w4_p1d1_tests {
+    use super::*;
+
+    fn capture(sql: &str, params: &[Cell]) -> ReadSelectCtes {
+        let (command, ctes) = compile_with_ctes(sql, params, false).unwrap();
+        assert!(matches!(command, Command::Select(..)));
+        ctes.expect("live SELECT should retain CTE identities")
+    }
+
+    #[test]
+    fn w4_p1d1_same_declaration_and_distinct_declarations() {
+        let ctes = capture(
+            "WITH a AS (SELECT 1 AS n), b AS (SELECT 1 AS n) SELECT a.n FROM a, a x, b",
+            &[],
+        );
+        assert_eq!(ctes.declarations.len(), 2);
+        assert_ne!(ctes.declarations[0].id, ctes.declarations[1].id);
+        assert_eq!(ctes.references.len(), 3);
+        assert_eq!(ctes.references[0].id, ctes.declarations[0].id);
+        assert_eq!(ctes.references[1].id, ctes.declarations[0].id);
+        assert_eq!(ctes.references[2].id, ctes.declarations[1].id);
+        assert_eq!(
+            ctes.references.iter().map(|r| r.factor).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn w4_p1d1_declaration_order_and_qualified_physical_name() {
+        let ctes = capture(
+            "WITH a AS (SELECT * FROM b), b AS (SELECT 1 AS n), c AS (SELECT * FROM b) SELECT * FROM c, d.b",
+            &[],
+        );
+        assert!(ctes.declarations[0].references.is_empty());
+        assert_eq!(ctes.declarations[2].references.len(), 1);
+        assert_eq!(
+            ctes.declarations[2].references[0].id,
+            ctes.declarations[1].id
+        );
+        assert_eq!(ctes.references.len(), 1);
+        assert_eq!(ctes.references[0].id, ctes.declarations[2].id);
+        assert_eq!(ctes.references[0].factor, 0);
+    }
+
+    #[test]
+    fn w4_p1d1_parameter_binding_and_existing_rejections() {
+        let query = "WITH a AS (SELECT ? AS n) SELECT n FROM a WHERE n > ?";
+        let ctes = capture(query, &[Cell::Int(9), Cell::Int(3)]);
+        assert!(ctes.declarations[0].input.to_string().contains('9'));
+        assert!(ctes.root.to_string().contains('3'));
+        assert!(compile_with_ctes(query, &[Cell::Int(9)], false).is_err());
+        for sql in [
+            "WITH a AS (SELECT ? AS n) SELECT 1",
+            "WITH a AS (SELECT ? AS n) SELECT a.n FROM a, a b",
+            "WITH a AS (SELECT ? AS n), b AS (SELECT ? AS n) SELECT b.n FROM b, a",
+        ] {
+            let old = compile(sql, &[], true).err().expect("legacy rejection");
+            let new = compile_with_ctes(sql, &[], true)
+                .err()
+                .expect("same rejection");
+            assert_eq!(
+                (old.code, old.state, old.message),
+                (new.code, new.state, new.message),
+                "{sql}"
+            );
+        }
+        assert!(compile_with_ctes(query, &[], true).unwrap().1.is_none());
+    }
+
+    #[test]
+    fn w4_p1d1_chained_parameters_keep_original_positions() {
+        let ctes = capture(
+            "WITH a AS (SELECT ? AS n), b AS (SELECT n FROM a WHERE n > ?) SELECT n FROM b WHERE n < ?",
+            &[Cell::Int(9), Cell::Int(3), Cell::Int(12)],
+        );
+        assert_eq!(
+            ctes.declarations[1].references[0].id,
+            ctes.declarations[0].id
+        );
+        let input = ctes.declarations[1].input.to_string();
+        assert!(input.contains('9'), "{input}");
+        assert!(input.contains('3'), "{input}");
+        assert!(!input.contains("12"), "{input}");
+        assert!(ctes.root.to_string().contains("12"));
+    }
+
+    #[test]
+    fn w4_p1d1_subquery_references_and_nested_scope_fallback() {
+        let ctes = capture(
+            "WITH a AS (SELECT 1 AS n) SELECT n FROM a WHERE n = (SELECT MAX(n) FROM a)",
+            &[],
+        );
+        assert_eq!(ctes.references.len(), 2);
+        assert!(
+            ctes.references
+                .iter()
+                .all(|reference| reference.id == ctes.declarations[0].id)
+        );
+        let nested =
+            "WITH a AS (SELECT 1 AS n) SELECT * FROM (WITH a AS (SELECT 2 AS n) SELECT * FROM a) q";
+        assert!(compile_with_ctes(nested, &[], false).is_err());
     }
 }

@@ -1805,18 +1805,21 @@ impl Session {
                 ..reply
             });
         }
-        let mut command = if self.remap_hint && self.principal.is_some() {
-            self.with_view(|view| {
-                let rules = role_rules::active(
-                    &view,
-                    self.principal.as_ref().expect("checked principal"),
-                    self.secondary_roles,
-                    &self.cancel,
-                )?;
-                crate::sql::compile_remapped(sql, params, prepare, &self.database, &rules)
-            })?
+        let (mut command, read_ctes) = if self.remap_hint && self.principal.is_some() {
+            (
+                self.with_view(|view| {
+                    let rules = role_rules::active(
+                        &view,
+                        self.principal.as_ref().expect("checked principal"),
+                        self.secondary_roles,
+                        &self.cancel,
+                    )?;
+                    crate::sql::compile_remapped(sql, params, prepare, &self.database, &rules)
+                })?,
+                None,
+            )
         } else {
-            crate::sql::compile(sql, params, prepare)?
+            crate::sql::compile_with_ctes(sql, params, prepare)?
         };
         if let crate::sql::Command::Load(load) = &mut command
             && let crate::load::LoadSource::Text(source) = &mut load.source
@@ -2661,6 +2664,33 @@ impl Session {
                         };
                         let epoch = epoch.filter(|_| !historical);
                         self.check_ctes(cte_checks, &view, context)?;
+                        let _checked_read_ctes = if !prepare && !historical && !self.remap_hint {
+                            read_ctes.as_ref().and_then(|ctes| {
+                                self.check_read_cte_inputs(ctes, cte_checks, &view, context)
+                            })
+                        } else {
+                            None
+                        };
+                        #[cfg(test)]
+                        W4_P1D1_CHECKED.with(|slot| {
+                            *slot.borrow_mut() = _checked_read_ctes.as_ref().map(|checked| {
+                                let references =
+                                    checked.parsed.references.iter().map(|r| r.id).collect();
+                                let inputs = checked
+                                    .parsed
+                                    .declarations
+                                    .iter()
+                                    .map(|d| {
+                                        checked
+                                            .input(d.id)
+                                            .expect("checked declaration identity")
+                                            .0
+                                            .to_string()
+                                    })
+                                    .collect();
+                                (references, inputs)
+                            });
+                        });
                         let subqueries = if prepare {
                             subquery::Execution::new(self, &view, context)
                         } else {
@@ -3627,6 +3657,34 @@ impl Session {
         Ok(())
     }
 
+    fn check_read_cte_inputs(
+        &self,
+        ctes: &crate::sql::ReadSelectCtes,
+        checks: &[sqlparser::ast::Query],
+        view: &View<'_>,
+        context: EvalContext<'_>,
+    ) -> Option<crate::execute::plan::CheckedReadSelectCtes> {
+        if ctes.declarations.len() != checks.len() || !ctes.inputs_safe_to_recheck() {
+            return None;
+        }
+        let subqueries = subquery::Execution::new(self, view, context);
+        let context = EvalContext {
+            subqueries: Some(&subqueries),
+            ..context
+        };
+        let mut schemas = Vec::with_capacity(ctes.declarations.len());
+        for declaration in &ctes.declarations {
+            let query =
+                crate::sql::cte_check_input(declaration.input.clone(), declaration.alias.clone());
+            let (_, schema) = derived_query::select(self, &query, view, context, true).ok()?;
+            schemas.push(schema);
+        }
+        Some(crate::execute::plan::CheckedReadSelectCtes {
+            parsed: ctes.clone(),
+            schemas,
+        })
+    }
+
     fn with_view<T>(&self, f: impl FnOnce(View<'_>) -> Result<T>) -> Result<T> {
         self.with_view_epoch(|view, _| f(view))
     }
@@ -4293,6 +4351,87 @@ impl Session {
             temporary.finish(commit && result.is_ok())?;
         }
         result
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static W4_P1D1_CHECKED: std::cell::RefCell<Option<(Vec<crate::sql::CteId>, Vec<String>)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+mod w4_p1d1_tests {
+    use super::*;
+
+    #[test]
+    fn w4_p1d1_live_select_retains_checked_input_and_shared_identity() {
+        let path = std::env::temp_dir().join(format!("mors-w4-p1d1-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE t(n INT)", &[], false)
+            .unwrap();
+        session
+            .execute("INSERT INTO t VALUES (1),(2)", &[], false)
+            .unwrap();
+        let sql = "WITH a AS (SELECT n FROM t WHERE n > ?) SELECT x.n FROM a x, a y WHERE x.n=y.n";
+        // The existing parameter rule rejects duplicate expansion. Exercise
+        // a bound declaration once and sharing separately.
+        assert!(session.execute(sql, &[Cell::Int(1)], false).is_err());
+        let sql = "WITH a AS (SELECT n FROM t WHERE n > ?) SELECT n FROM a";
+        assert_eq!(
+            session.execute(sql, &[Cell::Int(1)], false).unwrap().rows,
+            vec![vec![Cell::Int(2)]]
+        );
+        W4_P1D1_CHECKED.with(|slot| {
+            let captured = slot.borrow();
+            let (references, inputs) = captured.as_ref().expect("same-view binding");
+            assert_eq!(references.len(), 1);
+            assert!(inputs[0].contains('1'));
+        });
+        let sql = "WITH a AS (SELECT n FROM t) SELECT x.n FROM a x, a y WHERE x.n=y.n ORDER BY x.n";
+        assert_eq!(
+            session.execute(sql, &[], false).unwrap().rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+        );
+        W4_P1D1_CHECKED.with(|slot| {
+            let captured = slot.borrow();
+            let (references, _) = captured.as_ref().expect("same-view binding");
+            assert_eq!(references.len(), 2);
+            assert_eq!(references[0], references[1]);
+        });
+        session.execute("SET @v=2", &[], false).unwrap();
+        for mode in ["", "STRICT_TRANS_TABLES"] {
+            session
+                .execute(&format!("SET sql_mode='{mode}'"), &[], false)
+                .unwrap();
+            assert_eq!(
+                session
+                    .execute("WITH a AS (SELECT @v AS n) SELECT n FROM a", &[], false)
+                    .unwrap()
+                    .rows,
+                vec![vec![Cell::Text("2".into())]]
+            );
+            W4_P1D1_CHECKED.with(|slot| assert!(slot.borrow().is_none()));
+        }
+        session
+            .execute(
+                "PREPARE p FROM 'WITH a AS (SELECT ? AS n) SELECT n FROM a'",
+                &[],
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .execute("EXECUTE p USING @v", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(2)]]
+        );
+        session.execute("DEALLOCATE PREPARE p", &[], false).unwrap();
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }
 

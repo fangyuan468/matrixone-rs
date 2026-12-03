@@ -11,7 +11,7 @@ mod expression;
 mod group;
 mod grouped_join;
 mod join;
-mod plan;
+pub(crate) mod plan;
 pub(crate) mod route;
 mod scheduler;
 #[cfg(test)]

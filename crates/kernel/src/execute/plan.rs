@@ -9,6 +9,25 @@ use sqlparser::ast::{
     TableFactor, Value,
 };
 
+// D1 retains this statement-local result for the next planning stage. The
+// schemas were obtained by binding each parameterized input in the same view
+// after the original checks had authorized every declaration. This is not an
+// admission decision: D2 must separately prove that execution is safe.
+#[allow(dead_code)]
+pub(crate) struct CheckedReadSelectCtes {
+    pub(crate) parsed: crate::sql::ReadSelectCtes,
+    pub(crate) schemas: Vec<Schema>,
+}
+
+impl CheckedReadSelectCtes {
+    #[allow(dead_code)]
+    pub(crate) fn input(&self, id: crate::sql::CteId) -> Option<(&Query, &Schema)> {
+        let declaration = self.parsed.declarations.get(id.ordinal)?;
+        let schema = self.schemas.get(id.ordinal)?;
+        (declaration.id == id).then_some((&declaration.input, schema))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Column {
     relation: usize,
