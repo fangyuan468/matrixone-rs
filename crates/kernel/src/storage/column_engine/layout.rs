@@ -337,22 +337,95 @@ pub(crate) fn position_at(
     begin_seq: u64,
     generation: u64,
 ) -> Result<Option<Position>> {
-    if let Some(next) = generation.checked_add(1) {
-        let start = format::position_before_key(tenant, table, row_id, begin_seq, next);
-        let prefix = &start[..start.len() - 8];
-        if let Some((key, value)) = view
-            .snapshot()
-            .column_page(prefix, &start, 1)?
-            .next()
-            .transpose()?
-        {
-            return catalog::decode_position_before(&key, &value).map(Some);
-        }
+    if let Some(position) =
+        position_before_at(view, tenant, table, row_id, begin_seq, generation, None)?
+    {
+        return Ok(Some(position));
     }
     view.snapshot()
         .column_get(format::row_position_key(tenant, table, row_id, begin_seq))?
         .map(|bytes| decode(&bytes))
         .transpose()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn position_before_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    begin_seq: u64,
+    generation: u64,
+    mut bounded: Option<(
+        &std::sync::atomic::AtomicBool,
+        Option<&std::sync::atomic::AtomicBool>,
+        &mut usize,
+        usize,
+    )>,
+) -> Result<Option<Position>> {
+    let key = format::position_before_key(tenant, table, row_id, begin_seq, 0);
+    let prefix = &key[..key.len() - 8];
+    let mut start = prefix.to_vec();
+    let mut selected = None;
+    loop {
+        if bounded
+            .as_ref()
+            .is_some_and(|(cancel, _, _, _)| cancel.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "query interrupted",
+            ));
+        }
+        if bounded.as_ref().is_some_and(|(_, stop, _, _)| {
+            stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+        }) {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "parallel scan stopped",
+            )));
+        }
+        let Some(key) = view.snapshot().column_next_key(prefix, &start)? else {
+            break;
+        };
+        let value = if let Some((_, _, used, budget)) = bounded.as_mut() {
+            let remaining = budget
+                .checked_sub(**used)
+                .and_then(|n| n.checked_sub(key.len()))
+                .ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                })?;
+            let value = view
+                .snapshot()
+                .column_get_bounded(&key, remaining)
+                .map_err(|e| {
+                    if e.kind() == io::ErrorKind::InvalidData {
+                        io::Error::other(crate::types::GenerationBudgetExceeded(
+                            "historical scan budget exceeded",
+                        ))
+                    } else {
+                        e
+                    }
+                })?
+                .ok_or_else(|| invalid("missing position before"))?;
+            **used += key.len() + value.len();
+            value
+        } else {
+            view.snapshot()
+                .column_get(&key)?
+                .ok_or_else(|| invalid("missing position before"))?
+        };
+        let (_, _, _, _, replacement) = format::parse_position_before_key(&key)
+            .ok_or_else(|| invalid("invalid position before key"))?;
+        let position = catalog::decode_position_before(&key, &value)?;
+        if replacement > generation && selected.is_none() {
+            selected = Some(position);
+        }
+        start = key;
+        start.push(0);
+    }
+    Ok(selected)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -363,7 +436,10 @@ pub(crate) fn for_each_hot_at(
     read_seq: u64,
     generation: u64,
     max_bytes: usize,
-    mut emit: impl FnMut(HotRow) -> Result<bool>,
+    used: &mut usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+    mut emit: impl FnMut(HotRow, &mut usize) -> Result<bool>,
 ) -> Result<()> {
     if read_seq > view.read_seq {
         return Err(invalid("historical sequence exceeds watermark"));
@@ -372,14 +448,47 @@ pub(crate) fn for_each_hot_at(
     let mut start = prefix.clone();
     let mut selected = None;
     loop {
-        let page: Vec<_> = view
-            .snapshot()
-            .column_page(&prefix, &start, 128)?
-            .collect::<Result<_>>()?;
-        if page.is_empty() {
-            break;
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "query interrupted",
+            ));
         }
-        for (key, _) in &page {
+        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "parallel scan stopped",
+            )));
+        }
+        let Some(key) = view.snapshot().column_next_key(&prefix, &start)? else {
+            break;
+        };
+        start = key.clone();
+        start.push(0);
+        let remaining = max_bytes.checked_sub(*used).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        })?;
+        if key.len() > remaining {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            )));
+        }
+        let value = view
+            .snapshot()
+            .column_get_bounded(&key, remaining - key.len())
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                } else {
+                    e
+                }
+            })?
+            .ok_or_else(|| invalid("missing row position"))?;
+        *used += key.len() + value.len();
+        {
             let suffix = &key[prefix.len()..];
             if suffix.len() != 16 {
                 return Err(invalid("invalid row position key"));
@@ -393,17 +502,31 @@ pub(crate) fn for_each_hot_at(
                 continue;
             }
             selected = Some(id);
-            if let Some(Position::Hot { key }) =
-                position_at(view, tenant, table, id, seq, generation)?
-            {
-                let (row, _) = read_hot_key(view, tenant, table, id, seq, key, max_bytes)?;
-                if row.row.is_some() && !emit(row)? {
+            let position = match position_before_at(
+                view,
+                tenant,
+                table,
+                id,
+                seq,
+                generation,
+                Some((cancel, stop, used, max_bytes)),
+            )? {
+                Some(position) => position,
+                None => decode(&value)?,
+            };
+            if let Position::Hot { key } = position {
+                let remaining = max_bytes.checked_sub(*used).ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                })?;
+                let (row, bytes) = read_hot_key(view, tenant, table, id, seq, key, remaining)?;
+                *used += bytes;
+                if row.row.is_some() && !emit(row, used)? {
                     return Ok(());
                 }
             }
         }
-        start = page.last().unwrap().0.to_vec();
-        start.push(0);
     }
     Ok(())
 }
@@ -2143,6 +2266,95 @@ pub(crate) fn scan_coverage(
     Ok(inputs)
 }
 
+pub(crate) fn scan_coverage_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    max_bytes: usize,
+    used: &mut usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ScanInputs> {
+    let mut inputs = ScanInputs::default();
+    let prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
+    let mut start = prefix.clone();
+    let mut count = 0usize;
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "query interrupted",
+            ));
+        }
+        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "parallel scan stopped",
+            )));
+        }
+        let Some(key) = view.snapshot().column_next_key(&prefix, &start)? else {
+            break;
+        };
+        count += 1;
+        let remaining = max_bytes
+            .checked_sub(*used)
+            .and_then(|n| n.checked_sub(key.len()))
+            .ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                ))
+            })?;
+        let bytes = view
+            .snapshot()
+            .column_get_bounded(&key, remaining)
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                } else {
+                    e
+                }
+            })?
+            .ok_or_else(|| invalid("missing coverage record"))?;
+        *used += key.len() + bytes.len();
+        if count > 100_000 {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            )));
+        }
+        let suffix = &key[prefix.len()..];
+        if suffix.len() != 20 || bytes.len() != 8 {
+            return Err(invalid("invalid coverage record"));
+        }
+        let block = u64::from_be_bytes(suffix[..8].try_into().unwrap());
+        let offset = u32::from_be_bytes(suffix[8..12].try_into().unwrap());
+        let seq = !u64::from_be_bytes(suffix[12..].try_into().unwrap());
+        let row_id = u64::from_be_bytes(bytes.as_slice().try_into().unwrap());
+        if seq <= view.read_seq {
+            *used = used
+                .checked_add(std::mem::size_of::<Coverage>())
+                .ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget exceeded",
+                    ))
+                })?;
+            if *used > max_bytes {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                )));
+            }
+            inputs.coverage.entry(block).or_default().push(Coverage {
+                offset,
+                row_id,
+                begin_seq: seq,
+            });
+        }
+        start = key;
+        start.push(0);
+    }
+    Ok(inputs)
+}
+
 pub(crate) struct SealCandidate {
     tenant: u64,
     table: u64,
@@ -3578,9 +3790,22 @@ pub(crate) fn read_version_projected_at(
     };
     let pos = match pos {
         Some(Position::Hot { key }) => {
-            return Ok(read_hot_key(view, tenant, table, row_id, seq, key, budget)?
+            let mut row = read_hot_key(view, tenant, table, row_id, seq, key, budget)?
                 .0
-                .row);
+                .row;
+            if historical.is_some()
+                && let (Some(row), Some(projection)) = (&mut row, projection)
+            {
+                if row.len() != projection.len() {
+                    return Err(invalid("invalid row projection"));
+                }
+                for (cell, selected) in row.iter_mut().zip(projection) {
+                    if !selected {
+                        *cell = Cell::Null;
+                    }
+                }
+            }
+            return Ok(row);
         }
         other => other,
     };
@@ -4162,6 +4387,49 @@ mod tests {
             ));
         }
         seqs
+    }
+    #[test]
+    fn legacy_named_root_allows_seal_and_compact() {
+        let dir = path("legacy-root-moves");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", 87)
+                .unwrap();
+            tx.commit().unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            make_small_blocks(&db, &publisher);
+            let seq = put(&db, 32, 5, None, 5, Some(50));
+            let tx = db.begin_write().unwrap();
+            catalog::retain(
+                &tx,
+                1,
+                2,
+                "legacy",
+                catalog::RetentionRoot {
+                    kind: catalog::RootKind::NamedSnapshot,
+                    read_seq: 0,
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            let candidate =
+                prepare_seal(&view, 1, 2, 50, &[0], &[(5, seq)], compact_budget()).unwrap();
+            drop(view);
+            committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
+            let view = publisher.read_view().unwrap();
+            let candidate = prepare_compact(&view, 1, 2, 52, 2, compact_budget())
+                .unwrap()
+                .unwrap();
+            drop(view);
+            committed(publish_compact(db.begin_write().unwrap(), 53, candidate));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn point_directory_get_is_constant_for_cold_blocks() {
@@ -5107,7 +5375,7 @@ mod tests {
             )
             .unwrap();
             tx.commit().unwrap();
-            put(&db, 40, 2, Some(cold[1]), 2, Some(22));
+            put(&db, 40, 2, Some(cold[1]), 22, Some(22));
             put(&db, 41, 3, Some(cold[2]), 3, None);
             put(&db, 42, 7, None, 7, Some(70));
             let view = publisher.read_view().unwrap();
@@ -5115,6 +5383,29 @@ mod tests {
                 prepare_seal(&view, 1, 2, 50, &[0], &[(5, hot5)], compact_budget()).unwrap();
             drop(view);
             committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
+            let view = publisher.read_view().unwrap();
+            let middle_seq = view.read_seq;
+            let middle_generation = catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            let pin = catalog::pin_generation(&tx, 1, 2, 78, middle_seq).unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                78,
+                catalog::NamedSnapshotRoot {
+                    read_seq: middle_seq,
+                    pinned: pin,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
             let view = publisher.read_view().unwrap();
             let candidate = prepare_compact(&view, 1, 2, 52, 2, compact_budget())
                 .unwrap()
@@ -5127,6 +5418,13 @@ mod tests {
                 position_at(&view, 1, 2, 5, hot5, generation).unwrap(),
                 Some(Position::Hot { .. })
             ));
+            assert_eq!(
+                position_at(&view, 1, 2, 5, hot5, middle_generation).unwrap(),
+                Some(Position::Block {
+                    block: 50,
+                    offset: 0
+                })
+            );
             assert_eq!(
                 position_at(&view, 1, 2, 1, cold[0], generation).unwrap(),
                 Some(Position::Block {
@@ -5160,9 +5458,61 @@ mod tests {
                 read_version_projected_named(&view, 1, 2, 77, 4, None, 65536, None).unwrap(),
                 None
             );
+            assert_eq!(
+                read_version_projected_named(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    5,
+                    Some(hot5),
+                    65536,
+                    Some(&[false, true])
+                )
+                .unwrap(),
+                Some(vec![Cell::Null, Cell::Int(50)])
+            );
+            assert_eq!(
+                read_version_projected_named(&view, 1, 2, 77, 2, Some(cold[1]), 65536, None)
+                    .unwrap(),
+                Some(vec![Cell::Int(2), Cell::Int(20)])
+            );
             let (schema, _) = schema();
             let inputs = read::ScanInputs::default();
             let cancel = AtomicBool::new(false);
+            let check_budget = |budget, cancel: &AtomicBool, stop: Option<&AtomicBool>| {
+                read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, true],
+                            predicate_columns: &[false, false],
+                            inputs: &inputs,
+                            budget,
+                            cancel,
+                        },
+                        private: &[],
+                        target: None,
+                    },
+                    stop,
+                    |_| Ok(true),
+                    |_| Ok(true),
+                    |_, _| Ok(true),
+                    usize::MAX,
+                    &mut |_, _| panic!("unexpected wide row"),
+                )
+            };
+            let stopped = AtomicBool::new(true);
+            assert_eq!(check_budget(1, &stopped, None).unwrap_err().code, 1317);
+            assert_eq!(
+                check_budget(1, &cancel, Some(&stopped)).unwrap_err().code,
+                1037
+            );
+            assert_eq!(check_budget(1, &cancel, None).unwrap_err().code, 1037);
             let mut actual = Vec::new();
             read::scan_rows_bounded_at(
                 &view,
@@ -5181,6 +5531,7 @@ mod tests {
                     private: &[],
                     target: None,
                 },
+                None,
                 |_| Ok(true),
                 |_| Ok(true),
                 |batch, _| {
@@ -5225,7 +5576,7 @@ mod tests {
                     Some(expected)
                 );
             }
-            for id in [4, 7] {
+            for id in [4, 7, 22] {
                 assert!(
                     lookup_at(&view, 1, 2, 77, 7, &key(id), &[0], 100, 1024 * 1024)
                         .unwrap()
@@ -5236,23 +5587,120 @@ mod tests {
                 rows(&view, &schema),
                 vec![
                     vec![Cell::Int(1), Cell::Int(10)],
-                    vec![Cell::Int(2), Cell::Int(22)],
                     vec![Cell::Int(4), Cell::Int(40)],
                     vec![Cell::Int(5), Cell::Int(50)],
                     vec![Cell::Int(6), Cell::Int(60)],
                     vec![Cell::Int(7), Cell::Int(70)],
                     vec![Cell::Int(8), Cell::Int(80)],
+                    vec![Cell::Int(22), Cell::Int(22)],
                 ]
             );
             assert_eq!(
-                lookup(&view, 1, 2, 7, &key(2), 100, 1024 * 1024)
+                lookup(&view, 1, 2, 7, &key(22), 100, 1024 * 1024)
                     .unwrap()
                     .unwrap()
                     .0,
                 2
             );
             drop(view);
+            let (_, other_schema) = self::schema();
+            committed(publisher.publish(200, None, None, |tx, _| {
+                catalog::create(tx, 1, 3, &other_schema)
+            }));
+            let other_seq = committed(publisher.publish(201, None, None, |tx, seq| {
+                commit_row(
+                    tx,
+                    1,
+                    3,
+                    Some(7),
+                    seq,
+                    RowMutation {
+                        row_id: 1,
+                        expected: None,
+                        sort_key: key(1),
+                        row: Some(vec![Cell::Int(1), Cell::Int(10)]),
+                    },
+                )
+            }));
+            let other_view = publisher.read_view().unwrap();
+            let other_candidate = prepare_seal(
+                &other_view,
+                1,
+                3,
+                900,
+                &[0],
+                &[(1, other_seq)],
+                compact_budget(),
+            )
+            .unwrap();
+            drop(other_view);
+            committed(publish_seal(
+                db.begin_write().unwrap(),
+                202,
+                3,
+                other_candidate,
+            ));
+            let cold_prefix_key = format::position_before_key(1, 2, 1, cold[0], 0);
+            let cold_prefix = &cold_prefix_key[..cold_prefix_key.len() - 8];
+            let cold_before = db
+                .begin_read()
+                .unwrap()
+                .column_next_key(cold_prefix, cold_prefix)
+                .unwrap()
+                .unwrap();
+            let original = db
+                .begin_read()
+                .unwrap()
+                .column_get(&cold_before)
+                .unwrap()
+                .unwrap();
+            drop(db);
+            for position in [
+                Position::Block {
+                    block: 21,
+                    offset: 1,
+                },
+                Position::Block {
+                    block: u64::MAX,
+                    offset: 0,
+                },
+                Position::Block {
+                    block: 52,
+                    offset: 0,
+                },
+                Position::Block {
+                    block: 900,
+                    offset: 0,
+                },
+            ] {
+                let db = Database::builder().create(&dir).unwrap();
+                let tx = db.begin_write().unwrap();
+                tx.column_put(
+                    &cold_before,
+                    catalog::encode_position_before(&cold_before, position).unwrap(),
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                drop(db);
+                let db = Database::builder().create(&dir).unwrap();
+                assert!(catalog::inspect_named_roots(&db.begin_read().unwrap()).is_err());
+            }
+            let db = Database::builder().create(&dir).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.column_put(&cold_before, original).unwrap();
+            tx.commit().unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
             let before = format::position_before_key(1, 2, 5, hot5, generation + 1);
+            let truncated = &before[..before.len() - 1];
+            let tx = db.begin_write().unwrap();
+            tx.column_put(truncated, b"damaged").unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            assert!(position_at(&view, 1, 2, 5, hot5, generation).is_err());
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            tx.column_delete(truncated).unwrap();
+            tx.commit().unwrap();
             let tx = db.begin_write().unwrap();
             tx.column_put(&before, b"corrupt").unwrap();
             tx.commit().unwrap();

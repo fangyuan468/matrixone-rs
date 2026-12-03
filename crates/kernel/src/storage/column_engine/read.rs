@@ -61,6 +61,14 @@ fn scan_checkpoint(cancel: &AtomicBool, stop: Option<&AtomicBool>) -> Result<()>
     Ok(())
 }
 
+fn historical_io_error(error: std::io::Error) -> crate::types::Error {
+    if error.kind() == std::io::ErrorKind::Interrupted {
+        crate::types::Error::new(1317, "70100", "query interrupted")
+    } else {
+        storage(error)
+    }
+}
+
 fn retain_visible_base_impl(
     base: &[BaseVersion],
     selected: &mut Vec<u32>,
@@ -749,6 +757,7 @@ pub(crate) fn scan_rows_bounded_at(
     table: u64,
     snapshot: u64,
     request: ScanRowsRequest<'_>,
+    stop: Option<&AtomicBool>,
     may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
     emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
@@ -756,14 +765,43 @@ pub(crate) fn scan_rows_bounded_at(
     wide: &mut WideRowVisitor<'_>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_layout as layout};
+    scan_checkpoint(request.scan.cancel, stop)?;
+    let check = || {
+        if request
+            .scan
+            .cancel
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "query interrupted",
+            ))
+        } else if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            Err(std::io::Error::other(
+                crate::types::GenerationBudgetExceeded("parallel scan stopped"),
+            ))
+        } else {
+            Ok(())
+        }
+    };
     if !request.private.is_empty() || !request.scan.inputs.deltas.is_empty() {
         return Err(corrupt("historical scan requires its own private inputs"));
     }
     let (read_seq, pinned) =
-        catalog::load_pinned_catalog(view.snapshot(), tenant, table, snapshot).map_err(storage)?;
-    let mut inputs = layout::scan_coverage(view, tenant, table, 100_000, request.scan.budget)
-        .map_err(storage)?;
+        catalog::load_pinned_catalog_checked(view.snapshot(), tenant, table, snapshot, check)
+            .map_err(historical_io_error)?;
+    scan_checkpoint(request.scan.cancel, stop)?;
     let mut used = 0usize;
+    let mut inputs = layout::scan_coverage_at(
+        view,
+        tenant,
+        table,
+        request.scan.budget,
+        &mut used,
+        request.scan.cancel,
+        stop,
+    )
+    .map_err(historical_io_error)?;
     layout::for_each_hot_at(
         view,
         tenant,
@@ -771,8 +809,11 @@ pub(crate) fn scan_rows_bounded_at(
         read_seq,
         pinned.generation,
         request.scan.budget,
-        |row| {
-            used = used
+        &mut used,
+        request.scan.cancel,
+        stop,
+        |row, used| {
+            *used = used
                 .checked_add(std::mem::size_of::<DeltaRow>())
                 .ok_or_else(|| {
                     std::io::Error::other(crate::types::GenerationBudgetExceeded(
@@ -781,7 +822,7 @@ pub(crate) fn scan_rows_bounded_at(
                 })?;
             if let Some(cells) = &row.row {
                 for cell in cells {
-                    used = used
+                    *used = used
                         .checked_add(
                             std::mem::size_of::<crate::types::Cell>()
                                 + cell_payload(cell)
@@ -794,7 +835,7 @@ pub(crate) fn scan_rows_bounded_at(
                         })?;
                 }
             }
-            if used > request.scan.budget {
+            if *used > request.scan.budget {
                 return Err(std::io::Error::other(
                     crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
                 ));
@@ -807,14 +848,17 @@ pub(crate) fn scan_rows_bounded_at(
             Ok(true)
         },
     )
-    .map_err(storage)?;
+    .map_err(historical_io_error)?;
+    scan_checkpoint(request.scan.cancel, stop)?;
     let mut private = Vec::new();
-    catalog::visit_frozen_snapshot(
+    catalog::visit_frozen_snapshot_checked(
         view.snapshot(),
         tenant,
         table,
         snapshot,
+        check,
         |row| {
+            check()?;
             used = used
                 .checked_add(std::mem::size_of::<PrivateRow>())
                 .ok_or_else(|| {
@@ -849,11 +893,17 @@ pub(crate) fn scan_rows_bounded_at(
             });
             Ok(())
         },
-        |_| Ok(()),
+        |_| check(),
     )
-    .map_err(storage)?;
+    .map_err(historical_io_error)?;
+    scan_checkpoint(request.scan.cancel, stop)?;
     let scan = ScanRequest {
         inputs: &inputs,
+        budget: request
+            .scan
+            .budget
+            .checked_sub(used)
+            .ok_or_else(|| crate::types::Error::resource("historical scan budget exceeded"))?,
         ..request.scan
     };
     let request = ScanRowsRequest {
@@ -871,7 +921,7 @@ pub(crate) fn scan_rows_bounded_at(
         emit,
         None,
         Some(&pinned),
-        None,
+        stop,
         None,
         Some(read_seq),
         Some((batch_bytes, wide)),

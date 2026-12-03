@@ -1325,6 +1325,26 @@ pub(crate) fn catalog_snapshot(
     })
 }
 
+fn has_legacy_named_roots(tx: &WriteTransaction) -> Result<bool> {
+    for key in tx.column_keys(&[1, KeyKind::Table as u8])? {
+        if key.len() != 19 || key[18] != 2 {
+            continue;
+        }
+        let retention: Retention = decode(
+            &tx.column_get(&key)?
+                .ok_or_else(|| invalid("missing retention"))?,
+        )?;
+        if retention
+            .roots
+            .values()
+            .any(|root| root.kind == RootKind::NamedSnapshot)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
     let mut format = tx.open_table(crate::storage::FORMAT)?;
     let version = format.get("version")?.map_or(1, |v| v.value());
@@ -1332,23 +1352,10 @@ fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
         return Err(invalid("unsupported database format"));
     }
     if version < NAMED_SNAPSHOT_FORMAT_VERSION {
-        for key in tx.column_keys(&[1, KeyKind::Table as u8])? {
-            if key.len() != 19 || key[18] != 2 {
-                continue;
-            }
-            let retention: Retention = decode(
-                &tx.column_get(&key)?
-                    .ok_or_else(|| invalid("missing retention"))?,
-            )?;
-            if retention
-                .roots
-                .values()
-                .any(|root| root.kind == RootKind::NamedSnapshot)
-            {
-                return Err(invalid(
-                    "legacy named root cannot be upgraded without a frozen generation",
-                ));
-            }
+        if has_legacy_named_roots(tx)? {
+            return Err(invalid(
+                "legacy named root cannot be upgraded without a frozen generation",
+            ));
         }
         format.insert("version", NAMED_SNAPSHOT_FORMAT_VERSION)?;
     }
@@ -2345,16 +2352,42 @@ pub(crate) fn visit_frozen_snapshot(
     table: u64,
     snapshot: u64,
     row_fn: impl FnMut(FrozenRow) -> Result<()>,
+    overlay_fn: impl FnMut(FrozenOverlay) -> Result<()>,
+) -> Result<()> {
+    visit_frozen_snapshot_checked(view, tenant, table, snapshot, || Ok(()), row_fn, overlay_fn)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_frozen_snapshot_checked(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    check: impl Fn() -> Result<()>,
+    row_fn: impl FnMut(FrozenRow) -> Result<()>,
     mut overlay_fn: impl FnMut(FrozenOverlay) -> Result<()>,
 ) -> Result<()> {
+    check()?;
     let retention = retention_snapshot(view, tenant, table)?;
     let root = retention
         .named
         .get(&snapshot)
         .ok_or_else(|| invalid("missing named snapshot root"))?;
-    verify_frozen_summary(|key| view.column_get(key), tenant, table, snapshot, root)?;
+    verify_frozen_summary(
+        |key| {
+            check()?;
+            view.column_get(key)
+        },
+        tenant,
+        table,
+        snapshot,
+        root,
+    )?;
     visit_frozen_with(
-        |key| view.column_get(key),
+        |key| {
+            check()?;
+            view.column_get(key)
+        },
         tenant,
         table,
         snapshot,
@@ -2616,6 +2649,9 @@ pub(crate) fn has_older_pin_for_version(
         .values()
         .filter(|root| root.kind == RootKind::NamedSnapshot)
         .count();
+    if count > retention.named.len() {
+        return Ok(true);
+    }
     if count != retention.named.len()
         || retention.named.iter().any(|(id, root)| {
             retention
@@ -2648,7 +2684,13 @@ pub(crate) fn put_position_before(
     if tx.column_lock(&key)?.is_some_and(|old| old != encoded) {
         return Err(invalid("position before already differs"));
     }
-    upgrade_snapshot_format(tx)?;
+    let version = tx
+        .open_table(crate::storage::FORMAT)?
+        .get("version")?
+        .map_or(1, |v| v.value());
+    if version != COMPRESSED_MCOL_FORMAT_VERSION || !has_legacy_named_roots(tx)? {
+        upgrade_snapshot_format(tx)?;
+    }
     tx.column_put(key, encoded)
 }
 /// Atomically bind a durable protection to a logical version. A reused name
@@ -2823,6 +2865,17 @@ pub(crate) fn load_pinned_catalog<'a>(
     table: u64,
     snapshot: u64,
 ) -> Result<(u64, CatalogSnapshot<'a>)> {
+    load_pinned_catalog_checked(view, tenant, table, snapshot, || Ok(()))
+}
+
+pub(crate) fn load_pinned_catalog_checked<'a>(
+    view: &'a ReadTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    check: impl Fn() -> Result<()>,
+) -> Result<(u64, CatalogSnapshot<'a>)> {
+    check()?;
     let retention = retention_snapshot(view, tenant, table)?;
     let root = retention
         .named
@@ -2846,7 +2899,17 @@ pub(crate) fn load_pinned_catalog<'a>(
     {
         return Err(invalid("named root exceeds watermark"));
     }
-    verify_frozen_summary(|key| view.column_get(key), tenant, table, snapshot, root)?;
+    verify_frozen_summary(
+        |key| {
+            check()?;
+            view.column_get(key)
+        },
+        tenant,
+        table,
+        snapshot,
+        root,
+    )?;
+    check()?;
     Ok((
         root.read_seq,
         catalog_snapshot_at(view, tenant, table, &root.pinned)?,
@@ -2941,6 +3004,34 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
                     ));
                 }
                 validate_overlay_slot(view, &catalog, tenant, table, &overlay)?;
+            }
+            let mut prefix = table_prefix(KeyKind::Table, tenant, table);
+            prefix.push(super::column_format::TABLE_POSITION_BEFORE);
+            let mut start = prefix.clone();
+            let mut selected = BTreeSet::new();
+            loop {
+                let page: Vec<_> = view
+                    .column_page(&prefix, &start, 128)?
+                    .collect::<Result<_>>()?;
+                if page.is_empty() {
+                    break;
+                }
+                for (key, value) in &page {
+                    let (_, _, row, seq, generation) =
+                        super::column_format::parse_position_before_key(key)
+                            .ok_or_else(|| invalid("invalid position before key"))?;
+                    let position = decode_position_before(key, value)?;
+                    if seq <= root.read_seq
+                        && generation > root.pinned.generation
+                        && selected.insert((row, seq))
+                        && let Position::Block { block, offset } = position
+                        && !block_rows.get(&block).is_some_and(|rows| offset < *rows)
+                    {
+                        return Err(invalid("position before outside pinned blocks"));
+                    }
+                }
+                start = page.last().unwrap().0.to_vec();
+                start.push(0);
             }
         }
         let mut prefix = table_prefix(KeyKind::Table, tenant, table);
