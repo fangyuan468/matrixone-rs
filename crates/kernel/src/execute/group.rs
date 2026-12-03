@@ -1,7 +1,9 @@
 //! Small, bounded Q9 grouping and complete-result ordering.
 use super::{Flow, aggregate::DecimalSum, schema};
+#[cfg(test)]
+use crate::batch::SlotId;
 use crate::batch::{
-    BatchValue, DataBatch, DataChunk, SlotId,
+    BatchValue, DataBatch, DataChunk,
     lease::{Budget, Reservation},
 };
 use crate::sort::{SortDirection, compare_sort_values};
@@ -42,6 +44,7 @@ impl GroupTable {
         crate::aggregate::decimal_sum_result(&self.input_kind)
     }
 
+    #[cfg(test)]
     pub(super) fn push(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
         if self.failed {
             return Err(bad("group table already failed"));
@@ -53,6 +56,7 @@ impl GroupTable {
         result
     }
 
+    #[cfg(test)]
     fn push_inner(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
         if !self.budget.same_as(chunk.budget()) {
@@ -60,68 +64,95 @@ impl GroupTable {
         }
         for row in 0..chunk.selected().len() {
             check_cancel(cancel)?;
-            let text = chunk.value(SlotId(0), row)?;
-            let year = chunk.value(SlotId(1), row)?;
-            let text = match text {
-                BatchValue::Null => None,
-                BatchValue::Text(v) => Some(v),
-                BatchValue::Cell(Cell::Text(v)) => Some(v.as_str()),
-                _ => return Err(bad("invalid group text")),
-            };
-            let year = match year {
-                BatchValue::Null => None,
-                BatchValue::Int(v) => Some(v),
-                BatchValue::Cell(Cell::Int(v)) => Some(*v),
-                _ => return Err(bad("invalid group year")),
-            };
-            // ponytail: linear lookup is bounded by the P1 small-result budget;
-            // replace with a charged hash table when larger groups are admitted.
-            let position = self.groups.iter().position(|group| {
-                let same_text = match (&group.text, text) {
-                    (Cell::Null, None) => true,
-                    (Cell::Text(a), Some(b)) => a == b,
-                    _ => false,
-                };
-                let same_year = match (&group.year, year) {
-                    (Cell::Null, None) => true,
-                    (Cell::Int(a), Some(b)) => *a == b,
-                    _ => false,
-                };
-                same_text && same_year
-            });
-            let index = if let Some(index) = position {
-                index
-            } else {
-                if self.groups.len() == self.groups.capacity() {
-                    let next = self.groups.capacity().saturating_mul(2).max(4);
-                    let bytes = next
-                        .checked_mul(std::mem::size_of::<Group>())
-                        .ok_or_else(|| Error::resource("group capacity overflow"))?;
-                    if bytes > isize::MAX as usize {
-                        return Err(Error::resource("group capacity overflow"));
-                    }
-                    // Both arrays coexist while moving the old groups.
-                    let ticket = self.budget.reserve(bytes)?;
-                    let mut replacement = Vec::with_capacity(next);
-                    replacement.append(&mut self.groups);
-                    self.groups = replacement;
-                    self.capacity = ticket;
-                }
-                let key = self.budget.reserve(text.map_or(0, str::len))?;
-                let sum = DecimalSum::new(self.input_kind.clone(), &self.budget)?;
-                self.groups.push(Group {
-                    text: text.map_or(Cell::Null, |v| Cell::Text(v.to_owned())),
-                    year: year.map_or(Cell::Null, Cell::Int),
-                    sum,
-                    _key: key,
-                });
-                self.groups.len() - 1
-            };
-            self.groups[index]
-                .sum
-                .push_value(chunk.value(SlotId(2), row)?)?;
+            self.push_values(
+                chunk.value(SlotId(0), row)?,
+                chunk.value(SlotId(1), row)?,
+                chunk.value(SlotId(2), row)?,
+                cancel,
+            )?;
         }
         check_cancel(cancel)
+    }
+
+    pub(super) fn push_values(
+        &mut self,
+        text: BatchValue<'_>,
+        year: BatchValue<'_>,
+        amount: BatchValue<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if self.failed {
+            return Err(bad("group table already failed"));
+        }
+        let result = self.add(text, year, amount, cancel);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn add(
+        &mut self,
+        text: BatchValue<'_>,
+        year: BatchValue<'_>,
+        amount: BatchValue<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        check_cancel(cancel)?;
+        let text = match text {
+            BatchValue::Null => None,
+            BatchValue::Text(v) => Some(v),
+            BatchValue::Cell(Cell::Text(v)) => Some(v.as_str()),
+            _ => return Err(bad("invalid group text")),
+        };
+        let year = match year {
+            BatchValue::Null => None,
+            BatchValue::Int(v) => Some(v),
+            BatchValue::Cell(Cell::Int(v)) => Some(*v),
+            _ => return Err(bad("invalid group year")),
+        };
+        // ponytail: linear lookup is bounded by the P1 small-result budget;
+        // replace with a charged hash table when larger groups are admitted.
+        let position = self.groups.iter().position(|group| {
+            let same_text = match (&group.text, text) {
+                (Cell::Null, None) => true,
+                (Cell::Text(a), Some(b)) => a == b,
+                _ => false,
+            };
+            let same_year = match (&group.year, year) {
+                (Cell::Null, None) => true,
+                (Cell::Int(a), Some(b)) => *a == b,
+                _ => false,
+            };
+            same_text && same_year
+        });
+        let index = if let Some(index) = position {
+            index
+        } else {
+            if self.groups.len() == self.groups.capacity() {
+                let next = self.groups.capacity().saturating_mul(2).max(4);
+                let bytes = next
+                    .checked_mul(std::mem::size_of::<Group>())
+                    .ok_or_else(|| Error::resource("group capacity overflow"))?;
+                if bytes > isize::MAX as usize {
+                    return Err(Error::resource("group capacity overflow"));
+                }
+                // Both arrays coexist while moving the old groups.
+                let ticket = self.budget.reserve(bytes)?;
+                let mut replacement = Vec::with_capacity(next);
+                replacement.append(&mut self.groups);
+                self.groups = replacement;
+                self.capacity = ticket;
+            }
+            let key = self.budget.reserve(text.map_or(0, str::len))?;
+            let sum = DecimalSum::new(self.input_kind.clone(), &self.budget)?;
+            self.groups.push(Group {
+                text: text.map_or(Cell::Null, |v| Cell::Text(v.to_owned())),
+                year: year.map_or(Cell::Null, Cell::Int),
+                sum,
+                _key: key,
+            });
+            self.groups.len() - 1
+        };
+        self.groups[index].sum.push_value(amount)
     }
 
     pub(super) fn finish(

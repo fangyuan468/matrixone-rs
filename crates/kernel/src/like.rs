@@ -83,9 +83,7 @@ fn compile(pattern: &str, escape: char) -> Result<Regex> {
         .map_err(|_| Error::resource("LIKE pattern exceeds compilation budget"))
 }
 
-/// The P1 fixed substring path is intentionally confined to test builds until
-/// a bound plan can preserve the scalar path's error reachability.
-#[cfg(test)]
+/// Fixed substring matching using the scalar LIKE parser and work limit.
 pub(crate) struct LikeProgram<'a> {
     pattern: &'a str,
     escape: char,
@@ -93,30 +91,41 @@ pub(crate) struct LikeProgram<'a> {
     literal: Option<(String, crate::batch::lease::Reservation)>,
 }
 
-#[cfg(test)]
 impl<'a> LikeProgram<'a> {
-    pub(crate) fn compile(
-        pattern: &'a str,
-        escape: char,
-        budget: &crate::batch::lease::Budget,
-    ) -> Option<Self> {
+    pub(crate) fn can_push_down(pattern: &str, max_chars: usize) -> bool {
+        // Keep even worst-case regex compilation and UTF-8 search within
+        // the scalar limits before evaluating a row ahead of its JOIN.
+        pattern.len() <= 128
+            && max_chars.saturating_mul(4).saturating_mul(pattern.len()) <= MAX_WORK
+            && Self::fixed_substring(pattern, '\\')
+    }
+
+    fn fixed_substring(pattern: &str, escape: char) -> bool {
         if pattern.len() > MAX_PATTERN {
             // The scalar path reports the limit only if a non-NULL row is evaluated.
-            return None;
+            return false;
         }
         let mut parts = tokens(pattern, escape);
         if parts.next() != Some(Token::AnySequence) {
-            return None;
+            return false;
         }
         let mut end = false;
         for token in parts {
             match token {
                 Token::Literal(_) if !end => {}
                 Token::AnySequence if !end => end = true,
-                _ => return None,
+                _ => return false,
             }
         }
-        end.then(|| Self {
+        end
+    }
+
+    pub(crate) fn compile(
+        pattern: &'a str,
+        escape: char,
+        budget: &crate::batch::lease::Budget,
+    ) -> Option<Self> {
+        Self::fixed_substring(pattern, escape).then(|| Self {
             pattern,
             escape,
             budget: budget.clone(),

@@ -2677,6 +2677,25 @@ impl Session {
                                 sqlparser::ast::SetExpr::SetOperation { .. }
                             )
                         {
+                            if !prepare {
+                                if !historical
+                                    && !self.remap_hint
+                                    && cte_checks.is_empty()
+                                    && let Some(reply) = self.engine.execution.select_derived(
+                                        query,
+                                        &view,
+                                        context,
+                                        &self.cancel,
+                                        || {
+                                            derived_query::select(self, query, &view, context, true)
+                                                .map(|(reply, _)| reply)
+                                        },
+                                    )?
+                                {
+                                    return Ok(reply);
+                                }
+                                self.engine.execution.record_legacy_derived();
+                            }
                             return derived_query::select(self, query, &view, context, prepare)
                                 .map(|(reply, _)| reply);
                         }

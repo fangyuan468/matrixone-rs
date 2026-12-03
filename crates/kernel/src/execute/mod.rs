@@ -3,27 +3,27 @@ use crate::batch::{
     ChunkVector, DataBatch, DataChunk, SelectionVector, SlotId, TypedScalar, lease::Budget,
 };
 #[cfg(test)]
-use crate::types::{Cell, Field, Kind, Schema};
+use crate::types::Cell;
+use crate::types::{Field, Kind, Schema};
 
 mod aggregate;
 mod expression;
-#[cfg(test)]
 mod group;
-#[cfg(test)]
+mod grouped_join;
 mod join;
+mod plan;
 pub(crate) mod route;
 mod scheduler;
 #[cfg(test)]
 mod sort;
 
-#[cfg(test)]
 #[derive(Debug, PartialEq)]
 enum Flow {
     Continue,
+    #[cfg(test)]
     Stop,
 }
 
-#[cfg(test)]
 fn schema(kinds: Vec<Kind>) -> Schema {
     Schema {
         fields: kinds
@@ -415,6 +415,7 @@ fn w4_p1a_budget_overflow_and_concurrency() {
     assert_eq!(observed, 28);
     assert_eq!(successes, 4);
     assert_eq!(budget.used(), 0);
+    assert_eq!(budget.peak(), 28);
 }
 
 #[test]
@@ -663,6 +664,243 @@ mod route_tests {
                 .unwrap()
                 .as_nanos(),
         ))
+    }
+
+    #[test]
+    fn w4_p1c3_inner_binding_tracks_instances_and_rejects_unbound_names() {
+        use sqlparser::ast::{Expr, SetExpr, Statement};
+        let Statement::Query(query) =
+            crate::sql::parse("SELECT a.id = b.id, b.id = c.id FROM t AS a, t AS b, t AS c")
+                .unwrap()
+        else {
+            panic!("expected query");
+        };
+        let SetExpr::Select(select) = *query.body else {
+            panic!("expected select");
+        };
+        let mut relation_schema = super::schema(vec![crate::types::Kind::Int]);
+        relation_schema.fields[0].name = "id".into();
+        let inputs = select
+            .from
+            .iter()
+            .map(|source| (source.relation.clone(), relation_schema.clone()))
+            .collect::<Vec<_>>();
+        let mut expressions = select
+            .projection
+            .iter()
+            .map(|item| match item {
+                sqlparser::ast::SelectItem::UnnamedExpr(expr) => expr.clone(),
+                _ => panic!("expected expression"),
+            })
+            .collect::<Vec<_>>();
+        let ranges = crate::join::bind_inner_slots(&inputs, &mut expressions).unwrap();
+        assert_eq!(ranges, vec![0..1, 1..2, 2..3]);
+        assert_eq!(expressions[0].to_string(), "__mors_join_0 = __mors_join_1");
+        assert_eq!(expressions[1].to_string(), "__mors_join_1 = __mors_join_2");
+        let mut ambiguous = [Expr::Identifier(sqlparser::ast::Ident::new("id"))];
+        assert!(crate::join::bind_inner_slots(&inputs, &mut ambiguous).is_err());
+        let mut forged = [Expr::Identifier(sqlparser::ast::Ident::new(
+            "__mors_join_0",
+        ))];
+        assert!(crate::join::bind_inner_slots(&inputs, &mut forged).is_err());
+        let mut repeated = inputs.clone();
+        repeated[1].0 = repeated[0].0.clone();
+        assert!(crate::join::bind_inner_slots(&repeated, &mut []).is_err());
+    }
+
+    #[test]
+    fn w4_p1c3_unsupported_derived_sql_records_legacy_only_on_execute() {
+        let engine = Engine::open_column_candidate(&test_path("derived-route")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE t (id INT PRIMARY KEY)");
+        sql(&mut session, "INSERT INTO t VALUES (1)");
+        let statement = "SELECT id FROM (SELECT id FROM t) AS d";
+        TEST_MODE.set(Some(Mode::Vector));
+        LAST_ROUTE.set(None);
+        let prepared = session.execute(statement, &[], true).unwrap();
+        assert!(prepared.rows.is_empty());
+        assert_eq!(LAST_ROUTE.get(), None);
+        let reply = sql(&mut session, statement);
+        assert_eq!(reply.rows, vec![vec![Cell::Int(1)]]);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+        TEST_MODE.set(None);
+    }
+
+    #[test]
+    fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
+        use crate::rocks::ReadableDatabase;
+        use crate::storage::{
+            View,
+            column_layout::{SealBudget, try_auto_seal_table},
+        };
+        use std::sync::atomic::Ordering;
+
+        let engine = Engine::open_column_candidate(&test_path("q9-both")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        for ddl in [
+            "CREATE TABLE part (p_partkey INT, p_name VARCHAR(55))",
+            "CREATE TABLE supplier (s_suppkey INT, s_nationkey INT)",
+            "CREATE TABLE lineitem (l_suppkey INT, l_partkey INT, l_orderkey INT, l_extendedprice DECIMAL(15,2), l_discount DECIMAL(15,2), l_quantity DECIMAL(15,2), id INT PRIMARY KEY)",
+            "CREATE TABLE partsupp (ps_suppkey INT, ps_partkey INT, ps_supplycost DECIMAL(15,2))",
+            "CREATE TABLE orders (o_orderkey INT PRIMARY KEY, o_orderdate DATE)",
+            "CREATE TABLE nation (n_nationkey INT PRIMARY KEY, n_name VARCHAR(25))",
+        ] {
+            sql(&mut session, ddl);
+        }
+        let statement = "SELECT nation, o_year, SUM(amount) AS sum_profit FROM \
+            (SELECT n_name AS nation, EXTRACT(YEAR FROM o_orderdate) AS o_year, \
+             l_extendedprice * (1 - l_discount) - ps_supplycost * l_quantity AS amount \
+             FROM part, supplier, lineitem, partsupp, orders, nation \
+             WHERE s_suppkey = l_suppkey AND ps_suppkey = l_suppkey \
+             AND ps_partkey = l_partkey AND p_partkey = l_partkey \
+             AND o_orderkey = l_orderkey AND s_nationkey = n_nationkey \
+             AND p_name LIKE '%pink%') AS profit \
+             GROUP BY nation, o_year ORDER BY nation, o_year DESC";
+        TEST_MODE.set(Some(Mode::Legacy));
+        LAST_ROUTE.set(None);
+        let empty = sql(&mut session, statement);
+        assert!(empty.rows.is_empty());
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+        for insert in [
+            "INSERT INTO part VALUES (1, 'hot pink'), (1, 'pink'), (2, 'black'), (3, NULL)",
+            "INSERT INTO supplier VALUES (9, 4), (9, 4), (11, 99)",
+            "INSERT INTO partsupp VALUES (9, 1, 3.00), (9, 2, 99.00), (9, 3, 99.00), (11, 1, 3.00)",
+            "INSERT INTO lineitem VALUES (9, 1, 5, 20.00, 0.10, 2.00, 1), (9, 1, 5, 20.00, 0.10, 2.00, 2), (9, 1, 6, NULL, 0.10, 2.00, 3), (9, 2, 5, 20.00, 0.10, 2.00, 4), (9, NULL, 5, 20.00, 0.10, 2.00, 5), (9, 1, 99, 20.00, 0.10, 2.00, 6), (11, 1, 5, 20.00, 0.10, 2.00, 7)",
+            "INSERT INTO orders VALUES (5, '2003-01-01'), (6, NULL)",
+            "INSERT INTO nation VALUES (4, 'NZ')",
+        ] {
+            sql(&mut session, insert);
+        }
+        let db = engine.test_db();
+        let line_schema = {
+            let snapshot = db.begin_read().unwrap();
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            view.schema("default.lineitem").unwrap()
+        };
+        assert!(
+            try_auto_seal_table(
+                db,
+                0,
+                line_schema.id.unwrap(),
+                &line_schema.primary,
+                1,
+                16 * 1024 * 1024,
+                SealBudget {
+                    max_rows: 1,
+                    max_bytes: 16 * 1024 * 1024,
+                    max_blocks: 1
+                },
+            )
+            .unwrap()
+            .is_some()
+        );
+
+        let legacy = sql(&mut session, statement);
+        assert_eq!(legacy.rows.len(), 2);
+        assert_eq!(
+            legacy.rows[0],
+            [
+                Cell::Text("NZ".into()),
+                Cell::Int(2003),
+                Cell::Decimal("96.0000".into())
+            ]
+        );
+        assert_eq!(
+            legacy.rows[1],
+            [Cell::Text("NZ".into()), Cell::Null, Cell::Null]
+        );
+        TEST_MODE.set(Some(Mode::Vector));
+        LAST_ROUTE.set(None);
+        let parent = Budget::new(128 * 1024 * 1024);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+        let vector = sql(&mut session, statement);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(vector.rows, legacy.rows);
+        assert_eq!(
+            serde_json::to_value(vector.columns).unwrap(),
+            serde_json::to_value(legacy.columns).unwrap()
+        );
+        assert!(parent.peak() > 0);
+        assert_eq!(parent.used(), 0);
+
+        let alternate = statement
+            .replace("%pink%", "%hot%")
+            .replace("1 - l_discount", "2 - l_discount");
+        TEST_MODE.set(Some(Mode::Legacy));
+        let alternate_legacy = sql(&mut session, &alternate);
+        TEST_MODE.set(Some(Mode::Vector));
+        LAST_ROUTE.set(None);
+        assert_eq!(sql(&mut session, &alternate).rows, alternate_legacy.rows);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+
+        for predicate in ["ps_partkey = l_partkey AND ", "p_partkey = l_partkey AND "] {
+            let missing = statement.replace(predicate, "");
+            LAST_ROUTE.set(None);
+            assert_eq!(
+                session.execute(&missing, &[], false).unwrap_err().code,
+                1235
+            );
+            assert_eq!(LAST_ROUTE.get(), None);
+        }
+        let cancel = session.cancel.clone();
+        route::TEST_READ_HOOK.with(|slot| {
+            let cancel = cancel.clone();
+            *slot.borrow_mut() = Some(Box::new(move |_| cancel.store(true, Ordering::Release)));
+        });
+        LAST_ROUTE.set(None);
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            1317
+        );
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(parent.used(), 0);
+        route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
+        cancel.store(false, Ordering::Release);
+
+        let small = Budget::new(256);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(small.clone()));
+        LAST_ROUTE.set(None);
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            1037
+        );
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(small.used(), 0);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+
+        sql(&mut session, "CREATE ROLE profit_reader");
+        sql(
+            &mut session,
+            "CREATE USER profit_user IDENTIFIED BY 'synthetic' DEFAULT ROLE profit_reader",
+        );
+        for table in ["part", "supplier", "lineitem", "partsupp", "orders"] {
+            sql(
+                &mut session,
+                &format!("GRANT SELECT ON TABLE default.{table} TO profit_reader"),
+            );
+        }
+        let identity = engine
+            .internal_account_user("sys", "profit_user", None)
+            .unwrap()
+            .unwrap()
+            .session;
+        let mut reader = engine.session_for_user(identity).unwrap();
+        LAST_ROUTE.set(None);
+        assert_eq!(
+            reader.execute(statement, &[], false).unwrap_err().code,
+            20101
+        );
+        assert_eq!(LAST_ROUTE.get(), None);
+        sql(
+            &mut session,
+            "GRANT SELECT ON TABLE default.nation TO profit_reader",
+        );
+        assert_eq!(sql(&mut reader, statement).rows, legacy.rows);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        TEST_MODE.set(None);
     }
 
     #[test]

@@ -15,6 +15,49 @@ pub(super) fn select(
     execute(session, query, view, context, prepare, true, None, 0)
 }
 
+/// Apply the derived-query multi-source checks before any source is read.
+/// The caller supplies the same view and context that will execute the query.
+fn authorize_inner_sources(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    view_definition: bool,
+) -> Result<()> {
+    if !view_definition && let Some(principal) = &session.principal {
+        roles::check(
+            view,
+            principal,
+            false,
+            session.secondary_roles,
+            &session.cancel,
+        )?;
+    }
+    for source in crate::sql::sources(query)? {
+        if crate::series::source(&source)?.is_some()
+            || crate::sql::derived_source(&source)?.is_some()
+        {
+            continue;
+        }
+        let name = crate::schema::table_name(crate::sql::relation(&source)?, context.database)?;
+        view.check_system_table_visibility(&name)?;
+        if !view_definition && let Some(principal) = &session.principal {
+            let mut select = crate::sql::empty_select();
+            select.from.push(source);
+            let one = crate::sql::bare_query(SetExpr::Select(Box::new(select)));
+            roles::authorize(
+                view,
+                principal,
+                &crate::sql::Command::Select(one, 0),
+                &session.database,
+                session.secondary_roles,
+                &session.cancel,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// INSERT SELECT writes into the target transaction; its intermediate rows are
 /// not a client result and therefore do not use the client result byte budget.
 pub(super) fn select_unbounded(
@@ -1025,37 +1068,7 @@ fn execute_uncached(
     }
 
     if crate::sql::is_multi(query) {
-        if !view_definition && let Some(principal) = &session.principal {
-            roles::check(
-                view,
-                principal,
-                false,
-                session.secondary_roles,
-                &session.cancel,
-            )?;
-        }
-        for source in crate::sql::sources(query)? {
-            if crate::series::source(&source)?.is_some()
-                || crate::sql::derived_source(&source)?.is_some()
-            {
-                continue;
-            }
-            let name = crate::schema::table_name(crate::sql::relation(&source)?, context.database)?;
-            view.check_system_table_visibility(&name)?;
-            if !view_definition && let Some(principal) = &session.principal {
-                let mut select = crate::sql::empty_select();
-                select.from.push(source);
-                let one = crate::sql::bare_query(SetExpr::Select(Box::new(select)));
-                roles::authorize(
-                    view,
-                    principal,
-                    &crate::sql::Command::Select(one, 0),
-                    &session.database,
-                    session.secondary_roles,
-                    &session.cancel,
-                )?;
-            }
-        }
+        authorize_inner_sources(session, query, view, context, view_definition)?;
         let execute_derived =
             |inner: &Query,
              prepare: bool,

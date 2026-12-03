@@ -454,6 +454,104 @@ impl Binder<'_> {
     }
 }
 
+/// Bind expressions in an inner-join scope using the same name resolution as
+/// the row executor. Each returned range identifies one relation instance in
+/// the flattened slot domain; repeated references to a table remain distinct.
+pub(crate) fn bind_inner_slots(
+    inputs: &[(TableFactor, Schema)],
+    expressions: &mut [Expr],
+) -> Result<Vec<std::ops::Range<usize>>> {
+    let mut sources: Vec<Source> = Vec::with_capacity(inputs.len());
+    let mut ranges = Vec::with_capacity(inputs.len());
+    let mut offset = 0usize;
+    for (factor, schema) in inputs {
+        let TableFactor::Table { name, alias, .. } = factor else {
+            return Err(Error::unsupported(
+                "inner graph requires ordinary relations",
+            ));
+        };
+        let alias = alias
+            .as_ref()
+            .map(|alias| alias.name.value.clone())
+            .or_else(|| name.0.last().map(|name| name.value.clone()))
+            .ok_or_else(|| Error::unsupported("empty relation name"))?;
+        if sources
+            .iter()
+            .any(|s| crate::schema::name_eq(&s.alias, &alias))
+        {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                format!("invalid input: table '{alias}' specified more than once"),
+            ));
+        }
+        let end = offset
+            .checked_add(schema.fields.len())
+            .ok_or_else(|| Error::resource("inner graph slot count overflow"))?;
+        ranges.push(offset..end);
+        offset = end;
+        sources.push(Source {
+            origin: std::rc::Rc::new(factor.clone()),
+            alias,
+            fields: schema.fields.clone(),
+            primary: schema.primary.clone(),
+            row_key: false,
+            fulltext_schema: None,
+            fulltext_candidates: None,
+        });
+    }
+    let binder = Binder {
+        sources: &sources,
+        aliases: &[],
+        alias_first: false,
+        // USING and NATURAL require their merged-column tree and must not be
+        // admitted by callers of this fixed inner-graph binder.
+        tree: None,
+        base: 0,
+        end: sources.len(),
+    };
+    struct FixedColumns<'a, 'b> {
+        binder: &'a Binder<'b>,
+    }
+    impl VisitorMut for FixedColumns<'_, '_> {
+        type Break = Error;
+        fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+            ControlFlow::Break(Error::unsupported("subquery in fixed inner graph"))
+        }
+        fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+            let found = match expr {
+                Expr::Identifier(name) if !crate::bind::is_unquoted_variable(name) => {
+                    self.binder.column(None, name)
+                }
+                Expr::CompoundIdentifier(parts)
+                    if parts.len() == 2 && !crate::bind::is_unquoted_variable(&parts[0]) =>
+                {
+                    self.binder
+                        .column(Some(&parts[parts.len() - 2]), parts.last().unwrap())
+                }
+                Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
+                    return ControlFlow::Break(Error::unsupported("unbound fixed graph column"));
+                }
+                _ => return ControlFlow::Continue(()),
+            };
+            match found {
+                Ok(Some(bound)) => {
+                    *expr = bound;
+                    ControlFlow::Continue(())
+                }
+                Ok(None) => ControlFlow::Break(Error::unsupported("unbound fixed graph column")),
+                Err(error) => ControlFlow::Break(error),
+            }
+        }
+    }
+    for expression in expressions {
+        if let ControlFlow::Break(error) = expression.visit(&mut FixedColumns { binder: &binder }) {
+            return Err(error);
+        }
+    }
+    Ok(ranges)
+}
+
 fn schema(sources: &[Source]) -> Schema {
     let mut fields = Vec::new();
     let mut indexes = Vec::new();

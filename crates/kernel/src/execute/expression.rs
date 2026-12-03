@@ -1,22 +1,18 @@
 //! Fixed-domain vector expressions.
-use crate::batch::{BatchValue, DataChunk, SlotId};
+use crate::batch::{BatchValue, DataChunk, SelectionVector, SlotId, lease::Budget};
 #[cfg(test)]
-use crate::batch::{ChunkVector, DataBatch, SelectionVector, TypedScalar, lease::Budget};
+use crate::batch::{ChunkVector, DataBatch, TypedScalar};
 use crate::decimal::{ArithmeticInput, ArithmeticPlan};
-#[cfg(test)]
 use crate::types::check_cancel;
 use crate::types::{Cell, Error, Kind, Result, bad};
 use sqlparser::ast::{BinaryOperator, Expr};
 #[cfg(test)]
 use std::cmp::Ordering;
-#[cfg(test)]
 use std::sync::atomic::AtomicBool;
 
-#[cfg(test)]
 pub(super) struct ExprScratch {
     budget: Budget,
 }
-#[cfg(test)]
 impl ExprScratch {
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
@@ -31,8 +27,7 @@ impl ExprScratch {
     }
 }
 
-#[cfg(test)]
-fn select_fixed_like(
+pub(super) fn select_fixed_like(
     chunk: &DataChunk,
     slot: SlotId,
     program: &mut crate::like::LikeProgram<'_>,

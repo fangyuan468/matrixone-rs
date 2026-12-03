@@ -9,6 +9,7 @@ use sqlparser::ast::{
 
 use super::aggregate::DecimalSum;
 use super::expression::BoundExpr;
+use super::plan::{ProfitBinding, ProfitShape};
 use super::scheduler::CpuPool;
 use crate::batch::{
     BatchValue, DataChunk, SelectionVector, SlotId,
@@ -71,7 +72,10 @@ fn record(mode: Mode, reason: &str, trace: bool) {
             Mode::Legacy | Mode::Auto => "legacy",
             Mode::Vector => "vector",
         };
-        eprintln!("mors_exec route={route} operator=decimal_sum reason={reason}");
+        let query_id = crate::batch::telemetry_query_id();
+        eprintln!(
+            "mors_exec query_id={query_id} route={route} operator=decimal_sum reason={reason}"
+        );
     }
 }
 
@@ -112,6 +116,19 @@ fn candidate(query: &Query) -> Option<(&sqlparser::ast::ObjectName, &Expr, &Expr
     let (SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }) = item else {
         return None;
     };
+    let input = sum_input(expr)?;
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Multiply,
+        right,
+    } = crate::bind::unparenthesized(input)
+    else {
+        return None;
+    };
+    Some((name, predicate, left, right))
+}
+
+pub(super) fn sum_input(expr: &Expr) -> Option<&Expr> {
     let Expr::Function(function) = crate::bind::unparenthesized(expr) else {
         return None;
     };
@@ -133,15 +150,7 @@ fn candidate(query: &Query) -> Option<(&sqlparser::ast::ObjectName, &Expr, &Expr
     let [FunctionArg::Unnamed(FunctionArgExpr::Expr(input))] = args.args.as_slice() else {
         return None;
     };
-    let Expr::BinaryOp {
-        left,
-        op: BinaryOperator::Multiply,
-        right,
-    } = crate::bind::unparenthesized(input)
-    else {
-        return None;
-    };
-    Some((name, predicate, left, right))
+    Some(input)
 }
 
 struct Plan {
@@ -317,6 +326,87 @@ impl Route {
         self.cpu.wake();
     }
 
+    pub(crate) fn record_legacy_derived(&self) {
+        #[cfg(test)]
+        LAST_ROUTE.set(Some(Mode::Legacy));
+        if self.trace {
+            let query_id = crate::batch::telemetry_query_id();
+            eprintln!(
+                "mors_exec query_id={query_id} route=legacy operator=derived_select reason=existing_path"
+            );
+        }
+    }
+
+    pub(crate) fn select_derived(
+        &self,
+        query: &Query,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        prepare: impl FnOnce() -> Result<Reply>,
+    ) -> Result<Option<Reply>> {
+        let Self { mode, trace, cpu } = *self;
+        #[cfg(test)]
+        let mode = TEST_MODE.get().unwrap_or(mode);
+        if mode == Mode::Legacy || !view.is_committed_read() {
+            return Ok(None);
+        }
+        let Some(shape) = ProfitShape::recognize(query) else {
+            return Ok(None);
+        };
+        check_cancel(cancel)?;
+        let reply = prepare()?;
+        let plan = match shape.bind(view, context)? {
+            ProfitBinding::Bound(plan) => plan,
+            ProfitBinding::OtherRelation => return Ok(None),
+            ProfitBinding::Unsupported => {
+                if mode == Mode::Vector {
+                    return Err(Error::unsupported(
+                        "vector execution: unsupported grouped profit plan",
+                    ));
+                }
+                return Ok(None);
+            }
+        };
+        let shared = shared_budget();
+        let budget = Budget::with_parent(64 * 1024 * 1024, &shared);
+        #[cfg(test)]
+        LAST_ROUTE.set(Some(Mode::Vector));
+        let query_id = crate::batch::telemetry_query_id();
+        if trace {
+            eprintln!(
+                "mors_exec query_id={query_id} route=vector operator=derived_select reason=grouped_profit leaves=6 joins=5 original_equalities=6"
+            );
+        }
+        let result = cpu.run_ready(
+            cancel,
+            false,
+            |()| Ok(()),
+            |coordinator, _| {
+                let coordinator = std::cell::RefCell::new(coordinator);
+                let io = |read: &mut dyn FnMut() -> Result<()>| {
+                    coordinator.borrow_mut().without_cpu(&mut || {
+                        #[cfg(test)]
+                        record_test_read(&budget);
+                        read()
+                    })
+                };
+                plan.run(reply, view, &budget, cancel, &io, trace)
+            },
+        );
+        if trace {
+            let status = if result.is_ok() { "ok" } else { "error" };
+            eprintln!(
+                "mors_exec query_id={query_id} operator=grouped_join_complete status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
+                budget.used(),
+                budget.peak(),
+                shared.used(),
+                shared.peak()
+            );
+        }
+        result.map(Some)
+    }
+
     pub(crate) fn select(
         &self,
         query: &Query,
@@ -376,18 +466,11 @@ impl Route {
         let Some(plan) = Plan::bind(left, right, filter, &schema, context) else {
             return mode.unsupported("predicate or aggregate input type", trace);
         };
-        static CANDIDATE_BUDGET: std::sync::OnceLock<Budget> = std::sync::OnceLock::new();
-        let shared = CANDIDATE_BUDGET.get_or_init(|| Budget::new(128 * 1024 * 1024));
-        #[cfg(test)]
-        let shared = TEST_PARENT_BUDGET
-            .with(|parent| parent.borrow().clone())
-            .unwrap_or_else(|| shared.clone());
-        #[cfg(test)]
-        let shared = &shared;
-        let budget = Budget::with_parent(64 * 1024 * 1024, shared);
+        let shared = shared_budget();
+        let budget = Budget::with_parent(64 * 1024 * 1024, &shared);
         let mut sum = DecimalSum::new(plan.product_kind.clone(), &budget)?;
         record(Mode::Vector, "admitted", trace);
-        cpu.run_ready(
+        let execution = cpu.run_ready(
             cancel,
             plan.parallel_product,
             |chunk| plan.partial(chunk, &budget, cancel),
@@ -395,9 +478,7 @@ impl Route {
                 let coordinator = std::cell::RefCell::new(coordinator);
                 let io = |read: &mut dyn FnMut() -> Result<()>| coordinator.borrow_mut().without_cpu(&mut || {
                     #[cfg(test)]
-                    TEST_READ_HOOK.with(|hook| {
-                        if let Some(hook) = hook.borrow().as_ref() { hook(budget.used()); }
-                    });
+                    record_test_read(&budget);
                     read()
                 });
                 let scan = view.with_scan_with_io(&name, &ScanSpec::default(), &budget, cancel, Some(&io), |source| {
@@ -445,8 +526,9 @@ impl Route {
                         Ok(true)
                     });
                     if trace {
+                        let query_id = crate::batch::telemetry_query_id();
                         eprintln!(
-                            "mors_exec operator=scan partials={partials} decoded_cold={decoded_cold} decoded_hot={decoded_hot} metrics={:?}",
+                            "mors_exec query_id={query_id} operator=scan partials={partials} decoded_cold={decoded_cold} decoded_hot={decoded_hot} metrics={:?}",
                             source.metrics()
                         );
                     }
@@ -460,9 +542,40 @@ impl Route {
                 }
                 scan
             },
-        )?;
+        );
+        if trace {
+            let query_id = crate::batch::telemetry_query_id();
+            let status = if execution.is_ok() { "ok" } else { "error" };
+            eprintln!(
+                "mors_exec query_id={query_id} operator=decimal_sum scan_status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
+                budget.used(),
+                budget.peak(),
+                shared.used(),
+                shared.peak()
+            );
+        }
+        execution?;
         check_cancel(cancel)?;
         reply.rows.push(vec![sum.finish()?.value().clone()]);
         Ok(Some(reply))
     }
+}
+
+fn shared_budget() -> Budget {
+    static CANDIDATE_BUDGET: std::sync::OnceLock<Budget> = std::sync::OnceLock::new();
+    let shared = CANDIDATE_BUDGET.get_or_init(|| Budget::new(128 * 1024 * 1024));
+    #[cfg(test)]
+    if let Some(parent) = TEST_PARENT_BUDGET.with(|parent| parent.borrow().clone()) {
+        return parent;
+    }
+    shared.clone()
+}
+
+#[cfg(test)]
+fn record_test_read(budget: &Budget) {
+    TEST_READ_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(budget.used());
+        }
+    });
 }

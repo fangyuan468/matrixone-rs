@@ -1,8 +1,9 @@
-//! Staged, in-memory fixed-width inner join. It is not a SQL route.
+//! Staged, in-memory fixed-width inner join.
 use std::hash::{BuildHasher, Hasher};
 use std::mem::size_of;
 use std::sync::atomic::AtomicBool;
 
+use super::Flow;
 use crate::batch::{
     BatchValue, DataChunk, SlotId,
     lease::{Budget, Reservation},
@@ -22,10 +23,10 @@ struct KeyPart {
     domain: ComparisonKey,
 }
 
-struct KeyLayout(Vec<KeyPart>);
+pub(super) struct KeyLayout(Vec<KeyPart>);
 
 impl KeyLayout {
-    fn bind(parts: &[(SlotId, Kind, SlotId, Kind)]) -> Result<Self> {
+    pub(super) fn bind(parts: &[(SlotId, Kind, SlotId, Kind)]) -> Result<Self> {
         if parts.is_empty() {
             return Err(bad("join needs at least one key"));
         }
@@ -130,11 +131,11 @@ struct Entry {
 }
 
 #[derive(Default, Clone, Copy)]
-struct BuildMetrics {
-    retained_rows: usize,
-    encoded_bytes: usize,
-    allocated_bytes: usize,
-    peak_bytes: usize,
+pub(super) struct BuildMetrics {
+    pub(super) retained_rows: usize,
+    pub(super) encoded_bytes: usize,
+    pub(super) allocated_bytes: usize,
+    pub(super) peak_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +145,7 @@ enum BuildState {
     Failed,
 }
 
-struct CompactHashTable<'a> {
+pub(super) struct CompactHashTable<'a> {
     layout: &'a KeyLayout,
     projected: &'a [SlotId],
     budget: Budget,
@@ -162,7 +163,7 @@ struct CompactHashTable<'a> {
 }
 
 impl<'a> CompactHashTable<'a> {
-    fn new(
+    pub(super) fn new(
         layout: &'a KeyLayout,
         projected: &'a [SlotId],
         budget: &Budget,
@@ -188,7 +189,7 @@ impl<'a> CompactHashTable<'a> {
     fn allocated(&self) -> usize {
         self.keys.bytes() + self.entries.bytes() + self.buckets.bytes() + self.payload.bytes()
     }
-    fn metrics(&self) -> BuildMetrics {
+    pub(super) fn metrics(&self) -> BuildMetrics {
         BuildMetrics {
             retained_rows: self.rows,
             encoded_bytes: self.rows * self.layout.0.len() * 16 + self.payload_len,
@@ -210,7 +211,7 @@ impl<'a> CompactHashTable<'a> {
         }
         Ok(Some(h.finish()))
     }
-    fn build(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
+    pub(super) fn build(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
         if self.state != BuildState::Building {
             return Err(bad("join build is not open"));
         }
@@ -220,7 +221,7 @@ impl<'a> CompactHashTable<'a> {
         self.state = BuildState::Building;
         Ok(())
     }
-    fn finish(&mut self) -> Result<()> {
+    pub(super) fn finish(&mut self) -> Result<()> {
         if self.state != BuildState::Building {
             return Err(bad("join build is not open"));
         }
@@ -316,18 +317,80 @@ impl<'a> CompactHashTable<'a> {
         }
         check_cancel(cancel)
     }
-    fn matches(&self, chunk: &DataChunk, probe_row: usize, build_row: usize) -> Result<bool> {
-        let width = self.layout.0.len() * 16;
-        for (i, part) in self.layout.0.iter().enumerate() {
-            let Some(v) = self.layout.value(chunk, probe_row, part, false)? else {
-                return Ok(false);
-            };
-            let start = build_row * width + i * 16;
-            if self.keys.data[start..start + 16] != v.to_le_bytes() {
-                return Ok(false);
-            }
+    fn ready(&self) -> Result<()> {
+        match self.state {
+            BuildState::Ready => Ok(()),
+            BuildState::Building => Err(bad("join build is incomplete")),
+            BuildState::Failed => Err(bad("join build failed")),
         }
-        Ok(true)
+    }
+
+    fn visit_matches(
+        &self,
+        hash: u64,
+        mut matches: impl FnMut(&[u8]) -> Result<bool>,
+        probe_row: usize,
+        cancel: &AtomicBool,
+        mut emit: impl FnMut(MatchRef<'_>) -> Result<Flow>,
+    ) -> Result<Flow> {
+        if self.buckets.data.is_empty() {
+            return Ok(Flow::Continue);
+        }
+        let width = self.layout.0.len() * 16;
+        let mut cursor = self.buckets.data[hash as usize % self.buckets.data.len()];
+        while cursor != NONE {
+            check_cancel(cancel)?;
+            let entry = self.entries.data[cursor];
+            let start = cursor * width;
+            if hash == entry.hash && matches(&self.keys.data[start..start + width])? {
+                let payload = &self.payload.data
+                    [entry.payload_start..entry.payload_start + entry.payload_len];
+                let flow = emit(MatchRef { probe_row, payload })?;
+                #[cfg(test)]
+                if flow != Flow::Continue {
+                    return Ok(flow);
+                }
+                #[cfg(not(test))]
+                let Flow::Continue = flow;
+                check_cancel(cancel)?;
+            }
+            cursor = entry.next;
+        }
+        Ok(Flow::Continue)
+    }
+
+    pub(super) fn probe_signed(
+        &self,
+        value: BatchValue<'_>,
+        cancel: &AtomicBool,
+        mut emit: impl FnMut(MatchRef<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.ready()?;
+        check_cancel(cancel)?;
+        let [part] = self.layout.0.as_slice() else {
+            return Err(bad("chained probe requires one key"));
+        };
+        if part.probe_unsigned {
+            return Err(bad("chained probe requires a signed key"));
+        }
+        let key = match value {
+            BatchValue::Null => return Ok(()),
+            BatchValue::Int(value) => i128::from(value).to_le_bytes(),
+            _ => return Err(bad("invalid chained join key")),
+        };
+        let mut hash = self.hash.build_hasher();
+        hash.write(&key);
+        self.visit_matches(
+            hash.finish(),
+            |stored| Ok(stored == key),
+            0,
+            cancel,
+            |matched| {
+                emit(matched)?;
+                Ok(Flow::Continue)
+            },
+        )?;
+        Ok(())
     }
 }
 
@@ -376,12 +439,12 @@ fn write_payload(value: BatchValue<'_>, out: &mut [u8], pos: &mut usize) -> Resu
     Ok(())
 }
 
-struct MatchRef<'a> {
-    probe_row: usize,
+pub(super) struct MatchRef<'a> {
+    pub(super) probe_row: usize,
     payload: &'a [u8],
 }
 impl MatchRef<'_> {
-    fn value(&self, column: usize) -> Result<BatchValue<'_>> {
+    pub(super) fn value(&self, column: usize) -> Result<BatchValue<'_>> {
         let mut rest = self.payload;
         for index in 0..=column {
             let tag = *rest.first().ok_or_else(|| bad("invalid join payload"))?;
@@ -445,28 +508,23 @@ impl MatchRef<'_> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Flow {
-    Continue,
-    Stop,
-}
-
 // A probe instance is terminal after any attempt, including a callback error,
 // cancellation after delivery, or early stop. A caller cannot replay it.
 #[derive(Debug, PartialEq, Eq)]
-enum ProbeState {
+pub(super) enum ProbeState {
     Ready,
     Complete,
+    #[cfg(test)]
     Stopped,
     Failed,
 }
-struct Probe<'a> {
-    table: &'a CompactHashTable<'a>,
-    input: &'a DataChunk,
-    state: ProbeState,
+pub(super) struct Probe<'a> {
+    pub(super) table: &'a CompactHashTable<'a>,
+    pub(super) input: &'a DataChunk,
+    pub(super) state: ProbeState,
 }
 impl Probe<'_> {
-    fn run(
+    pub(super) fn run(
         &mut self,
         cancel: &AtomicBool,
         emit: &mut dyn FnMut(MatchRef<'_>) -> Result<Flow>,
@@ -479,6 +537,7 @@ impl Probe<'_> {
         let result = self.run_inner(cancel, emit);
         self.state = match &result {
             Ok(Flow::Continue) => ProbeState::Complete,
+            #[cfg(test)]
             Ok(Flow::Stop) => ProbeState::Stopped,
             Err(_) => ProbeState::Failed,
         };
@@ -490,11 +549,7 @@ impl Probe<'_> {
         emit: &mut dyn FnMut(MatchRef<'_>) -> Result<Flow>,
     ) -> Result<Flow> {
         let table = self.table;
-        match table.state {
-            BuildState::Ready => {}
-            BuildState::Building => return Err(bad("join build is incomplete")),
-            BuildState::Failed => return Err(bad("join build failed")),
-        }
+        table.ready()?;
         if !self.input.budget().same_as(&table.budget) {
             return Err(bad("join budget mismatch"));
         }
@@ -503,27 +558,27 @@ impl Probe<'_> {
             let Some(hash) = table.hash_row(self.input, row, false)? else {
                 continue;
             };
-            if table.buckets.data.is_empty() {
-                continue;
-            }
-            let mut cursor = table.buckets.data[hash as usize % table.buckets.data.len()];
-            while cursor != NONE {
-                check_cancel(cancel)?;
-                let entry = table.entries.data[cursor];
-                if hash == entry.hash && table.matches(self.input, row, cursor)? {
-                    let payload = &table.payload.data
-                        [entry.payload_start..entry.payload_start + entry.payload_len];
-                    if emit(MatchRef {
-                        probe_row: row,
-                        payload,
-                    })? == Flow::Stop
-                    {
-                        return Ok(Flow::Stop);
+            let flow = table.visit_matches(
+                hash,
+                |key| {
+                    for (part, encoded) in table.layout.0.iter().zip(key.chunks_exact(16)) {
+                        let value = table.layout.value(self.input, row, part, false)?;
+                        if !value.is_some_and(|value| value.to_le_bytes() == encoded) {
+                            return Ok(false);
+                        }
                     }
-                    check_cancel(cancel)?;
-                }
-                cursor = entry.next;
+                    Ok(true)
+                },
+                row,
+                cancel,
+                &mut *emit,
+            )?;
+            #[cfg(test)]
+            if flow != Flow::Continue {
+                return Ok(flow);
             }
+            #[cfg(not(test))]
+            let Flow::Continue = flow;
         }
         check_cancel(cancel)?;
         Ok(Flow::Continue)

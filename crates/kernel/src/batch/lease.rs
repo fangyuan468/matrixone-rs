@@ -9,6 +9,7 @@ use std::sync::{
 pub(crate) struct Budget {
     limit: usize,
     used: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
     parent: Option<Arc<Budget>>,
 }
 impl Budget {
@@ -16,6 +17,7 @@ impl Budget {
         Self {
             limit,
             used: Arc::new(AtomicUsize::new(0)),
+            peak: Arc::new(AtomicUsize::new(0)),
             parent: None,
         }
     }
@@ -23,12 +25,15 @@ impl Budget {
         Self {
             limit,
             used: Arc::new(AtomicUsize::new(0)),
+            peak: Arc::new(AtomicUsize::new(0)),
             parent: Some(Arc::new(parent.clone())),
         }
     }
-    #[cfg(test)]
     pub(crate) fn used(&self) -> usize {
         self.used.load(Ordering::SeqCst)
+    }
+    pub(crate) fn peak(&self) -> usize {
+        self.peak.load(Ordering::SeqCst)
     }
     /// A point-in-time bound; callers must still reserve before allocating.
     #[cfg(test)]
@@ -45,11 +50,13 @@ impl Budget {
             .map(|parent| parent.reserve(bytes))
             .transpose()?
             .map(Box::new);
-        self.used
+        let before = self
+            .used
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 n.checked_add(bytes).filter(|v| *v <= self.limit)
             })
             .map_err(|_| Error::resource("execution memory budget exceeded"))?;
+        self.peak.fetch_max(before + bytes, Ordering::SeqCst);
         Ok(Reservation {
             budget: self.clone(),
             bytes,
@@ -89,20 +96,24 @@ impl Reservation {
             if let Some(parent) = &mut self.parent {
                 parent.resize(bytes)?;
             }
-            if self
+            let previous = self
                 .budget
                 .used
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                     n.checked_add(extra).filter(|v| *v <= self.budget.limit)
-                })
-                .is_err()
-            {
-                if let Some(parent) = &mut self.parent {
-                    parent
-                        .resize(self.bytes)
-                        .expect("shrinking a reservation cannot fail");
+                });
+            match previous {
+                Ok(before) => {
+                    self.budget.peak.fetch_max(before + extra, Ordering::SeqCst);
                 }
-                return Err(Error::resource("execution memory budget exceeded"));
+                Err(_) => {
+                    if let Some(parent) = &mut self.parent {
+                        parent
+                            .resize(self.bytes)
+                            .expect("shrinking a reservation cannot fail");
+                    }
+                    return Err(Error::resource("execution memory budget exceeded"));
+                }
             }
         } else {
             self.budget
@@ -324,5 +335,23 @@ mod r2_tests {
         let reservation = independent.reserve(10).unwrap();
         assert_eq!(global.used(), 0);
         drop(reservation);
+    }
+
+    #[test]
+    fn w4_p1c3_budget_peak_tracks_growth_refund_and_parent() {
+        let parent = Budget::new(100);
+        let child = Budget::with_parent(60, &parent);
+        let mut ticket = child.reserve(25).unwrap();
+        let clone = child.clone();
+        ticket.resize(50).unwrap();
+        ticket.resize(10).unwrap();
+        assert_eq!((clone.used(), clone.peak(), parent.peak()), (10, 50, 50));
+        assert_eq!(ticket.resize(61).unwrap_err().code, 1037);
+        assert_eq!((child.used(), child.peak()), (10, 50));
+        // The parent temporarily holds 61 bytes before the child rejects it.
+        assert_eq!((parent.used(), parent.peak()), (10, 61));
+        drop(ticket);
+        assert_eq!((child.used(), parent.used()), (0, 0));
+        assert_eq!((child.peak(), parent.peak()), (50, 61));
     }
 }

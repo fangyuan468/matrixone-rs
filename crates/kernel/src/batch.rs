@@ -2361,7 +2361,6 @@ impl DataChunk {
     pub(crate) fn selected(&self) -> &SelectionVector {
         &self.selected
     }
-    #[cfg(test)]
     pub(crate) fn budget(&self) -> &lease::Budget {
         &self.budget
     }
