@@ -2257,6 +2257,14 @@ pub(crate) enum ChunkVector {
     },
 }
 impl ChunkVector {
+    pub(crate) fn matches_cte_kind(&self, kind: &Kind) -> bool {
+        match self {
+            Self::Flat(value) => value.matches_cte_kind(kind),
+            #[cfg(test)]
+            _ => false,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn belongs_to(&self, budget: &lease::Budget) -> bool {
         match self {

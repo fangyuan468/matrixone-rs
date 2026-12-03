@@ -9,7 +9,7 @@ use sqlparser::ast::{
 
 use super::aggregate::DecimalSum;
 use super::expression::BoundExpr;
-use super::plan::{ProfitBinding, ProfitShape};
+use super::plan::{CheckedReadSelectCtes, CteBinding, CteShape, ProfitBinding, ProfitShape};
 use super::scheduler::CpuPool;
 use crate::batch::{
     BatchValue, DataChunk, SelectionVector, SlotId,
@@ -411,6 +411,72 @@ impl Route {
             let status = if result.is_ok() { "ok" } else { "error" };
             eprintln!(
                 "mors_exec query_id={query_id} operator=grouped_join_complete status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
+                budget.used(),
+                budget.peak(),
+                shared.used(),
+                shared.peak()
+            );
+        }
+        result.map(Some)
+    }
+
+    pub(crate) fn select_cte(
+        &self,
+        checked: &CheckedReadSelectCtes,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        prepare: impl FnOnce() -> Result<Reply>,
+    ) -> Result<Option<Reply>> {
+        let Self { mode, trace, cpu } = *self;
+        #[cfg(test)]
+        let mode = TEST_MODE.get().unwrap_or(mode);
+        if mode == Mode::Legacy || !view.is_committed_read() {
+            return Ok(None);
+        }
+        let Some(shape) = CteShape::recognize(checked) else {
+            return Ok(None);
+        };
+        check_cancel(cancel)?;
+        let reply = prepare()?;
+        let plan = match shape.bind(checked, view, context)? {
+            CteBinding::Bound(plan) => plan,
+            CteBinding::OtherRelation => return Ok(None),
+            CteBinding::Unsupported => {
+                return mode.unsupported("unsupported grouped CTE plan", trace);
+            }
+        };
+        let shared = shared_budget();
+        let budget = Budget::with_parent(64 * 1024 * 1024, &shared);
+        #[cfg(test)]
+        LAST_ROUTE.set(Some(Mode::Vector));
+        let query_id = crate::batch::telemetry_query_id();
+        let result = cpu.run_ready(
+            cancel,
+            false,
+            |()| Ok(()),
+            |coordinator, _| {
+                let coordinator = std::cell::RefCell::new(coordinator);
+                let io = |read: &mut dyn FnMut() -> Result<()>| {
+                    coordinator.borrow_mut().without_cpu(&mut || {
+                        #[cfg(test)]
+                        record_test_read(&budget);
+                        #[cfg(test)]
+                        if TEST_READ_ERROR.get() {
+                            return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
+                        }
+                        read()
+                    })
+                };
+                plan.run(reply, view, &budget, cancel, &io, trace)
+            },
+        );
+        if trace {
+            let status = if result.is_ok() { "ok" } else { "error" };
+            eprintln!(
+                "mors_exec query_id={query_id} operator=cte_complete cte_scope={} cte_ordinal={} status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
+                plan.id.scope,
+                plan.id.ordinal,
                 budget.used(),
                 budget.peak(),
                 shared.used(),

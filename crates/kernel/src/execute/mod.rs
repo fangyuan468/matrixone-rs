@@ -7,6 +7,7 @@ use crate::types::Cell;
 use crate::types::{Field, Kind, Schema};
 
 mod aggregate;
+mod cte;
 mod expression;
 mod group;
 mod grouped_join;
@@ -664,6 +665,360 @@ mod route_tests {
                 .unwrap()
                 .as_nanos(),
         ))
+    }
+
+    #[test]
+    fn w4_p1d2_order_by_resolves_projection_before_source() {
+        use super::cte::{TEST_METRICS, TestMetrics};
+
+        let engine = Engine::open_column_candidate(&test_path("cte-order-alias")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        for statement in [
+            "CREATE TABLE source_rows (k INT, p DECIMAL(15,2), d DECIMAL(15,2), dt DATE)",
+            "CREATE TABLE sellers (k INT, name VARCHAR(50), address VARCHAR(80), phone VARCHAR(25))",
+            "INSERT INTO source_rows VALUES (1,18.00,0.00,'1995-12-01'), (2,18.00,0.00,'1995-12-01')",
+            "INSERT INTO sellers VALUES (1,'z','address one','1'), (2,'a','address two','2')",
+        ] {
+            sql(&mut session, statement);
+        }
+        let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k AS actual_k, s.name AS k, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue)";
+        for ordering in ["k", "(k)"] {
+            let query = format!("{statement} ORDER BY {ordering}");
+            TEST_MODE.set(Some(Mode::Legacy));
+            let expected = sql(&mut session, &query);
+            assert_eq!(expected.rows[0][0], Cell::Int(2));
+
+            TEST_MODE.set(Some(Mode::Auto));
+            TEST_METRICS.set(TestMetrics::default());
+            assert_eq!(sql(&mut session, &query).rows, expected.rows);
+            assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+
+            TEST_MODE.set(Some(Mode::Vector));
+            assert_eq!(session.execute(&query, &[], false).unwrap_err().code, 1235);
+            assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+        }
+        for ordering in ["s.k", "actual_k"] {
+            let query = format!("{statement} ORDER BY {ordering}");
+            TEST_MODE.set(Some(Mode::Legacy));
+            let expected = sql(&mut session, &query);
+            assert_eq!(expected.rows[0][0], Cell::Int(1));
+
+            for mode in [Mode::Auto, Mode::Vector] {
+                TEST_MODE.set(Some(mode));
+                TEST_METRICS.set(TestMetrics::default());
+                assert_eq!(sql(&mut session, &query).rows, expected.rows);
+                assert_eq!(TEST_METRICS.get().starts, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn w4_p1d2_real_sql_shared_spool() {
+        use super::cte::{TEST_METRICS, TestMetrics};
+        let engine = Engine::open_column_candidate(&test_path("cte-shared")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        for ddl in [
+            "CREATE TABLE source_rows (k INT, p DECIMAL(15,2), d DECIMAL(15,2), dt DATE)",
+            "CREATE TABLE sellers (k INT, name VARCHAR(50), address VARCHAR(80), phone VARCHAR(25))",
+        ] {
+            sql(&mut session, ddl);
+        }
+        let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k, s.name, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY s.k";
+        TEST_MODE.set(Some(Mode::Legacy));
+        let empty = sql(&mut session, statement);
+        assert!(empty.rows.is_empty());
+        for mode in [Mode::Auto, Mode::Vector] {
+            TEST_MODE.set(Some(mode));
+            LAST_ROUTE.set(None);
+            TEST_METRICS.set(TestMetrics::default());
+            let actual = sql(&mut session, statement);
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+            assert_eq!(actual.rows, empty.rows);
+            assert_eq!(
+                serde_json::to_value(&actual.columns).unwrap(),
+                serde_json::to_value(&empty.columns).unwrap()
+            );
+            assert_eq!(
+                TEST_METRICS.get(),
+                TestMetrics {
+                    starts: 1,
+                    completes: 1,
+                    ..TestMetrics::default()
+                }
+            );
+        }
+        TEST_MODE.set(Some(Mode::Legacy));
+        for insert in [
+            "INSERT INTO sellers VALUES (1,'one','address one','123'), (1,'duplicate','addr','456'), (2,'two','address two','789'), (3,NULL,'address','000')",
+            "INSERT INTO source_rows VALUES (1, 20.00, 0.10, '1995-12-01'), (2, 18.00, 0.00, '1996-02-29'), (3, NULL, 0.00, '1996-01-01'), (NULL, 10.00, 0.00, '1996-01-01'), (1, 100.00, 0.00, '1996-03-01')",
+        ] {
+            sql(&mut session, insert);
+        }
+        {
+            use crate::rocks::ReadableDatabase;
+            use crate::storage::{
+                View,
+                column_layout::{SealBudget, try_auto_seal_table},
+            };
+            let db = engine.test_db();
+            let source = {
+                let snapshot = db.begin_read().unwrap();
+                let view = View::Read(&snapshot, 0, None);
+                let _access = view.column_access();
+                view.schema("default.source_rows").unwrap()
+            };
+            assert!(
+                try_auto_seal_table(
+                    db,
+                    0,
+                    source.id.unwrap(),
+                    &source.primary,
+                    1,
+                    16 * 1024 * 1024,
+                    SealBudget {
+                        max_rows: 10,
+                        max_bytes: 16 * 1024 * 1024,
+                        max_blocks: 1
+                    }
+                )
+                .unwrap()
+                .is_some()
+            );
+        }
+        let legacy = sql(&mut session, statement);
+        assert_eq!(legacy.rows.len(), 3);
+        for mode in [Mode::Auto, Mode::Vector] {
+            TEST_MODE.set(Some(mode));
+            LAST_ROUTE.set(None);
+            TEST_METRICS.set(TestMetrics::default());
+            let parent = Budget::new(128 * 1024 * 1024);
+            route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+            crate::exec_guard::reset_stats();
+            crate::join::DENY_STATS_READ.set(true);
+            let actual = sql(&mut session, statement);
+            crate::join::DENY_STATS_READ.set(false);
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+            assert_eq!(crate::exec_guard::snapshot_stats().subquery_inner_scans, 0);
+            assert_eq!(actual.rows, legacy.rows);
+            assert_eq!(
+                serde_json::to_value(&actual.columns).unwrap(),
+                serde_json::to_value(&legacy.columns).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(&actual.result_schema).unwrap(),
+                serde_json::to_value(&legacy.result_schema).unwrap()
+            );
+            assert_eq!(
+                TEST_METRICS.get(),
+                TestMetrics {
+                    starts: 1,
+                    completes: 1,
+                    source_rows: 5,
+                    spool_rows: 4,
+                    max_rows: 4,
+                    join_rows: 4
+                }
+            );
+            assert_eq!(parent.used(), 0);
+            route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        }
+        let unqualified = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT k, name, address, phone, total_revenue FROM sellers, revenue WHERE k = supplier_no AND total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY k";
+        TEST_MODE.set(Some(Mode::Legacy));
+        let expected = sql(&mut session, unqualified);
+        for mode in [Mode::Auto, Mode::Vector] {
+            TEST_MODE.set(Some(mode));
+            TEST_METRICS.set(TestMetrics::default());
+            let actual = sql(&mut session, unqualified);
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+            assert_eq!(actual.rows, expected.rows);
+            assert_eq!(
+                serde_json::to_value(&actual.columns).unwrap(),
+                serde_json::to_value(&expected.columns).unwrap()
+            );
+            assert_eq!(
+                TEST_METRICS.get(),
+                TestMetrics {
+                    starts: 1,
+                    completes: 1,
+                    source_rows: 5,
+                    spool_rows: 4,
+                    max_rows: 4,
+                    join_rows: 4
+                }
+            );
+        }
+        let unsupported = format!("{statement} LIMIT 1");
+        TEST_MODE.set(Some(Mode::Legacy));
+        let expected = sql(&mut session, &unsupported);
+        TEST_MODE.set(Some(Mode::Vector));
+        TEST_METRICS.set(TestMetrics::default());
+        LAST_ROUTE.set(None);
+        let actual = sql(&mut session, &unsupported);
+        assert_eq!(actual.rows, expected.rows);
+        assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+        assert_ne!(LAST_ROUTE.get(), Some(Mode::Vector));
+        let unsupported_input = statement.replace("p * (1 - d)", "p + d");
+        TEST_MODE.set(Some(Mode::Legacy));
+        let expected = sql(&mut session, &unsupported_input);
+        TEST_MODE.set(Some(Mode::Auto));
+        TEST_METRICS.set(TestMetrics::default());
+        assert_eq!(sql(&mut session, &unsupported_input).rows, expected.rows);
+        assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+        TEST_MODE.set(Some(Mode::Vector));
+        assert_eq!(
+            session
+                .execute(&unsupported_input, &[], false)
+                .unwrap_err()
+                .code,
+            1235
+        );
+        assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+        let parent = Budget::new(128 * 1024 * 1024);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+        let cancel = session.cancel.clone();
+        route::TEST_READ_HOOK.with(|slot| {
+            let cancel = cancel.clone();
+            *slot.borrow_mut() = Some(Box::new(move |_| {
+                cancel.store(true, std::sync::atomic::Ordering::Release)
+            }));
+        });
+        TEST_METRICS.set(TestMetrics::default());
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            1317
+        );
+        assert_eq!(TEST_METRICS.get().starts, 1);
+        assert_eq!(TEST_METRICS.get().completes, 0);
+        assert_eq!(parent.used(), 0);
+        route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
+        cancel.store(false, std::sync::atomic::Ordering::Release);
+        route::TEST_READ_ERROR.set(true);
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            1205
+        );
+        assert_eq!(parent.used(), 0);
+        route::TEST_READ_ERROR.set(false);
+        let small = Budget::new(256);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(small.clone()));
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            1037
+        );
+        assert_eq!(small.used(), 0);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
+
+        sql(&mut session, "CREATE ROLE cte_reader");
+        sql(
+            &mut session,
+            "CREATE USER cte_user IDENTIFIED BY 'synthetic' DEFAULT ROLE cte_reader",
+        );
+        sql(
+            &mut session,
+            "GRANT SELECT ON TABLE default.source_rows TO cte_reader",
+        );
+        let identity = engine
+            .internal_account_user("sys", "cte_user", None)
+            .unwrap()
+            .unwrap()
+            .session;
+        let mut reader = engine.session_for_user(identity).unwrap();
+        TEST_METRICS.set(TestMetrics::default());
+        assert_eq!(
+            reader.execute(statement, &[], false).unwrap_err().code,
+            20101
+        );
+        assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+        sql(
+            &mut session,
+            "GRANT SELECT ON TABLE default.sellers TO cte_reader",
+        );
+        assert_eq!(sql(&mut reader, statement).rows, legacy.rows);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        sql(
+            &mut session,
+            "REVOKE SELECT ON TABLE default.source_rows FROM cte_reader",
+        );
+        TEST_METRICS.set(TestMetrics::default());
+        assert_eq!(
+            reader.execute(statement, &[], false).unwrap_err().code,
+            20101
+        );
+        assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+
+        let mut rr = engine.session();
+        let mut rc = engine.session();
+        sql(
+            &mut rc,
+            "SET SESSION transaction_isolation = 'READ-COMMITTED'",
+        );
+        sql(&mut rr, "BEGIN");
+        sql(&mut rc, "BEGIN");
+        TEST_METRICS.set(TestMetrics::default());
+        assert_eq!(sql(&mut rr, statement).rows, legacy.rows);
+        assert_eq!(TEST_METRICS.get().starts, 1);
+        TEST_METRICS.set(TestMetrics::default());
+        assert_eq!(sql(&mut rc, statement).rows, legacy.rows);
+        assert_eq!(TEST_METRICS.get().starts, 0);
+        sql(
+            &mut session,
+            "INSERT INTO source_rows VALUES (3, 50.00, 0.00, '1996-01-01')",
+        );
+        assert_eq!(sql(&mut rr, statement).rows, legacy.rows);
+        TEST_METRICS.set(TestMetrics::default());
+        let fresh = sql(&mut rc, statement);
+        assert_eq!(TEST_METRICS.get().starts, 0);
+        assert_eq!(fresh.rows.len(), 1);
+        TEST_MODE.set(Some(Mode::Legacy));
+        assert_eq!(sql(&mut rc, statement).rows, fresh.rows);
+        TEST_MODE.set(Some(Mode::Vector));
+        sql(&mut rr, "ROLLBACK");
+        sql(&mut rc, "ROLLBACK");
+        let mut private_session = engine.session();
+        sql(&mut private_session, "BEGIN");
+        sql(
+            &mut private_session,
+            "INSERT INTO source_rows VALUES (2, 100.00, 0.00, '1996-01-01')",
+        );
+        TEST_METRICS.set(TestMetrics::default());
+        let private = sql(&mut private_session, statement);
+        assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+        TEST_MODE.set(Some(Mode::Legacy));
+        assert_eq!(sql(&mut private_session, statement).rows, private.rows);
+        TEST_MODE.set(Some(Mode::Vector));
+        sql(&mut private_session, "ROLLBACK");
+
+        sql(
+            &mut session,
+            "CREATE VIEW source_view AS SELECT k,p,d,dt FROM source_rows",
+        );
+        let through_view = statement.replace("FROM source_rows WHERE", "FROM source_view WHERE");
+        TEST_MODE.set(Some(Mode::Legacy));
+        let view_expected = sql(&mut session, &through_view);
+        TEST_MODE.set(Some(Mode::Vector));
+        TEST_METRICS.set(TestMetrics::default());
+        assert_eq!(sql(&mut session, &through_view).rows, view_expected.rows);
+        assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+        sql(
+            &mut session,
+            "INSERT INTO source_rows VALUES (NULL, 200.00, 0.00, '1996-01-01')",
+        );
+        TEST_MODE.set(Some(Mode::Legacy));
+        assert!(sql(&mut session, statement).rows.is_empty());
+        TEST_MODE.set(Some(Mode::Vector));
+        assert!(sql(&mut session, statement).rows.is_empty());
+        assert_eq!(TEST_METRICS.get().join_rows, TEST_METRICS.get().spool_rows);
+        sql(&mut session, "DROP TABLE sellers");
+        TEST_METRICS.set(TestMetrics::default());
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            1146
+        );
+        assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+        TEST_MODE.set(None);
     }
 
     #[test]

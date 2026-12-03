@@ -2709,6 +2709,20 @@ impl Session {
                             subqueries: Some(&subqueries),
                             ..context
                         };
+                        if let Some(checked) = _checked_read_ctes.as_ref()
+                            && let Some(reply) = self.engine.execution.select_cte(
+                                checked,
+                                &view,
+                                context,
+                                &self.cancel,
+                                || {
+                                    derived_query::select(self, query, &view, context, true)
+                                        .map(|(reply, _)| reply)
+                                },
+                            )?
+                        {
+                            return Ok(reply);
+                        }
                         if crate::sql::derived(query).is_some()
                             || crate::series::uses(query)
                             || matches!(

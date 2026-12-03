@@ -150,6 +150,28 @@ pub(crate) struct FlatLease {
     len: usize,
 }
 impl FlatLease {
+    pub(crate) fn matches_cte_kind(&self, kind: &crate::types::Kind) -> bool {
+        match (&self.owner.batch.columns[self.column], kind) {
+            (
+                Vector::Int(_),
+                crate::types::Kind::Int
+                | crate::types::Kind::Int32
+                | crate::types::Kind::Int24
+                | crate::types::Kind::Int16
+                | crate::types::Kind::Int8,
+            ) => true,
+            (
+                Vector::Decimal(super::DecimalColumn::Narrow(_, actual)),
+                crate::types::Kind::Decimal(p, scale),
+            ) => (1..=18).contains(p) && actual == scale,
+            (
+                Vector::Decimal(super::DecimalColumn::Fixed(_, actual)),
+                crate::types::Kind::Decimal(p, scale),
+            ) => (19..=38).contains(p) && actual == scale,
+            _ => false,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn belongs_to(&self, budget: &Budget) -> bool {
         self.owner._ticket.budget().same_as(budget)

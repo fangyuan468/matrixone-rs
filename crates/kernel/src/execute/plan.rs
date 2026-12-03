@@ -596,6 +596,521 @@ fn conjuncts<'a>(expr: &'a Expr, terms: &mut Vec<&'a Expr>) {
     }
 }
 
+pub(super) struct CteShape<'a> {
+    id: crate::sql::CteId,
+    producer: &'a Query,
+    root: &'a Query,
+    outer_cte: usize,
+    scalar: &'a Query,
+    compared: &'a Expr,
+    join_left: &'a Expr,
+    join_right: &'a Expr,
+    max_column: &'a Expr,
+}
+
+impl<'a> CteShape<'a> {
+    pub(super) fn recognize(checked: &'a CheckedReadSelectCtes) -> Option<Self> {
+        use sqlparser::ast::{FunctionArg, FunctionArgExpr, FunctionArguments, Visit, Visitor};
+        use std::ops::ControlFlow;
+
+        fn table(factor: &TableFactor) -> bool {
+            matches!(factor, TableFactor::Table { args: None, with_hints, version: None,
+                with_ordinality: false, partitions, json_path: None, alias, .. }
+                if with_hints.is_empty() && partitions.is_empty()
+                    && alias.as_ref().is_none_or(|alias| alias.columns.is_empty()))
+        }
+        let [declaration] = checked.parsed.declarations.as_slice() else {
+            return None;
+        };
+        if !declaration.references.is_empty() || !declaration.alias.columns.is_empty() {
+            return None;
+        }
+        let (producer, _) = checked.input(declaration.id)?;
+        let inner = plain_select(producer, false, true)?;
+        if inner.from.len() != 1
+            || !inner.from[0].joins.is_empty()
+            || !table(&inner.from[0].relation)
+            || inner.projection.len() != 2
+            || inner.selection.is_none()
+        {
+            return None;
+        }
+        let GroupByExpr::Expressions(keys, modifiers) = &inner.group_by else {
+            return None;
+        };
+        if keys.len() != 1 || !modifiers.is_empty() {
+            return None;
+        }
+        let root = &checked.parsed.root;
+        let outer = plain_select(root, true, false)?;
+        if outer.from.len() != 2
+            || outer
+                .from
+                .iter()
+                .any(|source| !source.joins.is_empty() || !table(&source.relation))
+            || outer.projection.len() != 5
+        {
+            return None;
+        }
+        let mut terms = Vec::new();
+        conjuncts(outer.selection.as_ref()?, &mut terms);
+        let [a, b] = terms.as_slice() else {
+            return None;
+        };
+        let eq = |expr| binary(expr, BinaryOperator::Eq);
+        let (al, ar) = eq(a)?;
+        let (bl, br) = eq(b)?;
+        let column_expr = |expr: &Expr| {
+            matches!(
+                crate::bind::unparenthesized(expr),
+                Expr::Identifier(_) | Expr::CompoundIdentifier(_)
+            )
+        };
+        let (scalar, compared, join_left, join_right) = match (
+            crate::bind::unparenthesized(al),
+            crate::bind::unparenthesized(ar),
+            crate::bind::unparenthesized(bl),
+            crate::bind::unparenthesized(br),
+        ) {
+            (Expr::Subquery(q), other, left, right)
+            | (other, Expr::Subquery(q), left, right)
+            | (left, right, Expr::Subquery(q), other)
+            | (left, right, other, Expr::Subquery(q)) => (q.as_ref(), other, left, right),
+            _ => return None,
+        };
+        if !column_expr(compared) || !column_expr(join_left) || !column_expr(join_right) {
+            return None;
+        }
+        let select = plain_select(scalar, false, false)?;
+        if select.from.len() != 1
+            || !select.from[0].joins.is_empty()
+            || !table(&select.from[0].relation)
+            || select.selection.is_some()
+        {
+            return None;
+        }
+        let [projection] = select.projection.as_slice() else {
+            return None;
+        };
+        let (expr, _) = item(projection)?;
+        let Expr::Function(max) = crate::bind::unparenthesized(expr) else {
+            return None;
+        };
+        if !max.name.to_string().eq_ignore_ascii_case("max")
+            || max.over.is_some()
+            || max.filter.is_some()
+            || max.null_treatment.is_some()
+            || !max.within_group.is_empty()
+            || !matches!(max.parameters, FunctionArguments::None)
+        {
+            return None;
+        }
+        let FunctionArguments::List(args) = &max.args else {
+            return None;
+        };
+        if args.duplicate_treatment.is_some() || !args.clauses.is_empty() {
+            return None;
+        }
+        let [FunctionArg::Unnamed(FunctionArgExpr::Expr(max_column))] = args.args.as_slice() else {
+            return None;
+        };
+        if !column_expr(max_column) {
+            return None;
+        }
+        struct Factors<'a> {
+            targets: [&'a TableFactor; 3],
+            ordinal: usize,
+            found: [Option<usize>; 3],
+        }
+        impl Visitor for Factors<'_> {
+            type Break = ();
+            fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+                for (index, target) in self.targets.iter().enumerate() {
+                    if std::ptr::eq(*target, factor) {
+                        self.found[index] = Some(self.ordinal);
+                    }
+                }
+                self.ordinal += 1;
+                ControlFlow::Continue(())
+            }
+        }
+        let mut factors = Factors {
+            targets: [
+                &outer.from[0].relation,
+                &outer.from[1].relation,
+                &select.from[0].relation,
+            ],
+            ordinal: 0,
+            found: [None; 3],
+        };
+        let _ = root.visit(&mut factors);
+        let [Some(first), Some(second), Some(nested)] = factors.found else {
+            return None;
+        };
+        let [one, two] = checked.parsed.references.as_slice() else {
+            return None;
+        };
+        if one.id != declaration.id || two.id != declaration.id {
+            return None;
+        }
+        let references = [one.factor, two.factor];
+        if !references.contains(&nested) {
+            return None;
+        }
+        let outer_cte = match (references.contains(&first), references.contains(&second)) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => return None,
+        };
+        Some(Self {
+            id: declaration.id,
+            producer,
+            root,
+            outer_cte,
+            scalar,
+            compared,
+            join_left,
+            join_right,
+            max_column,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct CteSlots {
+    pub(super) group: usize,
+    pub(super) price: usize,
+    pub(super) discount: usize,
+    pub(super) supplier_key: usize,
+    pub(super) projected: [usize; 4],
+}
+
+pub(super) struct CteInputPlan {
+    pub(super) name: String,
+    pub(super) mask: ColumnMask,
+    pub(super) predicate: crate::query::ParallelPredicate,
+    pub(super) group: SlotId,
+    pub(super) price: SlotId,
+    pub(super) discount: SlotId,
+    pub(super) reduction: ArithmeticPlan,
+    pub(super) product: ArithmeticPlan,
+}
+
+pub(super) struct CtePlan {
+    pub(super) id: crate::sql::CteId,
+    pub(super) schema: Schema,
+    pub(super) input: CteInputPlan,
+    pub(super) supplier: String,
+    pub(super) supplier_mask: ColumnMask,
+    pub(super) slots: CteSlots,
+}
+
+pub(super) enum CteBinding {
+    OtherRelation,
+    Unsupported,
+    Bound(Box<CtePlan>),
+}
+
+impl CteShape<'_> {
+    pub(super) fn bind(
+        &self,
+        checked: &CheckedReadSelectCtes,
+        view: &View<'_>,
+        context: crate::context::EvalContext<'_>,
+    ) -> Result<CteBinding> {
+        let inner = plain_select(self.producer, false, true).expect("recognized producer");
+        let outer = plain_select(self.root, true, false).expect("recognized outer select");
+        let source = &inner.from[0];
+        let supplier = &outer.from[1 - self.outer_cte];
+        let mut names = Vec::new();
+        let mut schemas = Vec::new();
+        for relation in [source, supplier] {
+            let name =
+                crate::schema::table_name(crate::sql::relation(relation)?, context.database)?;
+            let database = name
+                .split_once('.')
+                .map_or(context.database, |(database, _)| database);
+            if view.temporary(&name)?.is_some()
+                || view.virtual_system_table(&name)?.is_some()
+                || crate::views::definition(view, &name)?.is_some()
+                || view.subscription(context.tenant, database)?.is_some()
+            {
+                return Ok(CteBinding::OtherRelation);
+            }
+            let Some((_, schema)) = view.column_table(&name)? else {
+                return Ok(CteBinding::Unsupported);
+            };
+            names.push(name);
+            schemas.push(schema);
+        }
+        let (_, schema) = checked.input(self.id).expect("recognized identity");
+        let Some(slots) = self.slots(&schemas[0], &schemas[1], schema) else {
+            return Ok(CteBinding::Unsupported);
+        };
+        let Some(input) = self.bind_input(names[0].clone(), &schemas[0], &slots, context) else {
+            return Ok(CteBinding::Unsupported);
+        };
+        let mut projected = vec![false; schemas[1].fields.len()];
+        projected[slots.supplier_key] = true;
+        for slot in slots.projected {
+            projected[slot] = true;
+        }
+        let Some(mask) = ColumnMask::new(projected).ok() else {
+            return Ok(CteBinding::Unsupported);
+        };
+        Ok(CteBinding::Bound(Box::new(CtePlan {
+            id: self.id,
+            schema: schema.clone(),
+            input,
+            supplier: names[1].clone(),
+            supplier_mask: mask,
+            slots,
+        })))
+    }
+
+    fn bind_input(
+        &self,
+        name: String,
+        source: &Schema,
+        slots: &CteSlots,
+        context: crate::context::EvalContext<'_>,
+    ) -> Option<CteInputPlan> {
+        use sqlparser::ast::{VisitMut, VisitorMut};
+        use std::ops::ControlFlow;
+        let inner = plain_select(self.producer, false, true)?;
+        let mut filter = [inner.selection.as_ref()?.clone()];
+        let ranges = crate::join::bind_inner_slots(
+            &[(inner.from[0].relation.clone(), source.clone())],
+            &mut filter,
+        )
+        .ok()?;
+        struct Restore<'a> {
+            schema: &'a Schema,
+            ranges: &'a [std::ops::Range<usize>],
+        }
+        impl VisitorMut for Restore<'_> {
+            type Break = ();
+            fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+                if let Expr::Identifier(name) = expr {
+                    let Some(index) = name
+                        .value
+                        .strip_prefix("__mors_join_")
+                        .and_then(|n| n.parse::<usize>().ok())
+                    else {
+                        return ControlFlow::Break(());
+                    };
+                    let Some(range) = self.ranges.first() else {
+                        return ControlFlow::Break(());
+                    };
+                    if !range.contains(&index) {
+                        return ControlFlow::Break(());
+                    }
+                    *name = Ident::with_quote('`', &self.schema.fields[index - range.start].name);
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        if filter[0]
+            .visit(&mut Restore {
+                schema: source,
+                ranges: &ranges,
+            })
+            .is_break()
+        {
+            return None;
+        }
+        let predicate = crate::query::ParallelPredicate::new(&filter[0], source, context)?;
+        let mut mask = predicate.columns.clone();
+        mask[slots.group] = true;
+        mask[slots.price] = true;
+        mask[slots.discount] = true;
+        let mask = ColumnMask::new(mask).ok()?;
+        let (sum, _) = item(&inner.projection[1])?;
+        let (price, reduction) = binary(super::route::sum_input(sum)?, BinaryOperator::Multiply)?;
+        let (one, discount) = binary(reduction, BinaryOperator::Minus)?;
+        let kind = Kind::Decimal(15, 2);
+        let reduction =
+            arithmetic_plan(&BinaryOperator::Minus, one, &Kind::Int, discount, &kind).ok()??;
+        let product = arithmetic_plan(
+            &BinaryOperator::Multiply,
+            price,
+            &kind,
+            discount,
+            reduction.result(),
+        )
+        .ok()??;
+        if *product.result() != Kind::Decimal(38, 4) {
+            return None;
+        }
+        Some(CteInputPlan {
+            name,
+            mask,
+            predicate,
+            group: SlotId(slots.group.try_into().ok()?),
+            price: SlotId(slots.price.try_into().ok()?),
+            discount: SlotId(slots.discount.try_into().ok()?),
+            reduction,
+            product,
+        })
+    }
+}
+
+impl CteShape<'_> {
+    fn slots(&self, source: &Schema, supplier: &Schema, cte: &Schema) -> Option<CteSlots> {
+        let inner = plain_select(self.producer, false, true)?;
+        let GroupByExpr::Expressions(group, _) = &inner.group_by else {
+            return None;
+        };
+        let [group] = group.as_slice() else {
+            return None;
+        };
+        let (key, _) = item(&inner.projection[0])?;
+        let (sum, _) = item(&inner.projection[1])?;
+        let product = super::route::sum_input(sum)?;
+        let (price, reduction) = binary(product, BinaryOperator::Multiply)?;
+        let (one, discount) = binary(reduction, BinaryOperator::Minus)?;
+        if !matches!(crate::bind::unparenthesized(one), Expr::Value(Value::Number(n, _)) if n == "1")
+        {
+            return None;
+        }
+        let mut input_exprs = [group.clone(), key.clone(), price.clone(), discount.clone()];
+        let source_ranges = crate::join::bind_inner_slots(
+            &[(inner.from[0].relation.clone(), source.clone())],
+            &mut input_exprs,
+        )
+        .ok()?;
+        let group = column(&input_exprs[0], &source_ranges)?;
+        if column(&input_exprs[1], &source_ranges)? != group {
+            return None;
+        }
+        let price = column(&input_exprs[2], &source_ranges)?;
+        let discount = column(&input_exprs[3], &source_ranges)?;
+        if !matches!(
+            source.fields[group.column].kind,
+            Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int16 | Kind::Int8
+        ) || source.fields[price.column].kind != Kind::Decimal(15, 2)
+            || source.fields[discount.column].kind != Kind::Decimal(15, 2)
+            || cte.fields.len() != 2
+            || cte.fields[0].kind != source.fields[group.column].kind
+            || cte.fields[1].kind != Kind::Decimal(38, 4)
+        {
+            return None;
+        }
+        let outer = plain_select(self.root, true, false)?;
+        let mut inputs = outer
+            .from
+            .iter()
+            .enumerate()
+            .map(|(i, source)| {
+                (
+                    source.relation.clone(),
+                    if i == self.outer_cte {
+                        cte.clone()
+                    } else {
+                        supplier.clone()
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let order = self.root.order_by.as_ref()?;
+        let [order] = order.exprs.as_slice() else {
+            return None;
+        };
+        if order.asc == Some(false) || order.nulls_first == Some(false) || order.with_fill.is_some()
+        {
+            return None;
+        }
+        let projected_order = if let Expr::Identifier(name) = &order.expr {
+            crate::bind::resolve_order_identifier(&outer.projection, name).ok()?
+        } else {
+            None
+        };
+        let order_expr = projected_order.unwrap_or_else(|| {
+            crate::bind::expand_select_aliases(
+                &order.expr,
+                &outer.projection,
+                None,
+                crate::bind::SelectAliasMode::BeforeColumns,
+            )
+        });
+        let mut expressions = vec![
+            self.join_left.clone(),
+            self.join_right.clone(),
+            self.compared.clone(),
+            order_expr,
+        ];
+        for projection in &outer.projection {
+            expressions.push(item(projection)?.0.clone());
+        }
+        let ranges = crate::join::bind_inner_slots(&inputs, &mut expressions).ok()?;
+        let left = column(&expressions[0], &ranges)?;
+        let right = column(&expressions[1], &ranges)?;
+        let (supplier_key, cte_key) = if left.relation == self.outer_cte {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        if cte_key.relation != self.outer_cte
+            || cte_key.column != 0
+            || supplier_key.relation == self.outer_cte
+            || !matches!(
+                supplier.fields[supplier_key.column].kind,
+                Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int16 | Kind::Int8
+            )
+            || column(&expressions[2], &ranges)?
+                != (Column {
+                    relation: self.outer_cte,
+                    column: 1,
+                })
+            || column(&expressions[3], &ranges)? != supplier_key
+        {
+            return None;
+        }
+        let mut projected = [0; 4];
+        for (index, value) in projected.iter_mut().enumerate() {
+            let bound = column(&expressions[index + 4], &ranges)?;
+            if bound.relation == self.outer_cte {
+                return None;
+            }
+            *value = bound.column;
+        }
+        if projected[0] != supplier_key.column
+            || projected[1..]
+                .iter()
+                .any(|slot| !supplier.fields[*slot].kind.is_text())
+        {
+            return None;
+        }
+        u16::try_from(supplier_key.column).ok()?;
+        for slot in projected {
+            u16::try_from(slot).ok()?;
+        }
+        if column(&expressions[8], &ranges)?
+            != (Column {
+                relation: self.outer_cte,
+                column: 1,
+            })
+        {
+            return None;
+        }
+        let scalar = plain_select(self.scalar, false, false)?;
+        inputs.clear();
+        inputs.push((scalar.from[0].relation.clone(), cte.clone()));
+        let mut max = [self.max_column.clone()];
+        let ranges = crate::join::bind_inner_slots(&inputs, &mut max).ok()?;
+        if column(&max[0], &ranges)?.column != 1 {
+            return None;
+        }
+        Some(CteSlots {
+            group: group.column,
+            price: price.column,
+            discount: discount.column,
+            supplier_key: supplier_key.column,
+            projected,
+        })
+    }
+}
+
 pub(super) enum ProfitBinding {
     OtherRelation,
     Unsupported,
@@ -646,6 +1161,160 @@ pub(super) struct ProfitPlan {
 mod tests {
     use super::*;
     use sqlparser::ast::{SelectItem, SetExpr, Statement};
+
+    #[test]
+    fn w4_p1d2_shape_uses_real_factor_identity() {
+        fn recognized(sql: &str) -> Option<(usize, usize, usize, usize, usize)> {
+            let Statement::Query(query) = crate::sql::parse(sql).ok()? else {
+                return None;
+            };
+            let parsed = crate::sql::capture_read_ctes(&query).ok()??;
+            let schemas = parsed
+                .declarations
+                .iter()
+                .map(|_| super::super::schema(vec![Kind::Int, Kind::Decimal(38, 2)]))
+                .collect();
+            let checked = CheckedReadSelectCtes { parsed, schemas };
+            let shape = CteShape::recognize(&checked)?;
+            Some((
+                shape.id.ordinal,
+                shape.outer_cte,
+                shape.producer.to_string().len(),
+                shape.root.to_string().len(),
+                shape.scalar.to_string().len(),
+            ))
+        }
+        let sql = "WITH r AS (SELECT k, SUM(p*(1-d)) v FROM x WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT a.k,a.n,a.addr,a.phone,r.v FROM a,r WHERE a.k=r.k AND r.v=(SELECT MAX(v) FROM r) ORDER BY a.k";
+        let shape = recognized(sql).unwrap();
+        assert_eq!((shape.0, shape.1), (0, 1));
+        assert!(shape.2 > 0 && shape.3 > 0 && shape.4 > 0);
+        assert!(recognized(&sql.replace("MAX(v) FROM r", "MAX(v) FROM other_db.r")).is_none());
+        assert!(recognized(&sql.replace("FROM a,r", "FROM a,r,other")).is_none());
+        assert!(recognized(&sql.replace("MAX(v)", "MAX(DISTINCT v)")).is_none());
+        assert!(recognized(&sql.replace("ORDER BY a.k", "ORDER BY a.k LIMIT 1")).is_none());
+    }
+
+    #[test]
+    fn w4_p1d2_binds_slots_and_rejects_ambiguous_columns() {
+        let sql = "WITH r AS (SELECT k, SUM(p*(1-d)) v FROM x WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT a.k,a.n,a.addr,a.phone,r.v FROM a,r WHERE a.k=r.k AND r.v=(SELECT MAX(v) FROM r) ORDER BY a.k";
+        let Statement::Query(query) = crate::sql::parse(sql).unwrap() else {
+            panic!()
+        };
+        let parsed = crate::sql::capture_read_ctes(&query).unwrap().unwrap();
+        fn named(fields: Vec<(&str, Kind)>) -> Schema {
+            let mut schema =
+                super::super::schema(fields.iter().map(|(_, kind)| kind.clone()).collect());
+            for (field, (name, _)) in schema.fields.iter_mut().zip(fields) {
+                field.name = name.into();
+            }
+            schema
+        }
+        let source = named(vec![
+            ("k", Kind::Int),
+            ("p", Kind::Decimal(15, 2)),
+            ("d", Kind::Decimal(15, 2)),
+            ("dt", Kind::Date),
+        ]);
+        let supplier = named(vec![
+            ("k", Kind::Int),
+            ("n", Kind::Text),
+            ("addr", Kind::Text),
+            ("phone", Kind::Text),
+        ]);
+        let cte = named(vec![("k", Kind::Int), ("v", Kind::Decimal(38, 4))]);
+        let checked = CheckedReadSelectCtes {
+            parsed,
+            schemas: vec![cte.clone()],
+        };
+        let shape = CteShape::recognize(&checked).unwrap();
+        assert_eq!(
+            shape.slots(&source, &supplier, &cte),
+            Some(CteSlots {
+                group: 0,
+                price: 1,
+                discount: 2,
+                supplier_key: 0,
+                projected: [0, 1, 2, 3]
+            })
+        );
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let patterns = crate::like::Patterns::default();
+        let regexps = crate::regexp::Patterns::default();
+        let zone = crate::time_zone::TimeZone::utc();
+        let context = crate::context::EvalContext {
+            database: "default",
+            current_role: "moadmin",
+            tenant: 0,
+            last_insert_id: 0,
+            autocommit: true,
+            transaction_isolation: "REPEATABLE-READ",
+            transaction_read_only: false,
+            sql_mode: "",
+            character_set_results: "utf8mb4",
+            auto_increment_offset: 1,
+            lock_wait_timeout: 1,
+            privilege_cache_enabled: false,
+            privilege_cache_global: false,
+            remap_hint: false,
+            protected_databases: "",
+            protected_databases_global: "",
+            query_results: None,
+            view_security_invoker: false,
+            time_zone: &zone,
+            block_encryption_mode: "",
+            fulltext_relevancy_algorithm: "",
+            fulltext_bloom_filter_pushdown: false,
+            ivf_probe_limit: 0,
+            ivf_preload_entries: false,
+            fulltext: None,
+            fulltext_filter: false,
+            user_variables: None,
+            statement_time: std::time::SystemTime::UNIX_EPOCH,
+            password_policy: Default::default(),
+            division_by_zero_is_error: false,
+            cancel: &cancel,
+            like_patterns: &patterns,
+            regexp_patterns: &regexps,
+            subqueries: None,
+            candidate_primary_in: None,
+            outer: None,
+            scope_columns: None,
+            exists_only: false,
+            evaluation_cache: None,
+            validate_in_range_constants: crate::expr::validate_in_range_constants,
+            spill_budget: None,
+            join_reorder_forbidden: false,
+        };
+        let slots = shape.slots(&source, &supplier, &cte).unwrap();
+        let input = shape
+            .bind_input("default.x".into(), &source, &slots, context)
+            .unwrap();
+        assert_eq!(input.name, "default.x");
+        assert_eq!(
+            (input.group, input.price, input.discount),
+            (SlotId(0), SlotId(1), SlotId(2))
+        );
+        assert_eq!(*input.product.result(), Kind::Decimal(38, 4));
+        let _ = (&input.mask, &input.predicate, &input.reduction);
+        let mut changed = source.clone();
+        changed.fields[1].kind = Kind::Decimal(16, 2);
+        assert!(shape.slots(&changed, &supplier, &cte).is_none());
+        let sql = sql.replace("SELECT a.k,a.n", "SELECT k,a.n");
+        let Statement::Query(query) = crate::sql::parse(&sql).unwrap() else {
+            panic!()
+        };
+        let parsed = crate::sql::capture_read_ctes(&query).unwrap().unwrap();
+        let checked = CheckedReadSelectCtes {
+            parsed,
+            schemas: vec![cte.clone()],
+        };
+        assert!(
+            CteShape::recognize(&checked)
+                .unwrap()
+                .slots(&source, &supplier, &cte)
+                .is_none()
+        );
+    }
 
     #[test]
     fn w4_p1c3_bridge_requires_both_bound_equalities_and_same_domain() {
