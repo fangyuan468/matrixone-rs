@@ -60,7 +60,7 @@ fn w4_p1a_bitmap_slice_and_composition() {
         })
         .collect();
     let mut c = chunk(&rows, vec![Kind::Int], &budget);
-    let ChunkVector::Flat(flat) = &c.columns[0] else {
+    let ChunkVector::Flat(flat) = &c.columns()[0] else {
         panic!()
     };
     let slice = flat.slice(62, 67).unwrap();
@@ -68,6 +68,8 @@ fn w4_p1a_bitmap_slice_and_composition() {
         assert_eq!(slice.value(i).unwrap().into_cell(), rows[i + 62][0]);
     }
     assert!(flat.slice(129, 2).is_err());
+    assert!(flat.slice(usize::MAX, 1).is_err());
+    assert!(c.value(SlotId(1), 0).is_err());
     c.select(SelectionVector::Indices(vec![128, 64, 63, 64, 1]))
         .unwrap();
     c.select(SelectionVector::Indices(vec![3, 0, 2])).unwrap();
@@ -82,12 +84,7 @@ fn w4_p1a_bitmap_slice_and_composition() {
         })
         .is_err()
     );
-    assert_eq!(c.selected.len(), 3);
-    c.selected = SelectionVector::Range {
-        start: u32::MAX,
-        len: 2,
-    };
-    assert!(c.value(SlotId(0), 1).is_err());
+    assert_eq!(c.selected().len(), 3);
     assert_eq!(Flow::Continue, Flow::Continue);
     assert_ne!(Flow::Continue, Flow::Stop);
 }
@@ -96,24 +93,47 @@ fn w4_p1a_dictionary_and_null() {
     let budget = Budget::new(100_000);
     let rows = vec![vec![Cell::Int(1)], vec![Cell::Null], vec![Cell::Int(3)]];
     let mut c = chunk(&rows, vec![Kind::Int], &budget);
-    let ChunkVector::Flat(flat) = &c.columns[0] else {
+    let ChunkVector::Flat(flat) = &c.columns()[0] else {
         panic!()
     };
     let child = flat.clone();
-    c.columns = vec![
-        ChunkVector::Dict {
-            child,
-            indices: SelectionVector::Indices(vec![2, 1, 2]),
-        },
-        ChunkVector::Const(TypedScalar {
-            kind: Kind::Int,
-            value: Cell::Null,
-        }),
-    ];
-    let ChunkVector::Const(scalar) = &c.columns[1] else {
-        panic!()
-    };
-    assert_eq!(scalar.kind, Kind::Int);
+    assert!(
+        DataChunk::new(
+            vec![ChunkVector::Dict {
+                child: child.clone(),
+                indices: SelectionVector::Indices(vec![0, 1]),
+            }],
+            3,
+            budget.clone()
+        )
+        .is_err()
+    );
+    assert!(
+        DataChunk::new(
+            vec![ChunkVector::Dict {
+                child: child.clone(),
+                indices: SelectionVector::Indices(vec![0, 1, 3]),
+            }],
+            3,
+            budget.clone()
+        )
+        .is_err()
+    );
+    assert!(TypedScalar::new(Kind::Int, Cell::Text("wrong".into())).is_err());
+    let scalar = TypedScalar::new(Kind::Int, Cell::Null).unwrap();
+    assert_eq!(scalar.kind(), &Kind::Int);
+    c = DataChunk::new(
+        vec![
+            ChunkVector::Dict {
+                child,
+                indices: SelectionVector::Indices(vec![2, 1, 2]),
+            },
+            ChunkVector::Const(scalar),
+        ],
+        3,
+        budget.clone(),
+    )
+    .unwrap();
     c.select(SelectionVector::Indices(vec![1, 2, 0, 1]))
         .unwrap();
     for (i, expected) in [Cell::Null, Cell::Int(3), Cell::Int(3), Cell::Null]
@@ -123,17 +143,13 @@ fn w4_p1a_dictionary_and_null() {
         assert_eq!(&c.value(SlotId(0), i).unwrap().into_cell(), expected);
         assert_eq!(c.value(SlotId(1), i).unwrap().into_cell(), Cell::Null);
     }
-    if let ChunkVector::Dict { indices, .. } = &mut c.columns[0] {
-        *indices = SelectionVector::Indices(vec![0, 1, 3]);
-    }
-    assert!(c.value(SlotId(0), 0).is_err());
 }
 #[test]
 fn w4_p1a_empty_and_exact_values() {
     let budget = Budget::new(100_000);
     let mut empty = chunk(&[], vec![Kind::Int], &budget);
-    assert_eq!(empty.physical_len, 0);
-    assert_eq!(empty.selected.len(), 0);
+    assert_eq!(empty.physical_len(), 0);
+    assert_eq!(empty.selected().len(), 0);
     empty
         .select(SelectionVector::Range { start: 0, len: 0 })
         .unwrap();
@@ -168,7 +184,7 @@ fn w4_p1a_budget_lifetimes_and_failures() {
     let c = chunk(&[vec![Cell::Int(42)]], vec![Kind::Int], &budget);
     let used = budget.used();
     assert!(used > before);
-    let ChunkVector::Flat(flat) = &c.columns[0] else {
+    let ChunkVector::Flat(flat) = &c.columns()[0] else {
         panic!()
     };
     let copy = flat.clone();
@@ -187,4 +203,86 @@ fn w4_p1a_budget_lifetimes_and_failures() {
     b.finish_projected_row();
     assert!(DataChunk::from_batch(b, tiny.reserve(1).unwrap()).is_err());
     assert_eq!(tiny.used(), 0);
+}
+
+#[test]
+fn w4_p1a_selection_budget_peak_and_rollback() {
+    let budget = Budget::new(10_000);
+    let mut c = chunk(
+        &[vec![Cell::Int(1)], vec![Cell::Int(2)]],
+        vec![Kind::Int],
+        &budget,
+    );
+    let base = budget.used();
+    let full = budget.reserve(10_000 - base).unwrap();
+    c.select(SelectionVector::Range { start: 1, len: 1 })
+        .unwrap();
+    assert_eq!(budget.used(), 10_000);
+    assert_eq!(c.selected(), &SelectionVector::Range { start: 1, len: 1 });
+    assert!(c.select(SelectionVector::Indices(vec![0])).is_err());
+    assert_eq!(c.selected(), &SelectionVector::Range { start: 1, len: 1 });
+    assert_eq!(c.value(SlotId(0), 0).unwrap().into_cell(), Cell::Int(2));
+    assert_eq!(budget.used(), 10_000);
+    drop(full);
+    c.select(SelectionVector::Indices(vec![0, 0])).unwrap();
+    assert_eq!(budget.used(), base + 8);
+    let almost_full = budget.reserve(10_000 - budget.used() - 7).unwrap();
+    assert!(c.select(SelectionVector::Indices(vec![1, 0])).is_err());
+    assert_eq!(budget.used(), 9_993);
+    assert_eq!(c.selected(), &SelectionVector::Indices(vec![1, 1]));
+    drop(almost_full);
+    c.select(SelectionVector::Indices(vec![1])).unwrap();
+    assert_eq!(budget.used(), base + 4);
+    drop(c);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn w4_p1a_budget_overflow_and_concurrency() {
+    use std::sync::{Arc, Barrier};
+    let overflow = Budget::new(usize::MAX);
+    let ticket = overflow.reserve(1).unwrap();
+    assert!(overflow.reserve(usize::MAX).is_err());
+    assert_eq!(overflow.used(), 1);
+    drop(ticket);
+    assert_eq!(overflow.used(), 0);
+
+    let budget = Budget::new(28);
+    let barrier = Arc::new(Barrier::new(9));
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let budget = budget.clone();
+                let barrier = barrier.clone();
+                scope.spawn(move || {
+                    let ticket = budget.reserve(7).ok();
+                    barrier.wait();
+                    barrier.wait();
+                    ticket.is_some()
+                })
+            })
+            .collect();
+        barrier.wait();
+        assert_eq!(budget.used(), 28);
+        barrier.wait();
+        assert_eq!(
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .filter(|ok| *ok)
+                .count(),
+            4
+        );
+    });
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn w4_p1a_rejects_unequal_batch_columns() {
+    let budget = Budget::new(10_000);
+    let mut batch = DataBatch::new_empty(&schema(vec![Kind::Int, Kind::Int]), None).unwrap();
+    batch.push_projected_value(0, &Cell::Int(1)).unwrap();
+    batch.finish_projected_row();
+    assert!(DataChunk::from_batch(batch, budget.reserve(0).unwrap()).is_err());
+    assert_eq!(budget.used(), 0);
 }

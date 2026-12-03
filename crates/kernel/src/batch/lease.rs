@@ -37,6 +37,9 @@ pub(crate) struct Reservation {
     bytes: usize,
 }
 impl Reservation {
+    pub(super) fn budget(&self) -> Budget {
+        self.budget.clone()
+    }
     fn resize(&mut self, bytes: usize) -> Result<()> {
         if bytes > self.bytes {
             let mut extra = self.budget.reserve(bytes - self.bytes)?;

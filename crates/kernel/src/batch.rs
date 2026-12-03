@@ -2156,8 +2156,36 @@ impl SelectionVector {
 }
 #[cfg(test)]
 pub(crate) struct TypedScalar {
-    pub(crate) kind: Kind,
-    pub(crate) value: Cell,
+    kind: Kind,
+    value: Cell,
+}
+#[cfg(test)]
+impl TypedScalar {
+    pub(crate) fn new(kind: Kind, value: Cell) -> Result<Self> {
+        let valid = match &value {
+            Cell::Null => true,
+            Cell::Int(_) => kind == Kind::Bool || (kind.is_integer() && kind != Kind::Uint64),
+            Cell::UInt(_) => kind == Kind::Uint64,
+            Cell::Float(_) => matches!(kind, Kind::Float | Kind::Float32),
+            Cell::Decimal(_) => matches!(kind, Kind::Decimal(..)),
+            Cell::Date(_) => kind == Kind::Date,
+            Cell::DateTime(_) => matches!(kind, Kind::DateTime(_)),
+            Cell::Timestamp(_) => matches!(kind, Kind::Timestamp(_)),
+            Cell::Time(_) => matches!(kind, Kind::Time(_)),
+            Cell::Json(_) => kind == Kind::Json,
+            Cell::Text(_) => kind.is_text(),
+            Cell::Binary(_) => kind.is_binary(),
+            Cell::Vector(_) => matches!(kind, Kind::Vector(_)),
+            Cell::Vector64(_) => matches!(kind, Kind::Vector64(_)),
+        };
+        if !valid {
+            return Err(bad("scalar type mismatch"));
+        }
+        Ok(Self { kind, value })
+    }
+    pub(crate) fn kind(&self) -> &Kind {
+        &self.kind
+    }
 }
 #[cfg(test)]
 pub(crate) enum ChunkVector {
@@ -2180,18 +2208,35 @@ impl ChunkVector {
 }
 #[cfg(test)]
 pub(crate) struct DataChunk {
-    pub(crate) columns: Vec<ChunkVector>,
-    pub(crate) physical_len: u32,
-    pub(crate) selected: SelectionVector,
+    columns: Vec<ChunkVector>,
+    physical_len: u32,
+    selected: SelectionVector,
+    budget: lease::Budget,
+    selection_ticket: Option<lease::Reservation>,
 }
 #[cfg(test)]
 impl DataChunk {
-    pub(crate) fn from_batch(batch: DataBatch, ticket: lease::Reservation) -> Result<Self> {
-        let physical_len = u32::try_from(batch.rows).map_err(|_| bad("batch too large"))?;
-        let columns = lease::FlatLease::from_batch(batch, ticket)?
-            .into_iter()
-            .map(ChunkVector::Flat)
-            .collect();
+    pub(crate) fn new(
+        columns: Vec<ChunkVector>,
+        physical_len: u32,
+        budget: lease::Budget,
+    ) -> Result<Self> {
+        for column in &columns {
+            match column {
+                ChunkVector::Flat(flat) if flat.len() != physical_len as usize => {
+                    return Err(bad("invalid column length"));
+                }
+                ChunkVector::Dict { child, indices } => {
+                    if indices.len() != physical_len as usize {
+                        return Err(bad("invalid dictionary length"));
+                    }
+                    indices.validate(
+                        u32::try_from(child.len()).map_err(|_| bad("child too large"))?,
+                    )?;
+                }
+                _ => {}
+            }
+        }
         Ok(Self {
             columns,
             physical_len,
@@ -2199,15 +2244,50 @@ impl DataChunk {
                 start: 0,
                 len: physical_len,
             },
+            budget,
+            selection_ticket: None,
         })
+    }
+    pub(crate) fn physical_len(&self) -> u32 {
+        self.physical_len
+    }
+    pub(crate) fn columns(&self) -> &[ChunkVector] {
+        &self.columns
+    }
+    pub(crate) fn selected(&self) -> &SelectionVector {
+        &self.selected
+    }
+    pub(crate) fn from_batch(batch: DataBatch, ticket: lease::Reservation) -> Result<Self> {
+        let physical_len = u32::try_from(batch.rows).map_err(|_| bad("batch too large"))?;
+        let budget = ticket.budget();
+        let columns = lease::FlatLease::from_batch(batch, ticket)?
+            .into_iter()
+            .map(ChunkVector::Flat)
+            .collect();
+        Self::new(columns, physical_len, budget)
     }
     pub(crate) fn select(&mut self, rows: SelectionVector) -> Result<()> {
         rows.validate(u32::try_from(self.selected.len()).map_err(|_| bad("selection too large"))?)?;
-        self.selected.validate(self.physical_len)?;
-        let indices = (0..rows.len())
-            .map(|i| self.selected.get(rows.get(i)? as usize))
-            .collect::<Result<Vec<_>>>()?;
+        if let (SelectionVector::Range { start: base, .. }, SelectionVector::Range { start, len }) =
+            (&self.selected, &rows)
+        {
+            let start = base
+                .checked_add(*start)
+                .ok_or_else(|| bad("invalid selection"))?;
+            self.selected = SelectionVector::Range { start, len: *len };
+            return Ok(());
+        }
+        let bytes = rows
+            .len()
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or_else(|| bad("selection too large"))?;
+        let ticket = self.budget.reserve(bytes)?;
+        let mut indices = Vec::with_capacity(rows.len());
+        for i in 0..rows.len() {
+            indices.push(self.selected.get(rows.get(i)? as usize)?);
+        }
         self.selected = SelectionVector::Indices(indices);
+        self.selection_ticket = Some(ticket);
         Ok(())
     }
     pub(crate) fn value(&self, column: SlotId, row: usize) -> Result<BatchValue<'_>> {
@@ -2219,12 +2299,6 @@ impl DataChunk {
             .columns
             .get(column.0 as usize)
             .ok_or_else(|| bad("invalid slot"))?;
-        if let ChunkVector::Dict { child, indices } = col {
-            indices.validate(u32::try_from(child.len()).map_err(|_| bad("child too large"))?)?;
-            if indices.len() != self.physical_len as usize {
-                return Err(bad("invalid dictionary length"));
-            }
-        }
         col.value(physical as usize)
     }
 }
