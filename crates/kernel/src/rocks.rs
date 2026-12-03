@@ -20,6 +20,8 @@ mod codec;
 mod column_space;
 #[cfg(test)]
 pub(crate) use column_space::column_copy_trace;
+#[cfg(test)]
+pub(crate) use column_space::column_hot_key_trace;
 pub(crate) mod columns;
 pub(crate) mod generation;
 pub(crate) mod history;

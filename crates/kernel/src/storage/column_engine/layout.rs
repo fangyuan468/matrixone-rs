@@ -427,7 +427,10 @@ fn position_before_at(
                 .checked_sub(**used)
                 .and_then(|n| n.checked_sub(selected_charge))
                 .and_then(|n| n.checked_sub(POSITION_KEY_SCRATCH))
-                .map(|remaining| remaining / 2)
+                // Four lengths cover the encoded value and geometric old/new
+                // buffers, including parser scratch for malformed JSON. This
+                // is a per-record peak, not a cumulative retained charge.
+                .map(|remaining| remaining / 4)
                 .ok_or_else(|| {
                     io::Error::other(crate::types::GenerationBudgetExceeded(
                         "historical scan budget exceeded",
@@ -453,8 +456,12 @@ fn position_before_at(
         let (_, _, _, _, replacement) = format::parse_position_before_key(&key)
             .ok_or_else(|| invalid("invalid position before key"))?;
         let position = catalog::decode_position_before(&key, &value)?;
+        drop(value);
         if replacement > generation && selected.is_none() {
-            selected_charge = value.len().saturating_mul(2);
+            selected_charge = match &position {
+                Position::Hot { key } => key.capacity(),
+                Position::Block { .. } => 0,
+            };
             selected = Some(position);
         }
         start = key;
@@ -508,7 +515,7 @@ pub(crate) fn for_each_hot_at(
         let value_budget = max_bytes
             .checked_sub(*used)
             .and_then(|n| n.checked_sub(POSITION_KEY_SCRATCH))
-            .map(|remaining| remaining / 2)
+            .map(|remaining| remaining / 4)
             .ok_or_else(|| {
                 io::Error::other(crate::types::GenerationBudgetExceeded(
                     "historical scan budget exceeded",
@@ -530,7 +537,8 @@ pub(crate) fn for_each_hot_at(
         // Position records and their before-images are scratch for this row.
         // Keep them reserved while decoding and emitting, then retain only the
         // allocation charged by the consumer for rows it actually keeps.
-        let mut scratch_used = *used + POSITION_KEY_SCRATCH + 2 * value.len();
+        let value_charge = value.capacity();
+        let mut scratch_used = *used + POSITION_KEY_SCRATCH + value_charge;
         {
             let suffix = &key[prefix.len()..];
             if suffix.len() != 16 {
@@ -545,7 +553,7 @@ pub(crate) fn for_each_hot_at(
                 continue;
             }
             selected = Some(id);
-            let position = match position_before_at(
+            let before = position_before_at(
                 view,
                 tenant,
                 table,
@@ -553,11 +561,21 @@ pub(crate) fn for_each_hot_at(
                 seq,
                 generation,
                 Some((cancel, stop, &mut scratch_used, max_bytes)),
-            )? {
+            )?;
+            let position = match before {
                 Some(position) => position,
-                None => decode(&value)?,
+                None => {
+                    let position: Position = decode(&value)?;
+                    if let Position::Hot { key } = &position {
+                        scratch_used += key.capacity();
+                    }
+                    position
+                }
             };
+            drop(value);
+            scratch_used -= value_charge;
             if let Position::Hot { key } = position {
+                let key_charge = key.capacity();
                 let remaining = max_bytes.checked_sub(scratch_used).ok_or_else(|| {
                     io::Error::other(crate::types::GenerationBudgetExceeded(
                         "historical scan budget exceeded",
@@ -565,6 +583,7 @@ pub(crate) fn for_each_hot_at(
                 })?;
                 let (row, _) =
                     read_hot_key_with_expansion(view, tenant, table, id, seq, key, remaining, 64)?;
+                scratch_used -= key_charge;
                 if row.row.is_some() {
                     scratch_used = scratch_used
                         .checked_add(row.sort_key.capacity())
@@ -2205,6 +2224,22 @@ fn read_hot_key_with_expansion(
     budget: usize,
     expansion: usize,
 ) -> Result<(HotRow, usize)> {
+    // Historical scans hold the decoded logical key while Rocks constructs its
+    // physical namespace key. Reserve that allocation before entering Rocks.
+    let budget = if expansion > 1 {
+        budget
+            .checked_sub(
+                crate::rocks::ReadTransaction::column_physical_key_bytes(&key)
+                    .unwrap_or(usize::MAX),
+            )
+            .ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "hot row read budget exceeded",
+                ))
+            })?
+    } else {
+        budget
+    };
     let bytes = view
         .snapshot()
         .column_get_bounded(&key, budget / expansion)
@@ -4818,6 +4853,183 @@ mod tests {
                 )
             },
         ))
+    }
+
+    #[test]
+    fn historical_wide_hot_key_reserves_decode_and_physical_key() {
+        let dir = path("wide-position-budget");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let field: Field = serde_json::from_value(serde_json::json!({
+                "name":"id", "kind":{"Varbinary":32732}, "nullable":false
+            }))
+            .unwrap();
+            let cat = catalog::SchemaVersion::new(1, vec![field], vec![]).unwrap();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let cell = Cell::Binary(vec![1; 32732]);
+            let sort_key =
+                format::sort_key(&[Kind::Varbinary(32732)], std::slice::from_ref(&cell)).unwrap();
+            let tx = db.begin_write().unwrap();
+            let seq = committed(mvcc::Publisher::publish_in(tx, 2, None, None, |tx, seq| {
+                commit_row(
+                    tx,
+                    1,
+                    2,
+                    Some(7),
+                    seq,
+                    RowMutation {
+                        row_id: 1,
+                        expected: None,
+                        sort_key: sort_key.clone(),
+                        row: Some(vec![cell.clone()]),
+                    },
+                )
+            }));
+            let view = publisher.read_view().unwrap();
+            let read_seq = view.read_seq;
+            let generation = catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            let logical = format::row_key(1, 2, &sort_key, 1, seq);
+            assert_eq!(logical.len(), 32769);
+            let raw = view
+                .snapshot()
+                .column_get(format::row_position_key(1, 2, 1, seq))
+                .unwrap()
+                .unwrap();
+            let Position::Hot { key: decoded } = decode(&raw).unwrap() else {
+                panic!("expected hot")
+            };
+            assert_eq!(decoded.capacity(), 65536);
+            let cancel = AtomicBool::new(false);
+            let mut used = 0;
+            crate::rocks::column_copy_trace(true);
+            let error = for_each_hot_at(
+                &view,
+                1,
+                2,
+                read_seq,
+                generation,
+                POSITION_KEY_SCRATCH + 4 * raw.len() - 1,
+                &mut used,
+                &cancel,
+                None,
+                |_, _| panic!("unexpected row"),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
+            let physical =
+                crate::rocks::ReadTransaction::column_physical_key_bytes(&logical).unwrap();
+            crate::rocks::column_hot_key_trace(true);
+            let error =
+                read_hot_key_with_expansion(&view, 1, 2, 1, seq, logical.clone(), physical - 1, 64)
+                    .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_hot_key_trace(true), 0);
+            let mut seen = 0;
+            for_each_hot_at(
+                &view,
+                1,
+                2,
+                read_seq,
+                generation,
+                16 * 1024 * 1024,
+                &mut used,
+                &cancel,
+                None,
+                |row, scratch| {
+                    assert_eq!(*scratch, POSITION_KEY_SCRATCH + row.sort_key.capacity());
+                    assert_eq!(row.row, Some(vec![cell.clone()]));
+                    seen += 1;
+                    Ok(false)
+                },
+            )
+            .unwrap();
+            assert_eq!(seen, 1);
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            let pin = catalog::pin_generation(&tx, 1, 2, 77, read_seq).unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::NamedSnapshotRoot {
+                    read_seq,
+                    pinned: pin,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            let candidate =
+                prepare_seal(&view, 1, 2, 50, &[0], &[(1, seq)], compact_budget()).unwrap();
+            drop(view);
+            committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
+            let view = publisher.read_view().unwrap();
+            let before_key = format::position_before_key(1, 2, 1, seq, generation + 1);
+            let before = view.snapshot().column_get(&before_key).unwrap().unwrap();
+            let mut used = 0;
+            crate::rocks::column_copy_trace(true);
+            let error = position_before_at(
+                &view,
+                1,
+                2,
+                1,
+                seq,
+                generation,
+                Some((
+                    &cancel,
+                    None,
+                    &mut used,
+                    POSITION_KEY_SCRATCH + 4 * before.len() - 1,
+                )),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
+            let mut seen = 0;
+            for_each_hot_at(
+                &view,
+                1,
+                2,
+                read_seq,
+                generation,
+                16 * 1024 * 1024,
+                &mut used,
+                &cancel,
+                None,
+                |row, scratch| {
+                    assert_eq!(*scratch, POSITION_KEY_SCRATCH + row.sort_key.capacity());
+                    assert_eq!(row.row, Some(vec![cell.clone()]));
+                    seen += 1;
+                    Ok(false)
+                },
+            )
+            .unwrap();
+            assert_eq!(seen, 1);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

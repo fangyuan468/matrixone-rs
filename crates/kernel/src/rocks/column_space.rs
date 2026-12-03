@@ -10,6 +10,18 @@ const PREFIX: &[u8] = b"\x05column/";
 #[cfg(test)]
 thread_local! {
     static COPY_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static HOT_KEY_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn column_hot_key_trace(reset: bool) -> usize {
+    HOT_KEY_TRACE.with(|trace| {
+        let value = trace.get();
+        if reset {
+            trace.set(0);
+        }
+        value
+    })
 }
 
 #[cfg(test)]
@@ -79,6 +91,10 @@ pub(super) fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
             "invalid v1 column engine key",
         ));
     }
+    #[cfg(test)]
+    if logical.starts_with(&[1, 4]) {
+        HOT_KEY_TRACE.with(|trace| trace.set(trace.get() + 1));
+    }
     Ok([PREFIX, logical].concat())
 }
 
@@ -98,6 +114,11 @@ fn copy_column_value(value: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
 }
 
 impl ReadTransaction {
+    /// Bytes allocated for the physical form of a logical column key.
+    pub(crate) fn column_physical_key_bytes(key: &[u8]) -> Option<usize> {
+        PREFIX.len().checked_add(key.len())
+    }
+
     /// Find the first logical key at or after `from` without copying its value.
     pub(crate) fn column_next_key(&self, prefix: &[u8], from: &[u8]) -> Result<Option<Vec<u8>>> {
         self.column_next_key_bounded(prefix, from, usize::MAX)
