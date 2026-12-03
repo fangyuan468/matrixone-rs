@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-03 — W4 P1-B1 同快照 typed morsel source
+
+- Added：测试构建中新增 `View::with_scan`、`ScanSpec`、`ColumnMask`、`Morsel`（冷块与 typed owned 热行批）、`MorselSelection`（跨 morsel/越界校验）、`DecodedChunk`、`ScanSource` 与 `ScanMetrics`；复用了 `format::decode_fixed_span` 定长列 span 解码与 `Budget` 预留退费，支持同一 morsel 物理行域上的谓词列先读与晚投影。
+- Added：`Budget::remaining()` 瞬时额度查询与 `tests/batch_plane.rs` SQL 回归夹具。
+- Validation：`w4_p1b1_` 单元测试 8/8、`batch_plane` 定向测试 1/1、内核全目标严格 Clippy、代码盘点、格式和差异检查通过。独立复审及阶段合入前完整 `make check` 待验。
+- Limitations：当前位于测试构建，未接入生产 SQL 路由；显式写事务、未提交 staged 写视图、临时表与非列存表按契约返回不支持；不提升性能或兼容声明。
+
 ### 2026-12-03 — W4 P1-A 二轮复审修复
 
 - Fixed：索引分配前预留预算并将凭据绑定索引，字典和选择校验预算归属；并发测试先释放并回收线程再断言；修正区间选择描述及 ADR 放行证据。

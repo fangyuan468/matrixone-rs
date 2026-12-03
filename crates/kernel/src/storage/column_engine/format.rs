@@ -1228,6 +1228,88 @@ pub(crate) fn decode_fixed_column_bounded(
         .unwrap_or_else(|| crate::batch::CompactFixedColumn::new(kind, 0).expect("supported kind")))
 }
 
+/// Decode a physical range while validating the entire encoded column.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_fixed_span(
+    kind: &Kind,
+    schema_version: u64,
+    bytes: &[u8],
+    expected_rows: u32,
+    span: std::ops::Range<u32>,
+    budget: &crate::batch::lease::Budget,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(
+    crate::batch::CompactFixedColumn,
+    crate::batch::lease::Reservation,
+)> {
+    use crate::batch::{BatchValue, CompactFixedColumn};
+    crate::types::check_cancel(cancel)?;
+    if span.start > span.end || span.end > expected_rows || bytes.len() < 32 {
+        return Err(storage("invalid fixed column span"));
+    }
+    if u32::from_le_bytes(bytes[20..24].try_into().unwrap()) != expected_rows {
+        return Err(storage("column row count mismatch"));
+    }
+    let uncompressed = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+    let charge = (expected_rows as usize)
+        .checked_mul(std::mem::size_of::<Cell>())
+        .and_then(|n| uncompressed.checked_mul(2).and_then(|v| n.checked_add(v)))
+        .and_then(|n| n.checked_add(bytes.len()))
+        .ok_or_else(|| Error::resource("column decode budget overflow"))?;
+    let ticket = budget.reserve(charge)?;
+    let (code, _, _) = type_code(kind)?;
+    let mut column = CompactFixedColumn::new(kind, (span.end - span.start) as usize)
+        .ok_or_else(|| bad("expected fixed-width column"))?;
+    let mut row = 0u32;
+    visit_column_bounded(kind, schema_version, bytes, charge, |_, _, raw| {
+        crate::types::check_cancel(cancel)?;
+        let value = match raw {
+            None => BatchValue::Null,
+            Some(raw) => match code {
+                1 => BatchValue::UInt(u64::from_le_bytes(raw.try_into().unwrap())),
+                2 => {
+                    let value = i64::from_le_bytes(raw.try_into().unwrap());
+                    validate_numeric(kind, &Cell::Int(value))
+                        .map_err(|_| storage("invalid numeric column value"))?;
+                    BatchValue::Int(value)
+                }
+                3 => {
+                    let value = f64::from_le_bytes(raw.try_into().unwrap());
+                    if !value.is_finite() {
+                        return Err(storage("non-finite column float"));
+                    }
+                    validate_numeric(kind, &Cell::Float(value))
+                        .map_err(|_| storage("invalid numeric column value"))?;
+                    BatchValue::Float(value)
+                }
+                4 => {
+                    let Kind::Decimal(precision, scale) = kind else {
+                        unreachable!()
+                    };
+                    let coefficient = i128::from_le_bytes(raw.try_into().unwrap());
+                    if coefficient.unsigned_abs() >= 10u128.pow(*precision as u32) {
+                        return Err(storage("invalid column DECIMAL"));
+                    }
+                    BatchValue::Decimal(FixedDecimal {
+                        coefficient,
+                        scale: *scale,
+                    })
+                }
+                5 => BatchValue::Date(std::str::from_utf8(raw).map_err(storage)?),
+                8 => BatchValue::Time(i64::from_le_bytes(raw.try_into().unwrap())),
+                _ => return Err(storage("invalid fixed-width column type")),
+            },
+        };
+        if span.contains(&row) {
+            column.push(value)?;
+        }
+        row += 1;
+        Ok(())
+    })?;
+    Ok((column, ticket))
+}
+
 fn visit_column_bounded(
     kind: &Kind,
     schema_version: u64,

@@ -20,6 +20,10 @@ impl Budget {
     pub(crate) fn used(&self) -> usize {
         self.used.load(Ordering::SeqCst)
     }
+    /// A point-in-time bound; callers must still reserve before allocating.
+    pub(crate) fn remaining(&self) -> usize {
+        self.limit.saturating_sub(self.used())
+    }
     pub(super) fn same_as(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.used, &other.used)
     }

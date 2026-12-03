@@ -12,6 +12,46 @@ fn load_statement(path: &std::path::Path, table: &str, parallel: bool) -> String
 }
 
 #[test]
+fn w4_p1b1_snapshot_projection_and_committed_overlays() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.session();
+    let mut reader = fixture.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE scan_snapshot(id BIGINT PRIMARY KEY, predicate BIGINT, payload BIGINT)",
+    );
+    let input = fixture.path.join("scan_snapshot.tbl");
+    let rows = (0..2050)
+        .map(|id| format!("{id}|{}|{}\n", id % 7, id * 10))
+        .collect::<String>();
+    std::fs::write(&input, rows).unwrap();
+    assert_eq!(
+        sql(&mut writer, &load_statement(&input, "scan_snapshot", false)).affected,
+        2050
+    );
+    sql(&mut reader, "BEGIN");
+    let query = "SELECT id,payload FROM scan_snapshot WHERE predicate=3 ORDER BY id";
+    let before = sql(&mut reader, query).rows;
+    assert!(before.contains(&vec![Cell::Int(3), Cell::Int(30)]));
+    sql(
+        &mut writer,
+        "UPDATE scan_snapshot SET payload=999 WHERE id=3",
+    );
+    sql(&mut writer, "DELETE FROM scan_snapshot WHERE id=10");
+    sql(
+        &mut writer,
+        "INSERT INTO scan_snapshot VALUES(3000,3,30000)",
+    );
+    assert_eq!(sql(&mut reader, query).rows, before);
+    sql(&mut reader, "COMMIT");
+    let after = sql(&mut reader, query).rows;
+    assert!(after.contains(&vec![Cell::Int(3), Cell::Int(999)]));
+    assert!(!after.contains(&vec![Cell::Int(10), Cell::Int(100)]));
+    assert!(after.contains(&vec![Cell::Int(3000), Cell::Int(30000)]));
+    assert_eq!(after.len(), before.len());
+}
+
+#[test]
 fn typed_batches_match_scalar_filters_aggregates_and_point_reads() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
