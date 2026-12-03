@@ -21,8 +21,8 @@
 | [crates/kernel/src/aggregate/batch_tests.rs](../crates/kernel/src/aggregate/batch_tests.rs) | 171 |
 | [crates/kernel/src/aggregate/external.rs](../crates/kernel/src/aggregate/external.rs) | 749 |
 | [crates/kernel/src/arithmetic.rs](../crates/kernel/src/arithmetic.rs) | 499 |
-| [crates/kernel/src/batch.rs](../crates/kernel/src/batch.rs) | 2847 |
-| [crates/kernel/src/batch/lease.rs](../crates/kernel/src/batch/lease.rs) | 232 |
+| [crates/kernel/src/batch.rs](../crates/kernel/src/batch.rs) | 2863 |
+| [crates/kernel/src/batch/lease.rs](../crates/kernel/src/batch/lease.rs) | 248 |
 | [crates/kernel/src/batch/packed.rs](../crates/kernel/src/batch/packed.rs) | 329 |
 | [crates/kernel/src/bin/account_open_lab.rs](../crates/kernel/src/bin/account_open_lab.rs) | 80 |
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 305 |
@@ -85,7 +85,7 @@
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 1610 |
 | [crates/kernel/src/exec_guard.rs](../crates/kernel/src/exec_guard.rs) | 205 |
 | [crates/kernel/src/exec_guard_tests.rs](../crates/kernel/src/exec_guard_tests.rs) | 1181 |
-| [crates/kernel/src/execute/mod.rs](../crates/kernel/src/execute/mod.rs) | 349 |
+| [crates/kernel/src/execute/mod.rs](../crates/kernel/src/execute/mod.rs) | 394 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 4529 |
 | [crates/kernel/src/foreign_key_write_tests.rs](../crates/kernel/src/foreign_key_write_tests.rs) | 215 |
 | [crates/kernel/src/foreign_keys.rs](../crates/kernel/src/foreign_keys.rs) | 428 |
@@ -116,7 +116,7 @@
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 734 |
 | [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 565 |
 | [crates/kernel/src/password_policy.rs](../crates/kernel/src/password_policy.rs) | 163 |
-| [crates/kernel/src/publication_storage.rs](../crates/kernel/src/publication_storage.rs) | 287 |
+| [crates/kernel/src/publication_storage.rs](../crates/kernel/src/publication_storage.rs) | 292 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 2735 |
 | [crates/kernel/src/random_go.rs](../crates/kernel/src/random_go.rs) | 1686 |
 | [crates/kernel/src/regexp.rs](../crates/kernel/src/regexp.rs) | 630 |
@@ -129,7 +129,7 @@
 | [crates/kernel/src/rocks/history.rs](../crates/kernel/src/rocks/history.rs) | 3366 |
 | [crates/kernel/src/rocks/pair_admission.rs](../crates/kernel/src/rocks/pair_admission.rs) | 889 |
 | [crates/kernel/src/rocks/sql_writes.rs](../crates/kernel/src/rocks/sql_writes.rs) | 544 |
-| [crates/kernel/src/rocks/table.rs](../crates/kernel/src/rocks/table.rs) | 1441 |
+| [crates/kernel/src/rocks/table.rs](../crates/kernel/src/rocks/table.rs) | 1733 |
 | [crates/kernel/src/rocks/visibility.rs](../crates/kernel/src/rocks/visibility.rs) | 727 |
 | [crates/kernel/src/scalar_math.rs](../crates/kernel/src/scalar_math.rs) | 692 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1555 |
@@ -138,7 +138,7 @@
 | [crates/kernel/src/snapshots.rs](../crates/kernel/src/snapshots.rs) | 2210 |
 | [crates/kernel/src/sort.rs](../crates/kernel/src/sort.rs) | 60 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 5874 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 4188 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 4180 |
 | [crates/kernel/src/storage/column_blocks.rs](../crates/kernel/src/storage/column_blocks.rs) | 791 |
 | [crates/kernel/src/storage/column_engine/bulk_load.rs](../crates/kernel/src/storage/column_engine/bulk_load.rs) | 1688 |
 | [crates/kernel/src/storage/column_engine/catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) | 6706 |
@@ -598,6 +598,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 591 个代码文件，296781 行。
+合计 591 个代码文件，297147 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

@@ -71,10 +71,15 @@ impl Budget {
     }
 }
 
-pub(crate) fn valid_record<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T> {
+pub(crate) fn check_record_size(bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX_RECORD {
         return Err(storage("publication metadata record exceeds size limit"));
     }
+    Ok(())
+}
+
+pub(crate) fn valid_record<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T> {
+    check_record_size(bytes)?;
     serde_json::from_slice(bytes).map_err(storage)
 }
 

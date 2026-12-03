@@ -14,6 +14,11 @@ pub(super) enum Source<'a> {
 }
 pub(super) type RawItem = Result<(Box<[u8]>, Box<[u8]>)>;
 pub(super) type RawIter<'a> = Box<dyn Iterator<Item = RawItem> + 'a>;
+#[cfg(test)]
+thread_local! {
+    static TEST_READ_MARKER_GETS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Source<'a> {
     pub(super) fn get(self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         if let Self::Read(tx) = self
@@ -26,6 +31,10 @@ impl<'a> Source<'a> {
         self.raw_get(&key)
     }
     pub(super) fn raw_get(self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        #[cfg(test)]
+        if matches!(self, Self::Read(_)) && key.first() == Some(&0) {
+            TEST_READ_MARKER_GETS.with(|count| count.set(count.get() + 1));
+        }
         match self {
             Self::Read(tx) => tx.snapshot.get(key),
             Self::Write(tx) => {
@@ -209,14 +218,24 @@ impl<'a> Source<'a> {
         let name = def.name().as_bytes();
         let marker = [b"\0".as_slice(), name].concat();
         let types = format!("{}:{}", K::NAME, V::NAME);
-        match self.get(&marker)? {
-            Some(found)
-                if found == types.as_bytes()
-                    || (def.name() == columns::ROW_TABLE
-                        && types == "&str:&[u8]"
-                        && (columns::column_layout(&found)
-                            || history::plain_row_layout(&found))) => {}
-            Some(_) => return Err(io::Error::other(format!("wrong types for {}", def.name()))),
+        let valid = |found: &[u8]| {
+            found == types.as_bytes()
+                || (def.name() == columns::ROW_TABLE
+                    && types == "&str:&[u8]"
+                    && (columns::column_layout(found) || history::plain_row_layout(found)))
+        };
+        // The table marker is outside the generation namespace. On a read
+        // snapshot, validate the borrowed RocksDB value before any copying.
+        // Staged overlays retain the ordinary owner path and its semantics.
+        let marker_valid = match self {
+            Self::Read(tx) if tx.sql_writes().is_none() => {
+                tx.borrow_physical_record(&marker, |value| Ok(valid(value)))?
+            }
+            _ => self.get(&marker)?.as_deref().map(valid),
+        };
+        match marker_valid {
+            Some(true) => {}
+            Some(false) => return Err(io::Error::other(format!("wrong types for {}", def.name()))),
             None => match self {
                 Self::Read(_) => {
                     return Err(io::Error::other(format!("missing table {}", def.name())));
@@ -251,12 +270,11 @@ impl Name {
     }
 }
 impl ReadTransaction {
-    #[cfg(test)]
-    pub(super) fn scan_borrowed_record<T>(
+    fn borrow_physical_record<T>(
         &self,
         physical: &[u8],
-        read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
-    ) -> crate::types::Result<Option<T>> {
+        read: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
         let mut upper = physical.to_vec();
         upper.push(0);
         let mut options = ReadOptions::default();
@@ -264,14 +282,29 @@ impl ReadTransaction {
         options.set_iterate_upper_bound(upper);
         let mut iter = self.snapshot.raw_iterator_opt(options);
         iter.seek(physical);
-        iter.status().map_err(crate::types::storage)?;
+        iter.status().map_err(io::Error::other)?;
         if iter.key() != Some(physical) {
             return Ok(None);
         }
         let value = iter
             .value()
-            .ok_or_else(|| crate::types::storage("iterator missing value"))?;
+            .ok_or_else(|| io::Error::other("iterator missing value"))?;
         read(value).map(Some)
+    }
+
+    #[cfg(test)]
+    pub(super) fn scan_borrowed_record<T>(
+        &self,
+        physical: &[u8],
+        read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
+    ) -> crate::types::Result<Option<T>> {
+        let mut result = None;
+        self.borrow_physical_record(physical, |value| {
+            result = Some(read(value));
+            Ok(())
+        })
+        .map_err(crate::types::storage)?;
+        result.transpose()
     }
     #[cfg(test)]
     pub(crate) fn scan_table_record<V: Value>(
@@ -716,6 +749,265 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn w4_r5_marker_open_uses_borrowed_snapshot() -> Result<()> {
+        use crate::{
+            batch::lease::Budget,
+            engine::Engine,
+            storage::{View, column_engine_read::ScanSpec},
+        };
+        use std::sync::atomic::AtomicBool;
+        let path = std::env::temp_dir().join(format!("mors-r5-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE items(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        let db = engine.test_db();
+        let before = db.begin_read()?;
+        let marker = b"\0databases_v1";
+        db.0.db
+            .put(marker, vec![b'x'; 32 * 1024 * 1024])
+            .map_err(io::Error::other)?;
+        let corrupted = db.begin_read()?;
+        for snapshot in [&before, &corrupted] {
+            TEST_READ_MARKER_GETS.with(|count| count.set(0));
+            let view = View::Read(snapshot, 0, None);
+            let result = view.with_scan(
+                "default.items",
+                &ScanSpec::default(),
+                &Budget::new(1),
+                &AtomicBool::new(false),
+                |_| Ok(()),
+            );
+            let error = result.unwrap_err();
+            if std::ptr::eq(snapshot, &before) {
+                assert_eq!(error.code, 1037);
+            } else {
+                assert_eq!(error.code, 1105);
+                assert!(error.message.contains("wrong types"));
+            }
+            assert_eq!(
+                TEST_READ_MARKER_GETS.with(|count| count.get()),
+                0,
+                "table marker must be borrowed, never copied by get"
+            );
+        }
+        drop((before, corrupted, session, engine));
+        let _ = std::fs::remove_dir_all(path);
+        Ok(())
+    }
+
+    #[test]
+    fn w4_r5_table_markers_are_borrowed_for_each_catalog_and_sst() -> Result<()> {
+        use crate::{
+            engine::Engine,
+            storage::{CATALOG, DATABASES, FORMAT},
+        };
+        let path = std::env::temp_dir().join(format!("mors-r5-tables-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let db = engine.test_db();
+        fn exercise<V: Value>(
+            db: &Database,
+            def: TableDefinition<&'static str, V>,
+            flush: bool,
+        ) -> Result<()> {
+            let marker = [b"\0".as_slice(), def.name().as_bytes()].concat();
+            let original = db.0.db.get(&marker).map_err(io::Error::other)?.unwrap();
+            let before = db.begin_read()?;
+            db.0.db
+                .put(&marker, vec![b'x'; 32 * 1024])
+                .map_err(io::Error::other)?;
+            if flush {
+                db.0.db.flush().map_err(io::Error::other)?;
+            }
+            let corrupt = db.begin_read()?;
+            TEST_READ_MARKER_GETS.with(|count| count.set(0));
+            assert!(
+                !before
+                    .scan_table_record(def, "synthetic-missing", |_| Ok(()))
+                    .unwrap()
+            );
+            let error = corrupt
+                .scan_table_record(def, "synthetic-missing", |_| Ok(()))
+                .unwrap_err();
+            assert_eq!(error.code, 1105);
+            assert!(error.message.contains("wrong types"));
+            db.0.db.delete(&marker).map_err(io::Error::other)?;
+            if flush {
+                db.0.db.flush().map_err(io::Error::other)?;
+            }
+            let missing = db.begin_read()?;
+            let error = missing
+                .scan_table_record(def, "synthetic-missing", |_| Ok(()))
+                .unwrap_err();
+            assert_eq!(error.code, 1105);
+            assert!(error.message.contains("missing table"));
+            assert_eq!(TEST_READ_MARKER_GETS.with(|count| count.get()), 0);
+            db.0.db.put(&marker, original).map_err(io::Error::other)?;
+            Ok(())
+        }
+        for flush in [false, true] {
+            exercise(db, DATABASES, flush)?;
+            exercise(db, FORMAT, flush)?;
+            exercise(db, CATALOG, flush)?;
+            exercise(db, crate::publication_storage::SUBSCRIPTIONS, flush)?;
+            exercise(db, crate::publication_storage::PUBLICATIONS, flush)?;
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(path);
+        Ok(())
+    }
+
+    #[test]
+    fn w4_r5_sql_propagates_unrelated_bad_database_value() -> Result<()> {
+        use crate::engine::Engine;
+        let path = std::env::temp_dir().join(format!("mors-r5-databases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        session.execute("USE default", &[], false).unwrap();
+        session
+            .execute("CREATE TABLE items(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        engine
+            .test_db()
+            .0
+            .db
+            .put(b"\x01databases_v1\0unrelated", [1u8, 2])
+            .map_err(io::Error::other)?;
+        assert_eq!(
+            session.execute("USE default", &[], false).unwrap_err().code,
+            1105
+        );
+        let snapshot = engine.test_db().begin_read()?;
+        let budget = crate::batch::lease::Budget::new(8 * 1024 * 1024);
+        crate::storage::View::Read(&snapshot, 0, None)
+            .with_scan(
+                "default.items",
+                &crate::storage::column_engine_read::ScanSpec::default(),
+                &budget,
+                &std::sync::atomic::AtomicBool::new(false),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(budget.used(), 0);
+        drop(snapshot);
+        drop((session, engine));
+        let _ = std::fs::remove_dir_all(path);
+        Ok(())
+    }
+
+    #[test]
+    fn w4_r5_publication_max_record_precedes_budget() -> Result<()> {
+        use crate::{
+            batch::lease::Budget,
+            engine::Engine,
+            storage::{View, column_engine_read::ScanSpec},
+        };
+        use std::sync::atomic::AtomicBool;
+        let path = std::env::temp_dir().join(format!("mors-r5-max-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut system = engine.session();
+        for sql in [
+            "CREATE ACCOUNT publisher ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+            "CREATE ACCOUNT subscriber ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+        ] {
+            system.execute(sql, &[], false).unwrap();
+        }
+        let publisher = engine
+            .internal_account_admin("publisher", "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        let subscriber = engine
+            .internal_account_admin("subscriber", "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        let mut pub_session = engine.session_for_tenant(publisher).unwrap();
+        for sql in [
+            "CREATE DATABASE source",
+            "CREATE TABLE source.items(id INT PRIMARY KEY)",
+            "CREATE PUBLICATION shared_items DATABASE source ACCOUNT subscriber",
+        ] {
+            pub_session.execute(sql, &[], false).unwrap();
+        }
+        let mut sub_session = engine.session_for_tenant(subscriber).unwrap();
+        sub_session
+            .execute(
+                "CREATE DATABASE shared FROM publisher PUBLICATION shared_items",
+                &[],
+                false,
+            )
+            .unwrap();
+        let db = engine.test_db();
+        let pub_key = crate::publication_storage::publication_key(publisher, "shared_items");
+        let sub_key = crate::publication_storage::subscription_key(subscriber, "shared");
+        let original = {
+            let snap = db.begin_read()?;
+            snap.open_table(crate::publication_storage::PUBLICATIONS)?
+                .get(pub_key.as_str())?
+                .unwrap()
+                .value()
+                .to_vec()
+        };
+        for (len, expected) in [
+            (crate::publication_storage::MAX_RECORD, 1037),
+            (crate::publication_storage::MAX_RECORD + 1, 1105),
+        ] {
+            let tx = db.begin_write()?;
+            tx.open_table(crate::publication_storage::PUBLICATIONS)?
+                .insert(pub_key.as_str(), vec![b'!'; len].as_slice())?;
+            tx.commit()?;
+            let snapshot = db.begin_read()?;
+            let budget = Budget::new(128 * 1024);
+            let error = View::Read(&snapshot, subscriber, None)
+                .with_scan(
+                    "shared.items",
+                    &ScanSpec::default(),
+                    &budget,
+                    &AtomicBool::new(false),
+                    |_| Ok(()),
+                )
+                .unwrap_err();
+            assert_eq!(error.code, expected);
+            if expected == 1105 {
+                assert!(error.message.contains("exceeds size limit"));
+            }
+            assert_eq!(budget.used(), 0);
+        }
+        let tx = db.begin_write()?;
+        tx.open_table(crate::publication_storage::PUBLICATIONS)?
+            .insert(pub_key.as_str(), original.as_slice())?;
+        tx.open_table(crate::publication_storage::SUBSCRIPTIONS)?
+            .insert(
+                sub_key.as_str(),
+                vec![b'!'; crate::publication_storage::MAX_RECORD + 1].as_slice(),
+            )?;
+        tx.commit()?;
+        let snapshot = db.begin_read()?;
+        let budget = Budget::new(1);
+        let error = View::Read(&snapshot, subscriber, None)
+            .with_scan(
+                "shared.items",
+                &ScanSpec::default(),
+                &budget,
+                &AtomicBool::new(false),
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, 1105);
+        assert!(error.message.contains("exceeds size limit"));
+        assert_eq!(budget.used(), 0);
+        drop((snapshot, sub_session, pub_session, system, engine));
+        let _ = std::fs::remove_dir_all(path);
+        Ok(())
+    }
 
     #[test]
     fn w4_p1b1_borrowed_record_snapshot_memtable_and_sst() -> Result<()> {

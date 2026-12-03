@@ -1084,7 +1084,7 @@ impl View<'_> {
             self
             && temporary.scan_table_record(CATALOG, &tenant_key(*tenant, name), |_| Ok(()))?
         {
-            self.database_exists(name.split('.').next().unwrap())?;
+            self.scan_database_exists(name.split('.').next().unwrap())?;
             return Err(Error::unsupported(
                 "vectorized morsel scan does not support temporary tables",
             ));
@@ -1107,7 +1107,7 @@ impl View<'_> {
             ));
         }
         if let Some((database, _)) = name.split_once('.') {
-            self.database_exists(database)?;
+            self.scan_database_exists(database)?;
         }
         // Keep the reservations through resolution and schema binding, including errors.
         let reservations = std::cell::RefCell::new(Vec::new());
@@ -1120,6 +1120,7 @@ impl View<'_> {
             let read = |definition, key: String| -> Result<Option<Vec<u8>>> {
                 let mut result = None;
                 tx.scan_table_record(definition, &key, |bytes| {
+                    crate::publication_storage::check_record_size(bytes)?;
                     let bound = bytes
                         .len()
                         .checked_mul(128)
@@ -3493,33 +3494,24 @@ impl View<'_> {
         Ok(names)
     }
     pub(crate) fn database_exists(&self, name: &str) -> Result<()> {
-        let key = self.key(name);
-        let exists = if self.tenant() == 0 && name.starts_with('\x01') {
-            false
+        if self.databases()?.iter().any(|s| s == name) {
+            Ok(())
         } else {
-            match self {
-                Self::Read(tx, _, _) => {
-                    #[cfg(test)]
-                    {
-                        tx.scan_table_record(DATABASES, &key, |_| Ok(()))?
-                    }
-                    #[cfg(not(test))]
-                    {
-                        tx.open_table(DATABASES)
-                            .map_err(storage)?
-                            .get(key.as_str())
-                            .map_err(storage)?
-                            .is_some()
-                    }
-                }
-                Self::Write(tx, _, _) => tx
-                    .open_table(DATABASES)
-                    .map_err(storage)?
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .is_some(),
-            }
+            Err(Error::new(
+                1049,
+                "42000",
+                format!("unknown database {name}"),
+            ))
+        }
+    }
+
+    #[cfg(test)]
+    fn scan_database_exists(&self, name: &str) -> Result<()> {
+        let Self::Read(tx, _, _) = self else {
+            return self.database_exists(name);
         };
+        let exists = !(self.tenant() == 0 && name.starts_with('\x01'))
+            && tx.scan_table_record(DATABASES, &self.key(name), |_| Ok(()))?;
         if exists || self.virtual_system_database(name)? {
             Ok(())
         } else {

@@ -48,6 +48,49 @@ fn chunk(rows: &[Vec<Cell>], kinds: Vec<Kind>, budget: &Budget) -> DataChunk {
     DataChunk::from_batch(batch, budget.reserve(0).unwrap()).unwrap()
 }
 #[test]
+fn w4_r5_chunk_slots_have_their_own_lifetime_and_budget() {
+    let budget = Budget::new(10_000);
+    let c = chunk(&[vec![Cell::Int(42)]], vec![Kind::Int], &budget);
+    let ChunkVector::Flat(flat) = &c.columns()[0] else {
+        panic!()
+    };
+    let retained = flat.clone();
+    let slice = flat.slice(0, 1).unwrap();
+    let mut derived = DataChunk::new(
+        vec![ChunkVector::Dict {
+            child: slice,
+            indices: SelectionVector::from_indices(&budget, &[0]).unwrap(),
+        }],
+        1,
+        budget.clone(),
+    )
+    .unwrap();
+    derived
+        .select(SelectionVector::Range { start: 0, len: 1 })
+        .unwrap();
+    let before_derived = budget.used();
+    drop(derived);
+    assert!(budget.used() < before_derived);
+    let used = budget.used();
+    drop(c);
+    assert!(
+        budget.used() < used,
+        "column slots must be refunded when their chunk is dropped"
+    );
+    assert!(
+        budget.used() > 0,
+        "retained flat column must keep its own buffer charged"
+    );
+    assert_eq!(retained.value(0).unwrap().into_cell(), Cell::Int(42));
+    drop(retained);
+    assert_eq!(budget.used(), 0);
+    let tight = Budget::new(0);
+    let scalar = TypedScalar::new(Kind::Int, Cell::Int(1)).unwrap();
+    assert!(DataChunk::new(vec![ChunkVector::Const(scalar)], 1, tight.clone()).is_err());
+    assert_eq!(tight.used(), 0);
+}
+
+#[test]
 fn w4_p1a_bitmap_slice_and_composition() {
     let budget = Budget::new(100_000);
     let rows: Vec<_> = (0..130)
@@ -187,7 +230,7 @@ fn w4_p1a_dictionary_indices_budget() {
         budget.clone(),
     )
     .unwrap();
-    assert_eq!(budget.used(), base + 12);
+    assert!(budget.used() > base + 12);
     drop(dictionary);
     assert_eq!(budget.used(), 0);
 }
@@ -240,8 +283,10 @@ fn w4_p1a_budget_lifetimes_and_failures() {
     assert!(budget.reserve(10_000).is_err());
     assert_eq!(budget.used(), used);
     drop(c);
+    let retained = budget.used();
+    assert!(retained < used);
     drop(copy);
-    assert_eq!(budget.used(), used);
+    assert_eq!(budget.used(), retained);
     drop(slice);
     assert_eq!(budget.used(), 0);
     let tiny = Budget::new(1);

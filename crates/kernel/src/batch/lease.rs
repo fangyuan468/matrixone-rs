@@ -47,6 +47,16 @@ impl Reservation {
     pub(super) fn budget(&self) -> Budget {
         self.budget.clone()
     }
+    pub(super) fn split(&mut self, bytes: usize) -> Result<Reservation> {
+        if bytes > self.bytes {
+            return Err(Error::resource("reservation split exceeds held bytes"));
+        }
+        self.bytes -= bytes;
+        Ok(Reservation {
+            budget: self.budget.clone(),
+            bytes,
+        })
+    }
     pub(crate) fn resize(&mut self, bytes: usize) -> Result<()> {
         if bytes > self.bytes {
             let mut extra = self.budget.reserve(bytes - self.bytes)?;
@@ -71,6 +81,11 @@ pub(super) struct Owner {
     pub(super) batch: DataBatch,
     pub(super) _ticket: Reservation,
 }
+pub(super) struct ChargedColumns {
+    pub(super) columns: Vec<ChunkVector>,
+    pub(super) ticket: Reservation,
+}
+
 #[derive(Clone)]
 pub(crate) struct FlatLease {
     owner: Arc<Owner>,
@@ -79,7 +94,7 @@ pub(crate) struct FlatLease {
     len: usize,
 }
 impl FlatLease {
-    pub(super) fn from_batch(mut owner: Owner) -> Result<Vec<Self>> {
+    pub(super) fn from_batch(mut owner: Owner) -> Result<ChargedColumns> {
         let batch = &owner.batch;
         if !batch.complete_columns()
             && batch
@@ -91,27 +106,28 @@ impl FlatLease {
         }
         let len = batch.rows;
         let n = batch.columns.len();
-        // Both the temporary FlatLease vector and the resulting ChunkVector
-        // vector coexist while the latter is collected.
-        let metadata = n
-            .checked_mul(std::mem::size_of::<FlatLease>() + std::mem::size_of::<ChunkVector>())
-            .and_then(|n| n.checked_add(std::mem::size_of::<Owner>() + 128))
+        let slots = n
+            .checked_mul(std::mem::size_of::<ChunkVector>())
             .ok_or_else(|| Error::resource("batch metadata budget overflow"))?;
-        owner._ticket.resize(
-            batch
-                .allocation_bytes()
-                .checked_add(metadata)
-                .ok_or_else(|| Error::resource("batch budget overflow"))?,
-        )?;
+        let retained = batch
+            .allocation_bytes()
+            .checked_add(std::mem::size_of::<Owner>() + 128)
+            .and_then(|bytes| bytes.checked_add(slots))
+            .ok_or_else(|| Error::resource("batch budget overflow"))?;
+        owner._ticket.resize(retained)?;
+        let ticket = owner._ticket.split(slots)?;
         let owner = Arc::new(owner);
-        Ok((0..n)
-            .map(|column| Self {
-                owner: owner.clone(),
-                column,
-                start: 0,
-                len,
+        let columns = (0..n)
+            .map(|column| {
+                ChunkVector::Flat(Self {
+                    owner: owner.clone(),
+                    column,
+                    start: 0,
+                    len,
+                })
             })
-            .collect())
+            .collect();
+        Ok(ChargedColumns { columns, ticket })
     }
     pub(crate) fn len(&self) -> usize {
         self.len

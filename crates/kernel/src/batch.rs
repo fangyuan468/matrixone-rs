@@ -2250,6 +2250,7 @@ impl ChunkVector {
 #[cfg(test)]
 pub(crate) struct DataChunk {
     columns: Vec<ChunkVector>,
+    _columns_ticket: lease::Reservation,
     physical_len: u32,
     selected: SelectionVector,
     budget: lease::Budget,
@@ -2261,7 +2262,23 @@ impl DataChunk {
         physical_len: u32,
         budget: lease::Budget,
     ) -> Result<Self> {
-        for column in &columns {
+        let bytes = columns
+            .capacity()
+            .checked_mul(std::mem::size_of::<ChunkVector>())
+            .ok_or_else(|| Error::resource("batch column slots overflow"))?;
+        let ticket = budget.reserve(bytes)?;
+        Self::from_charged_columns(
+            lease::ChargedColumns { columns, ticket },
+            physical_len,
+            budget,
+        )
+    }
+    fn from_charged_columns(
+        charged: lease::ChargedColumns,
+        physical_len: u32,
+        budget: lease::Budget,
+    ) -> Result<Self> {
+        for column in &charged.columns {
             match column {
                 ChunkVector::Flat(flat) if flat.len() != physical_len as usize => {
                     return Err(bad("invalid column length"));
@@ -2280,8 +2297,10 @@ impl DataChunk {
                 _ => {}
             }
         }
+        let lease::ChargedColumns { columns, ticket } = charged;
         Ok(Self {
             columns,
+            _columns_ticket: ticket,
             physical_len,
             selected: SelectionVector::Range {
                 start: 0,
@@ -2306,11 +2325,8 @@ impl DataChunk {
         };
         let physical_len = u32::try_from(owner.batch.rows).map_err(|_| bad("batch too large"))?;
         let budget = owner._ticket.budget();
-        let columns = lease::FlatLease::from_batch(owner)?
-            .into_iter()
-            .map(ChunkVector::Flat)
-            .collect();
-        Self::new(columns, physical_len, budget)
+        let columns = lease::FlatLease::from_batch(owner)?;
+        Self::from_charged_columns(columns, physical_len, budget)
     }
     pub(crate) fn select(&mut self, rows: SelectionVector) -> Result<()> {
         if !rows.belongs_to(&self.budget) {
