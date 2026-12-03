@@ -922,7 +922,7 @@ impl VisitorMut for ExpandCtes<'_> {
 
 fn lower_nonrecursive_with(
     statement: &mut Statement,
-    checks: &mut Vec<(Query, TableAlias)>,
+    checks: Option<&mut Vec<(Query, TableAlias)>>,
     validate: bool,
 ) -> Result<()> {
     lower_nonrecursive_with_capture(statement, checks, validate, None)
@@ -930,7 +930,7 @@ fn lower_nonrecursive_with(
 
 fn lower_nonrecursive_with_capture(
     statement: &mut Statement,
-    checks: &mut Vec<(Query, TableAlias)>,
+    mut checks: Option<&mut Vec<(Query, TableAlias)>>,
     validate: bool,
     mut captured: Option<&mut Option<ReadSelectCtes>>,
 ) -> Result<()> {
@@ -999,8 +999,7 @@ fn lower_nonrecursive_with_capture(
                 cte.alias.name.value
             )));
         }
-        let original = cte.query.as_ref().clone();
-        let mut query = original.clone();
+        let mut query = cte.query.as_ref().clone();
         let mut expand = ExpandCtes::new(&sources);
         if let ControlFlow::Break(error) = VisitMut::visit(&mut query, &mut expand) {
             return Err(error);
@@ -1013,12 +1012,14 @@ fn lower_nonrecursive_with_capture(
                 _ => return Err(Error::unsupported("CTE query is not implemented")),
             }
         }
-        checks.push((query.clone(), cte.alias.clone()));
+        if let Some(checks) = &mut checks {
+            checks.push((query.clone(), cte.alias.clone()));
+        }
         let id = CteId { scope: 0, ordinal };
         if capture {
             declarations.push(CteDeclaration {
                 id,
-                query: original,
+                query: cte.query.as_ref().clone(),
                 input: query.clone(),
                 alias: cte.alias.clone(),
                 references: expand.references,
@@ -1094,14 +1095,17 @@ pub(crate) fn capture_read_ctes(root: &Query) -> Result<Option<ReadSelectCtes>> 
     }
     let mut statement = Statement::Query(Box::new(root.clone()));
     let mut captured = None;
-    lower_nonrecursive_with_capture(&mut statement, &mut Vec::new(), true, Some(&mut captured))?;
+    lower_nonrecursive_with_capture(&mut statement, None, true, Some(&mut captured))?;
     Ok(captured)
 }
 
 // Inlining can remove, duplicate or reorder placeholders. Until parameters are
 // bound to declaration identities, reject only those transformations rather
 // than execute a statement with the wrong values or parameter count.
-fn validate_cte_parameter_order(statement: &Statement) -> Result<Option<Vec<Query>>> {
+fn validate_cte_parameter_order(
+    statement: &Statement,
+    retain_checks: bool,
+) -> Result<Option<Vec<Query>>> {
     let query = match statement {
         Statement::Query(query) | Statement::CreateView { query, .. } => query,
         _ => return Ok(None),
@@ -1151,7 +1155,7 @@ fn validate_cte_parameter_order(statement: &Statement) -> Result<Option<Vec<Quer
         return Ok(None);
     }
     let mut checks = Vec::new();
-    lower_nonrecursive_with(&mut marked, &mut checks, false)?;
+    lower_nonrecursive_with(&mut marked, retain_checks.then_some(&mut checks), false)?;
     let mut after = Read(Vec::new());
     let _ = marked.visit(&mut after);
     if before.0 != after.0 {
@@ -1159,7 +1163,7 @@ fn validate_cte_parameter_order(statement: &Statement) -> Result<Option<Vec<Quer
             "CTE parameter expansion changes parameter order or count",
         ));
     }
-    Ok(Some(checks.into_iter().map(|(query, _)| query).collect()))
+    Ok(retain_checks.then(|| checks.into_iter().map(|(query, _)| query).collect()))
 }
 
 // The parameter-order check already marked each original placeholder before
@@ -1287,7 +1291,7 @@ pub(crate) fn cte_check_input(query: Query, alias: TableAlias) -> Query {
 pub(crate) fn cte_check_queries(sql: &str) -> Result<Vec<Query>> {
     let (mut statement, _, _, _) = parse_details(sql, false)?;
     let mut checks = Vec::new();
-    lower_nonrecursive_with(&mut statement, &mut checks, true)?;
+    lower_nonrecursive_with(&mut statement, Some(&mut checks), true)?;
     checks
         .into_iter()
         .map(|(query, alias)| {
@@ -4627,7 +4631,7 @@ fn compile_with_legacy_strings(
     let mut retained = None;
     let mut marked_checks = None;
     if !legacy {
-        marked_checks = validate_cte_parameter_order(&statement)?;
+        marked_checks = validate_cte_parameter_order(&statement, original.is_some())?;
         if original.is_some()
             && let Statement::Query(query) = &statement
         {
@@ -4640,7 +4644,7 @@ fn compile_with_legacy_strings(
                     .expect("capture retains the lowered query"),
             ));
         } else {
-            lower_nonrecursive_with(&mut statement, &mut Vec::new(), true)?;
+            lower_nonrecursive_with(&mut statement, None, true)?;
         }
     }
     if !matches!(statement, Statement::Query(_)) {
@@ -6388,6 +6392,19 @@ mod w4_p1d1_tests {
     #[test]
     fn w4_p1d1_parameter_binding_and_existing_rejections() {
         let query = "WITH a AS (SELECT ? AS n) SELECT n FROM a WHERE n > ?";
+        let (statement, _, _, _) = parse_details(query, false).unwrap();
+        assert!(
+            validate_cte_parameter_order(&statement, false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            validate_cte_parameter_order(&statement, true)
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
         let ctes = capture(query, &[Cell::Int(9), Cell::Int(3)]);
         assert!(ctes.declarations[0].input.to_string().contains('9'));
         assert!(ctes.root.to_string().contains('3'));
