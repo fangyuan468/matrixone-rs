@@ -419,7 +419,7 @@
 | [internal/gateway/result.go](../internal/gateway/result.go) | 547 |
 | [internal/gateway/rocks_load_crash_test.go](../internal/gateway/rocks_load_crash_test.go) | 279 |
 | [internal/gateway/rocks_load_snapshot_test.go](../internal/gateway/rocks_load_snapshot_test.go) | 77 |
-| [internal/gateway/rocks_restore_crash_test.go](../internal/gateway/rocks_restore_crash_test.go) | 322 |
+| [internal/gateway/rocks_restore_crash_test.go](../internal/gateway/rocks_restore_crash_test.go) | 335 |
 | [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 254 |
 | [internal/gateway/runtime_filter_test.go](../internal/gateway/runtime_filter_test.go) | 58 |
 | [internal/gateway/scalar_division_test.go](../internal/gateway/scalar_division_test.go) | 52 |
@@ -602,6 +602,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 595 个代码文件，304043 行。
+合计 595 个代码文件，304056 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

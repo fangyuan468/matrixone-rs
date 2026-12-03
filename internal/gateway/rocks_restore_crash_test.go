@@ -26,7 +26,7 @@ func TestRocksRestoreCrashServer(t *testing.T) {
 	if path == "" {
 		return
 	}
-	engine, err := kernel.OpenService(path, "", false)
+	engine, err := kernel.OpenService(path, "READ-COMMITTED", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +83,22 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 		}
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 		address := make(chan string, 1)
+		startupFailure := make(chan string, 1)
 		events := make(chan string, 1)
 		go func() {
 			s := bufio.NewScanner(stdout)
+			var startup strings.Builder
+			ready := false
 			for s.Scan() {
 				if strings.HasPrefix(s.Text(), "MORS_RESTORE_ADDRESS=") {
 					address <- strings.TrimPrefix(s.Text(), "MORS_RESTORE_ADDRESS=")
+					ready = true
+				} else if !ready {
+					fmt.Fprintln(&startup, s.Text())
 				}
+			}
+			if !ready {
+				startupFailure <- startup.String()
 			}
 		}()
 		go func() {
@@ -107,6 +116,9 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 				t.Fatalf("invalid address %q: %v", addr, err)
 			}
 			return cmd, addr, events
+		case diagnostic := <-startupFailure:
+			t.Fatalf("server exited during startup:\n%s", diagnostic)
+			return nil, "", nil
 		case <-time.After(30 * time.Second):
 			t.Fatal("server startup timeout")
 			return nil, "", nil
@@ -123,10 +135,11 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 		cfg.Timeout = 5 * time.Second
 		cfg.ReadTimeout = 30 * time.Second
 		cfg.WriteTimeout = 5 * time.Second
-		db, err := sql.Open("mysql", cfg.FormatDSN())
+		connector, err := driver.NewConnector(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
+		db := sql.OpenDB(connector)
 		db.SetMaxOpenConns(1)
 		t.Cleanup(func() { _ = db.Close() })
 		if err := db.Ping(); err != nil {
