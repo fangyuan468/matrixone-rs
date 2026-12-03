@@ -2473,6 +2473,7 @@ pub(crate) fn scan_block_coverage(
     block: u64,
     budget: &crate::batch::lease::Budget,
     cancel: &std::sync::atomic::AtomicBool,
+    io: Option<&crate::rocks::ScanIo<'_>>,
 ) -> crate::types::Result<(
     Vec<super::column_engine_read::Coverage>,
     crate::batch::lease::Reservation,
@@ -2483,45 +2484,47 @@ pub(crate) fn scan_block_coverage(
     prefix.extend_from_slice(&block.to_be_bytes());
     let mut ticket = budget.reserve(0)?;
     let mut entries = Vec::<Coverage>::new();
-    view.snapshot().column_visit_prefix(&prefix, |key, bytes| {
-        crate::types::check_cancel(cancel)?;
-        let (found_block, entry) =
-            decode_coverage(&key[table_prefix.len()..], bytes).map_err(crate::types::storage)?;
-        if found_block != block {
-            return Err(crate::types::storage("coverage block mismatch"));
-        }
-        if entry.begin_seq <= view.read_seq {
-            if entries.len() == 100_000 {
-                return Err(crate::types::Error::resource(
-                    "coverage record limit exceeded",
-                ));
+    view.snapshot()
+        .column_visit_from_with_io(&prefix, &prefix, io, |key, bytes| {
+            crate::types::check_cancel(cancel)?;
+            let (found_block, entry) = decode_coverage(&key[table_prefix.len()..], bytes)
+                .map_err(crate::types::storage)?;
+            if found_block != block {
+                return Err(crate::types::storage("coverage block mismatch"));
             }
-            if entries.len() == entries.capacity() {
-                let old = entries.capacity();
-                let next = old
-                    .max(4)
-                    .checked_mul(2)
-                    .ok_or_else(|| crate::types::Error::resource("coverage budget overflow"))?;
-                let peak = old
-                    .checked_add(next)
-                    .and_then(|v| v.checked_mul(std::mem::size_of::<Coverage>()))
-                    .ok_or_else(|| crate::types::Error::resource("coverage budget overflow"))?;
-                ticket.resize(peak)?;
-                entries
-                    .try_reserve_exact(next - entries.len())
-                    .map_err(|_| crate::types::Error::resource("coverage allocation failed"))?;
-                ticket.resize(entries.capacity() * std::mem::size_of::<Coverage>())?;
+            if entry.begin_seq <= view.read_seq {
+                if entries.len() == 100_000 {
+                    return Err(crate::types::Error::resource(
+                        "coverage record limit exceeded",
+                    ));
+                }
+                if entries.len() == entries.capacity() {
+                    let old = entries.capacity();
+                    let next = old
+                        .max(4)
+                        .checked_mul(2)
+                        .ok_or_else(|| crate::types::Error::resource("coverage budget overflow"))?;
+                    let peak = old
+                        .checked_add(next)
+                        .and_then(|v| v.checked_mul(std::mem::size_of::<Coverage>()))
+                        .ok_or_else(|| crate::types::Error::resource("coverage budget overflow"))?;
+                    ticket.resize(peak)?;
+                    entries
+                        .try_reserve_exact(next - entries.len())
+                        .map_err(|_| crate::types::Error::resource("coverage allocation failed"))?;
+                    ticket.resize(entries.capacity() * std::mem::size_of::<Coverage>())?;
+                }
+                entries.push(entry);
             }
-            entries.push(entry);
-        }
-        Ok(true)
-    })?;
+            Ok(true)
+        })?;
     Ok((entries, ticket))
 }
 
 /// Stream live hot rows from the same snapshot, using the layout owner's
 /// index/legacy visibility and identity rules. The codec input is pinned and
 /// the complete decoded row is reserved before it is materialized.
+#[cfg(test)]
 pub(crate) fn visit_hot_rows(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2530,18 +2533,32 @@ pub(crate) fn visit_hot_rows(
     cancel: &std::sync::atomic::AtomicBool,
     mut visit: impl FnMut(&Row, usize) -> crate::types::Result<bool>,
 ) -> crate::types::Result<()> {
+    visit_hot_rows_with_io(view, tenant, table, budget, cancel, None, &mut visit)
+}
+
+pub(crate) fn visit_hot_rows_with_io(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    budget: &crate::batch::lease::Budget,
+    cancel: &std::sync::atomic::AtomicBool,
+    io: Option<&crate::rocks::ScanIo<'_>>,
+    mut visit: impl FnMut(&Row, usize) -> crate::types::Result<bool>,
+) -> crate::types::Result<()> {
     let snapshot = view.snapshot();
     let indexed = hot_index_enabled(
-        snapshot
-            .column_get_bounded(
+        crate::rocks::scan_io(io, || {
+            snapshot.column_get_bounded(
                 meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]),
                 8,
             )
-            .map_err(crate::types::storage)?,
+        })
+        .map_err(crate::rocks::scan_read_error)?,
         token(
-            snapshot
-                .column_get_bounded(token_key(tenant, table), 8)
-                .map_err(crate::types::storage)?,
+            crate::rocks::scan_io(io, || {
+                snapshot.column_get_bounded(token_key(tenant, table), 8)
+            })
+            .map_err(crate::rocks::scan_read_error)?,
         )
         .map_err(crate::types::storage)?,
     )
@@ -2551,7 +2568,7 @@ pub(crate) fn visit_hot_rows(
     } else {
         format::table_prefix(format::KeyKind::RowPosition, tenant, table)
     };
-    snapshot.column_visit_prefix(&prefix, |key, value| {
+    snapshot.column_visit_from_with_io(&prefix, &prefix, io, |key, value| {
         crate::types::check_cancel(cancel)?;
         let suffix = &key[prefix.len()..];
         let (id, seq) = if indexed {
@@ -2581,7 +2598,7 @@ pub(crate) fn visit_hot_rows(
         };
         let (pos_value, pos_ticket) = if indexed {
             let pos_key = format::row_position_key(tenant, table, id, seq);
-            snapshot.column_with_pinned(&pos_key, |bytes| {
+            snapshot.column_with_pinned_with_io(&pos_key, io, |bytes| {
                 let ticket = budget.reserve(metadata_bound(bytes.len())?)?;
                 Ok((
                     decode::<Position>(bytes).map_err(crate::types::storage)?,
@@ -2597,7 +2614,7 @@ pub(crate) fn visit_hot_rows(
         };
         let _pos_ticket = pos_ticket;
         let pos = pos_value;
-        snapshot.column_with_pinned(&head_key(tenant, table, id), |bytes| {
+        snapshot.column_with_pinned_with_io(&head_key(tenant, table, id), io, |bytes| {
             let _head_ticket = budget.reserve(metadata_bound(bytes.len())?)?;
             let head: Head = decode(bytes).map_err(crate::types::storage)?;
             if head.begin_seq != seq || head.deleted {
@@ -2609,7 +2626,7 @@ pub(crate) fn visit_hot_rows(
                 }
                 return Ok(true);
             };
-            snapshot.column_with_pinned(&hot_key, |bytes| {
+            snapshot.column_with_pinned_with_io(&hot_key, io, |bytes| {
                 let _row_ticket = budget.reserve(metadata_bound(bytes.len())?)?;
                 let hot = decode_hot(bytes).map_err(crate::types::storage)?;
                 if hot.row_id != id

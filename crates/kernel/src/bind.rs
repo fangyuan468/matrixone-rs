@@ -4,6 +4,10 @@ use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
 
+pub(crate) fn is_unquoted_variable(name: &Ident) -> bool {
+    name.quote_style.is_none() && name.value.starts_with('@')
+}
+
 // Unnamed projection headings use the outer expression; inner parentheses stay.
 pub(crate) fn unparenthesized(mut expr: &Expr) -> &Expr {
     while let Expr::Nested(inner) = expr {
@@ -55,7 +59,7 @@ pub(crate) fn expand_select_aliases(
             let Expr::Identifier(name) = expr else {
                 return std::ops::ControlFlow::Continue(());
             };
-            if name.quote_style.is_none() && name.value.starts_with('@') {
+            if is_unquoted_variable(name) {
                 return std::ops::ControlFlow::Continue(());
             }
             if matches!(self.mode, SelectAliasMode::AfterColumns)
@@ -780,14 +784,10 @@ pub(crate) fn outer_reference<'a>(
     outer: Option<&'a crate::context::OuterScope<'a>>,
 ) -> Result<Option<crate::context::ResolvedOuter<'a>>> {
     match expr {
-        Expr::Identifier(name) if !(name.quote_style.is_none() && name.value.starts_with('@')) => {
+        Expr::Identifier(name) if !is_unquoted_variable(name) => {
             crate::context::resolve_outer(outer, None, &name.value)
         }
-        Expr::CompoundIdentifier(parts)
-            if !parts
-                .first()
-                .is_some_and(|part| part.quote_style.is_none() && part.value.starts_with('@')) =>
-        {
+        Expr::CompoundIdentifier(parts) if !parts.first().is_some_and(is_unquoted_variable) => {
             if !(2..=3).contains(&parts.len()) {
                 return Err(Error::unsupported("qualified column is not implemented"));
             }

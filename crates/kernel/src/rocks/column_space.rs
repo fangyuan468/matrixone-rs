@@ -115,18 +115,11 @@ fn copy_column_value(value: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
 
 impl ReadTransaction {
     /// Visit borrowed records without first materializing a page of keys and values.
-    pub(crate) fn column_visit_prefix(
-        &self,
-        prefix: &[u8],
-        visit: impl FnMut(&[u8], &[u8]) -> crate::types::Result<bool>,
-    ) -> crate::types::Result<()> {
-        self.column_visit_from(prefix, prefix, visit)
-    }
-
-    pub(crate) fn column_visit_from(
+    pub(crate) fn column_visit_from_with_io(
         &self,
         prefix: &[u8],
         from: &[u8],
+        gate: Option<&super::ScanIo<'_>>,
         mut visit: impl FnMut(&[u8], &[u8]) -> crate::types::Result<bool>,
     ) -> crate::types::Result<()> {
         if !from.starts_with(prefix) {
@@ -135,7 +128,11 @@ impl ReadTransaction {
         let physical = physical_key(prefix).map_err(crate::types::storage)?;
         let start = physical_key(from).map_err(crate::types::storage)?;
         let mut iter = self.snapshot.raw_iterator();
-        iter.seek(&start);
+        super::scan_io(gate, || {
+            iter.seek(&start);
+            iter.status().map_err(io::Error::other)
+        })
+        .map_err(super::scan_read_error)?;
         while let Some(key) = iter.key() {
             if !key.starts_with(&physical) {
                 break;
@@ -146,27 +143,34 @@ impl ReadTransaction {
             if !visit(&key[PREFIX.len()..], value)? {
                 break;
             }
-            iter.next();
+            super::scan_io(gate, || {
+                iter.next();
+                iter.status().map_err(io::Error::other)
+            })
+            .map_err(super::scan_read_error)?;
         }
         iter.status().map_err(crate::types::storage)
     }
 
-    pub(crate) fn column_with_pinned<T>(
+    pub(crate) fn column_with_pinned_with_io<T>(
         &self,
         key: &[u8],
+        gate: Option<&super::ScanIo<'_>>,
         read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
     ) -> crate::types::Result<T> {
-        self.column_with_optional_pinned(key, read)?
+        let key = physical_key(key).map_err(crate::types::storage)?;
+        self.scan_borrowed_record_with_io(&key, gate, read)?
             .ok_or_else(|| crate::types::storage("missing column engine value"))
     }
 
-    pub(crate) fn column_with_optional_pinned<T>(
+    pub(crate) fn column_with_optional_pinned_with_io<T>(
         &self,
         key: &[u8],
+        gate: Option<&super::ScanIo<'_>>,
         read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
     ) -> crate::types::Result<Option<T>> {
         let key = physical_key(key).map_err(crate::types::storage)?;
-        self.scan_borrowed_record(&key, read)
+        self.scan_borrowed_record_with_io(&key, gate, read)
     }
 
     /// Bytes allocated for the physical form of a logical column key.

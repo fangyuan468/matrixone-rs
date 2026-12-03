@@ -160,6 +160,9 @@ impl Plan {
             let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
                 return None;
             };
+            if crate::bind::is_unquoted_variable(name) {
+                return None;
+            }
             let index = crate::schema::field_index(schema, &name.value).ok()?;
             let kind = &schema.fields[index].kind;
             matches!(kind, Kind::Decimal(1..=38, _)).then(|| (index, kind.clone()))
@@ -254,7 +257,7 @@ impl Plan {
         let mut rows = Vec::with_capacity(count);
         for row in 0..count {
             check_cancel(cancel)?;
-            if self.predicate.matches_values(|column| {
+            if self.predicate.matches_values(true, |column| {
                 chunk.value(
                     SlotId(
                         column
@@ -360,6 +363,7 @@ impl Route {
             return mode.unsupported("ordinary column table required", trace);
         };
         if crate::expr::primary_key(Some(filter), &schema, context).is_some()
+            || crate::expr::primary_key_prefix(Some(filter), &schema, context).is_some()
             || crate::query::secondary_integer_lookup(Some(filter), &schema, context).is_some()
         {
             return mode.unsupported("index lookup", trace);
@@ -375,7 +379,9 @@ impl Route {
             plan.parallel_product,
             |chunk| plan.partial(chunk, &budget, cancel),
             |coordinator, mut worker| {
-                let scan = view.with_scan(&name, &ScanSpec::default(), &budget, cancel, |source| {
+                let coordinator = std::cell::RefCell::new(coordinator);
+                let io = |read: &mut dyn FnMut() -> Result<()>| coordinator.borrow_mut().without_cpu(read);
+                let scan = view.with_scan_with_io(&name, &ScanSpec::default(), &budget, cancel, Some(&io), |source| {
                     let mut partials = 0usize;
                     let mut decoded_cold = 0u64;
                     let mut decoded_hot = 0u64;
@@ -385,27 +391,28 @@ impl Route {
                             *counter = counter.saturating_add(batch.read_bytes().decoded);
                         }
                     };
-                    let result = source.for_each_morsel(cancel, |morsel| {
-                        let mut early = source.decode(morsel, &plan.early, None, cancel)?;
+                    let result = source.for_each_morsel_with_io(cancel, Some(&io), |morsel, io| {
+                        let mut early = source.decode_with_io(morsel, &plan.early, None, cancel, io)?;
                         count_decode(&early);
                         let selected = plan.select_rows(early.chunk(), &budget, cancel)?;
                         if selected.len() == 0 {
                             return Ok(true);
                         }
                         early.chunk_mut().select(selected)?;
-                        let late = source.decode(
+                        let late = source.decode_with_io(
                             morsel,
                             &plan.late,
                             Some(early.morsel_selection()),
                             cancel,
+                            io,
                         )?;
                         count_decode(&late);
                         drop(early);
                         if let Some(worker) = &mut worker {
-                            if let Some(previous) = worker.drain(coordinator)? {
+                            if let Some(previous) = worker.drain(&mut coordinator.borrow_mut())? {
                                 previous.merge(&mut sum, cancel)?;
                             }
-                            worker.submit(late.into_chunk())?;
+                            worker.submit(late.into_chunk(), cancel)?;
                             partials += 1;
                         } else {
                             let _scratch = budget.reserve(16_384)?;
@@ -428,7 +435,7 @@ impl Route {
                 });
                 // Finish earlier input before propagating any error from scan lookahead.
                 if let Some(worker) = &mut worker
-                    && let Some(previous) = worker.drain(coordinator)?
+                    && let Some(previous) = worker.drain(&mut coordinator.borrow_mut())?
                 {
                     previous.merge(&mut sum, cancel)?;
                 }

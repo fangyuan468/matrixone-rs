@@ -86,18 +86,32 @@ fn cache() -> &'static Mutex<ObjectCache> {
     CACHE.get_or_init(|| Mutex::new(ObjectCache::default()))
 }
 
+#[cfg(test)]
 fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedObject>, usize)> {
+    cached_object_with_io(path, id, budget, None)
+}
+
+fn cached_object_with_io(
+    path: &Path,
+    id: u64,
+    budget: usize,
+    io: Option<&super::column_engine_read::ScanIo<'_>>,
+) -> io::Result<(Arc<CachedObject>, usize)> {
     // Check the path on every read: catalog GC unlinks objects independently of
     // this owner. An in-flight Arc remains valid only until that read finishes.
-    let identity = match fs::metadata(path) {
+    let identity = match super::column_engine_read::scan_io(io, || fs::metadata(path)) {
         Ok(meta) => FileIdentity::from_metadata(&meta),
         Err(error) => {
-            cache().lock().unwrap().remove(path);
+            if let Ok(mut cache) =
+                super::column_engine_read::scan_io(io, || Ok(cache().lock().unwrap()))
+            {
+                cache.remove(path);
+            }
             return Err(error);
         }
     };
     {
-        let mut cache = cache().lock().unwrap();
+        let mut cache = super::column_engine_read::scan_io(io, || Ok(cache().lock().unwrap()))?;
         if let Some(index) = cache
             .entries
             .iter()
@@ -110,14 +124,15 @@ fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedO
         }
         cache.remove(path);
     }
-    let file = File::open(path)?;
-    let opened = FileIdentity::from_metadata(&file.metadata()?);
+    let file = super::column_engine_read::scan_io(io, || File::open(path))?;
+    let opened =
+        FileIdentity::from_metadata(&super::column_engine_read::scan_io(io, || file.metadata())?);
     if opened != identity {
         return Err(invalid("object changed during open"));
     }
     let actual = identity.len;
     let mut header = [0; 32];
-    file.read_exact_at(&mut header, 0)?;
+    super::column_engine_read::scan_io(io, || file.read_exact_at(&mut header, 0))?;
     let version = u16::from_le_bytes([header[4], header[5]]);
     if &header[..4] != b"MOBJ"
         || !matches!(version, VERSION | OBJECT_VERSION)
@@ -141,7 +156,7 @@ fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedO
             return Err(invalid("truncated object footer"));
         }
         let mut tail = [0; 32];
-        file.read_exact_at(&mut tail, actual - FOOTER)?;
+        super::column_engine_read::scan_io(io, || file.read_exact_at(&mut tail, actual - FOOTER))?;
         directory_offset = u64_at(&tail, 8);
         if &tail[..4] != b"MEND"
             || tail[4..6] != OBJECT_VERSION.to_le_bytes()
@@ -169,7 +184,9 @@ fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedO
             .try_reserve_exact(size)
             .map_err(|_| input("object directory allocation failed"))?;
         directory.resize(size, 0);
-        file.read_exact_at(&mut directory, directory_offset)?;
+        super::column_engine_read::scan_io(io, || {
+            file.read_exact_at(&mut directory, directory_offset)
+        })?;
     }
     let entry = Arc::new(CachedObject {
         file,
@@ -179,10 +196,13 @@ fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedO
         directory_offset,
         directory,
     });
-    let mut cache = cache().lock().unwrap();
+    let mut cache = super::column_engine_read::scan_io(io, || Ok(cache().lock().unwrap()))?;
     // Serialize installation with GC eviction and recheck the path after the
     // potentially slow directory read, so an unlink cannot repopulate the LRU.
-    if FileIdentity::from_metadata(&fs::metadata(path)?) != identity {
+    if FileIdentity::from_metadata(&super::column_engine_read::scan_io(io, || {
+        fs::metadata(path)
+    })?) != identity
+    {
         return Err(invalid("object changed during open"));
     }
     cache.insert(path.to_owned(), Arc::clone(&entry));
@@ -509,7 +529,17 @@ impl ColumnObjects {
     }
 
     pub(crate) fn read(&self, range: &ObjectRange, budget: usize) -> io::Result<Vec<u8>> {
-        self.read_impl(range, budget, false).map(|(bytes, _)| bytes)
+        self.read_with_io(range, budget, None)
+    }
+
+    pub(crate) fn read_with_io(
+        &self,
+        range: &ObjectRange,
+        budget: usize,
+        io: Option<&super::column_engine_read::ScanIo<'_>>,
+    ) -> io::Result<Vec<u8>> {
+        self.read_impl(range, budget, false, io)
+            .map(|(bytes, _)| bytes)
     }
 
     pub(crate) fn read_accounted(
@@ -517,7 +547,7 @@ impl ColumnObjects {
         range: &ObjectRange,
         budget: usize,
     ) -> io::Result<(Vec<u8>, usize)> {
-        self.read_impl(range, budget, true)
+        self.read_impl(range, budget, true, None)
     }
 
     fn read_impl(
@@ -525,6 +555,7 @@ impl ColumnObjects {
         range: &ObjectRange,
         budget: usize,
         accounted: bool,
+        io: Option<&super::column_engine_read::ScanIo<'_>>,
     ) -> io::Result<(Vec<u8>, usize)> {
         let len = usize::try_from(range.len).map_err(|_| input("range length overflow"))?;
         if len > budget {
@@ -542,10 +573,11 @@ impl ColumnObjects {
             return Err(invalid("range before object data"));
         }
         let directory_budget = if accounted { budget - len } else { usize::MAX };
-        let (object, directory_used) = cached_object(
+        let (object, directory_used) = cached_object_with_io(
             &self.path(range.object_id),
             range.object_id,
             directory_budget,
+            io,
         )?;
         if end > object.identity.len {
             return Err(invalid("invalid object range"));
@@ -564,7 +596,9 @@ impl ColumnObjects {
                 return Err(invalid("invalid object directory entry or checksum"));
             }
             let mut entry = [0; 32];
-            object.file.read_exact_at(&mut entry, entry_offset)?;
+            super::column_engine_read::scan_io(io, || {
+                object.file.read_exact_at(&mut entry, entry_offset)
+            })?;
             if entry != entry_header(range) {
                 return Err(invalid("object range identity or checksum mismatch"));
             }
@@ -576,7 +610,9 @@ impl ColumnObjects {
             let mut found = false;
             for _ in 0..object.count {
                 let mut entry = [0; 32];
-                object.file.read_exact_at(&mut entry, position)?;
+                super::column_engine_read::scan_io(io, || {
+                    object.file.read_exact_at(&mut entry, position)
+                })?;
                 if entry[12..16] != [0; 4] || u32_at(&entry, 28) != crc32fast::hash(&entry[..28]) {
                     return Err(invalid("invalid object entry header"));
                 }
@@ -606,7 +642,9 @@ impl ColumnObjects {
             .try_reserve_exact(len)
             .map_err(|_| input("column allocation failed"))?;
         bytes.resize(len, 0);
-        object.file.read_exact_at(&mut bytes, range.offset)?;
+        super::column_engine_read::scan_io(io, || {
+            object.file.read_exact_at(&mut bytes, range.offset)
+        })?;
         if crc32fast::hash(&bytes) != range.checksum {
             return Err(invalid("column checksum mismatch"));
         }

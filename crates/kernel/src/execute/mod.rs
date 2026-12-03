@@ -640,6 +640,100 @@ mod route_tests {
     }
 
     #[test]
+    fn w4_p1b3_variable_projection_is_not_a_column() {
+        let engine = Engine::open_column_candidate(&test_path("variable-projection")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE sales (id INT PRIMARY KEY, `@amount` DECIMAL(10,0), factor DECIMAL(10,0), eligible INT)",
+        );
+        sql(&mut session, "INSERT INTO sales VALUES (1, 40, 2, 1)");
+        sql(&mut session, "SET @amount = 1");
+        for expr in ["@amount * factor", "factor * @amount"] {
+            let statement = format!("SELECT SUM({expr}) FROM sales WHERE eligible > 0");
+            TEST_MODE.set(Some(Mode::Legacy));
+            let expected = sql(&mut session, &statement).rows;
+            assert_eq!(expected, vec![vec![Cell::Float(2.0)]]);
+            TEST_MODE.set(Some(Mode::Auto));
+            LAST_ROUTE.set(None);
+            assert_eq!(sql(&mut session, &statement).rows, expected);
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+            TEST_MODE.set(Some(Mode::Vector));
+            assert_eq!(
+                session.execute(&statement, &[], false).unwrap_err().code,
+                1235
+            );
+        }
+        TEST_MODE.set(Some(Mode::Vector));
+        for expr in ["`@amount` * factor", "factor * `@amount`"] {
+            LAST_ROUTE.set(None);
+            let statement = format!("SELECT SUM({expr}) FROM sales WHERE eligible > 0");
+            assert_eq!(
+                sql(&mut session, &statement).rows,
+                vec![vec![Cell::Decimal("80".into())]]
+            );
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        }
+        TEST_MODE.set(None);
+    }
+
+    #[test]
+    fn w4_p1b3_primary_prefix_keeps_lookup() {
+        let engine = Engine::open_column_candidate(&test_path("primary-prefix")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE sales (k INT, id INT, amount DECIMAL(10,2), factor DECIMAL(4,2), PRIMARY KEY(k,id))",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO sales VALUES (7, 1, 10, 0.25), (8, 2, 40, 0.25)",
+        );
+        let statement = "SELECT SUM(amount * factor) FROM sales WHERE k = 7";
+        TEST_MODE.set(Some(Mode::Auto));
+        LAST_ROUTE.set(None);
+        crate::query::PRIMARY_PREFIX_LOOKUPS.set(0);
+        assert_eq!(
+            sql(&mut session, statement).rows,
+            vec![vec![Cell::Decimal("2.5000".into())]]
+        );
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+        assert!(crate::query::PRIMARY_PREFIX_LOOKUPS.get() > 0);
+        TEST_MODE.set(Some(Mode::Vector));
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            1235
+        );
+        TEST_MODE.set(None);
+    }
+
+    #[test]
+    fn w4_p1b3_wide_scale_predicate_uses_exact_comparison() {
+        let engine = Engine::open_column_candidate(&test_path("wide-scale")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE sales (id INT PRIMARY KEY, amount DECIMAL(10,2), factor DECIMAL(4,2), quantity DECIMAL(15,2))",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO sales VALUES (1, 10, 0.25, 1), (2, 20, 0.25, 0)",
+        );
+        let statement = "SELECT SUM(amount * factor) FROM sales WHERE quantity > 0.0000000000000000000000000000000000001";
+        TEST_MODE.set(Some(Mode::Legacy));
+        let expected = sql(&mut session, statement).rows;
+        assert_eq!(expected, vec![vec![Cell::Decimal("2.5000".into())]]);
+        TEST_MODE.set(Some(Mode::Vector));
+        LAST_ROUTE.set(None);
+        assert_eq!(sql(&mut session, statement).rows, expected);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        TEST_MODE.set(None);
+    }
+
+    #[test]
     fn w4_p1b3_same_view_and_authorization() {
         let engine = Engine::open_column_candidate(&test_path("views")).unwrap();
         engine.stop_column_maintenance_for_test();

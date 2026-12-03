@@ -942,7 +942,7 @@ impl CatalogSnapshot<'_> {
             .view
             .column_get(block_key(self.tenant, self.table, self.generation, id))?
             .ok_or_else(|| invalid("missing published block directory entry"))?;
-        let block = self.decode_validated_block(id, &bytes, &mut BTreeMap::new())?;
+        let block = self.decode_validated_block(id, &bytes, &mut BTreeMap::new(), None)?;
         if !block.block_indexed && self.block_indexed_count == self.block_count {
             return Err(invalid("unexpected non-indexed block"));
         }
@@ -954,6 +954,7 @@ impl CatalogSnapshot<'_> {
         id: u64,
         value: &[u8],
         schemas: &mut BTreeMap<u64, SchemaVersion>,
+        io: Option<&crate::rocks::ScanIo<'_>>,
     ) -> Result<BlockMeta> {
         let block: BlockMeta = decode_block(value)?;
         if block.block_id != id || block.schema_version > self.schema.version {
@@ -963,8 +964,10 @@ impl CatalogSnapshot<'_> {
             if self.block_indexed_count == 0 {
                 return Err(invalid("unexpected block-indexed block"));
             }
-            let format = self.view.open_table(crate::storage::FORMAT)?;
-            let version = format.get("version")?.map(|v| v.value());
+            let version = crate::rocks::scan_io(io, || {
+                let format = self.view.open_table(crate::storage::FORMAT)?;
+                Ok(format.get("version")?.map(|v| v.value()))
+            })?;
             if !matches!(
                 version,
                 Some(
@@ -982,10 +985,15 @@ impl CatalogSnapshot<'_> {
             match schemas.entry(block.schema_version) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let old: SchemaVersion = load_snapshot(
-                        self.view,
-                        &schema_key(self.tenant, self.table, block.schema_version),
-                    )?;
+                    let bytes = crate::rocks::scan_io(io, || {
+                        self.view.column_get(schema_key(
+                            self.tenant,
+                            self.table,
+                            block.schema_version,
+                        ))
+                    })?
+                    .ok_or_else(|| invalid("missing published catalog reference"))?;
+                    let old: SchemaVersion = decode(&bytes)?;
                     old.validate()?;
                     if old.version != block.schema_version {
                         return Err(invalid("schema reference mismatch"));
@@ -1030,6 +1038,7 @@ impl BlockPages<'_> {
     pub(crate) fn next_scan_block(
         &mut self,
         budget: &crate::batch::lease::Budget,
+        io: Option<&crate::rocks::ScanIo<'_>>,
     ) -> crate::types::Result<Option<(BlockMeta, crate::batch::lease::Reservation)>> {
         if self.done {
             return Ok(None);
@@ -1046,7 +1055,7 @@ impl BlockPages<'_> {
         let last_page = self.remaining <= 1;
         catalog
             .view
-            .column_visit_from(&prefix, &start, |key, value| {
+            .column_visit_from_with_io(&prefix, &start, io, |key, value| {
                 if ticket.is_some() || self.remaining == 0 {
                     return Err(crate::types::storage(
                         "unexpected extra block directory entry",
@@ -1066,7 +1075,9 @@ impl BlockPages<'_> {
                 ticket = Some(reserved);
                 Ok(last_page)
             })?;
-        let blocks = self.next_page(1).map_err(crate::types::storage)?;
+        let blocks = self
+            .next_page_with_io(1, io)
+            .map_err(crate::rocks::scan_read_error)?;
         match (blocks.into_iter().next(), ticket) {
             (Some(block), Some(ticket)) => Ok(Some((block, ticket))),
             (None, None) => Ok(None),
@@ -1124,7 +1135,7 @@ impl BlockPages<'_> {
             }
             schemas.insert(block.schema_version, schema);
         }
-        let block = catalog.decode_validated_block(id, &value, &mut schemas)?;
+        let block = catalog.decode_validated_block(id, &value, &mut schemas, None)?;
         if block.block_indexed {
             self.indexed_seen = self
                 .indexed_seen
@@ -1139,6 +1150,14 @@ impl BlockPages<'_> {
 
     /// Read at most one page of block metadata from the original snapshot.
     pub(crate) fn next_page(&mut self, limit: usize) -> Result<Vec<BlockMeta>> {
+        self.next_page_with_io(limit, None)
+    }
+
+    fn next_page_with_io(
+        &mut self,
+        limit: usize,
+        io: Option<&crate::rocks::ScanIo<'_>>,
+    ) -> Result<Vec<BlockMeta>> {
         if limit == 0 {
             return Err(invalid("block page limit must be positive"));
         }
@@ -1167,20 +1186,19 @@ impl BlockPages<'_> {
             let (gets, pages) = trace.get();
             trace.set((gets, pages + 1));
         });
-        let mut items = catalog.view.column_page(&prefix, &start, scan)?;
+        let mut items =
+            crate::rocks::scan_io(io, || catalog.view.column_page(&prefix, &start, scan))?;
         let mut blocks = Vec::new();
         let mut schemas = BTreeMap::new();
         for _ in 0..count {
-            let (key, value) = items
-                .next()
-                .transpose()?
+            let (key, value) = crate::rocks::scan_io(io, || items.next().transpose())?
                 .ok_or_else(|| invalid("missing published block directory entry"))?;
             let id = key
                 .strip_prefix(prefix.as_slice())
                 .and_then(|suffix| suffix.try_into().ok())
                 .map(u64::from_be_bytes)
                 .ok_or_else(|| invalid("invalid block directory key"))?;
-            let block = catalog.decode_validated_block(id, &value, &mut schemas)?;
+            let block = catalog.decode_validated_block(id, &value, &mut schemas, io)?;
             if block.block_indexed {
                 self.indexed_seen = self
                     .indexed_seen
@@ -1189,7 +1207,7 @@ impl BlockPages<'_> {
             }
             blocks.push(block);
         }
-        if last_page && items.next().transpose()?.is_some() {
+        if last_page && crate::rocks::scan_io(io, || items.next().transpose())?.is_some() {
             return Err(invalid("unexpected extra block directory entry"));
         }
         if last_page && self.indexed_seen != catalog.block_indexed_count {
@@ -1464,14 +1482,26 @@ pub(crate) fn catalog_snapshot(
     tenant: u64,
     table: u64,
 ) -> Result<CatalogSnapshot<'_>> {
-    let head: Head = load_snapshot(view, &head_key(tenant, table))?;
+    catalog_snapshot_with_io(view, tenant, table, None)
+}
+
+fn catalog_snapshot_with_io<'a>(
+    view: &'a ReadTransaction,
+    tenant: u64,
+    table: u64,
+    io: Option<&crate::rocks::ScanIo<'_>>,
+) -> Result<CatalogSnapshot<'a>> {
+    let load = |key: &[u8]| -> Result<Vec<u8>> {
+        crate::rocks::scan_io(io, || view.column_get(key))?
+            .ok_or_else(|| invalid("missing published catalog reference"))
+    };
+    let head: Head = decode(&load(&head_key(tenant, table))?)?;
     if (head.generation == 0 && head.block_count != 0)
         || head.block_indexed_count > head.block_count
     {
         return Err(invalid("invalid initial catalog generation"));
     }
-    let schema: SchemaVersion =
-        load_snapshot(view, &schema_key(tenant, table, head.schema_version))?;
+    let schema: SchemaVersion = decode(&load(&schema_key(tenant, table, head.schema_version))?)?;
     schema.validate()?;
     if schema.version != head.schema_version {
         return Err(invalid("schema reference mismatch"));
@@ -1500,21 +1530,28 @@ pub(crate) fn catalog_snapshot_for_scan<'a>(
     tenant: u64,
     table: u64,
     budget: &crate::batch::lease::Budget,
+    io: Option<&crate::rocks::ScanIo<'_>>,
 ) -> crate::types::Result<(CatalogSnapshot<'a>, crate::batch::lease::Reservation)> {
-    let (head_value, head_ticket) = view.column_with_pinned(&head_key(tenant, table), |bytes| {
-        let ticket = budget.reserve(scan_metadata_bound(bytes.len())?)?;
-        Ok((
-            decode::<Head>(bytes).map_err(crate::types::storage)?,
-            ticket,
-        ))
-    })?;
+    let (head_value, head_ticket) =
+        view.column_with_pinned_with_io(&head_key(tenant, table), io, |bytes| {
+            let ticket = budget.reserve(scan_metadata_bound(bytes.len())?)?;
+            Ok((
+                decode::<Head>(bytes).map_err(crate::types::storage)?,
+                ticket,
+            ))
+        })?;
     let _head_ticket = head_ticket;
     let head = head_value;
-    view.column_with_pinned(&schema_key(tenant, table, head.schema_version), |bytes| {
-        let ticket = budget.reserve(scan_metadata_bound(bytes.len())?)?;
-        let catalog = catalog_snapshot(view, tenant, table).map_err(crate::types::storage)?;
-        Ok((catalog, ticket))
-    })
+    view.column_with_pinned_with_io(
+        &schema_key(tenant, table, head.schema_version),
+        io,
+        |bytes| {
+            let ticket = budget.reserve(scan_metadata_bound(bytes.len())?)?;
+            let catalog = catalog_snapshot_with_io(view, tenant, table, io)
+                .map_err(crate::rocks::scan_read_error)?;
+            Ok((catalog, ticket))
+        },
+    )
 }
 
 fn has_legacy_named_roots(tx: &WriteTransaction) -> Result<bool> {
@@ -2019,6 +2056,18 @@ pub(crate) fn read_column(
     reference: &ColumnRef,
     budget: usize,
 ) -> Result<Vec<u8>> {
+    read_column_with_io(view, tenant, table, block, reference, budget, None)
+}
+
+pub(crate) fn read_column_with_io(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    reference: &ColumnRef,
+    budget: usize,
+    io: Option<&super::column_engine_read::ScanIo<'_>>,
+) -> Result<Vec<u8>> {
     let size = usize::try_from(reference.bytes)
         .map_err(|_| invalid("column payload length exceeds address space"))?;
     if size > budget {
@@ -2029,18 +2078,22 @@ pub(crate) fn read_column(
     }
     let key = column_key(tenant, table, block, reference.column_id);
     // The small location record may be larger than a tiny MCOL payload.
-    let bytes = view
-        .column_get_bounded(key, size.max(1024))?
-        .ok_or_else(|| invalid("missing published column location"))?;
-    let marker = view.column_get_bounded(object_block_key(tenant, table, block), 1)?;
+    let bytes =
+        super::column_engine_read::scan_io(io, || view.column_get_bounded(key, size.max(1024)))?
+            .ok_or_else(|| invalid("missing published column location"))?;
+    let marker = super::column_engine_read::scan_io(io, || {
+        view.column_get_bounded(object_block_key(tenant, table, block), 1)
+    })?;
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
     let payload = match location {
         None => check_payload(Some(bytes), reference),
-        Some(location) => read_object_column(view, &location, reference, budget),
+        Some(location) => read_object_column_with_io(view, &location, reference, budget, io),
     }?;
     if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
-        let format = view.open_table(crate::storage::FORMAT)?;
-        let version = format.get("version")?.map_or(1, |v| v.value());
+        let version = super::column_engine_read::scan_io(io, || {
+            let format = view.open_table(crate::storage::FORMAT)?;
+            Ok(format.get("version")?.map_or(1, |v| v.value()))
+        })?;
         if version < COMPRESSED_MCOL_FORMAT_VERSION {
             return Err(invalid("compressed MCOL requires database format 87"));
         }
@@ -2108,7 +2161,19 @@ fn read_object_column(
     reference: &ColumnRef,
     budget: usize,
 ) -> Result<Vec<u8>> {
-    let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
+    read_object_column_with_io(view, location, reference, budget, None)
+}
+
+fn read_object_column_with_io(
+    view: &ReadTransaction,
+    location: &ObjectLocation,
+    reference: &ColumnRef,
+    budget: usize,
+    io: Option<&super::column_engine_read::ScanIo<'_>>,
+) -> Result<Vec<u8>> {
+    let objects = super::column_engine_read::scan_io(io, || {
+        super::column_objects::ColumnObjects::open(view.column_object_root()?)
+    })?;
     let range = super::column_objects::ObjectRange {
         object_id: location.object_id,
         block_id: location.block_id,
@@ -2118,7 +2183,7 @@ fn read_object_column(
         checksum: location.checksum,
         directory_index: location.directory_index,
     };
-    check_payload(Some(objects.read(&range, budget)?), reference)
+    check_payload(Some(objects.read_with_io(&range, budget, io)?), reference)
 }
 
 fn read_object_column_accounted(
@@ -2648,7 +2713,7 @@ fn validate_overlay_slot_checked(
         }
         schemas.insert(block.schema_version, schema);
     }
-    let block = catalog.decode_validated_block(overlay.block_id, &bytes, &mut schemas)?;
+    let block = catalog.decode_validated_block(overlay.block_id, &bytes, &mut schemas, None)?;
     check()?;
     let reference = block
         .columns

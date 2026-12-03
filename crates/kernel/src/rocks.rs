@@ -35,6 +35,53 @@ pub(crate) type StorageError = io::Error;
 type Result<T> = io::Result<T>;
 type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 
+/// Scoped permit handoff around synchronous storage operations.
+pub(crate) type ScanIo<'a> =
+    dyn Fn(&mut dyn FnMut() -> crate::types::Result<()>) -> crate::types::Result<()> + 'a;
+
+#[derive(Debug)]
+pub(crate) struct ScanIoError(pub(crate) crate::types::Error);
+
+impl std::fmt::Display for ScanIoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.message)
+    }
+}
+impl std::error::Error for ScanIoError {}
+
+pub(crate) fn scan_io<T>(
+    gate: Option<&ScanIo<'_>>,
+    read: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let Some(gate) = gate else { return read() };
+    let mut read = Some(read);
+    let mut output = None;
+    let status = gate(&mut || {
+        output = Some(read.take().expect("scan read invoked twice")());
+        Ok(())
+    });
+    if output.as_ref().is_some_and(|result| result.is_err()) {
+        return output.expect("scan read result");
+    }
+    status.map_err(|error| io::Error::other(ScanIoError(error)))?;
+    output.expect("scan read not invoked")
+}
+
+pub(crate) fn scan_read_error(error: io::Error) -> crate::types::Error {
+    if error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<ScanIoError>())
+    {
+        return error
+            .into_inner()
+            .unwrap()
+            .downcast::<ScanIoError>()
+            .unwrap()
+            .0;
+    }
+    crate::types::storage(error)
+}
+
 #[cfg(test)]
 fn test_crash_marker(variable: &str) -> io::Result<()> {
     if let Some(path) = std::env::var_os(variable) {

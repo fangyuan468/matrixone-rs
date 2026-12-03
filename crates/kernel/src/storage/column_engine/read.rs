@@ -280,6 +280,29 @@ struct ChargedInput {
     _ticket: crate::batch::lease::Reservation,
 }
 
+pub(crate) use crate::rocks::{ScanIo, scan_io};
+
+fn scan_read_error(error: std::io::Error) -> crate::types::Error {
+    if error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<crate::rocks::ScanIoError>())
+    {
+        return error
+            .into_inner()
+            .unwrap()
+            .downcast::<crate::rocks::ScanIoError>()
+            .unwrap()
+            .0;
+    }
+    if error.to_string().contains("exceeds read budget")
+        || error.to_string().contains("column exceeds budget")
+    {
+        crate::types::Error::resource("column scan budget exceeded")
+    } else {
+        storage(error)
+    }
+}
+
 fn read_column_budgeted(
     snapshot: &crate::rocks::ReadTransaction,
     tenant: u64,
@@ -287,6 +310,7 @@ fn read_column_budgeted(
     block_id: u64,
     reference: &super::column_catalog::ColumnRef,
     budget: &crate::batch::lease::Budget,
+    io: Option<&ScanIo<'_>>,
 ) -> Result<ChargedInput> {
     let bytes = usize::try_from(reference.bytes)
         .map_err(|_| crate::types::Error::resource("column payload size overflow"))?;
@@ -300,23 +324,16 @@ fn read_column_budgeted(
         .checked_add(2048 + super::column_objects::MAX_READ_DIRECTORY_BYTES)
         .ok_or_else(|| crate::types::Error::resource("column read budget overflow"))?;
     let _location_ticket = budget.reserve(temporary)?;
-    let payload = super::column_catalog::read_column(
+    let payload = super::column_catalog::read_column_with_io(
         snapshot,
         tenant,
         table,
         block_id,
         reference,
         usize::MAX,
+        io,
     )
-    .map_err(|error| {
-        if error.to_string().contains("exceeds read budget")
-            || error.to_string().contains("column exceeds budget")
-        {
-            crate::types::Error::resource("column scan budget exceeded")
-        } else {
-            storage(error)
-        }
-    })?;
+    .map_err(scan_read_error)?;
     Ok(ChargedInput {
         bytes: payload,
         _ticket: ticket,
@@ -345,6 +362,7 @@ impl<'a> ScanSource<'a> {
         spec: &ScanSpec,
         budget: &crate::batch::lease::Budget,
         cancel: &AtomicBool,
+        io: Option<&crate::rocks::ScanIo<'_>>,
     ) -> Result<Self> {
         use super::column_catalog as catalog;
 
@@ -353,7 +371,7 @@ impl<'a> ScanSource<'a> {
             return Err(corrupt("scan spec batch_rows must be positive"));
         }
         let (catalog_value, catalog_ticket_value) =
-            catalog::catalog_snapshot_for_scan(view.snapshot(), tenant, table, budget)?;
+            catalog::catalog_snapshot_for_scan(view.snapshot(), tenant, table, budget, io)?;
         let catalog_ticket = catalog_ticket_value;
         let catalog = catalog_value;
         if catalog.schema.columns.len() != schema.fields.len()
@@ -384,10 +402,20 @@ impl<'a> ScanSource<'a> {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn for_each_morsel(
         &self,
         cancel: &AtomicBool,
         mut visit: impl FnMut(&Morsel<'_>) -> Result<bool>,
+    ) -> Result<()> {
+        self.for_each_morsel_with_io(cancel, None, |morsel, _| visit(morsel))
+    }
+
+    pub(crate) fn for_each_morsel_with_io(
+        &self,
+        cancel: &AtomicBool,
+        io: Option<&ScanIo<'_>>,
+        mut visit: impl FnMut(&Morsel<'_>, Option<&ScanIo<'_>>) -> Result<bool>,
     ) -> Result<()> {
         use super::{column_format as format, column_layout as layout};
         use crate::types::{Cell, Kind};
@@ -405,7 +433,7 @@ impl<'a> ScanSource<'a> {
         let mut pages = catalog.block_pages();
         loop {
             check_cancel(cancel)?;
-            let Some((block_value, block_ticket)) = pages.next_scan_block(budget)? else {
+            let Some((block_value, block_ticket)) = pages.next_scan_block(budget, io)? else {
                 break;
             };
             let _block_ticket = block_ticket;
@@ -433,6 +461,7 @@ impl<'a> ScanSource<'a> {
                     block.block_id,
                     reference,
                     budget,
+                    io,
                 )?;
                 state.record_column(block.block_id, col_id, input.bytes.len())?;
                 let (col, ticket) = format::decode_fixed_span(
@@ -483,8 +512,15 @@ impl<'a> ScanSource<'a> {
             }
             drop((ids, _ids_ticket, versions, _ver_ticket));
             let mut visible: Vec<u32> = (0..block.rows).collect();
-            let (coverage_value, coverage_ticket_value) =
-                layout::scan_block_coverage(view, tenant, table, block.block_id, budget, cancel)?;
+            let (coverage_value, coverage_ticket_value) = layout::scan_block_coverage(
+                view,
+                tenant,
+                table,
+                block.block_id,
+                budget,
+                cancel,
+                io,
+            )?;
             let coverage_ticket = coverage_ticket_value;
             let coverage = coverage_value;
             retain_visible_base_impl(
@@ -527,13 +563,13 @@ impl<'a> ScanSource<'a> {
                     visible_offsets.len(),
                     ReadBytes::default(),
                     cancel,
-                    &mut visit,
+                    &mut |morsel| visit(morsel, io),
                 )? {
                     return Ok(());
                 }
             }
         }
-        layout::visit_hot_rows(view, tenant, table, budget, cancel, |row, bytes| {
+        layout::visit_hot_rows_with_io(view, tenant, table, budget, cancel, io, |row, bytes| {
             let decoded = row.iter().try_fold(0usize, |sum, cell| {
                 sum.checked_add(cell_decoded_bytes(cell)?)
                     .ok_or_else(|| crate::types::Error::resource("hot metric overflow"))
@@ -557,7 +593,7 @@ impl<'a> ScanSource<'a> {
                     decoded: decoded as u64,
                 },
                 cancel,
-                &mut visit,
+                &mut |morsel| visit(morsel, io),
             )
         })
     }
@@ -596,6 +632,7 @@ impl<'a> ScanSource<'a> {
         block: &super::column_catalog::BlockMeta,
         col_idx: usize,
         cancel: &AtomicBool,
+        io: Option<&ScanIo<'_>>,
     ) -> Result<CachedColumn> {
         use super::column_format as format;
         use crate::types::{Cell, Error};
@@ -614,6 +651,7 @@ impl<'a> ScanSource<'a> {
             block.block_id,
             reference,
             &self.budget,
+            io,
         )?;
         {
             let mut metrics = self.metrics.lock().unwrap();
@@ -745,12 +783,24 @@ impl<'a> ScanSource<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(
         &self,
         morsel: &Morsel<'_>,
         mask: &ColumnMask,
         sel: Option<MorselSelection<'_>>,
         cancel: &AtomicBool,
+    ) -> Result<DecodedChunk> {
+        self.decode_with_io(morsel, mask, sel, cancel, None)
+    }
+
+    pub(crate) fn decode_with_io(
+        &self,
+        morsel: &Morsel<'_>,
+        mask: &ColumnMask,
+        sel: Option<MorselSelection<'_>>,
+        cancel: &AtomicBool,
+        io: Option<&ScanIo<'_>>,
     ) -> Result<DecodedChunk> {
         use crate::batch::{DataBatch, DataChunk};
 
@@ -838,7 +888,7 @@ impl<'a> ScanSource<'a> {
                     let cached = &mut state.columns[col_idx];
                     if cached.is_none() {
                         *cached =
-                            Some(self.read_projection_column(&block.meta, col_idx, cancel)?);
+                            Some(self.read_projection_column(&block.meta, col_idx, cancel, io)?);
                     }
                     let values = &cached.as_ref().unwrap().values;
                     for (row, &offset) in visible_offsets.iter().enumerate() {
@@ -2271,6 +2321,14 @@ mod tests {
                     let result = source.decode(morsel, &mask, None, &cancel);
                     assert!(result.is_err());
                     assert_eq!(source.metrics(), before);
+                    let cooperative =
+                        source.decode_with_io(morsel, &mask, None, &cancel, Some(&|read| read()));
+                    let error = result.as_ref().err().unwrap();
+                    let other = cooperative.as_ref().err().unwrap();
+                    assert_eq!(
+                        (error.code, error.state, &error.message),
+                        (other.code, other.state, &other.message)
+                    );
                     let _ = result?;
                     Ok(true)
                 })

@@ -550,6 +550,11 @@ impl IntegerComparison {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PRIMARY_PREFIX_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) struct ParallelPredicate {
     nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
     len: usize,
@@ -760,7 +765,7 @@ impl ParallelPredicate {
         if row.len() != self.columns.len() {
             return Err(Self::invalid_input());
         }
-        self.matches_values(|column| {
+        self.matches_values(false, |column| {
             row.get(column)
                 .map(crate::batch::BatchValue::from_cell)
                 .ok_or_else(Self::invalid_input)
@@ -774,6 +779,7 @@ impl ParallelPredicate {
 
     pub(crate) fn matches_values<'a>(
         &self,
+        allow_scalar_fallback: bool,
         mut value: impl FnMut(usize) -> Result<crate::batch::BatchValue<'a>>,
     ) -> Result<bool> {
         use crate::batch::BatchValue;
@@ -806,18 +812,17 @@ impl ParallelPredicate {
                     if column_value.is_null() {
                         None
                     } else {
-                        let order = column_value
+                        let fixed_order = column_value
                             .fixed()
-                            .and_then(|fixed| crate::decimal::compare_fixed(fixed, literal))
-                            .map_or_else(
-                                || {
-                                    crate::decimal::compare(
-                                        &column_value.into_cell(),
-                                        &literal.into_cell(),
-                                    )
-                                },
-                                Ok,
-                            )?;
+                            .and_then(|fixed| crate::decimal::compare_fixed(fixed, literal));
+                        let order = match fixed_order {
+                            Some(order) => order,
+                            None if allow_scalar_fallback => crate::decimal::compare(
+                                &column_value.into_cell(),
+                                &literal.into_cell(),
+                            )?,
+                            None => return Err(Self::invalid_input()),
+                        };
                         Some(op.test(if reversed { order.reverse() } else { order }))
                     }
                 }
@@ -831,13 +836,16 @@ impl ParallelPredicate {
                         BatchValue::Null => None,
                         BatchValue::DateDays(days) => Some(days.cmp(&literal)),
                         BatchValue::Date(text) => {
-                            Some(crate::batch::canonical_date_days(text).map_or_else(
-                                || match BatchValue::DateDays(literal).into_cell() {
-                                    Cell::Date(literal) => text.cmp(&literal),
-                                    _ => unreachable!(),
-                                },
-                                |days| days.cmp(&literal),
-                            ))
+                            Some(match crate::batch::canonical_date_days(text) {
+                                Some(days) => days.cmp(&literal),
+                                None if allow_scalar_fallback => {
+                                    match BatchValue::DateDays(literal).into_cell() {
+                                        Cell::Date(literal) => text.cmp(&literal),
+                                        _ => unreachable!(),
+                                    }
+                                }
+                                None => return Err(Self::invalid_input()),
+                            })
                         }
                         _ => return Err(Self::invalid_input()),
                     };
@@ -881,7 +889,7 @@ impl crate::storage::ParallelScanPredicate for ParallelPredicate {
         &self.prune
     }
     fn matches_cold(&self, row: &crate::storage::column_engine_read::ScanRow<'_>) -> Result<bool> {
-        self.matches_values(|column| row.value(column))
+        self.matches_values(false, |column| row.value(column))
     }
     fn with_filter<T>(
         &self,
@@ -1274,6 +1282,8 @@ where
                         if let Some(values) = primary
                             && view.temporary(name)?.is_none()
                         {
+                            #[cfg(test)]
+                            PRIMARY_PREFIX_LOOKUPS.with(|count| count.set(count.get() + 1));
                             view.for_each_primary_prefix(
                                 name,
                                 schema,
@@ -2700,6 +2710,39 @@ fn vector_metric(expr: &Expr) -> bool {
 #[cfg(test)]
 mod parallel_predicate_tests {
     use super::*;
+
+    #[test]
+    fn w4_p1b3_legacy_date_fallback_preserves_parallel_contract() {
+        let mut predicate = ParallelPredicate {
+            nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
+            len: 1,
+            columns: vec![true],
+            prune: Vec::new(),
+        };
+        predicate.nodes[0] = IntegerPredicateNode::CompareDate {
+            column: 0,
+            literal: crate::batch::canonical_date_days("2020-01-01").unwrap(),
+            op: IntegerComparison::Lt,
+            reversed: false,
+        };
+        assert!(
+            predicate
+                .matches(&[Cell::Date("2019-12-31".into())])
+                .unwrap()
+        );
+        assert_eq!(
+            predicate
+                .matches(&[Cell::Date("0000-00-00".into())])
+                .unwrap_err()
+                .code,
+            1037
+        );
+        assert!(
+            predicate
+                .matches_values(true, |_| Ok(crate::batch::BatchValue::Date("0000-00-00")))
+                .unwrap()
+        );
+    }
 
     #[test]
     fn integer_program_null_order_and_invalid_input() {

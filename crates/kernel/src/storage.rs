@@ -1093,6 +1093,7 @@ impl View<'_> {
     }
 
     /// Expose a typed morsel scan bound strictly to this read-only snapshot.
+    #[cfg(test)]
     pub(crate) fn with_scan(
         &self,
         name: &str,
@@ -1101,11 +1102,28 @@ impl View<'_> {
         cancel: &AtomicBool,
         run: impl FnOnce(column_engine_read::ScanSource<'_>) -> Result<()>,
     ) -> Result<()> {
+        self.with_scan_with_io(name, spec, budget, cancel, None, run)
+    }
+
+    pub(crate) fn with_scan_with_io(
+        &self,
+        name: &str,
+        spec: &column_engine_read::ScanSpec,
+        budget: &crate::batch::lease::Budget,
+        cancel: &AtomicBool,
+        io: Option<&crate::rocks::ScanIo<'_>>,
+        run: impl FnOnce(column_engine_read::ScanSource<'_>) -> Result<()>,
+    ) -> Result<()> {
         check_cancel(cancel)?;
         if let Some(temporary) = self.layers().temporary
-            && temporary.scan_table_record(CATALOG, &tenant_key(self.tenant(), name), |_| Ok(()))?
+            && temporary.scan_table_record_with_io(
+                CATALOG,
+                &tenant_key(self.tenant(), name),
+                io,
+                |_| Ok(()),
+            )?
         {
-            self.scan_database_exists(name.split('.').next().unwrap())?;
+            self.scan_database_exists(name.split('.').next().unwrap(), io)?;
             return Err(Error::unsupported(
                 "vectorized morsel scan does not support temporary tables",
             ));
@@ -1121,32 +1139,32 @@ impl View<'_> {
             ));
         }
         let _access = self.column_access();
-        self.check_system_table_visibility(name)?;
-        if self.virtual_system_table(name)?.is_some() {
+        self.check_system_table_visibility_with_io(name, io)?;
+        if self.virtual_system_table_with_io(name, io)?.is_some() {
             return Err(Error::unsupported(
                 "vectorized morsel scan requires a column table",
             ));
         }
         if let Some((database, _)) = name.split_once('.') {
-            self.scan_database_exists(database)?;
+            self.scan_database_exists(database, io)?;
         }
         // Keep the reservations through resolution and schema binding, including errors.
         let reservations = std::cell::RefCell::new(Vec::new());
         let mut version = 1;
-        tx.scan_table_record(FORMAT, "version", |bytes| {
+        tx.scan_table_record_with_io(FORMAT, "version", io, |bytes| {
             version = u64::from_le_bytes(bytes.try_into().unwrap());
             Ok(())
         })?;
         let resolved = if version >= crate::publication_storage::VERSION {
             // Match read_relation: validate both tables before reading or
             // charging any subscription records.
-            tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
-                .map_err(storage)?;
-            tx.open_table(crate::publication_storage::PUBLICATIONS)
-                .map_err(storage)?;
+            tx.open_table_with_io(crate::publication_storage::SUBSCRIPTIONS, io)
+                .map_err(crate::rocks::scan_read_error)?;
+            tx.open_table_with_io(crate::publication_storage::PUBLICATIONS, io)
+                .map_err(crate::rocks::scan_read_error)?;
             let read = |definition, key: String| -> Result<Option<Vec<u8>>> {
                 let mut result = None;
-                tx.scan_table_record(definition, &key, |bytes| {
+                tx.scan_table_record_with_io(definition, &key, io, |bytes| {
                     crate::publication_storage::check_record_size(bytes)?;
                     let bound = bytes
                         .len()
@@ -1193,7 +1211,7 @@ impl View<'_> {
             _ticket: crate::batch::lease::Reservation,
         }
         let (schema, ticket) = tx
-            .scan_catalog_schema(&key, budget)?
+            .scan_catalog_schema_with_io(&key, budget, io)?
             .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {name}")))?;
         let schema = ChargedSchema {
             schema,
@@ -1204,20 +1222,24 @@ impl View<'_> {
                 "vectorized morsel scan requires a column table",
             ));
         };
-        let marker =
-            tx.column_with_optional_pinned(&column_catalog::layout_key(tenant, table), |bytes| {
+        let marker = tx.column_with_optional_pinned_with_io(
+            &column_catalog::layout_key(tenant, table),
+            io,
+            |bytes| {
                 if bytes == [1] && self.column_allowed() {
                     return Ok(true);
                 }
                 column_catalog::require_legacy_layout(Some(bytes))?;
                 Ok(false)
-            })?;
+            },
+        )?;
         if marker != Some(true) {
             return Err(Error::unsupported(
                 "vectorized morsel scan requires a column table",
             ));
         }
-        let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
+        let view = column_mvcc::ReadView::borrow_snapshot_with_io(tx, io)
+            .map_err(crate::rocks::scan_read_error)?;
         if spec.batch_rows == 0 {
             return Err(storage("scan spec batch_rows must be positive"));
         }
@@ -1229,6 +1251,7 @@ impl View<'_> {
             spec,
             budget,
             cancel,
+            io,
         )?;
         run(source)
     }
@@ -1729,11 +1752,22 @@ impl View<'_> {
     /// Existing user-created databases retain precedence over the new virtual
     /// system namespace so an upgrade cannot hide preexisting data.
     pub(crate) fn virtual_system_database(&self, name: &str) -> Result<bool> {
+        self.virtual_system_database_with_io(name, None)
+    }
+
+    fn virtual_system_database_with_io(
+        &self,
+        name: &str,
+        io: Option<&crate::rocks::ScanIo<'_>>,
+    ) -> Result<bool> {
         if !crate::system_relations::is_virtual_database(name) {
             return Ok(false);
         }
         let key = self.key(name);
         let exists = match self {
+            Self::Read(tx, _, _) if io.is_some() => {
+                tx.scan_table_record_with_io(DATABASES, &key, io, |_| Ok(()))?
+            }
             Self::Read(tx, _, _) => {
                 #[cfg(test)]
                 {
@@ -1759,6 +1793,14 @@ impl View<'_> {
     }
 
     pub(crate) fn virtual_system_table(&self, name: &str) -> Result<Option<SystemTable>> {
+        self.virtual_system_table_with_io(name, None)
+    }
+
+    fn virtual_system_table_with_io(
+        &self,
+        name: &str,
+        io: Option<&crate::rocks::ScanIo<'_>>,
+    ) -> Result<Option<SystemTable>> {
         let (database, table) = match name {
             SYSTEM_USER_TABLE => (SYSTEM_DATABASE, SystemTable::User),
             SYSTEM_ROLE_TABLE => (SYSTEM_DATABASE, SystemTable::Role),
@@ -1800,15 +1842,27 @@ impl View<'_> {
                 (table.database(), table)
             }
         };
-        Ok(self.virtual_system_database(database)?.then_some(table))
+        Ok(self
+            .virtual_system_database_with_io(database, io)?
+            .then_some(table))
     }
 
     pub(crate) fn check_system_table_visibility(&self, name: &str) -> Result<()> {
-        if self.tenant() != 0 && self.virtual_system_table(name)? == Some(SystemTable::Pitr) {
+        self.check_system_table_visibility_with_io(name, None)
+    }
+
+    fn check_system_table_visibility_with_io(
+        &self,
+        name: &str,
+        io: Option<&crate::rocks::ScanIo<'_>>,
+    ) -> Result<()> {
+        if self.tenant() != 0
+            && self.virtual_system_table_with_io(name, io)? == Some(SystemTable::Pitr)
+        {
             return Err(Error::new(1146, "42S02", format!("no such table {name}")));
         }
         if matches!(self, Self::Read(_, tenant, _) | Self::Write(_, tenant, _) if *tenant != 0)
-            && self.virtual_system_table(name)? == Some(SystemTable::Account)
+            && self.virtual_system_table_with_io(name, io)? == Some(SystemTable::Account)
         {
             return Err(Error::new(
                 1064,
@@ -3657,13 +3711,17 @@ impl View<'_> {
         }
     }
 
-    fn scan_database_exists(&self, name: &str) -> Result<()> {
+    fn scan_database_exists(
+        &self,
+        name: &str,
+        io: Option<&crate::rocks::ScanIo<'_>>,
+    ) -> Result<()> {
         let Self::Read(tx, _, _) = self else {
             return self.database_exists(name);
         };
         let exists = !(self.tenant() == 0 && name.starts_with('\x01'))
-            && tx.scan_table_record(DATABASES, &self.key(name), |_| Ok(()))?;
-        if exists || self.virtual_system_database(name)? {
+            && tx.scan_table_record_with_io(DATABASES, &self.key(name), io, |_| Ok(()))?;
+        if exists || self.virtual_system_database_with_io(name, io)? {
             Ok(())
         } else {
             Err(Error::new(

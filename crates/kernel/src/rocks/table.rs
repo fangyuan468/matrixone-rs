@@ -213,6 +213,14 @@ impl<'a> Source<'a> {
         self,
         def: TableDefinition<K, V>,
     ) -> Result<Table<'a, K, V>> {
+        self.table_with_io(def, None)
+    }
+
+    fn table_with_io<K: Key + 'static, V: Value + 'static>(
+        self,
+        def: TableDefinition<K, V>,
+        gate: Option<&super::ScanIo<'_>>,
+    ) -> Result<Table<'a, K, V>> {
         // Metadata and user keys occupy disjoint ranges. Table names are
         // internal static descriptors and cannot contain a NUL.
         let name = def.name().as_bytes();
@@ -229,9 +237,11 @@ impl<'a> Source<'a> {
         // Staged overlays retain the ordinary owner path and its semantics.
         let marker_valid = match self {
             Self::Read(tx) if tx.sql_writes().is_none() => {
-                tx.borrow_physical_record(&marker, |value| Ok(valid(value)))?
+                tx.borrow_physical_record_with_io(&marker, gate, |value| Ok(valid(value)))?
             }
-            _ => self.get(&marker)?.as_deref().map(valid),
+            _ => super::scan_io(gate, || self.get(&marker))?
+                .as_deref()
+                .map(valid),
         };
         match marker_valid {
             Some(true) => {}
@@ -270,9 +280,10 @@ impl Name {
     }
 }
 impl ReadTransaction {
-    fn borrow_physical_record<T>(
+    fn borrow_physical_record_with_io<T>(
         &self,
         physical: &[u8],
+        gate: Option<&super::ScanIo<'_>>,
         read: impl FnOnce(&[u8]) -> Result<T>,
     ) -> Result<Option<T>> {
         let mut upper = physical.to_vec();
@@ -281,8 +292,10 @@ impl ReadTransaction {
         options.set_iterate_lower_bound(physical.to_vec());
         options.set_iterate_upper_bound(upper);
         let mut iter = self.snapshot.raw_iterator_opt(options);
-        iter.seek(physical);
-        iter.status().map_err(io::Error::other)?;
+        super::scan_io(gate, || {
+            iter.seek(physical);
+            iter.status().map_err(io::Error::other)
+        })?;
         if iter.key() != Some(physical) {
             return Ok(None);
         }
@@ -292,31 +305,54 @@ impl ReadTransaction {
         read(value).map(Some)
     }
 
+    #[cfg(test)]
     pub(super) fn scan_borrowed_record<T>(
         &self,
         physical: &[u8],
         read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
     ) -> crate::types::Result<Option<T>> {
+        self.scan_borrowed_record_with_io(physical, None, read)
+    }
+
+    pub(super) fn scan_borrowed_record_with_io<T>(
+        &self,
+        physical: &[u8],
+        gate: Option<&super::ScanIo<'_>>,
+        read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
+    ) -> crate::types::Result<Option<T>> {
         let mut result = None;
-        self.borrow_physical_record(physical, |value| {
+        self.borrow_physical_record_with_io(physical, gate, |value| {
             result = Some(read(value));
             Ok(())
         })
-        .map_err(crate::types::storage)?;
+        .map_err(super::scan_read_error)?;
         result.transpose()
     }
+    #[cfg(test)]
     pub(crate) fn scan_table_record<V: Value>(
         &self,
         def: TableDefinition<&'static str, V>,
         key: &str,
         read: impl FnOnce(&[u8]) -> crate::types::Result<()>,
     ) -> crate::types::Result<bool> {
-        let table = self.open_table(def).map_err(crate::types::storage)?;
+        self.scan_table_record_with_io(def, key, None, read)
+    }
+
+    pub(crate) fn scan_table_record_with_io<V: Value>(
+        &self,
+        def: TableDefinition<&'static str, V>,
+        key: &str,
+        gate: Option<&super::ScanIo<'_>>,
+        read: impl FnOnce(&[u8]) -> crate::types::Result<()>,
+    ) -> crate::types::Result<bool> {
+        let table = self
+            .open_table_with_io(def, gate)
+            .map_err(super::scan_read_error)?;
         let logical = key_bytes::<&str>(&table.prefix, &key);
         let physical = super::generation::physical_key(table.source, &logical)
             .map_err(crate::types::storage)?;
         Ok(self
-            .scan_borrowed_record(&physical, |bytes| {
+            .scan_borrowed_record_with_io(&physical, gate, |bytes| {
                 if !V::valid(bytes) {
                     return Err(crate::types::storage("invalid typed table value"));
                 }
@@ -326,17 +362,20 @@ impl ReadTransaction {
     }
 
     /// Borrow the authoritative SQL catalog value while reserving its decoded schema.
-    pub(crate) fn scan_catalog_schema(
+    pub(crate) fn scan_catalog_schema_with_io(
         &self,
         key: &str,
         budget: &crate::batch::lease::Budget,
+        gate: Option<&super::ScanIo<'_>>,
     ) -> crate::types::Result<Option<(crate::types::Schema, crate::batch::lease::Reservation)>>
     {
         use crate::types::{Error, storage};
-        let table = self.open_table(crate::storage::CATALOG).map_err(storage)?;
+        let table = self
+            .open_table_with_io(crate::storage::CATALOG, gate)
+            .map_err(super::scan_read_error)?;
         let logical = key_bytes::<&str>(&table.prefix, &key);
         let physical = super::generation::physical_key(table.source, &logical).map_err(storage)?;
-        self.scan_borrowed_record(&physical, |bytes| {
+        self.scan_borrowed_record_with_io(&physical, gate, |bytes| {
             let bound = bytes
                 .len()
                 .checked_mul(128)
@@ -376,6 +415,14 @@ impl ReadTransaction {
         def: TableDefinition<K, V>,
     ) -> Result<Table<'_, K, V>> {
         Source::Read(self).table(def)
+    }
+
+    pub(crate) fn open_table_with_io<K: Key + 'static, V: Value + 'static>(
+        &self,
+        def: TableDefinition<K, V>,
+        gate: Option<&super::ScanIo<'_>>,
+    ) -> Result<Table<'_, K, V>> {
+        Source::Read(self).table_with_io(def, gate)
     }
 }
 impl WriteTransaction {

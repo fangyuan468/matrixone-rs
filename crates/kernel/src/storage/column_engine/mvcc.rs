@@ -133,14 +133,23 @@ impl ReadView<'static> {
 impl<'a> ReadView<'a> {
     /// Bind column metadata to the read snapshot already selected by SQL.
     pub(crate) fn borrow_snapshot(snapshot: &'a ReadTransaction) -> io::Result<Self> {
+        Self::borrow_snapshot_with_io(snapshot, None)
+    }
+
+    pub(crate) fn borrow_snapshot_with_io(
+        snapshot: &'a ReadTransaction,
+        io: Option<&crate::rocks::ScanIo<'_>>,
+    ) -> io::Result<Self> {
         let read_metadata = |key| {
-            let bytes = snapshot.column_get_bounded(key, 8).map_err(|error| {
-                if error.kind() == io::ErrorKind::InvalidData {
-                    invalid("invalid column commit metadata length")
-                } else {
-                    error
-                }
-            })?;
+            let bytes = crate::rocks::scan_io(io, || snapshot.column_get_bounded(key, 8)).map_err(
+                |error| {
+                    if error.kind() == io::ErrorKind::InvalidData {
+                        invalid("invalid column commit metadata length")
+                    } else {
+                        error
+                    }
+                },
+            )?;
             read_u64(bytes)
         };
         let read_seq =
