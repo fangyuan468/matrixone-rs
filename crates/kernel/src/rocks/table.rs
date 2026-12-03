@@ -251,6 +251,28 @@ impl Name {
     }
 }
 impl ReadTransaction {
+    #[cfg(test)]
+    pub(super) fn scan_borrowed_record<T>(
+        &self,
+        physical: &[u8],
+        read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
+    ) -> crate::types::Result<Option<T>> {
+        let mut upper = physical.to_vec();
+        upper.push(0);
+        let mut options = ReadOptions::default();
+        options.set_iterate_lower_bound(physical.to_vec());
+        options.set_iterate_upper_bound(upper);
+        let mut iter = self.snapshot.raw_iterator_opt(options);
+        iter.seek(physical);
+        iter.status().map_err(crate::types::storage)?;
+        if iter.key() != Some(physical) {
+            return Ok(None);
+        }
+        let value = iter
+            .value()
+            .ok_or_else(|| crate::types::storage("iterator missing value"))?;
+        read(value).map(Some)
+    }
     /// Borrow the authoritative SQL catalog value while reserving its decoded schema.
     #[cfg(test)]
     pub(crate) fn scan_catalog_schema(
@@ -263,17 +285,16 @@ impl ReadTransaction {
         let table = self.open_table(crate::storage::CATALOG).map_err(storage)?;
         let logical = key_bytes::<&str>(&table.prefix, &key);
         let physical = super::generation::physical_key(table.source, &logical).map_err(storage)?;
-        let Some(bytes) = self.snapshot.get_pinned(physical).map_err(storage)? else {
-            return Ok(None);
-        };
-        let bound = bytes
-            .len()
-            .checked_mul(128)
-            .and_then(|n| n.checked_add(4096))
-            .ok_or_else(|| Error::resource("SQL schema budget overflow"))?;
-        let ticket = budget.reserve(bound)?;
-        let schema = serde_json::from_slice(&bytes).map_err(storage)?;
-        Ok(Some((schema, ticket)))
+        self.scan_borrowed_record(&physical, |bytes| {
+            let bound = bytes
+                .len()
+                .checked_mul(128)
+                .and_then(|n| n.checked_add(4096))
+                .ok_or_else(|| Error::resource("SQL schema budget overflow"))?;
+            let ticket = budget.reserve(bound)?;
+            let schema = serde_json::from_slice(bytes).map_err(storage)?;
+            Ok((schema, ticket))
+        })
     }
     #[allow(dead_code)] // Entry point for staged DML.
     pub(crate) fn open_workspace_rows(&self) -> Result<Table<'_, &'static str, &'static [u8]>> {
@@ -674,6 +695,61 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn w4_p1b1_borrowed_record_snapshot_memtable_and_sst() -> Result<()> {
+        use crate::batch::lease::Budget;
+        let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
+        db.0.db.put(b"test-a", b"old").map_err(io::Error::other)?;
+        db.0.db
+            .put(b"test-a\0", b"neighbor")
+            .map_err(io::Error::other)?;
+        db.0.db.put(b"test-empty", b"").map_err(io::Error::other)?;
+        let old = db.begin_read()?;
+        db.0.db.put(b"test-a", b"new").map_err(io::Error::other)?;
+        for flush in [false, true] {
+            if flush {
+                db.0.db.flush().map_err(io::Error::other)?;
+            }
+            let budget = Budget::new(2);
+            let error = old
+                .scan_borrowed_record(b"test-a", |value| {
+                    let _ticket = budget.reserve(value.len())?;
+                    Ok(())
+                })
+                .unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert_eq!(budget.used(), 0);
+            assert_eq!(
+                old.scan_borrowed_record(b"test-a", |v| Ok(v.to_vec()))
+                    .unwrap(),
+                Some(b"old".to_vec())
+            );
+            assert_eq!(
+                old.scan_borrowed_record(b"test-empty", |v| Ok(v.len()))
+                    .unwrap(),
+                Some(0)
+            );
+            assert_eq!(
+                old.scan_borrowed_record(b"test", |v| Ok(v.len())).unwrap(),
+                None
+            );
+            let error = old
+                .scan_borrowed_record::<()>(b"test-a", |_| {
+                    Err(crate::types::storage("synthetic failure"))
+                })
+                .unwrap_err();
+            assert!(error.message.contains("synthetic failure"));
+            let current = db.begin_read()?;
+            assert_eq!(
+                current
+                    .scan_borrowed_record(b"test-a", |v| Ok(v.to_vec()))
+                    .unwrap(),
+                Some(b"new".to_vec())
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn workspace_overlay_merges_typed_reads() -> Result<()> {

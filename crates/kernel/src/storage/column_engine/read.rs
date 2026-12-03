@@ -172,8 +172,13 @@ struct CachedColumn {
 #[cfg(test)]
 struct ColdBlock {
     meta: super::column_catalog::BlockMeta,
-    columns: std::sync::Mutex<Vec<Option<CachedColumn>>>,
-    visibility_bytes: std::sync::Mutex<ReadBytes>,
+    state: std::sync::Mutex<ColdState>,
+}
+
+#[cfg(test)]
+struct ColdState {
+    columns: Vec<Option<CachedColumn>>,
+    visibility_bytes: ReadBytes,
 }
 
 #[cfg(test)]
@@ -510,12 +515,12 @@ impl<'a> ScanSource<'a> {
             let _cache_ticket = budget.reserve(cache_bytes)?;
             let block = ColdBlock {
                 meta: block,
-                visibility_bytes: std::sync::Mutex::new(visibility_bytes),
-                columns: std::sync::Mutex::new(
-                    std::iter::repeat_with(|| None)
+                state: std::sync::Mutex::new(ColdState {
+                    visibility_bytes,
+                    columns: std::iter::repeat_with(|| None)
                         .take(self.schema.fields.len())
                         .collect(),
-                ),
+                }),
             };
             for visible_offsets in visible.chunks(self.batch_rows) {
                 if !self.deliver(
@@ -714,10 +719,19 @@ impl<'a> ScanSource<'a> {
 
     // Visibility inputs are read once per cold block, and hot input once per
     // morsel; assign each to the first successfully returned chunk that uses it.
-    fn claim_input_bytes(&self, morsel: &Morsel<'_>) -> ReadBytes {
+    fn claim_input_bytes(&self, morsel: &Morsel<'_>, mask: Option<&ColumnMask>) -> ReadBytes {
         match &morsel.kind {
             MorselKind::Cold { block, .. } => {
-                std::mem::take(&mut *block.visibility_bytes.lock().unwrap())
+                let mut state = block.state.lock().unwrap();
+                let mut bytes = std::mem::take(&mut state.visibility_bytes);
+                if let Some(mask) = mask {
+                    for (column, required) in state.columns.iter_mut().zip(&mask.columns) {
+                        if *required && let Some(column) = column {
+                            bytes.add(std::mem::take(&mut column.unclaimed_bytes));
+                        }
+                    }
+                }
+                bytes
             }
             MorselKind::Hot { .. } => std::mem::take(&mut *morsel.hot_bytes.lock().unwrap()),
         }
@@ -765,7 +779,7 @@ impl<'a> ScanSource<'a> {
                 return Ok(DecodedChunk {
                     morsel_id: morsel.id(),
                     chunk,
-                    read_bytes: self.claim_input_bytes(morsel),
+                    read_bytes: self.claim_input_bytes(morsel, None),
                     is_hot: morsel.is_hot(),
                 });
             }
@@ -807,13 +821,13 @@ impl<'a> ScanSource<'a> {
                 visible_offsets,
                 ..
             } => {
-                let mut columns = block.columns.lock().unwrap();
+                let mut state = block.state.lock().unwrap();
                 for (col_idx, &required) in mask.columns.iter().enumerate() {
                     if !required {
                         continue;
                     }
                     check_cancel(cancel)?;
-                    let cached = &mut columns[col_idx];
+                    let cached = &mut state.columns[col_idx];
                     if cached.is_none() {
                         *cached =
                             Some(self.read_projection_column(&block.meta, col_idx, cancel)?);
@@ -879,15 +893,7 @@ impl<'a> ScanSource<'a> {
         if let Some(selection) = sel {
             chunk.select(selection.selection.copy_for(&self.budget)?)?;
         }
-        let mut read_bytes = self.claim_input_bytes(morsel);
-        if let MorselKind::Cold { block, .. } = &morsel.kind {
-            let mut columns = block.columns.lock().unwrap();
-            for (column, required) in columns.iter_mut().zip(&mask.columns) {
-                if *required && let Some(column) = column {
-                    read_bytes.add(std::mem::take(&mut column.unclaimed_bytes));
-                }
-            }
-        }
+        let read_bytes = self.claim_input_bytes(morsel, Some(mask));
         Ok(DecodedChunk {
             morsel_id: morsel.id(),
             chunk,
@@ -1661,6 +1667,41 @@ mod tests {
         let mut actual = Vec::new();
         let mut final_metrics = ScanMetrics::default();
         let spec = ScanSpec { batch_rows: 5 };
+        view.with_scan("default.items", &spec, &budget, &cancel, |source| {
+            source.for_each_morsel(&cancel, |morsel| {
+                if morsel.is_hot() {
+                    return Ok(false);
+                }
+                let barrier = std::sync::Barrier::new(3);
+                let results = std::thread::scope(|scope| {
+                    let workers: Vec<_> = (0..2)
+                        .map(|_| {
+                            scope.spawn(|| {
+                                barrier.wait();
+                                source
+                                    .decode(morsel, &pred_mask, None, &cancel)
+                                    .map(|c| c.read_bytes())
+                            })
+                        })
+                        .collect();
+                    barrier.wait();
+                    workers
+                        .into_iter()
+                        .map(|w| w.join().unwrap())
+                        .collect::<Result<Vec<_>>>()
+                })?;
+                assert_eq!(
+                    results
+                        .iter()
+                        .filter(|b| **b != ReadBytes::default())
+                        .count(),
+                    1
+                );
+                assert!(results.iter().any(|b| b.compressed > 0 && b.decoded > 0));
+                Ok(false)
+            })
+        })
+        .unwrap();
         view.with_scan("default.items", &spec, &budget, &cancel, |source| {
             let pressure = budget.reserve(budget.remaining() - 100)?;
             let used = budget.used();

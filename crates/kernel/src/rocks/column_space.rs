@@ -113,12 +113,8 @@ impl ReadTransaction {
         read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
     ) -> crate::types::Result<T> {
         let key = physical_key(key).map_err(crate::types::storage)?;
-        let bytes = self
-            .snapshot
-            .get_pinned(key)
-            .map_err(crate::types::storage)?
-            .ok_or_else(|| crate::types::storage("missing column engine value"))?;
-        read(&bytes)
+        self.scan_borrowed_record(&key, read)?
+            .ok_or_else(|| crate::types::storage("missing column engine value"))
     }
 
     /// Find the first logical key at or after `from` without copying its value.
@@ -150,6 +146,31 @@ impl ReadTransaction {
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>> {
         let key = physical_key(key.as_ref())?;
+        #[cfg(test)]
+        {
+            let mut upper = key.clone();
+            upper.push(0);
+            let mut options = ReadOptions::default();
+            options.set_iterate_lower_bound(key.clone());
+            options.set_iterate_upper_bound(upper);
+            let mut iter = self.snapshot.raw_iterator_opt(options);
+            iter.seek(&key);
+            iter.status().map_err(io::Error::other)?;
+            if iter.key() != Some(key.as_slice()) {
+                return Ok(None);
+            }
+            let value = iter
+                .value()
+                .ok_or_else(|| io::Error::other("column iterator missing value"))?;
+            if value.len() > max_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "column engine value exceeds read bound",
+                ));
+            }
+            Ok(Some(value.to_vec()))
+        }
+        #[cfg(not(test))]
         self.snapshot
             .get_pinned(key)
             .map_err(io::Error::other)?
