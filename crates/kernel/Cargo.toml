@@ -9,6 +9,7 @@ experiments = ["dep:rusqlite", "dep:usearch"]
 restore-crash-test = []
 
 [dependencies]
+ahash = { version = "=0.8.12", default-features = false, features = ["std", "runtime-rng"] }
 rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-runtime"] }
 aes = "=0.8.4"
 base64 = "=0.22.1"

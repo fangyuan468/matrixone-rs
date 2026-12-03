@@ -1,0 +1,962 @@
+//! Staged, in-memory fixed-width inner join. It is not a SQL route.
+use std::hash::{BuildHasher, Hasher};
+use std::mem::size_of;
+use std::sync::atomic::AtomicBool;
+
+use crate::batch::{
+    BatchValue, DataChunk, SlotId,
+    lease::{Budget, Reservation},
+};
+use crate::decimal::FixedDecimal;
+use crate::keys::ComparisonKey;
+use crate::types::{Error, Kind, Result, bad, check_cancel};
+
+const NONE: usize = usize::MAX;
+const MAX_CHAIN: usize = 4096;
+
+struct KeyPart {
+    build: SlotId,
+    probe: SlotId,
+    build_unsigned: bool,
+    probe_unsigned: bool,
+    domain: ComparisonKey,
+}
+
+struct KeyLayout(Vec<KeyPart>);
+
+impl KeyLayout {
+    fn bind(parts: &[(SlotId, Kind, SlotId, Kind)]) -> Result<Self> {
+        if parts.is_empty() {
+            return Err(bad("join needs at least one key"));
+        }
+        let mut keys = Vec::with_capacity(parts.len());
+        for (build, left, probe, right) in parts {
+            if !left.is_integer() || !right.is_integer() {
+                return Err(Error::unsupported("fixed join requires integer keys"));
+            }
+            let domain = ComparisonKey::bind(left, right)
+                .ok_or_else(|| Error::unsupported("unsupported join comparison"))?;
+            keys.push(KeyPart {
+                build: *build,
+                probe: *probe,
+                build_unsigned: *left == Kind::Uint64,
+                probe_unsigned: *right == Kind::Uint64,
+                domain,
+            });
+        }
+        Ok(Self(keys))
+    }
+
+    fn value(
+        &self,
+        chunk: &DataChunk,
+        row: usize,
+        part: &KeyPart,
+        build: bool,
+    ) -> Result<Option<i128>> {
+        let (slot, unsigned) = if build {
+            (part.build, part.build_unsigned)
+        } else {
+            (part.probe, part.probe_unsigned)
+        };
+        let value = chunk.value(slot, row)?;
+        match (&part.domain, value, unsigned) {
+            (_, BatchValue::Null, _) => Ok(None),
+            (ComparisonKey::Signed | ComparisonKey::ExactNumeric, BatchValue::Int(v), false) => {
+                Ok(Some(i128::from(v)))
+            }
+            (ComparisonKey::Unsigned | ComparisonKey::ExactNumeric, BatchValue::UInt(v), true) => {
+                Ok(Some(i128::from(v)))
+            }
+            _ => Err(Error::unsupported(
+                "value outside bound join comparison domain",
+            )),
+        }
+    }
+}
+
+// Each replacement is charged while the previous allocation is still alive.
+struct Buffer<T> {
+    data: Box<[T]>,
+    ticket: Reservation,
+}
+impl<T: Copy + Default> Buffer<T> {
+    fn empty(budget: &Budget) -> Result<Self> {
+        Ok(Self {
+            data: Box::new([]),
+            ticket: budget.reserve(0)?,
+        })
+    }
+    fn bytes(&self) -> usize {
+        self.data.len() * size_of::<T>()
+    }
+    fn grow(
+        &mut self,
+        len: usize,
+        budget: &Budget,
+        retained: usize,
+        peak: &mut usize,
+    ) -> Result<()> {
+        if len <= self.data.len() {
+            return Ok(());
+        }
+        let count = len.max(self.data.len().saturating_mul(2)).max(8);
+        let bytes = count
+            .checked_mul(size_of::<T>())
+            .ok_or_else(|| Error::resource("join capacity overflow"))?;
+        if bytes > isize::MAX as usize {
+            return Err(Error::resource("join capacity overflow"));
+        }
+        let ticket = budget.reserve(bytes)?;
+        *peak = (*peak).max(
+            retained
+                .checked_add(bytes)
+                .ok_or_else(|| Error::resource("join peak overflow"))?,
+        );
+        let mut data = vec![T::default(); count].into_boxed_slice();
+        data[..self.data.len()].copy_from_slice(&self.data);
+        self.data = data;
+        self.ticket = ticket;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Entry {
+    hash: u64,
+    next: usize,
+    payload_start: usize,
+    payload_len: usize,
+}
+
+#[derive(Default, Clone, Copy)]
+struct BuildMetrics {
+    retained_rows: usize,
+    encoded_bytes: usize,
+    allocated_bytes: usize,
+    peak_bytes: usize,
+}
+
+struct CompactHashTable<'a> {
+    layout: &'a KeyLayout,
+    projected: &'a [SlotId],
+    budget: Budget,
+    hash: ahash::RandomState,
+    keys: Buffer<u8>,
+    entries: Buffer<Entry>,
+    buckets: Buffer<usize>,
+    payload: Buffer<u8>,
+    rows: usize,
+    payload_len: usize,
+    peak: usize,
+    failed: bool,
+    #[cfg(test)]
+    force_collision: bool,
+}
+
+impl<'a> CompactHashTable<'a> {
+    fn new(
+        layout: &'a KeyLayout,
+        projected: &'a [SlotId],
+        budget: &Budget,
+        hash: ahash::RandomState,
+    ) -> Result<Self> {
+        Ok(Self {
+            layout,
+            projected,
+            budget: budget.clone(),
+            hash,
+            keys: Buffer::empty(budget)?,
+            entries: Buffer::empty(budget)?,
+            buckets: Buffer::empty(budget)?,
+            payload: Buffer::empty(budget)?,
+            rows: 0,
+            payload_len: 0,
+            peak: 0,
+            failed: false,
+            #[cfg(test)]
+            force_collision: false,
+        })
+    }
+    fn allocated(&self) -> usize {
+        self.keys.bytes() + self.entries.bytes() + self.buckets.bytes() + self.payload.bytes()
+    }
+    fn metrics(&self) -> BuildMetrics {
+        BuildMetrics {
+            retained_rows: self.rows,
+            encoded_bytes: self.rows * self.layout.0.len() * 16 + self.payload_len,
+            allocated_bytes: self.allocated(),
+            peak_bytes: self.peak,
+        }
+    }
+    fn hash_row(&self, chunk: &DataChunk, row: usize, build: bool) -> Result<Option<u64>> {
+        let mut h = self.hash.build_hasher();
+        for part in &self.layout.0 {
+            let Some(v) = self.layout.value(chunk, row, part, build)? else {
+                return Ok(None);
+            };
+            h.write(&v.to_le_bytes());
+        }
+        #[cfg(test)]
+        if self.force_collision {
+            return Ok(Some(0));
+        }
+        Ok(Some(h.finish()))
+    }
+    fn build(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
+        if self.failed {
+            return Err(bad("join build already failed"));
+        }
+        let result = self.build_inner(chunk, cancel);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+    fn build_inner(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
+        if !chunk.budget().same_as(&self.budget) {
+            return Err(bad("join budget mismatch"));
+        }
+        let width = self
+            .layout
+            .0
+            .len()
+            .checked_mul(16)
+            .ok_or_else(|| Error::resource("join key width overflow"))?;
+        for row in 0..chunk.selected().len() {
+            check_cancel(cancel)?;
+            let Some(hash) = self.hash_row(chunk, row, true)? else {
+                continue;
+            };
+            let mut payload_size = 0usize;
+            for slot in self.projected {
+                payload_size = payload_size
+                    .checked_add(payload_size_of(chunk.value(*slot, row)?)?)
+                    .ok_or_else(|| Error::resource("join payload overflow"))?;
+            }
+            let key_end = (self.rows + 1)
+                .checked_mul(width)
+                .ok_or_else(|| Error::resource("join key overflow"))?;
+            let payload_end = self
+                .payload_len
+                .checked_add(payload_size)
+                .ok_or_else(|| Error::resource("join payload overflow"))?;
+            let retained = self.allocated();
+            self.keys
+                .grow(key_end, &self.budget, retained, &mut self.peak)?;
+            let retained = self.allocated();
+            self.entries
+                .grow(self.rows + 1, &self.budget, retained, &mut self.peak)?;
+            let retained = self.allocated();
+            self.payload
+                .grow(payload_end, &self.budget, retained, &mut self.peak)?;
+            if self.buckets.data.is_empty() || self.rows >= self.buckets.data.len() {
+                let old_len = self.buckets.data.len();
+                let retained = self.allocated();
+                self.buckets.grow(
+                    old_len.saturating_add(1),
+                    &self.budget,
+                    retained,
+                    &mut self.peak,
+                )?;
+                self.buckets.data.fill(NONE);
+                for index in 0..self.rows {
+                    check_cancel(cancel)?;
+                    let bucket = self.entries.data[index].hash as usize % self.buckets.data.len();
+                    self.entries.data[index].next = self.buckets.data[bucket];
+                    self.buckets.data[bucket] = index;
+                }
+            }
+            let bucket = hash as usize % self.buckets.data.len();
+            let mut cursor = self.buckets.data[bucket];
+            let mut chain = 0;
+            while cursor != NONE {
+                check_cancel(cancel)?;
+                chain += 1;
+                if chain >= MAX_CHAIN {
+                    return Err(Error::resource("join collision or skew limit exceeded"));
+                }
+                cursor = self.entries.data[cursor].next;
+            }
+            for (i, part) in self.layout.0.iter().enumerate() {
+                let v = self
+                    .layout
+                    .value(chunk, row, part, true)?
+                    .ok_or_else(|| bad("join key changed"))?;
+                let start = self.rows * width + i * 16;
+                self.keys.data[start..start + 16].copy_from_slice(&v.to_le_bytes());
+            }
+            let mut pos = self.payload_len;
+            for slot in self.projected {
+                write_payload(chunk.value(*slot, row)?, &mut self.payload.data, &mut pos)?;
+            }
+            self.entries.data[self.rows] = Entry {
+                hash,
+                next: self.buckets.data[bucket],
+                payload_start: self.payload_len,
+                payload_len: payload_size,
+            };
+            self.buckets.data[bucket] = self.rows;
+            self.rows += 1;
+            self.payload_len = payload_end;
+        }
+        check_cancel(cancel)
+    }
+    fn matches(&self, chunk: &DataChunk, probe_row: usize, build_row: usize) -> Result<bool> {
+        let width = self.layout.0.len() * 16;
+        for (i, part) in self.layout.0.iter().enumerate() {
+            let Some(v) = self.layout.value(chunk, probe_row, part, false)? else {
+                return Ok(false);
+            };
+            let start = build_row * width + i * 16;
+            if self.keys.data[start..start + 16] != v.to_le_bytes() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn payload_size_of(value: BatchValue<'_>) -> Result<usize> {
+    match value {
+        BatchValue::Null => Ok(1),
+        BatchValue::Int(_) | BatchValue::UInt(_) => Ok(9),
+        BatchValue::Decimal(_) => Ok(25),
+        BatchValue::DateDays(_) => Ok(5),
+        BatchValue::Text(v) => 9usize
+            .checked_add(v.len())
+            .ok_or_else(|| Error::resource("join payload overflow")),
+        _ => Err(Error::unsupported("unsupported join payload")),
+    }
+}
+fn write_payload(value: BatchValue<'_>, out: &mut [u8], pos: &mut usize) -> Result<()> {
+    let size = payload_size_of(value)?;
+    let dst = &mut out[*pos..*pos + size];
+    match value {
+        BatchValue::Null => dst[0] = 0,
+        BatchValue::Int(v) => {
+            dst[0] = 1;
+            dst[1..9].copy_from_slice(&v.to_le_bytes());
+        }
+        BatchValue::UInt(v) => {
+            dst[0] = 2;
+            dst[1..9].copy_from_slice(&v.to_le_bytes());
+        }
+        BatchValue::Text(v) => {
+            dst[0] = 3;
+            dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
+            dst[9..].copy_from_slice(v.as_bytes());
+        }
+        BatchValue::Decimal(v) => {
+            dst[0] = 4;
+            dst[1..17].copy_from_slice(&v.coefficient.to_le_bytes());
+            dst[17..25].copy_from_slice(&(v.scale as u64).to_le_bytes());
+        }
+        BatchValue::DateDays(v) => {
+            dst[0] = 5;
+            dst[1..5].copy_from_slice(&v.to_le_bytes());
+        }
+        _ => unreachable!(),
+    }
+    *pos += size;
+    Ok(())
+}
+
+struct MatchRef<'a> {
+    probe_row: usize,
+    payload: &'a [u8],
+}
+impl MatchRef<'_> {
+    fn value(&self, column: usize) -> Result<BatchValue<'_>> {
+        let mut rest = self.payload;
+        for index in 0..=column {
+            let tag = *rest.first().ok_or_else(|| bad("invalid join payload"))?;
+            rest = &rest[1..];
+            let value = match tag {
+                0 => BatchValue::Null,
+                1..=3 => {
+                    let bytes: [u8; 8] = rest
+                        .get(..8)
+                        .ok_or_else(|| bad("invalid join payload"))?
+                        .try_into()
+                        .map_err(|_| bad("invalid join payload"))?;
+                    rest = &rest[8..];
+                    match tag {
+                        1 => BatchValue::Int(i64::from_le_bytes(bytes)),
+                        2 => BatchValue::UInt(u64::from_le_bytes(bytes)),
+                        _ => {
+                            let len = usize::try_from(u64::from_le_bytes(bytes))
+                                .map_err(|_| bad("invalid join payload"))?;
+                            let data =
+                                rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
+                            rest = &rest[len..];
+                            BatchValue::Text(
+                                std::str::from_utf8(data)
+                                    .map_err(|_| bad("invalid join payload UTF-8"))?,
+                            )
+                        }
+                    }
+                }
+                4 => {
+                    let bytes = rest.get(..24).ok_or_else(|| bad("invalid join payload"))?;
+                    let coefficient = i128::from_le_bytes(
+                        bytes[..16]
+                            .try_into()
+                            .map_err(|_| bad("invalid join payload"))?,
+                    );
+                    let scale = usize::try_from(u64::from_le_bytes(
+                        bytes[16..24]
+                            .try_into()
+                            .map_err(|_| bad("invalid join payload"))?,
+                    ))
+                    .map_err(|_| bad("invalid join payload"))?;
+                    rest = &rest[24..];
+                    BatchValue::Decimal(FixedDecimal { coefficient, scale })
+                }
+                5 => {
+                    let bytes = rest.get(..4).ok_or_else(|| bad("invalid join payload"))?;
+                    let days = i32::from_le_bytes(
+                        bytes.try_into().map_err(|_| bad("invalid join payload"))?,
+                    );
+                    rest = &rest[4..];
+                    BatchValue::DateDays(days)
+                }
+                _ => return Err(bad("invalid join payload")),
+            };
+            if index == column {
+                return Ok(value);
+            }
+        }
+        Err(bad("invalid join payload column"))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Flow {
+    Continue,
+    Stop,
+}
+
+// A probe instance is terminal after any attempt, including a callback error,
+// cancellation after delivery, or early stop. A caller cannot replay it.
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeState {
+    Ready,
+    Complete,
+    Stopped,
+    Failed,
+}
+struct Probe<'a> {
+    table: &'a CompactHashTable<'a>,
+    input: &'a DataChunk,
+    state: ProbeState,
+}
+impl Probe<'_> {
+    fn run(
+        &mut self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(MatchRef<'_>) -> Result<Flow>,
+    ) -> Result<Flow> {
+        if self.state != ProbeState::Ready {
+            return Err(bad("join probe already attempted"));
+        }
+        // Fail closed even if a callback panics after receiving a match.
+        self.state = ProbeState::Failed;
+        let result = self.run_inner(cancel, emit);
+        self.state = match &result {
+            Ok(Flow::Continue) => ProbeState::Complete,
+            Ok(Flow::Stop) => ProbeState::Stopped,
+            Err(_) => ProbeState::Failed,
+        };
+        result
+    }
+    fn run_inner(
+        &self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(MatchRef<'_>) -> Result<Flow>,
+    ) -> Result<Flow> {
+        let table = self.table;
+        if table.failed {
+            return Err(bad("join build failed"));
+        }
+        if !self.input.budget().same_as(&table.budget) {
+            return Err(bad("join budget mismatch"));
+        }
+        for row in 0..self.input.selected().len() {
+            check_cancel(cancel)?;
+            let Some(hash) = table.hash_row(self.input, row, false)? else {
+                continue;
+            };
+            if table.buckets.data.is_empty() {
+                continue;
+            }
+            let mut cursor = table.buckets.data[hash as usize % table.buckets.data.len()];
+            while cursor != NONE {
+                check_cancel(cancel)?;
+                let entry = table.entries.data[cursor];
+                if hash == entry.hash && table.matches(self.input, row, cursor)? {
+                    let payload = &table.payload.data
+                        [entry.payload_start..entry.payload_start + entry.payload_len];
+                    if emit(MatchRef {
+                        probe_row: row,
+                        payload,
+                    })? == Flow::Stop
+                    {
+                        return Ok(Flow::Stop);
+                    }
+                    check_cancel(cancel)?;
+                }
+                cursor = entry.next;
+            }
+        }
+        check_cancel(cancel)?;
+        Ok(Flow::Continue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::batch::{ChunkVector, SelectionVector};
+    use crate::execute::chunk;
+    use crate::types::Cell;
+    use std::sync::atomic::Ordering;
+
+    fn layout() -> KeyLayout {
+        KeyLayout::bind(&[
+            (SlotId(0), Kind::Int, SlotId(1), Kind::Uint64),
+            (SlotId(1), Kind::Int, SlotId(0), Kind::Int),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn w4_p1c1_composite_collisions_selection_and_owned_payload() {
+        let budget = Budget::new(1_000_000);
+        let layout = layout();
+        let cancel = AtomicBool::new(false);
+        let projected = [SlotId(2)];
+        let mut table =
+            CompactHashTable::new(&layout, &projected, &budget, ahash::RandomState::new()).unwrap();
+        table.force_collision = true;
+        {
+            let mut build = chunk(
+                &[
+                    vec![Cell::Int(5), Cell::Int(10), Cell::Text("你好".into())],
+                    vec![Cell::Int(5), Cell::Int(11), Cell::Text("wrong".into())],
+                    vec![Cell::Null, Cell::Int(10), Cell::Text("null".into())],
+                    vec![Cell::Int(5), Cell::Int(10), Cell::Text("".into())],
+                ],
+                vec![Kind::Int, Kind::Int, Kind::Text],
+                &budget,
+            );
+            build
+                .select(SelectionVector::from_indices(&budget, &[3, 0, 1, 0, 2]).unwrap())
+                .unwrap();
+            table.build(&build, &cancel).unwrap();
+        }
+        {
+            let build = chunk(
+                &[vec![Cell::Int(5), Cell::Int(10), Cell::Null]],
+                vec![Kind::Int, Kind::Int, Kind::Text],
+                &budget,
+            );
+            table.build(&build, &cancel).unwrap();
+        }
+        let original = chunk(
+            &[
+                vec![Cell::Int(10), Cell::UInt(5)],
+                vec![Cell::Int(12), Cell::UInt(5)],
+                vec![Cell::Int(11), Cell::UInt(5)],
+            ],
+            vec![Kind::Int, Kind::Uint64],
+            &budget,
+        );
+        let mut columns = Vec::new();
+        for col in original.columns() {
+            let ChunkVector::Flat(flat) = col else {
+                panic!()
+            };
+            columns.push(ChunkVector::Dict {
+                child: flat.clone(),
+                indices: SelectionVector::from_indices(&budget, &[2, 0, 1, 0]).unwrap(),
+            });
+        }
+        let mut probe = DataChunk::new(columns, 4, budget.clone()).unwrap();
+        probe
+            .select(SelectionVector::from_indices(&budget, &[3, 0, 1, 2]).unwrap())
+            .unwrap();
+        let mut seen = Vec::new();
+        let mut state = Probe {
+            table: &table,
+            input: &probe,
+            state: ProbeState::Ready,
+        };
+        assert_eq!(
+            state
+                .run(&cancel, &mut |m| {
+                    seen.push((m.probe_row, m.value(0)?.into_cell()));
+                    Ok(Flow::Continue)
+                })
+                .unwrap(),
+            Flow::Continue
+        );
+        assert_eq!(seen.len(), 9);
+        assert_eq!(state.state, ProbeState::Complete);
+        assert_eq!(seen.iter().filter(|(r, _)| *r == 0 || *r == 2).count(), 8);
+        assert_eq!(
+            seen.iter()
+                .filter(|(_, v)| *v == Cell::Text("你好".into()))
+                .count(),
+            4
+        );
+        assert_eq!(seen.iter().filter(|(_, v)| *v == Cell::Null).count(), 2);
+        assert_eq!(
+            seen.iter()
+                .filter(|(_, v)| *v == Cell::Text("wrong".into()))
+                .count(),
+            1
+        );
+        assert!(state.run(&cancel, &mut |_| panic!()).is_err());
+        let metrics = table.metrics();
+        assert_eq!(metrics.retained_rows, 5);
+        let payload_bytes = 9 + 2 * (9 + "你好".len()) + (9 + "wrong".len()) + 1;
+        assert_eq!(metrics.encoded_bytes, 5 * 2 * 16 + payload_bytes);
+        assert!(metrics.peak_bytes >= metrics.allocated_bytes);
+        drop(probe);
+        drop(original);
+        drop(table);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn w4_p1c1_integer_boundaries_and_domains() {
+        let budget = Budget::new(100_000);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Uint64)]).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut table =
+            CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        let build = chunk(
+            &[
+                vec![Cell::Int(i64::MIN)],
+                vec![Cell::Int(i64::MAX)],
+                vec![Cell::Int(0)],
+                vec![Cell::Null],
+            ],
+            vec![Kind::Int],
+            &budget,
+        );
+        table.build(&build, &cancel).unwrap();
+        let probe = chunk(
+            &[
+                vec![Cell::UInt(u64::MAX)],
+                vec![Cell::UInt(i64::MAX as u64)],
+                vec![Cell::UInt(0)],
+                vec![Cell::Null],
+            ],
+            vec![Kind::Uint64],
+            &budget,
+        );
+        let mut found = Vec::new();
+        Probe {
+            table: &table,
+            input: &probe,
+            state: ProbeState::Ready,
+        }
+        .run(&cancel, &mut |m| {
+            found.push(m.probe_row);
+            Ok(Flow::Continue)
+        })
+        .unwrap();
+        assert_eq!(found, vec![1, 2]);
+        let signed = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let mut signed_table =
+            CompactHashTable::new(&signed, &[], &budget, ahash::RandomState::new()).unwrap();
+        signed_table.build(&build, &cancel).unwrap();
+        let mut signed_found = Vec::new();
+        Probe {
+            table: &signed_table,
+            input: &build,
+            state: ProbeState::Ready,
+        }
+        .run(&cancel, &mut |m| {
+            signed_found.push(m.probe_row);
+            Ok(Flow::Continue)
+        })
+        .unwrap();
+        assert_eq!(signed_found, vec![0, 1, 2]);
+        assert!(
+            KeyLayout::bind(&[(SlotId(0), Kind::Decimal(10, 0), SlotId(0), Kind::Int)]).is_err()
+        );
+        let wrong = chunk(&[vec![Cell::Int(0)]], vec![Kind::Int], &budget);
+        assert!(
+            Probe {
+                table: &table,
+                input: &wrong,
+                state: ProbeState::Ready
+            }
+            .run(&cancel, &mut |_| Ok(Flow::Continue))
+            .is_err()
+        );
+        let unsigned =
+            KeyLayout::bind(&[(SlotId(0), Kind::Uint64, SlotId(0), Kind::Uint64)]).unwrap();
+        let mut unsigned_table =
+            CompactHashTable::new(&unsigned, &[], &budget, ahash::RandomState::new()).unwrap();
+        unsigned_table.build(&probe, &cancel).unwrap();
+        let mut found = Vec::new();
+        Probe {
+            table: &unsigned_table,
+            input: &probe,
+            state: ProbeState::Ready,
+        }
+        .run(&cancel, &mut |m| {
+            found.push(m.probe_row);
+            Ok(Flow::Continue)
+        })
+        .unwrap();
+        assert_eq!(found, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn w4_p1c1_q9_fixed_decimal_and_date_payload() {
+        let budget = Budget::new(100_000);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let projected = [SlotId(1), SlotId(2)];
+        let cancel = AtomicBool::new(false);
+        let mut table =
+            CompactHashTable::new(&layout, &projected, &budget, ahash::RandomState::new()).unwrap();
+        let batch = chunk(
+            &[vec![
+                Cell::Int(1),
+                Cell::Decimal("1234.50".into()),
+                Cell::Date("1995-12-31".into()),
+            ]],
+            vec![Kind::Int, Kind::Decimal(12, 2), Kind::Date],
+            &budget,
+        );
+        table.build(&batch, &cancel).unwrap();
+        drop(batch);
+        let probe = chunk(&[vec![Cell::Int(1)]], vec![Kind::Int], &budget);
+        let mut seen = 0;
+        Probe {
+            table: &table,
+            input: &probe,
+            state: ProbeState::Ready,
+        }
+        .run(&cancel, &mut |m| {
+            assert_eq!(m.value(0)?.into_cell(), Cell::Decimal("1234.50".into()));
+            assert_eq!(m.value(1)?.into_cell(), Cell::Date("1995-12-31".into()));
+            seen += 1;
+            Ok(Flow::Continue)
+        })
+        .unwrap();
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn w4_p1c1_payload_rejects_invalid_utf8_and_truncation() {
+        let invalid = [3, 1, 0, 0, 0, 0, 0, 0, 0, 0xff];
+        assert!(
+            MatchRef {
+                probe_row: 0,
+                payload: &invalid
+            }
+            .value(0)
+            .is_err()
+        );
+        assert!(
+            MatchRef {
+                probe_row: 0,
+                payload: &invalid[..9]
+            }
+            .value(0)
+            .is_err()
+        );
+        assert!(
+            MatchRef {
+                probe_row: 0,
+                payload: &[4, 0]
+            }
+            .value(0)
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn w4_p1c1_terminal_callback_cancel_error_and_stop() {
+        let budget = Budget::new(100_000);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut table =
+            CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        let batch = chunk(
+            &[vec![Cell::Int(1)], vec![Cell::Int(1)]],
+            vec![Kind::Int],
+            &budget,
+        );
+        table.build(&batch, &cancel).unwrap();
+        for mode in 0..3 {
+            let mut calls = 0;
+            let mut probe = Probe {
+                table: &table,
+                input: &batch,
+                state: ProbeState::Ready,
+            };
+            let result = probe.run(&cancel, &mut |_| {
+                calls += 1;
+                match mode {
+                    0 => Ok(Flow::Stop),
+                    1 => {
+                        cancel.store(true, Ordering::SeqCst);
+                        Err(bad("sink failure"))
+                    }
+                    _ => {
+                        cancel.store(true, Ordering::SeqCst);
+                        Ok(Flow::Continue)
+                    }
+                }
+            });
+            if mode == 0 {
+                assert_eq!(result.unwrap(), Flow::Stop);
+            } else if mode == 1 {
+                assert_eq!(result.unwrap_err().message, "sink failure");
+            } else {
+                assert_eq!(result.unwrap_err().code, 1317);
+            }
+            assert_eq!(
+                probe.state,
+                if mode == 0 {
+                    ProbeState::Stopped
+                } else {
+                    ProbeState::Failed
+                }
+            );
+            assert_eq!(calls, 1);
+            cancel.store(false, Ordering::SeqCst);
+            assert!(probe.run(&cancel, &mut |_| panic!()).is_err());
+        }
+        let mut probe = Probe {
+            table: &table,
+            input: &batch,
+            state: ProbeState::Ready,
+        };
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = probe.run(&cancel, &mut |_| panic!("sink panic"));
+        }));
+        assert!(caught.is_err());
+        assert_eq!(probe.state, ProbeState::Failed);
+        assert!(probe.run(&cancel, &mut |_| panic!()).is_err());
+    }
+
+    #[test]
+    fn w4_p1c1_empty_build_and_probe_observe_cancellation() {
+        let budget = Budget::new(100_000);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let cancel = AtomicBool::new(true);
+        let batch = chunk(&[], vec![Kind::Int], &budget);
+        let mut table =
+            CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        let mut probe = Probe {
+            table: &table,
+            input: &batch,
+            state: ProbeState::Ready,
+        };
+        assert_eq!(
+            probe.run(&cancel, &mut |_| panic!()).unwrap_err().code,
+            1317
+        );
+        assert_eq!(probe.state, ProbeState::Failed);
+        assert_eq!(table.build(&batch, &cancel).unwrap_err().code, 1317);
+        assert!(table.failed);
+    }
+
+    #[test]
+    fn w4_p1c1_budget_failure_and_cancel_refund() {
+        let parent = Budget::new(100_000);
+        let budget = Budget::with_parent(100_000, &parent);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let batch = chunk(
+            &[vec![Cell::Int(1), Cell::Text("abc".repeat(100))]],
+            vec![Kind::Int, Kind::Text],
+            &budget,
+        );
+        let baseline = budget.used();
+        let blocker = budget.reserve(100_000 - baseline - 100).unwrap();
+        let mut table =
+            CompactHashTable::new(&layout, &[SlotId(1)], &budget, ahash::RandomState::new())
+                .unwrap();
+        assert_eq!(
+            table
+                .build(&batch, &AtomicBool::new(false))
+                .unwrap_err()
+                .code,
+            1037
+        );
+        drop(table);
+        drop(blocker);
+        assert_eq!(budget.used(), baseline);
+        let mut table =
+            CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        assert!(table.build(&batch, &AtomicBool::new(true)).is_err());
+        assert!(table.build(&batch, &AtomicBool::new(false)).is_err());
+        drop(table);
+        drop(batch);
+        assert_eq!(budget.used(), 0);
+        assert_eq!(parent.used(), 0);
+    }
+
+    #[test]
+    fn w4_p1c1_skew_limit_and_foreign_budget() {
+        let budget = Budget::new(4_000_000);
+        let other = Budget::new(4_000_000);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let cancel = AtomicBool::new(false);
+        let foreign = chunk(&[vec![Cell::Int(1)]], vec![Kind::Int], &other);
+        let mut wrong =
+            CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        assert!(wrong.build(&foreign, &cancel).is_err());
+        drop(wrong);
+        let rows = vec![vec![Cell::Int(1)]; MAX_CHAIN + 1];
+        let batch = chunk(&rows, vec![Kind::Int], &budget);
+        let baseline = budget.used();
+        let mut table =
+            CompactHashTable::new(&layout, &[], &budget, ahash::RandomState::new()).unwrap();
+        assert_eq!(table.build(&batch, &cancel).unwrap_err().code, 1037);
+        assert_eq!(table.metrics().retained_rows, MAX_CHAIN);
+        assert!(
+            Probe {
+                table: &table,
+                input: &batch,
+                state: ProbeState::Ready
+            }
+            .run(&cancel, &mut |_| panic!())
+            .is_err()
+        );
+        drop(table);
+        assert_eq!(budget.used(), baseline);
+        drop(batch);
+        drop(foreign);
+        assert_eq!((budget.used(), other.used()), (0, 0));
+    }
+
+    #[test]
+    fn w4_p1c1_reallocation_peak_is_reserved_before_copy() {
+        let budget = Budget::new(40);
+        let mut bytes = Buffer::<u8>::empty(&budget).unwrap();
+        let mut peak = 0;
+        bytes.grow(8, &budget, 0, &mut peak).unwrap();
+        bytes.data[0] = 42;
+        bytes.grow(16, &budget, 8, &mut peak).unwrap();
+        assert_eq!((bytes.bytes(), budget.used(), peak), (16, 16, 24));
+        assert_eq!(
+            bytes.grow(17, &budget, 16, &mut peak).unwrap_err().code,
+            1037
+        );
+        assert_eq!(
+            (bytes.data[0], bytes.bytes(), budget.used(), peak),
+            (42, 16, 16, 24)
+        );
+        drop(bytes);
+        assert_eq!(budget.used(), 0);
+    }
+}

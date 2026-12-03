@@ -1374,6 +1374,7 @@ name = "mors-kernel"
 version = "0.0.1"
 dependencies = [
  "aes",
+ "ahash",
  "base64 0.22.1",
  "bigdecimal",
  "bytes",
