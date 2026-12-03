@@ -10,8 +10,8 @@ use sqlparser::ast::{
 };
 
 // D1 retains this statement-local result for the next planning stage. The
-// schemas were obtained by binding each parameterized input in the same view
-// after the original checks had authorized every declaration. This is not an
+// schemas come from the original checks in the same view when the input is
+// identical, or from binding the actual parameters after all checks. This is not an
 // admission decision: D2 must separately prove that execution is safe.
 #[allow(dead_code)]
 pub(crate) struct CheckedReadSelectCtes {

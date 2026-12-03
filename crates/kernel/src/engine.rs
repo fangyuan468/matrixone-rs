@@ -1818,8 +1818,10 @@ impl Session {
                 })?,
                 None,
             )
-        } else {
+        } else if self.engine.execution.captures_read_ctes() {
             crate::sql::compile_with_ctes(sql, params, prepare)?
+        } else {
+            (crate::sql::compile(sql, params, prepare)?, None)
         };
         if let crate::sql::Command::Load(load) = &mut command
             && let crate::load::LoadSource::Text(source) = &mut load.source
@@ -2663,12 +2665,18 @@ impl Session {
                             _ => (&query, cte_checks.as_slice(), view),
                         };
                         let epoch = epoch.filter(|_| !historical);
-                        self.check_ctes(cte_checks, &view, context)?;
                         let _checked_read_ctes = if !prepare && !historical && !self.remap_hint {
-                            read_ctes.as_ref().and_then(|ctes| {
-                                self.check_read_cte_inputs(ctes, cte_checks, &view, context)
-                            })
+                            if let Some(ctes) = read_ctes.as_ref().filter(|ctes| {
+                                ctes.declarations.len() == cte_checks.len()
+                                    && ctes.inputs_safe_to_recheck()
+                            }) {
+                                self.check_read_cte_inputs(ctes, cte_checks, &view, context)?
+                            } else {
+                                self.check_ctes(cte_checks, &view, context)?;
+                                None
+                            }
                         } else {
+                            self.check_ctes(cte_checks, &view, context)?;
                             None
                         };
                         #[cfg(test)]
@@ -2688,7 +2696,8 @@ impl Session {
                                             .to_string()
                                     })
                                     .collect();
-                                (references, inputs)
+                                let schemas = checked.schemas.clone();
+                                (references, inputs, schemas)
                             });
                         });
                         let subqueries = if prepare {
@@ -3651,6 +3660,8 @@ impl Session {
                 ..context
             };
             for query in checks {
+                #[cfg(test)]
+                W4_P1D1_CHECKS.set(W4_P1D1_CHECKS.get() + 1);
                 derived_query::select(self, query, view, context, true)?;
             }
         }
@@ -3663,26 +3674,42 @@ impl Session {
         checks: &[sqlparser::ast::Query],
         view: &View<'_>,
         context: EvalContext<'_>,
-    ) -> Option<crate::execute::plan::CheckedReadSelectCtes> {
-        if ctes.declarations.len() != checks.len() || !ctes.inputs_safe_to_recheck() {
-            return None;
-        }
+    ) -> Result<Option<crate::execute::plan::CheckedReadSelectCtes>> {
         let subqueries = subquery::Execution::new(self, view, context);
         let context = EvalContext {
             subqueries: Some(&subqueries),
             ..context
         };
-        let mut schemas = Vec::with_capacity(ctes.declarations.len());
-        for declaration in &ctes.declarations {
-            let query =
+        let mut schemas = Vec::with_capacity(checks.len());
+        for (check, declaration) in checks.iter().zip(&ctes.declarations) {
+            #[cfg(test)]
+            W4_P1D1_CHECKS.set(W4_P1D1_CHECKS.get() + 1);
+            let (_, schema) = derived_query::select(self, check, view, context, true)?;
+            let input =
                 crate::sql::cte_check_input(declaration.input.clone(), declaration.alias.clone());
-            let (_, schema) = derived_query::select(self, &query, view, context, true).ok()?;
-            schemas.push(schema);
+            schemas.push((input == *check).then_some(schema));
         }
-        Some(crate::execute::plan::CheckedReadSelectCtes {
+        // Preserve the original check order and errors before attempting any
+        // optional rebind for a different, parameterized shape.
+        for (schema, declaration) in schemas.iter_mut().zip(&ctes.declarations) {
+            if schema.is_none() {
+                let query = crate::sql::cte_check_input(
+                    declaration.input.clone(),
+                    declaration.alias.clone(),
+                );
+                #[cfg(test)]
+                W4_P1D1_REBINDS.set(W4_P1D1_REBINDS.get() + 1);
+                let Ok((_, rebound)) = derived_query::select(self, &query, view, context, true)
+                else {
+                    return Ok(None);
+                };
+                *schema = Some(rebound);
+            }
+        }
+        Ok(Some(crate::execute::plan::CheckedReadSelectCtes {
             parsed: ctes.clone(),
-            schemas,
-        })
+            schemas: schemas.into_iter().flatten().collect(),
+        }))
     }
 
     fn with_view<T>(&self, f: impl FnOnce(View<'_>) -> Result<T>) -> Result<T> {
@@ -4355,8 +4382,17 @@ impl Session {
 }
 
 #[cfg(test)]
+type W4P1d1Checked = (
+    Vec<crate::sql::CteId>,
+    Vec<String>,
+    Vec<crate::types::Schema>,
+);
+
+#[cfg(test)]
 thread_local! {
-    static W4_P1D1_CHECKED: std::cell::RefCell<Option<(Vec<crate::sql::CteId>, Vec<String>)>> = const { std::cell::RefCell::new(None) };
+    static W4_P1D1_CHECKED: std::cell::RefCell<Option<W4P1d1Checked>> = const { std::cell::RefCell::new(None) };
+    static W4_P1D1_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static W4_P1D1_REBINDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -4364,7 +4400,69 @@ mod w4_p1d1_tests {
     use super::*;
 
     #[test]
+    fn w4_p1d1_legacy_checks_once_and_auto_reuses_schema() {
+        use crate::execute::route::{Mode, TEST_MODE};
+        let path = std::env::temp_dir().join(format!("mors-w4-p1d1-reuse-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let sql = "WITH `dual` AS (SELECT 1 AS n), b AS (SELECT n FROM `dual`) SELECT n FROM b";
+        TEST_MODE.set(Some(Mode::Legacy));
+        W4_P1D1_CHECKS.set(0);
+        W4_P1D1_REBINDS.set(0);
+        let legacy = session.execute(sql, &[], false).unwrap();
+        assert_eq!(legacy.rows, vec![vec![Cell::Int(1)]]);
+        assert_eq!(W4_P1D1_CHECKS.get(), 2);
+        assert_eq!(W4_P1D1_REBINDS.get(), 0);
+        W4_P1D1_CHECKED.with(|slot| assert!(slot.borrow().is_none()));
+        TEST_MODE.set(Some(Mode::Auto));
+        W4_P1D1_CHECKS.set(0);
+        let auto = session.execute(sql, &[], false).unwrap();
+        assert_eq!(auto.rows, legacy.rows);
+        assert_eq!(W4_P1D1_CHECKS.get(), 2);
+        assert_eq!(W4_P1D1_REBINDS.get(), 0);
+        W4_P1D1_CHECKED.with(|slot| {
+            let captured = slot.borrow();
+            let (_, _, schemas) = captured.as_ref().expect("checked inputs");
+            assert_eq!(schemas.len(), 2);
+            assert_eq!(schemas[0].fields[0].name, "n");
+            assert_eq!(schemas[1].fields[0].kind, schemas[0].fields[0].kind);
+        });
+        let direct = "WITH `dual` AS (SELECT 1 AS n) SELECT n FROM `dual`";
+        assert_eq!(
+            session.execute(direct, &[], false).unwrap().rows,
+            legacy.rows
+        );
+        W4_P1D1_CHECKS.set(0);
+        W4_P1D1_REBINDS.set(0);
+        let result = session
+            .execute(
+                "WITH a AS (SELECT ? AS n) SELECT n FROM a",
+                &[Cell::Text("hello".into())],
+                false,
+            )
+            .unwrap();
+        assert_eq!(result.rows, vec![vec![Cell::Text("hello".into())]]);
+        assert_eq!(W4_P1D1_CHECKS.get(), 1);
+        assert_eq!(W4_P1D1_REBINDS.get(), 1);
+        W4_P1D1_CHECKED.with(|slot| {
+            let captured = slot.borrow();
+            let (_, inputs, schemas) = captured.as_ref().expect("parameterized input");
+            assert!(inputs[0].contains("hello"));
+            assert_eq!(schemas[0].fields[0].name, "n");
+            assert!(matches!(
+                schemas[0].fields[0].kind,
+                crate::types::Kind::Text
+            ));
+        });
+        TEST_MODE.set(None);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn w4_p1d1_live_select_retains_checked_input_and_shared_identity() {
+        crate::execute::route::TEST_MODE.set(Some(crate::execute::route::Mode::Auto));
         let path = std::env::temp_dir().join(format!("mors-w4-p1d1-{}", std::process::id()));
         let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
@@ -4385,7 +4483,7 @@ mod w4_p1d1_tests {
         );
         W4_P1D1_CHECKED.with(|slot| {
             let captured = slot.borrow();
-            let (references, inputs) = captured.as_ref().expect("same-view binding");
+            let (references, inputs, _) = captured.as_ref().expect("same-view binding");
             assert_eq!(references.len(), 1);
             assert!(inputs[0].contains('1'));
         });
@@ -4396,7 +4494,7 @@ mod w4_p1d1_tests {
         );
         W4_P1D1_CHECKED.with(|slot| {
             let captured = slot.borrow();
-            let (references, _) = captured.as_ref().expect("same-view binding");
+            let (references, _, _) = captured.as_ref().expect("same-view binding");
             assert_eq!(references.len(), 2);
             assert_eq!(references[0], references[1]);
         });
@@ -4429,6 +4527,7 @@ mod w4_p1d1_tests {
             vec![vec![Cell::Int(2)]]
         );
         session.execute("DEALLOCATE PREPARE p", &[], false).unwrap();
+        crate::execute::route::TEST_MODE.set(None);
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();

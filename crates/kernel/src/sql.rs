@@ -1178,10 +1178,10 @@ fn bind_captured_ctes(
         shape: false,
         cte_check: false,
     };
-    if VisitMut::visit(&mut original, &mut bind).is_break()
-        || bind.count != params.len()
-        || normalize_dual(&mut original).is_err()
-    {
+    // References index the original factors visited by ExpandCtes. Only the
+    // expanded binding inputs may be normalized; doing so here erases factors
+    // (including a CTE named DUAL) and invalidates those indices.
+    if VisitMut::visit(&mut original, &mut bind).is_break() || bind.count != params.len() {
         return None;
     }
     let Statement::Query(mut root) = original else {
@@ -6330,6 +6330,59 @@ mod w4_p1d1_tests {
         assert_eq!(ctes.references.len(), 1);
         assert_eq!(ctes.references[0].id, ctes.declarations[2].id);
         assert_eq!(ctes.references[0].factor, 0);
+    }
+
+    #[test]
+    fn w4_p1d1_dual_references_index_original_factors() {
+        struct Factors(Vec<String>);
+        impl Visitor for Factors {
+            type Break = ();
+            fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+                self.0.push(factor.to_string());
+                ControlFlow::Continue(())
+            }
+        }
+        let direct = capture("WITH `dual` AS (SELECT 1 AS n) SELECT n FROM `dual`", &[]);
+        let mut direct_factors = Factors(Vec::new());
+        let _ = direct.root.visit(&mut direct_factors);
+        assert_eq!(direct_factors.0[direct.references[0].factor], "`dual`");
+        assert_eq!(direct.references[0].id, direct.declarations[0].id);
+        let ctes = capture(
+            "WITH `dual` AS (SELECT 1 AS n FROM DUAL), b AS (SELECT n FROM `dual`) SELECT n FROM b WHERE n=(SELECT n FROM `dual`)",
+            &[],
+        );
+        let mut root = Factors(Vec::new());
+        let _ = ctes.root.visit(&mut root);
+        for reference in &ctes.references {
+            let name = &root.0[reference.factor];
+            assert_eq!(
+                name.trim_matches('`').to_ascii_lowercase(),
+                if reference.id.ordinal == 0 {
+                    "dual"
+                } else {
+                    "b"
+                }
+            );
+        }
+        let declaration = &ctes.declarations[1];
+        let mut factors = Factors(Vec::new());
+        let _ = declaration.query.visit(&mut factors);
+        assert_eq!(factors.0[declaration.references[0].factor], "`dual`");
+        assert_eq!(declaration.references[0].id, ctes.declarations[0].id);
+        assert!(
+            !ctes.declarations[0]
+                .input
+                .to_string()
+                .to_ascii_uppercase()
+                .contains("FROM DUAL")
+        );
+        assert!(
+            ctes.declarations[0]
+                .query
+                .to_string()
+                .to_ascii_uppercase()
+                .contains("FROM DUAL")
+        );
     }
 
     #[test]

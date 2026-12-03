@@ -59,7 +59,7 @@ type TestReadHook = Option<Box<dyn Fn(usize)>>;
 #[cfg(test)]
 thread_local! {
     pub(super) static LAST_ROUTE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
-    pub(super) static TEST_MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_PARENT_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_READ_HOOK: std::cell::RefCell<TestReadHook> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_READ_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -315,6 +315,14 @@ pub(crate) struct Route {
 }
 
 impl Route {
+    pub(crate) fn captures_read_ctes(&self) -> bool {
+        #[cfg(test)]
+        if let Some(mode) = TEST_MODE.get() {
+            return mode != Mode::Legacy;
+        }
+        self.mode != Mode::Legacy
+    }
+
     pub(crate) fn configured() -> Result<Self> {
         Ok(Self {
             mode: Mode::parse(std::env::var_os("MORS_EXEC_ENGINE"))?,
