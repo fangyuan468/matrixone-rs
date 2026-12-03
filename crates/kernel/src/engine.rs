@@ -1623,15 +1623,16 @@ impl Session {
                 "engine stopped; reopen and reconcile after storage failure",
             ));
         }
-        let query_id = self.begin_query_result(sql, prepare)?;
+        let query_id = self.begin_query_result()?;
+        let save_decision = query_result::SaveDecision::new(sql);
         self.statement_deadline =
             Instant::now().checked_add(Duration::from_secs(self.lock_wait_timeout));
         let _query_telemetry = crate::batch::QueryTelemetry::start(&query_id);
         let mut result = self
-            .execute_inner(sql, params, prepare)
+            .execute_inner(sql, params, prepare, &save_decision)
             .and_then(|mut reply| {
                 if !prepare {
-                    self.save_query_result(&query_id, sql, &mut reply)?;
+                    self.save_query_result(&query_id, sql, &save_decision, &mut reply)?;
                 }
                 for row in &mut reply.rows {
                     for cell in row {
@@ -1675,7 +1676,13 @@ impl Session {
         }
         result
     }
-    fn execute_inner(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
+    fn execute_inner(
+        &mut self,
+        sql: &str,
+        params: &[Cell],
+        prepare: bool,
+        save_decision: &query_result::SaveDecision<'_>,
+    ) -> Result<Reply> {
         check_cancel(&self.cancel)?;
         self.refresh_read_committed_snapshot()?;
         if let Some(reply) = session_roles::execute(self, sql, params, prepare)? {
@@ -1714,7 +1721,7 @@ impl Session {
         }
         if !prepare
             && params.is_empty()
-            && let Some(reply) = session_prepare::execute(self, sql)?
+            && let Some(reply) = session_prepare::execute(self, sql, save_decision)?
         {
             return Ok(Reply {
                 in_transaction: self.transaction.is_some(),
@@ -2560,7 +2567,11 @@ impl Session {
                             }) => {
                                 if !prepare {
                                     self.capture_historical_result_sources(
-                                        &view, query, checks, identities,
+                                        save_decision,
+                                        &view,
+                                        query,
+                                        checks,
+                                        identities,
                                     )?;
                                 }
                                 (

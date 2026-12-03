@@ -12,7 +12,11 @@ const MAX_VARIABLES: usize = 128;
 
 // Only route the supported session commands here. The regular compiler remains
 // authoritative for all other SQL, including malformed or unsupported forms.
-pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>> {
+pub(super) fn execute(
+    session: &mut Session,
+    sql: &str,
+    save_decision: &super::query_result::SaveDecision<'_>,
+) -> Result<Option<Reply>> {
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
     }
@@ -80,7 +84,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                 ));
             }
             // The existing binary prepare path validates/binds without executing.
-            session.execute_inner(&source, &[], true)?
+            session.execute_inner(&source, &[], true, save_decision)?
         };
         let count =
             session.sql_prepared.len() + usize::from(!session.sql_prepared.contains_key(&name));
@@ -144,7 +148,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
             // MO binds unqualified objects to the database selected during
             // PREPARE, even when the current database changes before EXECUTE.
             let selected = std::mem::replace(&mut session.database, database);
-            let result = session.execute_inner(&source, &values, false);
+            let result = session.execute_inner(&source, &values, false, save_decision);
             session.database = selected;
             Ok(Some(result?))
         }

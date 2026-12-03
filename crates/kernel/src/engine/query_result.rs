@@ -101,11 +101,33 @@ pub(super) struct Store {
     writing: Mutex<()>,
 }
 
+pub(super) struct SaveDecision<'a> {
+    statement: &'a str,
+    requested: std::cell::Cell<Option<bool>>,
+}
+
+impl<'a> SaveDecision<'a> {
+    pub(super) fn new(statement: &'a str) -> Self {
+        Self {
+            statement,
+            requested: std::cell::Cell::new(None),
+        }
+    }
+
+    fn requested(&self) -> bool {
+        if let Some(requested) = self.requested.get() {
+            return requested;
+        }
+        let requested = save_requested(self.statement);
+        self.requested.set(Some(requested));
+        requested
+    }
+}
+
 pub(super) struct SessionState {
     settings: Settings,
     history: VecDeque<String>,
     dependencies: RefCell<BTreeSet<String>>,
-    save_requested: bool,
     historical: std::cell::Cell<bool>,
     executed_select: std::cell::Cell<bool>,
     sources: RefCell<Option<HistoricalSources>>,
@@ -116,7 +138,6 @@ impl SessionState {
             settings,
             history: VecDeque::with_capacity(HISTORY),
             dependencies: RefCell::new(BTreeSet::new()),
-            save_requested: false,
             historical: std::cell::Cell::new(false),
             executed_select: std::cell::Cell::new(false),
             sources: RefCell::new(None),
@@ -964,7 +985,14 @@ fn generated_uuid() -> Result<String> {
     ))
 }
 
+#[cfg(test)]
+thread_local! {
+    static SAVE_DECISION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn save_requested(statement: &str) -> bool {
+    #[cfg(test)]
+    SAVE_DECISION_CALLS.with(|calls| calls.set(calls.get() + 1));
     let marked = statement.find("/*").and_then(|start| {
         statement[start + 2..].find("*/").map(|end| {
             let tag = statement[start + 2..start + 2 + end].trim();
@@ -1061,12 +1089,13 @@ fn normalized_schema(reply: &mut Reply) -> Result<(Schema, String)> {
 impl Session {
     pub(super) fn capture_historical_result_sources(
         &self,
+        decision: &SaveDecision<'_>,
         view: &View<'_>,
         query: &Query,
         checks: &[Query],
         identities: &BTreeMap<String, HistoricalSource>,
     ) -> Result<()> {
-        if !self.query_results.settings.enabled || !self.query_results.save_requested {
+        if !self.query_results.settings.enabled || !decision.requested() {
             return Ok(());
         }
         let mut ordinary = Vec::new();
@@ -1116,9 +1145,7 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn begin_query_result(&mut self, statement: &str, prepare: bool) -> Result<String> {
-        // SQL EXECUTE runs an inner statement but saves according to the client statement.
-        self.query_results.save_requested = !prepare && save_requested(statement);
+    pub(super) fn begin_query_result(&mut self) -> Result<String> {
         self.query_results.historical.set(false);
         self.query_results.executed_select.set(false);
         self.query_results.dependencies.get_mut().clear();
@@ -1134,11 +1161,10 @@ impl Session {
         &mut self,
         query_id: &str,
         statement: &str,
+        decision: &SaveDecision<'_>,
         reply: &mut Reply,
     ) -> Result<()> {
-        if self.query_results.settings.enabled
-            && self.query_results.save_requested
-            && !reply.columns.is_empty()
+        if self.query_results.settings.enabled && !reply.columns.is_empty() && decision.requested()
         {
             if self.query_results.historical.get() && self.query_results.sources.borrow().is_none()
             {
@@ -1469,6 +1495,116 @@ mod tests {
 
     fn path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("mors-query-result-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn save_decision_is_lazy_for_cancel_limits_and_disabled_sessions() {
+        use std::sync::atomic::Ordering;
+
+        let path = path("lazy-decision");
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let calls = || SAVE_DECISION_CALLS.with(|count| count.get());
+        let reset = || SAVE_DECISION_CALLS.with(|count| count.set(0));
+        let oversized = format!("SELECT {}", "x".repeat(MAX_SQL_REQUEST));
+
+        for enabled in [false, true] {
+            session
+                .execute(
+                    if enabled {
+                        "SET save_query_result=ON"
+                    } else {
+                        "SET save_query_result=OFF"
+                    },
+                    &[],
+                    false,
+                )
+                .unwrap();
+            reset();
+            let previous_id = session.query_results.history.back().cloned();
+            session.cancel.store(true, Ordering::Release);
+            assert_eq!(
+                session.execute(&oversized, &[], false).unwrap_err().code,
+                1317
+            );
+            assert_eq!(calls(), 0, "cancel must precede save decision");
+            assert_ne!(session.query_results.history.back(), previous_id.as_ref());
+            session.cancel.store(false, Ordering::Release);
+            reset();
+            let previous_id = session.query_results.history.back().cloned();
+            let error = session.execute(&oversized, &[], false).unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert!(error.message.contains("SQL exceeds 4 MiB"));
+            assert_eq!(calls(), 0, "SQL size check must precede save decision");
+            assert_ne!(session.query_results.history.back(), previous_id.as_ref());
+        }
+        session
+            .execute("SET save_query_result=OFF", &[], false)
+            .unwrap();
+        reset();
+        session.execute("SELECT 1", &[], false).unwrap();
+        assert_eq!(calls(), 0, "disabled saving must not inspect SQL");
+        reset();
+        session
+            .execute("SET save_query_result=ON", &[], false)
+            .unwrap();
+        assert_eq!(
+            calls(),
+            0,
+            "SET without result columns must not inspect SQL for saving"
+        );
+        reset();
+        session
+            .execute("/* save_result */ SELECT 1", &[], true)
+            .unwrap();
+        assert_eq!(calls(), 0, "prepare must not inspect SQL for saving");
+        for sql in [
+            "CREATE TABLE hist(id INT PRIMARY KEY)",
+            "INSERT INTO hist VALUES (1)",
+            "CREATE SNAPSHOT saved FOR TABLE default hist",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        session
+            .execute("SET save_query_result=OFF", &[], false)
+            .unwrap();
+        reset();
+        assert_eq!(
+            session
+                .execute("SELECT id FROM hist {snapshot='saved'}", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            calls(),
+            0,
+            "disabled historical source capture must not inspect SQL"
+        );
+        session
+            .execute("SET save_query_result=ON", &[], false)
+            .unwrap();
+        reset();
+        session
+            .execute(
+                "PREPARE p FROM \"SELECT id FROM hist {snapshot='saved'}\"",
+                &[],
+                false,
+            )
+            .unwrap();
+        assert_eq!(calls(), 0, "SQL PREPARE must not inspect SQL for saving");
+        reset();
+        assert_eq!(
+            session.execute("EXECUTE p", &[], false).unwrap().rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            calls(),
+            1,
+            "source capture and saving must reuse one decision"
+        );
+        drop((session, engine));
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
