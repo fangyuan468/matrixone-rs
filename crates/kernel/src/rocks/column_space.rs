@@ -67,6 +67,60 @@ pub(super) fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl ReadTransaction {
+    /// Visit borrowed records without first materializing a page of keys and values.
+    #[cfg(test)]
+    pub(crate) fn column_visit_prefix(
+        &self,
+        prefix: &[u8],
+        visit: impl FnMut(&[u8], &[u8]) -> crate::types::Result<bool>,
+    ) -> crate::types::Result<()> {
+        self.column_visit_from(prefix, prefix, visit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn column_visit_from(
+        &self,
+        prefix: &[u8],
+        from: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> crate::types::Result<bool>,
+    ) -> crate::types::Result<()> {
+        if !from.starts_with(prefix) {
+            return Err(crate::types::storage("invalid column iterator bounds"));
+        }
+        let physical = physical_key(prefix).map_err(crate::types::storage)?;
+        let start = physical_key(from).map_err(crate::types::storage)?;
+        let mut iter = self.snapshot.raw_iterator();
+        iter.seek(&start);
+        while let Some(key) = iter.key() {
+            if !key.starts_with(&physical) {
+                break;
+            }
+            let value = iter
+                .value()
+                .ok_or_else(|| crate::types::storage("column iterator missing value"))?;
+            if !visit(&key[PREFIX.len()..], value)? {
+                break;
+            }
+            iter.next();
+        }
+        iter.status().map_err(crate::types::storage)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn column_with_pinned<T>(
+        &self,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
+    ) -> crate::types::Result<T> {
+        let key = physical_key(key).map_err(crate::types::storage)?;
+        let bytes = self
+            .snapshot
+            .get_pinned(key)
+            .map_err(crate::types::storage)?
+            .ok_or_else(|| crate::types::storage("missing column engine value"))?;
+        read(&bytes)
+    }
+
     /// Find the first logical key at or after `from` without copying its value.
     pub(crate) fn column_next_key(&self, prefix: &[u8], from: &[u8]) -> Result<Option<Vec<u8>>> {
         if !from.starts_with(prefix) {

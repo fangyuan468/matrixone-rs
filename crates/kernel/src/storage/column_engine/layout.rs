@@ -1768,27 +1768,195 @@ pub(crate) fn scan_coverage(
     max_items: usize,
     max_bytes: usize,
 ) -> Result<super::column_engine_read::ScanInputs> {
-    use super::column_engine_read::{Coverage, ScanInputs};
+    use super::column_engine_read::ScanInputs;
     let mut inputs = ScanInputs::default();
     let prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
     for (key, bytes) in page_all(view, &prefix, max_items, max_bytes)? {
-        let suffix = &key[prefix.len()..];
-        if suffix.len() != 20 || bytes.len() != 8 {
-            return Err(invalid("invalid coverage record"));
-        }
-        let block = u64::from_be_bytes(suffix[..8].try_into().unwrap());
-        let offset = u32::from_be_bytes(suffix[8..12].try_into().unwrap());
-        let seq = !u64::from_be_bytes(suffix[12..].try_into().unwrap());
-        let row_id = u64::from_be_bytes(bytes.as_slice().try_into().unwrap());
-        if seq <= view.read_seq {
-            inputs.coverage.entry(block).or_default().push(Coverage {
-                offset,
-                row_id,
-                begin_seq: seq,
-            });
+        let (block, coverage) = decode_coverage(&key[prefix.len()..], &bytes)?;
+        if coverage.begin_seq <= view.read_seq {
+            inputs.coverage.entry(block).or_default().push(coverage);
         }
     }
     Ok(inputs)
+}
+
+fn decode_coverage(
+    suffix: &[u8],
+    bytes: &[u8],
+) -> Result<(u64, super::column_engine_read::Coverage)> {
+    if suffix.len() != 20 || bytes.len() != 8 {
+        return Err(invalid("invalid coverage record"));
+    }
+    Ok((
+        u64::from_be_bytes(suffix[..8].try_into().unwrap()),
+        super::column_engine_read::Coverage {
+            offset: u32::from_be_bytes(suffix[8..12].try_into().unwrap()),
+            begin_seq: !u64::from_be_bytes(suffix[12..].try_into().unwrap()),
+            row_id: u64::from_be_bytes(bytes.try_into().unwrap()),
+        },
+    ))
+}
+
+#[cfg(test)]
+pub(crate) fn scan_block_coverage(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    budget: &crate::batch::lease::Budget,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> crate::types::Result<(
+    Vec<super::column_engine_read::Coverage>,
+    crate::batch::lease::Reservation,
+)> {
+    use super::column_engine_read::Coverage;
+    let table_prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
+    let mut prefix = table_prefix.clone();
+    prefix.extend_from_slice(&block.to_be_bytes());
+    let mut entries = Vec::<Coverage>::new();
+    let mut ticket = budget.reserve(0)?;
+    view.snapshot().column_visit_prefix(&prefix, |key, bytes| {
+        crate::types::check_cancel(cancel)?;
+        let (found_block, entry) =
+            decode_coverage(&key[table_prefix.len()..], bytes).map_err(crate::types::storage)?;
+        if found_block != block {
+            return Err(crate::types::storage("coverage block mismatch"));
+        }
+        if entry.begin_seq <= view.read_seq {
+            if entries.len() == 100_000 {
+                return Err(crate::types::Error::resource(
+                    "coverage record limit exceeded",
+                ));
+            }
+            if entries.len() == entries.capacity() {
+                let old = entries.capacity();
+                let next = old
+                    .max(4)
+                    .checked_mul(2)
+                    .ok_or_else(|| crate::types::Error::resource("coverage budget overflow"))?;
+                let peak = old
+                    .checked_add(next)
+                    .and_then(|v| v.checked_mul(std::mem::size_of::<Coverage>()))
+                    .ok_or_else(|| crate::types::Error::resource("coverage budget overflow"))?;
+                ticket.resize(peak)?;
+                entries
+                    .try_reserve_exact(next - entries.len())
+                    .map_err(|_| crate::types::Error::resource("coverage allocation failed"))?;
+                ticket.resize(entries.capacity() * std::mem::size_of::<Coverage>())?;
+            }
+            entries.push(entry);
+        }
+        Ok(true)
+    })?;
+    Ok((entries, ticket))
+}
+
+/// Stream live hot rows from the same snapshot, using the layout owner's
+/// index/legacy visibility and identity rules. The codec input is pinned and
+/// the complete decoded row is reserved before it is materialized.
+#[cfg(test)]
+pub(crate) fn visit_hot_rows(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    budget: &crate::batch::lease::Budget,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut visit: impl FnMut(&Row, usize) -> crate::types::Result<bool>,
+) -> crate::types::Result<()> {
+    let snapshot = view.snapshot();
+    let indexed = hot_index_enabled(
+        snapshot
+            .column_get_bounded(
+                meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]),
+                8,
+            )
+            .map_err(crate::types::storage)?,
+        token(
+            snapshot
+                .column_get_bounded(token_key(tenant, table), 8)
+                .map_err(crate::types::storage)?,
+        )
+        .map_err(crate::types::storage)?,
+    )
+    .map_err(crate::types::storage)?;
+    let prefix = if indexed {
+        meta_key(tenant, table, format::TABLE_HOT_INDEX, &[])
+    } else {
+        format::table_prefix(format::KeyKind::RowPosition, tenant, table)
+    };
+    snapshot.column_visit_prefix(&prefix, |key, value| {
+        crate::types::check_cancel(cancel)?;
+        let suffix = &key[prefix.len()..];
+        let (id, seq) = if indexed {
+            if suffix.len() != 8 || value.len() != 8 {
+                return Err(crate::types::storage("invalid hot index record"));
+            }
+            (
+                u64::from_be_bytes(suffix.try_into().unwrap()),
+                u64::from_be_bytes(value.try_into().unwrap()),
+            )
+        } else {
+            if suffix.len() != 16 {
+                return Err(crate::types::storage("invalid row position key"));
+            }
+            (
+                u64::from_be_bytes(suffix[..8].try_into().unwrap()),
+                !u64::from_be_bytes(suffix[8..].try_into().unwrap()),
+            )
+        };
+        if indexed && (seq == 0 || seq > view.read_seq) {
+            return Err(crate::types::storage("invalid hot index sequence"));
+        }
+        let metadata_bound = |len: usize| {
+            len.checked_mul(std::mem::size_of::<Cell>() + 16)
+                .and_then(|n| n.checked_add(1024))
+                .ok_or_else(|| crate::types::Error::resource("hot metadata budget overflow"))
+        };
+        let (pos, _pos_ticket) = if indexed {
+            let pos_key = format::row_position_key(tenant, table, id, seq);
+            snapshot.column_with_pinned(&pos_key, |bytes| {
+                let ticket = budget.reserve(metadata_bound(bytes.len())?)?;
+                Ok((
+                    decode::<Position>(bytes).map_err(crate::types::storage)?,
+                    ticket,
+                ))
+            })?
+        } else {
+            let ticket = budget.reserve(metadata_bound(value.len())?)?;
+            (
+                decode::<Position>(value).map_err(crate::types::storage)?,
+                ticket,
+            )
+        };
+        snapshot.column_with_pinned(&head_key(tenant, table, id), |bytes| {
+            let _head_ticket = budget.reserve(metadata_bound(bytes.len())?)?;
+            let head: Head = decode(bytes).map_err(crate::types::storage)?;
+            if head.begin_seq != seq || head.deleted {
+                return Ok(true);
+            }
+            let Position::Hot { key: hot_key } = pos else {
+                if indexed {
+                    return Err(crate::types::storage("hot index points to sealed version"));
+                }
+                return Ok(true);
+            };
+            snapshot.column_with_pinned(&hot_key, |bytes| {
+                let _row_ticket = budget.reserve(metadata_bound(bytes.len())?)?;
+                let hot = decode_hot(bytes).map_err(crate::types::storage)?;
+                if hot.row_id != id
+                    || hot.begin_seq != seq
+                    || hot_key != format::row_key(tenant, table, &hot.sort_key, id, seq)
+                {
+                    return Err(crate::types::storage("hot row identity mismatch"));
+                }
+                let row = hot
+                    .row
+                    .as_ref()
+                    .ok_or_else(|| crate::types::storage("live head references tombstone"))?;
+                visit(row, bytes.len())
+            })
+        })
+    })
 }
 
 pub(crate) struct SealCandidate {
@@ -3243,6 +3411,57 @@ mod tests {
             decode_hot(&encode_hot(&tombstone).unwrap()).unwrap(),
             tombstone
         );
+    }
+
+    #[test]
+    fn w4_p1b1_hot_stream_reads_legacy_mlay_with_index_and_fallback() {
+        let dir = path("p1b1-legacy-hot");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let seq = put(&db, 2, 11, None, 9, Some(90));
+            let view = publisher.read_view().unwrap();
+            let hot = hot_row(&view, 1, 2, 11, seq).unwrap();
+            let change_token = token(view.snapshot().column_get(token_key(1, 2)).unwrap()).unwrap();
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            tx.column_put(
+                format::row_key(1, 2, &hot.sort_key, 11, seq),
+                encode(&hot).unwrap(),
+            )
+            .unwrap();
+            tx.column_delete(meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]))
+                .unwrap();
+            tx.commit().unwrap();
+            for indexed in [false, true] {
+                if indexed {
+                    let tx = db.begin_write().unwrap();
+                    tx.column_put(hot_index_key(1, 2, 11), seq.to_be_bytes())
+                        .unwrap();
+                    tx.column_put(
+                        meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]),
+                        change_token.to_be_bytes(),
+                    )
+                    .unwrap();
+                    tx.commit().unwrap();
+                }
+                let view = publisher.read_view().unwrap();
+                let budget = crate::batch::lease::Budget::new(1_000_000);
+                let cancel = AtomicBool::new(false);
+                let mut actual = Vec::new();
+                visit_hot_rows(&view, 1, 2, &budget, &cancel, |row, bytes| {
+                    assert_eq!(bytes, encode(&hot).unwrap().len());
+                    actual.push(row.clone());
+                    Ok(true)
+                })
+                .unwrap();
+                assert_eq!(actual, vec![hot.row.clone().unwrap()]);
+                assert_eq!(budget.used(), 0);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

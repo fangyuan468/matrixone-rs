@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-03 — W4 P1-B1 复审修复（未完成）
+
+- Fixed：冷块按窗口供给并复用列解码；空选择跳过投影读取，稀疏选择保持原行域；宽 DECIMAL 走现有精确解码。目录元数据和 coverage 在物化前预留预算；热行在冷端完成后借用快照逐行读取，解码前预留；批输出、选择及读取缓冲按共享预算计费。
+- Changed：扫描行按 morsel 交付计一次；成功读取的冷热编码字节及成功解码的值字节分别计数，缓存命中和读取失败不计物理读取；重复冷列读取的计数结构纳入预算。
+- Validation：W4 定向单元及旧 SQL 夹具、严格 Clippy、格式和 inventory；覆盖冷热切换、窗口内列复用、旧 MLAY、旧 DATE、取消和共享预算退费。具体结果见本轮验收日志。
+- Limitations：仅测试构建中的执行原语，热端每行一个 morsel；冷列读取保守预留最大对象目录空间，低预算可能提前拒绝；全局对象缓存单独有界。未接生产 SQL 路由，不改变持久格式，不提升兼容声明。完整 `make check` 留给调用方。
+
 ### 2026-12-03 — W4 P1-B1 同快照 typed morsel source
 
 - Added：测试构建中新增 `View::with_scan`、`ScanSpec`、`ColumnMask`、`Morsel`（冷块与 typed owned 热行批）、`MorselSelection`（跨 morsel/越界校验）、`DecodedChunk`、`ScanSource` 与 `ScanMetrics`；复用了 `format::decode_fixed_span` 定长列 span 解码与 `Budget` 预留退费，支持同一 morsel 物理行域上的谓词列先读与晚投影。

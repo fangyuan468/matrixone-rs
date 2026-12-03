@@ -15,6 +15,11 @@ const OBJECT_VERSION: u16 = 2;
 const DIRECTORY_ENTRY: u64 = 40;
 const FOOTER: u64 = 32;
 const MAX_DIRECTORY_ENTRIES: u32 = 65_536;
+// A cache miss may materialize the complete v2 directory during an object
+// read. The test scan reserves this upper bound before entering the owner.
+#[cfg(test)]
+pub(crate) const MAX_READ_DIRECTORY_BYTES: usize =
+    MAX_DIRECTORY_ENTRIES as usize * DIRECTORY_ENTRY as usize;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const CACHE_HANDLES: usize = 128;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;

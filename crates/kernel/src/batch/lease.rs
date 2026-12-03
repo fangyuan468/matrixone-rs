@@ -47,7 +47,7 @@ impl Reservation {
     pub(super) fn budget(&self) -> Budget {
         self.budget.clone()
     }
-    fn resize(&mut self, bytes: usize) -> Result<()> {
+    pub(crate) fn resize(&mut self, bytes: usize) -> Result<()> {
         if bytes > self.bytes {
             let mut extra = self.budget.reserve(bytes - self.bytes)?;
             self.bytes += extra.bytes;
@@ -88,9 +88,20 @@ impl FlatLease {
         {
             return Err(bad("invalid batch column length"));
         }
-        ticket.resize(batch.allocation_bytes())?;
         let len = batch.rows;
         let n = batch.columns.len();
+        // Both the temporary FlatLease vector and the resulting ChunkVector
+        // vector coexist while the latter is collected.
+        let metadata = n
+            .checked_mul(std::mem::size_of::<FlatLease>() + std::mem::size_of::<ChunkVector>())
+            .and_then(|n| n.checked_add(std::mem::size_of::<Owner>() + 128))
+            .ok_or_else(|| Error::resource("batch metadata budget overflow"))?;
+        ticket.resize(
+            batch
+                .allocation_bytes()
+                .checked_add(metadata)
+                .ok_or_else(|| Error::resource("batch budget overflow"))?,
+        )?;
         let owner = Arc::new(Owner {
             batch,
             _ticket: ticket,
@@ -153,6 +164,35 @@ fn cell_bytes(v: &Cell) -> usize {
     }
 }
 impl DataBatch {
+    /// Conservative bound for vector growth, null bitmaps, and DATE/DECIMAL
+    /// fallback while old and new allocations coexist. Variable-width input
+    /// payload is added before each push by the caller.
+    pub(crate) fn scan_allocation_bound(
+        schema: &Schema,
+        selected: usize,
+        rows: usize,
+        payload: usize,
+    ) -> Result<usize> {
+        let slots = schema
+            .fields
+            .len()
+            .checked_mul(
+                std::mem::size_of::<Vector>()
+                    + std::mem::size_of::<usize>()
+                    + std::mem::size_of::<FlatLease>()
+                    + std::mem::size_of::<ChunkVector>(),
+            )
+            .and_then(|n| n.checked_add(std::mem::size_of::<Owner>() + 128));
+        let vectors = rows
+            .max(4)
+            .checked_mul(selected)
+            .and_then(|n| n.checked_mul(8 * std::mem::size_of::<Cell>() + 128));
+        slots
+            .and_then(|n| n.checked_add(vectors?))
+            .and_then(|n| n.checked_add(payload.checked_mul(8)?))
+            .ok_or_else(|| Error::resource("batch budget overflow"))
+    }
+
     fn allocation_bytes(&self) -> usize {
         vec_bytes(&self.columns)
             + vec_bytes(&self.saved_lengths)

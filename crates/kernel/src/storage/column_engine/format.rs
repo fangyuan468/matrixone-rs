@@ -1252,8 +1252,16 @@ pub(crate) fn decode_fixed_span(
         return Err(storage("column row count mismatch"));
     }
     let uncompressed = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+    // A noncanonical DATE converts the accumulated day vector to owned
+    // strings. Account for the old and growing legacy vectors coexisting,
+    // including their per-date formatting buffers.
+    let row_bound = if matches!(kind, Kind::Date) {
+        8 * std::mem::size_of::<Cell>() + 128
+    } else {
+        std::mem::size_of::<Cell>()
+    };
     let charge = (expected_rows as usize)
-        .checked_mul(std::mem::size_of::<Cell>())
+        .checked_mul(row_bound)
         .and_then(|n| uncompressed.checked_mul(2).and_then(|v| n.checked_add(v)))
         .and_then(|n| n.checked_add(bytes.len()))
         .ok_or_else(|| Error::resource("column decode budget overflow"))?;

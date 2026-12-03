@@ -1108,70 +1108,8 @@ impl View<'_> {
         if spec.batch_rows == 0 {
             return Err(storage("scan spec batch_rows must be positive"));
         }
-        let mut hot_batches = Vec::new();
-        let mut current = Vec::new();
-        let mut current_bytes = 0usize;
-        for_each_column_hot_bounded(
-            &view,
-            tenant,
-            table,
-            cancel,
-            budget.remaining(),
-            |_, _, row| {
-                check_cancel(cancel)?;
-                if row.len() != schema.fields.len() {
-                    return Err(storage("invalid hot row width"));
-                }
-                let row_bytes = row
-                    .iter()
-                    .try_fold(
-                        row.len().saturating_mul(std::mem::size_of::<Cell>()),
-                        |acc, cell| {
-                            let extra = match cell {
-                                Cell::Decimal(s)
-                                | Cell::Date(s)
-                                | Cell::DateTime(s)
-                                | Cell::Timestamp(s)
-                                | Cell::Json(s)
-                                | Cell::Text(s) => s.len(),
-                                Cell::Binary(b) => b.len(),
-                                Cell::Vector(v) => v.len() * std::mem::size_of::<f32>(),
-                                Cell::Vector64(v) => v.len() * std::mem::size_of::<f64>(),
-                                _ => 0,
-                            };
-                            acc.checked_add(extra)
-                        },
-                    )
-                    .ok_or_else(|| Error::resource("hot morsel size overflow"))?
-                    .max(1);
-                current_bytes = current_bytes
-                    .checked_add(row_bytes)
-                    .ok_or_else(|| Error::resource("hot morsel size overflow"))?;
-                if current_bytes > budget.remaining() {
-                    return Err(Error::resource("execution memory budget exceeded"));
-                }
-                current.push(row);
-                if current.len() >= spec.batch_rows {
-                    let ticket = budget.reserve(current_bytes)?;
-                    hot_batches.push((std::mem::take(&mut current), ticket));
-                    current_bytes = 0;
-                }
-                Ok(true)
-            },
-        )?;
-        if !current.is_empty() {
-            let ticket = budget.reserve(current_bytes)?;
-            hot_batches.push((current, ticket));
-        }
         let source = column_engine_read::ScanSource::open(
-            &view,
-            tenant,
-            table,
-            &schema,
-            hot_batches,
-            spec,
-            budget,
-            cancel,
+            &view, tenant, table, &schema, spec, budget, cancel,
         )?;
         run(source)
     }

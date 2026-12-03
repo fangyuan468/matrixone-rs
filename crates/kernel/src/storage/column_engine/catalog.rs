@@ -908,6 +908,56 @@ pub(crate) fn set_head_counts_for_test(
 }
 
 impl BlockPages<'_> {
+    /// Reserve metadata decoding before the existing page owner materializes it.
+    /// B1 rejects historical schemas, so do that before the owner could load one.
+    #[cfg(test)]
+    pub(crate) fn next_scan_block(
+        &mut self,
+        budget: &crate::batch::lease::Budget,
+    ) -> crate::types::Result<Option<(BlockMeta, crate::batch::lease::Reservation)>> {
+        if self.done {
+            return Ok(None);
+        }
+        let catalog = self.catalog;
+        let mut prefix = table_prefix(KeyKind::Block, catalog.tenant, catalog.table);
+        prefix.extend_from_slice(&catalog.generation.to_be_bytes());
+        let mut start = prefix.clone();
+        if let Some(id) = self.after {
+            start.extend_from_slice(&id.to_be_bytes());
+            start.push(0);
+        }
+        let mut ticket = None;
+        let last_page = self.remaining <= 1;
+        catalog
+            .view
+            .column_visit_from(&prefix, &start, |key, value| {
+                if ticket.is_some() || self.remaining == 0 {
+                    return Err(crate::types::storage(
+                        "unexpected extra block directory entry",
+                    ));
+                }
+                let bound =
+                    scan_metadata_bound(key.len().checked_add(value.len()).ok_or_else(|| {
+                        crate::types::Error::resource("catalog scan budget overflow")
+                    })?)?;
+                let reserved = budget.reserve(bound)?;
+                let block = decode_block(value).map_err(crate::types::storage)?;
+                if block.schema_version != catalog.schema.version {
+                    return Err(crate::types::storage(
+                        "historical column schema mapping is unavailable",
+                    ));
+                }
+                ticket = Some(reserved);
+                Ok(last_page)
+            })?;
+        let blocks = self.next_page(1).map_err(crate::types::storage)?;
+        match (blocks.into_iter().next(), ticket) {
+            (Some(block), Some(ticket)) => Ok(Some((block, ticket))),
+            (None, None) => Ok(None),
+            _ => Err(crate::types::storage("block directory changed during scan")),
+        }
+    }
+
     /// Read at most one page of block metadata from the original snapshot.
     pub(crate) fn next_page(&mut self, limit: usize) -> Result<Vec<BlockMeta>> {
         if limit == 0 {
@@ -1247,6 +1297,36 @@ pub(crate) fn catalog_snapshot(
         generation: head.generation,
         block_count: head.block_count,
         block_indexed_count: head.block_indexed_count,
+    })
+}
+
+#[cfg(test)]
+fn scan_metadata_bound(len: usize) -> crate::types::Result<usize> {
+    len.checked_mul(128)
+        .and_then(|n| n.checked_add(4096))
+        .ok_or_else(|| crate::types::Error::resource("catalog scan budget overflow"))
+}
+
+/// The normal catalog owner remains responsible for validation. Pin its head
+/// and schema first so its copies, decoding, and validation have a reservation.
+#[cfg(test)]
+pub(crate) fn catalog_snapshot_for_scan<'a>(
+    view: &'a ReadTransaction,
+    tenant: u64,
+    table: u64,
+    budget: &crate::batch::lease::Budget,
+) -> crate::types::Result<(CatalogSnapshot<'a>, crate::batch::lease::Reservation)> {
+    let (head, _head_ticket) = view.column_with_pinned(&head_key(tenant, table), |bytes| {
+        let ticket = budget.reserve(scan_metadata_bound(bytes.len())?)?;
+        Ok((
+            decode::<Head>(bytes).map_err(crate::types::storage)?,
+            ticket,
+        ))
+    })?;
+    view.column_with_pinned(&schema_key(tenant, table, head.schema_version), |bytes| {
+        let ticket = budget.reserve(scan_metadata_bound(bytes.len())?)?;
+        let catalog = catalog_snapshot(view, tenant, table).map_err(crate::types::storage)?;
+        Ok((catalog, ticket))
     })
 }
 
@@ -1708,7 +1788,7 @@ pub(crate) fn read_column(
     let bytes = view
         .column_get_bounded(key, size.max(1024))?
         .ok_or_else(|| invalid("missing published column location"))?;
-    let marker = view.column_get(object_block_key(tenant, table, block))?;
+    let marker = view.column_get_bounded(object_block_key(tenant, table, block), 1)?;
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
     let payload = match location {
         None => check_payload(Some(bytes), reference),

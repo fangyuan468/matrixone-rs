@@ -383,6 +383,16 @@ pub(crate) enum CompactFixedColumn {
 }
 
 impl CompactFixedColumn {
+    #[cfg(test)]
+    pub(crate) fn decoded_value_bytes(&self) -> usize {
+        match self {
+            Self::Date(DateColumn::Days(v)) => v.values.len().saturating_mul(4),
+            Self::Date(DateColumn::Legacy(v)) => v.values.iter().map(String::len).sum(),
+            Self::Decimal128(v, _) => v.values.len().saturating_mul(16),
+            _ => self.len().saturating_mul(8),
+        }
+    }
+
     pub(crate) fn new(kind: &Kind, capacity: usize) -> Option<Self> {
         Some(match kind {
             Kind::Uint64 => Self::UInt(CompactData::new(capacity)),
@@ -2139,7 +2149,16 @@ impl SelectionVector {
             ticket,
         }))
     }
-    fn belongs_to(&self, budget: &lease::Budget) -> bool {
+    pub(crate) fn copy_for(&self, budget: &lease::Budget) -> Result<Self> {
+        match self {
+            Self::Range { start, len } => Ok(Self::Range {
+                start: *start,
+                len: *len,
+            }),
+            Self::Indices(indices) => Self::from_indices(budget, &indices.rows),
+        }
+    }
+    pub(crate) fn belongs_to(&self, budget: &lease::Budget) -> bool {
         match self {
             Self::Range { .. } => true,
             Self::Indices(v) => v.ticket.budget().same_as(budget),
