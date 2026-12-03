@@ -682,33 +682,23 @@ mod route_tests {
         ] {
             sql(&mut session, statement);
         }
-        let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k AS actual_k, s.name AS k, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue)";
-        for ordering in ["k", "(k)"] {
-            let query = format!("{statement} ORDER BY {ordering}");
+        for (projection, ordering) in [
+            ("s.k AS actual_k, s.name AS k", "k"),
+            ("s.k AS actual_k, s.name AS k", "(k)"),
+            ("s.k AS name, s.name", "(name) ASC"),
+        ] {
+            let query = format!(
+                "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT {projection}, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY {ordering}"
+            );
             TEST_MODE.set(Some(Mode::Legacy));
             let expected = sql(&mut session, &query);
             assert_eq!(expected.rows[0][0], Cell::Int(2));
-
-            TEST_MODE.set(Some(Mode::Auto));
-            TEST_METRICS.set(TestMetrics::default());
-            assert_eq!(sql(&mut session, &query).rows, expected.rows);
-            assert_eq!(TEST_METRICS.get(), TestMetrics::default());
-
-            TEST_MODE.set(Some(Mode::Vector));
-            assert_eq!(session.execute(&query, &[], false).unwrap_err().code, 1235);
-            assert_eq!(TEST_METRICS.get(), TestMetrics::default());
-        }
-        for ordering in ["s.k", "actual_k"] {
-            let query = format!("{statement} ORDER BY {ordering}");
-            TEST_MODE.set(Some(Mode::Legacy));
-            let expected = sql(&mut session, &query);
-            assert_eq!(expected.rows[0][0], Cell::Int(1));
 
             for mode in [Mode::Auto, Mode::Vector] {
                 TEST_MODE.set(Some(mode));
                 TEST_METRICS.set(TestMetrics::default());
                 assert_eq!(sql(&mut session, &query).rows, expected.rows);
-                assert_eq!(TEST_METRICS.get().starts, 1);
+                assert_eq!(TEST_METRICS.get(), TestMetrics::default());
             }
         }
     }

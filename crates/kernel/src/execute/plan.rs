@@ -652,6 +652,33 @@ impl<'a> CteShape<'a> {
         {
             return None;
         }
+        let order = root.order_by.as_ref()?;
+        let [ordering] = order.exprs.as_slice() else {
+            return None;
+        };
+        if order.interpolate.is_some()
+            || !matches!(
+                ordering.expr,
+                Expr::Identifier(_) | Expr::CompoundIdentifier(_)
+            )
+        {
+            return None;
+        }
+        // The JOIN executor binds direct ORDER BY columns before assigning
+        // projection headings. Accept only headings that cannot shadow its slots.
+        for projection in &outer.projection {
+            let SelectItem::UnnamedExpr(expr) = projection else {
+                return None;
+            };
+            let heading = match expr {
+                Expr::Identifier(name) => name,
+                Expr::CompoundIdentifier(parts) => parts.last()?,
+                _ => return None,
+            };
+            if crate::schema::fold_name(&heading.value).starts_with("__mors_join_") {
+                return None;
+            }
+        }
         let mut terms = Vec::new();
         conjuncts(outer.selection.as_ref()?, &mut terms);
         let [a, b] = terms.as_slice() else {
@@ -1020,24 +1047,11 @@ impl CteShape<'_> {
         {
             return None;
         }
-        let projected_order = if let Expr::Identifier(name) = &order.expr {
-            crate::bind::resolve_order_identifier(&outer.projection, name).ok()?
-        } else {
-            None
-        };
-        let order_expr = projected_order.unwrap_or_else(|| {
-            crate::bind::expand_select_aliases(
-                &order.expr,
-                &outer.projection,
-                None,
-                crate::bind::SelectAliasMode::BeforeColumns,
-            )
-        });
         let mut expressions = vec![
             self.join_left.clone(),
             self.join_right.clone(),
             self.compared.clone(),
-            order_expr,
+            order.expr.clone(),
         ];
         for projection in &outer.projection {
             expressions.push(item(projection)?.0.clone());
