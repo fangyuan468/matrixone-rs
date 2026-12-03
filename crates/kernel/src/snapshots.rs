@@ -1753,8 +1753,12 @@ fn restore_database_copy(
 }
 
 fn authorize_record(record: &Record, context: EvalContext<'_>) -> Result<()> {
-    if record.scope == Scope::Cluster && context.tenant != 0
-        || record.scope != Scope::Cluster && record.owner != context.tenant && context.tenant != 0
+    authorize_scope(record.scope, record.owner, context)
+}
+
+fn authorize_scope(scope: Scope, owner: u64, context: EvalContext<'_>) -> Result<()> {
+    if scope == Scope::Cluster && context.tenant != 0
+        || scope != Scope::Cluster && owner != context.tenant && context.tenant != 0
     {
         return Err(Error::new(
             20101,
@@ -1887,6 +1891,7 @@ fn restore_table(
         return restore_v2_row_table(
             tx,
             &target,
+            source_view,
             context,
             catalog,
             &account,
@@ -2182,6 +2187,7 @@ impl RestoreBudget {
 fn restore_v2_row_table(
     tx: &WriteTransaction,
     target: &View<'_>,
+    session_view: &View<'_>,
     context: EvalContext<'_>,
     access: &CatalogAccess,
     account: &str,
@@ -2273,7 +2279,7 @@ fn restore_v2_row_table(
         }
     }
     let qualified = format!("{database}.{table}");
-    if target.temporary(&qualified)?.is_some() {
+    if session_view.temporary(&qualified)?.is_some() {
         return Err(Error::unsupported(
             "V2 restore of a temporary table is not implemented",
         ));
@@ -2707,6 +2713,9 @@ pub(crate) fn execute(
     >,
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     authorize(context)?;
+    if matches!(&command, Command::RestoreCluster { .. }) {
+        authorize_scope(Scope::Cluster, 0, context)?;
+    }
     let scoped_snapshot = match &command {
         Command::RestoreDatabase { snapshot, .. }
         | Command::RestoreAccount { snapshot, .. }

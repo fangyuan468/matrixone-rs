@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -50,6 +51,137 @@ func TestRocksRestoreWireCrash(t *testing.T) {
 		for _, stage := range []string{"after_object_sync", "after_stage_replace", "before_commit", "after_commit"} {
 			t.Run(scope+"/"+stage, func(t *testing.T) { restoreWireCrash(t, scope, stage) })
 		}
+	}
+}
+
+// The gateway and MySQL driver still exchange their real wire packets; the
+// in-memory transport also works where the test sandbox forbids socket bind.
+type restorePipeListener struct {
+	connections chan net.Conn
+	done        chan struct{}
+	once        sync.Once
+}
+
+func (l *restorePipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.connections:
+		return conn, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *restorePipeListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+func (*restorePipeListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
+
+func TestRestoreClusterTenantGateWire(t *testing.T) {
+	for _, column := range []bool{false, true} {
+		t.Run(fmt.Sprintf("column_snapshot_%t", column), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db")
+			start := func(service bool) (string, func()) {
+				t.Helper()
+				var engine *kernel.Engine
+				var err error
+				if service {
+					engine, err = kernel.OpenService(path, "READ-COMMITTED", false)
+				} else {
+					engine, err = kernel.Open(path)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				listener := &restorePipeListener{connections: make(chan net.Conn), done: make(chan struct{})}
+				network := fmt.Sprintf("restore-pipe-%p", listener)
+				driver.RegisterDialContext(network, func(ctx context.Context, _ string) (net.Conn, error) {
+					client, server := net.Pipe()
+					select {
+					case listener.connections <- server:
+						return client, nil
+					case <-listener.done:
+						client.Close()
+						server.Close()
+						return nil, net.ErrClosed
+					case <-ctx.Done():
+						client.Close()
+						server.Close()
+						return nil, ctx.Err()
+					}
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan error, 1)
+				go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", DefaultMaxConnections) }()
+				var once sync.Once
+				stop := func() {
+					once.Do(func() {
+						cancel()
+						if err := <-done; err != nil {
+							t.Error(err)
+						}
+						if err := engine.Close(); err != nil {
+							t.Error(err)
+						}
+						driver.DeregisterDialContext(network)
+					})
+				}
+				t.Cleanup(stop)
+				return network, stop
+			}
+			connect := func(addr, user, pass string) *sql.DB {
+				t.Helper()
+				cfg := driver.NewConfig()
+				cfg.Net, cfg.Addr, cfg.User, cfg.Passwd, cfg.DBName = addr, "fixture", user, pass, "default"
+				cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = 5*time.Second, 30*time.Second, 5*time.Second
+				connector, err := driver.NewConnector(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				db := sql.OpenDB(connector)
+				db.SetMaxOpenConns(1)
+				t.Cleanup(func() { _ = db.Close() })
+				if err := db.Ping(); err != nil {
+					t.Fatal(err)
+				}
+				return db
+			}
+			addr, stop := start(column)
+			sys := connect(addr, "fixture", "fixture-only")
+			for _, name := range []string{"tenant_a", "tenant_b"} {
+				execSQL(t, sys, "CREATE ACCOUNT "+name+" ADMIN_NAME admin IDENTIFIED BY 'synthetic'")
+			}
+			execSQL(t, sys, "CREATE SNAPSHOT saved FOR CLUSTER")
+			sys.Close()
+			stop()
+			addr, stop = start(true)
+			defer stop()
+			sys = connect(addr, "fixture", "fixture-only")
+			defer sys.Close()
+			a := connect(addr, "tenant_a:admin", "synthetic")
+			defer a.Close()
+			b := connect(addr, "tenant_b:admin", "synthetic")
+			defer b.Close()
+			for _, db := range []*sql.DB{a, b} {
+				execSQL(t, db, "CREATE DATABASE app")
+				execSQL(t, db, "CREATE TABLE app.t(id INT PRIMARY KEY)")
+				execSQL(t, db, "INSERT INTO app.t VALUES(1)")
+			}
+			if _, err := a.Exec("RESTORE CLUSTER{snapshot=saved}"); err == nil {
+				t.Fatal("tenant admin restored cluster")
+			}
+			for _, db := range []*sql.DB{a, b} {
+				var got int
+				if err := db.QueryRow("SELECT count(*) FROM app.t").Scan(&got); err != nil || got != 1 {
+					t.Fatalf("tenant state=%d: %v", got, err)
+				}
+			}
+			execSQL(t, sys, "RESTORE CLUSTER{snapshot=saved}")
+			for _, db := range []*sql.DB{a, b} {
+				if _, err := db.Exec("SELECT * FROM app.t"); err == nil {
+					t.Fatal("sys restore did not remove later table")
+				}
+			}
+		})
 	}
 }
 
@@ -174,7 +306,7 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 	}
 	for _, db := range clients {
 		for _, q := range []string{
-			"CREATE DATABASE app", "CREATE TABLE app.a(id INT PRIMARY KEY, v INT, KEY k(v))", "CREATE TABLE app.b(id INT PRIMARY KEY, v INT)",
+			"CREATE DATABASE app", "CREATE TABLE app.a(id INT PRIMARY KEY AUTO_INCREMENT, v INT, KEY k(v))", "CREATE TABLE app.b(id INT PRIMARY KEY, v INT)",
 			"INSERT INTO app.a VALUES(1,10)", "INSERT INTO app.b VALUES(1,10)",
 		} {
 			execSQL(t, db, q)
@@ -195,6 +327,10 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 		create = "CREATE SNAPSHOT saved FOR CLUSTER"
 		restore = "RESTORE CLUSTER{snapshot='saved'}"
 	}
+	execSQL(t, sys, create)
+	// Seed real cold objects, then freeze those exact objects in the tested snapshot.
+	execSQL(t, sys, restore)
+	execSQL(t, sys, "DROP SNAPSHOT saved")
 	execSQL(t, sys, create)
 	for _, db := range clients {
 		execSQL(t, db, "INSERT INTO app.a VALUES(2,20)")
@@ -277,6 +413,17 @@ reached:
 	case <-time.After(10 * time.Second):
 		t.Fatal("client did not observe disconnect")
 	}
+	var gcSentinel string
+	for path := range beforeObjects {
+		gcSentinel = filepath.Join(filepath.Dir(path), "fffffffffffffffe.mobj")
+		break
+	}
+	if gcSentinel == "" {
+		t.Fatal("snapshot fixture has no frozen object")
+	}
+	if err := os.WriteFile(gcSentinel, []byte("synthetic orphan"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cmd, addr, _ = start("")
 	defer kill(cmd)
 	sys = connect(addr, "fixture", "fixture-only")
@@ -286,12 +433,45 @@ reached:
 	}
 	check := func(db *sql.DB, table string, want int) {
 		t.Helper()
+		rows, err := db.Query("SELECT id,v FROM app." + table + " ORDER BY id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var values []string
+		for rows.Next() {
+			var id, value int
+			if err := rows.Scan(&id, &value); err != nil {
+				t.Fatal(err)
+			}
+			values = append(values, fmt.Sprintf("%d:%d", id, value))
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		expected := "1:10"
+		if want == 2 {
+			expected = "1:10,2:20"
+		}
+		if got := strings.Join(values, ","); got != expected {
+			t.Fatalf("%s rows=%s want=%s", table, got, expected)
+		}
 		var got int
 		if err := db.QueryRow("SELECT count(*) FROM app." + table).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s count=%d want=%d: %v", table, got, want, err)
 		}
 		if err := db.QueryRow("SELECT count(*) FROM app." + table + " WHERE v=20").Scan(&got); err != nil || got != want-1 {
 			t.Fatalf("%s index/value probe=%d want=%d: %v", table, got, want-1, err)
+		}
+		if err := db.QueryRow("SELECT count(*) FROM app." + table + " WHERE v=10").Scan(&got); err != nil || got != 1 {
+			t.Fatalf("%s restored value probe=%d: %v", table, got, err)
+		}
+		if table == "a" {
+			if err := db.QueryRow("SELECT id FROM app.a WHERE v=10").Scan(&got); err != nil || got != 1 {
+				t.Fatalf("ordinary-index predicate returned id=%d: %v", got, err)
+			}
 		}
 		if err := db.QueryRow("SELECT count(*) FROM app." + table + " {snapshot='saved'}").Scan(&got); err != nil || got != 1 {
 			t.Fatalf("%s history=%d: %v", table, got, err)
@@ -309,18 +489,49 @@ reached:
 		}
 		check(db, "b", brother)
 	}
-	if stage == "after_commit" {
+	// The service maintenance worker runs the existing bounded GC. Wait for it
+	// to reclaim every pre-commit orphan; no test-only production endpoint is used.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
 		afterObjects := objects()
-		retained := 0
-		for path := range newObjects {
-			if afterObjects[path] {
-				retained++
+		for path := range beforeObjects {
+			if !afterObjects[path] {
+				t.Fatalf("frozen object lost after reopen: %s", path)
 			}
 		}
-		if retained == 0 {
-			t.Fatal("no committed RESTORE object survived reopen")
+		remaining := 0
+		for path := range newObjects {
+			if afterObjects[path] {
+				remaining++
+			}
 		}
-		t.Logf("new object files retained after reopen: %d", retained)
+		if stage == "after_commit" {
+			if remaining != len(newObjects) {
+				t.Fatalf("committed objects retained=%d want=%d", remaining, len(newObjects))
+			}
+		}
+		_, sentinelErr := os.Stat(gcSentinel)
+		if os.IsNotExist(sentinelErr) && (stage == "after_commit" || remaining == 0) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GC not observed or retained %d of %d new objects; sentinel: %v", remaining, len(newObjects), sentinelErr)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, db := range clients {
+		result, err := db.Exec("INSERT INTO app.a(v) VALUES(30)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := result.LastInsertId()
+		want := int64(3)
+		if stage == "after_commit" {
+			want = 2
+		}
+		if err != nil || id != want {
+			t.Fatalf("next auto increment=%d want=%d: %v", id, want, err)
+		}
 	}
 	execSQL(t, sys, restore)
 	for _, db := range clients {

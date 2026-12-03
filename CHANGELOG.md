@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-03 — RESTORE 集成复审修复（待验收）
+
+- Fixed：V1/V2 集群恢复在分派前统一检查 sys 租户及现有管理员角色；V2 表恢复检查会话临时表遮蔽；删除账号时在同一事务解除该租户持久列绑定，保留历史根及订阅边界。
+- Changed：强杀夹具增加冻结冷对象、完整对象集合及后台 GC 检查、自增和命中恢复值的查询；补充真实协议权限夹具与隔离 SQL 回归。
+- Validation：本轮实际命令、退出状态与证据见 `r22-j2-s2b-r1-fix.report.md`；最终候选的全量检查及强杀由调用方执行。
+- Limitations：服务 `EXPLAIN` 尚不能证明普通索引路径，服务级路径与真实断电仍未验证；不提升持久性或兼容声明。
+
 ### 2026-12-03 — RESTORE 服务强杀测试入口
 
 - Added：默认关闭的 `restore-crash-test` native feature 提供四个 RESTORE 确定性阻塞点；`make restore-wire-crash` 使用隔离目录和 loopback 端口运行四级恢复强杀矩阵，普通 `make check` 编译该 feature 但不注入。

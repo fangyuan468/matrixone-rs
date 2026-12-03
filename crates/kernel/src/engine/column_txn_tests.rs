@@ -5536,6 +5536,95 @@ fn v2_restore_gc_preserves_snapshot_and_reclaims_replaced_objects() {
 }
 
 #[test]
+fn v2_restored_account_drop_detaches_only_target_and_respects_readers() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-account-drop-gc-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut sys = engine.session();
+    for name in ["source_gc", "target_gc"] {
+        sql(
+            &mut sys,
+            &format!("CREATE ACCOUNT {name} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+        );
+    }
+    let tenant = |name| {
+        engine
+            .internal_account_admin(name, "admin")
+            .unwrap()
+            .unwrap()
+            .tenant
+    };
+    let mut source = engine.session_for_tenant(tenant("source_gc")).unwrap();
+    let mut target = engine.session_for_tenant(tenant("target_gc")).unwrap();
+    for session in [&mut source, &mut target] {
+        sql(session, "CREATE DATABASE app");
+        sql(session, "CREATE TABLE app.t(id INT PRIMARY KEY)");
+        sql(session, "INSERT INTO app.t VALUES(1)");
+    }
+    sql(&mut sys, "CREATE SNAPSHOT saved_gc FOR ACCOUNT source_gc");
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    sql(
+        &mut sys,
+        "RESTORE ACCOUNT source_gc{snapshot=saved_gc} TO ACCOUNT target_gc",
+    );
+    let restored: Vec<_> = r17b_mobj_files(&root)
+        .into_iter()
+        .filter(|file| !before.contains(file))
+        .collect();
+    assert!(!restored.is_empty());
+    sql(&mut target, "CREATE SNAPSHOT held_gc FOR ACCOUNT target_gc");
+    crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+    assert!(restored.iter().all(|file| file.exists()));
+    assert_eq!(
+        sql(&mut target, "SELECT id FROM app.t {snapshot='held_gc'}").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let reader = engine.db.begin_read().unwrap();
+    sql(&mut sys, "DROP ACCOUNT target_gc");
+    assert!(crate::storage::column_catalog::try_reclaim_unreachable_objects(&engine.db).is_err());
+    assert!(restored.iter().all(|file| file.exists()));
+    drop(reader);
+    crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+    assert!(restored.iter().all(|file| file.exists()));
+    sql(&mut sys, "DROP SNAPSHOT held_gc");
+    assert_eq!(
+        sql(&mut source, "SELECT id FROM app.t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    drop(target);
+    drop(source);
+    drop(sys);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+    assert!(restored.iter().all(|file| !file.exists()));
+    let source_tenant = engine
+        .internal_account_admin("source_gc", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut source = engine.session_for_tenant(source_tenant).unwrap();
+    assert_eq!(
+        sql(&mut source, "SELECT id FROM app.t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert!(restored.iter().all(|file| !file.exists()));
+    drop(source);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn v2_restore_sql_index_probes_and_commit_outcomes() {
     let path = std::env::temp_dir().join(format!(
         "mors-v2-restore-fault-{}-{:?}",
