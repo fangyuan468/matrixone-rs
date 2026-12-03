@@ -106,6 +106,7 @@ pub(super) struct SessionState {
     history: VecDeque<String>,
     dependencies: RefCell<BTreeSet<String>>,
     historical: std::cell::Cell<bool>,
+    executed_select: std::cell::Cell<bool>,
     sources: RefCell<Option<HistoricalSources>>,
 }
 impl SessionState {
@@ -115,11 +116,15 @@ impl SessionState {
             history: VecDeque::with_capacity(HISTORY),
             dependencies: RefCell::new(BTreeSet::new()),
             historical: std::cell::Cell::new(false),
+            executed_select: std::cell::Cell::new(false),
             sources: RefCell::new(None),
         }
     }
     pub(super) fn mark_historical(&self) {
         self.historical.set(true);
+    }
+    pub(super) fn mark_select(&self) {
+        self.executed_select.set(true);
     }
 
     fn finish(&mut self, query_id: String) {
@@ -1077,7 +1082,19 @@ impl Session {
                         "saving historical queries with view or temporary sources is not implemented",
                     ));
                 }
-                if let TableFactor::Table { alias, .. } = &mut factor {
+                if let TableFactor::Table {
+                    name: relation,
+                    alias,
+                    ..
+                } = &mut factor
+                {
+                    let (database, table) = name
+                        .split_once('.')
+                        .ok_or_else(|| storage("invalid qualified source"))?;
+                    *relation = sqlparser::ast::ObjectName(vec![
+                        sqlparser::ast::Ident::with_quote('`', database),
+                        sqlparser::ast::Ident::with_quote('`', table),
+                    ]);
                     *alias = None;
                 }
                 let factor = factor.to_string();
@@ -1100,6 +1117,7 @@ impl Session {
 
     pub(super) fn begin_query_result(&mut self) -> Result<String> {
         self.query_results.historical.set(false);
+        self.query_results.executed_select.set(false);
         self.query_results.dependencies.get_mut().clear();
         self.query_results.sources.get_mut().take();
         generated_uuid()
@@ -1156,7 +1174,7 @@ impl Session {
                 self.query_results.sources.get_mut().take(),
                 column_map,
                 reply.rows.clone(),
-                query_statement(statement),
+                self.query_results.executed_select.get() || query_statement(statement),
             )?;
         }
         Ok(())

@@ -2496,11 +2496,11 @@ impl Session {
                 crate::catalog_query::show_index(&view, &name, &self.database, prepare)
             }),
             crate::sql::Command::Select(query, parameters) => {
+                if !prepare {
+                    self.query_results.mark_select();
+                }
                 let historical = crate::sql::has_snapshot_sources(&query)
                     || cte_checks.iter().any(crate::sql::has_snapshot_sources);
-                if historical && !prepare {
-                    self.query_results.mark_historical();
-                }
                 if !historical
                     && cte_checks.is_empty()
                     && let Some(reply) = sync_commit::execute(self, &query, parameters, prepare)
@@ -2509,6 +2509,12 @@ impl Session {
                 } else {
                     self.with_view_epoch(|view, epoch| {
                         let _column_access = view.column_access();
+                        let cte_checks = self.rewrite_cte_checks(&cte_checks, &view)?;
+                        let historical = crate::sql::has_snapshot_sources(&query)
+                            || cte_checks.iter().any(crate::sql::has_snapshot_sources);
+                        if historical && !prepare {
+                            self.query_results.mark_historical();
+                        }
                         let bound = historical
                             .then(|| snapshot_query::bind(self, &view, &query, &cte_checks))
                             .transpose()?;
@@ -2566,7 +2572,7 @@ impl Session {
                             _ => (&query, cte_checks.as_slice(), view),
                         };
                         let epoch = epoch.filter(|_| !historical);
-                        self.check_ctes(cte_checks, &view, context, true)?;
+                        self.check_ctes(cte_checks, &view, context)?;
                         let subqueries = if prepare {
                             subquery::Execution::new(self, &view, context)
                         } else {
@@ -2770,14 +2776,9 @@ impl Session {
                         .then(|| view.column_access())
                         .flatten();
                         if matches!(command, crate::sql::Command::CreateView(..)) {
-                            self.check_ctes(
-                                &cte_checks,
-                                &view.without_temporary(),
-                                context,
-                                false,
-                            )?;
+                            self.check_ctes(&cte_checks, &view.without_temporary(), context)?;
                         } else {
-                            self.check_ctes(&cte_checks, &view, context, false)?;
+                            self.check_ctes(&cte_checks, &view, context)?;
                         }
                         if let crate::sql::Command::CreateView(name, query, _) = &command
                             && (crate::sql::is_multi(query)
@@ -2848,7 +2849,7 @@ impl Session {
                         )
                         .then(|| view.column_access())
                         .flatten();
-                        self.check_ctes(&cte_checks, &view, context, false)?;
+                        self.check_ctes(&cte_checks, &view, context)?;
                         if let Some(principal) = &self.principal {
                             roles::authorize(
                                 &view,
@@ -2903,7 +2904,7 @@ impl Session {
                             &self.cancel,
                         )?;
                     }
-                    self.check_ctes(&cte_checks, &view, context, false)?;
+                    self.check_ctes(&cte_checks, &view, context)?;
                     let subqueries = subquery::Execution::new(self, &view, context);
                     let context = EvalContext {
                         subqueries: Some(&subqueries),
@@ -2962,14 +2963,9 @@ impl Session {
                             .flatten();
                         let generation_context = context;
                         if matches!(command, crate::sql::Command::CreateView(..)) {
-                            self.check_ctes(
-                                &cte_checks,
-                                &view.without_temporary(),
-                                context,
-                                false,
-                            )?;
+                            self.check_ctes(&cte_checks, &view.without_temporary(), context)?;
                         } else {
-                            self.check_ctes(&cte_checks, &view, context, false)?;
+                            self.check_ctes(&cte_checks, &view, context)?;
                         }
                         if let crate::sql::Command::CreateView(_, query, _) = &command {
                             view_query::authorize_create_subqueries(self, &view, query, context)?;
@@ -3108,9 +3104,9 @@ impl Session {
                     .flatten();
                     view.check_tenant()?;
                     if matches!(command, crate::sql::Command::CreateView(..)) {
-                        self.check_ctes(&cte_checks, &view.without_temporary(), context, false)?;
+                        self.check_ctes(&cte_checks, &view.without_temporary(), context)?;
                     } else {
-                        self.check_ctes(&cte_checks, &view, context, false)?;
+                        self.check_ctes(&cte_checks, &view, context)?;
                     }
                     if let Some(principal) = &self.principal {
                         roles::check(
@@ -3460,43 +3456,43 @@ impl Session {
         }
         result
     }
+    fn rewrite_cte_checks(
+        &self,
+        checks: &[sqlparser::ast::Query],
+        view: &View<'_>,
+    ) -> Result<Vec<sqlparser::ast::Query>> {
+        let mut checks = checks.to_vec();
+        if !checks.is_empty()
+            && self.remap_hint
+            && let Some(principal) = &self.principal
+        {
+            let rules = role_rules::active(view, principal, self.secondary_roles, &self.cancel)?;
+            for query in &mut checks {
+                let mut statement = sqlparser::ast::Statement::Query(Box::new(query.clone()));
+                crate::sql::apply_rewrites(&mut statement, &self.database, &rules)?;
+                let sqlparser::ast::Statement::Query(rewritten) = statement else {
+                    unreachable!("relation rewrites preserve SELECT statements");
+                };
+                *query = *rewritten;
+            }
+        }
+        Ok(checks)
+    }
+
     fn check_ctes(
         &self,
         checks: &[sqlparser::ast::Query],
         view: &View<'_>,
         context: EvalContext<'_>,
-        remap: bool,
     ) -> Result<()> {
         if !checks.is_empty() {
-            let rules = if remap
-                && self.remap_hint
-                && let Some(principal) = &self.principal
-            {
-                Some(role_rules::active(
-                    view,
-                    principal,
-                    self.secondary_roles,
-                    &self.cancel,
-                )?)
-            } else {
-                None
-            };
             let subqueries = subquery::Execution::new(self, view, context);
             let context = EvalContext {
                 subqueries: Some(&subqueries),
                 ..context
             };
             for query in checks {
-                if let Some(rules) = &rules {
-                    let mut statement = sqlparser::ast::Statement::Query(Box::new(query.clone()));
-                    crate::sql::apply_rewrites(&mut statement, &self.database, rules)?;
-                    let sqlparser::ast::Statement::Query(query) = statement else {
-                        unreachable!("relation rewrites preserve SELECT statements");
-                    };
-                    derived_query::select(self, &query, view, context, true)?;
-                } else {
-                    derived_query::select(self, query, view, context, true)?;
-                }
+                derived_query::select(self, query, view, context, true)?;
             }
         }
         Ok(())
