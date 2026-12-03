@@ -94,6 +94,9 @@ pub(crate) struct FlatLease {
     len: usize,
 }
 impl FlatLease {
+    pub(crate) fn belongs_to(&self, budget: &Budget) -> bool {
+        self.owner._ticket.budget().same_as(budget)
+    }
     pub(super) fn from_batch(mut owner: Owner) -> Result<ChargedColumns> {
         let batch = &owner.batch;
         if !batch.complete_columns()

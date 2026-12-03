@@ -2203,6 +2203,16 @@ pub(crate) struct TypedScalar {
 }
 #[cfg(test)]
 impl TypedScalar {
+    pub(crate) fn batch_value(&self) -> BatchValue<'_> {
+        // Avoid repeatedly scanning an unbounded constant merely to recognise
+        // its fixed representation; the B2 callers reject this text directly.
+        match &self.value {
+            Cell::Decimal(s) if s.len() > 128 || s.contains(['e', 'E']) => {
+                BatchValue::DecimalText(s)
+            }
+            _ => BatchValue::from_cell(&self.value),
+        }
+    }
     pub(crate) fn new(kind: Kind, value: Cell) -> Result<Self> {
         let valid = match &value {
             Cell::Null => true,
@@ -2251,6 +2261,16 @@ pub(crate) enum ChunkVector {
 }
 #[cfg(test)]
 impl ChunkVector {
+    pub(crate) fn belongs_to(&self, budget: &lease::Budget) -> bool {
+        match self {
+            Self::Flat(v) => v.belongs_to(budget),
+            Self::Const(v) => v
+                ._reservation
+                .as_ref()
+                .is_none_or(|r| r.budget().same_as(budget)),
+            Self::Dict { child, indices } => child.belongs_to(budget) && indices.belongs_to(budget),
+        }
+    }
     pub(crate) fn from_batch(batch: DataBatch, ticket: lease::Reservation) -> Result<Self> {
         let mut charged = lease::FlatLease::from_batch(lease::Owner {
             batch,
@@ -2264,7 +2284,7 @@ impl ChunkVector {
     pub(crate) fn value(&self, row: usize) -> Result<BatchValue<'_>> {
         match self {
             Self::Flat(v) => v.value(row),
-            Self::Const(v) => Ok(BatchValue::from_cell(&v.value)),
+            Self::Const(v) => Ok(v.batch_value()),
             Self::Dict { child, indices } => child.value(indices.get(row)? as usize),
         }
     }

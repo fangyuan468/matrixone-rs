@@ -58,7 +58,9 @@ impl BoundExpr {
     fn bounded(value: BatchValue<'_>, kind: &Kind) -> Result<Cell> {
         let valid = match (value, kind) {
             (BatchValue::Null, _) => true,
-            (BatchValue::Decimal(_), Kind::Decimal(..)) => true,
+            (BatchValue::Decimal(v), Kind::Decimal(..)) => {
+                v.formatted_len().is_some_and(|n| n <= 128)
+            }
             (BatchValue::DecimalText(s), Kind::Decimal(..)) => {
                 s.len() <= 128 && !s.contains(['e', 'E'])
             }
@@ -88,7 +90,7 @@ impl BoundExpr {
                     .value(physical)?,
                 kind,
             )?,
-            Self::Const(v) => Self::bounded(BatchValue::from_cell(v.value()), v.kind())?,
+            Self::Const(v) => Self::bounded(v.batch_value(), v.kind())?,
             Self::Multiply {
                 left,
                 right,
@@ -643,5 +645,77 @@ mod domain_tests {
         drop(c);
         drop(source);
         assert_eq!(budget.used(), 0);
+    }
+}
+
+#[cfg(test)]
+mod r1_regression_tests {
+    use super::*;
+
+    #[test]
+    fn w4_p1b2_r1_expr_rejects_oversized_fixed_before_format() {
+        let scalar = TypedScalar::new(
+            Kind::Decimal(10, 2),
+            Cell::Decimal(format!("0.{}", "0".repeat(100_000))),
+        )
+        .unwrap();
+        let value = BatchValue::from_cell(scalar.value());
+        assert!(matches!(value, BatchValue::Decimal(v) if v.scale == 100_000));
+        let error = BoundExpr::bounded(value, scalar.kind()).unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"));
+    }
+
+    #[test]
+    fn w4_p1b2_r1_fixed_output_length_and_boundaries() {
+        use crate::decimal::FixedDecimal;
+        for input in [
+            "0",
+            "-0",
+            "00012.30",
+            "-12.30",
+            "0.00001",
+            "-0.00001",
+            "12345678901234567890123456789012345678",
+        ] {
+            let fixed = FixedDecimal::parse(input).unwrap();
+            let length = fixed.formatted_len().unwrap();
+            let Cell::Decimal(output) = fixed.into_cell() else {
+                panic!()
+            };
+            assert_eq!(length, output.len());
+            assert_eq!(
+                BoundExpr::bounded(BatchValue::Decimal(fixed), &Kind::Decimal(38, 5)).unwrap(),
+                Cell::Decimal(output)
+            );
+        }
+        for (coefficient, scale, accepted) in [
+            (0, 126, true),
+            (0, 127, false),
+            (-1, 125, true),
+            (-1, 126, false),
+            (0, usize::MAX, false),
+        ] {
+            let fixed = FixedDecimal { coefficient, scale };
+            assert_eq!(
+                BoundExpr::bounded(BatchValue::Decimal(fixed), &Kind::Decimal(38, 5)).is_ok(),
+                accepted
+            );
+        }
+        assert_eq!(
+            BoundExpr::bounded(BatchValue::Null, &Kind::Decimal(10, 2)).unwrap(),
+            Cell::Null
+        );
+        let wide = "9".repeat(65);
+        assert_eq!(
+            BoundExpr::bounded(BatchValue::DecimalText(&wide), &Kind::Decimal(65, 0)).unwrap(),
+            Cell::Decimal(wide)
+        );
+        assert!(
+            BoundExpr::bounded(
+                BatchValue::DecimalText(&"9".repeat(129)),
+                &Kind::Decimal(65, 0)
+            )
+            .is_err()
+        );
     }
 }

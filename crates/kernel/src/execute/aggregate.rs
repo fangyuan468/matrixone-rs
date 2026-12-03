@@ -15,6 +15,30 @@ pub(super) struct DecimalSum {
     budget: Budget,
 }
 
+/// An ordered segment retains immutable references to the actual inputs used
+/// to construct its prefix, so failure can be replayed without copying rows.
+pub(super) struct DecimalPartial<'a> {
+    state: DecimalSum,
+    inputs: &'a [(&'a ChunkVector, &'a SelectionVector)],
+}
+
+impl<'a> DecimalPartial<'a> {
+    pub(super) fn new(
+        kind: Kind,
+        budget: &Budget,
+        inputs: &'a [(&'a ChunkVector, &'a SelectionVector)],
+    ) -> Result<Self> {
+        let mut state = DecimalSum::new_partial(kind, budget)?;
+        for (values, selection) in inputs {
+            if !values.belongs_to(budget) || !selection.belongs_to(budget) {
+                return Err(bad("DECIMAL SUM input budget mismatch"));
+            }
+            state.push(values, selection)?;
+        }
+        Ok(Self { state, inputs })
+    }
+}
+
 impl DecimalSum {
     pub(super) fn new(input_kind: Kind, budget: &Budget) -> Result<Self> {
         match input_kind {
@@ -56,7 +80,11 @@ impl DecimalSum {
                 Ok(s.len())
             };
             let input_len = match value {
-                BatchValue::Decimal(_) => 64,
+                BatchValue::Decimal(v) => v
+                    .formatted_len()
+                    .filter(|n| *n <= 128)
+                    .map(|n| n.max(64))
+                    .ok_or_else(|| Error::unsupported("unbounded DECIMAL SUM input"))?,
                 BatchValue::DecimalText(s) => text_len(s)?,
                 BatchValue::Cell(Cell::Decimal(s)) => text_len(s)?,
                 _ => return Err(bad("invalid DECIMAL aggregate input")),
@@ -96,39 +124,54 @@ impl DecimalSum {
         Ok(())
     }
 
-    pub(super) fn merge(&mut self, partial: Self) -> Result<()> {
+    pub(super) fn merge(&mut self, partial: DecimalPartial<'_>) -> Result<()> {
+        let DecimalPartial {
+            state: partial,
+            inputs,
+        } = partial;
         if self.input_kind != partial.input_kind || !self.budget.same_as(&partial.budget) {
             return Err(bad("DECIMAL SUM type mismatch"));
         }
         if self.partial {
             return Err(Error::unsupported("cannot merge into an unguarded partial"));
         }
-        if !partial.partial && matches!(partial.value, Cell::Null) {
-            return Ok(());
-        }
-        if !partial.partial {
-            return Err(Error::unsupported("partial has no ordered prefix proof"));
-        }
-        let Some(prefix) = partial.prefix else {
+        let Some(prefix) = &partial.prefix else {
             return Ok(());
         };
-        let _scratch = self.budget.reserve(16384)?;
-        let (sum, min, max) = prefix.cells();
-        let (Cell::Decimal(sum), Cell::Decimal(min), Cell::Decimal(max)) = (sum, min, max) else {
-            unreachable!()
+        let merged = {
+            let _scratch = self.budget.reserve(16384)?;
+            let (sum, min, max) = prefix.cells();
+            let (Cell::Decimal(sum), Cell::Decimal(min), Cell::Decimal(max)) = (sum, min, max)
+            else {
+                unreachable!()
+            };
+            let Kind::Decimal(precision, scale) =
+                crate::aggregate::decimal_sum_result(&self.input_kind)
+            else {
+                unreachable!()
+            };
+            let base = match &self.value {
+                Cell::Null => "0",
+                Cell::Decimal(v) => v,
+                _ => unreachable!(),
+            };
+            crate::decimal::aggregate_merge(base, &sum, &min, &max, precision, scale)
         };
-        let Kind::Decimal(precision, scale) =
-            crate::aggregate::decimal_sum_result(&self.input_kind)
-        else {
-            unreachable!()
-        };
-        let base = match &self.value {
-            Cell::Null => "0",
-            Cell::Decimal(v) => v,
-            _ => unreachable!(),
-        };
-        self.value = crate::decimal::aggregate_merge(base, &sum, &min, &max, precision, scale)?;
-        Ok(())
+        // Release the prefix and its scratch reservation before replay, so the
+        // scalar path has the same budget available as an ordinary push.
+        drop(partial);
+        match merged {
+            Ok(value) => {
+                self.value = value;
+                Ok(())
+            }
+            Err(guard_error) => {
+                for (values, selection) in inputs {
+                    self.push(values, selection)?;
+                }
+                Err(guard_error)
+            }
+        }
     }
 
     pub(super) fn finish(self) -> Result<TypedScalar> {
@@ -240,16 +283,11 @@ mod tests {
     }
 
     #[test]
-    fn w4_p1b2_merge_refuses_unproven_partials() {
+    fn w4_p1b2_merge_empty_partial() {
         let budget = Budget::new(100_000);
         let mut a = DecimalSum::new(Kind::Decimal(10, 0), &budget).unwrap();
-        let mut b = DecimalSum::new(Kind::Decimal(10, 0), &budget).unwrap();
-        let v = ChunkVector::Const(TypedScalar::new(Kind::Decimal(10, 0), decimal("1")).unwrap());
-        b.push(&v, &SelectionVector::Range { start: 0, len: 1 })
-            .unwrap();
-        assert!(a.merge(b).is_err());
-        a.merge(DecimalSum::new(Kind::Decimal(10, 0), &budget).unwrap())
-            .unwrap();
+        let empty = DecimalPartial::new(Kind::Decimal(10, 0), &budget, &[]).unwrap();
+        a.merge(empty).unwrap();
         assert_eq!(a.finish().unwrap().value(), &Cell::Null);
         assert_eq!(budget.used(), 0);
     }
@@ -319,35 +357,38 @@ mod prefix_tests {
         let max = "9".repeat(38);
         let mut base = DecimalSum::new(kind.clone(), &budget).unwrap();
         push(&mut base, &format!("-{max}"));
-        let mut partial = DecimalSum::new_partial(kind.clone(), &budget).unwrap();
-        push(&mut partial, &max);
-        push(&mut partial, &max);
+        let values =
+            ChunkVector::Const(TypedScalar::new(kind.clone(), Cell::Decimal(max.clone())).unwrap());
+        let twice = SelectionVector::Range { start: 0, len: 2 };
+        let inputs = [(&values, &twice)];
+        let partial = DecimalPartial::new(kind.clone(), &budget, &inputs).unwrap();
         base.merge(partial).unwrap();
         assert_eq!(base.finish().unwrap().value(), &Cell::Decimal(max.clone()));
         let mut base = DecimalSum::new(kind.clone(), &budget).unwrap();
         push(&mut base, &max);
-        let mut partial = DecimalSum::new_partial(kind, &budget).unwrap();
-        push(&mut partial, "1");
-        push(&mut partial, "-1");
+        let rows = vec![
+            vec![Cell::Decimal("1".into())],
+            vec![Cell::Decimal("-1".into())],
+        ];
+        let c = crate::execute::chunk(&rows, vec![kind.clone()], &budget);
+        let selection = SelectionVector::Range { start: 0, len: 2 };
+        let inputs = [(&c.columns()[0], &selection)];
+        let partial = DecimalPartial::new(kind, &budget, &inputs).unwrap();
         assert!(base.merge(partial).is_err());
 
         let wide = Kind::Decimal(65, 0);
         let max = "9".repeat(65);
         let mut base = DecimalSum::new(wide.clone(), &budget).unwrap();
-        let mut partial = DecimalSum::new_partial(wide.clone(), &budget).unwrap();
         let value = ChunkVector::Const(
             TypedScalar::new(wide.clone(), Cell::Decimal(format!("-{max}"))).unwrap(),
         );
         base.push(&value, &SelectionVector::Range { start: 0, len: 1 })
             .unwrap();
-        for text in [&max, &max] {
-            let value = ChunkVector::Const(
-                TypedScalar::new(wide.clone(), Cell::Decimal(text.clone())).unwrap(),
-            );
-            partial
-                .push(&value, &SelectionVector::Range { start: 0, len: 1 })
-                .unwrap();
-        }
+        let value =
+            ChunkVector::Const(TypedScalar::new(wide.clone(), Cell::Decimal(max.clone())).unwrap());
+        let selection = SelectionVector::Range { start: 0, len: 2 };
+        let inputs = [(&value, &selection)];
+        let partial = DecimalPartial::new(wide, &budget, &inputs).unwrap();
         base.merge(partial).unwrap();
         assert_eq!(base.finish().unwrap().value(), &Cell::Decimal(max));
     }
@@ -368,6 +409,183 @@ mod prefix_domain_tests {
             partial
                 .push(&value, &SelectionVector::Range { start: 0, len: 1 })
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod r1_regression_tests {
+    use super::*;
+    use crate::execute::chunk;
+
+    #[test]
+    fn w4_p1b2_r1_first_overflow_diagnostic() {
+        let budget = Budget::new(1_000_000);
+        let kind = Kind::Decimal(38, 0);
+        let max = "9".repeat(38);
+        let rows = ["99", "1", "2", "-3"].map(|v| vec![Cell::Decimal(v.into())]);
+        let c = chunk(&rows, vec![kind.clone()], &budget);
+        let sel = SelectionVector::from_indices(&budget, &[1, 2, 3]).unwrap();
+        let mut base = DecimalSum::new(kind.clone(), &budget).unwrap();
+        let initial =
+            ChunkVector::Const(TypedScalar::new(kind.clone(), Cell::Decimal(max.clone())).unwrap());
+        base.push(&initial, &SelectionVector::Range { start: 0, len: 1 })
+            .unwrap();
+        let inputs = [(&c.columns()[0], &sel)];
+        let partial = DecimalPartial::new(kind.clone(), &budget, &inputs).unwrap();
+        let expected =
+            crate::aggregate::numeric_add(&kind, &Cell::Decimal(max), &Cell::Decimal("1".into()))
+                .unwrap_err();
+        let actual = base.merge(partial).unwrap_err();
+        assert_eq!(
+            (actual.code, actual.state, actual.message),
+            (expected.code, expected.state, expected.message)
+        );
+    }
+
+    #[test]
+    fn w4_p1b2_r1_sum_rejects_oversized_fixed() {
+        let budget = Budget::new(100_000);
+        let scalar = TypedScalar::new(
+            Kind::Decimal(10, 2),
+            Cell::Decimal(format!("0.{}", "0".repeat(100_000))),
+        )
+        .unwrap();
+        assert!(
+            matches!(BatchValue::from_cell(scalar.value()), BatchValue::Decimal(v) if v.scale == 100_000)
+        );
+        let vector = ChunkVector::Const(scalar);
+        let mut sum = DecimalSum::new(Kind::Decimal(10, 2), &budget).unwrap();
+        let error = sum
+            .push(&vector, &SelectionVector::Range { start: 0, len: 1 })
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"));
+        drop(sum);
+        assert_eq!(budget.used(), 0);
+
+        // A legacy flat column can contain a FixedDecimal with an enormous
+        // scale; it must take the same pre-format rejection path as a const.
+        let row = vec![Cell::Decimal(format!("0.{}", "0".repeat(100_000)))];
+        let c = chunk(&[row], vec![Kind::Decimal(10, 2)], &budget);
+        assert!(
+            matches!(c.columns()[0].value(0).unwrap(), BatchValue::Decimal(v) if v.scale == 100_000)
+        );
+        let before = budget.used();
+        let mut sum = DecimalSum::new(Kind::Decimal(10, 2), &budget).unwrap();
+        let error = sum
+            .push(
+                &c.columns()[0],
+                &SelectionVector::Range { start: 0, len: 1 },
+            )
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"));
+        drop(sum);
+        assert_eq!(budget.used(), before);
+        drop(c);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn w4_p1b2_r1_replay_negative_sparse_repeated_and_refund() {
+        for negative in [false, true] {
+            let budget = Budget::new(1_000_000);
+            let kind = Kind::Decimal(38, 0);
+            let max = "9".repeat(38);
+            let start = if negative { format!("-{max}") } else { max };
+            let sign = if negative { "-" } else { "" };
+            let rows = [
+                "99".to_owned(),
+                format!("{sign}1"),
+                format!("{sign}2"),
+                if negative {
+                    "3".to_owned()
+                } else {
+                    "-3".to_owned()
+                },
+            ];
+            let data: Vec<_> = rows
+                .iter()
+                .map(|s| vec![Cell::Decimal(s.clone())])
+                .collect();
+            let c = chunk(&data, vec![kind.clone()], &budget);
+            let sel = SelectionVector::from_indices(&budget, &[1, 2, 1, 3]).unwrap();
+            let mut base = DecimalSum::new(kind.clone(), &budget).unwrap();
+            let initial = ChunkVector::Const(
+                TypedScalar::new(kind.clone(), Cell::Decimal(start.clone())).unwrap(),
+            );
+            base.push(&initial, &SelectionVector::Range { start: 0, len: 1 })
+                .unwrap();
+            let inputs = [(&c.columns()[0], &sel)];
+            let partial = DecimalPartial::new(kind.clone(), &budget, &inputs).unwrap();
+            let expected = crate::aggregate::numeric_add(
+                &kind,
+                &Cell::Decimal(start),
+                &Cell::Decimal(rows[1].clone()),
+            )
+            .unwrap_err();
+            let hold = budget.reserve(budget.remaining() - 16384).unwrap();
+            let actual = base.merge(partial).unwrap_err();
+            assert_eq!(
+                (actual.code, actual.state, actual.message),
+                (expected.code, expected.state, expected.message)
+            );
+            drop(hold);
+            drop(base);
+            drop(sel);
+            drop(c);
+            assert_eq!(budget.used(), 0);
+        }
+    }
+
+    #[test]
+    fn w4_p1b2_r1_partial_rejects_foreign_budget_without_leak() {
+        let budget = Budget::new(100_000);
+        let foreign = Budget::new(100_000);
+        let c = chunk(
+            &[vec![Cell::Decimal("1".into())]],
+            vec![Kind::Decimal(10, 0)],
+            &foreign,
+        );
+        let sel = SelectionVector::Range { start: 0, len: 1 };
+        let inputs = [(&c.columns()[0], &sel)];
+        assert!(DecimalPartial::new(Kind::Decimal(10, 0), &budget, &inputs).is_err());
+        assert_eq!(budget.used(), 0);
+        drop(c);
+        assert_eq!(foreign.used(), 0);
+    }
+
+    #[test]
+    fn w4_p1b2_r1_replay_keeps_cross_batch_order() {
+        let budget = Budget::new(100_000);
+        let kind = Kind::Decimal(38, 0);
+        let max = "9".repeat(38);
+        let c = chunk(
+            &[
+                vec![Cell::Decimal("-1".into())],
+                vec![Cell::Decimal("2".into())],
+                vec![Cell::Decimal("-1".into())],
+            ],
+            vec![kind.clone()],
+            &budget,
+        );
+        let first = SelectionVector::Range { start: 0, len: 1 };
+        let second = SelectionVector::Range { start: 1, len: 2 };
+        let inputs = [(&c.columns()[0], &first), (&c.columns()[0], &second)];
+        let partial = DecimalPartial::new(kind.clone(), &budget, &inputs).unwrap();
+        let mut sum = DecimalSum::new(kind.clone(), &budget).unwrap();
+        let initial =
+            ChunkVector::Const(TypedScalar::new(kind.clone(), Cell::Decimal(max.clone())).unwrap());
+        sum.push(&initial, &SelectionVector::Range { start: 0, len: 1 })
+            .unwrap();
+        let previous =
+            crate::aggregate::numeric_add(&kind, &Cell::Decimal(max), &Cell::Decimal("-1".into()))
+                .unwrap();
+        let expected = crate::aggregate::numeric_add(&kind, &previous, &Cell::Decimal("2".into()))
+            .unwrap_err();
+        let actual = sum.merge(partial).unwrap_err();
+        assert_eq!(
+            (actual.code, actual.state, actual.message),
+            (expected.code, expected.state, expected.message)
         );
     }
 }

@@ -637,6 +637,24 @@ pub(crate) struct FixedDecimal {
 }
 
 impl FixedDecimal {
+    /// Exact formatted byte length without constructing the formatted decimal.
+    #[cfg(test)]
+    pub(crate) fn formatted_len(self) -> Option<usize> {
+        let digits = self
+            .coefficient
+            .unsigned_abs()
+            .checked_ilog10()
+            .unwrap_or(0) as usize
+            + 1;
+        let body = if self.scale == 0 {
+            digits
+        } else if digits <= self.scale {
+            self.scale.checked_add(2)?
+        } else {
+            digits.checked_add(1)?
+        };
+        body.checked_add(usize::from(self.coefficient < 0))
+    }
     pub(crate) fn parse(value: &str) -> Option<Self> {
         fixed_decimal(value).map(|(coefficient, scale)| Self { coefficient, scale })
     }
