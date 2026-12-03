@@ -1948,10 +1948,9 @@ pub(crate) fn read_column_accounted(
             if reference.bytes > (budget - overhead) as u64 {
                 return Err(exhausted());
             }
-            (
-                read_object_column(view, &location, reference, budget - overhead)?,
-                overhead,
-            )
+            let (payload, directory_used) =
+                read_object_column_accounted(view, &location, reference, budget - overhead)?;
+            (payload, overhead + directory_used)
         }
     };
     if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
@@ -1981,6 +1980,26 @@ fn read_object_column(
         directory_index: location.directory_index,
     };
     check_payload(Some(objects.read(&range, budget)?), reference)
+}
+
+fn read_object_column_accounted(
+    view: &ReadTransaction,
+    location: &ObjectLocation,
+    reference: &ColumnRef,
+    budget: usize,
+) -> Result<(Vec<u8>, usize)> {
+    let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
+    let range = super::column_objects::ObjectRange {
+        object_id: location.object_id,
+        block_id: location.block_id,
+        column_id: location.column_id,
+        offset: location.offset,
+        len: location.len,
+        checksum: location.checksum,
+        directory_index: location.directory_index,
+    };
+    let (payload, used) = objects.read_accounted(&range, budget)?;
+    Ok((check_payload(Some(payload), reference)?, used))
 }
 
 /// Validate every persistent SQL relation against the same pre-start snapshot.
@@ -2945,7 +2964,7 @@ pub(crate) fn put_position_before(
         .open_table(crate::storage::FORMAT)?
         .get("version")?
         .map_or(1, |v| v.value());
-    if version >= NAMED_SNAPSHOT_FORMAT_VERSION || !has_legacy_named_roots(tx)? {
+    if version >= NAMED_SNAPSHOT_FORMAT_VERSION {
         upgrade_snapshot_format(tx)?;
     }
     tx.column_put(key, encoded)

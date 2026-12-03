@@ -82,7 +82,7 @@ fn cache() -> &'static Mutex<ObjectCache> {
     CACHE.get_or_init(|| Mutex::new(ObjectCache::default()))
 }
 
-fn cached_object(path: &Path, id: u64) -> io::Result<Arc<CachedObject>> {
+fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedObject>, usize)> {
     // Check the path on every read: catalog GC unlinks objects independently of
     // this owner. An in-flight Arc remains valid only until that read finishes.
     let identity = match fs::metadata(path) {
@@ -102,7 +102,7 @@ fn cached_object(path: &Path, id: u64) -> io::Result<Arc<CachedObject>> {
             let item = cache.entries.remove(index).unwrap();
             let result = Arc::clone(&item.1);
             cache.entries.push_back(item);
-            return Ok(result);
+            return Ok((result, 0));
         }
         cache.remove(path);
     }
@@ -130,6 +130,7 @@ fn cached_object(path: &Path, id: u64) -> io::Result<Arc<CachedObject>> {
         return Err(invalid("invalid object entry count"));
     }
     let mut directory = Vec::new();
+    let mut directory_used = 0;
     let mut directory_offset = actual;
     if version == OBJECT_VERSION {
         if actual < HEADER + FOOTER {
@@ -154,6 +155,12 @@ fn cached_object(path: &Path, id: u64) -> io::Result<Arc<CachedObject>> {
             return Err(invalid("invalid object footer"));
         }
         let size = (count * DIRECTORY_ENTRY) as usize;
+        directory_used = size
+            .checked_add(64)
+            .ok_or_else(|| input("object directory exceeds budget"))?;
+        if directory_used > budget {
+            return Err(input("object directory exceeds budget"));
+        }
         directory
             .try_reserve_exact(size)
             .map_err(|_| input("object directory allocation failed"))?;
@@ -175,7 +182,7 @@ fn cached_object(path: &Path, id: u64) -> io::Result<Arc<CachedObject>> {
         return Err(invalid("object changed during open"));
     }
     cache.insert(path.to_owned(), Arc::clone(&entry));
-    Ok(entry)
+    Ok((entry, directory_used))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -492,7 +499,29 @@ impl ColumnObjects {
         Ok(ranges)
     }
 
+    #[cfg(test)]
+    pub(crate) fn evict_for_test(&self, id: u64) {
+        cache().lock().unwrap().remove(&self.path(id));
+    }
+
     pub(crate) fn read(&self, range: &ObjectRange, budget: usize) -> io::Result<Vec<u8>> {
+        self.read_impl(range, budget, false).map(|(bytes, _)| bytes)
+    }
+
+    pub(crate) fn read_accounted(
+        &self,
+        range: &ObjectRange,
+        budget: usize,
+    ) -> io::Result<(Vec<u8>, usize)> {
+        self.read_impl(range, budget, true)
+    }
+
+    fn read_impl(
+        &self,
+        range: &ObjectRange,
+        budget: usize,
+        accounted: bool,
+    ) -> io::Result<(Vec<u8>, usize)> {
         let len = usize::try_from(range.len).map_err(|_| input("range length overflow"))?;
         if len > budget {
             return Err(input("column exceeds budget"));
@@ -508,7 +537,12 @@ impl ColumnObjects {
         if entry_offset < HEADER {
             return Err(invalid("range before object data"));
         }
-        let object = cached_object(&self.path(range.object_id), range.object_id)?;
+        let directory_budget = if accounted { budget - len } else { usize::MAX };
+        let (object, directory_used) = cached_object(
+            &self.path(range.object_id),
+            range.object_id,
+            directory_budget,
+        )?;
         if end > object.identity.len {
             return Err(invalid("invalid object range"));
         }
@@ -573,7 +607,7 @@ impl ColumnObjects {
             return Err(invalid("column checksum mismatch"));
         }
         mcol(&bytes, budget, false)?;
-        Ok(bytes)
+        Ok((bytes, directory_used))
     }
 }
 
@@ -725,6 +759,29 @@ mod tests {
     }
 
     #[test]
+    fn uncached_directory_is_charged_before_allocation() {
+        let dir = TestDir::new();
+        let objects = ColumnObjects::open(&dir.0).unwrap();
+        let payload = encoded(42);
+        let range = objects
+            .persist(1, &[(1, 2, &payload)], 4096)
+            .unwrap()
+            .remove(0);
+        let cost = DIRECTORY_ENTRY as usize + 64;
+        let error = objects
+            .read_accounted(&range, payload.len() + cost - 1)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("exceeds budget"));
+        let (actual, used) = objects
+            .read_accounted(&range, payload.len() + cost)
+            .unwrap();
+        assert_eq!(actual, payload);
+        assert_eq!(used, cost);
+        assert_eq!(objects.read_accounted(&range, payload.len()).unwrap().1, 0);
+    }
+
+    #[test]
     fn validates_ranges_corruption_and_budget() {
         let dir = TestDir::new();
         let objects = ColumnObjects::open(&dir.0).unwrap();
@@ -855,8 +912,8 @@ mod tests {
             .persist(1, &[(1, 2, &payload)], 4096)
             .unwrap()
             .remove(0);
-        let first = cached_object(&objects.path(1), 1).unwrap();
-        let second = cached_object(&objects.path(1), 1).unwrap();
+        let first = cached_object(&objects.path(1), 1, usize::MAX).unwrap().0;
+        let second = cached_object(&objects.path(1), 1, usize::MAX).unwrap().0;
         assert!(Arc::ptr_eq(&first, &second));
         let workers: Vec<_> = (0..8)
             .map(|_| {
@@ -923,7 +980,9 @@ mod tests {
             .unwrap()
             .remove(0);
         assert_eq!(objects.read(&range, 4096).unwrap(), payload);
-        let held = cached_object(&objects.path(777), 777).unwrap();
+        let held = cached_object(&objects.path(777), 777, usize::MAX)
+            .unwrap()
+            .0;
         assert!(
             cache()
                 .lock()

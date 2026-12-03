@@ -409,7 +409,17 @@ fn position_before_at(
                     }
                 })?
                 .ok_or_else(|| invalid("missing position before"))?;
-            **used += key.len() + value.len();
+            let charge = key
+                .len()
+                .saturating_add(value.len().saturating_mul(2))
+                .saturating_add(64);
+            if charge > budget.saturating_sub(**used) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
+                ));
+            }
+            **used += charge;
             value
         } else {
             view.snapshot()
@@ -487,7 +497,17 @@ pub(crate) fn for_each_hot_at(
                 }
             })?
             .ok_or_else(|| invalid("missing row position"))?;
-        *used += key.len() + value.len();
+        let charge = key
+            .len()
+            .saturating_add(value.len().saturating_mul(2))
+            .saturating_add(64);
+        if charge > max_bytes.saturating_sub(*used) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
+            ));
+        }
+        *used += charge;
         {
             let suffix = &key[prefix.len()..];
             if suffix.len() != 16 {
@@ -5466,7 +5486,10 @@ mod tests {
             assert!(current_generation > middle_generation);
             assert_eq!(
                 position_at(&view, 1, 2, 5, hot5, current_generation).unwrap(),
-                Some(position(&view, 1, 2, 5, hot5).unwrap())
+                Some(Position::Block {
+                    block: 52,
+                    offset: 1
+                })
             );
             assert_eq!(
                 read_version_projected_named(&view, 1, 2, 78, 5, Some(hot5), 65536, None).unwrap(),
@@ -5578,6 +5601,76 @@ mod tests {
                 1037
             );
             assert_eq!(check_budget(1, &cancel, None).unwrap_err().code, 1037);
+            // Find the exact historical-input threshold at which the first cold
+            // block is reached, then leave only its row scratch, not a column.
+            let reaches_cold = |budget: usize| {
+                let reached = std::cell::Cell::new(false);
+                let result = read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, true],
+                            predicate_columns: &[false, false],
+                            inputs: &inputs,
+                            budget,
+                            cancel: &cancel,
+                        },
+                        private: &[],
+                        target: None,
+                    },
+                    None,
+                    |_| {
+                        reached.set(true);
+                        Ok(true)
+                    },
+                    |_| Ok(true),
+                    |_, _| Ok(true),
+                    usize::MAX,
+                    &mut |_, _| Ok(true),
+                );
+                (reached.get(), result)
+            };
+            let (mut low, mut high) = (0, 16 * 1024 * 1024);
+            assert!(reaches_cold(high).0);
+            while low + 1 < high {
+                let mid = low + (high - low) / 2;
+                if reaches_cold(mid).0 {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            let scratch = std::mem::size_of::<read::BaseVersion>()
+                + 2 * std::mem::size_of::<u32>()
+                + std::mem::size_of::<read::RowIdentity>();
+            let (reached, result) = reaches_cold(high + scratch);
+            assert!(reached);
+            let error = result.unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert_eq!(error.message, "column scan budget exceeded");
+            // With all objects warm, find the smallest successful history scan.
+            // Evicting the pinned cold block must make that same budget fail.
+            assert!(check_budget(16 * 1024 * 1024, &cancel, None).is_ok());
+            let (mut low, mut high) = (0, 16 * 1024 * 1024);
+            while low + 1 < high {
+                let mid = low + (high - low) / 2;
+                if check_budget(mid, &cancel, None).is_ok() {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            assert!(check_budget(high, &cancel, None).is_ok());
+            let objects = super::super::column_objects::ColumnObjects::open(
+                view.snapshot().column_object_root().unwrap(),
+            )
+            .unwrap();
+            objects.evict_for_test(21);
+            assert_eq!(check_budget(high, &cancel, None).unwrap_err().code, 1037);
             for (target, accepts) in [(1, false), (1, true), (5, false), (5, true)] {
                 let stop = AtomicBool::new(false);
                 let mut called = 0;

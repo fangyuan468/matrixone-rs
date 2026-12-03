@@ -1334,7 +1334,11 @@ fn scan_rows_impl(
                     .filter_map(|(cell, required)| required.then_some(cell)),
             )?;
             if batch.rows() != 0 && batch_used.saturating_add(row_used) > *target_bytes {
-                if !emit(batch, &identities)? {
+                let keep_going = emit(batch, &identities)?;
+                check_cancel(cancel)?;
+                if !keep_going
+                    || stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+                {
                     return Ok(trace);
                 }
                 identities.clear();
@@ -1412,7 +1416,11 @@ fn scan_rows_impl(
                     .filter_map(|(cell, required)| required.then_some(cell)),
             )?;
             if batch.rows() != 0 && batch_used.saturating_add(row_used) > *target_bytes {
-                if !emit(batch, &identities)? {
+                let keep_going = emit(batch, &identities)?;
+                check_cancel(cancel)?;
+                if !keep_going
+                    || stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+                {
                     return Ok(trace);
                 }
                 identities.clear();
@@ -1465,6 +1473,10 @@ fn scan_rows_impl(
     }
     if batch.rows() != 0 {
         emit(batch, &identities)?;
+        check_cancel(cancel)?;
+        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            return Ok(trace);
+        }
     }
     Ok(trace)
 }
@@ -6070,6 +6082,86 @@ mod authoritative_tests {
                     row: Some(vec![Cell::Int(99), Cell::Int(991)]),
                 },
             ];
+            // A callback can stop a scan while the next oversized row is pending.
+            for private_mode in [false, true] {
+                for cancel_mode in [false, true] {
+                    let cancel = AtomicBool::new(false);
+                    let stop = AtomicBool::new(false);
+                    let small = vec![Cell::Int(1), Cell::Int(10)];
+                    let large = vec![Cell::Text("x".repeat(4096)), Cell::Int(20)];
+                    let mut bounded_inputs = ScanInputs::default();
+                    let mut private_rows = Vec::new();
+                    if private_mode {
+                        private_rows.push(PrivateRow {
+                            row_id: 100,
+                            begin_seq: None,
+                            row: Some(small),
+                        });
+                        private_rows.push(PrivateRow {
+                            row_id: 101,
+                            begin_seq: None,
+                            row: Some(large),
+                        });
+                    } else {
+                        bounded_inputs.deltas.push(DeltaRow {
+                            row_id: 100,
+                            begin_seq: a,
+                            row: Some(small),
+                        });
+                        bounded_inputs.deltas.push(DeltaRow {
+                            row_id: 101,
+                            begin_seq: a,
+                            row: Some(large),
+                        });
+                    }
+                    let mut emits = 0;
+                    let mut wide_calls = 0;
+                    let result = scan_rows_impl(
+                        &view,
+                        1,
+                        2,
+                        ScanRowsRequest {
+                            scan: ScanRequest {
+                                schema: &schema,
+                                projection: &[true, true],
+                                predicate_columns: &[false, false],
+                                inputs: &bounded_inputs,
+                                budget: 1_000_000,
+                                cancel: &cancel,
+                            },
+                            private: &private_rows,
+                            target: None,
+                        },
+                        |_| Ok(false),
+                        |_| Ok(true),
+                        |_, _| {
+                            emits += 1;
+                            if cancel_mode {
+                                cancel.store(true, std::sync::atomic::Ordering::Release);
+                            } else {
+                                stop.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                            Ok(true)
+                        },
+                        None,
+                        None,
+                        Some(&stop),
+                        None,
+                        None,
+                        Some((512, &mut |_, _| {
+                            wide_calls += 1;
+                            Ok(true)
+                        })),
+                    );
+                    if cancel_mode {
+                        assert_eq!(result.unwrap_err().code, 1317);
+                    } else {
+                        assert!(result.is_ok());
+                    }
+                    assert_eq!(emits, 1);
+                    assert_eq!(wide_calls, 0);
+                }
+            }
             let run =
                 |v: &mvcc::ReadView<'_>, private: &[PrivateRow], target, filter: i64, budget| {
                     let inputs = layout::scan_inputs(v, 1, 2, 100, 1_000_000).unwrap();
