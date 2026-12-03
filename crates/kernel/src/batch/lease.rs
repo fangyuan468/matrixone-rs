@@ -24,7 +24,7 @@ impl Budget {
     pub(crate) fn remaining(&self) -> usize {
         self.limit.saturating_sub(self.used())
     }
-    pub(super) fn same_as(&self, other: &Self) -> bool {
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.used, &other.used)
     }
     pub(crate) fn reserve(&self, bytes: usize) -> Result<Reservation> {

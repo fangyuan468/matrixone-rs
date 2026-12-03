@@ -3,6 +3,9 @@ use crate::batch::{
 };
 use crate::types::{Cell, Field, Kind, Schema};
 
+mod aggregate;
+mod expression;
+
 #[derive(Debug, PartialEq)]
 enum Flow {
     Continue,

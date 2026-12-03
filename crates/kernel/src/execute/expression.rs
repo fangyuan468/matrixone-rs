@@ -1,0 +1,647 @@
+//! Fixed-domain expressions for the test-only vector execution prototype.
+use crate::batch::{
+    BatchValue, ChunkVector, DataBatch, DataChunk, SelectionVector, SlotId, TypedScalar,
+    lease::Budget,
+};
+use crate::decimal::{ArithmeticInput, ArithmeticPlan};
+use crate::types::{Cell, Error, Kind, Result, bad};
+use sqlparser::ast::{BinaryOperator, Expr};
+use std::cmp::Ordering;
+
+pub(super) struct ExprScratch {
+    budget: Budget,
+}
+impl ExprScratch {
+    pub(super) fn new(budget: &Budget) -> Self {
+        Self {
+            budget: budget.clone(),
+        }
+    }
+    fn check(&self, chunk: &DataChunk) -> Result<()> {
+        if !self.budget.same_as(chunk.budget()) {
+            return Err(bad("expression budget mismatch"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) enum BoundExpr {
+    Slot {
+        slot: SlotId,
+        kind: Kind,
+    },
+    Const(TypedScalar),
+    Multiply {
+        left: Box<Self>,
+        right: Box<Self>,
+        left_expr: Box<Expr>,
+        right_expr: Box<Expr>,
+        left_kind: Kind,
+        right_kind: Kind,
+        plan: ArithmeticPlan,
+    },
+}
+impl BoundExpr {
+    fn depth(&self, depth: usize) -> Result<usize> {
+        if depth > 16 {
+            return Err(Error::unsupported(
+                "expression nesting exceeds fixed domain",
+            ));
+        }
+        match self {
+            Self::Multiply { left, right, .. } => {
+                Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
+            }
+            _ => Ok(depth),
+        }
+    }
+    fn bounded(value: BatchValue<'_>, kind: &Kind) -> Result<Cell> {
+        let valid = match (value, kind) {
+            (BatchValue::Null, _) => true,
+            (BatchValue::Decimal(_), Kind::Decimal(..)) => true,
+            (BatchValue::DecimalText(s), Kind::Decimal(..)) => {
+                s.len() <= 128 && !s.contains(['e', 'E'])
+            }
+            (BatchValue::Date(s), Kind::Date) => s.len() <= 32,
+            (BatchValue::DateDays(_), Kind::Date) => true,
+            _ => false,
+        };
+        if !valid {
+            return Err(Error::unsupported("expression value outside fixed domain"));
+        }
+        Ok(value.into_cell())
+    }
+    fn kind(&self) -> &Kind {
+        match self {
+            Self::Slot { kind, .. } => kind,
+            Self::Const(v) => v.kind(),
+            Self::Multiply { plan, .. } => plan.result(),
+        }
+    }
+    fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Cell> {
+        let value = match self {
+            Self::Slot { slot, kind } => Self::bounded(
+                chunk
+                    .columns()
+                    .get(slot.0 as usize)
+                    .ok_or_else(|| bad("invalid slot"))?
+                    .value(physical)?,
+                kind,
+            )?,
+            Self::Const(v) => Self::bounded(BatchValue::from_cell(v.value()), v.kind())?,
+            Self::Multiply {
+                left,
+                right,
+                left_expr,
+                right_expr,
+                left_kind,
+                right_kind,
+                plan,
+            } => {
+                let a = left.row(chunk, physical)?;
+                let b = right.row(chunk, physical)?;
+                crate::decimal::arithmetic(
+                    &BinaryOperator::Multiply,
+                    ArithmeticInput {
+                        expr: left_expr,
+                        kind: left_kind,
+                        value: a,
+                    },
+                    ArithmeticInput {
+                        expr: right_expr,
+                        kind: right_kind,
+                        value: b,
+                    },
+                    plan.result(),
+                    true,
+                    Some(plan),
+                    |_, _, _| Err(Error::unsupported("floating multiplication")),
+                )?
+            }
+        };
+        match &value {
+            Cell::Null => {}
+            Cell::Decimal(s)
+                if matches!(self.kind(), Kind::Decimal(..))
+                    && s.len() <= 128
+                    && !s.contains(['e', 'E']) => {}
+            Cell::Date(s) if *self.kind() == Kind::Date && s.len() <= 32 => {}
+            _ => return Err(Error::unsupported("expression value outside fixed domain")),
+        }
+        Ok(value)
+    }
+    /// Output uses the input physical row domain. Only selected positions are evaluated.
+    pub(super) fn eval(&self, chunk: &DataChunk, scratch: &mut ExprScratch) -> Result<ChunkVector> {
+        scratch.check(chunk)?;
+        let len = chunk.physical_len() as usize;
+        let temporary = self
+            .depth(1)?
+            .checked_mul(16384)
+            .ok_or_else(|| Error::resource("expression budget overflow"))?;
+        let bytes = len
+            .checked_mul(512)
+            .and_then(|n| n.checked_add(temporary))
+            .ok_or_else(|| Error::resource("expression budget overflow"))?;
+        let ticket = scratch.budget.reserve(bytes)?;
+        let mut values = vec![Cell::Null; len];
+        for i in 0..chunk.selected().len() {
+            let row = chunk.selected().get(i)? as usize;
+            values[row] = self.row(chunk, row)?;
+        }
+        let mut out = DataBatch::new_empty(&super::schema(vec![self.kind().clone()]), None)?;
+        for value in &values {
+            out.push_projected_value(0, value)?;
+            out.finish_projected_row();
+        }
+        drop(values);
+        ChunkVector::from_batch(out, ticket)
+    }
+}
+
+pub(super) enum BoundPredicate {
+    Compare {
+        left: Box<BoundExpr>,
+        op: BinaryOperator,
+        right: Box<BoundExpr>,
+    },
+    And(Box<Self>, Box<Self>),
+}
+impl BoundPredicate {
+    fn depth(&self, depth: usize) -> Result<usize> {
+        if depth > 16 {
+            return Err(Error::unsupported("predicate nesting exceeds fixed domain"));
+        }
+        match self {
+            Self::Compare { left, right, .. } => {
+                Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
+            }
+            Self::And(left, right) => Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?)),
+        }
+    }
+    fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Option<bool>> {
+        match self {
+            Self::Compare { left, op, right } => {
+                if !matches!(
+                    (left.kind(), right.kind()),
+                    (Kind::Date, Kind::Date) | (Kind::Decimal(..), Kind::Decimal(..))
+                ) {
+                    return Err(Error::unsupported("comparison outside fixed domain"));
+                }
+                let a = left.row(chunk, physical)?;
+                let b = right.row(chunk, physical)?;
+                if a == Cell::Null || b == Cell::Null {
+                    return Ok(None);
+                }
+                let order = crate::expr::compare(&a, &b)?;
+                Ok(Some(match op {
+                    BinaryOperator::Eq => order == Ordering::Equal,
+                    BinaryOperator::NotEq => order != Ordering::Equal,
+                    BinaryOperator::Lt => order == Ordering::Less,
+                    BinaryOperator::LtEq => order != Ordering::Greater,
+                    BinaryOperator::Gt => order == Ordering::Greater,
+                    BinaryOperator::GtEq => order != Ordering::Less,
+                    _ => return Err(Error::unsupported("comparison operator")),
+                }))
+            }
+            Self::And(left, right) => {
+                // The scalar owner evaluates every AND operand, including after FALSE.
+                let a = left.row(chunk, physical)?;
+                let b = right.row(chunk, physical)?;
+                Ok(if a == Some(false) || b == Some(false) {
+                    Some(false)
+                } else if a.is_none() || b.is_none() {
+                    None
+                } else {
+                    Some(true)
+                })
+            }
+        }
+    }
+    /// Returns indices in the logical domain expected by DataChunk::select.
+    pub(super) fn select(
+        &self,
+        chunk: &DataChunk,
+        scratch: &mut ExprScratch,
+    ) -> Result<SelectionVector> {
+        scratch.check(chunk)?;
+        let count = chunk.selected().len();
+        let temporary = self
+            .depth(1)?
+            .checked_mul(16384)
+            .ok_or_else(|| Error::resource("predicate budget overflow"))?;
+        let bytes = count
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(temporary))
+            .ok_or_else(|| Error::resource("predicate budget overflow"))?;
+        let _scratch = scratch.budget.reserve(bytes)?;
+        let mut rows = Vec::with_capacity(count);
+        for i in 0..count {
+            if self.row(chunk, chunk.selected().get(i)? as usize)? == Some(true) {
+                rows.push(u32::try_from(i).map_err(|_| bad("selection too large"))?);
+            }
+        }
+        SelectionVector::from_indices(&scratch.budget, &rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execute::chunk;
+    use sqlparser::ast::Ident;
+
+    fn slot(i: u16, kind: Kind) -> BoundExpr {
+        BoundExpr::Slot {
+            slot: SlotId(i),
+            kind,
+        }
+    }
+    fn constant(kind: Kind, value: Cell) -> BoundExpr {
+        BoundExpr::Const(TypedScalar::new(kind, value).unwrap())
+    }
+    fn cmp(left: BoundExpr, op: BinaryOperator, right: BoundExpr) -> BoundPredicate {
+        BoundPredicate::Compare {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        }
+    }
+    fn multiply() -> BoundExpr {
+        let kind = Kind::Decimal(10, 2);
+        let left_expr = Expr::Identifier(Ident::new("a"));
+        let right_expr = Expr::Identifier(Ident::new("b"));
+        let plan = crate::decimal::arithmetic_plan(
+            &BinaryOperator::Multiply,
+            &left_expr,
+            &kind,
+            &right_expr,
+            &kind,
+        )
+        .unwrap()
+        .unwrap();
+        BoundExpr::Multiply {
+            left: Box::new(slot(0, kind.clone())),
+            right: Box::new(slot(1, kind.clone())),
+            left_expr: Box::new(left_expr),
+            right_expr: Box::new(right_expr),
+            left_kind: kind.clone(),
+            right_kind: kind,
+            plan,
+        }
+    }
+    fn d(s: &str) -> Cell {
+        Cell::Decimal(s.into())
+    }
+    #[test]
+    fn w4_p1b2_expression_multiply_selection_and_budget() {
+        let budget = Budget::new(1_000_000);
+        let kind = Kind::Decimal(10, 2);
+        let mut c = chunk(
+            &[
+                vec![d("1.25"), d("2.00")],
+                vec![Cell::Null, d("3.00")],
+                vec![d("-4.00"), d("0.50")],
+            ],
+            vec![kind.clone(), kind],
+            &budget,
+        );
+        c.select(SelectionVector::from_indices(&budget, &[2, 0, 2, 1]).unwrap())
+            .unwrap();
+        let mut scratch = ExprScratch::new(&budget);
+        let expr = multiply();
+        let out = expr.eval(&c, &mut scratch).unwrap();
+        for (logical, expected) in [d("-2.0000"), d("2.5000"), d("-2.0000"), Cell::Null]
+            .iter()
+            .enumerate()
+        {
+            let physical = c.selected().get(logical).unwrap() as usize;
+            assert_eq!(&out.value(physical).unwrap().into_cell(), expected);
+        }
+        drop(out);
+        let other = Budget::new(10);
+        assert!(expr.eval(&c, &mut ExprScratch::new(&other)).is_err());
+        drop(c);
+        assert_eq!(budget.used(), 0);
+    }
+    #[test]
+    fn w4_p1b2_predicate_sparse_unknown_and_date_boundary() {
+        let budget = Budget::new(1_000_000);
+        let date = |s: &str| Cell::Date(s.into());
+        let mut c = chunk(
+            &[
+                vec![date("1994-01-01"), d("0.06")],
+                vec![date("1995-01-01"), d("0.06")],
+                vec![Cell::Null, d("0.06")],
+                vec![date("1994-12-31"), d("0.08")],
+            ],
+            vec![Kind::Date, Kind::Decimal(10, 2)],
+            &budget,
+        );
+        c.select(SelectionVector::from_indices(&budget, &[3, 0, 2, 0, 1]).unwrap())
+            .unwrap();
+        let predicate = BoundPredicate::And(
+            Box::new(cmp(
+                slot(0, Kind::Date),
+                BinaryOperator::Lt,
+                constant(Kind::Date, date("1995-01-01")),
+            )),
+            Box::new(cmp(
+                slot(1, Kind::Decimal(10, 2)),
+                BinaryOperator::LtEq,
+                constant(Kind::Decimal(10, 2), d("0.07")),
+            )),
+        );
+        let selected = predicate
+            .select(&c, &mut ExprScratch::new(&budget))
+            .unwrap();
+        assert_eq!(
+            (0..selected.len())
+                .map(|i| selected.get(i).unwrap())
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        c.select(selected).unwrap();
+        assert_eq!(
+            c.value(SlotId(0), 0).unwrap().into_cell(),
+            date("1994-01-01")
+        );
+        assert_eq!(
+            c.value(SlotId(0), 1).unwrap().into_cell(),
+            date("1994-01-01")
+        );
+    }
+    #[test]
+    fn w4_p1b2_and_evaluates_failing_later_operand() {
+        let budget = Budget::new(100_000);
+        let c = chunk(&[vec![d("1")]], vec![Kind::Decimal(10, 0)], &budget);
+        let false_pred = cmp(
+            slot(0, Kind::Decimal(10, 0)),
+            BinaryOperator::Lt,
+            constant(Kind::Decimal(10, 0), d("0")),
+        );
+        let failing = cmp(
+            slot(1, Kind::Decimal(10, 0)),
+            BinaryOperator::Eq,
+            constant(Kind::Decimal(10, 0), d("0")),
+        );
+        assert!(
+            BoundPredicate::And(Box::new(false_pred), Box::new(failing))
+                .select(&c, &mut ExprScratch::new(&budget))
+                .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod differential_tests {
+    use super::*;
+    use crate::execute::{chunk, schema};
+    use sqlparser::ast::Ident;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn w4_p1b2_scalar_date_multiply_and_lazy_differential() {
+        let cancel = AtomicBool::new(false);
+        let patterns = crate::like::Patterns::default();
+        let regexps = crate::regexp::Patterns::default();
+        let zone = crate::time_zone::TimeZone::utc();
+        let context = crate::context::EvalContext {
+            database: "default",
+            current_role: "moadmin",
+            tenant: 0,
+            last_insert_id: 0,
+            autocommit: true,
+            transaction_isolation: "REPEATABLE-READ",
+            transaction_read_only: false,
+            sql_mode: "",
+            character_set_results: "utf8mb4",
+            auto_increment_offset: 1,
+            lock_wait_timeout: 1,
+            privilege_cache_enabled: false,
+            privilege_cache_global: false,
+            remap_hint: false,
+            protected_databases: "",
+            protected_databases_global: "",
+            query_results: None,
+            view_security_invoker: false,
+            time_zone: &zone,
+            block_encryption_mode: "",
+            fulltext_relevancy_algorithm: "",
+            fulltext_bloom_filter_pushdown: false,
+            ivf_probe_limit: 0,
+            ivf_preload_entries: false,
+            fulltext: None,
+            fulltext_filter: false,
+            user_variables: None,
+            statement_time: std::time::SystemTime::UNIX_EPOCH,
+            password_policy: Default::default(),
+            division_by_zero_is_error: false,
+            cancel: &cancel,
+            like_patterns: &patterns,
+            regexp_patterns: &regexps,
+            subqueries: None,
+            candidate_primary_in: None,
+            outer: None,
+            scope_columns: None,
+            exists_only: false,
+            evaluation_cache: None,
+            validate_in_range_constants: crate::expr::validate_in_range_constants,
+            spill_budget: None,
+            join_reorder_forbidden: false,
+        };
+        let budget = Budget::new(1_000_000);
+        let kinds = vec![
+            Kind::Decimal(10, 2),
+            Kind::Decimal(10, 2),
+            Kind::Date,
+            Kind::Date,
+        ];
+        let mut schema = schema(kinds.clone());
+        for (field, name) in schema.fields.iter_mut().zip(["a", "b", "day", "boundary"]) {
+            field.name = name.into();
+        }
+        let id = |s: &str| Expr::Identifier(Ident::new(s));
+        let binary = |a: Expr, op, b: Expr| Expr::BinaryOp {
+            left: Box::new(a),
+            op,
+            right: Box::new(b),
+        };
+        let multiply = binary(id("a"), BinaryOperator::Multiply, id("b"));
+        let date = binary(id("day"), BinaryOperator::Lt, id("boundary"));
+        let plan = crate::decimal::arithmetic_plan(
+            &BinaryOperator::Multiply,
+            &id("a"),
+            &kinds[0],
+            &id("b"),
+            &kinds[1],
+        )
+        .unwrap()
+        .unwrap();
+        let bound = BoundExpr::Multiply {
+            left: Box::new(BoundExpr::Slot {
+                slot: SlotId(0),
+                kind: kinds[0].clone(),
+            }),
+            right: Box::new(BoundExpr::Slot {
+                slot: SlotId(1),
+                kind: kinds[1].clone(),
+            }),
+            left_expr: Box::new(id("a")),
+            right_expr: Box::new(id("b")),
+            left_kind: kinds[0].clone(),
+            right_kind: kinds[1].clone(),
+            plan,
+        };
+        let pred = BoundPredicate::Compare {
+            left: Box::new(BoundExpr::Slot {
+                slot: SlotId(2),
+                kind: Kind::Date,
+            }),
+            op: BinaryOperator::Lt,
+            right: Box::new(BoundExpr::Slot {
+                slot: SlotId(3),
+                kind: Kind::Date,
+            }),
+        };
+        for day in ["0000-01-01", "1994-12-31", "1995-01-01", "9999-12-31"] {
+            let row = vec![
+                Cell::Decimal("-123.45".into()),
+                Cell::Decimal("0.06".into()),
+                Cell::Date(day.into()),
+                Cell::Date("1995-01-01".into()),
+            ];
+            let c = chunk(std::slice::from_ref(&row), kinds.clone(), &budget);
+            let actual = bound
+                .eval(&c, &mut ExprScratch::new(&budget))
+                .unwrap()
+                .value(0)
+                .unwrap()
+                .into_cell();
+            assert_eq!(
+                actual,
+                crate::expr::eval(&multiply, Some(&schema), &row, context).unwrap()
+            );
+            let result = pred.row(&c, 0).unwrap();
+            assert_eq!(
+                result,
+                crate::expr::truth(crate::expr::eval(&date, Some(&schema), &row, context).unwrap())
+                    .unwrap()
+            );
+        }
+        // An AND false left operand does not suppress an error in the scalar owner.
+        let invalid = binary(id("day"), BinaryOperator::Lt, id("missing"));
+        let both = binary(date, BinaryOperator::And, invalid);
+        let row = vec![
+            Cell::Null,
+            Cell::Null,
+            Cell::Date("1995-01-01".into()),
+            Cell::Date("1995-01-01".into()),
+        ];
+        assert!(crate::expr::eval(&both, Some(&schema), &row, context).is_err());
+        let wide = Kind::Decimal(38, 0);
+        let mut wide_schema = schema.clone();
+        wide_schema.fields[0].kind = wide.clone();
+        wide_schema.fields[1].kind = wide.clone();
+        let plan = crate::decimal::arithmetic_plan(
+            &BinaryOperator::Multiply,
+            &id("a"),
+            &wide,
+            &id("b"),
+            &wide,
+        )
+        .unwrap()
+        .unwrap();
+        let bound = BoundExpr::Multiply {
+            left: Box::new(BoundExpr::Slot {
+                slot: SlotId(0),
+                kind: wide.clone(),
+            }),
+            right: Box::new(BoundExpr::Slot {
+                slot: SlotId(1),
+                kind: wide.clone(),
+            }),
+            left_expr: Box::new(id("a")),
+            right_expr: Box::new(id("b")),
+            left_kind: wide.clone(),
+            right_kind: wide.clone(),
+            plan,
+        };
+        let row = vec![
+            Cell::Decimal("9".repeat(38)),
+            Cell::Decimal("2".into()),
+            Cell::Null,
+            Cell::Null,
+        ];
+        let c = chunk(
+            std::slice::from_ref(&row),
+            vec![wide.clone(), wide, Kind::Date, Kind::Date],
+            &budget,
+        );
+        let actual = match bound.eval(&c, &mut ExprScratch::new(&budget)) {
+            Ok(_) => panic!("expected overflow"),
+            Err(err) => err,
+        };
+        let expected = crate::expr::eval(&multiply, Some(&wide_schema), &row, context).unwrap_err();
+        assert_eq!((actual.code, actual.state), (expected.code, expected.state));
+    }
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::*;
+    use crate::execute::chunk;
+
+    #[test]
+    fn w4_p1b2_dictionary_repetition_and_domain_rejection() {
+        let budget = Budget::new(1_000_000);
+        let source = chunk(
+            &[
+                vec![Cell::Decimal("1.00".into())],
+                vec![Cell::Null],
+                vec![Cell::Decimal("3.00".into())],
+            ],
+            vec![Kind::Decimal(10, 2)],
+            &budget,
+        );
+        let ChunkVector::Flat(child) = &source.columns()[0] else {
+            panic!()
+        };
+        let dictionary = ChunkVector::Dict {
+            child: child.clone(),
+            indices: SelectionVector::from_indices(&budget, &[2, 1, 0, 2]).unwrap(),
+        };
+        let mut c = DataChunk::new(vec![dictionary], 4, budget.clone()).unwrap();
+        c.select(SelectionVector::from_indices(&budget, &[3, 1, 0, 3]).unwrap())
+            .unwrap();
+        let value = BoundExpr::Slot {
+            slot: SlotId(0),
+            kind: Kind::Decimal(10, 2),
+        };
+        let output = value.eval(&c, &mut ExprScratch::new(&budget)).unwrap();
+        for (i, expected) in [Some("3.00"), None, Some("3.00"), Some("3.00")]
+            .into_iter()
+            .enumerate()
+        {
+            let actual = output
+                .value(c.selected().get(i).unwrap() as usize)
+                .unwrap()
+                .into_cell();
+            assert_eq!(
+                actual,
+                expected.map_or(Cell::Null, |s| Cell::Decimal(s.into()))
+            );
+        }
+        let unsupported = BoundExpr::Const(
+            TypedScalar::new(Kind::Decimal(65, 0), Cell::Decimal("1e999".into())).unwrap(),
+        );
+        assert!(
+            unsupported
+                .eval(&c, &mut ExprScratch::new(&budget))
+                .is_err()
+        );
+        drop(output);
+        drop(c);
+        drop(source);
+        assert_eq!(budget.used(), 0);
+    }
+}

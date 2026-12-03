@@ -226,6 +226,11 @@ fn numeric_result(operation: Operation, kind: &Kind) -> Kind {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn decimal_sum_result(kind: &Kind) -> Kind {
+    numeric_result(Operation::Sum, kind)
+}
+
 pub(crate) struct Plan {
     groups: Vec<Expr>,
     aggregates: Vec<Aggregate>,
@@ -731,7 +736,7 @@ fn charge(bytes: &mut usize, amount: usize) -> Result<()> {
     Ok(())
 }
 
-fn numeric_add(kind: &Kind, slot: &Cell, value: &Cell) -> Result<Cell> {
+pub(crate) fn numeric_add(kind: &Kind, slot: &Cell, value: &Cell) -> Result<Cell> {
     let overflow = || Error::new(1264, "22003", "numeric aggregate overflow");
     match kind {
         Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32 => {

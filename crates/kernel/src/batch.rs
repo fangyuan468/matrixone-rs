@@ -2199,6 +2199,7 @@ impl SelectionVector {
 pub(crate) struct TypedScalar {
     kind: Kind,
     value: Cell,
+    _reservation: Option<lease::Reservation>,
 }
 #[cfg(test)]
 impl TypedScalar {
@@ -2222,10 +2223,21 @@ impl TypedScalar {
         if !valid {
             return Err(bad("scalar type mismatch"));
         }
-        Ok(Self { kind, value })
+        Ok(Self {
+            kind,
+            value,
+            _reservation: None,
+        })
     }
     pub(crate) fn kind(&self) -> &Kind {
         &self.kind
+    }
+    pub(crate) fn value(&self) -> &Cell {
+        &self.value
+    }
+    pub(crate) fn with_reservation(mut self, reservation: lease::Reservation) -> Self {
+        self._reservation = Some(reservation);
+        self
     }
 }
 #[cfg(test)]
@@ -2239,6 +2251,16 @@ pub(crate) enum ChunkVector {
 }
 #[cfg(test)]
 impl ChunkVector {
+    pub(crate) fn from_batch(batch: DataBatch, ticket: lease::Reservation) -> Result<Self> {
+        let mut charged = lease::FlatLease::from_batch(lease::Owner {
+            batch,
+            _ticket: ticket,
+        })?;
+        if charged.columns.len() != 1 {
+            return Err(bad("expected one output column"));
+        }
+        Ok(charged.columns.remove(0))
+    }
     pub(crate) fn value(&self, row: usize) -> Result<BatchValue<'_>> {
         match self {
             Self::Flat(v) => v.value(row),
@@ -2317,6 +2339,9 @@ impl DataChunk {
     }
     pub(crate) fn selected(&self) -> &SelectionVector {
         &self.selected
+    }
+    pub(crate) fn budget(&self) -> &lease::Budget {
+        &self.budget
     }
     pub(crate) fn from_batch(batch: DataBatch, ticket: lease::Reservation) -> Result<Self> {
         let owner = lease::Owner {
