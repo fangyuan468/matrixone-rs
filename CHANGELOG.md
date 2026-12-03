@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-03 — RESTORE 服务强杀测试入口
+
+- Added：默认关闭的 `restore-crash-test` native feature 提供四个 RESTORE 确定性阻塞点；`make restore-wire-crash` 使用隔离目录和 loopback 端口运行四级恢复强杀矩阵，普通 `make check` 编译该 feature 但不注入。
+- Validation：格式、库存及本次执行状态见交接报告；真实服务强杀和最终候选 `make check` 须以实际日志为准。
+- Limitations：当前隔离树无 release native 产物，强杀尚未验证；不据此声明持久性通过。错误注入、Unknown 和确定拒绝的对象清理由现有 Rust 测试覆盖，不能替代服务强杀或断电验证。
+
 ### 2026-12-03 — V2 跨范围恢复实施中
 
 - Fixed：旧 V1 账号和集群恢复在目标预检与删除期间通过既有所有者取得列访问许可，支持行布局创建快照后出现列目标的情况；不转换旧快照。

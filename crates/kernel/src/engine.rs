@@ -1454,6 +1454,8 @@ fn commit_restore(
     engine: &Engine,
     staged: Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>,
 ) -> Result<()> {
+    #[cfg(feature = "restore-crash-test")]
+    crate::storage::column_mvcc::restore_crash_checkpoint("after_stage_replace");
     let expected_seq = crate::storage::column_mvcc::Publisher::current_watermark_in(&tx)
         .map_err(storage)?
         .checked_add(1)
@@ -1479,6 +1481,13 @@ fn commit_restore(
         apply_sql_column_rows,
         || stop_on_unknown(engine),
     );
+    #[cfg(feature = "restore-crash-test")]
+    if matches!(
+        outcome,
+        crate::storage::column_mvcc::CommitOutcome::Committed(_)
+    ) {
+        crate::storage::column_mvcc::restore_crash_checkpoint("after_commit");
+    }
     let mut cleanup_error = None;
     for item in staged {
         if let Err(error) = item.finish(&outcome) {

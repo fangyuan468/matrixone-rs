@@ -1221,6 +1221,11 @@ impl<'a> BulkLoader<&'a WriteTransaction> {
     /// Keep the returned guard until the single encompassing commit resolves.
     pub(crate) fn stage_restore(mut self, cancel: &AtomicBool) -> Result<StagedRestoreBlocks> {
         check_cancel(cancel)?;
+        // persist() returned only after the object link and directory fsync.
+        #[cfg(feature = "restore-crash-test")]
+        if !self.objects.ids.is_empty() {
+            super::mvcc::restore_crash_checkpoint("after_object_sync");
+        }
         let blocks = self.staged.len();
         let mut object_bytes = 0usize;
         for id in &self.objects.ids {

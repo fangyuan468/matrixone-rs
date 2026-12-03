@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 experiments = ["dep:rusqlite", "dep:usearch"]
+restore-crash-test = []
 
 [dependencies]
 rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-runtime"] }

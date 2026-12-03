@@ -354,7 +354,13 @@ impl<'a> Publisher<'a> {
             None,
             Some(expected_seq),
             apply,
-            on_unknown,
+            (
+                || {
+                    #[cfg(feature = "restore-crash-test")]
+                    restore_crash_checkpoint("before_commit");
+                },
+                on_unknown,
+            ),
         )
     }
 
@@ -374,7 +380,7 @@ impl<'a> Publisher<'a> {
             root,
             expected_seq,
             apply,
-            on_unknown,
+            (|| {}, on_unknown),
         )
     }
 
@@ -385,7 +391,7 @@ impl<'a> Publisher<'a> {
         root: Option<u64>,
         expected_seq: Option<u64>,
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
-        on_unknown: impl FnOnce(),
+        (before_commit, on_unknown): (impl FnOnce(), impl FnOnce()),
     ) -> CommitOutcome {
         match tx.with_commit_lock(|tx| {
             let seq =
@@ -394,6 +400,7 @@ impl<'a> Publisher<'a> {
                     Ok((seq, true)) => seq,
                     Err(error) => return CommitOutcome::Rejected(error),
                 };
+            before_commit();
             match tx.commit_locked_with_unknown(on_unknown) {
                 Ok(()) => CommitOutcome::Committed(seq),
                 Err(crate::rocks::CommitFailure::Rejected(error)) => CommitOutcome::Rejected(error),
@@ -479,6 +486,18 @@ impl<'a> Publisher<'a> {
         tx.put(WATERMARK, &seq.to_be_bytes())?;
         tx.put(&result_key, &seq.to_be_bytes())?;
         Ok((seq, true))
+    }
+}
+
+// Explicitly instrumented test binaries park the RESTORE worker at this
+// boundary so the test can stop the service before the SQL acknowledgment.
+#[cfg(feature = "restore-crash-test")]
+pub(crate) fn restore_crash_checkpoint(stage: &str) {
+    if std::env::var("MORS_RESTORE_CRASH_STAGE").as_deref() == Ok(stage) {
+        eprintln!("MORS_RESTORE_CRASH operation=RESTORE stage={stage}");
+        loop {
+            std::thread::park();
+        }
     }
 }
 

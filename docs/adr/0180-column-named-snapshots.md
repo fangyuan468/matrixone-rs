@@ -4,6 +4,8 @@
 
 状态：设计中；V2 四级恢复路径已接线，跨范围完整验收和真实 SQL 服务强杀尚未完成。具体范围与限制见下文。
 
+验证入口：`make restore-wire-crash` 显式构建默认关闭的 bridge/kernel `restore-crash-test` feature，运行独立临时目录中的 Go SQL 服务进程强杀矩阵；常规 `make check` 只编译 feature、正常 release 不启用。该入口会替换本树 release 静态库，普通用途须重新执行 `make build`。测试入口的存在不构成强杀通过证据，需在最终候选保留完整日志及退出码。
+
 ## 背景
 
 MO 固定源码 `pkg/frontend/snapshot.go` 和 `pkg/sql/parsers/tree/snapshot.go` 将命名快照绑定到账户、数据库、表或集群的一致时点；`docs/design/data_branch_protect_snapshot.md` 描述了活跃历史引用须阻止对象 GC。ADR 0172 的现有实现复制旧行表，其 `clone_rows` 不读取权威列布局。ADR 0178 的列读取视图绑定同一个 RocksDB 物理快照、水位和目录根；物理快照不能跨重启恢复。仅保存水位和 `RetentionRoot` 不能重建历史目录和已覆盖的元数据，也不能让旧行复制代码看到列数据。

@@ -1,4 +1,4 @@
-.PHONY: build check clean experiments inventory mo-tester mo-regression mo-regression-suite
+.PHONY: build check clean experiments inventory mo-tester mo-regression mo-regression-suite restore-wire-crash
 
 # cgo does not track external static archive/header changes in its Go build cache.
 # Tie both the cgo compile and the final Go link to the archive and header digest.
@@ -21,6 +21,7 @@ check:
 	python3 -m unittest discover -s scripts -p 'test_*.py'
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
+	cargo check --locked -p mors-bridge --features restore-crash-test
 	cargo test --workspace --locked
 	$(MAKE) build
 	native_id=$(NATIVE_ID) && CGO_ENABLED=1 CGO_CFLAGS="$${CGO_CFLAGS:--O2 -g} -DMORS_NATIVE_BUILD_ID=$$native_id" go test -ldflags="-buildid=$$native_id" -race -count=1 $(GO_PACKAGES)
@@ -29,6 +30,12 @@ check:
 
 inventory:
 	python3 scripts/code_inventory.py --write docs/code-size-report.md
+
+# Dedicated isolated native build for the deterministic SQL service kill test.
+# Rebuild normally after this target before using the bridge outside this test.
+restore-wire-crash:
+	cargo build --release --locked -p mors-bridge --features restore-crash-test
+	native_id=$(NATIVE_ID) && MORS_RUN_RESTORE_CRASH=1 CGO_ENABLED=1 CGO_CFLAGS="$${CGO_CFLAGS:--O2 -g} -DMORS_NATIVE_BUILD_ID=$$native_id" go test -ldflags="-buildid=$$native_id" -count=1 -v -run '^TestRocksRestoreWireCrash$$' ./internal/gateway
 
 mo-tester:
 	python3 scripts/prepare_mo_tester.py
