@@ -17,6 +17,25 @@ use std::{
 
 type Result<T> = io::Result<T>;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Coverage {
+    pub(crate) offset: u32,
+    pub(crate) row_id: u64,
+    pub(crate) begin_seq: u64,
+}
+
+pub(crate) struct DeltaRow {
+    pub(crate) row_id: u64,
+    pub(crate) begin_seq: u64,
+    pub(crate) row: Option<Row>,
+}
+
+#[derive(Default)]
+pub(crate) struct ScanInputs {
+    pub(crate) coverage: BTreeMap<u64, Vec<Coverage>>,
+    pub(crate) deltas: Vec<DeltaRow>,
+}
+
 /// A failed durable identity reservation may need reconciliation after reopen.
 #[derive(Debug)]
 pub(crate) struct ReservationFailure(String);
@@ -287,10 +306,106 @@ fn decode_hot(data: &[u8]) -> Result<HotRow> {
         row,
     })
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) enum Position {
-    Hot { key: Vec<u8> },
-    Block { block: u64, offset: u32 },
+pub(crate) use catalog::Position;
+
+#[allow(clippy::too_many_arguments)]
+fn stage_position_move(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    begin_seq: u64,
+    next_gen: u64,
+    previous: Position,
+    next: Position,
+) -> Result<()> {
+    if catalog::has_older_pin_for_version(tx, tenant, table, begin_seq, next_gen)? {
+        let key = format::position_before_key(tenant, table, row_id, begin_seq, next_gen);
+        catalog::put_position_before(tx, key, previous)?;
+    }
+    tx.column_put(
+        format::row_position_key(tenant, table, row_id, begin_seq),
+        encode(&next)?,
+    )
+}
+
+pub(crate) fn position_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    begin_seq: u64,
+    generation: u64,
+) -> Result<Option<Position>> {
+    if let Some(next) = generation.checked_add(1) {
+        let start = format::position_before_key(tenant, table, row_id, begin_seq, next);
+        let prefix = &start[..start.len() - 8];
+        if let Some((key, value)) = view
+            .snapshot()
+            .column_page(prefix, &start, 1)?
+            .next()
+            .transpose()?
+        {
+            return catalog::decode_position_before(&key, &value).map(Some);
+        }
+    }
+    view.snapshot()
+        .column_get(format::row_position_key(tenant, table, row_id, begin_seq))?
+        .map(|bytes| decode(&bytes))
+        .transpose()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn for_each_hot_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    read_seq: u64,
+    generation: u64,
+    max_bytes: usize,
+    mut emit: impl FnMut(HotRow) -> Result<bool>,
+) -> Result<()> {
+    if read_seq > view.read_seq {
+        return Err(invalid("historical sequence exceeds watermark"));
+    }
+    let prefix = format::table_prefix(format::KeyKind::RowPosition, tenant, table);
+    let mut start = prefix.clone();
+    let mut selected = None;
+    loop {
+        let page: Vec<_> = view
+            .snapshot()
+            .column_page(&prefix, &start, 128)?
+            .collect::<Result<_>>()?;
+        if page.is_empty() {
+            break;
+        }
+        for (key, _) in &page {
+            let suffix = &key[prefix.len()..];
+            if suffix.len() != 16 {
+                return Err(invalid("invalid row position key"));
+            }
+            let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
+            let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
+            if id == 0 || seq == 0 {
+                return Err(invalid("invalid row position identity"));
+            }
+            if seq > read_seq || selected == Some(id) {
+                continue;
+            }
+            selected = Some(id);
+            if let Some(Position::Hot { key }) =
+                position_at(view, tenant, table, id, seq, generation)?
+            {
+                let (row, _) = read_hot_key(view, tenant, table, id, seq, key, max_bytes)?;
+                if row.row.is_some() && !emit(row)? {
+                    return Ok(());
+                }
+            }
+        }
+        start = page.last().unwrap().0.to_vec();
+        start.push(0);
+    }
+    Ok(())
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct BlockPosition {
@@ -1285,6 +1400,19 @@ fn locate_block_indexed_row(
     let Some(cat) = catalog_if_present(view.snapshot(), tenant, table)? else {
         return Ok(None);
     };
+    locate_block_indexed_row_in(view, tenant, table, row_id, expected_seq, max_bytes, &cat)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn locate_block_indexed_row_in(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    expected_seq: Option<u64>,
+    max_bytes: usize,
+    cat: &catalog::CatalogSnapshot<'_>,
+) -> Result<Option<(catalog::BlockMeta, u32, u64)>> {
     if cat.block_indexed_count == 0 {
         return Ok(None);
     }
@@ -1455,6 +1583,29 @@ pub(crate) fn lookup_primary_index_only(
     max_items: usize,
     max_bytes: usize,
 ) -> Result<BTreeMap<u64, (u64, bool)>> {
+    lookup_primary_index_only_at(
+        view,
+        tenant,
+        table,
+        index,
+        key,
+        max_items,
+        max_bytes,
+        view.read_seq,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_primary_index_only_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    key: &[u8],
+    max_items: usize,
+    max_bytes: usize,
+    read_seq: u64,
+) -> Result<BTreeMap<u64, (u64, bool)>> {
     let mut prefix = format::table_prefix(format::KeyKind::Index, tenant, table);
     prefix.extend_from_slice(&index.to_be_bytes());
     prefix.extend_from_slice(key);
@@ -1466,11 +1617,214 @@ pub(crate) fn lookup_primary_index_only(
         }
         let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
         let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
-        if seq <= view.read_seq && latest.get(&id).is_none_or(|(s, _)| seq > *s) {
+        if seq <= read_seq && latest.get(&id).is_none_or(|(s, _)| seq > *s) {
             latest.insert(id, (seq, v[0] == 1));
         }
     }
     Ok(latest)
+}
+
+/// Lookup using the named root and its frozen private rows. A private result
+/// has no committed begin sequence; its payload belongs to the frozen root.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    index: u64,
+    key: &[u8],
+    primary: &[usize],
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<Option<(u64, Option<u64>)>> {
+    let (read_seq, cat) = catalog::load_pinned_catalog(view.snapshot(), tenant, table, snapshot)?;
+    let mut latest = lookup_primary_index_only_at(
+        view, tenant, table, index, key, max_items, max_bytes, read_seq,
+    )?;
+    let mut pages = cat.block_pages();
+    loop {
+        let blocks = pages.next_page(128)?;
+        if blocks.is_empty() {
+            break;
+        }
+        for block in blocks {
+            if !block.block_indexed {
+                continue;
+            }
+            let Some((offset, id, seq)) =
+                binary_search_block_indexed(view, tenant, table, &cat, &block, key, max_bytes)?
+            else {
+                continue;
+            };
+            if seq > read_seq {
+                continue;
+            }
+            let start = format::row_position_key(tenant, table, id, read_seq);
+            let prefix = &start[..start.len() - 8];
+            if let Some((k, _)) = view
+                .snapshot()
+                .column_page(prefix, &start, 1)?
+                .next()
+                .transpose()?
+            {
+                if k.len() != start.len() {
+                    return Err(invalid("invalid row position key"));
+                }
+                let current_seq = !u64::from_be_bytes(k[prefix.len()..].try_into().unwrap());
+                if current_seq > seq {
+                    continue;
+                }
+                if current_seq == seq
+                    && position_at(view, tenant, table, id, seq, cat.generation)?
+                        != Some(Position::Block {
+                            block: block.block_id,
+                            offset,
+                        })
+                {
+                    return Err(invalid("historical block row position mismatch"));
+                }
+            }
+            let start = format::overlay_key(tenant, table, block.block_id, offset, read_seq);
+            let prefix = &start[..start.len() - 8];
+            if let Some((k, value)) = view
+                .snapshot()
+                .column_page(prefix, &start, 1)?
+                .next()
+                .transpose()?
+            {
+                if k.len() != start.len()
+                    || value.len() != 8
+                    || u64::from_be_bytes(value.as_ref().try_into().unwrap()) != id
+                {
+                    return Err(invalid("invalid historical coverage"));
+                }
+                let overlay_seq = !u64::from_be_bytes(k[prefix.len()..].try_into().unwrap());
+                if overlay_seq > seq {
+                    continue;
+                }
+            }
+            if latest
+                .get(&id)
+                .is_none_or(|(index_seq, _)| *index_seq < seq)
+            {
+                latest.insert(id, (seq, true));
+            }
+        }
+    }
+    let mut private = BTreeMap::new();
+    let mut private_bytes = 0usize;
+    catalog::visit_frozen_snapshot(
+        view.snapshot(),
+        tenant,
+        table,
+        snapshot,
+        |row| {
+            let size = serde_json::to_vec(&row)
+                .map_err(|e| invalid(e.to_string()))?
+                .len();
+            private_bytes = private_bytes
+                .checked_add(size)
+                .ok_or_else(|| invalid("private lookup budget overflow"))?;
+            if private.len() >= max_items || private_bytes > max_bytes {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "private lookup budget exceeded",
+                )));
+            }
+            private.insert(row.row_id, row);
+            Ok(())
+        },
+        |_| Ok(()),
+    )?;
+    let mut found = None;
+    for (id, (seq, live)) in latest {
+        if !live || private.contains_key(&id) {
+            continue;
+        }
+        let start = format::row_position_key(tenant, table, id, read_seq);
+        let prefix = &start[..start.len() - 8];
+        if let Some((position_key, _)) = view
+            .snapshot()
+            .column_page(prefix, &start, 1)?
+            .next()
+            .transpose()?
+        {
+            if position_key.len() != start.len() {
+                return Err(invalid("invalid row position key"));
+            }
+            let latest_seq = !u64::from_be_bytes(position_key[prefix.len()..].try_into().unwrap());
+            if latest_seq > seq {
+                continue;
+            }
+        }
+        let Some(row) = read_version_projected_at(
+            view,
+            tenant,
+            table,
+            id,
+            seq,
+            max_bytes,
+            None,
+            Some((read_seq, &cat)),
+        )?
+        else {
+            continue;
+        };
+        let mut kinds = Vec::new();
+        let mut values = Vec::new();
+        for &column in primary {
+            kinds.push(
+                cat.schema
+                    .columns
+                    .get(column)
+                    .ok_or_else(|| invalid("invalid historical primary column"))?
+                    .field
+                    .kind
+                    .clone(),
+            );
+            values.push(
+                row.get(column)
+                    .ok_or_else(|| invalid("invalid historical row width"))?
+                    .clone(),
+            );
+        }
+        if format::sort_key(&kinds, &values).map_err(|e| invalid(e.message))? == key
+            && found.replace((id, Some(seq))).is_some()
+        {
+            return Err(invalid("multiple visible primary key owners"));
+        }
+    }
+    for (_, row) in private {
+        if let Some(values) = row.row {
+            let mut kinds = Vec::new();
+            let mut parts = Vec::new();
+            for &column in primary {
+                kinds.push(
+                    cat.schema
+                        .columns
+                        .get(column)
+                        .ok_or_else(|| invalid("invalid historical primary column"))?
+                        .field
+                        .kind
+                        .clone(),
+                );
+                parts.push(
+                    values
+                        .get(column)
+                        .ok_or_else(|| invalid("invalid historical row width"))?
+                        .clone(),
+                );
+            }
+            let actual = format::sort_key(&kinds, &parts).map_err(|e| invalid(e.message))?;
+            if actual != row.sort_key {
+                return Err(invalid("frozen row primary key mismatch"));
+            }
+            if actual == key && found.replace((row.row_id, None)).is_some() {
+                return Err(invalid("multiple visible primary key owners"));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Visible index entries for an exact, complete canonical key. SQL uniqueness
@@ -1693,8 +2047,7 @@ pub(crate) fn scan_inputs(
     table: u64,
     max_items: usize,
     max_bytes: usize,
-) -> Result<super::column_engine_read::ScanInputs> {
-    use super::column_engine_read::{DeltaRow, ScanInputs};
+) -> Result<ScanInputs> {
     let indexed = hot_index_enabled(
         view.snapshot()
             .column_get(meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]))?,
@@ -1767,8 +2120,7 @@ pub(crate) fn scan_coverage(
     table: u64,
     max_items: usize,
     max_bytes: usize,
-) -> Result<super::column_engine_read::ScanInputs> {
-    use super::column_engine_read::{Coverage, ScanInputs};
+) -> Result<ScanInputs> {
     let mut inputs = ScanInputs::default();
     let prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
     for (key, bytes) in page_all(view, &prefix, max_items, max_bytes)? {
@@ -2381,12 +2733,31 @@ impl SealCandidate {
                 begin_seq: row.begin_seq,
             });
             tx.column_put(hk, encode(&head)?)?;
-            tx.column_put(
-                format::row_position_key(self.tenant, self.table, row.row_id, row.begin_seq),
-                encode(&Position::Block {
+            let previous = Position::Hot {
+                key: format::row_key(
+                    self.tenant,
+                    self.table,
+                    &row.sort_key,
+                    row.row_id,
+                    row.begin_seq,
+                ),
+            };
+            let next_gen = self
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| invalid("layout generation exhausted"))?;
+            stage_position_move(
+                tx,
+                self.tenant,
+                self.table,
+                row.row_id,
+                row.begin_seq,
+                next_gen,
+                previous,
+                Position::Block {
                     block: self.meta.block_id,
                     offset,
-                })?,
+                },
             )?;
             if hot_index_enabled(
                 tx.column_get(meta_key(
@@ -2926,17 +3297,28 @@ pub(crate) fn publish_compact(
                     begin_seq: row.begin_seq,
                 });
                 tx.column_put(key, encode(&head)?)?;
-                tx.column_put(
-                    format::row_position_key(
-                        candidate.tenant,
-                        candidate.table,
-                        row.row_id,
-                        row.begin_seq,
-                    ),
-                    encode(&Position::Block {
+                let position_key = format::row_position_key(
+                    candidate.tenant,
+                    candidate.table,
+                    row.row_id,
+                    row.begin_seq,
+                );
+                let previous: Position = decode(
+                    &tx.column_get(position_key)?
+                        .ok_or_else(|| invalid("missing compact row position"))?,
+                )?;
+                stage_position_move(
+                    tx,
+                    candidate.tenant,
+                    candidate.table,
+                    row.row_id,
+                    row.begin_seq,
+                    next,
+                    previous,
+                    Position::Block {
                         block: meta.block_id,
                         offset,
-                    })?,
+                    },
                 )?;
             }
         }
@@ -3101,33 +3483,129 @@ pub(crate) fn read_version_projected(
     budget: usize,
     projection: Option<&[bool]>,
 ) -> Result<Option<Row>> {
+    read_version_projected_at(view, tenant, table, row_id, seq, budget, projection, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_version_projected_named(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    row_id: u64,
+    seq: Option<u64>,
+    budget: usize,
+    projection: Option<&[bool]>,
+) -> Result<Option<Row>> {
+    let (read_seq, cat) = catalog::load_pinned_catalog(view.snapshot(), tenant, table, snapshot)?;
+    let mut private = None;
+    catalog::visit_frozen_snapshot(
+        view.snapshot(),
+        tenant,
+        table,
+        snapshot,
+        |row| {
+            if row.row_id == row_id {
+                private = Some(row.row);
+            }
+            Ok(())
+        },
+        |_| Ok(()),
+    )?;
+    if let Some(row) = private {
+        if let Some(ref row) = row {
+            if row.len() != cat.schema.columns.len() {
+                return Err(invalid("invalid frozen row width"));
+            }
+            if serde_json::to_vec(row)
+                .map_err(|e| invalid(e.to_string()))?
+                .len()
+                > budget
+            {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "row read budget exceeded",
+                )));
+            }
+        }
+        return Ok(row.map(|mut row| {
+            if let Some(projection) = projection {
+                for (index, cell) in row.iter_mut().enumerate() {
+                    if !projection.get(index).copied().unwrap_or(true) {
+                        *cell = Cell::Null;
+                    }
+                }
+            }
+            row
+        }));
+    }
+    let seq = seq.ok_or_else(|| invalid("missing committed row sequence"))?;
+    read_version_projected_at(
+        view,
+        tenant,
+        table,
+        row_id,
+        seq,
+        budget,
+        projection,
+        Some((read_seq, &cat)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_version_projected_at(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    seq: u64,
+    budget: usize,
+    projection: Option<&[bool]>,
+    historical: Option<(u64, &catalog::CatalogSnapshot<'_>)>,
+) -> Result<Option<Row>> {
     if seq > view.read_seq {
         return Err(invalid("row version not visible to view"));
     }
-    let (meta, offset, cat) = if let Some(bytes) = view
-        .snapshot()
-        .column_get(format::row_position_key(tenant, table, row_id, seq))?
-    {
-        match decode::<Position>(&bytes)? {
-            Position::Hot { key } => {
-                return Ok(read_hot_key(view, tenant, table, row_id, seq, key, budget)?
-                    .0
-                    .row);
-            }
+    if historical.is_some_and(|(read_seq, _)| seq > read_seq || read_seq > view.read_seq) {
+        return Err(invalid("row version not visible to historical view"));
+    }
+    let pos = if let Some((_, cat)) = historical {
+        position_at(view, tenant, table, row_id, seq, cat.generation)?
+    } else {
+        view.snapshot()
+            .column_get(format::row_position_key(tenant, table, row_id, seq))?
+            .map(|bytes| decode::<Position>(&bytes))
+            .transpose()?
+    };
+    let pos = match pos {
+        Some(Position::Hot { key }) => {
+            return Ok(read_hot_key(view, tenant, table, row_id, seq, key, budget)?
+                .0
+                .row);
+        }
+        other => other,
+    };
+    let owned_catalog;
+    let cat = if let Some((_, cat)) = historical {
+        cat
+    } else {
+        owned_catalog = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+        &owned_catalog
+    };
+    let (meta, offset) = if let Some(pos) = pos {
+        match pos {
+            Position::Hot { .. } => unreachable!(),
             Position::Block { block, offset } => {
-                let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
                 let meta = cat.block_by_id(block)?;
-                (meta, offset, cat)
+                (meta, offset)
             }
         }
     } else {
         let Some((meta, offset, _)) =
-            locate_block_indexed_row(view, tenant, table, row_id, Some(seq), budget)?
+            locate_block_indexed_row_in(view, tenant, table, row_id, Some(seq), budget, cat)?
         else {
             return Err(invalid("missing row position"));
         };
-        let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
-        (meta, offset, cat)
+        (meta, offset)
     };
     let block = meta.block_id;
     if offset >= meta.rows || meta.schema_version != cat.schema.version {
@@ -4544,6 +5022,250 @@ mod tests {
             _ => panic!(),
         });
         result
+    }
+
+    #[test]
+    fn position_before_rejects_damage_and_mismatched_identity() {
+        let key = format::position_before_key(1, 2, 3, 4, 5);
+        let position = Position::Hot {
+            key: format::row_key(1, 2, &[], 3, 4),
+        };
+        let encoded = catalog::encode_position_before(&key, position.clone()).unwrap();
+        assert_eq!(
+            catalog::decode_position_before(&key, &encoded).unwrap(),
+            position
+        );
+        let mut damaged = encoded.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(catalog::decode_position_before(&key, &damaged).is_err());
+        assert!(catalog::decode_position_before(&key[..key.len() - 1], &encoded).is_err());
+        let different_key = format::position_before_key(1, 2, 3, 4, 6);
+        assert!(catalog::decode_position_before(&different_key, &encoded).is_err());
+    }
+
+    #[test]
+    fn named_history_survives_moves_gc_and_reopen() {
+        use super::super::column_engine_read as read;
+        let dir = path("named-history");
+        let (cold, hot5, generation, read_seq);
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            cold = make_small_blocks(&db, &publisher);
+            put(&db, 31, 4, None, 4, Some(40));
+            hot5 = put(&db, 32, 5, None, 5, Some(50));
+            put(&db, 33, 6, None, 6, Some(60));
+            put(&db, 34, 8, None, 8, Some(80));
+            let view = publisher.read_view().unwrap();
+            read_seq = view.read_seq;
+            generation = catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            let pin = catalog::pin_generation(&tx, 1, 2, 77, read_seq).unwrap();
+            for (id, value) in [(1, Some(111)), (4, None), (6, Some(66))] {
+                catalog::write_frozen_row(
+                    &tx,
+                    1,
+                    2,
+                    77,
+                    catalog::FrozenRow {
+                        row_id: id,
+                        sort_key: key(id as i64),
+                        row: value.map(|value| vec![Cell::Int(id as i64), Cell::Int(value)]),
+                    },
+                )
+                .unwrap();
+            }
+            catalog::write_frozen_overlay(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::FrozenOverlay {
+                    block_id: 21,
+                    offset: 0,
+                    row_id: 1,
+                },
+            )
+            .unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::NamedSnapshotRoot {
+                    read_seq,
+                    pinned: pin,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            put(&db, 40, 2, Some(cold[1]), 2, Some(22));
+            put(&db, 41, 3, Some(cold[2]), 3, None);
+            put(&db, 42, 7, None, 7, Some(70));
+            let view = publisher.read_view().unwrap();
+            let candidate =
+                prepare_seal(&view, 1, 2, 50, &[0], &[(5, hot5)], compact_budget()).unwrap();
+            drop(view);
+            committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
+            let view = publisher.read_view().unwrap();
+            let candidate = prepare_compact(&view, 1, 2, 52, 2, compact_budget())
+                .unwrap()
+                .unwrap();
+            drop(view);
+            committed(publish_compact(db.begin_write().unwrap(), 53, candidate));
+            catalog::try_reclaim_unreachable_objects(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            assert!(matches!(
+                position_at(&view, 1, 2, 5, hot5, generation).unwrap(),
+                Some(Position::Hot { .. })
+            ));
+            assert_eq!(
+                position_at(&view, 1, 2, 1, cold[0], generation).unwrap(),
+                Some(Position::Block {
+                    block: 21,
+                    offset: 0
+                })
+            );
+        }
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            catalog::inspect_named_roots(view.snapshot()).unwrap();
+            assert!(matches!(
+                position_at(&view, 1, 2, 5, hot5, generation).unwrap(),
+                Some(Position::Hot { .. })
+            ));
+            assert_eq!(
+                position_at(&view, 1, 2, 1, cold[0], generation).unwrap(),
+                Some(Position::Block {
+                    block: 21,
+                    offset: 0
+                })
+            );
+            assert_eq!(
+                read_version_projected_named(&view, 1, 2, 77, 1, None, 65536, Some(&[false, true]))
+                    .unwrap(),
+                Some(vec![Cell::Null, Cell::Int(111)])
+            );
+            assert_eq!(
+                read_version_projected_named(&view, 1, 2, 77, 4, None, 65536, None).unwrap(),
+                None
+            );
+            let (schema, _) = schema();
+            let inputs = read::ScanInputs::default();
+            let cancel = AtomicBool::new(false);
+            let mut actual = Vec::new();
+            read::scan_rows_bounded_at(
+                &view,
+                1,
+                2,
+                77,
+                read::ScanRowsRequest {
+                    scan: read::ScanRequest {
+                        schema: &schema,
+                        projection: &[true, true],
+                        predicate_columns: &[false, false],
+                        inputs: &inputs,
+                        budget: 1024 * 1024,
+                        cancel: &cancel,
+                    },
+                    private: &[],
+                    target: None,
+                },
+                |_| Ok(true),
+                |_| Ok(true),
+                |batch, _| {
+                    for i in 0..batch.rows() {
+                        actual.push(
+                            (0..2)
+                                .map(|col| batch.row(i).value(col).unwrap().into_cell())
+                                .collect::<Row>(),
+                        );
+                    }
+                    Ok(true)
+                },
+                usize::MAX,
+                &mut |_, _| panic!("unexpected wide row"),
+            )
+            .unwrap();
+            actual.sort_by_key(|row| match row[0] {
+                Cell::Int(n) => n,
+                _ => panic!(),
+            });
+            assert_eq!(
+                actual,
+                vec![
+                    vec![Cell::Int(1), Cell::Int(111)],
+                    vec![Cell::Int(2), Cell::Int(20)],
+                    vec![Cell::Int(3), Cell::Int(30)],
+                    vec![Cell::Int(5), Cell::Int(50)],
+                    vec![Cell::Int(6), Cell::Int(66)],
+                    vec![Cell::Int(8), Cell::Int(80)]
+                ]
+            );
+            for expected in &actual {
+                let Cell::Int(id) = expected[0] else { panic!() };
+                let (row_id, seq) = lookup_at(&view, 1, 2, 77, 7, &key(id), &[0], 100, 1024 * 1024)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row_id, id as u64);
+                assert_eq!(
+                    read_version_projected_named(&view, 1, 2, 77, row_id, seq, 1024 * 1024, None)
+                        .unwrap()
+                        .as_ref(),
+                    Some(expected)
+                );
+            }
+            for id in [4, 7] {
+                assert!(
+                    lookup_at(&view, 1, 2, 77, 7, &key(id), &[0], 100, 1024 * 1024)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert_eq!(
+                rows(&view, &schema),
+                vec![
+                    vec![Cell::Int(1), Cell::Int(10)],
+                    vec![Cell::Int(2), Cell::Int(22)],
+                    vec![Cell::Int(4), Cell::Int(40)],
+                    vec![Cell::Int(5), Cell::Int(50)],
+                    vec![Cell::Int(6), Cell::Int(60)],
+                    vec![Cell::Int(7), Cell::Int(70)],
+                    vec![Cell::Int(8), Cell::Int(80)],
+                ]
+            );
+            assert_eq!(
+                lookup(&view, 1, 2, 7, &key(2), 100, 1024 * 1024)
+                    .unwrap()
+                    .unwrap()
+                    .0,
+                2
+            );
+            drop(view);
+            let before = format::position_before_key(1, 2, 5, hot5, generation + 1);
+            let tx = db.begin_write().unwrap();
+            tx.column_put(&before, b"corrupt").unwrap();
+            tx.commit().unwrap();
+            drop(db);
+            let db = Database::builder().create(&dir).unwrap();
+            assert_eq!(
+                catalog::inspect_named_roots(&db.begin_read().unwrap())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

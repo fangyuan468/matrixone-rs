@@ -34,7 +34,7 @@ MO 固定源码 `pkg/frontend/snapshot.go` 和 `pkg/sql/parsers/tree/snapshot.go
 
 本切片的 `MPG1`、`MPR1`、`MPO1` payload 为 UTF-8 JSON，单条 payload 上限 16 MiB，字节数组编码为 JSON 数字数组。`MPG1` 的零段字段依次为 `tenant`、`table`、`head`、`schema`、`segments`、`digest`：`head` 保存 `schema_version`、`generation`、`block_count` 和 `block_indexed_count`；`schema` 是完整的既有 MCAT schema 值。非零段字段为 `tenant`、`table`、`generation`、`segment`、`block`、`references`，每段恰好对应一个块，按块 ID 升序排列。每项引用字段为 `key`、`len`、`digest`、`metadata`；`digest` 是完整原值的 SHA-256，块、schema、对象标记及 MREF 记录的完整原值也存于 `metadata`，inline 列的 `metadata` 为 null，避免复制列载荷。MREF 内的对象 ID、offset、长度、checksum 和目录槽号沿用既有 MCAT 编码。每条引用的身份、长度和摘要均须与当前不可变记录一致。
 
-`MPR1` 行值是 `{tenant,table,snapshot,value:{row_id,sort_key,row}}`，`row=null` 表示墓碑；`MPO1` 覆盖值是 `{tenant,table,snapshot,value:{block_id,offset,row_id}}`。27 字节索引分别使用 `MPR1` / `MPO1`，payload 为 `{tenant,table,snapshot,keys}`，`keys` 为升序行 ID 或升序 `[block_id,offset]` 数组。保留根继续使用 MCAT，在原 `roots` 中登记 `snapshot:<snapshot_id的规范十进制>` 与 `{kind:"NamedSnapshot",read_seq:S}`，并在 `named` 中以相同 ID 绑定 `{read_seq:S,pinned:{generation:G,manifest_digest}}`。根、索引和记录须双向一致；最后一个根解除时同事务清除私有差量和该代次的全部冻结分段。必须在同一事务发布冻结记录与根；无根的冻结段或差量会使 v88 打开失败。`MPB1` 前像的 JSON payload 固定为 `{tenant,table,row_id,begin_seq,replacement_generation,position}`，身份字段与键一致；`position` 是 `{"Hot":{"key":[...]}}` 或 `{"Block":{"block":u64,"offset":u32}}`，其写入与读取留给下一切片。
+`MPR1` 行值是 `{tenant,table,snapshot,value:{row_id,sort_key,row}}`，`row=null` 表示墓碑；`MPO1` 覆盖值是 `{tenant,table,snapshot,value:{block_id,offset,row_id}}`。27 字节索引分别使用 `MPR1` / `MPO1`，payload 为 `{tenant,table,snapshot,keys}`，`keys` 为升序行 ID 或升序 `[block_id,offset]` 数组。保留根继续使用 MCAT，在原 `roots` 中登记 `snapshot:<snapshot_id的规范十进制>` 与 `{kind:"NamedSnapshot",read_seq:S}`，并在 `named` 中以相同 ID 绑定 `{read_seq:S,pinned:{generation:G,manifest_digest}}`。根、索引和记录须双向一致；最后一个根解除时同事务清除私有差量和该代次的全部冻结分段。必须在同一事务发布冻结记录与根；无根的冻结段或差量会使 v88 打开失败。`MPB1` 前像的 JSON payload 固定为 `{tenant,table,row_id,begin_seq,replacement_generation,position}`，身份字段与键一致；`position` 是 `{"Hot":{"key":[...]}}` 或 `{"Block":{"block":u64,"offset":u32}}`。
 
 V2 新值采用独立的版本化封套：4 字节 magic、`version:u16 LE`（首版为 1）、`payload_len:u32 LE`、`crc32:u32 LE`、payload；CRC32 覆盖完整 payload，解码器拒绝未知 magic、版本、超限长度、截断、尾随字节及身份不符。header、表成员、账号成员、库成员、代次、前像、私有行和私有覆盖的 magic 分别为 `MSH2`、`MST2`、`MSA1`、`MSD1`、`MPG1`、`MPB1`、`MPR1`、`MPO1`。目录摘要使用 SHA-256，覆盖按段号升序排列的非零段的完整封套字节；第零段保存该摘要而不参与自身摘要计算，每个 `Column` 成员和根绑定对应数量及摘要。header 的成员摘要覆盖依次按账号、库、表类型及键排序的成员，每项为 `key_len:u32 BE`、完整键、`value_len:u32 BE` 和完整值；header 自身不参与摘要。读取对象内容时仍执行现有对象及列校验；尚未实现的 V2 成员编码须在后续切片实现时定稿并验证。
 
@@ -54,7 +54,7 @@ GC 在解除现有全实例持久根阻断之前，必须先实现并验证实�
 
 Slice 2A 的列存 RESTORE 和列快照分支输入必须明确拒绝，不能转到旧行复制路径。四级原子列存 RESTORE、结果保存来源及官方 TPCH 验收属于 Slice 2B。
 
-`named` 根还保存 `private_row_count`、`private_overlay_count` 和 `private_digest`。摘要为 SHA-256：先按行 ID 顺序处理行，再按块 ID、偏移顺序处理覆盖；每项依次输入类别字节（行 0、覆盖 1）、JSON 值长度的 u64 大端编码及该值的紧凑 JSON 字节。空集摘要为 SHA-256 空串。读取和重开均校验计数和摘要；绑定根后只有解除根的同一事务可以删除私有差量。覆盖必须与冻结目录中对应冷块槽位的隐藏 `ROW_ID` 一致。尚不支持前像记录，v88 打开遇到任何 `0x0c` 记录均拒绝。
+`named` 根还保存 `private_row_count`、`private_overlay_count` 和 `private_digest`。摘要为 SHA-256：先按行 ID 顺序处理行，再按块 ID、偏移顺序处理覆盖；每项依次输入类别字节（行 0、覆盖 1）、JSON 值长度的 u64 大端编码及该值的紧凑 JSON 字节。空集摘要为 SHA-256 空串。读取和重开均校验计数和摘要；绑定根后只有解除根的同一事务可以删除私有差量。覆盖必须与冻结目录中对应冷块槽位的隐藏 `ROW_ID` 一致。前像记录采用上述 `MPB1` 封套；v88 打开逐条验证键、载荷和身份。
 
 ## 放行条件
 

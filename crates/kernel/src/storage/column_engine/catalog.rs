@@ -89,6 +89,81 @@ fn decode_snapshot_record<T: DeserializeOwned>(magic: &[u8; 4], bytes: &[u8]) ->
     serde_json::from_slice(payload).map_err(|error| invalid(error.to_string()))
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Position {
+    Hot { key: Vec<u8> },
+    Block { block: u64, offset: u32 },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositionBefore {
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    begin_seq: u64,
+    replacement_generation: u64,
+    position: Position,
+}
+
+pub(crate) fn encode_position_before(key: &[u8], position: Position) -> Result<Vec<u8>> {
+    let (tenant, table, row_id, begin_seq, replacement_generation) =
+        super::column_format::parse_position_before_key(key)
+            .ok_or_else(|| invalid("invalid position before key"))?;
+    let value = PositionBefore {
+        tenant,
+        table,
+        row_id,
+        begin_seq,
+        replacement_generation,
+        position,
+    };
+    validate_position_before(&value)?;
+    encode_snapshot_record(b"MPB1", &value)
+}
+
+fn validate_position_before(value: &PositionBefore) -> Result<()> {
+    if value.row_id == 0 || value.begin_seq == 0 || value.replacement_generation == 0 {
+        return Err(invalid("invalid position before identity"));
+    }
+    match &value.position {
+        Position::Hot { key } => {
+            if key.len() < 34
+                || !key.starts_with(&table_prefix(KeyKind::Row, value.tenant, value.table))
+                || key[key.len() - 16..key.len() - 8] != value.row_id.to_be_bytes()
+                || key[key.len() - 8..] != (!value.begin_seq).to_be_bytes()
+            {
+                return Err(invalid("invalid position before hot key"));
+            }
+        }
+        Position::Block { block, .. } if *block == 0 => {
+            return Err(invalid("invalid position before block"));
+        }
+        Position::Block { .. } => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_position_before(key: &[u8], bytes: &[u8]) -> Result<Position> {
+    let identity = super::column_format::parse_position_before_key(key)
+        .ok_or_else(|| invalid("invalid position before key"))?;
+    let value: PositionBefore = decode_snapshot_record(b"MPB1", bytes)?;
+    if identity
+        != (
+            value.tenant,
+            value.table,
+            value.row_id,
+            value.begin_seq,
+            value.replacement_generation,
+        )
+    {
+        return Err(invalid("position before identity mismatch"));
+    }
+    validate_position_before(&value)?;
+    Ok(value.position)
+}
+
 fn push_len(out: &mut Vec<u8>, len: usize) -> Result<()> {
     let n = u32::try_from(len).map_err(|_| invalid("catalog binary length overflow"))?;
     out.extend_from_slice(&n.to_le_bytes());
@@ -2527,6 +2602,55 @@ fn lock_retention(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<Rete
         None => Ok(Retention::default()),
     }
 }
+
+pub(crate) fn has_older_pin_for_version(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    begin_seq: u64,
+    next_gen: u64,
+) -> Result<bool> {
+    let retention = lock_retention(tx, tenant, table)?;
+    let count = retention
+        .roots
+        .values()
+        .filter(|root| root.kind == RootKind::NamedSnapshot)
+        .count();
+    if count != retention.named.len()
+        || retention.named.iter().any(|(id, root)| {
+            retention
+                .roots
+                .get(&root_key(RootKind::NamedSnapshot, &id.to_string()))
+                != Some(&RetentionRoot {
+                    kind: RootKind::NamedSnapshot,
+                    read_seq: root.read_seq,
+                })
+        })
+    {
+        return Err(invalid("unmatched named snapshot root"));
+    }
+    Ok(retention
+        .roots
+        .values()
+        .any(|root| root.kind != RootKind::NamedSnapshot)
+        || retention
+            .named
+            .values()
+            .any(|root| root.read_seq >= begin_seq && root.pinned.generation < next_gen))
+}
+
+pub(crate) fn put_position_before(
+    tx: &WriteTransaction,
+    key: Vec<u8>,
+    position: Position,
+) -> Result<()> {
+    let encoded = encode_position_before(&key, position)?;
+    if tx.column_lock(&key)?.is_some_and(|old| old != encoded) {
+        return Err(invalid("position before already differs"));
+    }
+    upgrade_snapshot_format(tx)?;
+    tx.column_put(key, encoded)
+}
 /// Atomically bind a durable protection to a logical version. A reused name
 /// is idempotent only when its complete root is identical.
 pub(crate) fn retain(
@@ -2693,6 +2817,42 @@ pub(crate) fn retention_snapshot(
     }
 }
 
+pub(crate) fn load_pinned_catalog<'a>(
+    view: &'a ReadTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+) -> Result<(u64, CatalogSnapshot<'a>)> {
+    let retention = retention_snapshot(view, tenant, table)?;
+    let root = retention
+        .named
+        .get(&snapshot)
+        .ok_or_else(|| invalid("missing named snapshot root"))?;
+    if snapshot == 0
+        || root.read_seq < retention.floor
+        || retention
+            .roots
+            .get(&root_key(RootKind::NamedSnapshot, &snapshot.to_string()))
+            != Some(&RetentionRoot {
+                kind: RootKind::NamedSnapshot,
+                read_seq: root.read_seq,
+            })
+    {
+        return Err(invalid("named root mismatch"));
+    }
+    if root.read_seq
+        > super::column_mvcc::gc_watermark(view)?
+            .ok_or_else(|| invalid("missing column watermark"))?
+    {
+        return Err(invalid("named root exceeds watermark"));
+    }
+    verify_frozen_summary(|key| view.column_get(key), tenant, table, snapshot, root)?;
+    Ok((
+        root.read_seq,
+        catalog_snapshot_at(view, tenant, table, &root.pinned)?,
+    ))
+}
+
 /// Check committed roots before any maintenance is allowed to run.
 pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
     for (tenant, table) in gc_tables(view)? {
@@ -2785,10 +2945,19 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
         }
         let mut prefix = table_prefix(KeyKind::Table, tenant, table);
         prefix.push(super::column_format::TABLE_POSITION_BEFORE);
-        if let Some((key, _)) = view.column_page(&prefix, &prefix, 1)?.next().transpose()? {
-            super::column_format::parse_position_before_key(&key)
-                .ok_or_else(|| invalid("invalid position before key"))?;
-            return Err(invalid("position before records are not supported"));
+        let mut start = prefix.clone();
+        loop {
+            let page: Vec<_> = view
+                .column_page(&prefix, &start, 128)?
+                .collect::<Result<_>>()?;
+            if page.is_empty() {
+                break;
+            }
+            for (key, value) in &page {
+                decode_position_before(key, value)?;
+            }
+            start = page.last().unwrap().0.to_vec();
+            start.push(0);
         }
         let mut prefix = table_prefix(KeyKind::Table, tenant, table);
         prefix.push(super::column_format::TABLE_PINNED_GENERATION);

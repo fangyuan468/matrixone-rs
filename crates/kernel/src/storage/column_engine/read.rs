@@ -14,12 +14,7 @@ pub(crate) struct BaseVersion {
 
 /// A committed replacement or tombstone. Records are ordered by offset and
 /// then descending commit sequence, as in the persistent coverage index.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Coverage {
-    pub(crate) offset: u32,
-    pub(crate) row_id: u64,
-    pub(crate) begin_seq: u64,
-}
+pub(crate) use super::column_layout::{Coverage, DeltaRow, ScanInputs};
 
 /// A transaction's final effective replacement or deletion for a block row.
 /// Rolled-back and superseded private writes must already have been removed by
@@ -329,15 +324,6 @@ mod tests {
     }
 }
 
-/// The owner supplies a complete coverage stream and the independently read
-/// visible delta rows from the same `view`. A tombstone has no payload. This
-/// boundary deliberately does not infer a physical encoding for write's rows.
-pub(crate) struct DeltaRow {
-    pub(crate) row_id: u64,
-    pub(crate) begin_seq: u64,
-    pub(crate) row: Option<crate::types::Row>,
-}
-
 /// A comparison already bound to a stable column ID and its exact SQL kind.
 /// Callers may construct numeric comparisons only when the binder has proved
 /// that SQL comparison and the column's sort/equality encoding agree (no
@@ -459,12 +445,6 @@ impl PrunePredicate {
             }
         }
     }
-}
-
-#[derive(Default)]
-pub(crate) struct ScanInputs {
-    pub(crate) coverage: std::collections::BTreeMap<u64, Vec<Coverage>>,
-    pub(crate) deltas: Vec<DeltaRow>,
 }
 
 /// A committed base version, or a transaction-local insertion with no base.
@@ -719,6 +699,7 @@ pub(crate) fn scan_rows(
 ) -> Result<ReadTrace> {
     scan_rows_impl(
         view, tenant, table, request, may_match, predicate, emit, None, None, None, None, None,
+        None,
     )
 }
 
@@ -754,6 +735,145 @@ pub(crate) fn scan_rows_bounded(
         None,
         None,
         None,
+        None,
+        Some((batch_bytes, wide)),
+    )
+}
+
+/// Scan one named root using its committed directory and frozen private rows.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // SQL binding is implemented in the next slice.
+pub(crate) fn scan_rows_bounded_at(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    request: ScanRowsRequest<'_>,
+    may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
+    predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    batch_bytes: usize,
+    wide: &mut WideRowVisitor<'_>,
+) -> Result<ReadTrace> {
+    use super::{column_catalog as catalog, column_layout as layout};
+    if !request.private.is_empty() || !request.scan.inputs.deltas.is_empty() {
+        return Err(corrupt("historical scan requires its own private inputs"));
+    }
+    let (read_seq, pinned) =
+        catalog::load_pinned_catalog(view.snapshot(), tenant, table, snapshot).map_err(storage)?;
+    let mut inputs = layout::scan_coverage(view, tenant, table, 100_000, request.scan.budget)
+        .map_err(storage)?;
+    let mut used = 0usize;
+    layout::for_each_hot_at(
+        view,
+        tenant,
+        table,
+        read_seq,
+        pinned.generation,
+        request.scan.budget,
+        |row| {
+            used = used
+                .checked_add(std::mem::size_of::<DeltaRow>())
+                .ok_or_else(|| {
+                    std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget overflow",
+                    ))
+                })?;
+            if let Some(cells) = &row.row {
+                for cell in cells {
+                    used = used
+                        .checked_add(
+                            std::mem::size_of::<crate::types::Cell>()
+                                + cell_payload(cell)
+                                    .map_err(|e| std::io::Error::other(e.message))?,
+                        )
+                        .ok_or_else(|| {
+                            std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                                "historical scan budget overflow",
+                            ))
+                        })?;
+                }
+            }
+            if used > request.scan.budget {
+                return Err(std::io::Error::other(
+                    crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
+                ));
+            }
+            inputs.deltas.push(DeltaRow {
+                row_id: row.row_id,
+                begin_seq: row.begin_seq,
+                row: row.row,
+            });
+            Ok(true)
+        },
+    )
+    .map_err(storage)?;
+    let mut private = Vec::new();
+    catalog::visit_frozen_snapshot(
+        view.snapshot(),
+        tenant,
+        table,
+        snapshot,
+        |row| {
+            used = used
+                .checked_add(std::mem::size_of::<PrivateRow>())
+                .ok_or_else(|| {
+                    std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "historical scan budget overflow",
+                    ))
+                })?;
+            if let Some(cells) = &row.row {
+                for cell in cells {
+                    used = used
+                        .checked_add(
+                            std::mem::size_of::<crate::types::Cell>()
+                                + cell_payload(cell)
+                                    .map_err(|e| std::io::Error::other(e.message))?,
+                        )
+                        .ok_or_else(|| {
+                            std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                                "historical scan budget overflow",
+                            ))
+                        })?;
+                }
+            }
+            if used > request.scan.budget {
+                return Err(std::io::Error::other(
+                    crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
+                ));
+            }
+            private.push(PrivateRow {
+                row_id: row.row_id,
+                begin_seq: None,
+                row: row.row,
+            });
+            Ok(())
+        },
+        |_| Ok(()),
+    )
+    .map_err(storage)?;
+    let scan = ScanRequest {
+        inputs: &inputs,
+        ..request.scan
+    };
+    let request = ScanRowsRequest {
+        scan,
+        private: &private,
+        target: request.target,
+    };
+    scan_rows_impl(
+        view,
+        tenant,
+        table,
+        request,
+        may_match,
+        predicate,
+        emit,
+        None,
+        Some(&pinned),
+        None,
+        None,
+        Some(read_seq),
         Some((batch_bytes, wide)),
     )
 }
@@ -771,6 +891,7 @@ fn scan_rows_impl(
     shared_catalog: Option<&super::column_catalog::CatalogSnapshot<'_>>,
     stop: Option<&AtomicBool>,
     cold_predicate: Option<&ColdPredicate<'_>>,
+    historical_seq: Option<u64>,
     mut bounded: Option<(usize, &mut WideRowVisitor<'_>)>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
@@ -793,6 +914,10 @@ fn scan_rows_impl(
     } = scan;
     let check = || scan_checkpoint(cancel, stop);
     check()?;
+    let read_seq = historical_seq.unwrap_or(view.read_seq);
+    if read_seq > view.read_seq {
+        return Err(corrupt("historical sequence exceeds watermark"));
+    }
     if projection.len() != schema.fields.len() || predicate_columns.len() != schema.fields.len() {
         return Err(corrupt("invalid column scan projection"));
     }
@@ -810,7 +935,7 @@ fn scan_rows_impl(
         {
             return Err(corrupt("invalid private row width"));
         }
-        if entry.begin_seq.is_some_and(|seq| seq > view.read_seq) {
+        if entry.begin_seq.is_some_and(|seq| seq > read_seq) {
             return Err(corrupt("private base version is newer than read view"));
         }
     }
@@ -984,7 +1109,7 @@ fn scan_rows_impl(
                 .get(&block.block_id)
                 .map_or(&[], Vec::as_slice),
             &[],
-            view.read_seq,
+            read_seq,
             cancel,
             stop,
         )?;
@@ -1129,7 +1254,7 @@ fn scan_rows_impl(
     let mut latest: BTreeMap<u64, &DeltaRow> = BTreeMap::new();
     for delta in &inputs.deltas {
         check_cancel(cancel)?;
-        if delta.begin_seq > view.read_seq {
+        if delta.begin_seq > read_seq {
             continue;
         }
         if let Some(old) = latest.get(&delta.row_id) {
@@ -1144,7 +1269,7 @@ fn scan_rows_impl(
     }
     let mut batch = DataBatch::new_empty(schema, Some(projection))?;
     let mut identities = Vec::new();
-    let mut batch_used = 0;
+    let mut batch_used = 0usize;
     for delta in latest.values() {
         check_cancel(cancel)?;
         if is_private(delta.row_id) || target.is_some_and(|wanted| wanted != delta.row_id) {
@@ -1156,6 +1281,41 @@ fn scan_rows_impl(
         }
         if !predicate(row)? {
             continue;
+        }
+        if let Some((target_bytes, wide)) = bounded.as_mut() {
+            let mut row_used = 0;
+            charge_batch(
+                &mut row_used,
+                budget,
+                row.iter()
+                    .zip(projection)
+                    .filter_map(|(cell, required)| required.then_some(cell)),
+            )?;
+            if batch.rows() != 0 && batch_used.saturating_add(row_used) > *target_bytes {
+                if !emit(batch, &identities)? {
+                    return Ok(trace);
+                }
+                identities.clear();
+                batch_used = 0;
+                batch = DataBatch::new_empty(schema, Some(projection))?;
+            }
+            if row_used > *target_bytes {
+                let projected = row
+                    .iter()
+                    .zip(projection)
+                    .map(|(cell, required)| if *required { cell.clone() } else { Cell::Null })
+                    .collect();
+                if !wide(
+                    projected,
+                    RowIdentity {
+                        row_id: delta.row_id,
+                        begin_seq: Some(delta.begin_seq),
+                    },
+                )? {
+                    return Ok(trace);
+                }
+                continue;
+            }
         }
         charge_batch(
             &mut batch_used,
@@ -1197,6 +1357,41 @@ fn scan_rows_impl(
         let Some(row) = &entry.row else { continue };
         if !predicate(row)? {
             continue;
+        }
+        if let Some((target_bytes, wide)) = bounded.as_mut() {
+            let mut row_used = 0;
+            charge_batch(
+                &mut row_used,
+                budget,
+                row.iter()
+                    .zip(projection)
+                    .filter_map(|(cell, required)| required.then_some(cell)),
+            )?;
+            if batch.rows() != 0 && batch_used.saturating_add(row_used) > *target_bytes {
+                if !emit(batch, &identities)? {
+                    return Ok(trace);
+                }
+                identities.clear();
+                batch_used = 0;
+                batch = DataBatch::new_empty(schema, Some(projection))?;
+            }
+            if row_used > *target_bytes {
+                let projected = row
+                    .iter()
+                    .zip(projection)
+                    .map(|(cell, required)| if *required { cell.clone() } else { Cell::Null })
+                    .collect();
+                if !wide(
+                    projected,
+                    RowIdentity {
+                        row_id: entry.row_id,
+                        begin_seq: entry.begin_seq,
+                    },
+                )? {
+                    return Ok(trace);
+                }
+                continue;
+            }
         }
         charge_batch(
             &mut batch_used,
@@ -1477,6 +1672,7 @@ fn parallel_count_cold_attempt(
                             Some(stop),
                             None,
                             None,
+                            None,
                         )
                         .map(|trace| (counts, batches, trace, std::thread::current().id()));
                         #[cfg(test)]
@@ -1720,6 +1916,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                             Some(block),
                             Some(catalog),
                             Some(stop),
+                            None,
                             None,
                             None,
                         )
@@ -2023,6 +2220,7 @@ fn parallel_aggregate_cold_attempt<
                             Some(catalog),
                             Some(stop),
                             predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
+                            None,
                             None,
                         )
                     };
