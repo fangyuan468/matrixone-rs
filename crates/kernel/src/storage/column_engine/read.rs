@@ -494,6 +494,22 @@ fn cell_payload(cell: &crate::types::Cell) -> Result<usize> {
     })
 }
 
+fn cell_retained_payload(cell: &crate::types::Cell) -> Option<usize> {
+    use crate::types::Cell;
+    match cell {
+        Cell::Decimal(v)
+        | Cell::Date(v)
+        | Cell::DateTime(v)
+        | Cell::Timestamp(v)
+        | Cell::Json(v)
+        | Cell::Text(v) => Some(v.capacity()),
+        Cell::Binary(v) => Some(v.capacity()),
+        Cell::Vector(v) => v.capacity().checked_mul(std::mem::size_of::<f32>()),
+        Cell::Vector64(v) => v.capacity().checked_mul(std::mem::size_of::<f64>()),
+        _ => Some(0),
+    }
+}
+
 fn charge_batch_sizes(
     used: &mut usize,
     budget: usize,
@@ -888,21 +904,33 @@ fn scan_named_rows_bounded(
         request.scan.cancel,
         stop,
         |row, used| {
+            // Account for Vec growth and the later BTreeMap of row references.
             *used = used
-                .checked_add(std::mem::size_of::<DeltaRow>())
+                .checked_add(2 * std::mem::size_of::<DeltaRow>() + 64)
                 .ok_or_else(|| {
                     std::io::Error::other(crate::types::GenerationBudgetExceeded(
                         "historical scan budget overflow",
                     ))
                 })?;
             if let Some(cells) = &row.row {
+                *used = used
+                    .checked_add(
+                        cells
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<crate::types::Cell>()),
+                    )
+                    .ok_or_else(|| {
+                        std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                            "historical scan budget overflow",
+                        ))
+                    })?;
                 for cell in cells {
                     *used = used
-                        .checked_add(
-                            std::mem::size_of::<crate::types::Cell>()
-                                + cell_payload(cell)
-                                    .map_err(|e| std::io::Error::other(e.message))?,
-                        )
+                        .checked_add(cell_retained_payload(cell).ok_or_else(|| {
+                            std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                                "historical scan budget overflow",
+                            ))
+                        })?)
                         .ok_or_else(|| {
                             std::io::Error::other(crate::types::GenerationBudgetExceeded(
                                 "historical scan budget overflow",
@@ -3369,6 +3397,61 @@ mod rocks_scan_tests {
 
 #[cfg(test)]
 mod authoritative_tests {
+    #[test]
+    fn historical_sql_count_many_hot_rows_after_drop() {
+        use crate::engine::Engine;
+        use crate::storage::{View, column_catalog};
+        use crate::types::Cell;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-historical-hot-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        session.execute("CREATE TABLE sample(id INT PRIMARY KEY, a INT, b INT, c INT, d INT, e INT, f INT, g INT, h INT, i INT, j INT, k INT, flag VARCHAR(4), status VARCHAR(4), ship VARCHAR(16), note VARCHAR(64))", &[], false).unwrap();
+        for start in (0..6005).step_by(100) {
+            let values = (start..(start + 100).min(6005))
+                .map(|i| format!("({i},1,2,3,4,5,6,7,8,9,10,11,'N','O','1996-01-02','synthetic lineitem comment')"))
+                .collect::<Vec<_>>()
+                .join(",");
+            session
+                .execute(&format!("INSERT INTO sample VALUES {values}"), &[], false)
+                .unwrap();
+        }
+        let snapshot = engine.test_db().begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.sample").unwrap();
+        assert_eq!(
+            column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap())
+                .unwrap()
+                .block_count,
+            0
+        );
+        drop(access);
+        drop(snapshot);
+        session
+            .execute("CREATE SNAPSHOT kept FOR TABLE default sample", &[], false)
+            .unwrap();
+        session.execute("DROP TABLE sample", &[], false).unwrap();
+        assert_eq!(
+            session
+                .execute("SELECT COUNT(*) FROM sample {snapshot='kept'}", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(6005)]]
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn prefix_late_projection_preserves_visible_batch_boundary() {
         use crate::engine::Engine;

@@ -501,6 +501,7 @@ pub(crate) fn for_each_hot_at(
             .ok_or_else(|| invalid("missing row position"))?;
         let charge = key
             .len()
+            .saturating_mul(2)
             .saturating_add(value.len().saturating_mul(2))
             .saturating_add(64);
         if charge > max_bytes.saturating_sub(*used) {
@@ -509,7 +510,10 @@ pub(crate) fn for_each_hot_at(
                 crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
             ));
         }
-        *used += charge;
+        // Position records and their before-images are scratch for this row.
+        // Keep them reserved while decoding and emitting, then retain only the
+        // allocation charged by the consumer for rows it actually keeps.
+        let mut scratch_used = *used + charge;
         {
             let suffix = &key[prefix.len()..];
             if suffix.len() != 16 {
@@ -531,22 +535,34 @@ pub(crate) fn for_each_hot_at(
                 id,
                 seq,
                 generation,
-                Some((cancel, stop, used, max_bytes)),
+                Some((cancel, stop, &mut scratch_used, max_bytes)),
             )? {
                 Some(position) => position,
                 None => decode(&value)?,
             };
             if let Position::Hot { key } = position {
-                let remaining = max_bytes.checked_sub(*used).ok_or_else(|| {
+                let remaining = max_bytes.checked_sub(scratch_used).ok_or_else(|| {
                     io::Error::other(crate::types::GenerationBudgetExceeded(
                         "historical scan budget exceeded",
                     ))
                 })?;
-                let (row, bytes) =
+                let (row, _) =
                     read_hot_key_with_expansion(view, tenant, table, id, seq, key, remaining, 64)?;
-                *used += bytes * 64;
-                if row.row.is_some() && !emit(row, used)? {
-                    return Ok(());
+                if row.row.is_some() {
+                    scratch_used = scratch_used
+                        .checked_add(row.sort_key.capacity())
+                        .filter(|used| *used <= max_bytes)
+                        .ok_or_else(|| {
+                            io::Error::other(crate::types::GenerationBudgetExceeded(
+                                "historical scan budget exceeded",
+                            ))
+                        })?;
+                    let before_emit = scratch_used;
+                    let keep_going = emit(row, &mut scratch_used)?;
+                    *used += scratch_used - before_emit;
+                    if !keep_going {
+                        return Ok(());
+                    }
                 }
             }
         }
