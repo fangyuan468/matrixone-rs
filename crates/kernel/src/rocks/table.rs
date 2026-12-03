@@ -948,6 +948,39 @@ mod tests {
         let db = engine.test_db();
         let pub_key = crate::publication_storage::publication_key(publisher, "shared_items");
         let sub_key = crate::publication_storage::subscription_key(subscriber, "shared");
+        let marker = b"\0publications_v1";
+        let original_marker = db.0.db.get(marker).map_err(io::Error::other)?.unwrap();
+        db.0.db
+            .put(marker, b"wrong types")
+            .map_err(io::Error::other)?;
+        let sql_error = pub_session
+            .execute("SELECT id FROM source.items", &[], false)
+            .unwrap_err();
+        let snapshot = db.begin_read()?;
+        let typed_error = |tenant, relation, bytes| {
+            let budget = Budget::new(bytes);
+            let result = View::Read(&snapshot, tenant, None).with_scan(
+                relation,
+                &ScanSpec::default(),
+                &budget,
+                &AtomicBool::new(false),
+                |_| Ok(()),
+            );
+            assert_eq!(budget.used(), 0);
+            result.err().map(|error| error.code)
+        };
+        assert_eq!(
+            [
+                Some(sql_error.code),
+                typed_error(publisher, "source.items", 8 * 1024 * 1024),
+                typed_error(subscriber, "shared.items", 1),
+            ],
+            [Some(1105); 3]
+        );
+        drop(snapshot);
+        db.0.db
+            .put(marker, original_marker)
+            .map_err(io::Error::other)?;
         let original = {
             let snap = db.begin_read()?;
             snap.open_table(crate::publication_storage::PUBLICATIONS)?

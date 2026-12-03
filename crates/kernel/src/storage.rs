@@ -1117,6 +1117,12 @@ impl View<'_> {
             Ok(())
         })?;
         let resolved = if version >= crate::publication_storage::VERSION {
+            // Match read_relation: validate both tables before reading or
+            // charging any subscription records.
+            tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
+                .map_err(storage)?;
+            tx.open_table(crate::publication_storage::PUBLICATIONS)
+                .map_err(storage)?;
             let read = |definition, key: String| -> Result<Option<Vec<u8>>> {
                 let mut result = None;
                 tx.scan_table_record(definition, &key, |bytes| {
