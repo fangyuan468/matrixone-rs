@@ -7,6 +7,22 @@ use std::ops::RangeInclusive;
 
 const PREFIX: &[u8] = b"\x05column/";
 
+#[cfg(test)]
+thread_local! {
+    static COPY_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+pub(crate) fn column_copy_trace(reset: bool) -> (usize, usize) {
+    COPY_TRACE.with(|trace| {
+        let value = trace.get();
+        if reset {
+            trace.set((0, 0));
+        }
+        value
+    })
+}
+
 impl super::Database {
     /// Only the SQL spill namespace is ownerless after a process restart.
     pub(crate) fn reclaim_sql_private_fragments(&self) -> Result<()> {
@@ -73,12 +89,26 @@ fn copy_column_value(value: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
             "column engine value exceeds read bound",
         ));
     }
+    #[cfg(test)]
+    COPY_TRACE.with(|trace| {
+        let (keys, values) = trace.get();
+        trace.set((keys, values + 1));
+    });
     Ok(value.to_vec())
 }
 
 impl ReadTransaction {
     /// Find the first logical key at or after `from` without copying its value.
     pub(crate) fn column_next_key(&self, prefix: &[u8], from: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.column_next_key_bounded(prefix, from, usize::MAX)
+    }
+
+    pub(crate) fn column_next_key_bounded(
+        &self,
+        prefix: &[u8],
+        from: &[u8],
+        max_len: usize,
+    ) -> Result<Option<Vec<u8>>> {
         if !from.starts_with(prefix) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -90,10 +120,22 @@ impl ReadTransaction {
         let mut iter = self.snapshot.raw_iterator();
         iter.seek(first);
         iter.status().map_err(io::Error::other)?;
-        Ok(iter
-            .key()
-            .filter(|key| key.starts_with(&physical_prefix))
-            .map(|key| key[PREFIX.len()..].to_vec()))
+        let Some(key) = iter.key().filter(|key| key.starts_with(&physical_prefix)) else {
+            return Ok(None);
+        };
+        let logical = &key[PREFIX.len()..];
+        if logical.len() > max_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "column engine key exceeds read bound",
+            ));
+        }
+        #[cfg(test)]
+        COPY_TRACE.with(|trace| {
+            let (keys, values) = trace.get();
+            trace.set((keys + 1, values));
+        });
+        Ok(Some(logical.to_vec()))
     }
 
     pub(crate) fn column_get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {

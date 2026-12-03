@@ -350,6 +350,41 @@ pub(crate) fn position_at(
         .transpose()
 }
 
+// Covers simultaneously live logical/physical lookup keys, including Vec
+// growth while appending the exclusive-seek byte. Both key formats are fixed
+// at 34 and 43 bytes; oversized keys are rejected before they are copied.
+const POSITION_KEY_SCRATCH: usize = 512;
+
+fn require_position_scratch(used: usize, budget: usize) -> Result<()> {
+    if budget
+        .checked_sub(used)
+        .is_none_or(|n| n < POSITION_KEY_SCRATCH)
+    {
+        return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+            "historical scan budget exceeded",
+        )));
+    }
+    Ok(())
+}
+
+fn position_checkpoint(
+    cancel: &std::sync::atomic::AtomicBool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<()> {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "query interrupted",
+        ));
+    }
+    if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+            "parallel scan stopped",
+        )));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn position_before_at(
     view: &mvcc::ReadView<'_>,
@@ -365,42 +400,41 @@ fn position_before_at(
         usize,
     )>,
 ) -> Result<Option<Position>> {
-    let key = format::position_before_key(tenant, table, row_id, begin_seq, 0);
-    let prefix = &key[..key.len() - 8];
+    if let Some((cancel, stop, used, budget)) = bounded.as_ref() {
+        position_checkpoint(cancel, *stop)?;
+        require_position_scratch(**used, *budget)?;
+    }
+    let lookup = format::position_before_key(tenant, table, row_id, begin_seq, 0);
+    let prefix = &lookup[..lookup.len() - 8];
     let mut start = prefix.to_vec();
     let mut selected = None;
+    let mut selected_charge = 0usize;
     loop {
-        if bounded
-            .as_ref()
-            .is_some_and(|(cancel, _, _, _)| cancel.load(std::sync::atomic::Ordering::Acquire))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "query interrupted",
-            ));
+        if let Some((cancel, stop, _, _)) = bounded.as_ref() {
+            position_checkpoint(cancel, *stop)?;
         }
-        if bounded.as_ref().is_some_and(|(_, stop, _, _)| {
-            stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
-        }) {
-            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
-                "parallel scan stopped",
-            )));
+        if let Some((_, _, used, budget)) = bounded.as_ref() {
+            require_position_scratch((**used).saturating_add(selected_charge), *budget)?;
         }
-        let Some(key) = view.snapshot().column_next_key(prefix, &start)? else {
+        let Some(key) = view
+            .snapshot()
+            .column_next_key_bounded(prefix, &start, 43)?
+        else {
             break;
         };
         let value = if let Some((_, _, used, budget)) = bounded.as_mut() {
-            let remaining = budget
+            let value_budget = budget
                 .checked_sub(**used)
-                .and_then(|n| n.checked_sub(key.len()))
+                .and_then(|n| n.checked_sub(selected_charge))
+                .and_then(|n| n.checked_sub(POSITION_KEY_SCRATCH))
+                .map(|remaining| remaining / 2)
                 .ok_or_else(|| {
                     io::Error::other(crate::types::GenerationBudgetExceeded(
                         "historical scan budget exceeded",
                     ))
                 })?;
-            let value = view
-                .snapshot()
-                .column_get_bounded(&key, remaining)
+            view.snapshot()
+                .column_get_bounded(&key, value_budget)
                 .map_err(|e| {
                     if e.kind() == io::ErrorKind::InvalidData {
                         io::Error::other(crate::types::GenerationBudgetExceeded(
@@ -410,19 +444,7 @@ fn position_before_at(
                         e
                     }
                 })?
-                .ok_or_else(|| invalid("missing position before"))?;
-            let charge = key
-                .len()
-                .saturating_add(value.len().saturating_mul(2))
-                .saturating_add(64);
-            if charge > budget.saturating_sub(**used) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
-                ));
-            }
-            **used += charge;
-            value
+                .ok_or_else(|| invalid("missing position before"))?
         } else {
             view.snapshot()
                 .column_get(&key)?
@@ -432,10 +454,21 @@ fn position_before_at(
             .ok_or_else(|| invalid("invalid position before key"))?;
         let position = catalog::decode_position_before(&key, &value)?;
         if replacement > generation && selected.is_none() {
+            selected_charge = value.len().saturating_mul(2);
             selected = Some(position);
         }
         start = key;
         start.push(0);
+    }
+    if let Some((_, _, used, budget)) = bounded {
+        *used = used
+            .checked_add(selected_charge)
+            .filter(|n| *n <= budget)
+            .ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                ))
+            })?;
     }
     Ok(selected)
 }
@@ -456,39 +489,34 @@ pub(crate) fn for_each_hot_at(
     if read_seq > view.read_seq {
         return Err(invalid("historical sequence exceeds watermark"));
     }
+    position_checkpoint(cancel, stop)?;
+    require_position_scratch(*used, max_bytes)?;
     let prefix = format::table_prefix(format::KeyKind::RowPosition, tenant, table);
     let mut start = prefix.clone();
     let mut selected = None;
     loop {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "query interrupted",
-            ));
-        }
-        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
-            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
-                "parallel scan stopped",
-            )));
-        }
-        let Some(key) = view.snapshot().column_next_key(&prefix, &start)? else {
+        position_checkpoint(cancel, stop)?;
+        require_position_scratch(*used, max_bytes)?;
+        let Some(key) = view
+            .snapshot()
+            .column_next_key_bounded(&prefix, &start, 34)?
+        else {
             break;
         };
         start = key.clone();
         start.push(0);
-        let remaining = max_bytes.checked_sub(*used).ok_or_else(|| {
-            io::Error::other(crate::types::GenerationBudgetExceeded(
-                "historical scan budget exceeded",
-            ))
-        })?;
-        if key.len() > remaining {
-            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
-                "historical scan budget exceeded",
-            )));
-        }
+        let value_budget = max_bytes
+            .checked_sub(*used)
+            .and_then(|n| n.checked_sub(POSITION_KEY_SCRATCH))
+            .map(|remaining| remaining / 2)
+            .ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "historical scan budget exceeded",
+                ))
+            })?;
         let value = view
             .snapshot()
-            .column_get_bounded(&key, remaining - key.len())
+            .column_get_bounded(&key, value_budget)
             .map_err(|e| {
                 if e.kind() == io::ErrorKind::InvalidData {
                     io::Error::other(crate::types::GenerationBudgetExceeded(
@@ -499,21 +527,10 @@ pub(crate) fn for_each_hot_at(
                 }
             })?
             .ok_or_else(|| invalid("missing row position"))?;
-        let charge = key
-            .len()
-            .saturating_mul(2)
-            .saturating_add(value.len().saturating_mul(2))
-            .saturating_add(64);
-        if charge > max_bytes.saturating_sub(*used) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
-            ));
-        }
         // Position records and their before-images are scratch for this row.
         // Keep them reserved while decoding and emitting, then retain only the
         // allocation charged by the consumer for rows it actually keeps.
-        let mut scratch_used = *used + charge;
+        let mut scratch_used = *used + POSITION_KEY_SCRATCH + 2 * value.len();
         {
             let suffix = &key[prefix.len()..];
             if suffix.len() != 16 {
@@ -4801,6 +4818,141 @@ mod tests {
                 )
             },
         ))
+    }
+
+    #[test]
+    fn historical_position_copy_reserves_keys_and_decode_before_read() {
+        let dir = path("position-copy-budget");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let seq = put(&db, 2, 1, None, 1, Some(10));
+            let before_key = format::position_before_key(1, 2, 1, seq, 2);
+            let position = Position::Hot {
+                key: format::row_key(1, 2, &key(1), 1, seq),
+            };
+            let before = catalog::encode_position_before(&before_key, position).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.column_put(before_key, before.clone()).unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            let position_value = view
+                .snapshot()
+                .column_get(format::row_position_key(1, 2, 1, seq))
+                .unwrap()
+                .unwrap();
+            let cancel = AtomicBool::new(false);
+            crate::rocks::column_copy_trace(true);
+            let mut used = 0;
+            let budget = 34 + position_value.len();
+            assert!(budget < POSITION_KEY_SCRATCH);
+            let error = for_each_hot_at(
+                &view,
+                1,
+                2,
+                view.read_seq,
+                0,
+                budget,
+                &mut used,
+                &cancel,
+                None,
+                |_, _| panic!("unexpected row"),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (0, 0));
+
+            let budget = POSITION_KEY_SCRATCH + 2 * position_value.len() - 1;
+            let error = for_each_hot_at(
+                &view,
+                1,
+                2,
+                view.read_seq,
+                0,
+                budget,
+                &mut used,
+                &cancel,
+                None,
+                |_, _| panic!("unexpected row"),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
+
+            let cancelled = AtomicBool::new(true);
+            let error = for_each_hot_at(
+                &view,
+                1,
+                2,
+                view.read_seq,
+                0,
+                0,
+                &mut used,
+                &cancelled,
+                None,
+                |_, _| panic!("unexpected row"),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            let error = position_before_at(
+                &view,
+                1,
+                2,
+                1,
+                seq,
+                0,
+                Some((&cancelled, None, &mut used, 0)),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(crate::rocks::column_copy_trace(true), (0, 0));
+
+            let mut used = 0;
+            let budget = POSITION_KEY_SCRATCH + 2 * before.len() - 1;
+            let error = position_before_at(
+                &view,
+                1,
+                2,
+                1,
+                seq,
+                0,
+                Some((&cancel, None, &mut used, budget)),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .get_ref()
+                    .unwrap()
+                    .is::<crate::types::GenerationBudgetExceeded>()
+            );
+            assert_eq!(crate::rocks::column_copy_trace(true), (1, 0));
+            assert!(
+                position_before_at(
+                    &view,
+                    1,
+                    2,
+                    1,
+                    seq,
+                    0,
+                    Some((&cancel, None, &mut used, 8192))
+                )
+                .unwrap()
+                .is_some()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

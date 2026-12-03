@@ -510,6 +510,44 @@ fn cell_retained_payload(cell: &crate::types::Cell) -> Option<usize> {
     }
 }
 
+fn reserve_historical_delta(
+    deltas: &mut Vec<DeltaRow>,
+    used: &mut usize,
+    budget: usize,
+) -> std::io::Result<()> {
+    if deltas.len() == deltas.capacity() {
+        let error = || {
+            std::io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        };
+        let capacity = deltas.capacity().checked_mul(2).ok_or_else(error)?.max(4);
+        let new_bytes = capacity
+            .checked_mul(std::mem::size_of::<DeltaRow>())
+            .ok_or_else(error)?;
+        // Reallocation may temporarily retain the old buffer as well as the new one.
+        if used
+            .checked_add(new_bytes)
+            .filter(|n| *n <= budget)
+            .is_none()
+        {
+            return Err(error());
+        }
+        let old_capacity = deltas.capacity();
+        deltas
+            .try_reserve_exact(capacity - deltas.len())
+            .map_err(|_| error())?;
+        let extra = (deltas.capacity() - old_capacity)
+            .checked_mul(std::mem::size_of::<DeltaRow>())
+            .ok_or_else(error)?;
+        *used = used
+            .checked_add(extra)
+            .filter(|n| *n <= budget)
+            .ok_or_else(error)?;
+    }
+    Ok(())
+}
+
 fn charge_batch_sizes(
     used: &mut usize,
     budget: usize,
@@ -904,14 +942,6 @@ fn scan_named_rows_bounded(
         request.scan.cancel,
         stop,
         |row, used| {
-            // Account for Vec growth and the later BTreeMap of row references.
-            *used = used
-                .checked_add(2 * std::mem::size_of::<DeltaRow>() + 64)
-                .ok_or_else(|| {
-                    std::io::Error::other(crate::types::GenerationBudgetExceeded(
-                        "historical scan budget overflow",
-                    ))
-                })?;
             if let Some(cells) = &row.row {
                 *used = used
                     .checked_add(
@@ -943,6 +973,7 @@ fn scan_named_rows_bounded(
                     crate::types::GenerationBudgetExceeded("historical scan budget exceeded"),
                 ));
             }
+            reserve_historical_delta(&mut inputs.deltas, used, request.scan.budget)?;
             inputs.deltas.push(DeltaRow {
                 row_id: row.row_id,
                 begin_seq: row.begin_seq,
@@ -1395,8 +1426,16 @@ fn scan_rows_impl(
     let budget = budget.saturating_sub(directory_used);
     // Independently evaluate deltas, including when all old blocks were pruned.
     let mut latest: BTreeMap<u64, &DeltaRow> = BTreeMap::new();
-    for delta in &inputs.deltas {
+    for (index, delta) in inputs.deltas.iter().enumerate() {
         check()?;
+        if historical_seq.is_some() {
+            if delta.begin_seq > read_seq
+                || index > 0 && inputs.deltas[index - 1].row_id >= delta.row_id
+            {
+                return Err(corrupt("historical delta order or sequence mismatch"));
+            }
+            continue;
+        }
         if delta.begin_seq > read_seq {
             continue;
         }
@@ -1413,7 +1452,10 @@ fn scan_rows_impl(
     let mut batch = DataBatch::new_empty(schema, Some(projection))?;
     let mut identities = Vec::new();
     let mut batch_used = 0usize;
-    for delta in latest.values() {
+    // Historical input is already unique and ordered by the position scan.
+    // Reusing it directly avoids allocating a second tree while it is retained.
+    let historical = inputs.deltas.iter().filter(|_| historical_seq.is_some());
+    for delta in historical.chain(latest.values().copied()) {
         check()?;
         if is_private(delta.row_id) || target.is_some_and(|wanted| wanted != delta.row_id) {
             continue;
@@ -2589,6 +2631,46 @@ thread_local! {
 
 #[cfg(test)]
 mod rocks_scan_tests {
+    #[test]
+    fn historical_delta_reserves_vec_growth_before_allocating() {
+        use super::{DeltaRow, reserve_historical_delta};
+        let mut rows = Vec::new();
+        let mut used = 0;
+        let slot = std::mem::size_of::<DeltaRow>();
+        let error = reserve_historical_delta(&mut rows, &mut used, 4 * slot - 1).unwrap_err();
+        assert!(
+            error
+                .get_ref()
+                .unwrap()
+                .is::<crate::types::GenerationBudgetExceeded>()
+        );
+        assert_eq!(rows.capacity(), 0);
+        assert_eq!(used, 0);
+        reserve_historical_delta(&mut rows, &mut used, 4 * slot).unwrap();
+        assert_eq!(used, rows.capacity() * slot);
+        for row_id in 1..=4 {
+            rows.push(DeltaRow {
+                row_id,
+                begin_seq: 1,
+                row: None,
+            });
+        }
+        let old_capacity = rows.capacity();
+        let old_used = used;
+        let growth_peak = used + old_capacity * 2 * slot;
+        let error = reserve_historical_delta(&mut rows, &mut used, growth_peak - 1).unwrap_err();
+        assert!(
+            error
+                .get_ref()
+                .unwrap()
+                .is::<crate::types::GenerationBudgetExceeded>()
+        );
+        assert_eq!(rows.capacity(), old_capacity);
+        assert_eq!(used, old_used);
+        reserve_historical_delta(&mut rows, &mut used, growth_peak).unwrap();
+        assert_eq!(used, rows.capacity() * slot);
+    }
+
     // A minimal reducer exercises storage failure and cancellation independently
     // of SQL aggregate types.
     pub(super) struct TestReducer;

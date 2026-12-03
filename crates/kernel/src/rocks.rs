@@ -18,6 +18,8 @@ use std::{
 
 mod codec;
 mod column_space;
+#[cfg(test)]
+pub(crate) use column_space::column_copy_trace;
 pub(crate) mod columns;
 pub(crate) mod generation;
 pub(crate) mod history;
