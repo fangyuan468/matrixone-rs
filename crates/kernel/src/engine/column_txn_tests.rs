@@ -11,6 +11,171 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn v2_restore_native_budget_row_statement_and_commit_history() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WriteTransaction::set_restore_native_limit_for_test(None);
+        }
+    }
+    let _reset = Reset;
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-native-row-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.t(id INT PRIMARY KEY, v INT)",
+        "INSERT INTO app.t VALUES(1,10)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.t VALUES(2,20)",
+        "BEGIN",
+        "INSERT INTO app.t VALUES(3,30)",
+        "SAVEPOINT staged_prior",
+    ] {
+        sql(&mut session, statement);
+    }
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1235, "{error:?}");
+    sql(&mut session, "RELEASE SAVEPOINT staged_prior");
+    WriteTransaction::set_restore_native_limit_for_test(Some(100));
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM app.t ORDER BY id")
+            .rows
+            .len(),
+        3
+    );
+    WriteTransaction::set_restore_native_limit_for_test(Some(1024 * 1024));
+    sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 1);
+    let Some(Transaction::Write(tx)) = &session.transaction else {
+        panic!("expected native transaction")
+    };
+    tx.limit_next_native_write_for_test();
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 1);
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 2);
+    for statement in [
+        "CREATE TABLE default.audit(id INT PRIMARY KEY, v INT)",
+        "INSERT INTO default.audit VALUES(1,10)",
+        "CREATE PITR p FOR TABLE default audit RANGE 1 'h'",
+        "BEGIN",
+        "RESTORE DATABASE app{snapshot=saved}",
+        "UPDATE default.audit SET v=99 WHERE id=1",
+    ] {
+        sql(&mut session, statement);
+    }
+    let Some(Transaction::Write(tx)) = &session.transaction else {
+        panic!("expected native transaction")
+    };
+    tx.limit_next_native_write_for_test();
+    let error = session.execute("COMMIT", &[], false).unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM default.audit").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 2);
+    sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
+    assert_eq!(sql(&mut session, "SELECT id FROM app.t").rows.len(), 1);
+    sql(&mut session, "INSERT INTO app.t VALUES(4,40)");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_native_budget_publish_cleans_multiple_staged_objects() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-native-publish-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.a(id INT PRIMARY KEY)",
+        "CREATE TABLE app.b(id INT PRIMARY KEY)",
+        "INSERT INTO app.a VALUES(1)",
+        "INSERT INTO app.b VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.a VALUES(2)",
+        "INSERT INTO app.b VALUES(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    TEST_RESTORE_LIMIT_AT_PUBLISH.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(r17b_mobj_files(&root), before);
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM app.{table}"))
+                .rows
+                .len(),
+            2
+        );
+    }
+    sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM app.{table}"))
+                .rows
+                .len(),
+            1
+        );
+    }
+    let restore_size = TEST_RESTORE_PUBLISH_SIZE.with(|size| size.get());
+    assert!(restore_size > 256);
+    for table in ["a", "b"] {
+        sql(&mut session, &format!("INSERT INTO app.{table} VALUES(2)"));
+    }
+    let before = r17b_mobj_files(&root);
+    WriteTransaction::set_restore_native_limit_for_test(Some(restore_size / 2));
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    WriteTransaction::set_restore_native_limit_for_test(None);
+    assert_eq!(error.code, 1037, "{error:?}");
+    assert_eq!(r17b_mobj_files(&root), before);
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM app.{table}"))
+                .rows
+                .len(),
+            2
+        );
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn w3a_publication_boundaries_survive_process_kill() {
     const PATH_ENV: &str = "MORS_W3A_KILL_PATH";
     const MODE_ENV: &str = "MORS_W3A_KILL_MODE";

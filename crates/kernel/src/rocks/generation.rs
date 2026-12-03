@@ -715,6 +715,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restore_native_write_budget_counts_physical_writes_and_savepoints() -> Result<()> {
+        let root = path("restore-native-budget")?;
+        let db = setup(&root.join("db"))?;
+        let tx = db.begin_write()?;
+        tx.physical_put(b"prior", b"value")?;
+        let before = tx.tx.writebatch_data_size();
+        WriteTransaction::set_restore_native_limit_for_test(Some(before - 1));
+        assert_eq!(
+            crate::types::storage(tx.enable_restore_write_limit().unwrap_err()).code,
+            1037
+        );
+        assert_eq!(tx.native_write_limit.get(), None);
+        WriteTransaction::set_restore_native_limit_for_test(Some(before + 200));
+        tx.begin_statement()?;
+        tx.enable_restore_write_limit()?;
+        tx.physical_put(b"a", b"one")?;
+        tx.column_put(b"\x01\x09column", b"two")?;
+        tx.end_statement(true)?;
+        assert_eq!(tx.native_write_limit.get(), None);
+        assert_eq!(tx.tx.writebatch_data_size(), before);
+        tx.enable_restore_write_limit()?;
+        tx.sql_savepoint("s".into())?;
+        tx.physical_put(b"a", b"one")?;
+        tx.physical_delete(b"a")?;
+        tx.column_delete(b"\x01\x09column")?;
+        assert!(tx.tx.writebatch_data_size() > before);
+        assert!(tx.sql_rollback_to("s")?);
+        assert_eq!(tx.tx.writebatch_data_size(), before);
+        assert!(tx.native_write_limit.get().is_some());
+        tx.enable_restore_write_limit()?;
+        let error = tx.physical_put(b"large", [0; 256]).unwrap_err();
+        assert_eq!(crate::types::storage(error).code, 1037);
+        assert_eq!(tx.tx.writebatch_data_size(), before);
+        let mut deletes = 0;
+        loop {
+            let size = tx.tx.writebatch_data_size();
+            match tx.physical_delete(format!("deleted-key-{deletes}")) {
+                Ok(()) => deletes += 1,
+                Err(error) => {
+                    assert_eq!(crate::types::storage(error).code, 1037);
+                    assert_eq!(tx.tx.writebatch_data_size(), size);
+                    break;
+                }
+            }
+        }
+        assert!(deletes > 1);
+        WriteTransaction::set_restore_native_limit_for_test(None);
+        drop(tx);
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn native_checkpoint_unwinds_successful_nested_generation() -> Result<()> {
         let root = path("nested-native-checkpoint")?;
         let db_path = root.join("db");

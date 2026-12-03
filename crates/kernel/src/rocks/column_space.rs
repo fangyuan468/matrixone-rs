@@ -386,16 +386,12 @@ impl WriteTransaction {
 
     pub(crate) fn column_put(&self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Result<()> {
         reject_private(key.as_ref())?;
-        self.tx
-            .put(physical_key(key.as_ref())?, value)
-            .map_err(io::Error::other)
+        self.physical_put(physical_key(key.as_ref())?, value)
     }
 
     pub(crate) fn column_delete(&self, key: impl AsRef<[u8]>) -> Result<()> {
         reject_private(key.as_ref())?;
-        self.tx
-            .delete(physical_key(key.as_ref())?)
-            .map_err(io::Error::other)
+        self.physical_delete(physical_key(key.as_ref())?)
     }
 }
 

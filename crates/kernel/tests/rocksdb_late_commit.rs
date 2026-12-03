@@ -34,6 +34,43 @@ use rocksdb::{
 };
 
 #[test]
+fn writebatch_data_size_tracks_concurrent_transactions_and_rollback() {
+    let dir = TestDir::new();
+    let mut opts = Options::default();
+    opts.create_if_missing(true);
+    let db: TransactionDB =
+        TransactionDB::open(&opts, &TransactionDBOptions::default(), dir.path()).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for key in [b"batch-a", b"batch-b"] {
+            let db = &db;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                let tx = db.transaction();
+                barrier.wait();
+                let initial = tx.writebatch_data_size();
+                assert_eq!(initial, tx.get_writebatch().size_in_bytes());
+                tx.put(key, b"value").unwrap();
+                tx.set_savepoint();
+                let saved = tx.writebatch_data_size();
+                tx.delete(key).unwrap();
+                assert!(tx.writebatch_data_size() > saved);
+                assert_eq!(
+                    tx.writebatch_data_size(),
+                    tx.get_writebatch().size_in_bytes()
+                );
+                tx.rollback_to_savepoint().unwrap();
+                assert_eq!(tx.writebatch_data_size(), saved);
+                tx.commit().unwrap();
+            });
+        }
+    });
+    for key in [b"batch-a", b"batch-b"] {
+        assert_eq!(db.get(key).unwrap().as_deref(), Some(&b"value"[..]));
+    }
+}
+
+#[test]
 fn read_lock_is_counted_and_no_wait_is_scoped_to_transaction() {
     let dir = TestDir::new();
     let mut opts = Options::default();

@@ -854,12 +854,10 @@ impl WriteTransaction {
             .get(b"\0rows_v1")
             .map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("missing row layout"))?;
-        self.tx
-            .put(
-                b"\0rows_v1",
-                [base_layout(&marker), LAYOUT_SUFFIX_V7].concat(),
-            )
-            .map_err(io::Error::other)?;
+        self.physical_put(
+            b"\0rows_v1",
+            [base_layout(&marker), LAYOUT_SUFFIX_V7].concat(),
+        )?;
         #[cfg(test)]
         crate::ownership::checkpoint("pitr_upgrade_marker")
             .map_err(|error| io::Error::other(error.message))?;
@@ -878,26 +876,24 @@ impl WriteTransaction {
             .get(b"\0rows_v1")
             .map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("missing row layout"))?;
-        self.tx
-            .put(
-                b"\0rows_v1",
-                [
-                    base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V7) {
-                        LAYOUT_SUFFIX_V7
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                        LAYOUT_SUFFIX_V6
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
-                        LAYOUT_SUFFIX_V5
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
-                        LAYOUT_SUFFIX_V4
-                    } else {
-                        LAYOUT_SUFFIX_V3
-                    },
-                ]
-                .concat(),
-            )
-            .map_err(io::Error::other)
+        self.physical_put(
+            b"\0rows_v1",
+            [
+                base_layout(&marker),
+                if marker.ends_with(LAYOUT_SUFFIX_V7) {
+                    LAYOUT_SUFFIX_V7
+                } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
+                    LAYOUT_SUFFIX_V6
+                } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                    LAYOUT_SUFFIX_V5
+                } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
+                    LAYOUT_SUFFIX_V4
+                } else {
+                    LAYOUT_SUFFIX_V3
+                },
+            ]
+            .concat(),
+        )
     }
 
     /// Called by the catalog owner after inserting a new object and before rows are written.
@@ -1034,28 +1030,26 @@ impl WriteTransaction {
         {
             return Err(io::Error::other("unsupported row layout for PITR"));
         }
-        self.tx
-            .put(
-                b"\0rows_v1",
-                [
-                    base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V7) {
-                        LAYOUT_SUFFIX_V7
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                        LAYOUT_SUFFIX_V6
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
-                        LAYOUT_SUFFIX_V5
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
-                        LAYOUT_SUFFIX_V4
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V3) {
-                        LAYOUT_SUFFIX_V3
-                    } else {
-                        LAYOUT_SUFFIX_V2
-                    },
-                ]
-                .concat(),
-            )
-            .map_err(io::Error::other)
+        self.physical_put(
+            b"\0rows_v1",
+            [
+                base_layout(&marker),
+                if marker.ends_with(LAYOUT_SUFFIX_V7) {
+                    LAYOUT_SUFFIX_V7
+                } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
+                    LAYOUT_SUFFIX_V6
+                } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                    LAYOUT_SUFFIX_V5
+                } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
+                    LAYOUT_SUFFIX_V4
+                } else if marker.ends_with(LAYOUT_SUFFIX_V3) {
+                    LAYOUT_SUFFIX_V3
+                } else {
+                    LAYOUT_SUFFIX_V2
+                },
+            ]
+            .concat(),
+        )
     }
     pub(crate) fn history_policy_exists(&self, policy: &str) -> Result<bool> {
         let _visible = self
@@ -1171,36 +1165,32 @@ impl WriteTransaction {
             end_physical: 0,
             end_logical: 0,
         };
-        self.tx
-            .put(
-                &lifecycle_key,
-                serde_json::to_vec(&lifecycle).map_err(io::Error::other)?,
-            )
-            .map_err(io::Error::other)?;
-        self.tx.delete(rule_key).map_err(io::Error::other)?;
+        self.physical_put(
+            &lifecycle_key,
+            serde_json::to_vec(&lifecycle).map_err(io::Error::other)?,
+        )?;
+        self.physical_delete(rule_key)?;
         self.record_catalog_preimage(table.as_bytes(), Some(&current))?;
-        self.tx.delete(catalog_key).map_err(io::Error::other)?;
+        self.physical_delete(catalog_key)?;
         let marker = self
             .tx
             .get(b"\0rows_v1")
             .map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("missing row layout"))?;
-        self.tx
-            .put(
-                b"\0rows_v1",
-                [
-                    base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V7) {
-                        LAYOUT_SUFFIX_V7
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                        LAYOUT_SUFFIX_V6
-                    } else {
-                        LAYOUT_SUFFIX_V5
-                    },
-                ]
-                .concat(),
-            )
-            .map_err(io::Error::other)?;
+        self.physical_put(
+            b"\0rows_v1",
+            [
+                base_layout(&marker),
+                if marker.ends_with(LAYOUT_SUFFIX_V7) {
+                    LAYOUT_SUFFIX_V7
+                } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
+                    LAYOUT_SUFFIX_V6
+                } else {
+                    LAYOUT_SUFFIX_V5
+                },
+            ]
+            .concat(),
+        )?;
         self.history.dropped.borrow_mut().push(lifecycle_key);
         #[cfg(test)]
         crate::ownership::checkpoint("pitr_drop_lifecycle")
@@ -1244,9 +1234,7 @@ impl WriteTransaction {
             return Err(io::Error::other("unsupported row layout for PITR"));
         }
         if !protected_layout(&marker) {
-            self.tx
-                .put(b"\0rows_v1", [marker.as_ref(), LAYOUT_SUFFIX].concat())
-                .map_err(io::Error::other)?;
+            self.physical_put(b"\0rows_v1", [marker.as_ref(), LAYOUT_SUFFIX].concat())?;
         }
         let rule = Rule {
             id,
@@ -1254,12 +1242,10 @@ impl WriteTransaction {
             baseline_logical: None,
             schema: schema.to_vec(),
         };
-        self.tx
-            .put(
-                &rule_key,
-                serde_json::to_vec(&rule).map_err(io::Error::other)?,
-            )
-            .map_err(io::Error::other)?;
+        self.physical_put(
+            &rule_key,
+            serde_json::to_vec(&rule).map_err(io::Error::other)?,
+        )?;
         self.history.registrations.borrow_mut().push(rule_key);
         self.history.enabled.set(Some(true));
         Ok(())
@@ -1310,12 +1296,10 @@ impl WriteTransaction {
             .get(b"\0rows_v1")
             .map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("missing row layout"))?;
-        self.tx
-            .put(
-                b"\0rows_v1",
-                [base_layout(&marker), LAYOUT_SUFFIX_V7].concat(),
-            )
-            .map_err(io::Error::other)?;
+        self.physical_put(
+            b"\0rows_v1",
+            [base_layout(&marker), LAYOUT_SUFFIX_V7].concat(),
+        )?;
         let mut policy = Policy {
             table: table.to_owned(),
             id,
@@ -1374,12 +1358,10 @@ impl WriteTransaction {
                 .borrow_mut()
                 .push(policy_key.clone());
         }
-        self.tx
-            .put(
-                policy_key,
-                serde_json::to_vec(&policy).map_err(io::Error::other)?,
-            )
-            .map_err(io::Error::other)
+        self.physical_put(
+            policy_key,
+            serde_json::to_vec(&policy).map_err(io::Error::other)?,
+        )
     }
 
     pub(crate) fn alter_history_policy(
@@ -1404,12 +1386,10 @@ impl WriteTransaction {
         self.enable_policy_directory()?;
         value.set_range(hours, unit);
         self.history.policies.borrow_mut().push(policy_key.clone());
-        self.tx
-            .put(
-                policy_key,
-                serde_json::to_vec(&value).map_err(io::Error::other)?,
-            )
-            .map_err(io::Error::other)
+        self.physical_put(
+            policy_key,
+            serde_json::to_vec(&value).map_err(io::Error::other)?,
+        )
     }
 
     pub(crate) fn drop_history_policy(&self, policy: &str, if_exists: bool) -> Result<()> {
@@ -1440,16 +1420,14 @@ impl WriteTransaction {
                     if Some(decode_rule(&bytes)?.id) != schema.id {
                         return Err(io::Error::other("history table identity mismatch"));
                     }
-                    self.tx.delete(rule_key).map_err(io::Error::other)?;
+                    self.physical_delete(rule_key)?;
                 }
             }
         }
         #[cfg(test)]
         crate::ownership::checkpoint("pitr_drop_rule").map_err(|e| io::Error::other(e.message))?;
-        self.tx
-            .delete(key(CATALOG_BASELINE, &policy_key[POLICY.len()..]))
-            .map_err(io::Error::other)?;
-        self.tx.delete(policy_key).map_err(io::Error::other)
+        self.physical_delete(key(CATALOG_BASELINE, &policy_key[POLICY.len()..]))?;
+        self.physical_delete(policy_key)
     }
 
     pub(crate) fn restore_history_policy(
@@ -1907,12 +1885,10 @@ impl WriteTransaction {
         let sequence = sequence
             .checked_add(1)
             .ok_or_else(|| io::Error::other("history sequence exhausted"))?;
-        self.tx
-            .put(
-                CLOCK,
-                [stamp.to_be_bytes(), sequence.to_be_bytes()].concat(),
-            )
-            .map_err(io::Error::other)?;
+        self.physical_put(
+            CLOCK,
+            [stamp.to_be_bytes(), sequence.to_be_bytes()].concat(),
+        )?;
         let hlc = {
             let saved = self.tx.get(HLC).map_err(io::Error::other)?;
             let saved = match saved {
@@ -1931,39 +1907,35 @@ impl WriteTransaction {
                 logical: 0,
             });
             let hlc = HistoryTime::advance(saved, stamp)?;
-            self.tx
-                .put(
-                    HLC,
-                    [
-                        hlc.physical.to_be_bytes().as_slice(),
-                        hlc.logical.to_be_bytes().as_slice(),
-                    ]
-                    .concat(),
-                )
-                .map_err(io::Error::other)?;
+            self.physical_put(
+                HLC,
+                [
+                    hlc.physical.to_be_bytes().as_slice(),
+                    hlc.logical.to_be_bytes().as_slice(),
+                ]
+                .concat(),
+            )?;
             let marker = self
                 .tx
                 .get(b"\0rows_v1")
                 .map_err(io::Error::other)?
                 .ok_or_else(|| io::Error::other("missing row layout"))?;
-            self.tx
-                .put(
-                    b"\0rows_v1",
-                    [
-                        base_layout(&marker),
-                        if marker.ends_with(LAYOUT_SUFFIX_V7) {
-                            LAYOUT_SUFFIX_V7
-                        } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                            LAYOUT_SUFFIX_V6
-                        } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
-                            LAYOUT_SUFFIX_V5
-                        } else {
-                            LAYOUT_SUFFIX_V4
-                        },
-                    ]
-                    .concat(),
-                )
-                .map_err(io::Error::other)?;
+            self.physical_put(
+                b"\0rows_v1",
+                [
+                    base_layout(&marker),
+                    if marker.ends_with(LAYOUT_SUFFIX_V7) {
+                        LAYOUT_SUFFIX_V7
+                    } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
+                        LAYOUT_SUFFIX_V6
+                    } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                        LAYOUT_SUFFIX_V5
+                    } else {
+                        LAYOUT_SUFFIX_V4
+                    },
+                ]
+                .concat(),
+            )?;
             hlc
         };
         for rule_key in registrations.iter() {
@@ -1975,12 +1947,10 @@ impl WriteTransaction {
             let mut rule = decode_rule(&bytes)?;
             rule.baseline = stamp;
             rule.baseline_logical = Some(hlc.logical);
-            self.tx
-                .put(
-                    rule_key,
-                    serde_json::to_vec(&rule).map_err(io::Error::other)?,
-                )
-                .map_err(io::Error::other)?;
+            self.physical_put(
+                rule_key,
+                serde_json::to_vec(&rule).map_err(io::Error::other)?,
+            )?;
         }
         for lifecycle_key in dropped.iter() {
             let bytes = self
@@ -1992,12 +1962,10 @@ impl WriteTransaction {
                 serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             lifecycle.end_physical = hlc.physical;
             lifecycle.end_logical = hlc.logical;
-            self.tx
-                .put(
-                    lifecycle_key,
-                    serde_json::to_vec(&lifecycle).map_err(io::Error::other)?,
-                )
-                .map_err(io::Error::other)?;
+            self.physical_put(
+                lifecycle_key,
+                serde_json::to_vec(&lifecycle).map_err(io::Error::other)?,
+            )?;
         }
         #[cfg(test)]
         if !dropped.is_empty() {
@@ -2032,27 +2000,23 @@ impl WriteTransaction {
                 ));
             }
             policy.modified = Some(wall_stamp);
-            self.tx
-                .put(
-                    policy_key,
-                    serde_json::to_vec(&policy).map_err(io::Error::other)?,
-                )
-                .map_err(io::Error::other)?;
+            self.physical_put(
+                policy_key,
+                serde_json::to_vec(&policy).map_err(io::Error::other)?,
+            )?;
         }
         for policy_key in catalog_baselines.iter() {
             let name = policy_key
                 .strip_prefix(POLICY)
                 .ok_or_else(|| io::Error::other("invalid PITR policy key"))?;
-            self.tx
-                .put(
-                    key(CATALOG_BASELINE, name),
-                    [
-                        hlc.physical.to_be_bytes().as_slice(),
-                        hlc.logical.to_be_bytes().as_slice(),
-                    ]
-                    .concat(),
-                )
-                .map_err(io::Error::other)?;
+            self.physical_put(
+                key(CATALOG_BASELINE, name),
+                [
+                    hlc.physical.to_be_bytes().as_slice(),
+                    hlc.logical.to_be_bytes().as_slice(),
+                ]
+                .concat(),
+            )?;
         }
         #[cfg(test)]
         if !catalog_baselines.is_empty() {
@@ -2073,7 +2037,7 @@ impl WriteTransaction {
             if let Some(old) = old {
                 value.extend_from_slice(old);
             }
-            self.tx.put(version, value).map_err(io::Error::other)?;
+            self.physical_put(version, value)?;
         }
         #[cfg(test)]
         if !catalog.is_empty() {
@@ -2100,7 +2064,7 @@ impl WriteTransaction {
             if let Some(old) = old {
                 value.extend_from_slice(old);
             }
-            self.tx.put(&version, value).map_err(io::Error::other)?;
+            self.physical_put(&version, value)?;
         }
         #[cfg(test)]
         if !rows.is_empty() {

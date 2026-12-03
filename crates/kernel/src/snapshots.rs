@@ -1888,6 +1888,7 @@ fn restore_table(
         ));
     }
     if let Some(saved) = v2::load(source_view, &snapshot)? {
+        tx.enable_restore_write_limit().map_err(storage)?;
         return restore_v2_row_table(
             tx,
             &target,
@@ -2725,6 +2726,7 @@ pub(crate) fn execute(
     if let Some(snapshot) = scoped_snapshot
         && let Some(saved) = v2::load(source_view, snapshot)?
     {
+        tx.enable_restore_write_limit().map_err(storage)?;
         return restore_scopes::execute(
             &command,
             &saved,

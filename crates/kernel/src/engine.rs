@@ -1397,6 +1397,8 @@ thread_local! {
     static TEST_SQL_STAGING: std::cell::RefCell<Option<TestSqlStagingHook>> = const { std::cell::RefCell::new(None) };
     static TEST_SQL_GROUP: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<TestSqlGroupItem>>> = const { std::cell::RefCell::new(None) };
     static TEST_SQL_BEFORE_WRITE: std::cell::RefCell<Option<TestSqlBeforeWrite>> = const { std::cell::RefCell::new(None) };
+    static TEST_RESTORE_LIMIT_AT_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_RESTORE_PUBLISH_SIZE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1456,6 +1458,12 @@ fn commit_restore(
 ) -> Result<()> {
     #[cfg(feature = "restore-crash-test")]
     crate::storage::column_mvcc::restore_crash_checkpoint("after_stage_replace");
+    #[cfg(test)]
+    TEST_RESTORE_PUBLISH_SIZE.with(|size| size.set(tx.native_write_size_for_test()));
+    #[cfg(test)]
+    if TEST_RESTORE_LIMIT_AT_PUBLISH.with(|armed| armed.replace(false)) {
+        tx.limit_next_native_write_for_test();
+    }
     let expected_seq = crate::storage::column_mvcc::Publisher::current_watermark_in(&tx)
         .map_err(storage)?
         .checked_add(1)
@@ -1499,15 +1507,21 @@ fn commit_restore(
     }
     match outcome {
         crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
-        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(Error::new(
-            1105,
-            "HY000",
-            format!("commit rejected: {error}"),
-        )),
+        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(commit_rejected(error)),
         crate::storage::column_mvcc::CommitOutcome::Unknown(error) => Err(storage(format!(
             "commit outcome unknown txn_id={id}: {error}"
         ))),
     }
+}
+
+fn commit_rejected(error: std::io::Error) -> Error {
+    if error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<crate::types::GenerationBudgetExceeded>())
+    {
+        return storage(error);
+    }
+    Error::new(1105, "HY000", format!("commit rejected: {error}"))
 }
 
 fn commit_sql_write(
@@ -1540,11 +1554,9 @@ fn commit_sql_write(
             .with_commit_lock(|tx| tx.commit_locked_with_unknown(|| stop_on_unknown(engine)))
         {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(crate::rocks::CommitFailure::Rejected(error))) | Err(error) => Err(Error::new(
-                1105,
-                "HY000",
-                format!("commit rejected: {error}"),
-            )),
+            Ok(Err(crate::rocks::CommitFailure::Rejected(error))) | Err(error) => {
+                Err(commit_rejected(error))
+            }
             Ok(Err(crate::rocks::CommitFailure::Unknown(error))) => {
                 Err(storage(format!("commit outcome unknown: {error}")))
             }
@@ -1621,11 +1633,7 @@ fn commit_sql_write(
     );
     match outcome {
         crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
-        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(Error::new(
-            1105,
-            "HY000",
-            format!("commit rejected: {error}"),
-        )),
+        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(commit_rejected(error)),
         crate::storage::column_mvcc::CommitOutcome::Unknown(error) => Err(storage(format!(
             "commit outcome unknown txn_id={id}: {error}"
         ))),

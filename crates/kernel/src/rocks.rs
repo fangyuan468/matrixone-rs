@@ -821,6 +821,8 @@ impl Database {
             generation_bytes: 0,
             generation_count: 0,
             native_savepoint_depth: Cell::new(0),
+            native_write_limit: Cell::new(None),
+            native_limit_savepoints: RefCell::new(Vec::new()),
             statement: RefCell::new(None),
             history: Default::default(),
             history_drop_savepoints: std::cell::Cell::new(0),
@@ -1085,6 +1087,8 @@ pub(crate) struct WriteTransaction {
     generation_bytes: usize,
     generation_count: usize,
     native_savepoint_depth: Cell<usize>,
+    native_write_limit: Cell<Option<usize>>,
+    native_limit_savepoints: RefCell<Vec<Option<usize>>>,
     statement: RefCell<Option<StatementCheckpoint>>,
     history: history::Pending,
     statement_snapshot: Option<ReadTransaction>,
@@ -1127,6 +1131,7 @@ struct ColumnFragmentBounds {
 thread_local! {
     static SQL_COLUMN_SPILL_ROWS: Cell<usize> = const { Cell::new(4) };
     static SQL_COLUMN_MERGE_READS: Cell<usize> = const { Cell::new(0) };
+    static RESTORE_NATIVE_LIMIT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 impl Drop for SqlColumnPending {
     fn drop(&mut self) {
@@ -1155,6 +1160,66 @@ struct StatementCheckpoint {
     new_column_tables: BTreeSet<(u64, u64)>,
 }
 impl WriteTransaction {
+    pub(crate) fn enable_restore_write_limit(&self) -> Result<()> {
+        const LIMIT: usize = 256 * 1024 * 1024;
+        #[cfg(test)]
+        let limit = RESTORE_NATIVE_LIMIT.with(|limit| limit.get().unwrap_or(LIMIT));
+        #[cfg(not(test))]
+        let limit = LIMIT;
+        if self.native_write_limit.get().is_none() {
+            if self.tx.writebatch_data_size() > limit {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "restore native write batch limit exceeded",
+                )));
+            }
+            self.native_write_limit.set(Some(limit));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_restore_native_limit_for_test(limit: Option<usize>) {
+        RESTORE_NATIVE_LIMIT.with(|value| value.set(limit));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limit_next_native_write_for_test(&self) {
+        self.native_write_limit
+            .set(Some(self.tx.writebatch_data_size()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native_write_size_for_test(&self) -> usize {
+        self.tx.writebatch_data_size()
+    }
+
+    fn check_native_write(&self, key: &[u8], value_len: usize) -> Result<()> {
+        if let Some(limit) = self.native_write_limit.get() {
+            let size = self.tx.writebatch_data_size();
+            if size
+                .saturating_add(key.len())
+                .saturating_add(value_len)
+                .saturating_add(32)
+                > limit
+            {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "restore native write batch limit exceeded",
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn physical_put(&self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Result<()> {
+        self.check_native_write(key.as_ref(), value.as_ref().len())?;
+        self.tx.put(key, value).map_err(io::Error::other)
+    }
+
+    fn physical_delete(&self, key: impl AsRef<[u8]>) -> Result<()> {
+        self.check_native_write(key.as_ref(), 0)?;
+        self.tx.delete(key).map_err(io::Error::other)
+    }
+
     #[cfg(test)]
     pub(crate) fn test_sql_staging(&self) -> Result<TestSqlStaging> {
         let mut rows = Vec::new();
@@ -1717,6 +1782,9 @@ impl WriteTransaction {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("native savepoint depth exhausted"))?;
         self.tx.set_savepoint();
+        self.native_limit_savepoints
+            .borrow_mut()
+            .push(self.native_write_limit.get());
         self.native_savepoint_depth.set(next);
         Ok(previous)
     }
@@ -1732,6 +1800,7 @@ impl WriteTransaction {
                 return Err(io::Error::other(error));
             }
             self.native_savepoint_depth.set(remaining);
+            self.native_limit_savepoints.borrow_mut().pop();
         }
         Ok(())
     }
@@ -1794,6 +1863,12 @@ impl WriteTransaction {
                 return Err(io::Error::other(error));
             }
             self.native_savepoint_depth.set(remaining);
+            let limit = self
+                .native_limit_savepoints
+                .borrow_mut()
+                .pop()
+                .expect("native savepoint state");
+            self.native_write_limit.set(limit);
         }
         Ok(())
     }
@@ -2010,12 +2085,12 @@ impl WriteTransaction {
     }
     fn put(&self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Result<()> {
         let key = generation::physical_key(table::Source::Write(self), key.as_ref())?;
-        self.tx.put(key, value.as_ref()).map_err(io::Error::other)?;
+        self.physical_put(key, value.as_ref())?;
         Ok(())
     }
     fn delete(&self, key: impl AsRef<[u8]>) -> Result<()> {
         let key = generation::physical_key(table::Source::Write(self), key.as_ref())?;
-        self.tx.delete(key).map_err(io::Error::other)?;
+        self.physical_delete(key)?;
         Ok(())
     }
     // Temporary tables alone restore across multiple statement commits. The
@@ -2031,11 +2106,11 @@ impl WriteTransaction {
         self.history = Default::default();
         for item in self.lease.0.db.iterator(IteratorMode::Start) {
             let (key, _) = item.map_err(io::Error::other)?;
-            self.tx.delete(key).map_err(io::Error::other)?;
+            self.physical_delete(key)?;
         }
         for item in point.0.snapshot.iterator(IteratorMode::Start) {
             let (key, value) = item.map_err(io::Error::other)?;
-            self.tx.put(key, value).map_err(io::Error::other)?;
+            self.physical_put(key, value)?;
         }
         Ok(())
     }
