@@ -141,15 +141,15 @@ impl<'a> ReadView<'a> {
         io: Option<&crate::rocks::ScanIo<'_>>,
     ) -> io::Result<Self> {
         let read_metadata = |key| {
-            let bytes = crate::rocks::scan_io(io, || snapshot.column_get_bounded(key, 8)).map_err(
-                |error| {
+            let bytes = snapshot
+                .column_get_bounded_with_io(key, 8, io)
+                .map_err(|error| {
                     if error.kind() == io::ErrorKind::InvalidData {
                         invalid("invalid column commit metadata length")
                     } else {
                         error
                     }
-                },
-            )?;
+                })?;
             read_u64(bytes)
         };
         let read_seq =

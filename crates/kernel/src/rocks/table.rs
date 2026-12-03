@@ -280,7 +280,7 @@ impl Name {
     }
 }
 impl ReadTransaction {
-    fn borrow_physical_record_with_io<T>(
+    pub(super) fn borrow_physical_record_with_io<T>(
         &self,
         physical: &[u8],
         gate: Option<&super::ScanIo<'_>>,

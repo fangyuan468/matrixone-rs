@@ -57,8 +57,16 @@ pub(crate) fn scan_io<T>(
     let mut read = Some(read);
     let mut output = None;
     let status = gate(&mut || {
-        output = Some(read.take().expect("scan read invoked twice")());
-        Ok(())
+        let result = read.take().expect("scan read invoked twice")();
+        let failed = result.is_err();
+        output = Some(result);
+        if failed {
+            // The wrapper returns the original native error below; this signal
+            // only prevents the coordinator from waiting to reacquire CPU.
+            Err(crate::types::storage("native scan read failed"))
+        } else {
+            Ok(())
+        }
     });
     if output.as_ref().is_some_and(|result| result.is_err()) {
         return output.expect("scan read result");

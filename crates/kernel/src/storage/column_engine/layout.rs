@@ -2547,18 +2547,17 @@ pub(crate) fn visit_hot_rows_with_io(
 ) -> crate::types::Result<()> {
     let snapshot = view.snapshot();
     let indexed = hot_index_enabled(
-        crate::rocks::scan_io(io, || {
-            snapshot.column_get_bounded(
+        snapshot
+            .column_get_bounded_with_io(
                 meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]),
                 8,
+                io,
             )
-        })
-        .map_err(crate::rocks::scan_read_error)?,
-        token(
-            crate::rocks::scan_io(io, || {
-                snapshot.column_get_bounded(token_key(tenant, table), 8)
-            })
             .map_err(crate::rocks::scan_read_error)?,
+        token(
+            snapshot
+                .column_get_bounded_with_io(token_key(tenant, table), 8, io)
+                .map_err(crate::rocks::scan_read_error)?,
         )
         .map_err(crate::types::storage)?,
     )

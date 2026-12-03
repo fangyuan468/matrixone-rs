@@ -87,6 +87,12 @@ fn cache() -> &'static Mutex<ObjectCache> {
 }
 
 #[cfg(test)]
+pub(crate) fn with_cache_lock_for_test(run: impl FnOnce()) {
+    let _guard = cache().lock().unwrap();
+    run();
+}
+
+#[cfg(test)]
 fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedObject>, usize)> {
     cached_object_with_io(path, id, budget, None)
 }
@@ -102,16 +108,23 @@ fn cached_object_with_io(
     let identity = match super::column_engine_read::scan_io(io, || fs::metadata(path)) {
         Ok(meta) => FileIdentity::from_metadata(&meta),
         Err(error) => {
-            if let Ok(mut cache) =
-                super::column_engine_read::scan_io(io, || Ok(cache().lock().unwrap()))
+            if !error
+                .get_ref()
+                .is_some_and(|e| e.is::<crate::rocks::ScanIoError>())
             {
-                cache.remove(path);
+                // Cleanup is a second blocking operation: the gate checks cancellation
+                // before entering it. Its sentinel avoids reacquiring CPU on an error path.
+                let _ = super::column_engine_read::scan_io(io, || {
+                    cache().lock().unwrap().remove(path);
+                    Err::<(), _>(io::Error::other("cache cleanup after failed read"))
+                });
             }
             return Err(error);
         }
     };
-    {
-        let mut cache = super::column_engine_read::scan_io(io, || Ok(cache().lock().unwrap()))?;
+    // The guard must be dropped inside the handoff, before reacquiring CPU.
+    let hit = super::column_engine_read::scan_io(io, || {
+        let mut cache = cache().lock().unwrap();
         if let Some(index) = cache
             .entries
             .iter()
@@ -120,9 +133,14 @@ fn cached_object_with_io(
             let item = cache.entries.remove(index).unwrap();
             let result = Arc::clone(&item.1);
             cache.entries.push_back(item);
-            return Ok((result, 0));
+            Ok(Some(result))
+        } else {
+            cache.remove(path);
+            Ok(None)
         }
-        cache.remove(path);
+    })?;
+    if let Some(hit) = hit {
+        return Ok((hit, 0));
     }
     let file = super::column_engine_read::scan_io(io, || File::open(path))?;
     let opened =
@@ -196,16 +214,16 @@ fn cached_object_with_io(
         directory_offset,
         directory,
     });
-    let mut cache = super::column_engine_read::scan_io(io, || Ok(cache().lock().unwrap()))?;
-    // Serialize installation with GC eviction and recheck the path after the
-    // potentially slow directory read, so an unlink cannot repopulate the LRU.
-    if FileIdentity::from_metadata(&super::column_engine_read::scan_io(io, || {
-        fs::metadata(path)
-    })?) != identity
-    {
-        return Err(invalid("object changed during open"));
-    }
-    cache.insert(path.to_owned(), Arc::clone(&entry));
+    // Serialize installation and identity recheck with GC; return only after
+    // dropping the guard so CPU reacquisition cannot block other readers.
+    super::column_engine_read::scan_io(io, || {
+        let mut cache = cache().lock().unwrap();
+        if FileIdentity::from_metadata(&fs::metadata(path)?) != identity {
+            return Err(invalid("object changed during open"));
+        }
+        cache.insert(path.to_owned(), Arc::clone(&entry));
+        Ok(())
+    })?;
     Ok((entry, directory_used))
 }
 

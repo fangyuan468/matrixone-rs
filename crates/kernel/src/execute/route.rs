@@ -53,9 +53,14 @@ impl Mode {
 }
 
 #[cfg(test)]
+type TestReadHook = Option<Box<dyn Fn(usize)>>;
+
+#[cfg(test)]
 thread_local! {
     pub(super) static LAST_ROUTE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_PARENT_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
+    pub(super) static TEST_READ_HOOK: std::cell::RefCell<TestReadHook> = const { std::cell::RefCell::new(None) };
 }
 
 fn record(mode: Mode, reason: &str, trace: bool) {
@@ -371,7 +376,15 @@ impl Route {
         let Some(plan) = Plan::bind(left, right, filter, &schema, context) else {
             return mode.unsupported("predicate or aggregate input type", trace);
         };
-        let budget = Budget::new(64 * 1024 * 1024);
+        static CANDIDATE_BUDGET: std::sync::OnceLock<Budget> = std::sync::OnceLock::new();
+        let shared = CANDIDATE_BUDGET.get_or_init(|| Budget::new(128 * 1024 * 1024));
+        #[cfg(test)]
+        let shared = TEST_PARENT_BUDGET
+            .with(|parent| parent.borrow().clone())
+            .unwrap_or_else(|| shared.clone());
+        #[cfg(test)]
+        let shared = &shared;
+        let budget = Budget::with_parent(64 * 1024 * 1024, shared);
         let mut sum = DecimalSum::new(plan.product_kind.clone(), &budget)?;
         record(Mode::Vector, "admitted", trace);
         cpu.run_ready(
@@ -380,7 +393,13 @@ impl Route {
             |chunk| plan.partial(chunk, &budget, cancel),
             |coordinator, mut worker| {
                 let coordinator = std::cell::RefCell::new(coordinator);
-                let io = |read: &mut dyn FnMut() -> Result<()>| coordinator.borrow_mut().without_cpu(read);
+                let io = |read: &mut dyn FnMut() -> Result<()>| coordinator.borrow_mut().without_cpu(&mut || {
+                    #[cfg(test)]
+                    TEST_READ_HOOK.with(|hook| {
+                        if let Some(hook) = hook.borrow().as_ref() { hook(budget.used()); }
+                    });
+                    read()
+                });
                 let scan = view.with_scan_with_io(&name, &ScanSpec::default(), &budget, cancel, Some(&io), |source| {
                     let mut partials = 0usize;
                     let mut decoded_cold = 0u64;

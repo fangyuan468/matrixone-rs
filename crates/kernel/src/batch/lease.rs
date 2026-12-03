@@ -9,12 +9,21 @@ use std::sync::{
 pub(crate) struct Budget {
     limit: usize,
     used: Arc<AtomicUsize>,
+    parent: Option<Arc<Budget>>,
 }
 impl Budget {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             limit,
             used: Arc::new(AtomicUsize::new(0)),
+            parent: None,
+        }
+    }
+    pub(crate) fn with_parent(limit: usize, parent: &Budget) -> Self {
+        Self {
+            limit,
+            used: Arc::new(AtomicUsize::new(0)),
+            parent: Some(Arc::new(parent.clone())),
         }
     }
     #[cfg(test)]
@@ -30,6 +39,12 @@ impl Budget {
         Arc::ptr_eq(&self.used, &other.used)
     }
     pub(crate) fn reserve(&self, bytes: usize) -> Result<Reservation> {
+        let parent = self
+            .parent
+            .as_ref()
+            .map(|parent| parent.reserve(bytes))
+            .transpose()?
+            .map(Box::new);
         self.used
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 n.checked_add(bytes).filter(|v| *v <= self.limit)
@@ -38,12 +53,14 @@ impl Budget {
         Ok(Reservation {
             budget: self.clone(),
             bytes,
+            parent,
         })
     }
 }
 pub(crate) struct Reservation {
     budget: Budget,
     bytes: usize,
+    parent: Option<Box<Reservation>>,
 }
 impl Reservation {
     pub(super) fn budget(&self) -> Budget {
@@ -53,23 +70,49 @@ impl Reservation {
         if bytes > self.bytes {
             return Err(Error::resource("reservation split exceeds held bytes"));
         }
+        let parent = self
+            .parent
+            .as_mut()
+            .map(|ticket| ticket.split(bytes))
+            .transpose()?
+            .map(Box::new);
         self.bytes -= bytes;
         Ok(Reservation {
             budget: self.budget.clone(),
             bytes,
+            parent,
         })
     }
     pub(crate) fn resize(&mut self, bytes: usize) -> Result<()> {
         if bytes > self.bytes {
-            let mut extra = self.budget.reserve(bytes - self.bytes)?;
-            self.bytes += extra.bytes;
-            extra.bytes = 0;
+            let extra = bytes - self.bytes;
+            if let Some(parent) = &mut self.parent {
+                parent.resize(bytes)?;
+            }
+            if self
+                .budget
+                .used
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    n.checked_add(extra).filter(|v| *v <= self.budget.limit)
+                })
+                .is_err()
+            {
+                if let Some(parent) = &mut self.parent {
+                    parent
+                        .resize(self.bytes)
+                        .expect("shrinking a reservation cannot fail");
+                }
+                return Err(Error::resource("execution memory budget exceeded"));
+            }
         } else {
             self.budget
                 .used
                 .fetch_sub(self.bytes - bytes, Ordering::SeqCst);
-            self.bytes = bytes;
+            if let Some(parent) = &mut self.parent {
+                parent.resize(bytes)?;
+            }
         }
+        self.bytes = bytes;
         Ok(())
     }
 }
@@ -251,5 +294,35 @@ impl DataBatch {
                     | Vector::Vector64(v) => data_bytes(v, |v| v.0.as_ref().map_or(0, cell_bytes)),
                 })
                 .sum::<usize>()
+    }
+}
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn w4_p1b3_shared_budget_reserve_resize_split_refund() {
+        let global = Budget::new(100);
+        let a = Budget::with_parent(80, &global);
+        let b = Budget::with_parent(80, &global);
+        let mut first = a.reserve(60).unwrap();
+        let other = b.reserve(40).unwrap();
+        assert_eq!(global.used(), 100);
+        assert_eq!(a.reserve(1).err().unwrap().code, 1037);
+        assert_eq!(first.resize(61).unwrap_err().code, 1037);
+        assert_eq!((a.used(), global.used()), (60, 100));
+        let split = first.split(20).unwrap();
+        drop(other);
+        first.resize(50).unwrap();
+        assert_eq!((a.used(), global.used()), (70, 70));
+        assert_eq!(first.resize(61).unwrap_err().code, 1037);
+        assert_eq!((a.used(), global.used()), (70, 70));
+        drop((first, split));
+        assert_eq!((a.used(), b.used(), global.used()), (0, 0, 0));
+        let independent = Budget::new(10);
+        let reservation = independent.reserve(10).unwrap();
+        assert_eq!(global.used(), 0);
+        drop(reservation);
     }
 }

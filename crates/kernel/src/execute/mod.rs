@@ -101,6 +101,24 @@ fn w4_r5_chunk_slots_have_their_own_lifetime_and_budget() {
 }
 
 #[test]
+fn w4_p1b3_shared_lease_keeps_parent_charge_until_last_owner() {
+    let parent = Budget::new(10_000);
+    let budget = Budget::with_parent(10_000, &parent);
+    let chunk = chunk(&[vec![Cell::Int(42)]], vec![Kind::Int], &budget);
+    let ChunkVector::Flat(flat) = &chunk.columns()[0] else {
+        panic!()
+    };
+    let lease = flat.clone();
+    assert_eq!(parent.used(), budget.used());
+    drop(chunk);
+    assert!(parent.used() > 0);
+    assert_eq!(parent.used(), budget.used());
+    assert_eq!(lease.value(0).unwrap().into_cell(), Cell::Int(42));
+    drop(lease);
+    assert_eq!((parent.used(), budget.used()), (0, 0));
+}
+
+#[test]
 fn w4_p1a_bitmap_slice_and_composition() {
     let budget = Budget::new(100_000);
     let rows: Vec<_> = (0..130)
@@ -618,7 +636,9 @@ fn w4_p1b3_scan_filter_late_sum_matches_sql() {
 
 #[cfg(test)]
 mod route_tests {
+    use super::route;
     use super::route::{LAST_ROUTE, Mode, TEST_MODE};
+    use crate::batch::lease::Budget;
     use crate::engine::{Engine, Session};
     use crate::types::{Cell, Reply};
 
@@ -637,6 +657,123 @@ mod route_tests {
                 .unwrap()
                 .as_nanos(),
         ))
+    }
+
+    #[test]
+    fn w4_p1b3_shared_budget_limits_concurrent_sql_reads() {
+        use crate::rocks::ReadableDatabase;
+        use crate::storage::{
+            View,
+            column_layout::{SealBudget, try_auto_seal_table},
+        };
+        use std::sync::{Arc, Condvar, Mutex, atomic::Ordering};
+        use std::time::Duration;
+        let engine = Engine::open_column_candidate(&test_path("shared-budget")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut setup = engine.session();
+        sql(
+            &mut setup,
+            "CREATE TABLE sales (id INT PRIMARY KEY, amount DECIMAL(30,2), factor DECIMAL(10,2))",
+        );
+        sql(&mut setup, "INSERT INTO sales VALUES (1, 10, 2)");
+        let db = engine.test_db();
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.sales").unwrap();
+        drop(access);
+        drop(snapshot);
+        assert!(
+            try_auto_seal_table(
+                db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                1,
+                16 * 1024 * 1024,
+                SealBudget {
+                    max_rows: 1,
+                    max_bytes: 16 * 1024 * 1024,
+                    max_blocks: 1
+                }
+            )
+            .unwrap()
+            .is_some()
+        );
+        let parent = Budget::new(7 * 1024 * 1024);
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let first = engine.session();
+        let first_cancel = first.cancel.clone();
+        let second = engine.session();
+        std::thread::scope(|scope| {
+            for (id, mut session) in [(0, first), (1, second)] {
+                let parent = parent.clone();
+                let gate = gate.clone();
+                let entered = entered_tx.clone();
+                let done = done_tx.clone();
+                scope.spawn(move || {
+                    route::TEST_MODE.set(Some(route::Mode::Vector));
+                    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent));
+                    let once = std::cell::Cell::new(false);
+                    route::TEST_READ_HOOK.with(|slot| {
+                        *slot.borrow_mut() = Some(Box::new(move |used| {
+                            if used > 2 * 1024 * 1024 && !once.replace(true) {
+                                entered.send(id).unwrap();
+                                let (lock, ready) = &*gate;
+                                let mut release = lock.lock().unwrap();
+                                while !*release {
+                                    release = ready.wait(release).unwrap();
+                                }
+                            }
+                        }))
+                    });
+                    let result = session.execute(
+                        "SELECT SUM(amount * factor) FROM sales WHERE amount > 0",
+                        &[],
+                        false,
+                    );
+                    route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
+                    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+                    done.send((id, result.map(|_| ()))).unwrap();
+                });
+            }
+            let arrived_a = entered_rx.recv_timeout(Duration::from_secs(60));
+            let arrived_b = entered_rx.recv_timeout(Duration::from_secs(60));
+            let mut third = engine.session();
+            route::TEST_MODE.set(Some(route::Mode::Vector));
+            route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+            let rejected = third.execute(
+                "SELECT SUM(amount * factor) FROM sales WHERE amount > 0",
+                &[],
+                false,
+            );
+            route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+            route::TEST_MODE.set(None);
+            let peak = parent.used();
+            first_cancel.store(true, Ordering::Release);
+            engine.cancel(&first_cancel);
+            let (lock, ready) = &*gate;
+            *lock.lock().unwrap() = true;
+            ready.notify_all();
+            let first_result = done_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+            let second_result = done_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+            assert!(
+                arrived_a.is_ok() && arrived_b.is_ok(),
+                "both SQL scans must reach cold read"
+            );
+            assert!(peak <= 7 * 1024 * 1024);
+            assert_eq!(rejected.unwrap_err().code, 1037);
+            for (id, result) in [first_result, second_result] {
+                if id == 0 {
+                    assert_eq!(result.unwrap_err().code, 1317);
+                } else {
+                    result.unwrap();
+                }
+            }
+        });
+        assert_eq!(parent.used(), 0);
     }
 
     #[test]

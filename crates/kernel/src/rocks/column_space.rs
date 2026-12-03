@@ -173,6 +173,60 @@ impl ReadTransaction {
         self.scan_borrowed_record_with_io(&key, gate, read)
     }
 
+    /// Seek on the snapshot without CPU; inspect and copy the pinned value only
+    /// after the permit has been reacquired.
+    pub(crate) fn column_get_bounded_with_io(
+        &self,
+        key: impl AsRef<[u8]>,
+        max_bytes: usize,
+        gate: Option<&super::ScanIo<'_>>,
+    ) -> Result<Option<Vec<u8>>> {
+        if gate.is_none() {
+            return self.column_get_bounded(key, max_bytes);
+        }
+        let key = physical_key(key.as_ref())?;
+        self.borrow_physical_record_with_io(&key, gate, |value| copy_column_value(value, max_bytes))
+    }
+
+    /// Visit snapshot records after native seek/next has returned and CPU is held.
+    pub(crate) fn column_visit_raw_with_io(
+        &self,
+        prefix: &[u8],
+        from: &[u8],
+        gate: Option<&super::ScanIo<'_>>,
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool>,
+    ) -> Result<()> {
+        if !from.starts_with(prefix) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid column iterator bounds",
+            ));
+        }
+        let physical = physical_key(prefix)?;
+        let start = physical_key(from)?;
+        let mut iter = self.snapshot.raw_iterator();
+        super::scan_io(gate, || {
+            iter.seek(&start);
+            iter.status().map_err(io::Error::other)
+        })?;
+        while let Some(key) = iter.key() {
+            if !key.starts_with(&physical) {
+                break;
+            }
+            let value = iter
+                .value()
+                .ok_or_else(|| io::Error::other("column iterator missing value"))?;
+            if !visit(&key[PREFIX.len()..], value)? {
+                break;
+            }
+            super::scan_io(gate, || {
+                iter.next();
+                iter.status().map_err(io::Error::other)
+            })?;
+        }
+        iter.status().map_err(io::Error::other)
+    }
+
     /// Bytes allocated for the physical form of a logical column key.
     pub(crate) fn column_physical_key_bytes(key: &[u8]) -> Option<usize> {
         PREFIX.len().checked_add(key.len())

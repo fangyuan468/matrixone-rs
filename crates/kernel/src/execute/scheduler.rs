@@ -137,6 +137,7 @@ pub(super) struct Worker<I, O> {
 
 impl Coordinator<'_> {
     pub(super) fn without_cpu(&mut self, read: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+        check_cancel(self.cancel)?;
         drop(self.permit.take());
         read()?;
         self.permit = Some(self.pool.acquire(self.cancel)?);
@@ -174,6 +175,252 @@ impl<I, O> Worker<I, O> {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn w4_p1b3_native_read_error_does_not_wait_for_cpu() {
+        use std::time::Duration;
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let pool_ref = &pool;
+            let cancel_ref = &cancel;
+            scope.spawn(move || {
+                let result = pool_ref.run_ready(
+                    cancel_ref,
+                    false,
+                    Ok::<u8, crate::types::Error>,
+                    |coordinator, _| {
+                        let cell = std::cell::RefCell::new(coordinator);
+                        let gate = |read: &mut dyn FnMut() -> Result<()>| {
+                            cell.borrow_mut().without_cpu(read)
+                        };
+                        crate::rocks::scan_io(Some(&gate), || {
+                            entered_tx.send(()).unwrap();
+                            release_rx.recv().unwrap();
+                            Err::<(), _>(std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                "synthetic native read",
+                            ))
+                        })
+                        .map_err(crate::rocks::scan_read_error)
+                    },
+                );
+                done_tx.send(result).unwrap();
+            });
+            entered_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            let first = pool.acquire(&cancel).unwrap();
+            let second = pool.acquire(&cancel).unwrap();
+            release_tx.send(()).unwrap();
+            let result = done_rx.recv_timeout(Duration::from_secs(2));
+            drop((first, second));
+            let error = result.expect("native failure waited for CPU").unwrap_err();
+            assert!(error.message.contains("synthetic native read"));
+        });
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn w4_p1b3_object_cache_releases_lock_before_cpu_reacquisition() {
+        use crate::storage::{column_format::encode_column, column_objects::ColumnObjects};
+        use crate::types::{Cell, Kind};
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!(
+            "mors-r2-cache-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        let objects = ColumnObjects::open(&path).unwrap();
+        let payload = encode_column(&Kind::Int, 7, &[Cell::Int(12)])
+            .unwrap()
+            .bytes;
+        let ranges = objects.persist(31, &[(9, 2, &payload)], 4096).unwrap();
+        assert_eq!(objects.read(&ranges[0], 4096).unwrap(), payload);
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let pool_ref = &pool;
+            let cancel_ref = &cancel;
+            let objects_ref = &objects;
+            let range = &ranges[0];
+            scope.spawn(move || {
+                pool_ref
+                    .run_ready(
+                        cancel_ref,
+                        false,
+                        Ok::<u8, crate::types::Error>,
+                        |coordinator, _| {
+                            let cell = std::cell::RefCell::new(coordinator);
+                            let calls = std::cell::Cell::new(0);
+                            let gate = |read: &mut dyn FnMut() -> Result<()>| {
+                                cell.borrow_mut().without_cpu(&mut || {
+                                    read()?;
+                                    calls.set(calls.get() + 1);
+                                    if calls.get() == 2 {
+                                        entered_tx.send(()).unwrap();
+                                        release_rx.recv().unwrap();
+                                    }
+                                    Ok(())
+                                })
+                            };
+                            objects_ref
+                                .read_with_io(range, 4096, Some(&gate))
+                                .map_err(crate::rocks::scan_read_error)
+                        },
+                    )
+                    .unwrap();
+            });
+            entered_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            let first = pool.acquire(&cancel).unwrap();
+            let second = pool.acquire(&cancel).unwrap();
+            release_tx.send(()).unwrap();
+            let objects_ref = &objects;
+            let range = &ranges[0];
+            scope.spawn(move || read_tx.send(objects_ref.read(range, 4096)).unwrap());
+            let result = read_rx.recv_timeout(Duration::from_secs(2));
+            drop((first, second));
+            assert!(
+                result
+                    .expect("noncooperative reader blocked on cache lock")
+                    .is_ok()
+            );
+        });
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn w4_p1b3_cancelled_object_read_does_not_wait_for_cache_cleanup() {
+        use crate::storage::{
+            column_format::encode_column,
+            column_objects::{ColumnObjects, with_cache_lock_for_test},
+        };
+        use crate::types::{Cell, Kind};
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!(
+            "mors-r2-cancel-cache-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        let objects = ColumnObjects::open(&path).unwrap();
+        let payload = encode_column(&Kind::Int, 7, &[Cell::Int(12)])
+            .unwrap()
+            .bytes;
+        let ranges = objects.persist(31, &[(9, 2, &payload)], 4096).unwrap();
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let pool_ref = &pool;
+            let cancel_ref = &cancel;
+            let objects_ref = &objects;
+            let range = &ranges[0];
+            scope.spawn(move || {
+                let result = pool_ref.run_ready(
+                    cancel_ref,
+                    false,
+                    Ok::<u8, crate::types::Error>,
+                    |coordinator, _| {
+                        let cell = std::cell::RefCell::new(coordinator);
+                        let gate = |read: &mut dyn FnMut() -> Result<()>| {
+                            cell.borrow_mut().without_cpu(&mut || {
+                                read()?;
+                                entered_tx.send(()).unwrap();
+                                release_rx.recv().unwrap();
+                                Ok(())
+                            })
+                        };
+                        objects_ref
+                            .read_with_io(range, 4096, Some(&gate))
+                            .map_err(crate::rocks::scan_read_error)
+                    },
+                );
+                done_tx.send(result).unwrap();
+            });
+            entered_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            let first = pool.acquire(&cancel).unwrap();
+            let second = pool.acquire(&cancel).unwrap();
+            with_cache_lock_for_test(|| {
+                cancel.store(true, Ordering::Release);
+                pool.wake();
+                release_tx.send(()).unwrap();
+                let result = done_rx.recv_timeout(Duration::from_secs(2));
+                assert_eq!(
+                    result
+                        .expect("cancelled read waited for cache lock")
+                        .unwrap_err()
+                        .code,
+                    1317
+                );
+            });
+            drop((first, second));
+        });
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn w4_p1b3_worker_inflight_failure_and_cancellation_refund_shared_budget() {
+        use crate::batch::lease::Budget;
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let parent = Budget::new(1024);
+        let budget = Budget::with_parent(1024, &parent);
+        let result = pool.run_ready(
+            &cancel,
+            true,
+            |ticket: crate::batch::lease::Reservation| {
+                drop(ticket);
+                Err::<u8, _>(storage("earlier worker error"))
+            },
+            |coordinator, worker| {
+                let mut worker = worker.unwrap();
+                worker.submit(budget.reserve(100)?, &cancel)?;
+                let cell = std::cell::RefCell::new(coordinator);
+                let gate =
+                    |read: &mut dyn FnMut() -> Result<()>| cell.borrow_mut().without_cpu(read);
+                let scan = crate::rocks::scan_io(Some(&gate), || {
+                    Err::<(), _>(std::io::Error::other("later read error"))
+                })
+                .map_err(crate::rocks::scan_read_error);
+                worker.drain(&mut cell.borrow_mut())?;
+                scan
+            },
+        );
+        assert!(result.unwrap_err().message.contains("earlier worker error"));
+        assert_eq!(parent.used(), 0);
+        assert!(!pool.worker.load(Ordering::Acquire));
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+        let result = pool.run_ready(
+            &cancel,
+            true,
+            |ticket: crate::batch::lease::Reservation| {
+                drop(ticket);
+                Ok::<u8, crate::types::Error>(1)
+            },
+            |coordinator, worker| {
+                let mut worker = worker.unwrap();
+                worker.submit(budget.reserve(100)?, &cancel)?;
+                cancel.store(true, Ordering::Release);
+                pool.wake();
+                worker.drain(coordinator)?;
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().code, 1317);
+        assert_eq!(parent.used(), 0);
+        assert!(!pool.worker.load(Ordering::Acquire));
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+    }
 
     #[test]
     fn w4_p1b3_shared_permits_cancel_waiter() {

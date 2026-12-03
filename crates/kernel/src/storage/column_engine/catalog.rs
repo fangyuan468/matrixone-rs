@@ -964,10 +964,7 @@ impl CatalogSnapshot<'_> {
             if self.block_indexed_count == 0 {
                 return Err(invalid("unexpected block-indexed block"));
             }
-            let version = crate::rocks::scan_io(io, || {
-                let format = self.view.open_table(crate::storage::FORMAT)?;
-                Ok(format.get("version")?.map(|v| v.value()))
-            })?;
+            let version = scan_format_version(self.view, io)?;
             if !matches!(
                 version,
                 Some(
@@ -985,14 +982,14 @@ impl CatalogSnapshot<'_> {
             match schemas.entry(block.schema_version) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let bytes = crate::rocks::scan_io(io, || {
-                        self.view.column_get(schema_key(
-                            self.tenant,
-                            self.table,
-                            block.schema_version,
-                        ))
-                    })?
-                    .ok_or_else(|| invalid("missing published catalog reference"))?;
+                    let bytes = self
+                        .view
+                        .column_get_bounded_with_io(
+                            schema_key(self.tenant, self.table, block.schema_version),
+                            usize::MAX,
+                            io,
+                        )?
+                        .ok_or_else(|| invalid("missing published catalog reference"))?;
                     let old: SchemaVersion = decode(&bytes)?;
                     old.validate()?;
                     if old.version != block.schema_version {
@@ -1186,12 +1183,53 @@ impl BlockPages<'_> {
             let (gets, pages) = trace.get();
             trace.set((gets, pages + 1));
         });
-        let mut items =
-            crate::rocks::scan_io(io, || catalog.view.column_page(&prefix, &start, scan))?;
+        if io.is_some() {
+            let mut blocks = Vec::new();
+            let mut schemas = BTreeMap::new();
+            let mut extra = false;
+            catalog
+                .view
+                .column_visit_raw_with_io(&prefix, &start, io, |key, value| {
+                    if blocks.len() == count {
+                        extra = true;
+                        return Ok(false);
+                    }
+                    let id = key
+                        .strip_prefix(prefix.as_slice())
+                        .and_then(|suffix| suffix.try_into().ok())
+                        .map(u64::from_be_bytes)
+                        .ok_or_else(|| invalid("invalid block directory key"))?;
+                    let block = catalog.decode_validated_block(id, value, &mut schemas, io)?;
+                    if block.block_indexed {
+                        self.indexed_seen = self
+                            .indexed_seen
+                            .checked_add(1)
+                            .ok_or_else(|| invalid("block-indexed count overflow"))?;
+                    }
+                    blocks.push(block);
+                    Ok(blocks.len() < count || last_page)
+                })?;
+            if blocks.len() != count {
+                return Err(invalid("missing published block directory entry"));
+            }
+            if extra {
+                return Err(invalid("unexpected extra block directory entry"));
+            }
+            if last_page && self.indexed_seen != catalog.block_indexed_count {
+                return Err(invalid("block-indexed count mismatch"));
+            }
+            self.remaining -= count as u64;
+            self.after = blocks.last().map(|block| block.block_id).or(self.after);
+            self.done = last_page;
+            return Ok(blocks);
+        }
+        let mut items = catalog.view.column_page(&prefix, &start, scan)?;
         let mut blocks = Vec::new();
         let mut schemas = BTreeMap::new();
         for _ in 0..count {
-            let (key, value) = crate::rocks::scan_io(io, || items.next().transpose())?
+            let (key, value) = items
+                .next()
+                .transpose()?
                 .ok_or_else(|| invalid("missing published block directory entry"))?;
             let id = key
                 .strip_prefix(prefix.as_slice())
@@ -1207,7 +1245,7 @@ impl BlockPages<'_> {
             }
             blocks.push(block);
         }
-        if last_page && crate::rocks::scan_io(io, || items.next().transpose())?.is_some() {
+        if last_page && items.next().transpose()?.is_some() {
             return Err(invalid("unexpected extra block directory entry"));
         }
         if last_page && self.indexed_seen != catalog.block_indexed_count {
@@ -1231,6 +1269,24 @@ fn load_snapshot<T: DeserializeOwned>(view: &ReadTransaction, key: &[u8]) -> Res
         .column_get(key)?
         .ok_or_else(|| invalid("missing published catalog reference"))?;
     decode(&bytes)
+}
+fn scan_format_version(
+    view: &ReadTransaction,
+    gate: Option<&crate::rocks::ScanIo<'_>>,
+) -> Result<Option<u64>> {
+    if gate.is_none() {
+        return Ok(view
+            .open_table(crate::storage::FORMAT)?
+            .get("version")?
+            .map(|v| v.value()));
+    }
+    let mut version = None;
+    view.scan_table_record_with_io(crate::storage::FORMAT, "version", gate, |bytes| {
+        version = Some(u64::from_le_bytes(bytes.try_into().expect("validated u64")));
+        Ok(())
+    })
+    .map_err(|error| io::Error::other(crate::rocks::ScanIoError(error)))?;
+    Ok(version)
 }
 fn validate_block(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
     if block.schema_version != schema.version || block.rows == 0 {
@@ -1492,7 +1548,7 @@ fn catalog_snapshot_with_io<'a>(
     io: Option<&crate::rocks::ScanIo<'_>>,
 ) -> Result<CatalogSnapshot<'a>> {
     let load = |key: &[u8]| -> Result<Vec<u8>> {
-        crate::rocks::scan_io(io, || view.column_get(key))?
+        view.column_get_bounded_with_io(key, usize::MAX, io)?
             .ok_or_else(|| invalid("missing published catalog reference"))
     };
     let head: Head = decode(&load(&head_key(tenant, table))?)?;
@@ -2078,22 +2134,17 @@ pub(crate) fn read_column_with_io(
     }
     let key = column_key(tenant, table, block, reference.column_id);
     // The small location record may be larger than a tiny MCOL payload.
-    let bytes =
-        super::column_engine_read::scan_io(io, || view.column_get_bounded(key, size.max(1024)))?
-            .ok_or_else(|| invalid("missing published column location"))?;
-    let marker = super::column_engine_read::scan_io(io, || {
-        view.column_get_bounded(object_block_key(tenant, table, block), 1)
-    })?;
+    let bytes = view
+        .column_get_bounded_with_io(key, size.max(1024), io)?
+        .ok_or_else(|| invalid("missing published column location"))?;
+    let marker = view.column_get_bounded_with_io(object_block_key(tenant, table, block), 1, io)?;
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
     let payload = match location {
         None => check_payload(Some(bytes), reference),
         Some(location) => read_object_column_with_io(view, &location, reference, budget, io),
     }?;
     if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
-        let version = super::column_engine_read::scan_io(io, || {
-            let format = view.open_table(crate::storage::FORMAT)?;
-            Ok(format.get("version")?.map_or(1, |v| v.value()))
-        })?;
+        let version = scan_format_version(view, io)?.unwrap_or(1);
         if version < COMPRESSED_MCOL_FORMAT_VERSION {
             return Err(invalid("compressed MCOL requires database format 87"));
         }
