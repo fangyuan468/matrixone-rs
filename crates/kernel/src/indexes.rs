@@ -373,6 +373,26 @@ pub(crate) fn prepare_column(
     prepare_regular(&entries, table, schema, old_rows, changes, cancel)
 }
 
+/// Account for all batches in a restored table, not just the current batch.
+pub(crate) fn charge_restore(
+    changes: Option<&Changes>,
+    bytes: &mut usize,
+    entries: &mut usize,
+) -> Result<()> {
+    if let Some(changes) = changes {
+        for key in &changes.insert {
+            *bytes = bytes.saturating_add(key.len()).saturating_add(64);
+            *entries = entries.saturating_add(1);
+            if *bytes > MAX_SCAN || *entries > MAX_WRITE_ENTRIES {
+                return Err(Error::resource(
+                    "restore index write exceeds local-alpha budget",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn prepare_regular(
     entries: &impl ReadableTable<&'static str, u8>,
     table: &str,

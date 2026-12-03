@@ -621,6 +621,95 @@ struct Head {
 
 pub(crate) use crate::rocks::ColumnRowMutation as RowMutation;
 
+/// Register the per-row locations required by non-indexed restored blocks.
+/// Only a new private table may receive these rows before publication.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_restored_cold_rows(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    block: u64,
+    first_row: u64,
+    rows: u32,
+    seq: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> crate::types::Result<()> {
+    if !tx.is_new_column_table(tenant, table)
+        || index != u64::MAX
+        || block == 0
+        || first_row == 0
+        || rows == 0
+        || seq == 0
+    {
+        return Err(crate::types::storage("invalid restored cold row identity"));
+    }
+    let tk = token_key(tenant, table);
+    let old_token = token(tx.column_lock(&tk).map_err(crate::types::storage)?)
+        .map_err(crate::types::storage)?;
+    let next_token = old_token
+        .checked_add(u64::from(rows))
+        .ok_or_else(|| crate::types::storage("layout token exhausted"))?;
+    for offset in 0..rows {
+        crate::types::check_cancel(cancel)?;
+        let row = first_row
+            .checked_add(u64::from(offset))
+            .ok_or_else(|| crate::types::storage("row identity exhausted"))?;
+        let sort_key = format::sort_key_field(&Kind::Uint64, &Cell::UInt(row))?;
+        let head = head_key(tenant, table, row);
+        let position = format::row_position_key(tenant, table, row, seq);
+        let primary = format::index_key(tenant, table, index, &sort_key, row, seq);
+        if tx
+            .column_get(&head)
+            .map_err(crate::types::storage)?
+            .is_some()
+            || tx
+                .column_get(&position)
+                .map_err(crate::types::storage)?
+                .is_some()
+            || tx
+                .column_get(&primary)
+                .map_err(crate::types::storage)?
+                .is_some()
+        {
+            return Err(crate::types::storage("restored cold row identity reused"));
+        }
+        tx.column_put(
+            head,
+            encode(&Head {
+                begin_seq: seq,
+                sort_key,
+                deleted: false,
+                blocks: vec![BlockPosition {
+                    block,
+                    offset,
+                    begin_seq: seq,
+                }],
+            })
+            .map_err(crate::types::storage)?,
+        )
+        .map_err(crate::types::storage)?;
+        tx.column_put(
+            position,
+            encode(&Position::Block { block, offset }).map_err(crate::types::storage)?,
+        )
+        .map_err(crate::types::storage)?;
+        tx.column_put(primary, [1]).map_err(crate::types::storage)?;
+    }
+    let marker = meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]);
+    if hot_index_enabled(
+        tx.column_get(&marker).map_err(crate::types::storage)?,
+        old_token,
+    )
+    .map_err(crate::types::storage)?
+    {
+        tx.column_put(marker, next_token.to_be_bytes())
+            .map_err(crate::types::storage)?;
+    }
+    tx.column_put(tk, next_token.to_be_bytes())
+        .map_err(crate::types::storage)
+}
+
 /// Call only inside `Publisher::publish_in` while holding the SQL row/key and
 /// constraint locks. expected=None means a never-used RowId, not a deleted row.
 /// `sort_key` is the canonical, self-delimiting primary key (empty without PK).

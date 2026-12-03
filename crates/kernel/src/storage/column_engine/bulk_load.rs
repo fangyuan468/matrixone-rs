@@ -12,7 +12,10 @@ use super::super::{
 };
 use crate::kv::WriteTransaction;
 use crate::types::{Cell, Error, Kind, Result, Row, Schema, check_cancel, storage};
-use std::{cmp::Ordering, collections::BTreeSet, fs, io, path::PathBuf, sync::atomic::AtomicBool};
+use std::{
+    borrow::Borrow, cmp::Ordering, collections::BTreeSet, fs, io, path::PathBuf,
+    sync::atomic::AtomicBool,
+};
 
 pub(crate) const BLOCK_MAX_ROWS: usize = 8192;
 pub(crate) const BLOCK_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -268,10 +271,33 @@ struct StagedBlock {
     meta: catalog::BlockMeta,
     locations: Vec<(u32, Vec<u8>)>,
     pk_ranges: Vec<ObjectRange>,
+    cold_row_start: Option<u64>,
 }
 
-pub(crate) struct BulkLoader {
-    tx: WriteTransaction,
+fn stage_block_locations(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    blocks: &[StagedBlock],
+) -> io::Result<()> {
+    for block in blocks {
+        catalog::mark_object_block(tx, tenant, table, block.meta.block_id)?;
+        for (column, location) in &block.locations {
+            let key = format::column_key(tenant, table, block.meta.block_id, *column);
+            if tx.column_lock(&key)?.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "block payload ID reused",
+                ));
+            }
+            tx.column_put(key, location)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct BulkLoader<T = WriteTransaction> {
+    tx: T,
     tenant: u64,
     table: u64,
     primary_index: u64,
@@ -293,9 +319,9 @@ pub(crate) struct BulkLoader {
     total_rows: u64,
 }
 
-impl BulkLoader {
+impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
     pub(crate) fn begin(
-        tx: WriteTransaction,
+        tx: T,
         tenant: u64,
         table: u64,
         primary_index: u64,
@@ -327,9 +353,10 @@ impl BulkLoader {
         metadata.charge(FIXED_TX_METADATA_BYTES)?;
         let root;
         {
-            let snapshot = tx.column_read_snapshot();
+            let writer = tx.borrow();
+            let snapshot = writer.column_read_snapshot();
             let view = mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
-            let tx_watermark = mvcc::Publisher::current_watermark_in(&tx).map_err(storage)?;
+            let tx_watermark = mvcc::Publisher::current_watermark_in(writer).map_err(storage)?;
             if tx_watermark != view.read_seq {
                 return Err(storage("column watermark changed before bulk load"));
             }
@@ -338,7 +365,7 @@ impl BulkLoader {
                 .checked_add(1)
                 .ok_or_else(|| storage("column commit sequence exhausted"))?;
             let cat = catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
-            let tx_gen = catalog::current_generation_in(&tx, tenant, table).map_err(storage)?;
+            let tx_gen = catalog::current_generation_in(writer, tenant, table).map_err(storage)?;
             if tx_gen != Some(cat.generation) {
                 return Err(storage(
                     "column catalog generation changed before bulk load",
@@ -367,7 +394,7 @@ impl BulkLoader {
             }
             expected_generation = cat.generation;
             expected_mvcc_generation =
-                mvcc::Publisher::current_generation_in(&tx, table).map_err(storage)?;
+                mvcc::Publisher::current_generation_in(writer, table).map_err(storage)?;
             if expected_mvcc_generation > expected_generation {
                 return Err(storage("column layout generation exceeds catalog"));
             }
@@ -453,6 +480,18 @@ impl BulkLoader {
             return Ok(None);
         }
         check_cancel(cancel)?;
+        if self.primary_positions.is_empty() {
+            let mut keyed = Vec::with_capacity(rows.len());
+            for row in rows {
+                check_cancel(cancel)?;
+                if row.len() != self.catalog_schema.columns.len() {
+                    return Err(storage("bulk load row width mismatch"));
+                }
+                keyed.push((Vec::new(), row));
+            }
+            self.persist_sorted_chunks(keyed, cancel)?;
+            return Ok(None);
+        }
         let mut keyed = Vec::with_capacity(rows.len());
         for row in rows {
             check_cancel(cancel)?;
@@ -526,7 +565,7 @@ impl BulkLoader {
 
         // 2. Deduplication against pre-existing committed table state (if non-empty).
         if self.has_existing_index_entries || !self.existing_blocks.is_empty() {
-            let snapshot = self.tx.column_read_snapshot();
+            let snapshot = self.tx.borrow().column_read_snapshot();
             let view = mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
             if self.has_existing_index_entries {
                 for (key, row) in sorted {
@@ -787,8 +826,11 @@ impl BulkLoader {
             return Err(Error::resource("bulk load block limit exceeded"));
         }
         let row_count = sorted.len() as u64;
+        if self.primary_positions.is_empty() {
+            self.metadata.charge(checked_mul(sorted.len(), 1024)?)?;
+        }
         let block_id = *crate::object_ids::reserve_column_ids_in(
-            &self.tx,
+            self.tx.borrow(),
             crate::object_ids::ColumnIdKind::Block,
             1,
         )?
@@ -797,7 +839,7 @@ impl BulkLoader {
             return Err(storage("reserved duplicate or zero column block ID"));
         }
         let row_ids = crate::object_ids::reserve_column_ids_in(
-            &self.tx,
+            self.tx.borrow(),
             crate::object_ids::ColumnIdKind::Row,
             row_count,
         )?;
@@ -864,7 +906,11 @@ impl BulkLoader {
             .iter()
             .map(|(id, bytes)| (block_id, *id, bytes.as_slice()))
             .collect();
-        let lease = self.tx.column_read_snapshot().pending_column_seal(block_id);
+        let lease = self
+            .tx
+            .borrow()
+            .column_read_snapshot()
+            .pending_column_seal(block_id);
         let objects = ColumnObjects::open(&self.objects.root).map_err(storage)?;
         // persist can fail after linking its final filename (e.g. directory
         // fsync). Register the exclusively reserved ID before calling it so
@@ -934,8 +980,9 @@ impl BulkLoader {
                 .ok_or_else(|| storage("missing primary key object range"))?;
             pk_ranges.push(range);
         }
-        let min_sort_key = sorted.first().unwrap().0.clone();
-        let max_sort_key = sorted.last().unwrap().0.clone();
+        let indexed = !self.primary_positions.is_empty();
+        let min_sort_key = indexed.then(|| sorted.first().unwrap().0.clone());
+        let max_sort_key = indexed.then(|| sorted.last().unwrap().0.clone());
         let encoded_bytes = all_refs
             .iter()
             .try_fold(0u64, |sum, r| sum.checked_add(r.bytes))
@@ -945,12 +992,12 @@ impl BulkLoader {
             schema_version: self.catalog_schema.version,
             rows: u32::try_from(sorted.len()).map_err(storage)?,
             encoded_bytes,
-            block_indexed: true,
+            block_indexed: indexed,
             primary_columns: self.primary_columns.clone(),
-            min_row_id: Some(min_row_id),
-            max_row_id: Some(max_row_id),
-            min_sort_key: Some(min_sort_key),
-            max_sort_key: Some(max_sort_key),
+            min_row_id: indexed.then_some(min_row_id),
+            max_row_id: indexed.then_some(max_row_id),
+            min_sort_key,
+            max_sort_key,
             coverage_token: None,
             statistics: None,
             filter: None,
@@ -963,6 +1010,7 @@ impl BulkLoader {
             meta,
             locations,
             pk_ranges,
+            cold_row_start: (!indexed).then_some(min_row_id),
         });
         self.total_rows = self
             .total_rows
@@ -1086,7 +1134,179 @@ impl BulkLoader {
     pub(crate) fn abort(mut self) -> Result<()> {
         self.objects.cleanup().map_err(storage)
     }
+}
 
+impl<'a> BulkLoader<&'a WriteTransaction> {
+    /// Construct the loader against a newly created, still-private SQL table.
+    /// Its transaction and unpublished objects stay with the RESTORE owner.
+    pub(crate) fn begin_restore(
+        tx: &'a WriteTransaction,
+        tenant: u64,
+        table: u64,
+        primary_index: u64,
+        schema: Schema,
+        limits: BulkLoadLimits,
+    ) -> Result<Self> {
+        if limits.max_block_rows == 0
+            || limits.max_block_rows > u32::MAX as usize
+            || limits.max_block_bytes == 0
+            || limits.max_blocks == 0
+            || limits.max_metadata_bytes == 0
+        {
+            return Err(Error::resource("invalid bulk load limits"));
+        }
+        if table == 0
+            || primary_index == 0
+            || schema.id != Some(table)
+            || crate::storage::column_primary_index(&schema)? != primary_index
+            || !tx.is_new_column_table(tenant, table)
+        {
+            return Err(storage("invalid private column table identity for restore"));
+        }
+        catalog::validate_private_new_table(tx, tenant, table, &schema).map_err(storage)?;
+        let catalog_schema =
+            catalog::SchemaVersion::new(1, schema.fields.clone(), schema.indexes.clone())
+                .map_err(storage)?;
+        let mut primary_columns = Vec::with_capacity(schema.primary.len());
+        let mut primary_kinds = Vec::with_capacity(schema.primary.len());
+        for &position in &schema.primary {
+            let column = catalog_schema
+                .columns
+                .get(position)
+                .ok_or_else(|| storage("invalid primary key column position"))?;
+            primary_columns.push(column.id);
+            primary_kinds.push(column.field.kind.clone());
+        }
+        let expected_commit_seq = mvcc::Publisher::current_watermark_in(tx)
+            .map_err(storage)?
+            .checked_add(1)
+            .ok_or_else(|| storage("column commit sequence exhausted"))?;
+        let expected_mvcc_generation =
+            mvcc::Publisher::current_generation_in(tx, table).map_err(storage)?;
+        if expected_mvcc_generation != 0 {
+            return Err(storage("private column table has existing MVCC generation"));
+        }
+        let mut metadata = MetadataBudget::new(limits.max_metadata_bytes);
+        metadata.charge(FIXED_TX_METADATA_BYTES)?;
+        let root = tx
+            .column_read_snapshot()
+            .create_column_object_root()
+            .map_err(storage)?
+            .to_path_buf();
+        Ok(Self {
+            tx,
+            tenant,
+            table,
+            primary_index,
+            primary_positions: schema.primary.clone(),
+            schema,
+            catalog_schema,
+            primary_columns,
+            primary_kinds,
+            expected_generation: 0,
+            expected_mvcc_generation,
+            expected_commit_seq,
+            limits,
+            metadata,
+            existing_blocks: Vec::new(),
+            used_block_ids: BTreeSet::new(),
+            has_existing_index_entries: false,
+            staged: Vec::new(),
+            objects: UnpublishedObjects::new(root),
+            total_rows: 0,
+        })
+    }
+
+    /// Stage directory updates into the SQL writer without committing it.
+    /// Keep the returned guard until the single encompassing commit resolves.
+    pub(crate) fn stage_restore(mut self, cancel: &AtomicBool) -> Result<StagedRestoreBlocks> {
+        check_cancel(cancel)?;
+        let blocks = self.staged.len();
+        let mut object_bytes = 0usize;
+        for id in &self.objects.ids {
+            let path = self.objects.root.join(format!("{id:016x}.mobj"));
+            let len = usize::try_from(fs::metadata(path).map_err(storage)?.len())
+                .map_err(|_| Error::resource("restore object size overflow"))?;
+            object_bytes = object_bytes
+                .checked_add(len)
+                .ok_or_else(|| Error::resource("restore object size overflow"))?;
+        }
+        let generation = if self.staged.is_empty() {
+            None
+        } else {
+            for block in &self.staged {
+                check_cancel(cancel)?;
+                if let Some(start) = block.cold_row_start {
+                    super::stage_restored_cold_rows(
+                        self.tx,
+                        self.tenant,
+                        self.table,
+                        self.primary_index,
+                        block.meta.block_id,
+                        start,
+                        block.meta.rows,
+                        self.expected_commit_seq,
+                        cancel,
+                    )?;
+                }
+            }
+            stage_block_locations(self.tx, self.tenant, self.table, &self.staged)
+                .map_err(storage)?;
+            check_cancel(cancel)?;
+            let blocks = self
+                .staged
+                .drain(..)
+                .map(|block| block.meta)
+                .collect::<Vec<_>>();
+            catalog::publish(
+                self.tx,
+                self.tenant,
+                self.table,
+                0,
+                &self.catalog_schema,
+                &blocks,
+            )
+            .map_err(storage)?;
+            check_cancel(cancel)?;
+            Some(mvcc::Generation {
+                scope: self.table,
+                expected: self.expected_mvcc_generation,
+                next: 1,
+            })
+        };
+        Ok(StagedRestoreBlocks {
+            generation,
+            expected_seq: self.expected_commit_seq,
+            metadata_bytes: self.metadata.used,
+            blocks,
+            object_bytes,
+            objects: self.objects,
+        })
+    }
+}
+
+pub(crate) struct StagedRestoreBlocks {
+    pub(crate) generation: Option<mvcc::Generation>,
+    pub(crate) expected_seq: u64,
+    pub(crate) metadata_bytes: usize,
+    pub(crate) blocks: usize,
+    pub(crate) object_bytes: usize,
+    objects: UnpublishedObjects,
+}
+
+impl StagedRestoreBlocks {
+    pub(crate) fn finish(mut self, outcome: &mvcc::CommitOutcome) -> io::Result<()> {
+        match outcome {
+            mvcc::CommitOutcome::Committed(_) | mvcc::CommitOutcome::Unknown(_) => {
+                self.objects.disarm();
+                Ok(())
+            }
+            mvcc::CommitOutcome::Rejected(_) => self.objects.cleanup(),
+        }
+    }
+}
+
+impl BulkLoader<WriteTransaction> {
     pub(crate) fn commit(mut self, cancel: &AtomicBool) -> Result<u64> {
         check_cancel(cancel)?;
         if self.staged.is_empty() {
@@ -1124,19 +1344,7 @@ impl BulkLoader {
                 if seq != expected_seq {
                     return Err(io::Error::other("column bulk commit sequence conflict"));
                 }
-                for block in &staged {
-                    catalog::mark_object_block(tx, tenant, table, block.meta.block_id)?;
-                    for (col_id, location) in &block.locations {
-                        let key = format::column_key(tenant, table, block.meta.block_id, *col_id);
-                        if tx.column_lock(&key)?.is_some() {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "block payload ID reused",
-                            ));
-                        }
-                        tx.column_put(key, location)?;
-                    }
-                }
+                stage_block_locations(tx, tenant, table, &staged)?;
                 all_blocks.extend(staged.into_iter().map(|b| b.meta));
                 catalog::publish(tx, tenant, table, expected_generation, &schema, &all_blocks)?;
                 #[cfg(test)]
@@ -1303,6 +1511,353 @@ mod tests {
         assert!(objects.cleanup().is_err());
         assert!(root.join("0000000000000001.mobj").is_dir());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn private_restore_blocks_commit_together_and_rejected_files_are_removed() {
+        let dir = test_dir("restore-staging");
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let (schema, cat) = simple_schema();
+        let cancel = AtomicBool::new(false);
+        for table in [2, 3] {
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+                .unwrap();
+            catalog::create(&tx, 1, table, &cat).unwrap();
+            catalog::activate_new_table(&tx, 1, table).unwrap();
+            tx.record_new_column_table(1, table);
+            let object_root = tx
+                .column_read_snapshot()
+                .create_column_object_root()
+                .unwrap()
+                .to_path_buf();
+            let mut target_schema = schema.clone();
+            target_schema.id = Some(table);
+            let mut loader = BulkLoader::begin_restore(
+                &tx,
+                1,
+                table,
+                7,
+                target_schema,
+                BulkLoadLimits::default(),
+            )
+            .unwrap();
+            assert!(
+                loader
+                    .flush_batch(vec![vec![Cell::Int(10), Cell::Text("a".into())]], &cancel)
+                    .unwrap()
+                    .is_none()
+            );
+            let staged = loader.stage_restore(&cancel).unwrap();
+            let generation = staged.generation;
+            let expected_seq = if table == 2 { 1 } else { 3 };
+            let outcome = mvcc::Publisher::publish_restore_in(
+                tx,
+                table + 100,
+                generation.as_slice(),
+                expected_seq,
+                |_, _| Ok(()),
+                || {},
+            );
+            if table == 2 {
+                assert!(matches!(outcome, mvcc::CommitOutcome::Committed(1)));
+            } else {
+                assert!(matches!(outcome, mvcc::CommitOutcome::Rejected(_)));
+            }
+            staged.finish(&outcome).unwrap();
+            assert_eq!(count_mobj(&object_root), 1);
+        }
+        let view = publisher.read_view().unwrap();
+        let key = format::sort_key(&[Kind::Int], &[Cell::Int(10)]).unwrap();
+        assert!(
+            layout::lookup(&view, 1, 2, 7, &key, 100, crate::types::MAX_SCAN)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!catalog::has_catalog(view.snapshot(), 1, 3).unwrap());
+        drop(view);
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_restore_unknown_retains_object_and_resolves_after_reopen() {
+        let dir = test_dir("restore-unknown");
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let (schema, cat) = simple_schema();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+            .unwrap();
+        catalog::create(&tx, 1, 2, &cat).unwrap();
+        catalog::activate_new_table(&tx, 1, 2).unwrap();
+        tx.record_new_column_table(1, 2);
+        let root = tx
+            .column_read_snapshot()
+            .create_column_object_root()
+            .unwrap()
+            .to_path_buf();
+        let cancel = AtomicBool::new(false);
+        let mut loader =
+            BulkLoader::begin_restore(&tx, 1, 2, 7, schema, BulkLoadLimits::default()).unwrap();
+        assert!(
+            loader
+                .flush_batch(vec![vec![Cell::Int(10), Cell::Text("a".into())]], &cancel)
+                .unwrap()
+                .is_none()
+        );
+        let staged = loader.stage_restore(&cancel).unwrap();
+        let generation = staged.generation;
+        let fenced = std::cell::Cell::new(false);
+        crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+        let outcome = mvcc::Publisher::publish_restore_in(
+            tx,
+            101,
+            generation.as_slice(),
+            1,
+            |_, _| Ok(()),
+            || fenced.set(true),
+        );
+        assert!(matches!(outcome, mvcc::CommitOutcome::Unknown(_)));
+        assert!(fenced.get());
+        staged.finish(&outcome).unwrap();
+        assert_eq!(count_mobj(&root), 1);
+        assert!(publisher.read_view().is_err());
+        drop(db);
+
+        let db = Database::builder().open(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        assert_eq!(publisher.resolve(101).unwrap(), Some(1));
+        let view = publisher.read_view().unwrap();
+        let key = format::sort_key(&[Kind::Int], &[Cell::Int(10)]).unwrap();
+        assert!(
+            layout::lookup(&view, 1, 2, 7, &key, 100, crate::types::MAX_SCAN)
+                .unwrap()
+                .is_some()
+        );
+        drop(view);
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_restore_two_tables_publish_as_one_transaction() {
+        let dir = test_dir("restore-two-tables");
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let (schema, cat) = simple_schema();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut staged = Vec::new();
+        for table in [2, 3] {
+            catalog::create(&tx, 1, table, &cat).unwrap();
+            catalog::activate_new_table(&tx, 1, table).unwrap();
+            tx.record_new_column_table(1, table);
+            let mut table_schema = schema.clone();
+            table_schema.id = Some(table);
+            let mut loader = BulkLoader::begin_restore(
+                &tx,
+                1,
+                table,
+                7,
+                table_schema,
+                BulkLoadLimits::default(),
+            )
+            .unwrap();
+            assert!(
+                loader
+                    .flush_batch(
+                        vec![vec![Cell::Int(table as i64), Cell::Text("a".into())]],
+                        &cancel
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+            staged.push(loader.stage_restore(&cancel).unwrap());
+        }
+        let generations = staged
+            .iter()
+            .filter_map(|item| item.generation)
+            .collect::<Vec<_>>();
+        assert_eq!(generations.len(), 2);
+        let outcome = mvcc::Publisher::publish_restore_in(
+            tx,
+            101,
+            &generations,
+            1,
+            |_, _| Ok(()),
+            || panic!("unexpected unknown"),
+        );
+        assert!(matches!(outcome, mvcc::CommitOutcome::Committed(1)));
+        for blocks in staged {
+            blocks.finish(&outcome).unwrap();
+        }
+        assert_eq!(publisher.resolve(101).unwrap(), Some(1));
+        let view = publisher.read_view().unwrap();
+        for table in [2, 3] {
+            let key = format::sort_key(&[Kind::Int], &[Cell::Int(table as i64)]).unwrap();
+            assert!(
+                layout::lookup(&view, 1, table, 7, &key, 100, crate::types::MAX_SCAN)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        drop(view);
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_restore_without_primary_key_preserves_duplicate_rows() {
+        let dir = test_dir("restore-no-primary");
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let (mut schema, _) = simple_schema();
+        schema.primary.clear();
+        schema.primary_id = None;
+        let cat =
+            catalog::SchemaVersion::new(1, schema.fields.clone(), schema.indexes.clone()).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+            .unwrap();
+        catalog::create(&tx, 1, 2, &cat).unwrap();
+        catalog::activate_new_table(&tx, 1, 2).unwrap();
+        tx.record_new_column_table(1, 2);
+        let cancel = AtomicBool::new(false);
+        let mut loader =
+            BulkLoader::begin_restore(&tx, 1, 2, u64::MAX, schema, BulkLoadLimits::default())
+                .unwrap();
+        let row = vec![Cell::Int(10), Cell::Text("duplicate".into())];
+        assert!(
+            loader
+                .flush_batch(vec![row.clone(), row.clone()], &cancel)
+                .unwrap()
+                .is_none()
+        );
+        let first = loader.staged[0].cold_row_start.unwrap();
+        let staged = loader.stage_restore(&cancel).unwrap();
+        let generation = staged.generation;
+        let outcome = mvcc::Publisher::publish_restore_in(
+            tx,
+            101,
+            generation.as_slice(),
+            1,
+            |_, _| Ok(()),
+            || {},
+        );
+        assert!(matches!(outcome, mvcc::CommitOutcome::Committed(1)));
+        staged.finish(&outcome).unwrap();
+        let view = publisher.read_view().unwrap();
+        for id in first..first + 2 {
+            let key = format::sort_key_field(&Kind::Uint64, &Cell::UInt(id)).unwrap();
+            assert_eq!(
+                layout::lookup(&view, 1, 2, u64::MAX, &key, 100, crate::types::MAX_SCAN).unwrap(),
+                Some((id, 1))
+            );
+            assert_eq!(
+                layout::read_version(&view, 1, 2, id, 1, crate::types::MAX_SCAN).unwrap(),
+                Some(row.clone())
+            );
+        }
+        drop(view);
+        drop(db);
+        let db = Database::builder().open(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let key = format::sort_key_field(&Kind::Uint64, &Cell::UInt(first)).unwrap();
+        let tx = db.begin_write().unwrap();
+        let changed = vec![Cell::Int(20), Cell::Text("changed".into())];
+        let outcome = mvcc::Publisher::publish_in(tx, 102, None, None, |tx, seq| {
+            layout::commit_row(
+                tx,
+                1,
+                2,
+                Some(u64::MAX),
+                seq,
+                layout::RowMutation {
+                    row_id: first,
+                    expected: Some(1),
+                    sort_key: key,
+                    row: Some(changed.clone()),
+                },
+            )
+        });
+        assert!(matches!(outcome, mvcc::CommitOutcome::Committed(2)));
+        let view = publisher.read_view().unwrap();
+        assert_eq!(
+            layout::read_version(&view, 1, 2, first, 2, crate::types::MAX_SCAN).unwrap(),
+            Some(changed)
+        );
+        assert_eq!(
+            layout::read_version(&view, 1, 2, first + 1, 1, crate::types::MAX_SCAN).unwrap(),
+            Some(row)
+        );
+        drop(view);
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_restore_cancel_and_no_primary_metadata_budget_cleanup() {
+        let dir = test_dir("restore-cancel");
+        let db = Database::builder().create(&dir).unwrap();
+        let _publisher = mvcc::Publisher::open(&db).unwrap();
+        let (mut schema, _) = simple_schema();
+        schema.primary.clear();
+        schema.primary_id = None;
+        let cat =
+            catalog::SchemaVersion::new(1, schema.fields.clone(), schema.indexes.clone()).unwrap();
+        let tx = db.begin_write().unwrap();
+        catalog::create(&tx, 1, 2, &cat).unwrap();
+        catalog::activate_new_table(&tx, 1, 2).unwrap();
+        tx.record_new_column_table(1, 2);
+        let root = tx
+            .column_read_snapshot()
+            .create_column_object_root()
+            .unwrap()
+            .to_path_buf();
+        let cancel = AtomicBool::new(false);
+        let row = vec![Cell::Int(10), Cell::Text("duplicate".into())];
+        let limits = BulkLoadLimits {
+            max_metadata_bytes: FIXED_TX_METADATA_BYTES + 1023,
+            ..BulkLoadLimits::default()
+        };
+        let mut loader =
+            BulkLoader::begin_restore(&tx, 1, 2, u64::MAX, schema.clone(), limits).unwrap();
+        assert_eq!(
+            loader
+                .flush_batch(vec![row.clone()], &cancel)
+                .unwrap_err()
+                .code,
+            1037
+        );
+        drop(loader);
+        assert_eq!(count_mobj(&root), 0);
+
+        let mut loader =
+            BulkLoader::begin_restore(&tx, 1, 2, u64::MAX, schema, BulkLoadLimits::default())
+                .unwrap();
+        assert!(loader.flush_batch(vec![row], &cancel).unwrap().is_none());
+        assert_eq!(count_mobj(&root), 1);
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        match loader.stage_restore(&cancel) {
+            Err(error) => assert_eq!(error.code, 1317),
+            Ok(_) => panic!("cancelled restore staging unexpectedly succeeded"),
+        }
+        assert_eq!(count_mobj(&root), 0);
+        drop(tx);
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

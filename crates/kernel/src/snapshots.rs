@@ -11,10 +11,22 @@ use sqlparser::ast::{Expr, Ident, ObjectName, Query, SetExpr, TableFactor, Table
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::AtomicBool;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CANCEL_RESTORE_AFTER_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[path = "snapshots/v2.rs"]
 pub(crate) mod v2;
 
+#[path = "snapshots/restore_scopes.rs"]
+mod restore_scopes;
+
 const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
+const RESTORED_TABLES: TableDefinition<&str, u64> =
+    TableDefinition::new("snapshot_restored_tables_v2");
+const RESTORED_DATABASES: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("snapshot_restored_databases_v2");
 const LAST_ID: &str = "last_snapshot_id";
 pub(crate) const BRANCH_FORMAT_VERSION: u64 = 81;
 pub(crate) const SNAPSHOT_BRANCH_FORMAT_VERSION: u64 = 83;
@@ -676,6 +688,33 @@ fn clone_table(
     owner: Option<u64>,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
 ) -> Result<()> {
+    clone_table_with_starts(
+        source_view,
+        source,
+        target_view,
+        target,
+        tx,
+        sequences,
+        cancel,
+        owner,
+        initialize_format,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clone_table_with_starts(
+    source_view: &View<'_>,
+    source: &str,
+    target_view: &View<'_>,
+    target: &str,
+    tx: &WriteTransaction,
+    sequences: &Sequences,
+    cancel: &AtomicBool,
+    owner: Option<u64>,
+    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
+    frozen_starts: Option<&BTreeMap<usize, u64>>,
+) -> Result<()> {
     check_cancel(cancel)?;
     let source_schema = source_view.schema(source)?;
     if source_schema.view || !source_schema.foreign_keys.is_empty() {
@@ -684,7 +723,10 @@ fn clone_table(
         ));
     }
     let created_time = source_schema.created_time.clone();
-    let starts = sequences.clone_starts(&source_schema)?;
+    let starts = match frozen_starts {
+        Some(starts) => starts.iter().map(|(&k, &v)| (k, v)).collect(),
+        None => sequences.clone_starts(&source_schema)?,
+    };
     let mut target_schema = crate::schema::create_like_schema(source_schema.clone(), source)?;
     target_schema.created_time = created_time;
     if target_schema
@@ -692,7 +734,11 @@ fn clone_table(
         .iter()
         .any(|field| field.auto_increment)
     {
-        sequences.create_cloned(tx, &mut target_schema, 1, &starts)?;
+        if frozen_starts.is_some() {
+            sequences.create_with_starts(tx, &mut target_schema, 1, Some(&starts))?;
+        } else {
+            sequences.create_cloned(tx, &mut target_schema, 1, &starts)?;
+        }
     }
     let target_database = target
         .split_once('.')
@@ -1505,7 +1551,7 @@ fn create(
         }
     }
 
-    if has_column {
+    if has_column || tx.column_candidate() {
         let target = match scope {
             Scope::Account => SnapshotTarget::Account(account),
             Scope::Cluster => SnapshotTarget::Cluster,
@@ -1811,7 +1857,11 @@ fn restore_table(
     creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
+    staged_restore: Option<
+        &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
+    >,
 ) -> Result<Reply> {
+    let _column_access = source_view.column_access();
     let current_account = (catalog.account_name)(source_view, context.tenant)?;
     let account = if account.is_empty() {
         current_account.clone()
@@ -1832,6 +1882,23 @@ fn restore_table(
             "HY000",
             format!("internal error: can't restore db: {database}"),
         ));
+    }
+    if let Some(saved) = v2::load(source_view, &snapshot)? {
+        return restore_v2_row_table(
+            tx,
+            &target,
+            context,
+            catalog,
+            &account,
+            &database,
+            &table,
+            saved,
+            sequences,
+            creator,
+            initialize_format,
+            cancel,
+            staged_restore,
+        );
     }
     let record = required(source_view, &snapshot)?;
     authorize_record(&record, context)?;
@@ -1935,6 +2002,441 @@ fn restore_table(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn stage_column_table_restore(
+    tx: &WriteTransaction,
+    target: &View<'_>,
+    qualified: &str,
+    member: &v2::SnapshotRelation,
+    sequences: &Sequences,
+    owner: Option<u64>,
+    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
+    cancel: &AtomicBool,
+    budget: &mut RestoreBudget,
+) -> Result<crate::storage::column_layout::bulk_load::StagedRestoreBlocks> {
+    use crate::storage::column_layout::bulk_load::{
+        BulkLoadLimits, BulkLoader, estimate_row_bytes,
+    };
+
+    let mut schema = crate::schema::create_like_schema(member.schema.clone(), qualified)?;
+    schema.created_time = member.schema.created_time.clone();
+    if schema.fields.iter().any(|field| field.auto_increment) {
+        let starts = member
+            .auto_increment_next
+            .iter()
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        sequences.create_with_starts(tx, &mut schema, 1, Some(&starts))?;
+    }
+    let database = qualified
+        .split_once('.')
+        .ok_or_else(|| storage("invalid restore target"))?
+        .0;
+    crate::object_ids::initialize_schema(tx, &target.key(database), &mut schema)?;
+    let id = schema
+        .id
+        .ok_or_else(|| storage("restored table has no identity"))?;
+    let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+        1,
+        schema.fields.clone(),
+        schema.indexes.clone(),
+    )
+    .map_err(storage)?;
+    initialize_format(tx, crate::storage::FormatFeature::BranchMetadata)?;
+    crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
+    crate::object_ids::reserve_column_ids_in(tx, crate::object_ids::ColumnIdKind::Row, 1)?;
+    crate::storage::column_catalog::create(tx, target.tenant(), id, &column_schema)
+        .map_err(storage)?;
+    crate::storage::column_catalog::activate_new_table(tx, target.tenant(), id).map_err(storage)?;
+    let table_key = target.key(qualified);
+    let data = serde_json::to_vec(&schema).map_err(storage)?;
+    tx.open_table(CATALOG)
+        .map_err(storage)?
+        .insert(table_key.as_str(), data.as_slice())
+        .map_err(storage)?;
+    crate::ownership::record(tx, target.tenant(), qualified, owner, initialize_format)?;
+    tx.record_new_column_table(target.tenant(), id);
+    let limits = BulkLoadLimits::active();
+    let mut loader = BulkLoader::begin_restore(
+        tx,
+        target.tenant(),
+        id,
+        crate::storage::column_primary_index(&schema)?,
+        schema.clone(),
+        limits,
+    )?;
+    let source = match &member.storage {
+        v2::RelationStorage::Column { .. } => crate::storage::SnapshotRows::Column {
+            tenant: member.tenant,
+            table: member.table_id,
+            snapshot: member.snapshot_id,
+            staged: false,
+        },
+        v2::RelationStorage::LegacyCopy { relation } => crate::storage::SnapshotRows::Copy {
+            tenant: INTERNAL_TENANT,
+            name: relation.clone(),
+        },
+    };
+    let binding = crate::storage::SnapshotRelation {
+        schema: member.schema.clone(),
+        source,
+    };
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    let mut flush = |rows: &mut Vec<crate::types::Row>, bytes: &mut usize| -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        if !schema.indexes.is_empty() {
+            let mut changes = Vec::with_capacity(rows.len());
+            for row in rows.iter() {
+                let key = crate::storage::primary_row_key(&table_key, &schema, row)?;
+                let value = serde_json::to_vec(row).map_err(storage)?;
+                changes.push((key, Some(value)));
+            }
+            let changes = crate::indexes::prepare_column(
+                tx,
+                &table_key,
+                &schema,
+                &Default::default(),
+                &changes,
+                cancel,
+            )?;
+            crate::indexes::charge_restore(
+                changes.as_ref(),
+                &mut budget.index_bytes,
+                &mut budget.index_entries,
+            )?;
+            crate::indexes::apply(tx, changes)?;
+        }
+        if loader.flush_batch(std::mem::take(rows), cancel)?.is_some() {
+            return Err(Error::new(
+                1062,
+                "23000",
+                "duplicate primary key in snapshot",
+            ));
+        }
+        *bytes = 0;
+        Ok(())
+    };
+    target.scan_snapshot_rows(qualified, &binding, cancel, &[], None, None, &mut |(
+        _,
+        row,
+    )| {
+        bytes = bytes.saturating_add(estimate_row_bytes(&row)?);
+        rows.push(row);
+        if rows.len() >= limits.max_block_rows || bytes >= limits.batch_flush_bytes() {
+            flush(&mut rows, &mut bytes)?;
+        }
+        Ok(true)
+    })?;
+    flush(&mut rows, &mut bytes)?;
+    let staged = loader.stage_restore(cancel)?;
+    budget.charge(&staged, limits)?;
+    Ok(staged)
+}
+
+#[derive(Default)]
+struct RestoreBudget {
+    index_bytes: usize,
+    index_entries: usize,
+    metadata_bytes: usize,
+    blocks: usize,
+    object_bytes: usize,
+}
+
+impl RestoreBudget {
+    fn charge(
+        &mut self,
+        staged: &crate::storage::column_layout::bulk_load::StagedRestoreBlocks,
+        limits: crate::storage::column_layout::bulk_load::BulkLoadLimits,
+    ) -> Result<()> {
+        self.metadata_bytes = self
+            .metadata_bytes
+            .checked_add(staged.metadata_bytes)
+            .ok_or_else(|| Error::resource("restore metadata budget overflow"))?;
+        self.blocks = self
+            .blocks
+            .checked_add(staged.blocks)
+            .ok_or_else(|| Error::resource("restore block budget overflow"))?;
+        self.object_bytes = self
+            .object_bytes
+            .checked_add(staged.object_bytes)
+            .ok_or_else(|| Error::resource("restore object budget overflow"))?;
+        let max_object_bytes = limits
+            .max_blocks
+            .checked_mul(limits.max_block_bytes)
+            .ok_or_else(|| Error::resource("restore object budget overflow"))?;
+        if self.metadata_bytes > limits.max_metadata_bytes
+            || self.blocks > limits.max_blocks
+            || self.object_bytes > max_object_bytes
+        {
+            return Err(Error::resource(
+                "restore cumulative block or metadata limit exceeded",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn restore_v2_row_table(
+    tx: &WriteTransaction,
+    target: &View<'_>,
+    context: EvalContext<'_>,
+    access: &CatalogAccess,
+    account: &str,
+    database: &str,
+    table: &str,
+    saved: v2::Catalog,
+    sequences: &Sequences,
+    creator: &crate::views::Creator,
+    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
+    cancel: &AtomicBool,
+    staged_restore: Option<
+        &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
+    >,
+) -> Result<Reply> {
+    check_cancel(cancel)?;
+    if saved.header.scope == v2::Scope::Cluster
+        || saved.header.owner != context.tenant
+        || !saved
+            .accounts
+            .iter()
+            .any(|a| a.tenant == context.tenant && a.name == account)
+    {
+        return Err(Error::unsupported(
+            "V2 table restore from another account or cluster is not implemented",
+        ));
+    }
+    let member = saved
+        .tables
+        .iter()
+        .find(|t| t.tenant == context.tenant && t.database == database && t.table == table)
+        .ok_or_else(|| {
+            Error::new(
+                1146,
+                "42S02",
+                format!("no such table {database}.{table} in snapshot"),
+            )
+        })?;
+    if saved.header.scope == v2::Scope::Table
+        && (saved.header.target_database_id != Some(member.database_id)
+            || saved.header.target_table_id != Some(member.table_id))
+    {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "table does not match the table snapshot target",
+        ));
+    }
+    if (tx.column_candidate() || matches!(member.storage, v2::RelationStorage::Column { .. }))
+        && staged_restore.is_none()
+    {
+        return Err(Error::unsupported(
+            "V2 column snapshot restore requires autocommit",
+        ));
+    }
+    if !tx.column_candidate() && matches!(member.storage, v2::RelationStorage::Column { .. }) {
+        return Err(Error::unsupported(
+            "V2 column snapshot restore requires column layout",
+        ));
+    }
+    v2::validate_restore_column(tx, member, cancel)?;
+    (access.reject_subscription_write)(target, context.tenant, database)?;
+    let database_missing = match target.database_exists(database) {
+        Ok(()) => false,
+        Err(error) if error.code == 1049 && tx.column_candidate() => true,
+        Err(error) => return Err(error),
+    };
+    if !database_missing {
+        let current_id = crate::object_ids::database_id(tx, &target.key(database))?;
+        if current_id != member.database_id {
+            if !tx.column_candidate() {
+                return Err(Error::unsupported(
+                    "V2 restore target database identity changed",
+                ));
+            }
+            let mut expected = [0u8; 16];
+            expected[..8].copy_from_slice(&member.database_id.to_be_bytes());
+            expected[8..].copy_from_slice(&current_id.to_be_bytes());
+            let marker = tx
+                .open_table(RESTORED_DATABASES)
+                .map_err(storage)?
+                .get(target.key(database).as_str())
+                .map_err(storage)?
+                .map(|value| value.value().to_vec());
+            if marker.as_deref() != Some(expected.as_slice()) {
+                return Err(Error::unsupported(
+                    "V2 restore target database identity changed",
+                ));
+            }
+        }
+    }
+    let qualified = format!("{database}.{table}");
+    if target.temporary(&qualified)?.is_some() {
+        return Err(Error::unsupported(
+            "V2 restore of a temporary table is not implemented",
+        ));
+    }
+    // Existing view dependency metadata does not expose a complete reverse closure.
+    for db in target.databases()? {
+        check_cancel(cancel)?;
+        if target.virtual_system_database(&db)? {
+            continue;
+        }
+        if target.subscription(context.tenant, &db)?.is_some() {
+            return Err(Error::unsupported(
+                "V2 restore with subscribed databases is not implemented",
+            ));
+        }
+        for name in target.tables(&db)? {
+            check_cancel(cancel)?;
+            if target
+                .without_temporary()
+                .schema(&format!("{db}.{name}"))?
+                .view
+            {
+                return Err(Error::unsupported(
+                    "V2 restore with views is not implemented",
+                ));
+            }
+        }
+    }
+    let internal_view = target.with_tenant(INTERNAL_TENANT);
+    let source_view = internal_view.without_temporary();
+    let source_schema = match &member.storage {
+        v2::RelationStorage::LegacyCopy { relation } => source_view.schema(relation)?,
+        v2::RelationStorage::Column { .. } => member.schema.clone(),
+    };
+    if member.schema.view
+        || !member.schema.foreign_keys.is_empty()
+        || source_schema.view
+        || !source_schema.foreign_keys.is_empty()
+    {
+        return Err(Error::unsupported(
+            "V2 restore with views or foreign keys is not implemented",
+        ));
+    }
+    if tx.column_candidate() {
+        crate::write::validate_column_schema(&member.schema, false)?;
+    }
+    let existing = if database_missing {
+        false
+    } else {
+        match target.without_temporary().schema(&qualified) {
+            Ok(schema) => {
+                if schema.view || !schema.foreign_keys.is_empty() {
+                    return Err(Error::unsupported(
+                        "V2 restore target has unsupported dependencies",
+                    ));
+                }
+                let id = schema
+                    .id
+                    .ok_or_else(|| storage("target table has no identity"))?;
+                let marker = tx
+                    .open_table(RESTORED_TABLES)
+                    .map_err(storage)?
+                    .get(target.key(&qualified).as_str())
+                    .map_err(storage)?
+                    .map(|v| v.value());
+                if id != member.table_id && marker != Some(id) {
+                    return Err(Error::unsupported(
+                        "V2 restore target table identity changed",
+                    ));
+                }
+                crate::write::preflight_drop_table(tx, target, &qualified, &schema, cancel)?;
+                true
+            }
+            Err(error) if error.code == 1146 => false,
+            Err(error) => return Err(error),
+        }
+    };
+    if database_missing {
+        crate::write::execute(
+            (Command::CreateDatabase(database.to_owned(), false), None),
+            (tx, target),
+            context,
+            cancel,
+            sequences,
+            creator,
+            initialize_format,
+        )?;
+        let current_id = crate::object_ids::database_id(tx, &target.key(database))?;
+        let mut marker = [0u8; 16];
+        marker[..8].copy_from_slice(&member.database_id.to_be_bytes());
+        marker[8..].copy_from_slice(&current_id.to_be_bytes());
+        tx.open_table(RESTORED_DATABASES)
+            .map_err(storage)?
+            .insert(target.key(database).as_str(), marker.as_slice())
+            .map_err(storage)?;
+    }
+    if existing {
+        crate::write::execute(
+            (
+                Command::Drop(
+                    ObjectName(vec![Ident::new(database), Ident::new(table)]),
+                    false,
+                ),
+                None,
+            ),
+            (tx, target),
+            context,
+            cancel,
+            sequences,
+            creator,
+            initialize_format,
+        )?;
+    }
+    if tx.column_candidate() {
+        let staged = stage_column_table_restore(
+            tx,
+            target,
+            &qualified,
+            member,
+            sequences,
+            creator.role,
+            initialize_format,
+            cancel,
+            &mut RestoreBudget::default(),
+        )?;
+        staged_restore
+            .expect("column restore requires autocommit")
+            .get_or_insert_with(Vec::new)
+            .push(staged);
+        #[cfg(test)]
+        if CANCEL_RESTORE_AFTER_STAGE.with(|armed| armed.replace(false)) {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+    } else if let v2::RelationStorage::LegacyCopy { relation } = &member.storage {
+        clone_table_with_starts(
+            &source_view,
+            relation,
+            target,
+            &qualified,
+            tx,
+            sequences,
+            cancel,
+            creator.role,
+            initialize_format,
+            Some(&member.auto_increment_next),
+        )?;
+    } else {
+        return Err(Error::unsupported(
+            "V2 column snapshot restore requires column layout",
+        ));
+    }
+    let id = target
+        .schema(&qualified)?
+        .id
+        .ok_or_else(|| storage("restored table has no identity"))?;
+    tx.open_table(RESTORED_TABLES)
+        .map_err(storage)?
+        .insert(target.key(&qualified).as_str(), id)
+        .map_err(storage)?;
+    Ok(Reply::default())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn restore_account(
     tx: &WriteTransaction,
     source_view: &View<'_>,
@@ -1948,6 +2450,7 @@ fn restore_account(
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<(Reply, Vec<(u64, String)>)> {
+    let _column_access = source_view.column_access();
     if to_account.is_some() && context.tenant != 0 {
         return Err(Error::new(
             20101,
@@ -2002,7 +2505,7 @@ fn restore_account(
     let dropped = restorable_databases(&target)?;
     for database in &dropped {
         (catalog.check_protected_database)(&target, database)?;
-        target.check_drop_database(target_tenant, database)?;
+        crate::write::preflight_drop_database(tx, &target, target_tenant, database, cancel)?;
     }
     let saved_view = View::Write(tx, INTERNAL_TENANT, None);
     for database in &record.databases {
@@ -2086,6 +2589,7 @@ fn restore_cluster(
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<(Reply, Vec<(u64, String)>)> {
+    let _column_access = source_view.column_access();
     let record = required(source_view, &snapshot)?;
     if record.scope != Scope::Cluster {
         return Err(Error::new(
@@ -2112,7 +2616,7 @@ fn restore_cluster(
     for &tenant in &current_tenants {
         let target = View::Write(tx, tenant, None);
         for database in restorable_databases(&target)? {
-            target.check_drop_database(tenant, &database)?;
+            crate::write::preflight_drop_database(tx, &target, tenant, &database, cancel)?;
             dropped.push((tenant, database));
         }
     }
@@ -2198,8 +2702,34 @@ pub(crate) fn execute(
     creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
+    staged_restore: Option<
+        &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
+    >,
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     authorize(context)?;
+    let scoped_snapshot = match &command {
+        Command::RestoreDatabase { snapshot, .. }
+        | Command::RestoreAccount { snapshot, .. }
+        | Command::RestoreCluster { snapshot } => Some(snapshot),
+        _ => None,
+    };
+    if let Some(snapshot) = scoped_snapshot
+        && let Some(saved) = v2::load(source_view, snapshot)?
+    {
+        return restore_scopes::execute(
+            &command,
+            &saved,
+            tx,
+            source_view,
+            context,
+            catalog,
+            sequences,
+            creator,
+            initialize_format,
+            cancel,
+            staged_restore,
+        );
+    }
     let reply = match command {
         Command::MergeDataBranch {
             source,
@@ -2318,6 +2848,7 @@ pub(crate) fn execute(
             creator,
             initialize_format,
             cancel,
+            staged_restore,
         )?,
         Command::RestoreCluster { snapshot } => {
             return restore_cluster(

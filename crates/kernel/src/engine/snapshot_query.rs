@@ -3,8 +3,8 @@ use super::query_result::HistoricalSource;
 use super::{Session, Transaction, roles};
 use crate::kv::ReadableDatabase;
 use crate::schema::{SNAPSHOT_RELATION_PREFIX, ident, table_name};
-use crate::snapshots::{INTERNAL_TENANT, v2};
-use crate::storage::{SnapshotRelation, SnapshotRows, View};
+use crate::snapshots::v2;
+use crate::storage::{SnapshotRelation, View};
 use crate::types::{Error, Result, check_cancel, storage};
 use sqlparser::ast::{Expr, Ident, Query, TableFactor, TableVersion, Value, VisitMut, VisitorMut};
 use std::{collections::BTreeMap, ops::ControlFlow};
@@ -130,25 +130,8 @@ impl Binder<'_> {
                     snapshot_id: source.snapshot_id,
                 },
             );
-            let rows = match source.storage {
-                v2::RelationStorage::LegacyCopy { relation } => SnapshotRows::Copy {
-                    tenant: INTERNAL_TENANT,
-                    name: relation,
-                },
-                v2::RelationStorage::Column { .. } => SnapshotRows::Column {
-                    tenant: source.tenant,
-                    table: source.table_id,
-                    snapshot: source.snapshot_id,
-                    staged: v2::staged_in_view(self.data, snapshot, source.snapshot_id)?,
-                },
-            };
-            self.sources.insert(
-                key,
-                SnapshotRelation {
-                    schema: source.schema,
-                    source: rows,
-                },
-            );
+            self.sources
+                .insert(key, v2::row_binding(self.data, snapshot, source)?);
             self.resolved.insert(resolve, database.clone());
             database
         };

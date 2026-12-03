@@ -534,6 +534,93 @@ pub(crate) fn lookup_relation(
     Ok(Some(found))
 }
 
+/// Bind one validated member to the same frozen row source used by SQL reads.
+pub(crate) fn row_binding(
+    view: &View<'_>,
+    snapshot: &str,
+    source: SnapshotRelation,
+) -> Result<crate::storage::SnapshotRelation> {
+    use crate::storage::SnapshotRows;
+    let rows = match source.storage {
+        RelationStorage::LegacyCopy { relation } => SnapshotRows::Copy {
+            tenant: super::INTERNAL_TENANT,
+            name: relation,
+        },
+        RelationStorage::Column { .. } => SnapshotRows::Column {
+            tenant: source.tenant,
+            table: source.table_id,
+            snapshot: source.snapshot_id,
+            staged: staged_in_view(view, snapshot, source.snapshot_id)?,
+        },
+    };
+    Ok(crate::storage::SnapshotRelation {
+        schema: source.schema,
+        source: rows,
+    })
+}
+
+/// Verify the selected SQL member against the committed frozen root before
+/// RESTORE changes any target metadata or allocates new objects.
+pub(crate) fn validate_restore_column(
+    tx: &WriteTransaction,
+    member: &SnapshotRelation,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let RelationStorage::Column {
+        read_seq,
+        generation,
+        schema_version,
+        manifest_digest,
+        private_delta_count,
+    } = &member.storage
+    else {
+        return Ok(());
+    };
+    let view = tx.column_read_snapshot();
+    let root = crate::storage::column_catalog::named_root_snapshot(
+        view,
+        member.tenant,
+        member.table_id,
+        member.snapshot_id,
+    )
+    .map_err(storage)?;
+    let pinned = crate::storage::column_catalog::load_pinned_catalog_checked(
+        crate::storage::column_catalog::NamedSnapshotRead::Committed(view),
+        member.tenant,
+        member.table_id,
+        member.snapshot_id,
+        || {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                Err(std::io::Error::other("snapshot restore cancelled"))
+            } else {
+                Ok(())
+            }
+        },
+        crate::types::MAX_SCAN,
+        &mut 0,
+    );
+    crate::types::check_cancel(cancel)?;
+    let (actual_seq, catalog) = pinned.map_err(storage)?;
+    if (
+        root.read_seq,
+        root.pinned.generation,
+        catalog.schema.version,
+        root.pinned.manifest_digest,
+        root.private_row_count,
+    ) != (
+        *read_seq,
+        *generation,
+        *schema_version,
+        *manifest_digest,
+        *private_delta_count,
+    ) || actual_seq != *read_seq
+    {
+        return Err(storage("SQL snapshot member and column root differ"));
+    }
+    crate::storage::column_catalog::validate_frozen_sql_schema(&catalog.schema, &member.schema)
+        .map_err(storage)
+}
+
 /// Freeze all selected column tables in identity order, traversing the final
 /// private write set once. The transaction owner must abort the statement on error.
 type FrozenColumns = BTreeMap<

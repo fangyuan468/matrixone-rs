@@ -27,7 +27,7 @@ pub(crate) enum SnapshotRows {
 
 impl View<'_> {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn scan_snapshot_rows(
+    pub(crate) fn scan_snapshot_rows(
         &self,
         name: &str,
         relation: &SnapshotRelation,

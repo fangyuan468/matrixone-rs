@@ -1343,6 +1343,9 @@ fn execute_persistent_write(
     sequences: &crate::sequences::Sequences,
     creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
+    staged_restore: Option<
+        &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
+    >,
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     if matches!(
         &command,
@@ -1373,6 +1376,7 @@ fn execute_persistent_write(
             creator,
             initialize_format,
             cancel,
+            staged_restore,
         );
     }
     crate::write::execute(
@@ -1443,6 +1447,58 @@ fn stop_on_unknown(engine: &Engine) {
     engine.stop();
     #[cfg(test)]
     assert!(engine.stopped.load(Ordering::Acquire));
+}
+
+fn commit_restore(
+    tx: WriteTransaction,
+    engine: &Engine,
+    staged: Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>,
+) -> Result<()> {
+    let expected_seq = crate::storage::column_mvcc::Publisher::current_watermark_in(&tx)
+        .map_err(storage)?
+        .checked_add(1)
+        .ok_or_else(|| storage("column commit sequence exhausted"))?;
+    if staged.iter().any(|item| item.expected_seq != expected_seq) {
+        return Err(storage("restore publication sequence mismatch"));
+    }
+    let generations = staged
+        .iter()
+        .filter_map(|item| item.generation)
+        .collect::<Vec<_>>();
+    let id = *crate::object_ids::reserve_column_ids_in(
+        &tx,
+        crate::object_ids::ColumnIdKind::Transaction,
+        1,
+    )?
+    .start();
+    let outcome = crate::storage::column_mvcc::Publisher::publish_restore_in(
+        tx,
+        id,
+        &generations,
+        expected_seq,
+        apply_sql_column_rows,
+        || stop_on_unknown(engine),
+    );
+    let mut cleanup_error = None;
+    for item in staged {
+        if let Err(error) = item.finish(&outcome) {
+            cleanup_error.get_or_insert(error);
+        }
+    }
+    if let Some(error) = cleanup_error {
+        return Err(storage(error));
+    }
+    match outcome {
+        crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
+        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(Error::new(
+            1105,
+            "HY000",
+            format!("commit rejected: {error}"),
+        )),
+        crate::storage::column_mvcc::CommitOutcome::Unknown(error) => Err(storage(format!(
+            "commit outcome unknown txn_id={id}: {error}"
+        ))),
+    }
 }
 
 fn commit_sql_write(
@@ -3054,6 +3110,7 @@ impl Session {
                             &self.engine.sequences,
                             &creator,
                             initialize_format,
+                            None,
                         )?;
                         restored_databases = dropped;
                         Ok(reply)
@@ -3319,6 +3376,7 @@ impl Session {
                             }
                             Ok(())
                         })?;
+                        let mut staged_restore = None;
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
                             (&tx, &view),
@@ -3327,6 +3385,7 @@ impl Session {
                             &self.engine.sequences,
                             &creator,
                             initialize_format,
+                            Some(&mut staged_restore),
                         )?;
                         drop(_column_access);
                         restored_databases = dropped;
@@ -3365,17 +3424,25 @@ impl Session {
                         .transpose()?;
                         drop(_ddl_access);
                         drop(_view_access);
-                        if let Err(error) = commit_sql_write(
-                            tx,
-                            &self.engine,
-                            pair_seal.map(|seal| {
-                                (
-                                    ready_ticket.as_ref().expect("paired ticket"),
-                                    self.engine.as_ref(),
-                                    seal,
-                                )
-                            }),
-                        ) {
+                        if staged_restore.is_some() {
+                            check_cancel(&self.cancel)?;
+                        }
+                        let commit = if let Some(staged) = staged_restore {
+                            commit_restore(tx, &self.engine, staged)
+                        } else {
+                            commit_sql_write(
+                                tx,
+                                &self.engine,
+                                pair_seal.map(|seal| {
+                                    (
+                                        ready_ticket.as_ref().expect("paired ticket"),
+                                        self.engine.as_ref(),
+                                        seal,
+                                    )
+                                }),
+                            )
+                        };
+                        if let Err(error) = commit {
                             if error.fatal {
                                 self.engine.stop();
                             }

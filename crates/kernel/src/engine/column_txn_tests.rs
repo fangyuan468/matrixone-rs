@@ -5450,6 +5450,372 @@ fn r17b_mobj_files(root: &Path) -> Vec<std::path::PathBuf> {
     }
 }
 
+#[test]
+fn v2_restore_sql_index_probes_and_commit_outcomes() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-restore-fault-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE t(id INT PRIMARY KEY, a INT, b INT, KEY ordinary(a), UNIQUE KEY uniq(b))",
+        "INSERT INTO t VALUES(1,10,20)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO t VALUES(2,11,21)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    crate::snapshots::CANCEL_RESTORE_AFTER_STAGE.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE TABLE default.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1317);
+    session.cancel.store(false, Ordering::Release);
+    assert_eq!(r17b_mobj_files(&root), before);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows.len(),
+        2
+    );
+    FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE TABLE default.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(!error.fatal, "{error:?}");
+    assert_eq!(r17b_mobj_files(&root), before);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut session, "RESTORE TABLE default.t{snapshot='saved'}");
+    for predicate in ["a=10", "b=20"] {
+        crate::exec_guard::reset_stats();
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM t WHERE {predicate}")).rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert!(
+            crate::exec_guard::snapshot_stats().secondary_index_lookups > 0,
+            "{predicate}"
+        );
+    }
+    sql(&mut session, "INSERT INTO t VALUES(3,30,40)");
+    let before_unknown = r17b_mobj_files(&root);
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE TABLE default.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(
+        error.fatal && error.message.contains("txn_id="),
+        "{error:?}"
+    );
+    let txn_id: u64 = error
+        .message
+        .split("txn_id=")
+        .nth(1)
+        .unwrap()
+        .split(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(engine.stopped.load(Ordering::Acquire));
+    let after_unknown = r17b_mobj_files(&root);
+    assert!(
+        after_unknown
+            .iter()
+            .any(|path| !before_unknown.contains(path))
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert!(
+        Publisher::open(&engine.db)
+            .unwrap()
+            .resolve(txn_id)
+            .unwrap()
+            .is_some()
+    );
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t {snapshot='saved'}").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_sql_block_budget_cleans_staged_objects() {
+    use crate::storage::column_layout::bulk_load::{BulkLoadLimits, FORCE_BULK_LOAD_LIMITS};
+    struct ResetLimits;
+    impl Drop for ResetLimits {
+        fn drop(&mut self) {
+            FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+        }
+    }
+    let _reset = ResetLimits;
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-restore-budget-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE t(id INT PRIMARY KEY)",
+        "INSERT INTO t VALUES(1),(2)",
+        "CREATE SNAPSHOT saved FOR DATABASE default",
+        "INSERT INTO t VALUES(3)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    FORCE_BULK_LOAD_LIMITS.with(|limits| {
+        *limits.borrow_mut() = Some(BulkLoadLimits {
+            max_block_rows: 1,
+            max_blocks: 1,
+            ..BulkLoadLimits::default()
+        })
+    });
+    let error = session
+        .execute("RESTORE TABLE default.t{snapshot='saved'}", &[], false)
+        .unwrap_err();
+    assert!(error.message.contains("block limit"), "{error:?}");
+    FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+    assert_eq!(r17b_mobj_files(&root), before);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows.len(),
+        3
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_sql_missing_database_identity_is_atomic_on_failure_and_unknown() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-restore-db-fault-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.t(id INT PRIMARY KEY)",
+        "INSERT INTO app.t VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "DROP DATABASE app",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.set(true));
+    assert!(
+        session
+            .execute("RESTORE TABLE app.t{snapshot='saved'}", &[], false)
+            .is_err()
+    );
+    assert_eq!(r17b_mobj_files(&root), before);
+    assert!(session.execute("SELECT * FROM app.t", &[], false).is_err());
+    assert!(
+        !sql(&mut session, "SHOW DATABASES")
+            .rows
+            .iter()
+            .any(|row| row.contains(&Cell::Text("app".into())))
+    );
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    assert!(
+        session
+            .execute("RESTORE TABLE app.t{snapshot='saved'}", &[], false)
+            .unwrap_err()
+            .fatal
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM app.t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut session, "RESTORE TABLE app.t{snapshot='saved'}");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn v2_restore_database_multiple_targets_budget_failure_and_unknown() {
+    use crate::storage::column_layout::bulk_load::{BulkLoadLimits, FORCE_BULK_LOAD_LIMITS};
+    struct ResetLimits;
+    impl Drop for ResetLimits {
+        fn drop(&mut self) {
+            FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+        }
+    }
+    let _reset = ResetLimits;
+    let path = std::env::temp_dir().join(format!(
+        "mors-v2-restore-multiple-fault-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE DATABASE app",
+        "CREATE TABLE app.a(id INT PRIMARY KEY, x INT, y INT, KEY ordinary(x), UNIQUE KEY uniq(y))",
+        "CREATE TABLE app.b(id INT PRIMARY KEY)",
+        "INSERT INTO app.a VALUES(1,10,20)",
+        "INSERT INTO app.b VALUES(1)",
+        "CREATE SNAPSHOT saved FOR DATABASE app",
+        "INSERT INTO app.a VALUES(2,11,21)",
+        "INSERT INTO app.b VALUES(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    let before = r17b_mobj_files(&root);
+    FORCE_BULK_LOAD_LIMITS.with(|limits| {
+        *limits.borrow_mut() = Some(BulkLoadLimits {
+            max_blocks: 1,
+            ..BulkLoadLimits::default()
+        })
+    });
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert!(error.message.contains("cumulative"), "{error:?}");
+    FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+    assert_eq!(r17b_mobj_files(&root), before);
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id FROM app.{table} ORDER BY id")
+            )
+            .rows
+            .len(),
+            2
+        );
+    }
+    FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.set(true));
+    assert!(
+        session
+            .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+            .is_err()
+    );
+    assert_eq!(r17b_mobj_files(&root), before);
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id FROM app.{table} ORDER BY id")
+            )
+            .rows
+            .len(),
+            2
+        );
+    }
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    let error = session
+        .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
+        .unwrap_err();
+    assert!(
+        error.fatal && error.message.contains("txn_id="),
+        "{error:?}"
+    );
+    let id: u64 = error
+        .message
+        .split("txn_id=")
+        .nth(1)
+        .unwrap()
+        .split(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(engine.stopped.load(Ordering::Acquire));
+    assert!(
+        r17b_mobj_files(&root)
+            .iter()
+            .filter(|path| !before.contains(path))
+            .count()
+            >= 2
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert!(
+        Publisher::open(&engine.db)
+            .unwrap()
+            .resolve(id)
+            .unwrap()
+            .is_some()
+    );
+    let mut session = engine.session();
+    for table in ["a", "b"] {
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM app.{table}")).rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+    for predicate in ["x=10", "y=20"] {
+        crate::exec_guard::reset_stats();
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id FROM app.a WHERE {predicate}")
+            )
+            .rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert!(
+            crate::exec_guard::snapshot_stats().secondary_index_lookups > 0,
+            "{predicate}"
+        );
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 fn r17b_lineitem_csv(rows: usize) -> String {
     let mut out = String::with_capacity(rows * 128);
     for idx in 0..rows {
