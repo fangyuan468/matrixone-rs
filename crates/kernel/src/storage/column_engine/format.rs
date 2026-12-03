@@ -1414,6 +1414,79 @@ fn visit_column_bounded(
     Ok(())
 }
 
+// Traverse with the same serde_json value parser and recursion limit as Value,
+// but retain neither array elements nor object members.
+struct ValidJson;
+struct ValidJsonKey;
+impl<'de> serde::Deserialize<'de> for ValidJsonKey {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = ValidJsonKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object key")
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<ValidJsonKey, E> {
+                Ok(ValidJsonKey)
+            }
+        }
+        deserializer.deserialize_str(Visitor)
+    }
+}
+impl<'de> serde::Deserialize<'de> for ValidJson {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = ValidJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<ValidJson, E> {
+                Ok(ValidJson)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<ValidJson, E> {
+                Ok(ValidJson)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<ValidJson, E> {
+                Ok(ValidJson)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<ValidJson, E> {
+                Ok(ValidJson)
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<ValidJson, E> {
+                Ok(ValidJson)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<ValidJson, E> {
+                Ok(ValidJson)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<ValidJson, A::Error> {
+                while seq.next_element::<ValidJson>()?.is_some() {}
+                Ok(ValidJson)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<ValidJson, A::Error> {
+                while map.next_key::<ValidJsonKey>()?.is_some() {
+                    map.next_value::<ValidJson>()?;
+                }
+                Ok(ValidJson)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 fn decode_cell_value(kind: &Kind, code: u16, raw: &[u8]) -> Result<Cell> {
     let value = match code {
         1 => Cell::UInt(u64::from_le_bytes(raw.try_into().unwrap())),
@@ -1468,7 +1541,7 @@ fn decode_cell_value(kind: &Kind, code: u16, raw: &[u8]) -> Result<Cell> {
                 7 => Cell::Timestamp(text),
                 9 => Cell::Text(text),
                 12 => {
-                    serde_json::from_str::<serde_json::Value>(&text).map_err(storage)?;
+                    serde_json::from_str::<ValidJson>(&text).map_err(storage)?;
                     Cell::Json(text)
                 }
                 _ => return Err(storage("unknown column type")),
@@ -1572,6 +1645,35 @@ pub(crate) fn decode_column_cell_at(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn w4_p1b1_json_validation_matches_value() {
+        let mut cases: Vec<Vec<u8>> = vec![
+            br#"{"a":[0,true,null,"ok"],"a":1}"#.to_vec(),
+            b"[1,]".to_vec(),
+            b"1e99999".to_vec(),
+            b"01".to_vec(),
+            br#""\ud800""#.to_vec(),
+            vec![b'"', 0xff, b'"'],
+            b"1 trailing".to_vec(),
+            b"-0.00001e-300".to_vec(),
+            br#"{"\u0061\n":"\uD834\uDD1E"}"#.to_vec(),
+            format!("{{\"{}\":0}}", "\\u0061".repeat(10_000)).into_bytes(),
+            format!("[{}]", "0,".repeat(100_000) + "0").into_bytes(),
+        ];
+        for depth in [126, 127, 128, 129] {
+            cases.push(format!("{}0{}", "[".repeat(depth), "]".repeat(depth)).into_bytes());
+        }
+        for bytes in cases {
+            let value = serde_json::from_slice::<serde_json::Value>(&bytes).is_ok();
+            let streamed = serde_json::from_slice::<super::ValidJson>(&bytes).is_ok();
+            assert_eq!(
+                streamed,
+                value,
+                "{:?}",
+                String::from_utf8_lossy(&bytes[..bytes.len().min(80)])
+            );
+        }
+    }
     use super::*;
     #[test]
     fn lz4_columns_round_trip_and_reject_damage() {

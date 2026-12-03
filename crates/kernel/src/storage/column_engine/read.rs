@@ -166,12 +166,29 @@ enum ColdValues {
 struct CachedColumn {
     values: ColdValues,
     _ticket: crate::batch::lease::Reservation,
+    unclaimed_bytes: ReadBytes,
 }
 
 #[cfg(test)]
 struct ColdBlock {
     meta: super::column_catalog::BlockMeta,
     columns: std::sync::Mutex<Vec<Option<CachedColumn>>>,
+    visibility_bytes: std::sync::Mutex<ReadBytes>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReadBytes {
+    pub(crate) compressed: u64,
+    pub(crate) decoded: u64,
+}
+
+#[cfg(test)]
+impl ReadBytes {
+    fn add(&mut self, other: Self) {
+        self.compressed = self.compressed.saturating_add(other.compressed);
+        self.decoded = self.decoded.saturating_add(other.decoded);
+    }
 }
 
 #[cfg(test)]
@@ -190,6 +207,7 @@ pub(crate) struct Morsel<'a> {
     source_id: u64,
     domain: MorselDomain,
     kind: MorselKind<'a>,
+    hot_bytes: std::sync::Mutex<ReadBytes>,
 }
 
 #[cfg(test)]
@@ -218,6 +236,8 @@ impl Morsel<'_> {
 pub(crate) struct DecodedChunk {
     morsel_id: u64,
     chunk: crate::batch::DataChunk,
+    read_bytes: ReadBytes,
+    is_hot: bool,
 }
 
 #[cfg(test)]
@@ -232,6 +252,14 @@ impl DecodedChunk {
 
     pub(crate) fn chunk_mut(&mut self) -> &mut crate::batch::DataChunk {
         &mut self.chunk
+    }
+
+    pub(crate) fn read_bytes(&self) -> ReadBytes {
+        self.read_bytes
+    }
+
+    pub(crate) fn is_hot(&self) -> bool {
+        self.is_hot
     }
 
     pub(crate) fn morsel_selection(&self) -> MorselSelection<'_> {
@@ -257,6 +285,12 @@ pub(crate) struct ScanSource<'a> {
 }
 
 #[cfg(test)]
+struct ChargedInput {
+    bytes: Vec<u8>,
+    _ticket: crate::batch::lease::Reservation,
+}
+
+#[cfg(test)]
 fn read_column_budgeted(
     snapshot: &crate::rocks::ReadTransaction,
     tenant: u64,
@@ -264,7 +298,7 @@ fn read_column_budgeted(
     block_id: u64,
     reference: &super::column_catalog::ColumnRef,
     budget: &crate::batch::lease::Budget,
-) -> Result<(Vec<u8>, crate::batch::lease::Reservation)> {
+) -> Result<ChargedInput> {
     let bytes = usize::try_from(reference.bytes)
         .map_err(|_| crate::types::Error::resource("column payload size overflow"))?;
     // The object reader validates the declared uncompressed length against
@@ -294,7 +328,10 @@ fn read_column_budgeted(
             storage(error)
         }
     })?;
-    Ok((payload, ticket))
+    Ok(ChargedInput {
+        bytes: payload,
+        _ticket: ticket,
+    })
 }
 
 #[cfg(test)]
@@ -398,7 +435,7 @@ impl<'a> ScanSource<'a> {
                     .iter()
                     .find(|c| c.column_id == col_id)
                     .ok_or_else(|| corrupt("missing internal block column reference"))?;
-                let (bytes, _input_ticket) = read_column_budgeted(
+                let input = read_column_budgeted(
                     view.snapshot(),
                     tenant,
                     table,
@@ -406,11 +443,11 @@ impl<'a> ScanSource<'a> {
                     reference,
                     budget,
                 )?;
-                state.record_column(block.block_id, col_id, bytes.len())?;
+                state.record_column(block.block_id, col_id, input.bytes.len())?;
                 let (col, ticket) = format::decode_fixed_span(
                     &Kind::Uint64,
                     block.schema_version,
-                    &bytes,
+                    &input.bytes,
                     block.rows,
                     0..block.rows,
                     budget,
@@ -422,11 +459,16 @@ impl<'a> ScanSource<'a> {
                     .saturating_add((col.len() * std::mem::size_of::<u64>()) as u64);
                 Ok((col, ticket))
             };
-            let (ids, _ids_ticket, versions, _ver_ticket) = {
+            let (ids, _ids_ticket, versions, _ver_ticket, visibility_bytes) = {
                 let mut metrics = self.metrics.lock().unwrap();
+                let before = metrics.metrics;
                 let (ids, ids_ticket) = load_internal(format::ROW_ID_COLUMN, &mut metrics)?;
                 let (versions, ver_ticket) = load_internal(format::BEGIN_SEQ_COLUMN, &mut metrics)?;
-                (ids, ids_ticket, versions, ver_ticket)
+                let bytes = ReadBytes {
+                    compressed: metrics.metrics.compressed_bytes - before.compressed_bytes,
+                    decoded: metrics.metrics.decoded_bytes - before.decoded_bytes,
+                };
+                (ids, ids_ticket, versions, ver_ticket, bytes)
             };
             let mut base = Vec::with_capacity(block.rows as usize);
             for offset in 0..block.rows as usize {
@@ -468,6 +510,7 @@ impl<'a> ScanSource<'a> {
             let _cache_ticket = budget.reserve(cache_bytes)?;
             let block = ColdBlock {
                 meta: block,
+                visibility_bytes: std::sync::Mutex::new(visibility_bytes),
                 columns: std::sync::Mutex::new(
                     std::iter::repeat_with(|| None)
                         .take(self.schema.fields.len())
@@ -481,6 +524,7 @@ impl<'a> ScanSource<'a> {
                         visible_offsets,
                     },
                     visible_offsets.len(),
+                    ReadBytes::default(),
                     cancel,
                     &mut visit,
                 )? {
@@ -507,6 +551,10 @@ impl<'a> ScanSource<'a> {
                     rows: std::slice::from_ref(row),
                 },
                 1,
+                ReadBytes {
+                    compressed: bytes as u64,
+                    decoded: decoded as u64,
+                },
                 cancel,
                 &mut visit,
             )
@@ -517,6 +565,7 @@ impl<'a> ScanSource<'a> {
         &self,
         kind: MorselKind<'_>,
         len: usize,
+        hot_bytes: ReadBytes,
         cancel: &AtomicBool,
         visit: &mut impl FnMut(&Morsel<'_>) -> Result<bool>,
     ) -> Result<bool> {
@@ -526,6 +575,7 @@ impl<'a> ScanSource<'a> {
             source_id: self.id,
             domain: MorselDomain::new(len)?,
             kind,
+            hot_bytes: std::sync::Mutex::new(hot_bytes),
         };
         {
             let mut metrics = self.metrics.lock().unwrap();
@@ -556,7 +606,7 @@ impl<'a> ScanSource<'a> {
             .iter()
             .find(|c| c.column_id == col_id)
             .ok_or_else(|| corrupt("missing block column reference"))?;
-        let (bytes, _input_ticket) = read_column_budgeted(
+        let input = read_column_budgeted(
             self.view.snapshot(),
             self.tenant,
             self.table,
@@ -566,13 +616,13 @@ impl<'a> ScanSource<'a> {
         )?;
         {
             let mut metrics = self.metrics.lock().unwrap();
-            metrics.record_column(block.block_id, col_id, bytes.len())?;
+            metrics.record_column(block.block_id, col_id, input.bytes.len())?;
         }
         if is_fixed_span_kind(&field.kind) {
             let (values, ticket) = format::decode_fixed_span(
                 &field.kind,
                 block.schema_version,
-                &bytes,
+                &input.bytes,
                 block.rows,
                 0..block.rows,
                 &self.budget,
@@ -583,21 +633,38 @@ impl<'a> ScanSource<'a> {
                 .metrics
                 .decoded_bytes
                 .saturating_add(values.decoded_value_bytes() as u64);
+            let read_bytes = ReadBytes {
+                compressed: input.bytes.len() as u64,
+                decoded: values.decoded_value_bytes() as u64,
+            };
             return Ok(CachedColumn {
                 values: ColdValues::Fixed(values),
                 _ticket: ticket,
+                unclaimed_bytes: read_bytes,
             });
         }
 
-        if bytes.len() < 32 || u32::from_le_bytes(bytes[20..24].try_into().unwrap()) != block.rows {
+        if input.bytes.len() < 32
+            || u32::from_le_bytes(input.bytes[20..24].try_into().unwrap()) != block.rows
+        {
             return Err(corrupt("column row count mismatch"));
         }
-        let uncompressed = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
-        // The decoder retains decoded cells (or string views and their arena),
-        // while using the uncompressed payload and a variable-width offset table.
+        let uncompressed = u32::from_le_bytes(input.bytes[24..28].try_into().unwrap()) as usize;
+        // JSON additionally uses serde's growing unescape/number scratch. Allow
+        // its old and new allocations to coexist during growth, alongside the
+        // payload and retained strings; no JSON value tree is constructed.
+        let payload_factor = if field.kind == crate::types::Kind::Json {
+            6
+        } else {
+            3
+        };
         let decoded_bound = (block.rows as usize)
             .checked_mul(std::mem::size_of::<Cell>() + 2 * std::mem::size_of::<usize>())
-            .and_then(|overhead| uncompressed.checked_mul(3)?.checked_add(overhead))
+            .and_then(|overhead| {
+                uncompressed
+                    .checked_mul(payload_factor)?
+                    .checked_add(overhead)
+            })
             .ok_or_else(|| Error::resource("column decode budget overflow"))?;
         let ticket = self.budget.reserve(decoded_bound)?;
         check_cancel(cancel)?;
@@ -605,14 +672,14 @@ impl<'a> ScanSource<'a> {
             ColdValues::Text(format::decode_text_column_bounded(
                 &field.kind,
                 block.schema_version,
-                &bytes,
+                &input.bytes,
                 decoded_bound,
             )?)
         } else {
             ColdValues::Cells(format::decode_column_bounded(
                 &field.kind,
                 block.schema_version,
-                &bytes,
+                &input.bytes,
                 decoded_bound,
             )?)
         };
@@ -634,11 +701,26 @@ impl<'a> ScanSource<'a> {
         Ok(CachedColumn {
             values,
             _ticket: ticket,
+            unclaimed_bytes: ReadBytes {
+                compressed: input.bytes.len() as u64,
+                decoded: decoded as u64,
+            },
         })
     }
 
     pub(crate) fn metrics(&self) -> ScanMetrics {
         self.metrics.lock().unwrap().metrics
+    }
+
+    // Visibility inputs are read once per cold block, and hot input once per
+    // morsel; assign each to the first successfully returned chunk that uses it.
+    fn claim_input_bytes(&self, morsel: &Morsel<'_>) -> ReadBytes {
+        match &morsel.kind {
+            MorselKind::Cold { block, .. } => {
+                std::mem::take(&mut *block.visibility_bytes.lock().unwrap())
+            }
+            MorselKind::Hot { .. } => std::mem::take(&mut *morsel.hot_bytes.lock().unwrap()),
+        }
     }
 
     pub(crate) fn decode(
@@ -666,13 +748,25 @@ impl<'a> ScanSource<'a> {
                 let ticket = self.budget.reserve(DataBatch::scan_allocation_bound(
                     self.schema,
                     mask.columns.iter().filter(|&&v| v).count(),
-                    0,
+                    morsel.physical_len() as usize,
                     0,
                 )?)?;
-                let batch = DataBatch::new_empty(self.schema, Some(&mask.columns))?;
+                let mut batch = DataBatch::new_empty(self.schema, Some(&mask.columns))?;
+                for _ in 0..morsel.physical_len() {
+                    for (index, required) in mask.columns.iter().enumerate() {
+                        if *required {
+                            batch.push_projected_value(index, &crate::types::Cell::Null)?;
+                        }
+                    }
+                    batch.finish_projected_row();
+                }
+                let mut chunk = DataChunk::from_batch(batch, ticket)?;
+                chunk.select(selection.selection.copy_for(&self.budget)?)?;
                 return Ok(DecodedChunk {
                     morsel_id: morsel.id(),
-                    chunk: DataChunk::from_batch(batch, ticket)?,
+                    chunk,
+                    read_bytes: self.claim_input_bytes(morsel),
+                    is_hot: morsel.is_hot(),
                 });
             }
         }
@@ -785,9 +879,20 @@ impl<'a> ScanSource<'a> {
         if let Some(selection) = sel {
             chunk.select(selection.selection.copy_for(&self.budget)?)?;
         }
+        let mut read_bytes = self.claim_input_bytes(morsel);
+        if let MorselKind::Cold { block, .. } = &morsel.kind {
+            let mut columns = block.columns.lock().unwrap();
+            for (column, required) in columns.iter_mut().zip(&mask.columns) {
+                if *required && let Some(column) = column {
+                    read_bytes.add(std::mem::take(&mut column.unclaimed_bytes));
+                }
+            }
+        }
         Ok(DecodedChunk {
             morsel_id: morsel.id(),
             chunk,
+            read_bytes,
+            is_hot: morsel.is_hot(),
         })
     }
 }
@@ -936,6 +1041,266 @@ fn retain_visible_base_impl(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn w4_p1b1_cold_json_with_live_predicate_budget() {
+        use crate::{
+            batch::lease::Budget,
+            engine::Engine,
+            storage::{
+                View,
+                column_layout::{SealBudget, try_auto_seal_table},
+                column_mvcc,
+            },
+        };
+        let path = std::env::temp_dir().join(format!("mors-w4-p1b1-json-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        session
+            .execute(
+                "CREATE TABLE docs(id INT PRIMARY KEY, payload JSON)",
+                &[],
+                false,
+            )
+            .unwrap();
+        let json = format!("[{}0]", "0,".repeat(20_000));
+        session
+            .execute(
+                &format!("INSERT INTO docs VALUES (1, '{json}')"),
+                &[],
+                false,
+            )
+            .unwrap();
+        let expected = session
+            .execute("SELECT payload FROM docs WHERE id = 1", &[], false)
+            .unwrap()
+            .rows[0][0]
+            .clone();
+        let db = engine.test_db();
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.docs").unwrap();
+        drop(access);
+        drop(snapshot);
+        assert!(matches!(
+            try_auto_seal_table(
+                db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                1,
+                16 * 1024 * 1024,
+                SealBudget {
+                    max_rows: 1,
+                    max_bytes: 16 * 1024 * 1024,
+                    max_blocks: 1
+                }
+            )
+            .unwrap(),
+            Some(column_mvcc::CommitOutcome::Committed(_))
+        ));
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let budget = Budget::new(64 * 1024 * 1024);
+        let cancel = AtomicBool::new(false);
+        view.with_scan(
+            "default.docs",
+            &ScanSpec::default(),
+            &budget,
+            &cancel,
+            |source| {
+                source.for_each_morsel(&cancel, |morsel| {
+                    assert!(!morsel.is_hot());
+                    let predicate = source.decode(
+                        morsel,
+                        &ColumnMask::new(vec![true, false])?,
+                        None,
+                        &cancel,
+                    )?;
+                    let pressure = budget.reserve(budget.remaining() - 128)?;
+                    let used = budget.used();
+                    let err = source
+                        .decode(morsel, &ColumnMask::new(vec![false, true])?, None, &cancel)
+                        .err()
+                        .unwrap();
+                    assert_eq!(err.code, 1037);
+                    assert_eq!(budget.used(), used);
+                    drop(pressure);
+                    let result = source.decode(
+                        morsel,
+                        &ColumnMask::new(vec![false, true])?,
+                        None,
+                        &cancel,
+                    )?;
+                    assert!(
+                        result
+                            .chunk()
+                            .value(crate::batch::SlotId(1), 0)?
+                            .into_cell()
+                            == expected
+                    );
+                    assert!(result.read_bytes().decoded >= json.len() as u64);
+                    drop(predicate);
+                    Ok(false)
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(budget.used(), 0);
+        drop((snapshot, session, engine));
+        let _ = std::fs::remove_dir_all(path);
+    }
+    #[test]
+    fn w4_p1b1_catalog_budget_and_subscription_identity() {
+        use crate::{batch::lease::Budget, engine::Engine, storage::View};
+        let path = std::env::temp_dir().join(format!("mors-w4-p1b1-schema-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut system = engine.session();
+        for name in ["publisher", "subscriber"] {
+            system
+                .execute(
+                    &format!("CREATE ACCOUNT {name} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+                    &[],
+                    false,
+                )
+                .unwrap();
+        }
+        let publisher_id = engine
+            .internal_account_admin("publisher", "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        let subscriber_id = engine
+            .internal_account_admin("subscriber", "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        let mut publisher = engine.session_for_tenant(publisher_id).unwrap();
+        let mut subscriber = engine.session_for_tenant(subscriber_id).unwrap();
+        for sql in [
+            "CREATE DATABASE source",
+            "CREATE TABLE source.items(id INT PRIMARY KEY, v VARCHAR(64) DEFAULT 'synthetic')",
+            "INSERT INTO source.items VALUES (1, 'a')",
+            "CREATE PUBLICATION shared_items DATABASE source ACCOUNT subscriber",
+        ] {
+            publisher.execute(sql, &[], false).unwrap();
+        }
+        subscriber
+            .execute(
+                "CREATE DATABASE shared FROM publisher PUBLICATION shared_items",
+                &[],
+                false,
+            )
+            .unwrap();
+        let snapshot = engine.test_db().begin_read().unwrap();
+        let view = View::Read(&snapshot, subscriber_id, None);
+        let cancel = AtomicBool::new(false);
+        let tiny = Budget::new(1);
+        let err = view
+            .with_scan("shared.items", &ScanSpec::default(), &tiny, &cancel, |_| {
+                panic!("schema must be reserved before decoding")
+            })
+            .unwrap_err();
+        assert_eq!(err.code, 1037);
+        assert_eq!(tiny.used(), 0);
+        let budget = Budget::new(8 * 1024 * 1024);
+        let mut table_id = 0;
+        view.with_scan(
+            "shared.items",
+            &ScanSpec::default(),
+            &budget,
+            &cancel,
+            |source| {
+                assert!(budget.used() > 0);
+                assert_eq!(source.tenant, publisher_id);
+                table_id = source.table;
+                let mut count = 0;
+                source.for_each_morsel(&cancel, |morsel| {
+                    let chunk = source.decode(
+                        morsel,
+                        &ColumnMask::new(vec![true, true])?,
+                        None,
+                        &cancel,
+                    )?;
+                    count += chunk.chunk().selected().len();
+                    Ok(true)
+                })?;
+                assert_eq!(count, 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(budget.used(), 0);
+        drop(snapshot);
+        let marker = crate::storage::column_catalog::layout_key(publisher_id, table_id);
+        for value in [None, Some(&[2u8][..])] {
+            let tx = engine.test_db().begin_write().unwrap();
+            if let Some(value) = value {
+                tx.column_put(&marker, value).unwrap();
+            } else {
+                tx.column_delete(&marker).unwrap();
+            }
+            tx.commit().unwrap();
+            let snapshot = engine.test_db().begin_read().unwrap();
+            let view = View::Read(&snapshot, subscriber_id, None);
+            let access = view.column_access();
+            let expected = view.column_table("shared.items");
+            drop(access);
+            let actual = view.with_scan(
+                "shared.items",
+                &ScanSpec::default(),
+                &budget,
+                &cancel,
+                |_| Ok(()),
+            );
+            match value {
+                None => {
+                    assert!(matches!(expected, Ok(None)));
+                    assert!(actual.is_err());
+                }
+                Some(_) => assert_eq!(actual.unwrap_err().message, expected.err().unwrap().message),
+            }
+            assert_eq!(budget.used(), 0);
+        }
+        // A malformed synthetic catalog record proves the reservation fails
+        // before schema deserialization, rather than at a later scan step.
+        let snapshot = engine.test_db().begin_read().unwrap();
+        let key = View::Read(&snapshot, subscriber_id, None)
+            .read_key("shared.items")
+            .unwrap();
+        drop(snapshot);
+        let tx = engine.test_db().begin_write().unwrap();
+        tx.open_table(crate::storage::CATALOG)
+            .unwrap()
+            .insert(key.as_str(), b"{malformed".as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        let snapshot = engine.test_db().begin_read().unwrap();
+        let view = View::Read(&snapshot, subscriber_id, None);
+        let error = view
+            .with_scan("shared.items", &ScanSpec::default(), &tiny, &cancel, |_| {
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error.code, 1037);
+        let malformed = view
+            .with_scan(
+                "shared.items",
+                &ScanSpec::default(),
+                &budget,
+                &cancel,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert_ne!(malformed.code, 1037);
+        assert_eq!(tiny.used(), 0);
+        assert_eq!(budget.used(), 0);
+        drop(snapshot);
+        drop((subscriber, publisher, system, engine));
+        let _ = std::fs::remove_dir_all(path);
+    }
     use super::*;
     use crate::rocks::ReadableDatabase;
 
@@ -1306,10 +1671,14 @@ mod tests {
             drop(pressure);
             let mut cold_windows = Vec::new();
             let mut first_cold_bytes = None;
+            let mut retained: Option<(DecodedChunk, ReadBytes)> = None;
             let mut hot_rows = 0;
             let range = SelectionVector::Range { start: 0, len: 1 };
             let mut first_selection = None;
             source.for_each_morsel(&cancel, |morsel| {
+                if let Some((chunk, bytes)) = &retained {
+                    assert_eq!(chunk.read_bytes(), *bytes);
+                }
                 if morsel.is_hot() {
                     hot_rows += morsel.physical_len();
                 } else {
@@ -1324,7 +1693,7 @@ mod tests {
                 } else {
                     first_selection = Some(morsel.bind_selection(&range));
                 }
-                let empty = SelectionVector::Range { start: 0, len: 0 };
+                let empty = SelectionVector::Range { start: morsel.physical_len(), len: 0 };
                 let preread = source.metrics();
                 let empty_chunk = source.decode(
                     morsel,
@@ -1333,6 +1702,17 @@ mod tests {
                     &cancel,
                 )?;
                 assert_eq!(empty_chunk.chunk().selected().len(), 0);
+                assert_eq!(empty_chunk.chunk().physical_len(), morsel.physical_len());
+                assert_eq!(empty_chunk.morsel_id(), morsel.id());
+                assert_eq!(empty_chunk.is_hot(), morsel.is_hot());
+                assert!(matches!(empty_chunk.chunk().selected(), SelectionVector::Range { start, len: 0 } if *start == morsel.physical_len()));
+                assert_eq!(source.metrics(), preread);
+                let empty_bytes = empty_chunk.read_bytes();
+                let empty_indices = SelectionVector::from_indices(&budget, &[])?;
+                let second_empty = source.decode(morsel, &proj_mask, Some(morsel.bind_selection(&empty_indices)), &cancel)?;
+                assert!(matches!(second_empty.chunk().selected(), SelectionVector::Indices(_)));
+                assert_eq!(second_empty.chunk().physical_len(), morsel.physical_len());
+                assert_eq!(second_empty.read_bytes(), ReadBytes::default());
                 assert_eq!(source.metrics(), preread);
                 assert!(morsel.physical_len() as usize <= spec.batch_rows);
                 let mut pred = source.decode(morsel, &pred_mask, None, &cancel)?;
@@ -1351,13 +1731,24 @@ mod tests {
                 pred.chunk_mut().select(sel)?;
                 let proj =
                     source.decode(morsel, &proj_mask, Some(pred.morsel_selection()), &cancel)?;
+                assert_eq!(proj.is_hot(), morsel.is_hot());
+                assert_eq!(empty_chunk.read_bytes(), empty_bytes);
                 if !morsel.is_hot() {
                     let bytes = source.metrics().compressed_bytes;
                     if let Some(first) = first_cold_bytes {
                         assert_eq!(bytes, first, "cold windows must reuse each column read");
+                        assert_eq!(pred.read_bytes(), ReadBytes::default());
+                        assert_eq!(proj.read_bytes(), ReadBytes::default());
                     } else {
+                        assert!(empty_bytes.compressed > 0 && empty_bytes.decoded > 0);
+                        assert!(pred.read_bytes().compressed > 0 && pred.read_bytes().decoded > 0);
+                        assert!(proj.read_bytes().compressed > 0 && proj.read_bytes().decoded > 0);
                         first_cold_bytes = Some(bytes);
                     }
+                } else {
+                    assert!(empty_bytes.compressed > 0 && empty_bytes.decoded > 0);
+                    assert_eq!(pred.read_bytes(), ReadBytes::default());
+                    assert_eq!(proj.read_bytes(), ReadBytes::default());
                 }
                 for logical in 0..proj.chunk().selected().len() {
                     actual.push(vec![
@@ -1365,6 +1756,10 @@ mod tests {
                         proj.chunk().value(SlotId(2), logical)?.into_cell(),
                         proj.chunk().value(SlotId(3), logical)?.into_cell(),
                     ]);
+                }
+                if !morsel.is_hot() && retained.is_none() {
+                    let bytes = pred.read_bytes();
+                    retained = Some((pred, bytes));
                 }
                 Ok(true)
             })?;

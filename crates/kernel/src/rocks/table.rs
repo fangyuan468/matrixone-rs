@@ -251,6 +251,30 @@ impl Name {
     }
 }
 impl ReadTransaction {
+    /// Borrow the authoritative SQL catalog value while reserving its decoded schema.
+    #[cfg(test)]
+    pub(crate) fn scan_catalog_schema(
+        &self,
+        key: &str,
+        budget: &crate::batch::lease::Budget,
+    ) -> crate::types::Result<Option<(crate::types::Schema, crate::batch::lease::Reservation)>>
+    {
+        use crate::types::{Error, storage};
+        let table = self.open_table(crate::storage::CATALOG).map_err(storage)?;
+        let logical = key_bytes::<&str>(&table.prefix, &key);
+        let physical = super::generation::physical_key(table.source, &logical).map_err(storage)?;
+        let Some(bytes) = self.snapshot.get_pinned(physical).map_err(storage)? else {
+            return Ok(None);
+        };
+        let bound = bytes
+            .len()
+            .checked_mul(128)
+            .and_then(|n| n.checked_add(4096))
+            .ok_or_else(|| Error::resource("SQL schema budget overflow"))?;
+        let ticket = budget.reserve(bound)?;
+        let schema = serde_json::from_slice(&bytes).map_err(storage)?;
+        Ok(Some((schema, ticket)))
+    }
     #[allow(dead_code)] // Entry point for staged DML.
     pub(crate) fn open_workspace_rows(&self) -> Result<Table<'_, &'static str, &'static [u8]>> {
         self.open_workspace_table(crate::storage::ROWS)

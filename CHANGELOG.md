@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-03 — W4 P1-B1 R2 修复
+
+- Fixed：SQL schema 借用快照记录并在解码前按共享预算预留，凭据随 schema 释放；冷 JSON 以 serde 逐值校验，不构建值树；冷输入缓冲与凭据共同持有且先释放缓冲。空选择保留 morsel 行域和选择且不读投影对象。
+- Changed：`DecodedChunk` 携带实际读取及解码字节；冷块可见性和热行读取归属首次成功交付的 chunk，冷列解码归属首次成功使用该列的 chunk，缓存命中不重复计费；原累计计数语义不变。
+- Validation：W4 P1-B1、P1-A、codec、batch_plane、严格 Clippy、fmt、inventory 和 diff 检查结果见本轮证据。
+- Limitations：仅测试构建原语，未接生产 SQL 路由，不改变持久格式或兼容声明；本轮按要求不运行完整 `make check`。
+
 ### 2026-12-03 — W4 P1-B1 复审修复（未完成）
 
 - Fixed：冷块按窗口供给并复用列解码；空选择跳过投影读取，稀疏选择保持原行域；宽 DECIMAL 走现有精确解码。目录元数据和 coverage 在物化前预留预算；热行在冷端完成后借用快照逐行读取，解码前预留；批输出、选择及读取缓冲按共享预算计费。

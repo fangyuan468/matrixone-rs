@@ -1096,20 +1096,62 @@ impl View<'_> {
             ));
         }
         let _access = self.column_access();
-        let Some((tenant, schema)) = self.column_table(name)? else {
+        self.check_system_table_visibility(name)?;
+        if self.virtual_system_table(name)?.is_some() {
+            return Err(Error::unsupported(
+                "vectorized morsel scan requires a column table",
+            ));
+        }
+        if let Some((database, _)) = name.split_once('.') {
+            self.database_exists(database)?;
+        }
+        let (tenant, key) = self.read_relation(name)?;
+        // Fields drop in declaration order, so the charge outlives the schema.
+        struct ChargedSchema {
+            schema: Schema,
+            _ticket: crate::batch::lease::Reservation,
+        }
+        let (schema, ticket) = tx
+            .scan_catalog_schema(&key, budget)?
+            .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {name}")))?;
+        let schema = ChargedSchema {
+            schema,
+            _ticket: ticket,
+        };
+        let Some(table) = schema.schema.id else {
             return Err(Error::unsupported(
                 "vectorized morsel scan requires a column table",
             ));
         };
-        let table = schema
-            .id
-            .ok_or_else(|| storage("missing column table identity"))?;
+        let marker = tx
+            .column_get(column_catalog::layout_key(tenant, table))
+            .map_err(storage)?;
+        match marker.as_deref() {
+            Some([1]) if self.column_allowed() => {}
+            None => {
+                return Err(Error::unsupported(
+                    "vectorized morsel scan requires a column table",
+                ));
+            }
+            other => {
+                column_catalog::require_legacy_layout(other)?;
+                return Err(Error::unsupported(
+                    "vectorized morsel scan requires a column table",
+                ));
+            }
+        }
         let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
         if spec.batch_rows == 0 {
             return Err(storage("scan spec batch_rows must be positive"));
         }
         let source = column_engine_read::ScanSource::open(
-            &view, tenant, table, &schema, spec, budget, cancel,
+            &view,
+            tenant,
+            table,
+            &schema.schema,
+            spec,
+            budget,
+            cancel,
         )?;
         run(source)
     }
