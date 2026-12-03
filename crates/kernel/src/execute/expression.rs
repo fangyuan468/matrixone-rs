@@ -3,10 +3,14 @@ use crate::batch::{BatchValue, DataChunk, SlotId};
 #[cfg(test)]
 use crate::batch::{ChunkVector, DataBatch, SelectionVector, TypedScalar, lease::Budget};
 use crate::decimal::{ArithmeticInput, ArithmeticPlan};
+#[cfg(test)]
+use crate::types::check_cancel;
 use crate::types::{Cell, Error, Kind, Result, bad};
 use sqlparser::ast::{BinaryOperator, Expr};
 #[cfg(test)]
 use std::cmp::Ordering;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 
 #[cfg(test)]
 pub(super) struct ExprScratch {
@@ -31,12 +35,12 @@ impl ExprScratch {
 fn select_fixed_like(
     chunk: &DataChunk,
     slot: SlotId,
-    program: &crate::like::LikeProgram,
+    program: &mut crate::like::LikeProgram<'_>,
     scratch: &ExprScratch,
-    cancel: &std::sync::atomic::AtomicBool,
+    cancel: &AtomicBool,
 ) -> Result<SelectionVector> {
     scratch.check(chunk)?;
-    crate::types::check_cancel(cancel)?;
+    check_cancel(cancel)?;
     let count = chunk.selected().len();
     let bytes = count
         .checked_mul(std::mem::size_of::<u32>())
@@ -44,7 +48,7 @@ fn select_fixed_like(
     let _ticket = scratch.budget.reserve(bytes)?;
     let mut selected = Vec::with_capacity(count);
     for i in 0..count {
-        crate::types::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         let value = chunk.value(slot, i)?;
         let matched = match value {
             BatchValue::Null => false,
@@ -56,7 +60,7 @@ fn select_fixed_like(
             selected.push(u32::try_from(i).map_err(|_| bad("selection too large"))?);
         }
     }
-    crate::types::check_cancel(cancel)?;
+    check_cancel(cancel)?;
     SelectionVector::from_indices(&scratch.budget, &selected)
 }
 
@@ -234,7 +238,13 @@ impl BoundExpr {
     }
     /// Output uses the input physical row domain. Only selected positions are evaluated.
     #[cfg(test)]
-    pub(super) fn eval(&self, chunk: &DataChunk, scratch: &mut ExprScratch) -> Result<ChunkVector> {
+    pub(super) fn eval(
+        &self,
+        chunk: &DataChunk,
+        scratch: &mut ExprScratch,
+        cancel: &AtomicBool,
+    ) -> Result<ChunkVector> {
+        check_cancel(cancel)?;
         scratch.check(chunk)?;
         let len = chunk.physical_len() as usize;
         let temporary = self
@@ -248,16 +258,20 @@ impl BoundExpr {
         let ticket = scratch.budget.reserve(bytes)?;
         let mut values = vec![Cell::Null; len];
         for i in 0..chunk.selected().len() {
+            check_cancel(cancel)?;
             let row = chunk.selected().get(i)? as usize;
             values[row] = self.row(chunk, row)?;
         }
         let mut out = DataBatch::new_empty(&super::schema(vec![self.kind().clone()]), None)?;
         for value in &values {
+            check_cancel(cancel)?;
             out.push_projected_value(0, value)?;
             out.finish_projected_row();
         }
         drop(values);
-        ChunkVector::from_batch(out, ticket)
+        let output = ChunkVector::from_batch(out, ticket)?;
+        check_cancel(cancel)?;
+        Ok(output)
     }
 }
 
@@ -501,10 +515,15 @@ mod tests {
             .unwrap();
         let year = BoundExpr::Year(Box::new(slot(0, Kind::Date)));
         assert_eq!(year.kind(), &Kind::Uint32);
-        let years = year.eval(&c, &mut ExprScratch::new(&budget)).unwrap();
+        let cancel = AtomicBool::new(false);
+        let years = year
+            .eval(&c, &mut ExprScratch::new(&budget), &cancel)
+            .unwrap();
         assert_eq!(years.value(0).unwrap().into_cell(), Cell::Int(1995));
         assert_eq!(years.value(1).unwrap().into_cell(), Cell::Null);
-        let amounts = profit.eval(&c, &mut ExprScratch::new(&budget)).unwrap();
+        let amounts = profit
+            .eval(&c, &mut ExprScratch::new(&budget), &cancel)
+            .unwrap();
         assert_eq!(profit.kind(), &Kind::Decimal(38, 4));
         assert_eq!(amounts.value(0).unwrap().into_cell(), d("70.3200"));
         assert_eq!(amounts.value(1).unwrap().into_cell(), Cell::Null);
@@ -518,8 +537,50 @@ mod tests {
     }
 
     #[test]
+    fn w4_p1c2_expression_rejects_cancelled_input() {
+        let budget = Budget::new(100_000);
+        let input = chunk(
+            &[vec![Cell::Date("1995-03-11".into())]],
+            vec![Kind::Date],
+            &budget,
+        );
+        let year = BoundExpr::Year(Box::new(slot(0, Kind::Date)));
+        let cancel = AtomicBool::new(true);
+        let before = budget.used();
+        let error = year
+            .eval(&input, &mut ExprScratch::new(&budget), &cancel)
+            .err()
+            .expect("cancelled expression returned a vector");
+        assert_eq!(error.code, 1317);
+        assert_eq!(budget.used(), before);
+    }
+
+    #[test]
+    fn w4_p1c2_like_defers_literal_budget_until_a_nonnull_row() {
+        let budget = Budget::new(100_000);
+        let mut input = chunk(&[vec![Cell::Null]], vec![Kind::Text], &budget);
+        let _remaining = budget.reserve(100_000 - budget.used() - 4).unwrap();
+        let mut program = crate::like::LikeProgram::compile("%pink%", '\\', &budget).unwrap();
+        let cancel = AtomicBool::new(false);
+        let scratch = ExprScratch::new(&budget);
+        for _ in 0..2 {
+            let before = budget.used();
+            assert_eq!(
+                select_fixed_like(&input, SlotId(0), &mut program, &scratch, &cancel)
+                    .unwrap()
+                    .len(),
+                0
+            );
+            assert_eq!(budget.used(), before);
+            input
+                .select(SelectionVector::Range { start: 0, len: 0 })
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn w4_p1c2_like_selection_null_empty_and_compiled_once() {
-        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        use std::sync::atomic::Ordering as AtomicOrdering;
         let budget = Budget::new(2_000_000);
         let rows = [
             vec![Cell::Text("pink rose".into())],
@@ -532,15 +593,13 @@ mod tests {
             .select(SelectionVector::from_indices(&budget, &[3, 1, 0, 2, 3]).unwrap())
             .unwrap();
         let cancel = AtomicBool::new(false);
-        let program = crate::like::LikeProgram::compile("%pink%", '\\', &budget)
-            .unwrap()
-            .unwrap();
+        let mut program = crate::like::LikeProgram::compile("%pink%", '\\', &budget).unwrap();
         let before = budget.used();
         for _ in 0..2 {
             let selected = select_fixed_like(
                 &input,
                 SlotId(0),
-                &program,
+                &mut program,
                 &ExprScratch::new(&budget),
                 &cancel,
             )
@@ -551,8 +610,9 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [0, 2, 4]
             );
+            drop(selected);
+            assert_eq!(budget.used(), before + "%pink%".len());
         }
-        assert_eq!(budget.used(), before);
         input
             .select(SelectionVector::Range { start: 0, len: 0 })
             .unwrap();
@@ -560,7 +620,7 @@ mod tests {
             select_fixed_like(
                 &input,
                 SlotId(0),
-                &program,
+                &mut program,
                 &ExprScratch::new(&budget),
                 &cancel
             )
@@ -573,7 +633,7 @@ mod tests {
             select_fixed_like(
                 &input,
                 SlotId(0),
-                &program,
+                &mut program,
                 &ExprScratch::new(&budget),
                 &cancel
             )
@@ -603,7 +663,8 @@ mod tests {
             .unwrap();
         let mut scratch = ExprScratch::new(&budget);
         let expr = multiply();
-        let out = expr.eval(&c, &mut scratch).unwrap();
+        let cancel = AtomicBool::new(false);
+        let out = expr.eval(&c, &mut scratch, &cancel).unwrap();
         for (logical, expected) in [d("-2.0000"), d("2.5000"), d("-2.0000"), Cell::Null]
             .iter()
             .enumerate()
@@ -613,7 +674,10 @@ mod tests {
         }
         drop(out);
         let other = Budget::new(10);
-        assert!(expr.eval(&c, &mut ExprScratch::new(&other)).is_err());
+        assert!(
+            expr.eval(&c, &mut ExprScratch::new(&other), &cancel)
+                .is_err()
+        );
         drop(c);
         assert_eq!(budget.used(), 0);
     }
@@ -851,7 +915,7 @@ mod differential_tests {
             ];
             let c = chunk(std::slice::from_ref(&row), kinds.clone(), &budget);
             let actual = bound
-                .eval(&c, &mut ExprScratch::new(&budget))
+                .eval(&c, &mut ExprScratch::new(&budget), &AtomicBool::new(false))
                 .unwrap()
                 .value(0)
                 .unwrap()
@@ -948,7 +1012,7 @@ mod differential_tests {
             vec![wide.clone(), wide, Kind::Date, Kind::Date],
             &budget,
         );
-        let actual = match bound.eval(&c, &mut ExprScratch::new(&budget)) {
+        let actual = match bound.eval(&c, &mut ExprScratch::new(&budget), &AtomicBool::new(false)) {
             Ok(_) => panic!("expected overflow"),
             Err(err) => err,
         };
@@ -988,7 +1052,10 @@ mod domain_tests {
             slot: SlotId(0),
             kind: Kind::Decimal(10, 2),
         };
-        let output = value.eval(&c, &mut ExprScratch::new(&budget)).unwrap();
+        let cancel = AtomicBool::new(false);
+        let output = value
+            .eval(&c, &mut ExprScratch::new(&budget), &cancel)
+            .unwrap();
         for (i, expected) in [Some("3.00"), None, Some("3.00"), Some("3.00")]
             .into_iter()
             .enumerate()
@@ -1007,7 +1074,7 @@ mod domain_tests {
         );
         assert!(
             unsupported
-                .eval(&c, &mut ExprScratch::new(&budget))
+                .eval(&c, &mut ExprScratch::new(&budget), &cancel)
                 .is_err()
         );
         drop(output);

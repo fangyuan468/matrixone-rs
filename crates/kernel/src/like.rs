@@ -86,59 +86,65 @@ fn compile(pattern: &str, escape: char) -> Result<Regex> {
 /// The P1 fixed substring path is intentionally confined to test builds until
 /// a bound plan can preserve the scalar path's error reachability.
 #[cfg(test)]
-pub(crate) struct LikeProgram {
-    literal: String,
-    pattern_len: usize,
-    _reservation: crate::batch::lease::Reservation,
+pub(crate) struct LikeProgram<'a> {
+    pattern: &'a str,
+    escape: char,
+    budget: crate::batch::lease::Budget,
+    literal: Option<(String, crate::batch::lease::Reservation)>,
 }
 
 #[cfg(test)]
-impl LikeProgram {
+impl<'a> LikeProgram<'a> {
     pub(crate) fn compile(
-        pattern: &str,
+        pattern: &'a str,
         escape: char,
         budget: &crate::batch::lease::Budget,
-    ) -> Result<Option<Self>> {
+    ) -> Option<Self> {
         if pattern.len() > MAX_PATTERN {
             // The scalar path reports the limit only if a non-NULL row is evaluated.
-            return Ok(None);
+            return None;
         }
         let mut parts = tokens(pattern, escape);
         if parts.next() != Some(Token::AnySequence) {
-            return Ok(None);
+            return None;
         }
         let mut end = false;
         for token in parts {
             match token {
                 Token::Literal(_) if !end => {}
                 Token::AnySequence if !end => end = true,
-                _ => return Ok(None),
+                _ => return None,
             }
         }
-        if !end {
-            return Ok(None);
-        }
-        // The raw pattern bounds the decoded UTF-8 literal allocation.
-        let reservation = budget.reserve(pattern.len())?;
-        let mut literal = String::with_capacity(pattern.len());
-        for token in tokens(pattern, escape).skip(1) {
-            if let Token::Literal(ch) = token {
-                literal.push(ch);
-            }
-        }
-        Ok(Some(Self {
-            literal,
-            pattern_len: pattern.len(),
-            _reservation: reservation,
-        }))
+        end.then(|| Self {
+            pattern,
+            escape,
+            budget: budget.clone(),
+            literal: None,
+        })
     }
 
-    pub(crate) fn matches(&self, value: &str, cancel: &AtomicBool) -> Result<bool> {
+    pub(crate) fn matches(&mut self, value: &str, cancel: &AtomicBool) -> Result<bool> {
         check_cancel(cancel)?;
-        if value.len().saturating_mul(self.pattern_len.max(1)) > MAX_WORK {
+        if value.len().saturating_mul(self.pattern.len()) > MAX_WORK {
             return Err(Error::resource("LIKE match exceeds work budget"));
         }
-        let matched = value.contains(&self.literal);
+        let (literal, _) = match &mut self.literal {
+            Some(compiled) => compiled,
+            None => {
+                // Only a non-NULL input reaches compilation. The raw pattern
+                // bounds the decoded UTF-8 literal allocation.
+                let reservation = self.budget.reserve(self.pattern.len())?;
+                let mut literal = String::with_capacity(self.pattern.len());
+                for token in tokens(self.pattern, self.escape).skip(1) {
+                    if let Token::Literal(ch) = token {
+                        literal.push(ch);
+                    }
+                }
+                self.literal.insert((literal, reservation))
+            }
+        };
+        let matched = value.contains(literal.as_str());
         check_cancel(cancel)?;
         Ok(matched)
     }
@@ -215,9 +221,7 @@ mod p1c2_tests {
             ("%a!_b%", '!'),
             ("%a_b%", '_'),
         ] {
-            let program = LikeProgram::compile(pattern, escape, &budget)
-                .unwrap()
-                .unwrap();
+            let mut program = LikeProgram::compile(pattern, escape, &budget).unwrap();
             for value in [
                 "", "pink", "PINK", "a\nb", "é\\中", "%", "_", "a%b", "a_b", "你好",
             ] {
@@ -240,9 +244,7 @@ mod p1c2_tests {
         ] {
             // With '_' as escape, this pattern has no '_' and remains eligible.
             assert_eq!(
-                LikeProgram::compile(pattern, escape, &budget)
-                    .unwrap()
-                    .is_some(),
+                LikeProgram::compile(pattern, escape, &budget).is_some(),
                 pattern == "%a%" && escape == '_'
             );
         }
@@ -254,9 +256,7 @@ mod p1c2_tests {
         let budget = Budget::new(10_000);
         let cancel = AtomicBool::new(false);
         let pattern = format!("%{}%", "\\%".repeat(100));
-        let program = LikeProgram::compile(&pattern, '\\', &budget)
-            .unwrap()
-            .unwrap();
+        let mut program = LikeProgram::compile(&pattern, '\\', &budget).unwrap();
         let value = "x".repeat(MAX_WORK / pattern.len() + 1);
         let expected =
             matches(&value, &pattern, '\\', false, &cancel, &Patterns::default()).unwrap_err();
@@ -267,11 +267,7 @@ mod p1c2_tests {
         drop(program);
         assert_eq!(budget.used(), 0);
         let long = format!("%{}%", "x".repeat(MAX_PATTERN));
-        assert!(
-            LikeProgram::compile(&long, '\\', &budget)
-                .unwrap()
-                .is_none()
-        );
+        assert!(LikeProgram::compile(&long, '\\', &budget).is_none());
         cancel.store(false, Ordering::SeqCst);
         assert_eq!(
             matches("x", &long, '\\', false, &cancel, &Patterns::default())
@@ -280,7 +276,9 @@ mod p1c2_tests {
             1037
         );
         let tight = Budget::new(1);
-        assert!(LikeProgram::compile("%a%", '\\', &tight).is_err());
+        let mut program = LikeProgram::compile("%a%", '\\', &tight).unwrap();
+        assert_eq!(tight.used(), 0);
+        assert_eq!(program.matches("a", &cancel).unwrap_err().code, 1037);
         assert_eq!(tight.used(), 0);
     }
 }
