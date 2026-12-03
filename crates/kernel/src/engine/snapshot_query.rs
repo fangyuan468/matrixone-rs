@@ -1,4 +1,5 @@
 //! Authorize each named snapshot source before ordinary SELECT execution.
+use super::query_result::HistoricalSource;
 use super::{Session, Transaction, roles};
 use crate::kv::ReadableDatabase;
 use crate::schema::{SNAPSHOT_RELATION_PREFIX, ident, table_name};
@@ -14,6 +15,7 @@ pub(super) enum Bindings {
         query: Box<Query>,
         checks: Vec<Query>,
         sources: BTreeMap<String, SnapshotRelation>,
+        identities: BTreeMap<String, HistoricalSource>,
     },
 }
 
@@ -41,6 +43,7 @@ pub(super) fn bind(
         data,
         permission: &permission,
         sources: BTreeMap::new(),
+        identities: BTreeMap::new(),
         resolved: BTreeMap::new(),
         legacy: false,
     };
@@ -63,6 +66,7 @@ pub(super) fn bind(
         query,
         checks,
         sources: binder.sources,
+        identities: binder.identities,
     })
 }
 
@@ -71,6 +75,7 @@ struct Binder<'a> {
     data: &'a View<'a>,
     permission: &'a View<'a>,
     sources: BTreeMap<String, SnapshotRelation>,
+    identities: BTreeMap<String, HistoricalSource>,
     resolved: BTreeMap<(String, String), Ident>,
     legacy: bool,
 }
@@ -115,6 +120,16 @@ impl Binder<'_> {
                 format!("{SNAPSHOT_RELATION_PREFIX}{}", self.sources.len()),
             );
             let key = format!("{}.{}", database.value, source.table);
+            self.identities.insert(
+                key.clone(),
+                HistoricalSource {
+                    tenant: source.tenant,
+                    relation: original.clone(),
+                    database_id: source.database_id,
+                    table_id: source.table_id,
+                    snapshot_id: source.snapshot_id,
+                },
+            );
             let rows = match source.storage {
                 v2::RelationStorage::LegacyCopy { relation } => SnapshotRows::Copy {
                     tenant: INTERNAL_TENANT,

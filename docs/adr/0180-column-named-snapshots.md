@@ -19,6 +19,10 @@ MO 固定源码 `pkg/frontend/snapshot.go` 和 `pkg/sql/parsers/tree/snapshot.go
 
 ## Slice 2A 的拟定编码和发布契约
 
+### Slice 2B：保存历史查询结果
+
+保存结果使用 ADR 0163 的执行期来源凭据及角色 owner 身份授权；来源身份在结果物化时冻结，不持有命名快照或列存物理根。删除或重建快照不能重绑既有结果，同名表重建后亦不得用新表的表级授权读取旧对象结果。混合查询必须同时保留各历史版本及普通来源；不能证明完整来源时拒绝保存。
+
 ### Slice 2A-2：SQL 闭包与交接边界
 
 V2 的 SQL header 存在既有 `snapshots_v1` 表，键仍为规范化名称；以 `MSH2` 封套区分旧 JSON。账号、库和表成员分别放在独立的 `snapshot_accounts_v2`、`snapshot_databases_v2`、`snapshot_tables_v2` 表中，键按下表的固定长度大端字段编码，值分别使用 `MSA1`、`MSD1`、`MST2` 封套。所有 payload 使用 UTF-8 JSON、拒绝未知字段及超过 16 MiB 的单条值，严格校验键、载荷身份、计数、摘要、名称及有界解码。header 包含名称、不可复用的快照 ID 和顺序、owner tenant、创建者和显示时间、scope、声明目标身份、三类成员数量与摘要；账号成员包含 tenant 和原账号名，库成员包含 tenant、原库 ID 和名称，表成员包含 tenant、原库 ID 和名称、原表 ID 和名称、完整 SQL schema 及布局特定引用。表成员按 `(tenant, table_id)` 排序后取得列存保留锁。成员列表可表达空库和空账号，不从表反推闭包。

@@ -2550,11 +2550,19 @@ impl Session {
                                 query,
                                 checks,
                                 sources,
-                            }) => (
-                                query.as_ref(),
-                                checks.as_slice(),
-                                view.with_snapshot_relations(sources),
-                            ),
+                                identities,
+                            }) => {
+                                if !prepare {
+                                    self.capture_historical_result_sources(
+                                        sql, &view, query, checks, identities,
+                                    )?;
+                                }
+                                (
+                                    query.as_ref(),
+                                    checks.as_slice(),
+                                    view.with_snapshot_relations(sources),
+                                )
+                            }
                             _ => (&query, cte_checks.as_slice(), view),
                         };
                         let epoch = epoch.filter(|_| !historical);
