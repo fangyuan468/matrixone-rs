@@ -27,6 +27,754 @@ fn scan(session: &mut Session, id: &str) -> Reply {
 }
 
 #[test]
+fn historical_unmarked_sql_execute_saves_and_rechecks_permissions() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("unmarked-prepared-history"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE hist(id INT PRIMARY KEY)",
+        "INSERT INTO hist VALUES (1)",
+        "CREATE SNAPSHOT saved FOR TABLE default hist",
+        "CREATE ROLE history_exec_reader",
+        "CREATE USER history_exec_user IDENTIFIED BY 'synthetic' DEFAULT ROLE history_exec_reader",
+        "GRANT SELECT ON TABLE default.hist TO history_exec_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "history_exec_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "SET save_query_result=ON");
+    reader
+        .execute(
+            "/* save_result */ SELECT id FROM hist {snapshot='saved'}",
+            &[],
+            true,
+        )
+        .unwrap();
+    let binary_prepare_id = query_id(&mut reader, -1);
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM meta_scan('{binary_prepare_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+    sql(
+        &mut reader,
+        "PREPARE p FROM \"SELECT id FROM hist {snapshot='saved'}\"",
+    );
+    let prepare_id = query_id(&mut reader, -1);
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM meta_scan('{prepare_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT id FROM hist {snapshot='saved'}").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let direct_id = query_id(&mut reader, -1);
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM meta_scan('{direct_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+    sql(&mut reader, "SET save_query_result=OFF");
+    assert_eq!(sql(&mut reader, "EXECUTE p").rows, vec![vec![Cell::Int(1)]]);
+    let disabled_id = query_id(&mut reader, -1);
+    sql(&mut reader, "SET save_query_result=ON");
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM meta_scan('{disabled_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+    assert_eq!(sql(&mut reader, "EXECUTE p").rows, vec![vec![Cell::Int(1)]]);
+    let id = query_id(&mut reader, -1);
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT count(*) FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut reader,
+        "PREPARE empty_p FROM \"SELECT id FROM hist {snapshot='saved'} WHERE id=99\"",
+    );
+    assert!(sql(&mut reader, "EXECUTE empty_p").rows.is_empty());
+    let empty_id = query_id(&mut reader, -1);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT result_path FROM meta_scan('{empty_id}')")
+        )
+        .rows,
+        vec![vec![Cell::Text(String::new())]]
+    );
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM result_scan('{empty_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("empty query result")
+    );
+    sql(&mut reader, "SET save_query_result=OFF");
+    for function in ["result_scan", "meta_scan"] {
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM {function}('{id}')"), &[], false)
+                .unwrap_err()
+                .message
+                .contains("no configure")
+        );
+    }
+    sql(&mut reader, "SET save_query_result=ON");
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE default.hist FROM history_exec_reader",
+    );
+    for function in ["result_scan", "meta_scan"] {
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM {function}('{id}')"), &[], false)
+                .is_err()
+        );
+    }
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE default.hist TO history_exec_reader",
+    );
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT count(*) FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn unmarked_sql_execute_and_show_keep_existing_save_behavior() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "SET save_query_result=ON");
+    sql(&mut session, "PREPARE p FROM 'SELECT 7 AS n'");
+    assert_eq!(
+        sql(&mut session, "EXECUTE p").rows,
+        vec![vec![Cell::Int(7)]]
+    );
+    let id = query_id(&mut session, -1);
+    assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(7)]]);
+    let shown = sql(&mut session, "SHOW VARIABLES LIKE 'save_query_result'");
+    let show_id = query_id(&mut session, -1);
+    assert_eq!(scan(&mut session, &show_id).rows, shown.rows);
+    session
+        .execute("/* save_result */ SELECT 8 AS n", &[], true)
+        .unwrap();
+    let prepare_id = query_id(&mut session, -1);
+    assert!(
+        session
+            .execute(
+                &format!("SELECT * FROM meta_scan('{prepare_id}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+}
+
+#[test]
+fn historical_prepare_execute_rechecks_bound_database_for_both_scans() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("prepared-database"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE DATABASE a",
+        "CREATE DATABASE b",
+        "CREATE TABLE a.hist(id INT PRIMARY KEY)",
+        "CREATE TABLE a.live(id INT PRIMARY KEY)",
+        "CREATE TABLE b.live(id INT PRIMARY KEY)",
+        "INSERT INTO a.hist VALUES (1)",
+        "INSERT INTO a.live VALUES (1)",
+        "INSERT INTO b.live VALUES (1)",
+        "CREATE SNAPSHOT saved FOR TABLE a hist",
+        "CREATE ROLE prepared_reader",
+        "CREATE USER prepared_user IDENTIFIED BY 'synthetic' DEFAULT ROLE prepared_reader",
+        "GRANT CONNECT ON ACCOUNT * TO prepared_reader",
+        "GRANT SELECT ON TABLE a.hist TO prepared_reader",
+        "GRANT SELECT ON TABLE a.live TO prepared_reader",
+        "GRANT SELECT ON TABLE b.live TO prepared_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "prepared_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "SET save_query_result=ON");
+    sql(&mut reader, "USE a");
+    sql(
+        &mut reader,
+        "PREPARE p FROM \"/* save_result */ SELECT h.id FROM hist {snapshot='saved'} h JOIN live l ON h.id=l.id\"",
+    );
+    sql(&mut reader, "USE b");
+    assert_eq!(sql(&mut reader, "EXECUTE p").rows, vec![vec![Cell::Int(1)]]);
+    let id = query_id(&mut reader, -1);
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT count(*) FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE a.live FROM prepared_reader",
+    );
+    for function in ["result_scan", "meta_scan"] {
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM {function}('{id}')"), &[], false)
+                .is_err(),
+            "{function} must check a.live"
+        );
+    }
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE a.live TO prepared_reader",
+    );
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT count(*) FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn historical_cte_prevalidation_captures_role_rewritten_sources() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("rewritten-cte"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE hist(id INT PRIMARY KEY)",
+        "CREATE TABLE live_a(id INT PRIMARY KEY)",
+        "CREATE TABLE live_b(id INT PRIMARY KEY)",
+        "INSERT INTO hist VALUES (1)",
+        "INSERT INTO live_a VALUES (1)",
+        "INSERT INTO live_b VALUES (1)",
+        "CREATE SNAPSHOT saved FOR TABLE default hist",
+        "CREATE ROLE cte_remap_reader",
+        "ALTER ROLE cte_remap_reader ADD RULE \"SELECT id FROM default.live_b\" ON TABLE default.live_a",
+        "CREATE USER cte_remap_user IDENTIFIED BY 'synthetic' DEFAULT ROLE cte_remap_reader",
+        "GRANT SELECT ON TABLE default.hist TO cte_remap_reader",
+        "GRANT SELECT ON TABLE default.live_a TO cte_remap_reader",
+        "GRANT SELECT ON TABLE default.live_b TO cte_remap_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "cte_remap_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "SET enable_remap_hint=1");
+    sql(&mut reader, "SET save_query_result=ON");
+    assert_eq!(sql(&mut reader, "WITH unused AS (SELECT id FROM live_a) /* save_result */ SELECT id FROM hist {snapshot='saved'}").rows, vec![vec![Cell::Int(1)]]);
+    let id = query_id(&mut reader, -1);
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT count(*) FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE default.live_b FROM cte_remap_reader",
+    );
+    for function in ["result_scan", "meta_scan"] {
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM {function}('{id}')"), &[], false)
+                .is_err(),
+            "{function} must check rewritten live_b"
+        );
+    }
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE default.live_b TO cte_remap_reader",
+    );
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT count(*) FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn historical_prepare_execute_empty_select_has_no_result_path() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("prepared-empty"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE hist(id INT PRIMARY KEY)",
+        "INSERT INTO hist VALUES (1)",
+        "CREATE SNAPSHOT saved FOR TABLE default hist",
+        "SET save_query_result=ON",
+        "PREPARE p FROM \"/* save_result */ SELECT id FROM hist {snapshot='saved'} WHERE id=99\"",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert!(sql(&mut session, "EXECUTE p").rows.is_empty());
+    let id = query_id(&mut session, -1);
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("SELECT result_path, savedRowCount, queryRowCount FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![
+            Cell::Text(String::new()),
+            Cell::UInt(0),
+            Cell::UInt(0)
+        ]]
+    );
+    let error = session
+        .execute(&format!("SELECT * FROM result_scan('{id}')"), &[], false)
+        .unwrap_err();
+    assert!(error.message.contains("empty query result"));
+}
+
+#[test]
+fn historical_saved_results_keep_bound_identities_and_recheck_live_grants() {
+    let fixture = Fixture::new();
+    let path = fixture.path.join("historical-results");
+    let saved;
+    {
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, true).unwrap();
+        let mut admin = engine.session();
+        for statement in [
+            "CREATE TABLE items(id INT PRIMARY KEY, n INT)",
+            "INSERT INTO items VALUES (1, 10)",
+            "CREATE SNAPSHOT first FOR TABLE default items",
+            "UPDATE items SET n = 20 WHERE id = 1",
+            "CREATE SNAPSHOT second FOR TABLE default items",
+            "UPDATE items SET n = 30 WHERE id = 1",
+            "CREATE ROLE history_reader",
+            "CREATE USER history_user IDENTIFIED BY 'synthetic' DEFAULT ROLE history_reader",
+            "GRANT SELECT ON TABLE default.items TO history_reader",
+        ] {
+            sql(&mut admin, statement);
+        }
+        let identity = engine
+            .internal_account_user("sys", "history_user", None)
+            .unwrap()
+            .unwrap()
+            .session;
+        let mut reader = engine.session_for_user(identity).unwrap();
+        sql(&mut reader, "SET save_query_result = ON");
+        let statement = "/* save_result */ SELECT a.n, b.n, c.n FROM items {snapshot='first'} a JOIN items {snapshot='second'} b ON a.id=b.id JOIN items c ON b.id=c.id";
+        sql(
+            &mut admin,
+            "REVOKE SELECT ON TABLE default.items FROM history_reader",
+        );
+        assert!(reader.execute(statement, &[], false).is_err());
+        sql(
+            &mut admin,
+            "GRANT SELECT ON TABLE default.items TO history_reader",
+        );
+        let result = sql(&mut reader, statement);
+        assert_eq!(
+            result.rows,
+            vec![vec![Cell::Int(10), Cell::Int(20), Cell::Int(30)]]
+        );
+        saved = query_id(&mut reader, -1);
+        sql(
+            &mut admin,
+            "CREATE ACCOUNT other ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+        );
+        let tenant = engine
+            .internal_account_admin("other", "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        let mut other = engine.session_for_tenant(tenant).unwrap();
+        sql(&mut other, "SET save_query_result = ON");
+        assert!(
+            other
+                .execute(&format!("SELECT * FROM result_scan('{saved}')"), &[], false)
+                .is_err()
+        );
+        sql(&mut admin, "DROP SNAPSHOT first");
+        sql(&mut admin, "DROP SNAPSHOT second");
+        assert_eq!(scan(&mut reader, &saved).rows, result.rows);
+        sql(&mut admin, "CREATE SNAPSHOT first FOR TABLE default items");
+        assert_eq!(scan(&mut reader, &saved).rows, result.rows);
+        sql(&mut admin, "DROP SNAPSHOT first");
+        assert_eq!(
+            sql(
+                &mut reader,
+                &format!("SELECT count(*) FROM meta_scan('{saved}')")
+            )
+            .rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        sql(
+            &mut admin,
+            "REVOKE SELECT ON TABLE default.items FROM history_reader",
+        );
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM result_scan('{saved}')"), &[], false)
+                .is_err()
+        );
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM meta_scan('{saved}')"), &[], false)
+                .is_err()
+        );
+        sql(
+            &mut admin,
+            "GRANT SELECT ON TABLE default.items TO history_reader",
+        );
+        assert_eq!(scan(&mut reader, &saved).rows, result.rows);
+        sql(&mut admin, "DROP TABLE items");
+        sql(&mut admin, "CREATE TABLE items(id INT PRIMARY KEY, n INT)");
+        sql(
+            &mut admin,
+            "GRANT SELECT ON TABLE default.items TO history_reader",
+        );
+        sql(&mut admin, "CREATE SNAPSHOT first FOR TABLE default items");
+        assert!(
+            reader
+                .execute(&format!("SELECT * FROM result_scan('{saved}')"), &[], false)
+                .is_err()
+        );
+    }
+    {
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut admin = engine.session();
+        sql(&mut admin, "SET save_query_result = ON");
+        assert_eq!(
+            scan(&mut admin, &saved).rows,
+            vec![vec![Cell::Int(10), Cell::Int(20), Cell::Int(30)]]
+        );
+    }
+}
+
+#[test]
+fn historical_result_state_does_not_leak_after_failure_or_new_statement() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("state"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE items(id INT PRIMARY KEY)",
+        "INSERT INTO items VALUES (1)",
+        "CREATE SNAPSHOT first FOR TABLE default items",
+        "SET save_query_result = ON",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert!(
+        session
+            .execute(
+                "/* save_result */ SELECT missing FROM items {snapshot='first'}",
+                &[],
+                false
+            )
+            .is_err()
+    );
+    sql(&mut session, "/* save_result */ SELECT 42 AS n");
+    let id = query_id(&mut session, -1);
+    assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(42)]]);
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "/* save_result */ SELECT id FROM items {snapshot='first'}",
+    );
+    let id = query_id(&mut session, -1);
+    sql(&mut session, "ROLLBACK");
+    sql(&mut session, "DROP SNAPSHOT first");
+    assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(1)]]);
+    sql(
+        &mut session,
+        "CREATE SNAPSHOT second FOR TABLE default items",
+    );
+    sql(
+        &mut session,
+        "/* save_result */ SELECT id FROM items {snapshot='second'} WHERE id = 99",
+    );
+    let empty = query_id(&mut session, -1);
+    assert!(
+        session
+            .execute(&format!("SELECT * FROM result_scan('{empty}')"), &[], false)
+            .is_err()
+    );
+    sql(&mut session, "SET query_result_timeout = 0");
+    sql(
+        &mut session,
+        "/* save_result */ SELECT id FROM items {snapshot='second'}",
+    );
+    let expired = query_id(&mut session, -1);
+    assert!(
+        session
+            .execute(
+                &format!("SELECT * FROM result_scan('{expired}')"),
+                &[],
+                false
+            )
+            .is_err()
+    );
+    sql(&mut session, "SET save_query_result = OFF");
+    sql(
+        &mut session,
+        "/* save_result */ SELECT id FROM items {snapshot='second'}",
+    );
+    let disabled = query_id(&mut session, -1);
+    sql(&mut session, "SET save_query_result = ON");
+    assert!(
+        session
+            .execute(
+                &format!("SELECT * FROM result_scan('{disabled}')"),
+                &[],
+                false
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn historical_sources_corruption_fails_closed_and_old_records_still_open() {
+    let fixture = Fixture::new();
+    let path = fixture.path.join("corruption");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, true).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE items(id INT PRIMARY KEY)",
+        "INSERT INTO items VALUES (1)",
+        "CREATE SNAPSHOT first FOR TABLE default items",
+        "SET save_query_result = ON",
+        "/* save_result */ SELECT id FROM items {snapshot='first'}",
+    ] {
+        sql(&mut session, statement);
+    }
+    let id = query_id(&mut session, -1);
+    drop((session, engine));
+    let key = format!("{:016x}:{id}", 0);
+    let physical_key = physical::key("query_result_records_v1", key.as_bytes());
+    let original = sidecar(&path).get(&physical_key).unwrap().unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    for damage in [
+        serde_json::Value::Null,
+        serde_json::json!({}),
+        serde_json::json!({"historical": [], "ordinary": []}),
+        serde_json::json!({"historical": [{"tenant": 0, "relation": "default.items", "database_id": 0, "table_id": 1, "snapshot_id": 1}], "ordinary": []}),
+    ] {
+        record["historical_sources"] = damage;
+        sidecar(&path)
+            .put(&physical_key, serde_json::to_vec(&record).unwrap())
+            .unwrap();
+        assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
+    }
+    sidecar(&path).put(&physical_key, original).unwrap();
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "SET save_query_result = ON");
+    assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(1)]]);
+}
+
+#[test]
+fn historical_cte_checks_and_saved_result_dependencies_recheck_permissions() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("cte"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE hist(id INT PRIMARY KEY)",
+        "CREATE TABLE live(id INT PRIMARY KEY)",
+        "INSERT INTO hist VALUES (1)",
+        "INSERT INTO live VALUES (1)",
+        "CREATE SNAPSHOT first FOR TABLE default hist",
+        "CREATE ROLE history_cte_reader",
+        "CREATE USER history_cte_user IDENTIFIED BY 'synthetic' DEFAULT ROLE history_cte_reader",
+        "GRANT SELECT ON TABLE default.hist TO history_cte_reader",
+        "GRANT SELECT ON TABLE default.live TO history_cte_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "history_cte_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "SET save_query_result = ON");
+    sql(
+        &mut reader,
+        "WITH h AS (SELECT id FROM hist {snapshot='first'}), l AS (SELECT id FROM live) /* save_result */ SELECT h.id FROM h JOIN l ON h.id=l.id",
+    );
+    let first = query_id(&mut reader, -1);
+    sql(
+        &mut reader,
+        &format!("/* save_result */ SELECT id FROM result_scan('{first}') AS r"),
+    );
+    let nested = query_id(&mut reader, -1);
+    sql(&mut admin, "DROP SNAPSHOT first");
+    assert_eq!(scan(&mut reader, &nested).rows, vec![vec![Cell::Int(1)]]);
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE default.live FROM history_cte_reader",
+    );
+    assert!(
+        reader
+            .execute(&format!("SELECT * FROM result_scan('{first}')"), &[], false)
+            .is_err()
+    );
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM result_scan('{nested}')"),
+                &[],
+                false
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn historical_results_with_persistent_view_are_rejected() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("view"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE hist(id INT PRIMARY KEY)",
+        "CREATE TABLE live(id INT PRIMARY KEY)",
+        "INSERT INTO hist VALUES (1)",
+        "INSERT INTO live VALUES (1)",
+        "CREATE SNAPSHOT first FOR TABLE default hist",
+        "CREATE VIEW v AS SELECT id FROM live",
+        "SET save_query_result = ON",
+    ] {
+        sql(&mut session, statement);
+    }
+    let error = session.execute("WITH h AS (SELECT id FROM hist {snapshot='first'}), x AS (SELECT id FROM v) /* save_result */ SELECT h.id FROM h JOIN x ON h.id=x.id", &[], false).unwrap_err();
+    assert_eq!(error.code, 1235);
+    assert!(error.message.contains("view or temporary"));
+}
+
+#[test]
+fn legacy_historical_queries_remain_readable_but_cannot_be_saved() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE items(id INT PRIMARY KEY)",
+        "INSERT INTO items VALUES (1)",
+        "CREATE SNAPSHOT first FOR TABLE default items",
+        "SET save_query_result = ON",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM items {snapshot='first'}").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let error = session
+        .execute(
+            "/* save_result */ SELECT id FROM items {snapshot='first'}",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1235);
+    assert!(error.message.contains("saving historical snapshot"));
+}
+
+#[test]
 fn service_column_query_result_scan_survives_reopen() {
     let fixture = Fixture::new();
     let path = fixture.path.join("column-service");

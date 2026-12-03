@@ -302,6 +302,8 @@ Confirmed（MOI 身份、隐藏列与关系统计，`0d74c320…`，2026-11-20�
 
 Confirmed（保存查询结果与 result_scan/meta_scan，`78eb708d…`，2026-11-20）：实现账号级 GLOBAL/SESSION 保存开关、大小和超时变量，SET GLOBAL 仅允许管理角色，真实语句 UUID、11 项 `last_query_id()` 历史、原始 Cell/Schema 的 `result_scan` 以及 13 列 `meta_scan`。独立 `query_results.redb` sidecar 原子保存元数据和行，支持事务回滚、重连、过期、DROP ACCOUNT/orphan 清理和格式/损坏校验。当前角色重新复核保存 SQL 来源表及实际嵌套 UUID 依赖，metadata 额外要求保存角色。主库最大格式 v71、sidecar v1；详见 [ADR 0163](adr/0163-saved-query-results.md)。ABI 14、feature bits 31 不变。
 
+历史保存结果候选：V2 快照来源以执行时的原对象和快照身份保存，读取时重新检查当前角色对原对象的权限；已删除快照不再用于解析物化结果。同名新对象的表级授权不能代替旧对象授权，这与 MO 4.2.8 探针观察到的同名替代表授权可读不同。V1 快照、混合持久视图或临时来源及无法识别的来源形状拒绝保存。旧 sidecar 记录沿原路径读取，新增来源字段损坏时拒绝；验证范围与结果以本轮测试日志为准，不代表官方全量兼容。
+
 最终同一 SHA256 `78eb708d199e57edcf2b4bc306665a7059b2cce49c805b2e211609b7b59cf1d8`（mtime `2026-11-20 09:11:38 +0800`，size 29102322）串行回放三份未改官方文件，`metadata_compared=true`：保存结果主文件从 **28/100/0/0** 变为 **42/86/0/0**，query_result 从 **95/101/0/0** 变为 **158/38/0/0**，cloud 从 **91/94/1/0** 变为 **147/38/1/0**。合计新增成功 **133**、丢失成功 **0**、原始及无法配对新增错误行 **0**，共同错误块变化 **60** 处；未执行、未报告、上游跳过、结果解析和基础设施诊断、文件级超时均为 0。27 个最终产物及 27 个基线产物见[逐文件结果](../compatibility/results/2026-11-20-saved-query-results-official-macos-arm64.json)。
 
 保存结果集中测试 **8/8**、commit 前后故障与子进程强杀恢复 **2/2**；最终十个相邻 Rust 目标 **35 通过、0 失败、3 个既有条件忽略、0 排除**，合计 **43 个集成测试通过**。候选 make build（68 秒）、版本检查、全目标 Clippy（355 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **455 个代码文件、138492 物理行**。聚合 make check、workspace 全量测试和全量 Go race/vet 未运行。详见[机器审计](../compatibility/results/2026-11-20-saved-query-results-final-audit-macos-arm64.json)。
