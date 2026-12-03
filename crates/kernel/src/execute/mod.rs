@@ -8,9 +8,13 @@ use crate::types::{Cell, Field, Kind, Schema};
 mod aggregate;
 mod expression;
 #[cfg(test)]
+mod group;
+#[cfg(test)]
 mod join;
 pub(crate) mod route;
 mod scheduler;
+#[cfg(test)]
+mod sort;
 
 #[cfg(test)]
 #[derive(Debug, PartialEq)]

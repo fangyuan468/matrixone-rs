@@ -27,6 +27,39 @@ impl ExprScratch {
     }
 }
 
+#[cfg(test)]
+fn select_fixed_like(
+    chunk: &DataChunk,
+    slot: SlotId,
+    program: &crate::like::LikeProgram,
+    scratch: &ExprScratch,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<SelectionVector> {
+    scratch.check(chunk)?;
+    crate::types::check_cancel(cancel)?;
+    let count = chunk.selected().len();
+    let bytes = count
+        .checked_mul(std::mem::size_of::<u32>())
+        .ok_or_else(|| Error::resource("LIKE selection overflow"))?;
+    let _ticket = scratch.budget.reserve(bytes)?;
+    let mut selected = Vec::with_capacity(count);
+    for i in 0..count {
+        crate::types::check_cancel(cancel)?;
+        let value = chunk.value(slot, i)?;
+        let matched = match value {
+            BatchValue::Null => false,
+            BatchValue::Text(s) => program.matches(s, cancel)?,
+            BatchValue::Cell(Cell::Text(s)) => program.matches(s, cancel)?,
+            _ => return Err(bad("fixed LIKE requires text")),
+        };
+        if matched {
+            selected.push(u32::try_from(i).map_err(|_| bad("selection too large"))?);
+        }
+    }
+    crate::types::check_cancel(cancel)?;
+    SelectionVector::from_indices(&scratch.budget, &selected)
+}
+
 pub(super) enum BoundExpr {
     Slot {
         slot: SlotId,
@@ -43,6 +76,18 @@ pub(super) enum BoundExpr {
         right_kind: Kind,
         plan: ArithmeticPlan,
     },
+    #[cfg(test)]
+    Subtract {
+        left: Box<Self>,
+        right: Box<Self>,
+        left_expr: Box<Expr>,
+        right_expr: Box<Expr>,
+        left_kind: Kind,
+        right_kind: Kind,
+        plan: ArithmeticPlan,
+    },
+    #[cfg(test)]
+    Year(Box<Self>),
 }
 impl BoundExpr {
     #[cfg(test)]
@@ -56,6 +101,10 @@ impl BoundExpr {
             Self::Multiply { left, right, .. } => {
                 Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
             }
+            Self::Subtract { left, right, .. } => {
+                Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
+            }
+            Self::Year(value) => value.depth(depth + 1),
             _ => Ok(depth),
         }
     }
@@ -85,6 +134,10 @@ impl BoundExpr {
             #[cfg(test)]
             Self::Const(v) => v.kind(),
             Self::Multiply { plan, .. } => plan.result(),
+            #[cfg(test)]
+            Self::Subtract { plan, .. } => plan.result(),
+            #[cfg(test)]
+            Self::Year(_) => &Kind::Uint32,
         }
     }
     pub(super) fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Cell> {
@@ -128,6 +181,43 @@ impl BoundExpr {
                     |_, _, _| Err(Error::unsupported("floating multiplication")),
                 )?
             }
+            #[cfg(test)]
+            Self::Subtract {
+                left,
+                right,
+                left_expr,
+                right_expr,
+                left_kind,
+                right_kind,
+                plan,
+            } => {
+                let a = left.row(chunk, physical)?;
+                let b = right.row(chunk, physical)?;
+                crate::decimal::arithmetic(
+                    &BinaryOperator::Minus,
+                    ArithmeticInput {
+                        expr: left_expr,
+                        kind: left_kind,
+                        value: a,
+                    },
+                    ArithmeticInput {
+                        expr: right_expr,
+                        kind: right_kind,
+                        value: b,
+                    },
+                    plan.result(),
+                    true,
+                    Some(plan),
+                    |_, _, _| Err(Error::unsupported("floating subtraction")),
+                )?
+            }
+            #[cfg(test)]
+            Self::Year(value) => crate::temporal_extract::evaluate(
+                &sqlparser::ast::DateTimeField::Year,
+                value.row(chunk, physical)?,
+                value.kind(),
+                &crate::time_zone::TimeZone::utc(),
+            )?,
         };
         match &value {
             Cell::Null => {}
@@ -306,6 +396,195 @@ mod tests {
     }
     fn d(s: &str) -> Cell {
         Cell::Decimal(s.into())
+    }
+    fn binary(
+        left: BoundExpr,
+        left_ast: Expr,
+        op: BinaryOperator,
+        right: BoundExpr,
+        right_ast: Expr,
+    ) -> BoundExpr {
+        let left_kind = left.kind().clone();
+        let right_kind = right.kind().clone();
+        let plan =
+            crate::decimal::arithmetic_plan(&op, &left_ast, &left_kind, &right_ast, &right_kind)
+                .unwrap()
+                .unwrap();
+        match op {
+            BinaryOperator::Minus => BoundExpr::Subtract {
+                left: Box::new(left),
+                right: Box::new(right),
+                left_expr: Box::new(left_ast),
+                right_expr: Box::new(right_ast),
+                left_kind,
+                right_kind,
+                plan,
+            },
+            BinaryOperator::Multiply => BoundExpr::Multiply {
+                left: Box::new(left),
+                right: Box::new(right),
+                left_expr: Box::new(left_ast),
+                right_expr: Box::new(right_ast),
+                left_kind,
+                right_kind,
+                plan,
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn w4_p1c2_year_and_exact_q9_expression_selection() {
+        let budget = Budget::new(2_000_000);
+        let k = Kind::Decimal(15, 2);
+        let ident = |s: &str| Expr::Identifier(Ident::new(s));
+        let one_ast = Expr::Value(sqlparser::ast::Value::Number("1".into(), false));
+        let discount_ast = ident("discount");
+        let difference = binary(
+            constant(Kind::Int, Cell::Int(1)),
+            one_ast,
+            BinaryOperator::Minus,
+            slot(2, k.clone()),
+            discount_ast,
+        );
+        let revenue = binary(
+            slot(1, k.clone()),
+            ident("price"),
+            BinaryOperator::Multiply,
+            difference,
+            ident("discounted"),
+        );
+        let cost = binary(
+            slot(3, k.clone()),
+            ident("cost"),
+            BinaryOperator::Multiply,
+            slot(4, k.clone()),
+            ident("quantity"),
+        );
+        let profit = binary(
+            revenue,
+            ident("revenue"),
+            BinaryOperator::Minus,
+            cost,
+            ident("cost_total"),
+        );
+        let rows = [
+            vec![
+                Cell::Date("1995-03-11".into()),
+                d("100.00"),
+                d("0.05"),
+                d("12.34"),
+                d("2.00"),
+            ],
+            vec![Cell::Null, Cell::Null, d("0.05"), d("12.34"), d("2.00")],
+            vec![
+                Cell::Date("bad date".into()),
+                d("1.00"),
+                d("0.00"),
+                d("0.00"),
+                d("0.00"),
+            ],
+            vec![
+                Cell::Date("1994-01-01".into()),
+                d(&format!("0.{}", "0".repeat(200))),
+                d("0.00"),
+                d("0.00"),
+                d("0.00"),
+            ],
+        ];
+        let mut c = chunk(
+            &rows,
+            vec![Kind::Date, k.clone(), k.clone(), k.clone(), k],
+            &budget,
+        );
+        c.select(SelectionVector::from_indices(&budget, &[0, 1]).unwrap())
+            .unwrap();
+        let year = BoundExpr::Year(Box::new(slot(0, Kind::Date)));
+        assert_eq!(year.kind(), &Kind::Uint32);
+        let years = year.eval(&c, &mut ExprScratch::new(&budget)).unwrap();
+        assert_eq!(years.value(0).unwrap().into_cell(), Cell::Int(1995));
+        assert_eq!(years.value(1).unwrap().into_cell(), Cell::Null);
+        let amounts = profit.eval(&c, &mut ExprScratch::new(&budget)).unwrap();
+        assert_eq!(profit.kind(), &Kind::Decimal(38, 4));
+        assert_eq!(amounts.value(0).unwrap().into_cell(), d("70.3200"));
+        assert_eq!(amounts.value(1).unwrap().into_cell(), Cell::Null);
+        assert_eq!(amounts.value(2).unwrap().into_cell(), Cell::Null);
+        assert_eq!(year.row(&c, 2).unwrap_err().code, 20101);
+        assert_eq!(profit.row(&c, 3).unwrap_err().code, 1235);
+        drop(amounts);
+        drop(years);
+        drop(c);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn w4_p1c2_like_selection_null_empty_and_compiled_once() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        let budget = Budget::new(2_000_000);
+        let rows = [
+            vec![Cell::Text("pink rose".into())],
+            vec![Cell::Null],
+            vec![Cell::Text("PINK".into())],
+            vec![Cell::Text("pink".into())],
+        ];
+        let mut input = chunk(&rows, vec![Kind::Text], &budget);
+        input
+            .select(SelectionVector::from_indices(&budget, &[3, 1, 0, 2, 3]).unwrap())
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        let program = crate::like::LikeProgram::compile("%pink%", '\\', &budget)
+            .unwrap()
+            .unwrap();
+        let before = budget.used();
+        for _ in 0..2 {
+            let selected = select_fixed_like(
+                &input,
+                SlotId(0),
+                &program,
+                &ExprScratch::new(&budget),
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(
+                (0..selected.len())
+                    .map(|i| selected.get(i).unwrap())
+                    .collect::<Vec<_>>(),
+                [0, 2, 4]
+            );
+        }
+        assert_eq!(budget.used(), before);
+        input
+            .select(SelectionVector::Range { start: 0, len: 0 })
+            .unwrap();
+        assert_eq!(
+            select_fixed_like(
+                &input,
+                SlotId(0),
+                &program,
+                &ExprScratch::new(&budget),
+                &cancel
+            )
+            .unwrap()
+            .len(),
+            0
+        );
+        cancel.store(true, AtomicOrdering::SeqCst);
+        assert_eq!(
+            select_fixed_like(
+                &input,
+                SlotId(0),
+                &program,
+                &ExprScratch::new(&budget),
+                &cancel
+            )
+            .err()
+            .unwrap()
+            .code,
+            1317
+        );
+        drop(program);
+        drop(input);
+        assert_eq!(budget.used(), 0);
     }
     #[test]
     fn w4_p1b2_expression_multiply_selection_and_budget() {
