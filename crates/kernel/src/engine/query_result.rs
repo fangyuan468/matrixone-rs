@@ -76,6 +76,7 @@ pub(super) struct SessionState {
     settings: Settings,
     history: VecDeque<String>,
     dependencies: RefCell<BTreeSet<String>>,
+    historical: std::cell::Cell<bool>,
 }
 impl SessionState {
     pub(super) fn new(settings: Settings) -> Self {
@@ -83,8 +84,13 @@ impl SessionState {
             settings,
             history: VecDeque::with_capacity(HISTORY),
             dependencies: RefCell::new(BTreeSet::new()),
+            historical: std::cell::Cell::new(false),
         }
     }
+    pub(super) fn mark_historical(&self) {
+        self.historical.set(true);
+    }
+
     fn finish(&mut self, query_id: String) {
         self.dependencies.get_mut().clear();
         if self.history.len() == HISTORY {
@@ -898,6 +904,7 @@ fn normalized_schema(reply: &mut Reply) -> Result<(Schema, String)> {
 
 impl Session {
     pub(super) fn begin_query_result(&mut self) -> Result<String> {
+        self.query_results.historical.set(false);
         self.query_results.dependencies.get_mut().clear();
         generated_uuid()
     }
@@ -916,6 +923,11 @@ impl Session {
             && save_requested(statement)
             && !reply.columns.is_empty()
         {
+            if self.query_results.historical.get() {
+                return Err(Error::unsupported(
+                    "saving historical snapshot query results is not implemented",
+                ));
+            }
             let (schema, column_map) = normalized_schema(reply)?;
             let role = self.principal.as_ref().map_or(
                 if self.tenant == 0 {

@@ -3,13 +3,16 @@ use crate::branch_metadata::{BRANCHES, Branch};
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::sequences::Sequences;
-use crate::sql::{Command, SnapshotScope};
+use crate::sql::{Command, SnapshotTarget};
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
 use crate::types::{Cell, Column, Error, Kind, Reply, Result, check_cancel, storage};
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{Expr, Ident, ObjectName, Query, SetExpr, TableFactor, TableVersion, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::AtomicBool;
+
+#[path = "snapshots/v2.rs"]
+pub(crate) mod v2;
 
 const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
 const LAST_ID: &str = "last_snapshot_id";
@@ -117,6 +120,7 @@ pub(crate) fn validate_branches(tx: &WriteTransaction, version: u64) -> Result<(
 enum Scope {
     Account,
     Cluster,
+    Database,
     Table,
 }
 
@@ -177,8 +181,23 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     let mut ids = HashSet::new();
     let mut internal_names = HashSet::new();
     let mut high_water = 0;
+    let mut v2_catalogs = Vec::new();
     for entry in snapshots.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
+        if value.value().starts_with(b"MSH2") {
+            if version != crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION {
+                return Err(storage("snapshot V2 requires storage format 88"));
+            }
+            let view = View::Write(tx, 0, None);
+            let catalog =
+                v2::load(&view, key.value())?.ok_or_else(|| storage("missing V2 snapshot"))?;
+            if !ids.insert(catalog.header.id) || catalog.header.order > relation_high_water {
+                return Err(storage("invalid V2 snapshot identity"));
+            }
+            high_water = high_water.max(catalog.header.id);
+            v2_catalogs.push(catalog);
+            continue;
+        }
         let record = decode(value.value())?;
         let mut source_ids_seen = HashSet::new();
         let modern = record.created_time.is_some()
@@ -197,6 +216,7 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
                     && record.table.is_none()
                     && record.account_name.is_empty()
             }
+            Scope::Database => false, // Database records are V2 only.
             Scope::Table => {
                 !record.account_name.is_empty()
                     && record.databases.len() == 1
@@ -295,6 +315,10 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     if current < high_water {
         return Err(storage("snapshot ID high-water mark is too small"));
     }
+    if version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION {
+        v2::validate_member_keys(tx, &v2_catalogs)?;
+        v2::validate_roots(tx, &v2_catalogs)?;
+    }
     Ok(())
 }
 
@@ -317,7 +341,29 @@ fn get(view: &View<'_>, name: &str) -> Result<Option<Record>> {
     }
 }
 
+fn exists(view: &View<'_>, name: &str) -> Result<bool> {
+    match view {
+        View::Read(tx, _, _) => Ok(tx
+            .open_table(SNAPSHOTS)
+            .map_err(storage)?
+            .get(name)
+            .map_err(storage)?
+            .is_some()),
+        View::Write(tx, _, _) => Ok(tx
+            .open_table(SNAPSHOTS)
+            .map_err(storage)?
+            .get(name)
+            .map_err(storage)?
+            .is_some()),
+    }
+}
+
 fn required(view: &View<'_>, name: &str) -> Result<Record> {
+    if exists(view, name)? && v2::load(view, name)?.is_some() {
+        return Err(Error::unsupported(
+            "V2 snapshot restore and legacy binding are not implemented",
+        ));
+    }
     get(view, name)?.ok_or_else(|| {
         Error::new(
             20101,
@@ -357,7 +403,15 @@ pub(crate) fn show(view: &View<'_>, context: EvalContext<'_>, prepare: bool) -> 
                 .map_err(storage)?
             {
                 check_cancel(context.cancel)?;
-                records.push(decode(entry.map_err(storage)?.1.value())?);
+                let (key, value) = entry.map_err(storage)?;
+                records.push(if value.value().starts_with(b"MSH2") {
+                    v2::show_record(
+                        v2::load(view, key.value())?
+                            .ok_or_else(|| storage("missing V2 snapshot"))?,
+                    )
+                } else {
+                    decode(value.value())?
+                });
             }
         }
         View::Write(tx, _, _) => {
@@ -368,7 +422,15 @@ pub(crate) fn show(view: &View<'_>, context: EvalContext<'_>, prepare: bool) -> 
                 .map_err(storage)?
             {
                 check_cancel(context.cancel)?;
-                records.push(decode(entry.map_err(storage)?.1.value())?);
+                let (key, value) = entry.map_err(storage)?;
+                records.push(if value.value().starts_with(b"MSH2") {
+                    v2::show_record(
+                        v2::load(view, key.value())?
+                            .ok_or_else(|| storage("missing V2 snapshot"))?,
+                    )
+                } else {
+                    decode(value.value())?
+                });
             }
         }
     }
@@ -393,6 +455,7 @@ pub(crate) fn show(view: &View<'_>, context: EvalContext<'_>, prepare: bool) -> 
                     match record.scope {
                         Scope::Account => "account",
                         Scope::Cluster => "cluster",
+                        Scope::Database => "database",
                         Scope::Table => "table",
                     }
                     .into(),
@@ -1343,6 +1406,7 @@ fn create(
     object: Option<(String, String)>,
     if_not_exists: bool,
     sequences: &Sequences,
+    creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
@@ -1376,7 +1440,7 @@ fn create(
             "snapshot is not visible to this account",
         ));
     }
-    if get(view, &name)?.is_some() {
+    if exists(view, &name)? {
         return if if_not_exists {
             Ok(Reply::default())
         } else {
@@ -1391,6 +1455,7 @@ fn create(
             return Err(storage("missing table snapshot target"));
         };
         let source_view = View::Write(tx, owner, None);
+        let _access = source_view.column_access();
         if source_view.virtual_system_database(database)? {
             return Err(Error::unsupported(
                 "snapshots of system databases are not implemented",
@@ -1416,8 +1481,10 @@ fn create(
             }
         }
     }
+    let mut has_column = false;
     for (tenant, database, tables) in &plan {
         let source_view = View::Write(tx, *tenant, None);
+        let _access = source_view.column_access();
         for table in tables {
             let schema = source_view.schema(&format!("{database}.{table}"))?;
             if schema.view || !schema.foreign_keys.is_empty() {
@@ -1425,7 +1492,43 @@ fn create(
                     "snapshots containing stored views or foreign keys are not implemented",
                 ));
             }
+            has_column |= source_view
+                .column_table(&format!("{database}.{table}"))?
+                .is_some();
         }
+        if scope == Scope::Table && !has_column {
+            for table in source_view.tables(database)? {
+                has_column |= source_view
+                    .column_table(&format!("{database}.{table}"))?
+                    .is_some();
+            }
+        }
+    }
+
+    if has_column {
+        let target = match scope {
+            Scope::Account => SnapshotTarget::Account(account),
+            Scope::Cluster => SnapshotTarget::Cluster,
+            Scope::Table => {
+                let (database, table) =
+                    object.ok_or_else(|| storage("missing table snapshot target"))?;
+                SnapshotTarget::Table { database, table }
+            }
+            Scope::Database => return Err(storage("unexpected database snapshot route")),
+        };
+        return v2::create(
+            tx,
+            view,
+            context,
+            catalog,
+            name,
+            target,
+            if_not_exists,
+            sequences,
+            creator,
+            initialize_format,
+            cancel,
+        );
     }
 
     initialize_format(tx, crate::storage::FormatFeature::SnapshotMetadata)?;
@@ -1507,6 +1610,9 @@ fn drop(
     name: String,
     if_exists: bool,
 ) -> Result<Reply> {
+    if exists(view, &name)? && v2::drop_catalog(tx, view, context, &name)? {
+        return Ok(Reply::default());
+    }
     let Some(record) = get(view, &name)? else {
         return if if_exists {
             Ok(Reply::default())
@@ -2112,28 +2218,48 @@ pub(crate) fn execute(
         )?,
         Command::CreateSnapshot {
             name,
-            account,
-            scope,
-            object,
+            target,
             if_not_exists,
-        } => create(
-            tx,
-            source_view,
-            context,
-            catalog,
-            name,
-            account,
-            match scope {
-                SnapshotScope::Account => Scope::Account,
-                SnapshotScope::Cluster => Scope::Cluster,
-                SnapshotScope::Table => Scope::Table,
-            },
-            object,
-            if_not_exists,
-            sequences,
-            initialize_format,
-            cancel,
-        )?,
+        } => {
+            let (account, scope, object) = match target {
+                SnapshotTarget::Account(account) => (account, Scope::Account, None),
+                SnapshotTarget::Cluster => (String::new(), Scope::Cluster, None),
+                SnapshotTarget::Table { database, table } => {
+                    (String::new(), Scope::Table, Some((database, table)))
+                }
+                SnapshotTarget::Database(database) => {
+                    let reply = v2::create(
+                        tx,
+                        source_view,
+                        context,
+                        catalog,
+                        name,
+                        SnapshotTarget::Database(database),
+                        if_not_exists,
+                        sequences,
+                        creator,
+                        initialize_format,
+                        cancel,
+                    )?;
+                    return Ok((reply, Vec::new()));
+                }
+            };
+            create(
+                tx,
+                source_view,
+                context,
+                catalog,
+                name,
+                account,
+                scope,
+                object,
+                if_not_exists,
+                sequences,
+                creator,
+                initialize_format,
+                cancel,
+            )?
+        }
         Command::DropSnapshot { name, if_exists } => {
             drop(tx, source_view, context, name, if_exists)?
         }

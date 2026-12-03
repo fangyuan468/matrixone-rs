@@ -329,19 +329,23 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
         extended: bool,
         version: u64,
     ) -> Result<bool> {
-        let (database, _) = name
-            .split_once('.')
-            .ok_or_else(|| storage("invalid table name"))?;
-        for scope in [name.to_owned(), format!("{database}.*"), "*".to_owned()] {
+        let database_scope = match name.split_once('.') {
+            Some((database, table)) if table != "*" => Some(format!("{database}.*")),
+            _ => None,
+        };
+        let scopes = std::iter::once(name)
+            .chain(database_scope.as_deref())
+            .chain((name != "*").then_some("*"));
+        for scope in scopes {
             if let Some(value) = grants
-                .get(key(tenant, &scope, role).as_str())
+                .get(key(tenant, scope, role).as_str())
                 .map_err(storage)?
             {
                 let value = value.value();
                 if !(if extended {
-                    valid_extended_marker(&scope, value, version)
+                    valid_extended_marker(scope, value, version)
                 } else {
-                    valid_marker(&scope, value)
+                    valid_marker(scope, value)
                 }) {
                     return Err(storage("invalid table privilege marker"));
                 }

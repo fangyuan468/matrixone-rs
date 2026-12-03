@@ -41,25 +41,34 @@ fn budgeted_get(
     budget: usize,
     used: &std::cell::Cell<usize>,
 ) -> Result<Option<Vec<u8>>> {
+    charge_read(key, budget, used, |limit| {
+        view.column_get_bounded(key, limit)
+    })
+}
+
+fn charge_read(
+    key: &[u8],
+    budget: usize,
+    used: &std::cell::Cell<usize>,
+    read: impl FnOnce(usize) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Vec<u8>>> {
     let expansion = if key.get(1) == Some(&(KeyKind::Column as u8)) {
         1
     } else {
         16
     };
     let remaining = budget.saturating_sub(used.get());
-    let value = view
-        .column_get_bounded(key, remaining / expansion)
-        .map_err(|e| {
-            if e.kind() == io::ErrorKind::InvalidData
-                && e.to_string() == "column engine value exceeds read bound"
-            {
-                io::Error::other(crate::types::GenerationBudgetExceeded(
-                    "historical scan budget exceeded",
-                ))
-            } else {
-                e
-            }
-        })?;
+    let value = read(remaining / expansion).map_err(|e| {
+        if e.kind() == io::ErrorKind::InvalidData
+            && e.to_string() == "column engine value exceeds read bound"
+        {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "historical scan budget exceeded",
+            ))
+        } else {
+            e
+        }
+    })?;
     if let Some(bytes) = &value {
         used.set(used.get() + bytes.len() * expansion);
     }
@@ -1441,7 +1450,7 @@ fn has_legacy_named_roots(tx: &WriteTransaction) -> Result<bool> {
     Ok(false)
 }
 
-fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
+pub(crate) fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
     let mut format = tx.open_table(crate::storage::FORMAT)?;
     let version = format.get("version")?.map_or(1, |v| v.value());
     if !(1..=NAMED_SNAPSHOT_FORMAT_VERSION).contains(&version) {
@@ -1740,6 +1749,45 @@ pub(crate) fn catalog_snapshot_at<'a>(
     pinned: &PinnedGenerationRef,
 ) -> Result<CatalogSnapshot<'a>> {
     catalog_snapshot_at_checked(view, tenant, table, pinned, |key| view.column_get(key))
+}
+
+/// Inspect a pin staged by this writer; its records are not yet in the
+/// committed column read snapshot.
+pub(crate) fn staged_pin_schema_version(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    pinned: &PinnedGenerationRef,
+    sql_schema: &crate::types::Schema,
+) -> Result<u64> {
+    let pin = validate_pin(
+        |key| tx.column_get(key),
+        Some(tx.column_read_snapshot()),
+        tenant,
+        table,
+        pinned.generation,
+    )?;
+    if pin.digest != pinned.manifest_digest {
+        return Err(invalid("pinned generation digest mismatch"));
+    }
+    let schema: SchemaVersion = decode(&pin.schema)?;
+    validate_frozen_sql_schema(&schema, sql_schema)?;
+    Ok(pin.head.schema_version)
+}
+
+pub(crate) fn validate_frozen_sql_schema(
+    schema: &SchemaVersion,
+    sql: &crate::types::Schema,
+) -> Result<()> {
+    let fields: Vec<_> = schema.columns.iter().map(|column| &column.field).collect();
+    if serde_json::to_vec(&fields).map_err(|e| invalid(e.to_string()))?
+        != serde_json::to_vec(&sql.fields).map_err(|e| invalid(e.to_string()))?
+        || serde_json::to_vec(&schema.indexes).map_err(|e| invalid(e.to_string()))?
+            != serde_json::to_vec(&sql.indexes).map_err(|e| invalid(e.to_string()))?
+    {
+        return Err(invalid("frozen SQL and column schemas differ"));
+    }
+    Ok(())
 }
 
 fn catalog_snapshot_at_checked<'a>(
@@ -2104,9 +2152,11 @@ pub(crate) fn inspect_table(
 
 // Root mutations acquire this same key. D must also synchronize active view
 // registration and any GC watermark advance with this lock before deletion.
+const TABLE_RETENTION: u8 = 2;
+
 fn retention_key(tenant: u64, table: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
-    key.push(2);
+    key.push(TABLE_RETENTION);
     key
 }
 fn retirement_key(tenant: u64, table: u64, task: u64) -> Vec<u8> {
@@ -2645,7 +2695,7 @@ pub(crate) fn visit_frozen_snapshot_checked(
 // The same RocksDB snapshot was already checked by load_pinned_catalog_checked.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn visit_verified_frozen_snapshot(
-    view: &ReadTransaction,
+    reader: NamedSnapshotRead<'_>,
     tenant: u64,
     table: u64,
     snapshot: u64,
@@ -2659,7 +2709,7 @@ pub(crate) fn visit_verified_frozen_snapshot(
     let result = visit_frozen_with(
         |key| {
             check()?;
-            budgeted_get(view, key, budget, &spent)
+            reader.get(key, budget, &spent)
         },
         tenant,
         table,
@@ -2668,7 +2718,14 @@ pub(crate) fn visit_verified_frozen_snapshot(
         |overlay| {
             check()?;
             validate_overlay_slot_checked(
-                view, catalog, tenant, table, &overlay, &check, budget, &spent,
+                reader.snapshot(),
+                catalog,
+                tenant,
+                table,
+                &overlay,
+                &check,
+                budget,
+                &spent,
             )
         },
     );
@@ -3147,17 +3204,85 @@ pub(crate) fn retention_snapshot(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum NamedSnapshotRead<'a> {
+    Committed(&'a ReadTransaction),
+    Staged {
+        writer: &'a WriteTransaction,
+        new_table: bool,
+    },
+}
+
+impl<'a> NamedSnapshotRead<'a> {
+    pub(crate) fn snapshot(self) -> &'a ReadTransaction {
+        match self {
+            Self::Committed(snapshot) => snapshot,
+            Self::Staged { writer, .. } => writer.column_read_snapshot(),
+        }
+    }
+
+    fn get(
+        self,
+        key: &[u8],
+        budget: usize,
+        used: &std::cell::Cell<usize>,
+    ) -> Result<Option<Vec<u8>>> {
+        use super::column_format::{
+            TABLE_FROZEN_OVERLAY, TABLE_FROZEN_ROW, TABLE_PINNED_GENERATION,
+        };
+        if let Self::Staged { writer, new_table } = self
+            && (new_table
+                || key.get(1).copied() == Some(KeyKind::Table as u8)
+                    && matches!(
+                        key.get(18).copied(),
+                        Some(
+                            TABLE_RETENTION
+                                | TABLE_PINNED_GENERATION
+                                | TABLE_FROZEN_ROW
+                                | TABLE_FROZEN_OVERLAY
+                        )
+                    ))
+        {
+            return charge_read(key, budget, used, |limit| {
+                writer.column_get_bounded(key, limit)
+            });
+        }
+        budgeted_get(self.snapshot(), key, budget, used)
+    }
+}
+
+pub(crate) fn staged_named_snapshot_read<'a>(
+    writer: &'a WriteTransaction,
+    tenant: u64,
+    table: u64,
+) -> Result<NamedSnapshotRead<'a>> {
+    writer.require_column_exclusive()?;
+    let new_table = !has_catalog(writer.column_read_snapshot(), tenant, table)?;
+    if new_table && !writer.is_new_column_table(tenant, table) {
+        return Err(invalid("missing committed snapshot table identity"));
+    }
+    Ok(NamedSnapshotRead::Staged { writer, new_table })
+}
+
 pub(crate) fn load_pinned_catalog<'a>(
     view: &'a ReadTransaction,
     tenant: u64,
     table: u64,
     snapshot: u64,
 ) -> Result<(u64, CatalogSnapshot<'a>)> {
-    load_pinned_catalog_checked(view, tenant, table, snapshot, || Ok(()), usize::MAX, &mut 0)
+    load_pinned_catalog_checked(
+        NamedSnapshotRead::Committed(view),
+        tenant,
+        table,
+        snapshot,
+        || Ok(()),
+        usize::MAX,
+        &mut 0,
+    )
 }
 
 pub(crate) fn load_pinned_catalog_checked<'a>(
-    view: &'a ReadTransaction,
+    reader: NamedSnapshotRead<'a>,
     tenant: u64,
     table: u64,
     snapshot: u64,
@@ -3169,8 +3294,9 @@ pub(crate) fn load_pinned_catalog_checked<'a>(
     let spent = std::cell::Cell::new(*used);
     let get = |key: &[u8]| {
         check()?;
-        budgeted_get(view, key, budget, &spent)
+        reader.get(key, budget, &spent)
     };
+    let view = reader.snapshot();
     let retention = match get(&retention_key(tenant, table))? {
         Some(bytes) => decode(&bytes)?,
         None => Retention::default(),
@@ -3191,20 +3317,42 @@ pub(crate) fn load_pinned_catalog_checked<'a>(
     {
         return Err(invalid("named root mismatch"));
     }
-    if root.read_seq
-        > super::column_mvcc::gc_watermark(view)?
-            .ok_or_else(|| invalid("missing column watermark"))?
+    let watermark = match super::column_mvcc::gc_watermark(view)? {
+        Some(watermark) => watermark,
+        None if matches!(
+            reader,
+            NamedSnapshotRead::Staged {
+                new_table: true,
+                ..
+            }
+        ) =>
+        {
+            0
+        }
+        None => return Err(invalid("missing column watermark")),
+    };
+    if root.read_seq > watermark
+        || matches!(reader, NamedSnapshotRead::Staged { .. }) && root.read_seq != watermark
     {
         return Err(invalid("named root exceeds watermark"));
     }
     verify_frozen_summary(get, tenant, table, snapshot, root)?;
     check()?;
-    let result = (
-        root.read_seq,
-        catalog_snapshot_at_checked(view, tenant, table, &root.pinned, get)?,
-    );
+    let catalog = catalog_snapshot_at_checked(view, tenant, table, &root.pinned, get)?;
+    if matches!(
+        reader,
+        NamedSnapshotRead::Staged {
+            new_table: true,
+            ..
+        }
+    ) && (catalog.generation != 0 || catalog.block_count != 0)
+    {
+        return Err(invalid(
+            "new snapshot table must have an empty committed baseline",
+        ));
+    }
     *used = spent.get();
-    Ok(result)
+    Ok((root.read_seq, catalog))
 }
 
 /// Check committed roots before any maintenance is allowed to run.
@@ -3428,6 +3576,22 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
                 start = key;
                 start.push(0);
             }
+        }
+    }
+    Ok(())
+}
+
+/// Enumerate named roots through the column catalog owner after its normal
+/// integrity inspection, so the SQL owner can verify membership both ways.
+pub(crate) fn visit_named_roots(
+    view: &ReadTransaction,
+    mut visit: impl FnMut(u64, u64, u64, &NamedSnapshotRoot, &SchemaVersion) -> Result<()>,
+) -> Result<()> {
+    for (tenant, table) in gc_tables(view)? {
+        let retention = retention_snapshot(view, tenant, table)?;
+        for (id, root) in &retention.named {
+            let pinned = catalog_snapshot_at(view, tenant, table, &root.pinned)?;
+            visit(tenant, table, *id, root, &pinned.schema)?;
         }
     }
     Ok(())

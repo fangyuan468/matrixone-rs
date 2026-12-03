@@ -764,6 +764,74 @@ pub(crate) fn scan_rows_bounded_at(
     batch_bytes: usize,
     wide: &mut WideRowVisitor<'_>,
 ) -> Result<ReadTrace> {
+    scan_named_rows_bounded(
+        view,
+        super::column_catalog::NamedSnapshotRead::Committed(view.snapshot()),
+        tenant,
+        table,
+        snapshot,
+        request,
+        stop,
+        may_match,
+        predicate,
+        emit,
+        batch_bytes,
+        wide,
+    )
+}
+
+/// Read a root created by the same SQL writer. Only the freeze records and a
+/// newly created table's empty catalog come from the writer's private state.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // SQL binding is implemented in the next slice.
+pub(crate) fn scan_staged_named_rows_bounded(
+    writer: &crate::kv::WriteTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    request: ScanRowsRequest<'_>,
+    stop: Option<&AtomicBool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    batch_bytes: usize,
+    wide: &mut WideRowVisitor<'_>,
+) -> Result<ReadTrace> {
+    use super::{column_catalog as catalog, column_mvcc as mvcc};
+    check_cancel(request.scan.cancel)?;
+    let reader =
+        catalog::staged_named_snapshot_read(writer, tenant, table).map_err(historical_io_error)?;
+    let view = mvcc::ReadView::borrow_named_snapshot_baseline(reader.snapshot())
+        .map_err(historical_io_error)?;
+    scan_named_rows_bounded(
+        &view,
+        reader,
+        tenant,
+        table,
+        snapshot,
+        request,
+        stop,
+        |_| Ok(true),
+        |_| Ok(true),
+        emit,
+        batch_bytes,
+        wide,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_named_rows_bounded(
+    view: &super::column_mvcc::ReadView<'_>,
+    reader: super::column_catalog::NamedSnapshotRead<'_>,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    request: ScanRowsRequest<'_>,
+    stop: Option<&AtomicBool>,
+    may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
+    predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    batch_bytes: usize,
+    wide: &mut WideRowVisitor<'_>,
+) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_layout as layout};
     scan_checkpoint(request.scan.cancel, stop)?;
     let check = || {
@@ -789,7 +857,7 @@ pub(crate) fn scan_rows_bounded_at(
     }
     let mut used = 0usize;
     let (read_seq, pinned) = catalog::load_pinned_catalog_checked(
-        view.snapshot(),
+        reader,
         tenant,
         table,
         snapshot,
@@ -859,7 +927,7 @@ pub(crate) fn scan_rows_bounded_at(
     scan_checkpoint(request.scan.cancel, stop)?;
     let mut private = Vec::new();
     catalog::visit_verified_frozen_snapshot(
-        view.snapshot(),
+        reader,
         tenant,
         table,
         snapshot,

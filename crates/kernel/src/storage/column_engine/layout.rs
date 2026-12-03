@@ -5369,6 +5369,99 @@ mod tests {
     }
 
     #[test]
+    fn staged_history_reads_frozen_values_without_a_published_table() {
+        use super::super::column_engine_read as read;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = path("staged-history-empty-baseline");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let tx = db.begin_write().unwrap();
+            let (schema, catalog) = schema();
+            mvcc::Publisher::initialize_in(&tx).unwrap();
+            catalog::create(&tx, 1, 2, &catalog).unwrap();
+            assert!(catalog::staged_named_snapshot_read(&tx, 1, 2).is_err());
+            tx.record_new_column_table(1, 2);
+
+            let pinned = catalog::pin_generation(&tx, 1, 2, 77, 0).unwrap();
+            catalog::write_frozen_row(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::FrozenRow {
+                    row_id: 1,
+                    sort_key: key(1),
+                    row: Some(vec![Cell::Int(1), Cell::Int(10)]),
+                },
+            )
+            .unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::NamedSnapshotRoot {
+                    read_seq: 0,
+                    pinned,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            commit_row(
+                &tx,
+                1,
+                2,
+                Some(7),
+                1,
+                RowMutation {
+                    row_id: 1,
+                    expected: None,
+                    sort_key: key(1),
+                    row: Some(vec![Cell::Int(1), Cell::Int(20)]),
+                },
+            )
+            .unwrap();
+
+            let inputs = read::ScanInputs::default();
+            let cancel = AtomicBool::new(false);
+            let mut rows = Vec::new();
+            read::scan_staged_named_rows_bounded(
+                &tx,
+                1,
+                2,
+                77,
+                read::ScanRowsRequest {
+                    scan: read::ScanRequest {
+                        schema: &schema,
+                        projection: &[true, true],
+                        predicate_columns: &[false, false],
+                        inputs: &inputs,
+                        budget: 65536,
+                        cancel: &cancel,
+                    },
+                    private: &[],
+                    target: None,
+                },
+                None,
+                |batch, identities| {
+                    assert_eq!(identities.len(), 1);
+                    assert_eq!(identities[0].row_id, 1);
+                    rows.push(batch.row(0).value(1)?.into_cell());
+                    Ok(true)
+                },
+                65536,
+                &mut |_, _| panic!("unexpected wide row"),
+            )
+            .unwrap();
+            assert_eq!(rows, [Cell::Int(10)]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn named_history_checks_signals_after_cold_window_emit() {
         use super::super::column_engine_read as read;
         use crate::batch::BATCH_ROWS;

@@ -913,7 +913,16 @@ where
         .map(|from| table_name(relation(from)?, context.database))
         .transpose()?;
     let schema = name.as_ref().map(|name| view.schema(name)).transpose()?;
+    let historical = name
+        .as_deref()
+        .is_some_and(|name| view.is_snapshot_relation(name));
+    if historical && (crate::fulltext::needed(query) || crate::sql::rank_mode(query).is_some()) {
+        return Err(Error::unsupported(
+            "index searches on historical relations are not implemented",
+        ));
+    }
     let ordered_source = ordered_source
+        && !historical
         && match &name {
             Some(name) => view.column_table(name)?.is_none(),
             None => true,
@@ -959,7 +968,7 @@ where
         evaluation_cache: Some(&evaluation_cache),
         ..context
     };
-    let ivfflat = if prepare {
+    let ivfflat = if prepare || historical {
         None
     } else {
         crate::ivfflat::plan(
@@ -971,7 +980,7 @@ where
             cancel,
         )?
     };
-    let fulltext_candidates = if !prepare && ivfflat.is_none() {
+    let fulltext_candidates = if !prepare && !historical && ivfflat.is_none() {
         match (&name, &schema, &select.selection) {
             (Some(name), Some(schema), Some(selection)) => crate::fulltext::postings::candidates(
                 view, name, schema, selection, context, cancel,
@@ -1198,6 +1207,7 @@ where
                             (context.candidate_primary_in, context.subqueries)
                             && view.is_committed_read()
                             && candidate.table == name
+                            && !historical
                             && select.selection.as_ref().is_some_and(|selection| {
                                 has_candidate_in(selection, candidate.query)
                             })

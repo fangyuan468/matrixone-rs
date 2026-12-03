@@ -1932,6 +1932,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                 || query.for_clause.is_some()
                 || query.settings.is_some()
                 || query.format_clause.is_some()
+                || self.view.is_snapshot_relation(&name)
                 || self.view.temporary(&name)?.is_some()
                 || self.view.virtual_system_table(&name)?.is_some()
                 || self

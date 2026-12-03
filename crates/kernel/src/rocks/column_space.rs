@@ -66,6 +66,16 @@ pub(super) fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
     Ok([PREFIX, logical].concat())
 }
 
+fn copy_column_value(value: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    if value.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "column engine value exceeds read bound",
+        ));
+    }
+    Ok(value.to_vec())
+}
+
 impl ReadTransaction {
     /// Find the first logical key at or after `from` without copying its value.
     pub(crate) fn column_next_key(&self, prefix: &[u8], from: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -99,15 +109,7 @@ impl ReadTransaction {
         self.snapshot
             .get_pinned(key)
             .map_err(io::Error::other)?
-            .map(|value| {
-                if value.len() > max_bytes {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "column engine value exceeds read bound",
-                    ));
-                }
-                Ok(value.to_vec())
-            })
+            .map(|value| copy_column_value(&value, max_bytes))
             .transpose()
     }
 
@@ -227,13 +229,25 @@ impl WriteTransaction {
     }
 
     pub(crate) fn column_get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
+        self.column_get_bounded(key, usize::MAX)
+    }
+
+    pub(crate) fn column_get_bounded(
+        &self,
+        key: impl AsRef<[u8]>,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let fetch = || {
+            self.tx
+                .get_pinned(physical_key(key.as_ref())?)
+                .map_err(io::Error::other)?
+                .map(|value| copy_column_value(&value, max_bytes))
+                .transpose()
+        };
         #[cfg(test)]
         if self.test_closed_access.get() {
             reject_private(key.as_ref())?;
-            return self
-                .tx
-                .get(physical_key(key.as_ref())?)
-                .map_err(io::Error::other);
+            return fetch();
         }
         // A writer can already own native keys. Waiting for the gate here
         // can prevent the publisher from acquiring one of those keys.
@@ -249,9 +263,7 @@ impl WriteTransaction {
             .visibility
             .try_read()
             .inspect_err(|_| self.poisoned.set(true))?;
-        self.tx
-            .get(physical_key(key.as_ref())?)
-            .map_err(io::Error::other)
+        fetch()
     }
 
     pub(crate) fn column_lock(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {

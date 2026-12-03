@@ -98,7 +98,17 @@ pub(crate) fn validate_collation(name: &ObjectName) -> Result<()> {
     validate_collation_name(&name.0[0].value)
 }
 
+pub(crate) const SNAPSHOT_RELATION_PREFIX: &str = "\u{1}";
+
 pub(crate) fn table_name(name: &ObjectName, database: &str) -> Result<String> {
+    // Only the statement binder can generate a location-free identifier in
+    // this namespace. Identifiers parsed from SQL have source locations.
+    if let [binding, table] = name.0.as_slice()
+        && binding.span == sqlparser::tokenizer::Span::empty()
+        && binding.value.starts_with(SNAPSHOT_RELATION_PREFIX)
+    {
+        return Ok(format!("{}.{}", binding.value, ident(&table.value)?));
+    }
     let parts = name
         .0
         .iter()

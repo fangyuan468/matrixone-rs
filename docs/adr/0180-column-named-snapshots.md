@@ -19,11 +19,23 @@ MO 固定源码 `pkg/frontend/snapshot.go` 和 `pkg/sql/parsers/tree/snapshot.go
 
 ## Slice 2A 的拟定编码和发布契约
 
-本节是实施前的格式设计，**不是已实现或已验证的能力声明**。以下键长均不包括 RocksDB 物理命名空间 `\x05column/`；多字节键字段使用大端序。列目录表前缀为 `[0x01, 0x01, tenant:u64, table_id:u64]`，共 18 字节。对象 ID 和快照 ID 均不得复用。
+### Slice 2A-2：SQL 闭包与交接边界
+
+V2 的 SQL header 存在既有 `snapshots_v1` 表，键仍为规范化名称；以 `MSH2` 封套区分旧 JSON。账号、库和表成员分别放在独立的 `snapshot_accounts_v2`、`snapshot_databases_v2`、`snapshot_tables_v2` 表中，键按下表的固定长度大端字段编码，值分别使用 `MSA1`、`MSD1`、`MST2` 封套。所有 payload 使用 UTF-8 JSON、拒绝未知字段及超过 16 MiB 的单条值，严格校验键、载荷身份、计数、摘要、名称及有界解码。header 包含名称、不可复用的快照 ID 和顺序、owner tenant、创建者和显示时间、scope、声明目标身份、三类成员数量与摘要；账号成员包含 tenant 和原账号名，库成员包含 tenant、原库 ID 和名称，表成员包含 tenant、原库 ID 和名称、原表 ID 和名称、完整 SQL schema 及布局特定引用。表成员按 `(tenant, table_id)` 排序后取得列存保留锁。成员列表可表达空库和空账号，不从表反推闭包。
+
+四级快照分别记录读取闭包与恢复目标。表级读取闭包包含声明库内可读的用户表，恢复目标保存声明的原库及原表身份。库、账号、集群分别捕获目标库、目标账号的用户库、全部账号的用户库。系统库、订阅和临时表沿用既有保护规则。表级和库级历史查询跨库时返回 1235。兼容矩阵已记录此差异，MO 4.2.8 的探针曾在范围外历史尚存时跨库读取成功。V2 RESTORE 由 2B 接通，表级恢复只使用声明目标。旧 V1 的查询、恢复及分支行为沿用原路径。
+
+创建在同一独占 SQL writer 中从 committed 物理视图确定唯一 `gc_watermark`，再冻结事务私有写集的最终可见版本；对于已封块行的修改或删除，定位同一钉住目录中的原槽位并校验源身份。无 committed head 时，仅在 `is_new_column_table` 和 `validate_private_new_table` 均证明该事务新表后使用空 committed 基线。后续同事务写不能改变已经冻结的行、墓碑及覆盖。创建、删除、根、行存副本、版本与成员随 SQL 事务及语句回滚原子变化；不迁移旧记录。
+
+打开 v88 时，维护启动前逐身份双向验证 SQL 列成员与命名根，校验冻结 schema、目录、私有差量和对象引用。缺失、额外或身份不符均拒绝打开。已提交的根从读视图读取。同一写事务中新建的根与差量从写事务读取，使用其 committed 物理视图作为基线。事务新表在验证身份后使用空基线。
+
+V2 保存每个自增列在 CREATE 时的下一可分配值。2B 重建目标时以冻结值初始化新序列。序列 ID 的自治预留可以有空洞。
+
+以下键长均不包括 RocksDB 物理命名空间 `\x05column/`；多字节键字段使用大端序。列目录表前缀为 `[0x01, 0x01, tenant:u64, table_id:u64]`，共 18 字节。对象 ID 和快照 ID 均不得复用。
 
 | 记录 | 逻辑键 | 值和约束 |
 |---|---|---|
-| `SnapshotHeaderV2` | 沿用 `snapshots_v1` 的规范化快照名，UTF-8 变长 | 保存快照 ID、`snapshot_order`、scope、创建者、owner tenant、时间、账号闭包（包括空账号）、目标、成员数量及摘要。必须与键中名称一致。 |
+| `SnapshotHeaderV2` | 沿用 `snapshots_v1` 的规范化快照名，UTF-8 变长 | 保存快照 ID、`snapshot_order`、scope、创建者、owner tenant、时间、目标、成员数量及摘要。必须与键中名称一致。 |
 | 账号 / 库闭包成员 | 独立成员表，账号键为 `snapshot_id:u64, tenant:u64`，固定 16 字节；库键为 `snapshot_id:u64, tenant:u64, database_id:u64`，固定 24 字节 | 保存原账号名或原库名及其稳定身份，允许没有表的账号和空库。 |
 | `SnapshotTableV2` | 独立成员表，`snapshot_id:u64, tenant:u64, table_id:u64`，固定 24 字节 | 保存原库名和稳定库 ID、原表名、源表 ID、SQL schema、主键、普通索引及自增状态。成员类型为 `LegacyCopy` 或 `Column`；前者保存内部副本关系，后者保存 `(S,G,schema_version,manifest_digest,private_delta_count)`。库及账号闭包须另有独立记录以表达空库和空账号，不能从表成员反推。 |
 | `PinnedGeneration` | 表前缀 + `0x0b` + `generation:u64` + `segment:u32`，固定 31 字节 | `segment=0` 是冻结的 Head、schema 引用、块数、段数和摘要；后续段按序保存该代次的 BlockMeta 及列位置引用。每段身份、计数和内容必须验证；多个快照可以共用同一表、同一代次。 |
@@ -36,9 +48,9 @@ MO 固定源码 `pkg/frontend/snapshot.go` 和 `pkg/sql/parsers/tree/snapshot.go
 
 `MPR1` 行值是 `{tenant,table,snapshot,value:{row_id,sort_key,row}}`，`row=null` 表示墓碑；`MPO1` 覆盖值是 `{tenant,table,snapshot,value:{block_id,offset,row_id}}`。27 字节索引分别使用 `MPR1` / `MPO1`，payload 为 `{tenant,table,snapshot,keys}`，`keys` 为升序行 ID 或升序 `[block_id,offset]` 数组。保留根继续使用 MCAT，在原 `roots` 中登记 `snapshot:<snapshot_id的规范十进制>` 与 `{kind:"NamedSnapshot",read_seq:S}`，并在 `named` 中以相同 ID 绑定 `{read_seq:S,pinned:{generation:G,manifest_digest}}`。根、索引和记录须双向一致；最后一个根解除时同事务清除私有差量和该代次的全部冻结分段。必须在同一事务发布冻结记录与根；无根的冻结段或差量会使 v88 打开失败。`MPB1` 前像的 JSON payload 固定为 `{tenant,table,row_id,begin_seq,replacement_generation,position}`，身份字段与键一致；`position` 是 `{"Hot":{"key":[...]}}` 或 `{"Block":{"block":u64,"offset":u32}}`。
 
-V2 新值采用独立的版本化封套：4 字节 magic、`version:u16 LE`（首版为 1）、`payload_len:u32 LE`、`crc32:u32 LE`、payload；CRC32 覆盖完整 payload，解码器拒绝未知 magic、版本、超限长度、截断、尾随字节及身份不符。header、表成员、账号成员、库成员、代次、前像、私有行和私有覆盖的 magic 分别为 `MSH2`、`MST2`、`MSA1`、`MSD1`、`MPG1`、`MPB1`、`MPR1`、`MPO1`。目录摘要使用 SHA-256，覆盖按段号升序排列的非零段的完整封套字节；第零段保存该摘要而不参与自身摘要计算，每个 `Column` 成员和根绑定对应数量及摘要。header 的成员摘要覆盖依次按账号、库、表类型及键排序的成员，每项为 `key_len:u32 BE`、完整键、`value_len:u32 BE` 和完整值；header 自身不参与摘要。读取对象内容时仍执行现有对象及列校验；尚未实现的 V2 成员编码须在后续切片实现时定稿并验证。
+V2 新值采用独立的版本化封套：4 字节 magic、`version:u16 LE`（首版为 1）、`payload_len:u32 LE`、`crc32:u32 LE`、payload；CRC32 覆盖完整 payload，解码器拒绝未知 magic、版本、超限长度、截断、尾随字节及身份不符。header、表成员、账号成员、库成员、代次、前像、私有行和私有覆盖的 magic 分别为 `MSH2`、`MST2`、`MSA1`、`MSD1`、`MPG1`、`MPB1`、`MPR1`、`MPO1`。目录摘要使用 SHA-256，覆盖按段号升序排列的非零段的完整封套字节；第零段保存该摘要而不参与自身摘要计算，每个 `Column` 成员和根绑定对应数量及摘要。header 的成员摘要覆盖依次按账号、库、表类型及键排序的成员，每项为 `key_len:u32 BE`、完整键、`value_len:u32 BE` 和完整值；header 自身不参与摘要。读取对象内容时执行现有对象及列校验。每类 SQL 成员记录最多 1,000,000 条，按编码后的键值大小合计最多 256 MiB。
 
-数据库格式固定为 88，首次提交任一 v88 记录（包括 `0x0b–0x0e` 或 V2 记录）时，与其成员、根和格式版本在同一事务原子发布；包括仅含行存成员的 V2 database 快照。例外是 v84–v87 既有无冻结目录命名根保护下的布局迁移，可在旧格式保守写入 `0x0c` 前像。旧库按原格式打开，不因读取而升级；DROP 最后一个快照后不降级。v87 及更旧 reader 必须拒绝 v88。打开 v88 时，在启动维护前检查 `NamedSnapshot` 根、钉住的目录、段数、摘要和对象可用性；缺失或损坏时拒绝打开及回收。快照成员与根的双向校验须在后续 V2 成员实现时补齐。旧 v1 记录继续按原路径绑定、删除和恢复，不转换成列快照。
+数据库格式固定为 88，首次提交任一 v88 记录（包括 `0x0b–0x0e` 或 V2 记录）时，与其成员、根和格式版本在同一事务原子发布；包括仅含行存成员的 V2 database 快照。例外是 v84–v87 既有无冻结目录命名根保护下的布局迁移，可在旧格式保守写入 `0x0c` 前像。旧库按原格式打开，不因读取而升级；DROP 最后一个快照后不降级。v87 及更旧 reader 必须拒绝 v88。打开 v88 时，在启动维护前检查 `NamedSnapshot` 根、钉住的目录、段数、摘要和对象可用性；缺失或损坏时拒绝打开及回收。同时验证快照成员与根的双向对应关系。旧 v1 记录继续按原路径绑定、删除和恢复，不转换成列快照。
 
 旧列保留记录若包含没有冻结目录的 `NamedSnapshot` 根，不能安全升级成 v88，升级必须拒绝并保留原格式；不能凭现有水位猜测其历史代次。普通 PITR、branch 等根不受此限制。
 

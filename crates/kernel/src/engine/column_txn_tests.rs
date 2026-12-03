@@ -731,6 +731,106 @@ fn column_sql_transaction_create_survives_process_kill() {
 }
 
 #[test]
+fn named_snapshot_catalog_and_root_survive_process_kill_together() {
+    use crate::storage::column_catalog;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    const DIRECTORY: &str = "MORS_TEST_NAMED_SNAPSHOT_KILL_DIRECTORY";
+    const STATEMENT: &str = "MORS_TEST_NAMED_SNAPSHOT_KILL_STATEMENT";
+    const CREATE: &str = "CREATE SNAPSHOT saved FOR TABLE default t";
+    const DROP: &str = "DROP SNAPSHOT saved";
+
+    if let Some(path) = std::env::var_os(DIRECTORY) {
+        let path = std::path::PathBuf::from(path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        sql(&mut engine.session(), &std::env::var(STATEMENT).unwrap());
+        std::fs::write(path.join("ready"), b"committed").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+
+    for creating in [true, false] {
+        for committed in [false, true] {
+            let path = r17b_test_path(&format!("snapshot-kill-{creating}-{committed}"));
+            {
+                let engine = Engine::open_column_candidate(&path).unwrap();
+                engine.column_maintenance.as_ref().unwrap().stop_for_test();
+                let mut session = engine.session();
+                sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+                sql(&mut session, "INSERT INTO t VALUES(1,10)");
+                if !creating {
+                    sql(&mut session, CREATE);
+                    sql(&mut session, "UPDATE t SET v=20 WHERE id=1");
+                }
+            }
+            let marker = path.join("ready");
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "engine::column_txn_tests::named_snapshot_catalog_and_root_survive_process_kill_together",
+                    "--nocapture",
+                ])
+                .env(DIRECTORY, &path)
+                .env(STATEMENT, if creating { CREATE } else { DROP });
+            if !committed {
+                command.env("MORS_TEST_COLUMN_SQL_EMPTY_BEFORE_COMMIT", &marker);
+            }
+            let mut child = command.spawn().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !marker.exists() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "child exited before snapshot checkpoint (creating={creating}, committed={committed})"
+                );
+                if Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!(
+                        "snapshot checkpoint timed out (creating={creating}, committed={committed})"
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child.kill().unwrap();
+            assert!(!child.wait().unwrap().success());
+            {
+                let engine = Engine::open_column_candidate(&path).unwrap();
+                engine.column_maintenance.as_ref().unwrap().stop_for_test();
+                let mut session = engine.session();
+                let tx = engine.db.begin_read().unwrap();
+                let view = View::Read(&tx, 0, None);
+                let _access = view.column_access();
+                let table = view.schema("default.t").unwrap().id.unwrap();
+                let present = creating == committed;
+                let mut root_count = 0;
+                column_catalog::visit_named_roots(&tx, |tenant, owner, _, _, _| {
+                    assert_eq!((tenant, owner), (0, table));
+                    root_count += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(root_count, usize::from(present));
+                assert_eq!(
+                    sql(&mut session, "SHOW SNAPSHOTS").rows.len(),
+                    usize::from(present)
+                );
+                let history = "SELECT v FROM t {snapshot='saved'} WHERE id=1";
+                if present {
+                    assert_eq!(sql(&mut session, history).rows, vec![vec![Cell::Int(10)]]);
+                } else {
+                    assert!(session.execute(history, &[], false).is_err());
+                }
+            }
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+}
+
+#[test]
 fn column_sql_spills_savepoints_commit_and_cleanup() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target-r11-spill-sql/sql-test-dbs")
@@ -7576,6 +7676,245 @@ fn staged_commit_admission_timeout_and_cancel_preserve_transaction() {
         drop(reader);
         drop(session);
         drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn snapshot_v2_column_scopes_freeze_and_reopen() {
+    let path = std::env::temp_dir().join(format!("mors-snapshot-v2-{}", std::process::id()));
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE a(id INT PRIMARY KEY, v INT)");
+        sql(
+            &mut session,
+            "CREATE TABLE b(id INT PRIMARY KEY AUTO_INCREMENT, v INT, KEY idx(v)) AUTO_INCREMENT=70",
+        );
+        sql(&mut session, "CREATE DATABASE otherdb");
+        sql(&mut session, "CREATE DATABASE emptydb");
+        sql(&mut session, "CREATE TABLE otherdb.c(id INT PRIMARY KEY)");
+        sql(&mut session, "INSERT INTO a VALUES(1,10),(2,12)");
+        seal_int_rows(&engine, "default.a", &[1, 2]);
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "UPDATE a SET v=20 WHERE id=1");
+        sql(
+            &mut session,
+            "CREATE SNAPSHOT snap_table FOR TABLE default a",
+        );
+        {
+            let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+                panic!("missing writer")
+            };
+            let view = View::Write(tx, 0, None);
+            let a = crate::snapshots::v2::lookup_relation(&view, 0, "snap_table", "default.a")
+                .unwrap()
+                .unwrap();
+            assert!(
+                crate::snapshots::v2::lookup_relation(&view, 0, "snap_table", "default.b")
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                crate::snapshots::v2::lookup_relation(&view, 0, "snap_table", "otherdb.c").is_err()
+            );
+            let mut rows = Vec::new();
+            let mut overlays = Vec::new();
+            crate::storage::column_catalog::visit_frozen(
+                tx,
+                0,
+                a.table_id,
+                a.snapshot_id,
+                |row| {
+                    rows.push(row);
+                    Ok(())
+                },
+                |overlay| {
+                    overlays.push(overlay);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].row.as_ref().unwrap()[1], Cell::Int(20));
+            assert_eq!(overlays.len(), 1);
+        }
+        sql(&mut session, "UPDATE a SET v=30 WHERE id=1");
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT v FROM a {snapshot='snap_table'} WHERE id=2",
+            )
+            .rows,
+            vec![vec![Cell::Int(12)]],
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT COUNT(*) FROM a {snapshot='snap_table'}",
+            )
+            .rows,
+            vec![vec![Cell::Int(2)]],
+        );
+        {
+            let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+                panic!("missing writer")
+            };
+            let view = View::Write(tx, 0, None);
+            let a = crate::snapshots::v2::lookup_relation(&view, 0, "snap_table", "default.a")
+                .unwrap()
+                .unwrap();
+            let mut values = Vec::new();
+            crate::storage::column_catalog::visit_frozen(
+                tx,
+                0,
+                a.table_id,
+                a.snapshot_id,
+                |row| {
+                    values.push(row.row.unwrap()[1].clone());
+                    Ok(())
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(values, vec![Cell::Int(20)]);
+        }
+        sql(&mut session, "COMMIT");
+        sql(&mut session, "INSERT INTO b(v) VALUES(99)");
+        sql(&mut session, "CREATE SNAPSHOT snap_db FOR DATABASE default");
+        sql(&mut session, "CREATE SNAPSHOT snap_account FOR ACCOUNT sys");
+        sql(&mut session, "CREATE SNAPSHOT snap_cluster FOR CLUSTER");
+        sql(
+            &mut session,
+            "CREATE SNAPSHOT snap_empty FOR DATABASE emptydb",
+        );
+        assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 5);
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 5);
+        {
+            let tx = engine.db.begin_read().unwrap();
+            let view = View::Read(&tx, 0, None);
+            for (snapshot, next) in [("snap_table", 70), ("snap_db", 71)] {
+                let saved = crate::snapshots::v2::lookup_relation(&view, 0, snapshot, "default.b")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(saved.auto_increment_next.get(&0), Some(&next));
+            }
+        }
+        for name in [
+            "snap_table",
+            "snap_db",
+            "snap_account",
+            "snap_cluster",
+            "snap_empty",
+        ] {
+            sql(&mut session, &format!("DROP SNAPSHOT {name}"));
+        }
+        assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn snapshot_v2_private_new_table_and_rollback() {
+    let path = std::env::temp_dir().join(format!("mors-snapshot-new-{}", std::process::id()));
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(&mut session, "BEGIN");
+        sql(
+            &mut session,
+            "CREATE TABLE fresh(id INT PRIMARY KEY, v INT)",
+        );
+        sql(&mut session, "INSERT INTO fresh VALUES(1,10)");
+        sql(
+            &mut session,
+            "CREATE SNAPSHOT private_snap FOR TABLE default fresh",
+        );
+        {
+            let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+                panic!("missing writer")
+            };
+            let view = View::Write(tx, 0, None);
+            let member =
+                crate::snapshots::v2::lookup_relation(&view, 0, "private_snap", "default.fresh")
+                    .unwrap()
+                    .unwrap();
+            let mut rows = Vec::new();
+            crate::storage::column_catalog::visit_frozen(
+                tx,
+                0,
+                member.table_id,
+                member.snapshot_id,
+                |row| {
+                    rows.push(row);
+                    Ok(())
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].row.as_ref().unwrap()[1], Cell::Int(10));
+        }
+        sql(&mut session, "ROLLBACK");
+        assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn snapshot_v2_reopen_rejects_missing_root_or_sql_member() {
+    for missing_root in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-snapshot-corrupt-{}-{missing_root}",
+            std::process::id()
+        ));
+        {
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let mut session = engine.session();
+            sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
+            sql(&mut session, "CREATE SNAPSHOT saved FOR TABLE default t");
+            drop(session);
+            let tx = engine.db.begin_write().unwrap();
+            let view = View::Write(&tx, 0, None);
+            let relation = crate::snapshots::v2::lookup_relation(&view, 0, "saved", "default.t")
+                .unwrap()
+                .unwrap();
+            if missing_root {
+                crate::storage::column_catalog::release_named(
+                    &tx,
+                    0,
+                    relation.table_id,
+                    relation.snapshot_id,
+                )
+                .unwrap();
+            } else {
+                let definition =
+                    crate::kv::TableDefinition::<&[u8], &[u8]>::new("snapshot_tables_v2");
+                let mut key = Vec::new();
+                key.extend_from_slice(&relation.snapshot_id.to_be_bytes());
+                key.extend_from_slice(&0u64.to_be_bytes());
+                key.extend_from_slice(&relation.table_id.to_be_bytes());
+                tx.open_table(definition)
+                    .unwrap()
+                    .remove(key.as_slice())
+                    .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        assert!(Engine::open_column_candidate(&path).is_err());
         std::fs::remove_dir_all(path).unwrap();
     }
 }

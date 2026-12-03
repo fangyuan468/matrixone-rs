@@ -83,6 +83,7 @@ impl Value for &'static [u8] {
         value
     }
 }
+impl Key for &'static [u8] {}
 
 impl Value for u64 {
     type SelfType<'a> = Self;

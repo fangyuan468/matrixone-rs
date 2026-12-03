@@ -31,6 +31,69 @@ fn admin(engine: &Arc<Engine>, account: &str) -> Session {
 }
 
 #[test]
+fn database_snapshot_create_show_drop_rollback_and_reopen() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE DATABASE example");
+    sql(&mut session, "CREATE TABLE example.t(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO example.t VALUES (1)");
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "CREATE SNAPSHOT discarded FOR DATABASE example",
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+    sql(&mut session, "CREATE SNAPSHOT saved FOR DATABASE example");
+    let shown = sql(&mut session, "SHOW SNAPSHOTS");
+    assert_eq!(shown.rows.len(), 1);
+    assert_eq!(shown.rows[0][0], Cell::Text("saved".into()));
+    assert_eq!(shown.rows[0][2], Cell::Text("database".into()));
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "DROP SNAPSHOT saved");
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 1);
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 1);
+    sql(&mut session, "DROP SNAPSHOT saved");
+    assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
+}
+
+#[test]
+fn legacy_snapshot_and_v2_database_coexist_after_reopen() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE DATABASE example");
+    sql(&mut session, "CREATE TABLE example.t(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO example.t VALUES (1)");
+    sql(&mut session, "CREATE SNAPSHOT old FOR TABLE example t");
+    sql(&mut session, "CREATE SNAPSHOT newer FOR DATABASE example");
+    sql(&mut session, "INSERT INTO example.t VALUES (2)");
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM example.t {snapshot='old'}"
+        ),
+        1
+    );
+    sql(&mut session, "DROP SNAPSHOT newer");
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM example.t {snapshot='old'}"
+        ),
+        1
+    );
+}
+
+#[test]
 fn account_cluster_restore_drop_and_reopen_preserve_independent_rows() {
     let mut fixture = Fixture::new();
     let mut session = fixture.session();

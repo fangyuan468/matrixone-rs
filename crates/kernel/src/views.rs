@@ -430,7 +430,7 @@ fn version(view: &View<'_>) -> Result<u64> {
 }
 
 pub(crate) fn definition(view: &View<'_>, name: &str) -> Result<Option<Definition>> {
-    if view.temporary(name)?.is_some() {
+    if view.is_snapshot_relation(name) || view.temporary(name)?.is_some() {
         return Ok(None);
     }
     if version(view)? < 34 {

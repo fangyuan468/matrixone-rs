@@ -58,6 +58,7 @@ mod row_locks;
 mod session_prepare;
 mod session_roles;
 mod session_vars;
+mod snapshot_query;
 mod subquery;
 mod sync_commit;
 mod system_catalog;
@@ -594,7 +595,29 @@ impl Engine {
                         );
                 }
             }
-            let maximum = if column_candidate {
+            // A V2 snapshot containing only row copies also requires v88.
+            // The legacy opener may accept that format only when there is no
+            // column-engine state that it would be unable to serve.
+            let row_only_v88 = !column_candidate
+                && !service
+                && version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION;
+            if row_only_v88 {
+                for kind in 1..=9 {
+                    if kind == 8 {
+                        continue;
+                    }
+                    let prefix = [1, kind];
+                    if tx
+                        .column_read_snapshot()
+                        .column_next_key(&prefix, &prefix)
+                        .map_err(storage)?
+                        .is_some()
+                    {
+                        return Err(Error::unsupported("unsupported column storage format"));
+                    }
+                }
+            }
+            let maximum = if column_candidate || row_only_v88 {
                 crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
             } else {
                 crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
@@ -2486,17 +2509,27 @@ impl Session {
                 crate::catalog_query::show_index(&view, &name, &self.database, prepare)
             }),
             crate::sql::Command::Select(query, parameters) => {
-                if cte_checks.is_empty()
+                let historical = crate::sql::has_snapshot_sources(&query)
+                    || cte_checks.iter().any(crate::sql::has_snapshot_sources);
+                if historical && !prepare {
+                    self.query_results.mark_historical();
+                }
+                if !historical
+                    && cte_checks.is_empty()
                     && let Some(reply) = sync_commit::execute(self, &query, parameters, prepare)
                 {
                     reply
                 } else {
                     self.with_view_epoch(|view, epoch| {
                         let _column_access = view.column_access();
-                        self.check_ctes(&cte_checks, &view, context, true)?;
-                        if let Some((source, snapshot)) =
-                            crate::snapshots::source(&query, &self.database)?
-                        {
+                        let bound = historical
+                            .then(|| snapshot_query::bind(self, &view, &query, &cte_checks))
+                            .transpose()?;
+                        if matches!(bound, Some(snapshot_query::Bindings::Legacy)) {
+                            crate::sql::validate_legacy_snapshot_query(&query)?;
+                            let (source, snapshot) =
+                                crate::snapshots::source(&query, &self.database)?
+                                    .ok_or_else(|| storage("missing legacy snapshot source"))?;
                             let authorized = crate::snapshots::rewrite(&query, None)?;
                             let command = crate::sql::Command::Select(authorized, parameters);
                             view.check_system_table_visibility(&source)?;
@@ -2525,6 +2558,20 @@ impl Session {
                             )
                             .map(|(reply, _)| reply);
                         }
+                        let (query, cte_checks, view) = match &bound {
+                            Some(snapshot_query::Bindings::Named {
+                                query,
+                                checks,
+                                sources,
+                            }) => (
+                                query.as_ref(),
+                                checks.as_slice(),
+                                view.with_snapshot_relations(sources),
+                            ),
+                            _ => (&query, cte_checks.as_slice(), view),
+                        };
+                        let epoch = epoch.filter(|_| !historical);
+                        self.check_ctes(cte_checks, &view, context, true)?;
                         let subqueries = if prepare {
                             subquery::Execution::new(self, &view, context)
                         } else {
@@ -2534,18 +2581,18 @@ impl Session {
                             subqueries: Some(&subqueries),
                             ..context
                         };
-                        if crate::sql::derived(&query).is_some()
-                            || crate::series::uses(&query)
+                        if crate::sql::derived(query).is_some()
+                            || crate::series::uses(query)
                             || matches!(
                                 query.body.as_ref(),
                                 sqlparser::ast::SetExpr::SetOperation { .. }
                             )
                         {
-                            return derived_query::select(self, &query, &view, context, prepare)
+                            return derived_query::select(self, query, &view, context, prepare)
                                 .map(|(reply, _)| reply);
                         }
-                        if crate::sql::is_multi(&query) {
-                            for source in crate::sql::sources(&query)? {
+                        if crate::sql::is_multi(query) {
+                            for source in crate::sql::sources(query)? {
                                 if crate::sql::derived_source(&source)?.is_some() {
                                     continue;
                                 }
@@ -2586,7 +2633,7 @@ impl Session {
                                         outer: None,
                                         scope_columns: None,
                                         join_reorder_forbidden: context.join_reorder_forbidden
-                                            || crate::aggregate::needed(&query)
+                                            || crate::aggregate::needed(query)
                                             || query.limit.is_some()
                                             || query.offset.is_some()
                                             || query.fetch.is_some()
@@ -2608,7 +2655,7 @@ impl Session {
                                 )
                             };
                             return crate::join::select(
-                                &query,
+                                query,
                                 &view,
                                 context,
                                 &self.cancel,
@@ -2667,7 +2714,7 @@ impl Session {
                                 }
                             }
                         }
-                        view_query::select(self, &query, &view, context, prepare)
+                        view_query::select(self, query, &view, context, prepare)
                             .map(|(reply, _)| reply)
                     })
                     .map(|mut r| {
@@ -2845,7 +2892,11 @@ impl Session {
                         .as_ref()
                         .map(temporary::Temporary::read)
                         .transpose()?;
-                    let view = View::Read(&staged.snapshot, self.tenant, temporary.as_ref());
+                    let view = View::Read(
+                        &staged.snapshot,
+                        self.tenant,
+                        crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                    );
                     if let Some(principal) = &self.principal {
                         roles::check(&view, principal, false, self.secondary_roles, &self.cancel)?;
                         roles::authorize(
@@ -2885,7 +2936,11 @@ impl Session {
                             .map(temporary::Temporary::read)
                             .transpose()?;
                         if let Some(principal) = &self.principal {
-                            let view = View::Write(tx, self.tenant, temporary.as_ref());
+                            let view = View::Write(
+                                tx,
+                                self.tenant,
+                                crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                            );
                             roles::check(
                                 &view,
                                 principal,
@@ -2902,7 +2957,11 @@ impl Session {
                                 &self.cancel,
                             )?;
                         }
-                        let view = View::Write(tx, self.tenant, temporary.as_ref());
+                        let view = View::Write(
+                            tx,
+                            self.tenant,
+                            crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                        );
                         let _view_access = matches!(command, crate::sql::Command::CreateView(..))
                             .then(|| view.column_access())
                             .flatten();
@@ -3035,7 +3094,11 @@ impl Session {
                         .as_ref()
                         .map(temporary::Temporary::read)
                         .transpose()?;
-                    let view = View::Write(&tx, self.tenant, temporary.as_ref());
+                    let view = View::Write(
+                        &tx,
+                        self.tenant,
+                        crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                    );
                     let _view_access = matches!(command, crate::sql::Command::CreateView(..))
                         .then(|| view.column_access())
                         .flatten();
@@ -3471,7 +3534,11 @@ impl Session {
             .transpose()?;
         match &self.transaction {
             Some(Transaction::Snapshot { tx, .. }) => {
-                let view = View::Read(tx, self.tenant, temporary.as_ref());
+                let view = View::Read(
+                    tx,
+                    self.tenant,
+                    crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                );
                 drop(versions);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
@@ -3480,7 +3547,11 @@ impl Session {
                 f(view, None)
             }
             Some(Transaction::Staged(staged)) => {
-                let view = View::Read(&staged.snapshot, self.tenant, temporary.as_ref());
+                let view = View::Read(
+                    &staged.snapshot,
+                    self.tenant,
+                    crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                );
                 drop(versions);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
@@ -3489,7 +3560,11 @@ impl Session {
                 f(view, None)
             }
             Some(Transaction::Write(tx)) => {
-                let view = View::Write(tx, self.tenant, temporary.as_ref());
+                let view = View::Write(
+                    tx,
+                    self.tenant,
+                    crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                );
                 drop(versions);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
@@ -3504,7 +3579,11 @@ impl Session {
                 drop(versions);
                 let epoch = (temporary.is_none() && before == after && before.is_multiple_of(2))
                     .then_some(before);
-                let view = View::Read(&tx, self.tenant, temporary.as_ref());
+                let view = View::Read(
+                    &tx,
+                    self.tenant,
+                    crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                );
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
                     roles::check(&view, principal, false, false, &self.cancel)?;

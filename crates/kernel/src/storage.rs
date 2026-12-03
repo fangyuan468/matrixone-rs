@@ -14,6 +14,8 @@ pub(crate) mod column_objects;
 #[allow(dead_code)]
 #[path = "storage/column_engine/write.rs"]
 pub(crate) mod column_write;
+#[path = "storage/snapshot_rows.rs"]
+mod snapshot_rows;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
@@ -759,10 +761,28 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
 pub(crate) use crate::keys::{prefix, tenant_key};
 pub(crate) use crate::system_relations::SystemTable;
 
-pub(crate) enum View<'a> {
-    Read(&'a ReadTransaction, u64, Option<&'a ReadTransaction>),
-    Write(&'a WriteTransaction, u64, Option<&'a ReadTransaction>),
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ViewLayers<'a> {
+    temporary: Option<&'a ReadTransaction>,
+    snapshots: Option<&'a std::collections::BTreeMap<String, SnapshotRelation>>,
 }
+
+impl<'a> ViewLayers<'a> {
+    pub(crate) fn temporary(temporary: Option<&'a ReadTransaction>) -> Option<Self> {
+        temporary.map(|tx| Self {
+            temporary: Some(tx),
+            snapshots: None,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum View<'a> {
+    Read(&'a ReadTransaction, u64, Option<ViewLayers<'a>>),
+    Write(&'a WriteTransaction, u64, Option<ViewLayers<'a>>),
+}
+
+pub(crate) use snapshot_rows::{SnapshotRelation, SnapshotRows};
 
 struct PendingRow {
     id: Option<u64>,
@@ -1049,6 +1069,9 @@ impl View<'_> {
     }
 
     pub(crate) fn column_table(&self, name: &str) -> Result<Option<(u64, Schema)>> {
+        if self.is_snapshot_relation(name) {
+            return Ok(None);
+        }
         let (schema, tenant) = self.schema_metadata(name)?;
         let (Some(tenant), Some(id)) = (tenant, schema.id) else {
             return Ok(None);
@@ -1493,10 +1516,42 @@ impl View<'_> {
         }
     }
 
-    pub(crate) fn without_temporary(&self) -> View<'_> {
+    fn layers(&self) -> ViewLayers<'_> {
         match self {
-            Self::Read(tx, tenant, _) => View::Read(tx, *tenant, None),
-            Self::Write(tx, tenant, _) => View::Write(tx, *tenant, None),
+            Self::Read(_, _, layers) | Self::Write(_, _, layers) => layers.unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn with_snapshot_relations<'b>(
+        &'b self,
+        snapshots: &'b std::collections::BTreeMap<String, SnapshotRelation>,
+    ) -> View<'b> {
+        let layers = ViewLayers {
+            snapshots: Some(snapshots),
+            ..self.layers()
+        };
+        match self {
+            Self::Read(tx, tenant, _) => View::Read(tx, *tenant, Some(layers)),
+            Self::Write(tx, tenant, _) => View::Write(tx, *tenant, Some(layers)),
+        }
+    }
+
+    fn snapshot_relation(&self, name: &str) -> Option<&SnapshotRelation> {
+        self.layers().snapshots?.get(name)
+    }
+
+    pub(crate) fn is_snapshot_relation(&self, name: &str) -> bool {
+        self.snapshot_relation(name).is_some()
+    }
+
+    pub(crate) fn without_temporary(&self) -> View<'_> {
+        let layers = self.layers().snapshots.map(|snapshots| ViewLayers {
+            temporary: None,
+            snapshots: Some(snapshots),
+        });
+        match self {
+            Self::Read(tx, tenant, _) => View::Read(tx, *tenant, layers),
+            Self::Write(tx, tenant, _) => View::Write(tx, *tenant, layers),
         }
     }
 
@@ -1508,12 +1563,13 @@ impl View<'_> {
     }
 
     pub(crate) fn temporary(&self, name: &str) -> Result<Option<View<'_>>> {
-        let (tenant, temporary) = match self {
-            Self::Read(_, tenant, temporary) | Self::Write(_, tenant, temporary) => {
-                (*tenant, *temporary)
-            }
+        let Some(tx) = self.layers().temporary else {
+            return Ok(None);
         };
-        let Some(tx) = temporary else { return Ok(None) };
+        if self.is_snapshot_relation(name) {
+            return Ok(None);
+        }
+        let tenant = self.tenant();
         let key = tenant_key(tenant, name);
         if tx
             .open_table(CATALOG)
@@ -1643,11 +1699,53 @@ impl View<'_> {
         tenant_key(self.tenant(), name)
     }
 
+    /// The current persistent IDs determine which name-based grants can
+    /// authorize a frozen table. Temporary tables and subscriptions do not
+    /// contribute identities to this lookup.
+    pub(crate) fn snapshot_privilege_scope(
+        &self,
+        name: &str,
+        database_id: u64,
+        table_id: u64,
+    ) -> Result<String> {
+        let (database, _) = name
+            .split_once('.')
+            .ok_or_else(|| storage("invalid qualified snapshot relation"))?;
+        let database_key = self.key(database);
+        let table_key = self.key(name);
+        macro_rules! scope {
+            ($tx:expr) => {{
+                let databases = $tx.open_table(DATABASE_IDS).map_err(storage)?;
+                let current = databases.get(database_key.as_str()).map_err(storage)?;
+                if current.is_none_or(|value| value.value() != database_id) {
+                    return Ok("*".to_owned());
+                }
+                let catalog = $tx.open_table(CATALOG).map_err(storage)?;
+                if let Some(value) = catalog.get(table_key.as_str()).map_err(storage)? {
+                    let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
+                    if schema.database_id == Some(database_id) && schema.id == Some(table_id) {
+                        return Ok(name.to_owned());
+                    }
+                }
+            }};
+        }
+        match self {
+            Self::Read(tx, _, _) => scope!(tx),
+            Self::Write(tx, _, _) => scope!(tx),
+        }
+        Ok(format!("{database}.*"))
+    }
+
     pub(crate) fn read_key(&self, name: &str) -> Result<String> {
         Ok(self.read_relation(name)?.1)
     }
 
     fn read_relation(&self, name: &str) -> Result<(u64, String)> {
+        if name.starts_with(crate::schema::SNAPSHOT_RELATION_PREFIX) {
+            return Err(Error::unsupported(
+                "live table access for a historical relation",
+            ));
+        }
         if self.format_version()? < crate::publication_storage::VERSION {
             return Ok((self.tenant(), self.key(name)));
         }
@@ -1677,6 +1775,9 @@ impl View<'_> {
     }
 
     pub(crate) fn schema(&self, name: &str) -> Result<Schema> {
+        if let Some(relation) = self.snapshot_relation(name) {
+            return Ok(relation.schema.clone());
+        }
         let (schema, tenant) = self.schema_metadata(name)?;
         if let (Some(tenant), Some(id)) = (tenant, schema.id) {
             let marker_key = column_catalog::layout_key(tenant, id);
@@ -1749,6 +1850,13 @@ impl View<'_> {
         cancel: &AtomicBool,
         row_limit: usize,
     ) -> Result<ScanStats> {
+        if self.is_snapshot_relation(name) {
+            return Ok(ScanStats {
+                rows: 0,
+                bytes: 0,
+                complete: false,
+            });
+        }
         if let Some((tenant, schema)) = self.column_table(name)? {
             let mut stats = ScanStats {
                 rows: 0,
@@ -1999,6 +2107,20 @@ impl View<'_> {
         cancel: &AtomicBool,
         point: Option<i64>,
     ) -> Result<Vec<(String, Row)>> {
+        if self.is_snapshot_relation(name) {
+            let mut rows = Vec::new();
+            let mut bytes = 0usize;
+            self.for_each_row(name, cancel, point, None, None, &mut |(key, row)| {
+                bytes = bytes
+                    .saturating_add(key.len() + serde_json::to_vec(&row).map_err(storage)?.len());
+                if bytes > MAX_SCAN || rows.len() >= 100_000 {
+                    return Err(Error::resource("historical query scan budget exceeded"));
+                }
+                rows.push((key, row));
+                Ok(true)
+            })?;
+            return Ok(rows);
+        }
         if let Some((tenant, schema)) = self.column_table(name)? {
             let mut rows = Vec::new();
             self.column_scan(
@@ -2073,6 +2195,9 @@ impl View<'_> {
     // Admission also needs the write overlay; unlike scan eligibility this
     // does not permit column scans from a write transaction.
     pub(crate) fn table_has_column_blocks(&self, name: &str) -> Result<bool> {
+        if self.is_snapshot_relation(name) {
+            return Ok(false);
+        }
         let enabled = match self {
             Self::Read(tx, _, _) => tx.has_column_layout(),
             Self::Write(tx, _, _) => tx.has_column_layout(),
@@ -2563,6 +2688,9 @@ impl View<'_> {
         mut prefilter: Option<ScanPrefilter<'_>>,
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
+        if self.is_snapshot_relation(name) {
+            return self.snapshot_batches(name, schema, cancel, projection, prefilter, emit);
+        }
         if let Some((tenant, stored_schema)) = self.column_table(name)? {
             if matches!(self, Self::Read(tx, _, _) if tx.sql_writes().is_some())
                 || matches!(self, Self::Write(tx, _, _) if tx.has_column_pending())
@@ -2867,6 +2995,20 @@ impl View<'_> {
         prefilter: Option<ScanPrefilter<'_>>,
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
+        if let Some(relation) = self.snapshot_relation(name) {
+            let point = options
+                .point
+                .map(|value| column_point_value(&relation.schema, value));
+            return self.scan_snapshot_rows(
+                name,
+                relation,
+                cancel,
+                point.as_slice(),
+                options.projection,
+                prefilter,
+                emit,
+            );
+        }
         if let Some(temporary) = self.temporary(name)? {
             options.reuse = None;
             return temporary.scan_rows(name, cancel, options, prefilter, emit);
@@ -3220,6 +3362,12 @@ impl View<'_> {
         projection: Option<&[bool]>,
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
+        if let Some(relation) = self.snapshot_relation(name) {
+            if values.is_empty() || values.len() > relation.schema.primary.len() {
+                return Err(bad("invalid primary key prefix"));
+            }
+            return self.scan_snapshot_rows(name, relation, cancel, values, projection, None, emit);
+        }
         if let Some((tenant, schema)) = self.column_table(name)? {
             if values.is_empty() || values.len() > schema.primary.len() {
                 return Err(bad("invalid primary key prefix"));

@@ -427,7 +427,11 @@ pub(super) fn execute(
         .as_ref()
         .map(temporary::Temporary::read)
         .transpose()?;
-    let view = View::Write(&tx, session.tenant, temporary.as_ref());
+    let view = View::Write(
+        &tx,
+        session.tenant,
+        crate::storage::ViewLayers::temporary(temporary.as_ref()),
+    );
     view.check_tenant()?;
     if let Some(principal) = &session.principal {
         roles::check(

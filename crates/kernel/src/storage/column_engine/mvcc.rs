@@ -136,6 +136,19 @@ impl<'a> ReadView<'a> {
         Self::bind(ReadSnapshot::Borrowed(snapshot))
     }
 
+    pub(crate) fn borrow_named_snapshot_baseline(
+        snapshot: &'a ReadTransaction,
+    ) -> io::Result<Self> {
+        match gc_watermark(snapshot)? {
+            Some(_) => Self::borrow_snapshot(snapshot),
+            None => Ok(Self {
+                snapshot: ReadSnapshot::Borrowed(snapshot),
+                read_seq: 0,
+                catalog_root: 0,
+            }),
+        }
+    }
+
     fn bind(snapshot: ReadSnapshot<'a>) -> io::Result<Self> {
         let read_seq = read_u64(snapshot.get().column_get(WATERMARK)?)?
             .ok_or_else(|| invalid("missing column commit watermark"))?;
