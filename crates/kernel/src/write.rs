@@ -47,6 +47,7 @@ pub(crate) fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
 pub(crate) struct DropDatabasePlan {
     tables: Vec<String>,
     column_ranges: Vec<(String, String)>,
+    columns: Vec<(u64, u64)>,
 }
 
 pub(crate) fn preflight_drop_database(
@@ -70,11 +71,12 @@ pub(crate) fn preflight_drop_database(
         view.tables(name)?
     };
     let mut column_ranges = Vec::new();
+    let mut columns = Vec::new();
     for table in &tables {
         check_cancel(cancel)?;
         let table_name = format!("{name}.{table}");
         view.without_temporary().schema(&table_name)?;
-        if view.column_table(&table_name)?.is_some() {
+        if let Some((column_tenant, schema)) = view.column_table(&table_name)? {
             if tx
                 .history_registered(&view.key(&table_name))
                 .map_err(storage)?
@@ -85,6 +87,12 @@ pub(crate) fn preflight_drop_database(
             }
             let key = view.key(&table_name);
             column_ranges.push((format!("{key}/"), format!("{key}0")));
+            columns.push((
+                column_tenant,
+                schema
+                    .id
+                    .ok_or_else(|| storage("missing relation identity"))?,
+            ));
         }
     }
     column_ranges.sort_unstable();
@@ -93,6 +101,7 @@ pub(crate) fn preflight_drop_database(
     Ok(DropDatabasePlan {
         tables,
         column_ranges,
+        columns,
     })
 }
 
@@ -4021,6 +4030,7 @@ fn execute_with_columns(
                 let DropDatabasePlan {
                     tables,
                     column_ranges,
+                    columns,
                 } = match preflight_drop_database(tx, &view, context.tenant, &name, cancel) {
                     Ok(plan) => plan,
                     Err(error) if error.code == 1049 && if_exists => return Ok(Reply::default()),
@@ -4036,6 +4046,9 @@ fn execute_with_columns(
                 let start = view.key(&format!("{name}."));
                 let end = view.key(&format!("{name}/"));
                 check_cancel(cancel)?;
+                for (tenant, table) in columns {
+                    crate::storage::column_catalog::detach(tx, tenant, table).map_err(storage)?;
+                }
                 // Once mutation starts, finish without cancellation; storage failures
                 // discard the whole write transaction at the session boundary.
                 let mut legacy_ranges = Vec::with_capacity(column_ranges.len() + 1);
@@ -4848,6 +4861,13 @@ fn execute_with_columns(
                         Err(e) => return Err(e),
                     };
                     let column_table = preflight_drop_table(tx, &view, &name, &schema, cancel)?;
+                    if column_table {
+                        let table = schema
+                            .id
+                            .ok_or_else(|| storage("missing relation identity"))?;
+                        crate::storage::column_catalog::detach(tx, context.tenant, table)
+                            .map_err(storage)?;
+                    }
                     let start = format!("{}/", view.key(&name));
                     let end = format!("{}0", view.key(&name));
                     if !column_table {

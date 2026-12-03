@@ -5451,6 +5451,91 @@ fn r17b_mobj_files(root: &Path) -> Vec<std::path::PathBuf> {
 }
 
 #[test]
+fn v2_restore_gc_preserves_snapshot_and_reclaims_replaced_objects() {
+    for database_restore in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-v2-restore-gc-{}-{:?}-{database_restore}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        if database_restore {
+            sql(&mut session, "CREATE DATABASE d");
+            sql(&mut session, "USE d");
+        }
+        let database = if database_restore { "d" } else { "default" };
+        for statement in [
+            "CREATE TABLE t(id INT PRIMARY KEY, v INT)".to_owned(),
+            "INSERT INTO t VALUES(1,10)".to_owned(),
+            format!("CREATE SNAPSHOT seed FOR DATABASE {database}"),
+            format!("RESTORE TABLE {database}.t{{snapshot='seed'}}"),
+            format!("CREATE SNAPSHOT held FOR DATABASE {database}"),
+        ] {
+            sql(&mut session, &statement);
+        }
+        let root = engine
+            .db
+            .begin_read()
+            .unwrap()
+            .create_column_object_root()
+            .unwrap()
+            .to_path_buf();
+        let old = r17b_mobj_files(&root);
+        assert!(!old.is_empty(), "first restore must publish an object");
+        sql(&mut session, "INSERT INTO t VALUES(2,20)");
+        let restore = if database_restore {
+            "RESTORE DATABASE d{snapshot='held'}"
+        } else {
+            "RESTORE TABLE default.t{snapshot='held'}"
+        };
+        sql(&mut session, restore);
+        let current: Vec<_> = r17b_mobj_files(&root)
+            .into_iter()
+            .filter(|file| !old.contains(file))
+            .collect();
+        assert!(
+            !current.is_empty(),
+            "second restore must publish a new object"
+        );
+        crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+        assert!(old.iter().all(|file| file.exists()));
+        assert!(current.iter().all(|file| file.exists()));
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t {snapshot='held'}").rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t").rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        sql(&mut session, "DROP SNAPSHOT held");
+        sql(&mut session, "DROP SNAPSHOT seed");
+        crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+        assert!(old.iter().all(|file| !file.exists()));
+        assert!(current.iter().all(|file| file.exists()));
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t").rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        drop(session);
+        drop(engine);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        if database_restore {
+            sql(&mut session, "USE d");
+        }
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t").rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn v2_restore_sql_index_probes_and_commit_outcomes() {
     let path = std::env::temp_dir().join(format!(
         "mors-v2-restore-fault-{}-{:?}",

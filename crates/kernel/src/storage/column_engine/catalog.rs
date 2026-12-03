@@ -1401,6 +1401,14 @@ pub(crate) fn publish(
     )
 }
 
+/// Remove the live generation when its SQL binding is dropped. Named roots
+/// still own their frozen generations until they are explicitly released.
+pub(crate) fn detach(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<()> {
+    let head: Head = load_tx(tx, &head_key(tenant, table))?;
+    let schema: SchemaVersion = load_tx(tx, &schema_key(tenant, table, head.schema_version))?;
+    publish(tx, tenant, table, head.generation, &schema, &[])
+}
+
 /// Resolve the table root and schema. Block metadata and column data are read on demand.
 pub(crate) fn catalog_snapshot(
     view: &ReadTransaction,
