@@ -812,12 +812,20 @@ mod route_tests {
             legacy.rows[1],
             [Cell::Text("NZ".into()), Cell::Null, Cell::Null]
         );
+        crate::join::DENY_STATS_READ.set(true);
+        let prepared = session.execute(statement, &[], true).unwrap();
+        assert!(prepared.rows.is_empty());
+        assert_eq!(
+            serde_json::to_value(&prepared.columns).unwrap(),
+            serde_json::to_value(&legacy.columns).unwrap()
+        );
         TEST_MODE.set(Some(Mode::Vector));
         LAST_ROUTE.set(None);
         let parent = Budget::new(128 * 1024 * 1024);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
         let vector = sql(&mut session, statement);
         assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert!(super::grouped_join::TEST_SMALL_ORDER.get());
         assert_eq!(vector.rows, legacy.rows);
         assert_eq!(
             serde_json::to_value(vector.columns).unwrap(),
@@ -825,6 +833,84 @@ mod route_tests {
         );
         assert!(parent.peak() > 0);
         assert_eq!(parent.used(), 0);
+        crate::join::DENY_STATS_READ.set(false);
+        super::grouped_join::TEST_ORDER_LIMIT.set(Some(0));
+        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
+        assert!(!super::grouped_join::TEST_SMALL_ORDER.get());
+        super::grouped_join::TEST_ORDER_LIMIT.set(None);
+        // Seven fact rows with at most two matches per key on each build
+        // side fit 28 contributions, although the product of table sizes does not.
+        super::grouped_join::TEST_MATCH_LIMIT.set(Some(28));
+        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
+        assert!(super::grouped_join::TEST_SMALL_ORDER.get());
+        super::grouped_join::TEST_MATCH_LIMIT.set(Some(27));
+        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
+        assert!(!super::grouped_join::TEST_SMALL_ORDER.get());
+        super::grouped_join::TEST_MATCH_LIMIT.set(None);
+
+        // A synthetic legacy DATE can exist in stored rows although current
+        // SQL assignment rejects it. Its YEAR error must remain unreachable
+        // until both the order and nation join predicates match.
+        {
+            use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+            use crate::storage::{column_format, column_layout, column_mvcc};
+            let snapshot = db.begin_read().unwrap();
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            let schema = view.schema("default.orders").unwrap();
+            let row_id = *reserve_column_ids(db, ColumnIdKind::Row, 1)
+                .unwrap()
+                .start();
+            let txn_id = *reserve_column_ids(db, ColumnIdKind::Transaction, 1)
+                .unwrap()
+                .start();
+            let sort_key =
+                column_format::sort_key_field(&schema.fields[0].kind, &Cell::Int(77)).unwrap();
+            let publisher = column_mvcc::Publisher::open(db).unwrap();
+            let outcome = publisher.publish(txn_id, None, None, |tx, seq| {
+                column_layout::commit_row(
+                    tx,
+                    0,
+                    schema.id.unwrap(),
+                    schema.primary_id,
+                    seq,
+                    column_layout::RowMutation {
+                        row_id,
+                        expected: None,
+                        sort_key,
+                        row: Some(vec![Cell::Int(77), Cell::Date("0000-00-00".into())]),
+                    },
+                )
+            });
+            assert!(matches!(outcome, column_mvcc::CommitOutcome::Committed(_)));
+        }
+        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
+        assert!(
+            sql(&mut session, &statement.replace("%pink%", "%absent%"))
+                .rows
+                .is_empty()
+        );
+        sql(
+            &mut session,
+            "INSERT INTO lineitem VALUES (11, 1, 77, 20.00, 0.10, 2.00, 101)",
+        );
+        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
+        sql(&mut session, "DELETE FROM lineitem WHERE id = 101");
+        sql(
+            &mut session,
+            "INSERT INTO lineitem VALUES (9, 1, 77, 20.00, 0.10, 2.00, 100)",
+        );
+        TEST_MODE.set(Some(Mode::Legacy));
+        let expected = session.execute(statement, &[], false).unwrap_err();
+        TEST_MODE.set(Some(Mode::Vector));
+        let actual = session.execute(statement, &[], false).unwrap_err();
+        assert!(super::grouped_join::TEST_SMALL_ORDER.get());
+        assert_eq!(
+            (actual.code, actual.state, actual.message),
+            (expected.code, expected.state, expected.message)
+        );
+        sql(&mut session, "DELETE FROM lineitem WHERE id = 100");
+        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
 
         let alternate = statement
             .replace("%pink%", "%hot%")
@@ -839,13 +925,23 @@ mod route_tests {
         for predicate in ["ps_partkey = l_partkey AND ", "p_partkey = l_partkey AND "] {
             let missing = statement.replace(predicate, "");
             LAST_ROUTE.set(None);
+            crate::join::DENY_STATS_READ.set(true);
             assert_eq!(
                 session.execute(&missing, &[], false).unwrap_err().code,
                 1235
             );
+            crate::join::DENY_STATS_READ.set(false);
             assert_eq!(LAST_ROUTE.get(), None);
         }
         let cancel = session.cancel.clone();
+        crate::join::DENY_STATS_READ.set(true);
+        cancel.store(true, Ordering::Release);
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            1317
+        );
+        cancel.store(false, Ordering::Release);
+        crate::join::DENY_STATS_READ.set(false);
         route::TEST_READ_HOOK.with(|slot| {
             let cancel = cancel.clone();
             *slot.borrow_mut() = Some(Box::new(move |_| cancel.store(true, Ordering::Release)));
@@ -859,6 +955,16 @@ mod route_tests {
         assert_eq!(parent.used(), 0);
         route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
         cancel.store(false, Ordering::Release);
+        route::TEST_READ_ERROR.set(true);
+        LAST_ROUTE.set(None);
+        let error = session.execute(statement, &[], false).unwrap_err();
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (1205, "injected scan I/O failure")
+        );
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(parent.used(), 0);
+        route::TEST_READ_ERROR.set(false);
 
         let small = Budget::new(256);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(small.clone()));
@@ -889,10 +995,12 @@ mod route_tests {
             .session;
         let mut reader = engine.session_for_user(identity).unwrap();
         LAST_ROUTE.set(None);
+        crate::join::DENY_STATS_READ.set(true);
         assert_eq!(
             reader.execute(statement, &[], false).unwrap_err().code,
             20101
         );
+        crate::join::DENY_STATS_READ.set(false);
         assert_eq!(LAST_ROUTE.get(), None);
         sql(
             &mut session,
@@ -900,6 +1008,133 @@ mod route_tests {
         );
         assert_eq!(sql(&mut reader, statement).rows, legacy.rows);
         assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        for start in (1000..5100).step_by(500) {
+            let values = (start..(start + 500).min(5100))
+                .map(|id| format!("({id}, '2000-01-01')"))
+                .collect::<Vec<_>>()
+                .join(",");
+            sql(&mut session, &format!("INSERT INTO orders VALUES {values}"));
+        }
+        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
+        assert!(!super::grouped_join::TEST_SMALL_ORDER.get());
+        TEST_MODE.set(None);
+    }
+
+    #[test]
+    fn w4_p1c3_prepare_comma_metadata_and_explain_sampling() {
+        let engine = Engine::open_column_candidate(&test_path("prepare-comma")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        for statement in [
+            "CREATE TABLE a (id INT, av DECIMAL(15,2))",
+            "CREATE TABLE b (id INT, bv VARCHAR(20))",
+            "CREATE TABLE c (id INT, cv DATE)",
+            "INSERT INTO a VALUES (1, 2.50)",
+            "INSERT INTO b VALUES (1, 'x')",
+            "INSERT INTO c VALUES (1, '2001-01-01')",
+        ] {
+            sql(&mut session, statement);
+        }
+        let query = "SELECT x.av AS amount, y.bv AS label, z.cv AS day FROM a x, b y, c z WHERE x.id=y.id AND y.id=z.id";
+        let executed = sql(&mut session, query);
+        crate::join::DENY_STATS_READ.set(true);
+        let prepared = session.execute(query, &[], true).unwrap();
+        assert_eq!(
+            serde_json::to_value(prepared.columns).unwrap(),
+            serde_json::to_value(executed.columns).unwrap()
+        );
+        assert!(
+            session
+                .execute(
+                    "SELECT id FROM a x, b y, c z WHERE x.id=y.id AND y.id=z.id",
+                    &[],
+                    true
+                )
+                .is_err()
+        );
+        assert_eq!(
+            session
+                .execute(&format!("EXPLAIN {query}"), &[], false)
+                .unwrap_err()
+                .code,
+            1037
+        );
+        crate::join::DENY_STATS_READ.set(false);
+    }
+
+    #[test]
+    fn w4_p1c3_small_orders_avoid_detail_build_budget() {
+        let engine = Engine::open_column_candidate(&test_path("small-orders")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        for statement in [
+            "CREATE TABLE part (p_partkey INT, p_name VARCHAR(55))",
+            "CREATE TABLE supplier (s_suppkey INT, s_nationkey INT)",
+            "CREATE TABLE lineitem (l_suppkey INT, l_partkey INT, l_orderkey INT, l_extendedprice DECIMAL(15,2), l_discount DECIMAL(15,2), l_quantity DECIMAL(15,2), id INT PRIMARY KEY)",
+            "CREATE TABLE partsupp (ps_suppkey INT, ps_partkey INT, ps_supplycost DECIMAL(15,2))",
+            "CREATE TABLE orders (o_orderkey INT PRIMARY KEY, o_orderdate DATE)",
+            "CREATE TABLE nation (n_nationkey INT PRIMARY KEY, n_name VARCHAR(25))",
+            "INSERT INTO part VALUES (1, 'pink')",
+            "INSERT INTO supplier VALUES (9, 4)",
+            "INSERT INTO partsupp VALUES (9, 1, 3.00)",
+            "INSERT INTO orders VALUES (5, '2003-01-01')",
+            "INSERT INTO nation VALUES (4, 'NZ')",
+        ] {
+            sql(&mut session, statement);
+        }
+        for start in (0..40_000).step_by(500) {
+            let values = (start..start + 500)
+                .map(|id| {
+                    format!(
+                        "(9, 1, {}, 20.00, 0.10, 2.00, {id})",
+                        if id == 0 { 5 } else { id + 100 }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            sql(
+                &mut session,
+                &format!("INSERT INTO lineitem VALUES {values}"),
+            );
+        }
+        let statement = "SELECT nation, o_year, SUM(amount) AS sum_profit FROM \
+            (SELECT n_name AS nation, EXTRACT(YEAR FROM o_orderdate) AS o_year, \
+             l_extendedprice * (1 - l_discount) - ps_supplycost * l_quantity AS amount \
+             FROM part, supplier, lineitem, partsupp, orders, nation \
+             WHERE s_suppkey = l_suppkey AND ps_suppkey = l_suppkey \
+             AND ps_partkey = l_partkey AND p_partkey = l_partkey \
+             AND o_orderkey = l_orderkey AND s_nationkey = n_nationkey \
+             AND p_name LIKE '%pink%') AS profit \
+             GROUP BY nation, o_year ORDER BY nation, o_year DESC";
+        let metadata = session.execute(statement, &[], true).unwrap().columns;
+        TEST_MODE.set(Some(Mode::Vector));
+        let parent = Budget::new(4 * 1024 * 1024);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+        super::grouped_join::TEST_ORDER_LIMIT.set(Some(0));
+        let error = session.execute(statement, &[], false).unwrap_err();
+        assert_eq!(
+            error.code, 1037,
+            "detail build must exceed this test budget"
+        );
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(parent.used(), 0);
+        super::grouped_join::TEST_ORDER_LIMIT.set(None);
+        let result = sql(&mut session, statement);
+        assert!(super::grouped_join::TEST_SMALL_ORDER.get());
+        assert_eq!(
+            result.rows,
+            vec![vec![
+                Cell::Text("NZ".into()),
+                Cell::Int(2003),
+                Cell::Decimal("12.0000".into())
+            ]]
+        );
+        assert_eq!(
+            serde_json::to_value(result.columns).unwrap(),
+            serde_json::to_value(metadata).unwrap()
+        );
+        assert_eq!(parent.used(), 0);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
         TEST_MODE.set(None);
     }
 

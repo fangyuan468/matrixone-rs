@@ -233,6 +233,10 @@ fn stored_stats(
     name: &str,
     cancel: &AtomicBool,
 ) -> Result<ScanStats> {
+    #[cfg(test)]
+    if DENY_STATS_READ.with(|deny| deny.get()) {
+        return Err(Error::resource("test forbids join statistics sampling"));
+    }
     if matches!(view, View::Read(..))
         && let Some((database, table)) = name.split_once('.')
         && let Some(subqueries) = context.subqueries
@@ -240,6 +244,11 @@ fn stored_stats(
         return subqueries.relation_stats(database, table);
     }
     view.scan_stats(name, cancel, STATS_SCAN_ROWS)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DENY_STATS_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct Source {
@@ -7530,15 +7539,17 @@ fn select_impl(
         normalize_inner_graph(&mut normalized, &sources, context)?;
         // Resolve unqualified equality columns after every source schema is available;
         // comma joins otherwise retain a cross-product prefix for ordinary TPC-H SQL.
-        reorder_comma_sources(
-            &mut normalized,
-            &mut sources,
-            &mut inputs,
-            view,
-            context,
-            cancel,
-            &mut scan_stats,
-        )?;
+        if !prepare || plan_output.is_some() {
+            reorder_comma_sources(
+                &mut normalized,
+                &mut sources,
+                &mut inputs,
+                view,
+                context,
+                cancel,
+                &mut scan_stats,
+            )?;
+        }
     }
     #[cfg(test)]
     if !prepare {

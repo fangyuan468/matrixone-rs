@@ -15,10 +15,20 @@ use crate::{
         lease::{Budget, Reservation},
     },
     decimal::{FixedDecimal, fixed_compiled_arithmetic},
-    storage::{View, column_engine_read::ScanSpec},
+    storage::{
+        View,
+        column_engine_read::{ScanMetrics, ScanSpec},
+    },
     types::{Error, Kind, MAX_RESPONSE, Reply, Result, Schema, bad, check_cancel, storage},
 };
 use sqlparser::ast::{BinaryOperator, DateTimeField};
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_ORDER_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_SMALL_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static TEST_MATCH_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
 
 impl ProfitPlan {
     fn amount<'a>(
@@ -42,10 +52,8 @@ impl ProfitPlan {
                 .ok_or_else(|| bad("invalid fixed profit operand"))
         };
         // With DECIMAL(15,2) the absolute amount coefficient is < 2.001e30.
-        // Every intermediate fits its inferred type. The unique orders and
-        // nation keys let each retained J4 row contribute at most once. Even
-        // before counting payload, each J4 row uses a 16-byte key and a
-        // 32-byte entry. Under 64 MiB any SUM prefix fits DECIMAL(38,4).
+        // Every intermediate fits its inferred type. Both execution orders
+        // separately bound the number of contributions to each SUM.
         let unit = FixedDecimal {
             coefficient: i128::from(self.unit),
             scale: 0,
@@ -79,7 +87,7 @@ impl ProfitPlan {
 
     pub(super) fn run(
         &self,
-        mut reply: Reply,
+        reply: Reply,
         view: &View<'_>,
         budget: &Budget,
         cancel: &AtomicBool,
@@ -141,6 +149,63 @@ impl ProfitPlan {
             supplier.build(&batch, cancel)
         })?;
         supplier.finish()?;
+
+        // Build a bounded order side, in this same view and budget. If it is
+        // too large, retain the existing narrow detail build. A complete
+        // bounded scan counts visible cold AND hot rows, not directory rows.
+        let order_date = [self.date];
+        let mut small_orders =
+            CompactHashTable::new(&self.j4_reverse, &order_date, budget, hash.clone())?;
+        let order_limit = 4096;
+        #[cfg(test)]
+        let order_limit = TEST_ORDER_LIMIT.get().unwrap_or(order_limit);
+        #[cfg(test)]
+        TEST_SMALL_ORDER.set(false);
+        let mut order_rows = 0usize;
+        let (complete, order_metrics) = scan.bounded_leaf(&self.dated, |batch| {
+            order_rows = order_rows.saturating_add(batch.selected().len());
+            if order_rows > order_limit {
+                return Ok(false);
+            }
+            small_orders.build(&batch, cancel)?;
+            Ok(true)
+        })?;
+        if trace {
+            let query_id = crate::batch::telemetry_query_id();
+            eprintln!(
+                "mors_exec query_id={query_id} operator=grouped_join_guard_scan leaf=dated complete={complete} metrics={order_metrics:?}"
+            );
+        }
+        let multiplicity = partsupp
+            .max_matches()
+            .saturating_mul(supplier.max_matches());
+        // < 49,000,000 * 2.001e30 < 1e38, including every possible
+        // duplicate J2/J3 match. Unique orders/nation cannot multiply it.
+        let match_limit = 49_000_000u64;
+        #[cfg(test)]
+        let match_limit = TEST_MATCH_LIMIT.get().unwrap_or(match_limit);
+        let max_fact = if multiplicity == 0 {
+            u64::MAX
+        } else {
+            match_limit / u64::try_from(multiplicity).unwrap_or(u64::MAX)
+        };
+        if complete && scan.fact_within(&self.fact, max_fact)? {
+            #[cfg(test)]
+            TEST_SMALL_ORDER.set(true);
+            small_orders.finish()?;
+            scan.leaf_metrics("dated", order_metrics);
+            let groups = self.run_small(
+                &scan,
+                budget,
+                cancel,
+                &partsupp,
+                &supplier,
+                &small_orders,
+                hash,
+            )?;
+            return self.finish(reply, groups, budget, cancel);
+        }
+        drop(small_orders);
 
         let order_payload = [SlotId(1), SlotId(2)];
         let mut order_profit =
@@ -220,6 +285,86 @@ impl ProfitPlan {
         drop(order_profit);
         drop(nation);
 
+        self.finish(reply, groups, budget, cancel)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_small(
+        &self,
+        scan: &Scan<'_, '_>,
+        budget: &Budget,
+        cancel: &AtomicBool,
+        bridge_table: &CompactHashTable<'_>,
+        supplier: &CompactHashTable<'_>,
+        orders: &CompactHashTable<'_>,
+        hash: ahash::RandomState,
+    ) -> Result<GroupTable> {
+        let nation_payload = [self.text];
+        let mut nation = CompactHashTable::new(&self.j5, &nation_payload, budget, hash)?;
+        scan.leaf("label", &self.label, |batch| nation.build(&batch, cancel))?;
+        nation.finish()?;
+        let mut groups = GroupTable::new(budget, self.amount.result().clone())?;
+        let zone = crate::time_zone::TimeZone::utc();
+        let (mut j2, mut j3, mut j4, mut j5) = (0, 0, 0, 0);
+        scan.leaf("fact", &self.fact, |batch| {
+            probe(bridge_table, &batch, cancel, |matched| {
+                let row = matched.probe_row;
+                if !matches!((matched.value(1)?, batch.value(self.line_part, row)?),
+                    (BatchValue::Int(part), BatchValue::Int(line)) if part == line)
+                {
+                    return Ok(());
+                }
+                j2 += 1;
+                supplier.probe_signed(
+                    batch.value(self.line_supp, row)?,
+                    cancel,
+                    |supplier_match| {
+                        j3 += 1;
+                        orders.probe_signed(
+                            batch.value(self.line_order, row)?,
+                            cancel,
+                            |order_match| {
+                                j4 += 1;
+                                nation.probe_signed(
+                                    supplier_match.value(0)?,
+                                    cancel,
+                                    |nation_match| {
+                                        j5 += 1;
+                                        let year = crate::temporal_extract::evaluate(
+                                            &DateTimeField::Year,
+                                            order_match.value(0)?.into_cell(),
+                                            &Kind::Date,
+                                            &zone,
+                                        )?;
+                                        let amount = self.amount(&batch, row, matched.value(0)?)?;
+                                        groups.push_values(
+                                            nation_match.value(0)?,
+                                            BatchValue::from_cell(&year),
+                                            amount,
+                                            cancel,
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            })
+        })?;
+        scan.join("J2", bridge_table, j2);
+        scan.join("J3", supplier, j3);
+        scan.join("J4", orders, j4);
+        scan.join("J5", &nation, j5);
+        Ok(groups)
+    }
+
+    fn finish(
+        &self,
+        mut reply: Reply,
+        groups: GroupTable,
+        budget: &Budget,
+        cancel: &AtomicBool,
+    ) -> Result<Reply> {
         groups.finish(cancel, |batch| {
             let mut bytes = 0usize;
             let mut output = budget.reserve(0)?;
@@ -288,6 +433,21 @@ impl Scan<'_, '_> {
         leaf: &Leaf,
         mut consume: impl FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        let (_, metrics) = self.bounded_leaf(leaf, |batch| {
+            consume(batch)?;
+            Ok(true)
+        })?;
+        self.leaf_metrics(role, metrics);
+        Ok(())
+    }
+
+    fn bounded_leaf(
+        &self,
+        leaf: &Leaf,
+        mut consume: impl FnMut(DataChunk) -> Result<bool>,
+    ) -> Result<(bool, ScanMetrics)> {
+        let mut complete = true;
+        let mut metrics = ScanMetrics::default();
         self.view.with_scan_with_io(
             &leaf.name,
             &ScanSpec::default(),
@@ -295,19 +455,47 @@ impl Scan<'_, '_> {
             self.cancel,
             Some(self.io),
             |source| {
-                let result = source.for_each_morsel_with_io(self.cancel, Some(self.io), |morsel, io| {
-                    let batch = source.decode_with_io(morsel, &leaf.mask, None, self.cancel, io)?;
-                    consume(batch.into_chunk())?;
-                    Ok(true)
-                });
+                let result =
+                    source.for_each_morsel_with_io(self.cancel, Some(self.io), |morsel, io| {
+                        let batch =
+                            source.decode_with_io(morsel, &leaf.mask, None, self.cancel, io)?;
+                        complete = consume(batch.into_chunk())?;
+                        Ok(complete)
+                    });
+                metrics = source.metrics();
+                result
+            },
+        )?;
+        Ok((complete, metrics))
+    }
+
+    fn leaf_metrics(&self, role: &str, metrics: ScanMetrics) {
+        if self.trace {
+            let query_id = crate::batch::telemetry_query_id();
+            eprintln!(
+                "mors_exec query_id={query_id} operator=grouped_join_scan leaf={role} metrics={metrics:?}"
+            );
+        }
+    }
+
+    fn fact_within(&self, leaf: &Leaf, max: u64) -> Result<bool> {
+        let mut rows = 0u64;
+        self.view.with_scan_with_io(
+            &leaf.name, &ScanSpec::default(), self.budget, self.cancel, Some(self.io),
+            |source| {
+                source.for_each_morsel_with_io(self.cancel, Some(self.io), |morsel, _| {
+                    rows = rows.saturating_add(u64::from(morsel.physical_len()));
+                    Ok(rows <= max)
+                })?;
                 if self.trace {
                     let query_id = crate::batch::telemetry_query_id();
                     let metrics = source.metrics();
-                    eprintln!("mors_exec query_id={query_id} operator=grouped_join_scan leaf={role} metrics={metrics:?}");
+                    eprintln!("mors_exec query_id={query_id} operator=grouped_join_guard_scan leaf=fact limit={max} metrics={metrics:?}");
                 }
-                result
+                Ok(())
             },
-        )
+        )?;
+        Ok(rows <= max)
     }
 
     fn join(&self, node: &str, table: &CompactHashTable<'_>, output_rows: usize) {

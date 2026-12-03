@@ -89,11 +89,11 @@
 | [crates/kernel/src/execute/aggregate.rs](../crates/kernel/src/execute/aggregate.rs) | 613 |
 | [crates/kernel/src/execute/expression.rs](../crates/kernel/src/execute/expression.rs) | 1152 |
 | [crates/kernel/src/execute/group.rs](../crates/kernel/src/execute/group.rs) | 386 |
-| [crates/kernel/src/execute/grouped_join.rs](../crates/kernel/src/execute/grouped_join.rs) | 375 |
-| [crates/kernel/src/execute/join.rs](../crates/kernel/src/execute/join.rs) | 1087 |
-| [crates/kernel/src/execute/mod.rs](../crates/kernel/src/execute/mod.rs) | 1262 |
-| [crates/kernel/src/execute/plan.rs](../crates/kernel/src/execute/plan.rs) | 689 |
-| [crates/kernel/src/execute/route.rs](../crates/kernel/src/execute/route.rs) | 581 |
+| [crates/kernel/src/execute/grouped_join.rs](../crates/kernel/src/execute/grouped_join.rs) | 563 |
+| [crates/kernel/src/execute/join.rs](../crates/kernel/src/execute/join.rs) | 1229 |
+| [crates/kernel/src/execute/mod.rs](../crates/kernel/src/execute/mod.rs) | 1497 |
+| [crates/kernel/src/execute/plan.rs](../crates/kernel/src/execute/plan.rs) | 691 |
+| [crates/kernel/src/execute/route.rs](../crates/kernel/src/execute/route.rs) | 586 |
 | [crates/kernel/src/execute/scheduler.rs](../crates/kernel/src/execute/scheduler.rs) | 910 |
 | [crates/kernel/src/execute/sort.rs](../crates/kernel/src/execute/sort.rs) | 286 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 4529 |
@@ -104,7 +104,7 @@
 | [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 657 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 913 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1978 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 8346 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 8357 |
 | [crates/kernel/src/join/budget.rs](../crates/kernel/src/join/budget.rs) | 75 |
 | [crates/kernel/src/join/cascade_tests.rs](../crates/kernel/src/join/cascade_tests.rs) | 1383 |
 | [crates/kernel/src/join/codec.rs](../crates/kernel/src/join/codec.rs) | 214 |
@@ -613,6 +613,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 606 个代码文件，317433 行。
+合计 606 个代码文件，318016 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

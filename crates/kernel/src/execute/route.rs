@@ -62,6 +62,7 @@ thread_local! {
     pub(super) static TEST_MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_PARENT_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_READ_HOOK: std::cell::RefCell<TestReadHook> = const { std::cell::RefCell::new(None) };
+    pub(super) static TEST_READ_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn record(mode: Mode, reason: &str, trace: bool) {
@@ -388,6 +389,10 @@ impl Route {
                     coordinator.borrow_mut().without_cpu(&mut || {
                         #[cfg(test)]
                         record_test_read(&budget);
+                        #[cfg(test)]
+                        if TEST_READ_ERROR.get() {
+                            return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
+                        }
                         read()
                     })
                 };

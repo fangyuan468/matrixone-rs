@@ -12,7 +12,7 @@ use crate::decimal::FixedDecimal;
 use crate::keys::ComparisonKey;
 use crate::types::{Error, Kind, Result, bad, check_cancel};
 
-const NONE: usize = usize::MAX;
+const NONE: u32 = u32::MAX;
 const MAX_CHAIN: usize = 4096;
 
 struct KeyPart {
@@ -125,9 +125,9 @@ impl<T: Copy + Default> Buffer<T> {
 #[derive(Clone, Copy, Default)]
 struct Entry {
     hash: u64,
-    next: usize,
-    payload_start: usize,
-    payload_len: usize,
+    next: u32,
+    // Entries and their payloads are appended in the same order.
+    payload_end: u32,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -152,9 +152,10 @@ pub(super) struct CompactHashTable<'a> {
     hash: ahash::RandomState,
     keys: Buffer<u8>,
     entries: Buffer<Entry>,
-    buckets: Buffer<usize>,
+    buckets: Buffer<u32>,
     payload: Buffer<u8>,
     rows: usize,
+    max_matches: usize,
     payload_len: usize,
     peak: usize,
     state: BuildState,
@@ -179,6 +180,7 @@ impl<'a> CompactHashTable<'a> {
             buckets: Buffer::empty(budget)?,
             payload: Buffer::empty(budget)?,
             rows: 0,
+            max_matches: 0,
             payload_len: 0,
             peak: 0,
             state: BuildState::Building,
@@ -197,6 +199,11 @@ impl<'a> CompactHashTable<'a> {
             peak_bytes: self.peak,
         }
     }
+
+    pub(super) fn max_matches(&self) -> usize {
+        self.max_matches
+    }
+
     fn hash_row(&self, chunk: &DataChunk, row: usize, build: bool) -> Result<Option<u64>> {
         let mut h = self.hash.build_hasher();
         for part in &self.layout.0 {
@@ -243,6 +250,10 @@ impl<'a> CompactHashTable<'a> {
             let Some(hash) = self.hash_row(chunk, row, true)? else {
                 continue;
             };
+            let index = u32::try_from(self.rows)
+                .ok()
+                .filter(|&index| index != NONE)
+                .ok_or_else(|| Error::resource("join row index overflow"))?;
             let mut payload_size = 0usize;
             for slot in self.projected {
                 payload_size = payload_size
@@ -255,16 +266,19 @@ impl<'a> CompactHashTable<'a> {
             let payload_end = self
                 .payload_len
                 .checked_add(payload_size)
+                .and_then(|end| u32::try_from(end).ok())
                 .ok_or_else(|| Error::resource("join payload overflow"))?;
+            // Grow the payload before the fixed arrays. For wide projections
+            // this releases the largest old allocation before the other copies.
+            let retained = self.allocated();
+            self.payload
+                .grow(payload_end as usize, &self.budget, retained, &mut self.peak)?;
             let retained = self.allocated();
             self.keys
                 .grow(key_end, &self.budget, retained, &mut self.peak)?;
             let retained = self.allocated();
             self.entries
                 .grow(self.rows + 1, &self.budget, retained, &mut self.peak)?;
-            let retained = self.allocated();
-            self.payload
-                .grow(payload_end, &self.budget, retained, &mut self.peak)?;
             if self.buckets.data.is_empty() || self.rows >= self.buckets.data.len() {
                 let old_len = self.buckets.data.len();
                 let retained = self.allocated();
@@ -279,27 +293,37 @@ impl<'a> CompactHashTable<'a> {
                     check_cancel(cancel)?;
                     let bucket = self.entries.data[index].hash as usize % self.buckets.data.len();
                     self.entries.data[index].next = self.buckets.data[bucket];
-                    self.buckets.data[bucket] = index;
+                    // Every appended entry was checked against the u32 sentinel.
+                    self.buckets.data[bucket] = index as u32;
                 }
             }
             let bucket = hash as usize % self.buckets.data.len();
+            let key_start = self.rows * width;
+            for (i, part) in self.layout.0.iter().enumerate() {
+                let v = self
+                    .layout
+                    .value(chunk, row, part, true)?
+                    .ok_or_else(|| bad("join key changed"))?;
+                let start = key_start + i * 16;
+                self.keys.data[start..start + 16].copy_from_slice(&v.to_le_bytes());
+            }
             let mut cursor = self.buckets.data[bucket];
             let mut chain = 0;
+            let mut matches = 1;
             while cursor != NONE {
                 check_cancel(cancel)?;
                 chain += 1;
                 if chain >= MAX_CHAIN {
                     return Err(Error::resource("join collision or skew limit exceeded"));
                 }
-                cursor = self.entries.data[cursor].next;
-            }
-            for (i, part) in self.layout.0.iter().enumerate() {
-                let v = self
-                    .layout
-                    .value(chunk, row, part, true)?
-                    .ok_or_else(|| bad("join key changed"))?;
-                let start = self.rows * width + i * 16;
-                self.keys.data[start..start + 16].copy_from_slice(&v.to_le_bytes());
+                let entry = self.entries.data[cursor as usize];
+                let start = cursor as usize * width;
+                if entry.hash == hash
+                    && self.keys.data[start..start + width] == self.keys.data[key_start..key_end]
+                {
+                    matches += 1;
+                }
+                cursor = entry.next;
             }
             let mut pos = self.payload_len;
             for slot in self.projected {
@@ -308,12 +332,12 @@ impl<'a> CompactHashTable<'a> {
             self.entries.data[self.rows] = Entry {
                 hash,
                 next: self.buckets.data[bucket],
-                payload_start: self.payload_len,
-                payload_len: payload_size,
+                payload_end,
             };
-            self.buckets.data[bucket] = self.rows;
+            self.buckets.data[bucket] = index;
             self.rows += 1;
-            self.payload_len = payload_end;
+            self.max_matches = self.max_matches.max(matches);
+            self.payload_len = payload_end as usize;
         }
         check_cancel(cancel)
     }
@@ -340,11 +364,16 @@ impl<'a> CompactHashTable<'a> {
         let mut cursor = self.buckets.data[hash as usize % self.buckets.data.len()];
         while cursor != NONE {
             check_cancel(cancel)?;
-            let entry = self.entries.data[cursor];
-            let start = cursor * width;
+            let index = cursor as usize;
+            let entry = self.entries.data[index];
+            let start = index * width;
             if hash == entry.hash && matches(&self.keys.data[start..start + width])? {
-                let payload = &self.payload.data
-                    [entry.payload_start..entry.payload_start + entry.payload_len];
+                let payload_start = if index == 0 {
+                    0
+                } else {
+                    self.entries.data[index - 1].payload_end as usize
+                };
+                let payload = &self.payload.data[payload_start..entry.payload_end as usize];
                 let flow = emit(MatchRef { probe_row, payload })?;
                 #[cfg(test)]
                 if flow != Flow::Continue {
@@ -400,7 +429,7 @@ fn payload_size_of(value: BatchValue<'_>) -> Result<usize> {
         BatchValue::Int(_) | BatchValue::UInt(_) => Ok(9),
         BatchValue::Decimal(_) => Ok(25),
         BatchValue::DateDays(_) => Ok(5),
-        BatchValue::Text(v) => 9usize
+        BatchValue::Text(v) | BatchValue::Date(v) => 9usize
             .checked_add(v.len())
             .ok_or_else(|| Error::resource("join payload overflow")),
         _ => Err(Error::unsupported("unsupported join payload")),
@@ -432,6 +461,11 @@ fn write_payload(value: BatchValue<'_>, out: &mut [u8], pos: &mut usize) -> Resu
         BatchValue::DateDays(v) => {
             dst[0] = 5;
             dst[1..5].copy_from_slice(&v.to_le_bytes());
+        }
+        BatchValue::Date(v) => {
+            dst[0] = 6;
+            dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
+            dst[9..].copy_from_slice(v.as_bytes());
         }
         _ => unreachable!(),
     }
@@ -497,6 +531,17 @@ impl MatchRef<'_> {
                     );
                     rest = &rest[4..];
                     BatchValue::DateDays(days)
+                }
+                6 => {
+                    let size = rest.get(..8).ok_or_else(|| bad("invalid join payload"))?;
+                    let len = usize::try_from(u64::from_le_bytes(size.try_into().unwrap()))
+                        .map_err(|_| bad("invalid join payload"))?;
+                    rest = &rest[8..];
+                    let data = rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
+                    rest = &rest[len..];
+                    BatchValue::Date(
+                        std::str::from_utf8(data).map_err(|_| bad("invalid join payload UTF-8"))?,
+                    )
                 }
                 _ => return Err(bad("invalid join payload")),
             };
@@ -692,6 +737,7 @@ mod tests {
         assert!(state.run(&cancel, &mut |_| panic!()).is_err());
         let metrics = table.metrics();
         assert_eq!(metrics.retained_rows, 5);
+        assert_eq!(table.max_matches(), 4);
         let payload_bytes = 9 + 2 * (9 + "你好".len()) + (9 + "wrong".len()) + 1;
         assert_eq!(metrics.encoded_bytes, 5 * 2 * 16 + payload_bytes);
         assert!(metrics.peak_bytes >= metrics.allocated_bytes);
@@ -790,6 +836,50 @@ mod tests {
         })
         .unwrap();
         assert_eq!(found, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn w4_p1c3_legacy_date_payload_defers_year_error_until_match() {
+        let budget = Budget::new(100_000);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let projected = [SlotId(1)];
+        let cancel = AtomicBool::new(false);
+        let mut table =
+            CompactHashTable::new(&layout, &projected, &budget, ahash::RandomState::new()).unwrap();
+        let batch = chunk(
+            &[vec![Cell::Int(1), Cell::Date("0000-00-00".into())]],
+            vec![Kind::Int, Kind::Date],
+            &budget,
+        );
+        table.build(&batch, &cancel).unwrap();
+        table.finish().unwrap();
+        table
+            .probe_signed(BatchValue::Int(2), &cancel, |_| {
+                panic!("unmatched date evaluated")
+            })
+            .unwrap();
+        let expected = crate::temporal_extract::evaluate(
+            &sqlparser::ast::DateTimeField::Year,
+            Cell::Date("0000-00-00".into()),
+            &Kind::Date,
+            &crate::time_zone::TimeZone::utc(),
+        )
+        .unwrap_err();
+        let actual = table
+            .probe_signed(BatchValue::Int(1), &cancel, |matched| {
+                crate::temporal_extract::evaluate(
+                    &sqlparser::ast::DateTimeField::Year,
+                    matched.value(0)?.into_cell(),
+                    &Kind::Date,
+                    &crate::time_zone::TimeZone::utc(),
+                )?;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(
+            (actual.code, actual.state, actual.message),
+            (expected.code, expected.state, expected.message)
+        );
     }
 
     #[test]
@@ -1082,6 +1172,58 @@ mod tests {
             (42, 16, 16, 24)
         );
         drop(bytes);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn w4_p1c3_join_growth_leaves_room_for_active_scan() {
+        const ROWS: i64 = 326_137;
+        const SCAN_AND_OTHER_JOINS: usize = 23 * 1024 * 1024;
+        let budget = Budget::new(64 * 1024 * 1024);
+        let competing = budget.reserve(SCAN_AND_OTHER_JOINS).unwrap();
+        let cancel = AtomicBool::new(false);
+        let layout = KeyLayout::bind(&[(SlotId(0), Kind::Int, SlotId(0), Kind::Int)]).unwrap();
+        let projected = [SlotId(1), SlotId(2)];
+        let mut table =
+            CompactHashTable::new(&layout, &projected, &budget, ahash::RandomState::new()).unwrap();
+        for start in (0..ROWS).step_by(128) {
+            let rows = (start..(start + 128).min(ROWS))
+                .map(|key| {
+                    vec![
+                        Cell::Int(key),
+                        Cell::Decimal("1234.5678".to_owned()),
+                        Cell::Int(key + 1),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            let build = chunk(
+                &rows,
+                vec![Kind::Int, Kind::Decimal(38, 4), Kind::Int],
+                &budget,
+            );
+            table.build(&build, &cancel).unwrap();
+        }
+        table.finish().unwrap();
+        assert_eq!(table.metrics().retained_rows, ROWS as usize);
+        assert_eq!(table.max_matches(), 1);
+        for key in [0, 262_144, ROWS - 1] {
+            let mut hits = 0;
+            table
+                .probe_signed(BatchValue::Int(key), &cancel, |matched| {
+                    assert_eq!(
+                        matched.value(0)?.into_cell(),
+                        Cell::Decimal("1234.5678".into())
+                    );
+                    assert_eq!(matched.value(1)?.into_cell(), Cell::Int(key + 1));
+                    hits += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(hits, 1);
+        }
+        drop(table);
+        assert_eq!(budget.used(), SCAN_AND_OTHER_JOINS);
+        drop(competing);
         assert_eq!(budget.used(), 0);
     }
 }
