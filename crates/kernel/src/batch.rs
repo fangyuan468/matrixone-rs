@@ -1,10 +1,13 @@
 //! Typed column batches shared by storage scans and compiled execution.
+#[cfg(test)]
+pub(crate) mod lease;
 mod packed;
 use crate::decimal::FixedDecimal;
 use crate::types::*;
 use serde::de::{DeserializeSeed, Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
+use std::sync::OnceLock;
 
 pub(crate) const BATCH_ROWS: usize = 1024;
 pub(crate) const BATCH_BYTES: usize = 1024 * 1024;
@@ -27,7 +30,7 @@ impl Default for DecimalValue {
 pub(crate) struct VectorData<T> {
     values: Vec<T>,
     validity: Option<Vec<u64>>,
-    legacy_validity: OnceCell<Vec<bool>>,
+    legacy_validity: OnceLock<Vec<bool>>,
 }
 
 impl<T: Default> VectorData<T> {
@@ -35,7 +38,7 @@ impl<T: Default> VectorData<T> {
         Self {
             values: Vec::with_capacity(capacity),
             validity: None,
-            legacy_validity: OnceCell::new(),
+            legacy_validity: OnceLock::new(),
         }
     }
 
@@ -102,7 +105,7 @@ impl<T> VectorData<T> {
         let mut tail = Self {
             values,
             validity: None,
-            legacy_validity: OnceCell::new(),
+            legacy_validity: OnceLock::new(),
         };
         if let Some(validity) = validity {
             tail.set_validity(&validity);
@@ -154,7 +157,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for VectorData<T> {
         let mut data = Self {
             values: legacy.values,
             validity: None,
-            legacy_validity: OnceCell::new(),
+            legacy_validity: OnceLock::new(),
         };
         data.set_validity(&legacy.validity);
         Ok(data)
@@ -2107,6 +2110,123 @@ pub(crate) fn telemetry_query_id() -> String {
             .as_ref()
             .map_or_else(|| "null".to_string(), |query_id| format!("\"{query_id}\""))
     })
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SlotId(pub(crate) u16);
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SelectionVector {
+    Range { start: u32, len: u32 },
+    Indices(Vec<u32>),
+}
+#[cfg(test)]
+impl SelectionVector {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Range { len, .. } => *len as usize,
+            Self::Indices(v) => v.len(),
+        }
+    }
+    fn validate(&self, domain: u32) -> Result<()> {
+        let valid = match self {
+            Self::Range { start, len } => start.checked_add(*len).is_some_and(|end| end <= domain),
+            Self::Indices(v) => v.iter().all(|i| *i < domain),
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(bad("invalid selection"))
+        }
+    }
+    pub(crate) fn get(&self, row: usize) -> Result<u32> {
+        match self {
+            Self::Range { start, len } if row < *len as usize => start
+                .checked_add(row as u32)
+                .ok_or_else(|| bad("invalid selection row")),
+            Self::Indices(v) => v
+                .get(row)
+                .copied()
+                .ok_or_else(|| bad("invalid selection row")),
+            _ => Err(bad("invalid selection row")),
+        }
+    }
+}
+#[cfg(test)]
+pub(crate) struct TypedScalar {
+    pub(crate) kind: Kind,
+    pub(crate) value: Cell,
+}
+#[cfg(test)]
+pub(crate) enum ChunkVector {
+    Flat(lease::FlatLease),
+    Const(TypedScalar),
+    Dict {
+        child: lease::FlatLease,
+        indices: SelectionVector,
+    },
+}
+#[cfg(test)]
+impl ChunkVector {
+    pub(crate) fn value(&self, row: usize) -> Result<BatchValue<'_>> {
+        match self {
+            Self::Flat(v) => v.value(row),
+            Self::Const(v) => Ok(BatchValue::from_cell(&v.value)),
+            Self::Dict { child, indices } => child.value(indices.get(row)? as usize),
+        }
+    }
+}
+#[cfg(test)]
+pub(crate) struct DataChunk {
+    pub(crate) columns: Vec<ChunkVector>,
+    pub(crate) physical_len: u32,
+    pub(crate) selected: SelectionVector,
+}
+#[cfg(test)]
+impl DataChunk {
+    pub(crate) fn from_batch(batch: DataBatch, ticket: lease::Reservation) -> Result<Self> {
+        let physical_len = u32::try_from(batch.rows).map_err(|_| bad("batch too large"))?;
+        let columns = lease::FlatLease::from_batch(batch, ticket)?
+            .into_iter()
+            .map(ChunkVector::Flat)
+            .collect();
+        Ok(Self {
+            columns,
+            physical_len,
+            selected: SelectionVector::Range {
+                start: 0,
+                len: physical_len,
+            },
+        })
+    }
+    pub(crate) fn select(&mut self, rows: SelectionVector) -> Result<()> {
+        rows.validate(u32::try_from(self.selected.len()).map_err(|_| bad("selection too large"))?)?;
+        self.selected.validate(self.physical_len)?;
+        let indices = (0..rows.len())
+            .map(|i| self.selected.get(rows.get(i)? as usize))
+            .collect::<Result<Vec<_>>>()?;
+        self.selected = SelectionVector::Indices(indices);
+        Ok(())
+    }
+    pub(crate) fn value(&self, column: SlotId, row: usize) -> Result<BatchValue<'_>> {
+        let physical = self.selected.get(row)?;
+        if physical >= self.physical_len {
+            return Err(bad("invalid physical row"));
+        }
+        let col = self
+            .columns
+            .get(column.0 as usize)
+            .ok_or_else(|| bad("invalid slot"))?;
+        if let ChunkVector::Dict { child, indices } = col {
+            indices.validate(u32::try_from(child.len()).map_err(|_| bad("child too large"))?)?;
+            if indices.len() != self.physical_len as usize {
+                return Err(bad("invalid dictionary length"));
+            }
+        }
+        col.value(physical as usize)
+    }
 }
 
 #[cfg(test)]

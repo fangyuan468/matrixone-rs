@@ -18,6 +18,8 @@ mod datetime;
 mod decimal;
 mod default_expr;
 pub mod engine;
+#[cfg(test)]
+mod execute;
 mod expr;
 mod foreign_keys;
 mod fulltext;

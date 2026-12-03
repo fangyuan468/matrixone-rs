@@ -1,0 +1,184 @@
+//! Ownership and accounting for existing batch column allocations.
+use super::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+#[derive(Clone)]
+pub(crate) struct Budget {
+    limit: usize,
+    used: Arc<AtomicUsize>,
+}
+impl Budget {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+    pub(crate) fn used(&self) -> usize {
+        self.used.load(Ordering::SeqCst)
+    }
+    pub(crate) fn reserve(&self, bytes: usize) -> Result<Reservation> {
+        self.used
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                n.checked_add(bytes).filter(|v| *v <= self.limit)
+            })
+            .map_err(|_| Error::resource("execution memory budget exceeded"))?;
+        Ok(Reservation {
+            budget: self.clone(),
+            bytes,
+        })
+    }
+}
+pub(crate) struct Reservation {
+    budget: Budget,
+    bytes: usize,
+}
+impl Reservation {
+    fn resize(&mut self, bytes: usize) -> Result<()> {
+        if bytes > self.bytes {
+            let mut extra = self.budget.reserve(bytes - self.bytes)?;
+            self.bytes += extra.bytes;
+            extra.bytes = 0;
+        } else {
+            self.budget
+                .used
+                .fetch_sub(self.bytes - bytes, Ordering::SeqCst);
+            self.bytes = bytes;
+        }
+        Ok(())
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.budget.used.fetch_sub(self.bytes, Ordering::SeqCst);
+    }
+}
+
+struct Owner {
+    batch: DataBatch,
+    _ticket: Reservation,
+}
+#[derive(Clone)]
+pub(crate) struct FlatLease {
+    owner: Arc<Owner>,
+    column: usize,
+    start: usize,
+    len: usize,
+}
+impl FlatLease {
+    pub(super) fn from_batch(batch: DataBatch, mut ticket: Reservation) -> Result<Vec<Self>> {
+        if !batch.complete_columns()
+            && batch
+                .columns
+                .iter()
+                .any(|c| !matches!(c, Vector::Ignored) && c.len() != batch.rows)
+        {
+            return Err(bad("invalid batch column length"));
+        }
+        ticket.resize(batch.allocation_bytes())?;
+        let len = batch.rows;
+        let n = batch.columns.len();
+        let owner = Arc::new(Owner {
+            batch,
+            _ticket: ticket,
+        });
+        Ok((0..n)
+            .map(|column| Self {
+                owner: owner.clone(),
+                column,
+                start: 0,
+                len,
+            })
+            .collect())
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+    pub(crate) fn slice(&self, start: usize, len: usize) -> Result<Self> {
+        if start.checked_add(len).is_none_or(|end| end > self.len) {
+            return Err(bad("invalid lease slice"));
+        }
+        Ok(Self {
+            owner: self.owner.clone(),
+            column: self.column,
+            start: self.start + start,
+            len,
+        })
+    }
+    pub(crate) fn value(&self, row: usize) -> Result<BatchValue<'_>> {
+        if row >= self.len {
+            return Err(bad("invalid lease row"));
+        }
+        self.owner.batch.columns[self.column].value(self.start + row)
+    }
+}
+
+fn vec_bytes<T>(v: &Vec<T>) -> usize {
+    v.capacity() * std::mem::size_of::<T>()
+}
+fn data_bytes<T>(v: &VectorData<T>, nested: impl Fn(&T) -> usize) -> usize {
+    vec_bytes(&v.values)
+        + v.values.iter().map(nested).sum::<usize>()
+        + v.validity.as_ref().map_or(0, vec_bytes)
+        + v.legacy_validity.get().map_or(0, vec_bytes)
+}
+fn string_bytes(v: &String) -> usize {
+    v.capacity()
+}
+fn cell_bytes(v: &Cell) -> usize {
+    match v {
+        Cell::Decimal(s)
+        | Cell::Date(s)
+        | Cell::DateTime(s)
+        | Cell::Timestamp(s)
+        | Cell::Json(s)
+        | Cell::Text(s) => s.capacity(),
+        Cell::Binary(v) => vec_bytes(v),
+        Cell::Vector(v) => vec_bytes(v),
+        Cell::Vector64(v) => vec_bytes(v),
+        _ => 0,
+    }
+}
+impl DataBatch {
+    fn allocation_bytes(&self) -> usize {
+        vec_bytes(&self.columns)
+            + vec_bytes(&self.saved_lengths)
+            + self
+                .columns
+                .iter()
+                .map(|c| match c {
+                    Vector::Ignored => 0,
+                    Vector::Int(v) | Vector::Time(v) => data_bytes(v, |_| 0),
+                    Vector::UInt(v) => data_bytes(v, |_| 0),
+                    Vector::Float(v) => data_bytes(v, |_| 0),
+                    Vector::Decimal(v) => match v {
+                        DecimalColumn::Narrow(v, _) => data_bytes(v, |_| 0),
+                        DecimalColumn::Fixed(v, _) => data_bytes(v, |_| 0),
+                        DecimalColumn::Legacy(v) => data_bytes(v, |v| match v {
+                            DecimalValue::Wide(s) => s.capacity(),
+                            _ => 0,
+                        }),
+                    },
+                    Vector::Date(v) => match v {
+                        DateColumn::Days(v) => data_bytes(v, |_| 0),
+                        DateColumn::Legacy(v) => data_bytes(v, string_bytes),
+                    },
+                    Vector::DateTime(v) | Vector::Timestamp(v) => data_bytes(v, string_bytes),
+                    Vector::Text(v) => {
+                        vec_bytes(&v.views)
+                            + vec_bytes(&v.arena)
+                            + vec_bytes(&v.oversized)
+                            + v.oversized.iter().map(string_bytes).sum::<usize>()
+                            + v.validity.as_ref().map_or(0, vec_bytes)
+                    }
+                    Vector::Binary(v)
+                    | Vector::Json(v)
+                    | Vector::Float32(v)
+                    | Vector::Vector64(v) => data_bytes(v, |v| v.0.as_ref().map_or(0, cell_bytes)),
+                })
+                .sum::<usize>()
+    }
+}
