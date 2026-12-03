@@ -192,16 +192,20 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := func(crashStage string) (*exec.Cmd, string, <-chan string) {
+	start := func(crashStage string, traceIndex bool) (*exec.Cmd, string, <-chan string) {
 		t.Helper()
 		cmd := exec.Command(binary, "-test.run=^TestRocksRestoreCrashServer$")
 		// Remove inherited controls so only this child can arm the checkpoint.
 		for _, e := range os.Environ() {
-			if !strings.HasPrefix(e, "MORS_RESTORE_CRASH_PATH=") && !strings.HasPrefix(e, "MORS_RESTORE_CRASH_STAGE=") {
+			if !strings.HasPrefix(e, "MORS_RESTORE_CRASH_PATH=") &&
+				!strings.HasPrefix(e, "MORS_RESTORE_CRASH_STAGE=") && !strings.HasPrefix(e, "MORS_RESTORE_INDEX_TRACE=") {
 				cmd.Env = append(cmd.Env, e)
 			}
 		}
 		cmd.Env = append(cmd.Env, "MORS_RESTORE_CRASH_PATH="+filepath.Join(root, "db"), "MORS_RESTORE_CRASH_STAGE="+crashStage)
+		if traceIndex {
+			cmd.Env = append(cmd.Env, "MORS_RESTORE_INDEX_TRACE=1")
+		}
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -239,6 +243,11 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 			for s.Scan() {
 				if strings.HasPrefix(s.Text(), "MORS_RESTORE_CRASH ") {
 					events <- s.Text()
+				} else if s.Text() == "MORS_RESTORE_INDEX_HIT" {
+					select {
+					case events <- s.Text():
+					default:
+					}
 				}
 			}
 		}()
@@ -294,7 +303,7 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 			t.Fatalf("expected SIGKILL: %v", err)
 		}
 	}
-	cmd, addr, _ := start("")
+	cmd, addr, _ := start("", false)
 	sys := connect(addr, "fixture", "fixture-only")
 	clients := []*sql.DB{sys}
 	if scope == "cluster" {
@@ -337,7 +346,7 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 		execSQL(t, db, "INSERT INTO app.b VALUES(2,20)")
 	}
 	kill(cmd)
-	cmd, addr, events := start(stage)
+	cmd, addr, events := start(stage, false)
 	sys = connect(addr, "fixture", "fixture-only")
 	objects := func() map[string]bool {
 		t.Helper()
@@ -424,12 +433,27 @@ reached:
 	if err := os.WriteFile(gcSentinel, []byte("synthetic orphan"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd, addr, _ = start("")
+	cmd, addr, events = start("", true)
 	defer kill(cmd)
 	sys = connect(addr, "fixture", "fixture-only")
 	clients = []*sql.DB{sys}
 	if scope == "cluster" {
 		clients = []*sql.DB{connect(addr, "tenant_a:admin", "synthetic"), connect(addr, "tenant_b:admin", "synthetic")}
+	}
+	// Probe each reopened tenant before the broader checks can use its index.
+	for _, db := range clients {
+		var got int
+		if err := db.QueryRow("SELECT id FROM app.a WHERE v=10").Scan(&got); err != nil || got != 1 {
+			t.Fatalf("ordinary-index predicate returned id=%d: %v", got, err)
+		}
+		select {
+		case event := <-events:
+			if event != "MORS_RESTORE_INDEX_HIT" {
+				t.Fatalf("expected an ordinary-index hit, got %q", event)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("reopened service did not report an ordinary-index hit")
+		}
 	}
 	check := func(db *sql.DB, table string, want int) {
 		t.Helper()
@@ -467,11 +491,6 @@ reached:
 		}
 		if err := db.QueryRow("SELECT count(*) FROM app." + table + " WHERE v=10").Scan(&got); err != nil || got != 1 {
 			t.Fatalf("%s restored value probe=%d: %v", table, got, err)
-		}
-		if table == "a" {
-			if err := db.QueryRow("SELECT id FROM app.a WHERE v=10").Scan(&got); err != nil || got != 1 {
-				t.Fatalf("ordinary-index predicate returned id=%d: %v", got, err)
-			}
 		}
 		if err := db.QueryRow("SELECT count(*) FROM app." + table + " {snapshot='saved'}").Scan(&got); err != nil || got != 1 {
 			t.Fatalf("%s history=%d: %v", table, got, err)

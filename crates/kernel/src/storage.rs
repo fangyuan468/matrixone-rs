@@ -3728,7 +3728,7 @@ pub(crate) fn lookup(
         }
         Ok(keys)
     }
-    match view {
+    let result = match view {
         View::Read(tx, _, _) => scan(
             &tx.open_table(SECONDARY_ENTRIES).map_err(storage)?,
             &table,
@@ -3743,7 +3743,14 @@ pub(crate) fn lookup(
             &end,
             cancel,
         ),
+    };
+    #[cfg(feature = "restore-crash-test")]
+    if result.as_ref().is_ok_and(|keys| !keys.is_empty())
+        && std::env::var_os("MORS_RESTORE_INDEX_TRACE").is_some()
+    {
+        eprintln!("MORS_RESTORE_INDEX_HIT");
     }
+    result
 }
 
 pub(crate) fn row_key(table: &str, key: i64) -> String {

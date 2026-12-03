@@ -139,7 +139,7 @@
 | [crates/kernel/src/snapshots/v2.rs](../crates/kernel/src/snapshots/v2.rs) | 1365 |
 | [crates/kernel/src/sort.rs](../crates/kernel/src/sort.rs) | 60 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 5987 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 4165 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 4172 |
 | [crates/kernel/src/storage/column_blocks.rs](../crates/kernel/src/storage/column_blocks.rs) | 791 |
 | [crates/kernel/src/storage/column_engine/bulk_load.rs](../crates/kernel/src/storage/column_engine/bulk_load.rs) | 2248 |
 | [crates/kernel/src/storage/column_engine/catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) | 7409 |
@@ -419,7 +419,7 @@
 | [internal/gateway/result.go](../internal/gateway/result.go) | 547 |
 | [internal/gateway/rocks_load_crash_test.go](../internal/gateway/rocks_load_crash_test.go) | 279 |
 | [internal/gateway/rocks_load_snapshot_test.go](../internal/gateway/rocks_load_snapshot_test.go) | 77 |
-| [internal/gateway/rocks_restore_crash_test.go](../internal/gateway/rocks_restore_crash_test.go) | 546 |
+| [internal/gateway/rocks_restore_crash_test.go](../internal/gateway/rocks_restore_crash_test.go) | 565 |
 | [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 254 |
 | [internal/gateway/runtime_filter_test.go](../internal/gateway/runtime_filter_test.go) | 58 |
 | [internal/gateway/scalar_division_test.go](../internal/gateway/scalar_division_test.go) | 52 |
@@ -602,6 +602,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 595 个代码文件，304884 行。
+合计 595 个代码文件，304910 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。
