@@ -82,6 +82,8 @@ fn same_transaction_historical_rows_follow_the_create_cut_after_reopen() {
     for statement in [
         "CREATE TABLE source(id INT PRIMARY KEY, v INT)",
         "INSERT INTO source VALUES (1,10)",
+        "CREATE SNAPSHOT committed FOR TABLE default source",
+        "UPDATE source SET v=15 WHERE id=1",
         "BEGIN",
         "UPDATE source SET v=20 WHERE id=1",
         "CREATE SNAPSHOT working FOR TABLE default source",
@@ -90,6 +92,8 @@ fn same_transaction_historical_rows_follow_the_create_cut_after_reopen() {
         sql(&mut session, statement);
     }
     let history = "SELECT v FROM source {snapshot='working'} WHERE id=1";
+    let committed = "SELECT v FROM source {snapshot='committed'} WHERE id=1";
+    assert_eq!(sql(&mut session, committed).rows, vec![vec![Cell::Int(10)]]);
     assert_eq!(sql(&mut session, history).rows, vec![vec![Cell::Int(20)]]);
     sql(&mut session, "COMMIT");
     drop(session);

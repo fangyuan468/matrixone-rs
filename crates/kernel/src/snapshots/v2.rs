@@ -474,6 +474,23 @@ pub(crate) fn load(view: &View<'_>, name: &str) -> Result<Option<Catalog>> {
     Ok(Some(catalog))
 }
 
+/// A write view can see both committed and newly staged snapshot headers.
+/// Match the ID as well as the name to handle DROP and CREATE in one writer.
+pub(crate) fn staged_in_view(view: &View<'_>, name: &str, id: u64) -> Result<bool> {
+    let View::Write(tx, _, _) = view else {
+        return Ok(false);
+    };
+    let headers = tx
+        .column_read_snapshot()
+        .open_table(SNAPSHOTS)
+        .map_err(storage)?;
+    let Some(value) = headers.get(name).map_err(storage)? else {
+        return Ok(true);
+    };
+    let bytes = value.value();
+    Ok(!bytes.starts_with(b"MSH2") || decode::<Header>(b"MSH2", bytes)?.id != id)
+}
+
 /// Resolve only membership and tenant/database boundaries. Authorization is the caller's responsibility.
 #[allow(dead_code)] // The historical SQL reader is implemented by the caller.
 pub(crate) fn lookup_relation(
@@ -636,144 +653,6 @@ pub(crate) fn freeze_columns(
         .map_err(storage)?;
     }
     Ok(pins)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::kv::Database as KvDatabase;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-
-    fn catalog(scope: Scope) -> Catalog {
-        let mut accounts = vec![Account {
-            tenant: 0,
-            name: "sys".into(),
-        }];
-        if scope == Scope::Cluster {
-            accounts.push(Account {
-                tenant: 7,
-                name: "other".into(),
-            });
-        }
-        let schema: Schema = serde_json::from_str(
-            r#"{"fields":[],"id":101,"database_id":102,"primary":[],"sequence":null}"#,
-        )
-        .unwrap();
-        Catalog {
-            header: Header {
-                name: "saved".into(),
-                id: 12,
-                order: 200,
-                owner: 0,
-                creator: "root".into(),
-                created_time: "2026-12-03 12:00:00.000000".into(),
-                scope,
-                target_database_id: matches!(scope, Scope::Table | Scope::Database).then_some(102),
-                target_table_id: (scope == Scope::Table).then_some(101),
-                account_count: 0,
-                database_count: 0,
-                table_count: 0,
-                digest: [0; 32],
-            },
-            accounts,
-            databases: vec![Database {
-                tenant: 0,
-                id: 102,
-                name: "db".into(),
-            }],
-            tables: vec![SnapshotRelation {
-                snapshot_id: 12,
-                tenant: 0,
-                database_id: 102,
-                database: "db".into(),
-                table_id: 101,
-                table: "t".into(),
-                schema,
-                auto_increment_next: BTreeMap::new(),
-                storage: RelationStorage::LegacyCopy {
-                    relation: "__mors_scd0.t".into(),
-                },
-            }],
-        }
-    }
-
-    #[test]
-    fn catalog_roundtrip_boundaries_and_corruption() {
-        for scope in [
-            Scope::Table,
-            Scope::Database,
-            Scope::Account,
-            Scope::Cluster,
-        ] {
-            let path = std::env::temp_dir().join(format!(
-                "mors-v2-catalog-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            {
-                let db = KvDatabase::builder().create(&path).unwrap();
-                let tx = db.begin_write().unwrap();
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 88)
-                    .unwrap();
-                write_catalog(&tx, catalog(scope)).unwrap();
-                let view = View::Write(&tx, 0, None);
-                let relation = lookup_relation(&view, 0, "saved", "db.t").unwrap().unwrap();
-                assert_eq!(
-                    (
-                        relation.snapshot_id,
-                        relation.database_id,
-                        relation.table_id
-                    ),
-                    (12, 102, 101)
-                );
-                assert!(lookup_relation(&view, 7, "saved", "db.t").is_err());
-                assert!(lookup_relation(&view, 0, "saved", "other.t").is_err());
-                tx.commit().unwrap();
-            }
-            {
-                let db = KvDatabase::builder().open(&path).unwrap();
-                let tx = db.begin_write().unwrap();
-                let view = View::Write(&tx, 0, None);
-                assert_eq!(load(&view, "saved").unwrap().unwrap().header.scope, scope);
-                let key = key(12, 0, Some(101));
-                let mut table = tx.open_table(TABLES).unwrap();
-                let mut value = table.get(key.as_slice()).unwrap().unwrap().value().to_vec();
-                let last = value.len() - 1;
-                value[last] ^= 1;
-                table.insert(key.as_slice(), value.as_slice()).unwrap();
-                assert!(load(&view, "saved").is_err());
-            }
-            std::fs::remove_dir_all(path).unwrap();
-        }
-    }
-
-    #[test]
-    fn envelope_rejects_truncation_trailing_bytes_and_unknown_version() {
-        let bytes = encode(
-            b"MSA1",
-            &Account {
-                tenant: 0,
-                name: "sys".into(),
-            },
-        )
-        .unwrap();
-        assert!(decode::<Account>(b"MSA1", &bytes[..bytes.len() - 1]).is_err());
-        let mut trailing = bytes.clone();
-        trailing.push(0);
-        assert!(decode::<Account>(b"MSA1", &trailing).is_err());
-        let mut version = bytes;
-        version[4] = 2;
-        assert!(decode::<Account>(b"MSA1", &version).is_err());
-        let table = &catalog(Scope::Table).tables[0];
-        assert!(decode_relation(&encode(b"MST2", table).unwrap()).is_ok());
-        let mut payload = serde_json::to_value(table).unwrap();
-        payload["schema"]["unexpected"] = serde_json::json!(true);
-        assert!(decode_relation(&encode(b"MST2", &payload).unwrap()).is_err());
-    }
 }
 
 /// Compare the SQL catalog to roots already inspected by the column owner.
@@ -1188,7 +1067,10 @@ pub(crate) fn drop_catalog(
     view: &View<'_>,
     context: crate::context::EvalContext<'_>,
     name: &str,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<bool> {
+    use crate::types::check_cancel;
+    check_cancel(cancel)?;
     let Some(catalog) = load(view, name)? else {
         return Ok(false);
     };
@@ -1204,6 +1086,7 @@ pub(crate) fn drop_catalog(
     }
     let mut internal = BTreeSet::new();
     for table in &catalog.tables {
+        check_cancel(cancel)?;
         match &table.storage {
             RelationStorage::Column { .. } => crate::storage::column_catalog::release_named(
                 tx,
@@ -1221,6 +1104,7 @@ pub(crate) fn drop_catalog(
         }
     }
     for database in internal {
+        check_cancel(cancel)?;
         let start = crate::storage::tenant_key(super::INTERNAL_TENANT, &format!("{database}."));
         let end = crate::storage::tenant_key(super::INTERNAL_TENANT, &format!("{database}/"));
         tx.open_table(crate::storage::ROWS)
@@ -1243,6 +1127,7 @@ pub(crate) fn drop_catalog(
         let keys = members(view, definition, h.id)?;
         let mut table = tx.open_table(definition).map_err(storage)?;
         for (key, _) in keys {
+            check_cancel(cancel)?;
             table.remove(key.as_slice()).map_err(storage)?;
         }
     }
@@ -1250,5 +1135,144 @@ pub(crate) fn drop_catalog(
         .map_err(storage)?
         .remove(name)
         .map_err(storage)?;
+    check_cancel(cancel)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kv::Database as KvDatabase;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    fn catalog(scope: Scope) -> Catalog {
+        let mut accounts = vec![Account {
+            tenant: 0,
+            name: "sys".into(),
+        }];
+        if scope == Scope::Cluster {
+            accounts.push(Account {
+                tenant: 7,
+                name: "other".into(),
+            });
+        }
+        let schema: Schema = serde_json::from_str(
+            r#"{"fields":[],"id":101,"database_id":102,"primary":[],"sequence":null}"#,
+        )
+        .unwrap();
+        Catalog {
+            header: Header {
+                name: "saved".into(),
+                id: 12,
+                order: 200,
+                owner: 0,
+                creator: "root".into(),
+                created_time: "2026-12-03 12:00:00.000000".into(),
+                scope,
+                target_database_id: matches!(scope, Scope::Table | Scope::Database).then_some(102),
+                target_table_id: (scope == Scope::Table).then_some(101),
+                account_count: 0,
+                database_count: 0,
+                table_count: 0,
+                digest: [0; 32],
+            },
+            accounts,
+            databases: vec![Database {
+                tenant: 0,
+                id: 102,
+                name: "db".into(),
+            }],
+            tables: vec![SnapshotRelation {
+                snapshot_id: 12,
+                tenant: 0,
+                database_id: 102,
+                database: "db".into(),
+                table_id: 101,
+                table: "t".into(),
+                schema,
+                auto_increment_next: BTreeMap::new(),
+                storage: RelationStorage::LegacyCopy {
+                    relation: "__mors_scd0.t".into(),
+                },
+            }],
+        }
+    }
+
+    #[test]
+    fn catalog_roundtrip_boundaries_and_corruption() {
+        for scope in [
+            Scope::Table,
+            Scope::Database,
+            Scope::Account,
+            Scope::Cluster,
+        ] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-v2-catalog-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            {
+                let db = KvDatabase::builder().create(&path).unwrap();
+                let tx = db.begin_write().unwrap();
+                tx.open_table(FORMAT)
+                    .unwrap()
+                    .insert("version", 88)
+                    .unwrap();
+                write_catalog(&tx, catalog(scope)).unwrap();
+                let view = View::Write(&tx, 0, None);
+                let relation = lookup_relation(&view, 0, "saved", "db.t").unwrap().unwrap();
+                assert_eq!(
+                    (
+                        relation.snapshot_id,
+                        relation.database_id,
+                        relation.table_id
+                    ),
+                    (12, 102, 101)
+                );
+                assert!(lookup_relation(&view, 7, "saved", "db.t").is_err());
+                assert!(lookup_relation(&view, 0, "saved", "other.t").is_err());
+                tx.commit().unwrap();
+            }
+            {
+                let db = KvDatabase::builder().open(&path).unwrap();
+                let tx = db.begin_write().unwrap();
+                let view = View::Write(&tx, 0, None);
+                assert_eq!(load(&view, "saved").unwrap().unwrap().header.scope, scope);
+                let key = key(12, 0, Some(101));
+                let mut table = tx.open_table(TABLES).unwrap();
+                let mut value = table.get(key.as_slice()).unwrap().unwrap().value().to_vec();
+                let last = value.len() - 1;
+                value[last] ^= 1;
+                table.insert(key.as_slice(), value.as_slice()).unwrap();
+                assert!(load(&view, "saved").is_err());
+            }
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn envelope_rejects_truncation_trailing_bytes_and_unknown_version() {
+        let bytes = encode(
+            b"MSA1",
+            &Account {
+                tenant: 0,
+                name: "sys".into(),
+            },
+        )
+        .unwrap();
+        assert!(decode::<Account>(b"MSA1", &bytes[..bytes.len() - 1]).is_err());
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(decode::<Account>(b"MSA1", &trailing).is_err());
+        let mut version = bytes;
+        version[4] = 2;
+        assert!(decode::<Account>(b"MSA1", &version).is_err());
+        let table = &catalog(Scope::Table).tables[0];
+        assert!(decode_relation(&encode(b"MST2", table).unwrap()).is_ok());
+        let mut payload = serde_json::to_value(table).unwrap();
+        payload["schema"]["unexpected"] = serde_json::json!(true);
+        assert!(decode_relation(&encode(b"MST2", &payload).unwrap()).is_err());
+    }
 }

@@ -21,6 +21,7 @@ pub(crate) enum SnapshotRows {
         tenant: u64,
         table: u64,
         snapshot: u64,
+        staged: bool,
     },
 }
 
@@ -87,7 +88,7 @@ impl View<'_> {
             check_cancel(cancel)?;
             Ok(more)
         };
-        let (tenant, table, snapshot) = match &relation.source {
+        let (tenant, table, snapshot, staged) = match &relation.source {
             SnapshotRows::Copy { tenant, name } => {
                 return self.with_tenant(*tenant).for_each_row(
                     name,
@@ -102,7 +103,8 @@ impl View<'_> {
                 tenant,
                 table,
                 snapshot,
-            } => (*tenant, *table, *snapshot),
+                staged,
+            } => (*tenant, *table, *snapshot, *staged),
         };
         let predicate_columns = vec![false; width];
         let request = read::ScanRowsRequest {
@@ -134,37 +136,41 @@ impl View<'_> {
             Ok(true)
         };
         let mut emit_wide = deliver_row;
-        match self {
-            Self::Read(tx, _, _) => {
-                let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
-                read::scan_rows_bounded_at(
-                    &view,
-                    tenant,
-                    table,
-                    snapshot,
-                    request,
-                    None,
-                    |_| Ok(true),
-                    |_| Ok(true),
-                    emit_batch,
-                    BATCH_BYTES,
-                    &mut emit_wide,
-                )?;
-            }
-            Self::Write(tx, _, _) => {
-                read::scan_staged_named_rows_bounded(
-                    tx,
-                    tenant,
-                    table,
-                    snapshot,
-                    request,
-                    None,
-                    emit_batch,
-                    BATCH_BYTES,
-                    &mut emit_wide,
-                )?;
-            }
+        if staged {
+            let Self::Write(tx, _, _) = self else {
+                return Err(storage("staged snapshot requires a write view"));
+            };
+            read::scan_staged_named_rows_bounded(
+                tx,
+                tenant,
+                table,
+                snapshot,
+                request,
+                None,
+                emit_batch,
+                BATCH_BYTES,
+                &mut emit_wide,
+            )?;
+            return Ok(());
         }
+        let tx = match self {
+            Self::Read(tx, _, _) => *tx,
+            Self::Write(tx, _, _) => tx.column_read_snapshot(),
+        };
+        let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
+        read::scan_rows_bounded_at(
+            &view,
+            tenant,
+            table,
+            snapshot,
+            request,
+            None,
+            |_| Ok(true),
+            |_| Ok(true),
+            emit_batch,
+            BATCH_BYTES,
+            &mut emit_wide,
+        )?;
         Ok(())
     }
 

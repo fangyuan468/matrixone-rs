@@ -1609,8 +1609,9 @@ fn drop(
     context: EvalContext<'_>,
     name: String,
     if_exists: bool,
+    cancel: &AtomicBool,
 ) -> Result<Reply> {
-    if exists(view, &name)? && v2::drop_catalog(tx, view, context, &name)? {
+    if exists(view, &name)? && v2::drop_catalog(tx, view, context, &name, cancel)? {
         return Ok(Reply::default());
     }
     let Some(record) = get(view, &name)? else {
@@ -2261,7 +2262,7 @@ pub(crate) fn execute(
             )?
         }
         Command::DropSnapshot { name, if_exists } => {
-            drop(tx, source_view, context, name, if_exists)?
+            drop(tx, source_view, context, name, if_exists, cancel)?
         }
         Command::RestoreAccount {
             account,

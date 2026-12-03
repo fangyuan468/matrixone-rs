@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Fixture, sql};
-use mors_kernel::engine::{Cell, Engine, Session};
+use mors_kernel::engine::{Cell, Engine, Session, TransactionIsolation};
 use std::sync::Arc;
 
 fn count(session: &mut mors_kernel::engine::Session, statement: &str) -> i64 {
@@ -91,6 +91,38 @@ fn legacy_snapshot_and_v2_database_coexist_after_reopen() {
         ),
         1
     );
+}
+
+#[test]
+fn row_only_v2_snapshot_preserves_service_layout_on_reopen() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE source(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO source VALUES (1)");
+    sql(&mut session, "CREATE SNAPSHOT saved FOR DATABASE default");
+    sql(&mut session, "INSERT INTO source VALUES (2)");
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(
+        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).unwrap(),
+    );
+    let mut session = fixture.session();
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM source {snapshot='saved'}"
+        ),
+        1
+    );
+    sql(&mut session, "CREATE TABLE next_table (id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO next_table VALUES (7)");
+    sql(&mut session, "CREATE TABLE clone_table CLONE next_table");
+    sql(
+        &mut session,
+        "CREATE TABLE copy_table AS SELECT id FROM next_table",
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM clone_table"), 1);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM copy_table"), 1);
 }
 
 #[test]

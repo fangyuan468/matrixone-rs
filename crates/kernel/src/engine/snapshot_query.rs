@@ -124,6 +124,7 @@ impl Binder<'_> {
                     tenant: source.tenant,
                     table: source.table_id,
                     snapshot: source.snapshot_id,
+                    staged: v2::staged_in_view(self.data, snapshot, source.snapshot_id)?,
                 },
             };
             self.sources.insert(

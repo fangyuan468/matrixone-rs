@@ -573,6 +573,14 @@ impl Engine {
                     "unsupported column service storage format",
                 ));
             }
+            // A V2 snapshot of row tables also uses v88. On an unmarked
+            // database, use the column namespace to distinguish the layouts.
+            let row_only_v88 = !column_candidate
+                && marker.is_none()
+                && version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+                && crate::storage::column_mvcc::gc_watermark(tx.column_read_snapshot())
+                    .map_err(storage)?
+                    .is_none();
             if service {
                 if column_candidate && (stored_version.is_some() || marker.is_some()) {
                     return Err(storage("new service database is not empty"));
@@ -585,36 +593,15 @@ impl Engine {
                     format.insert("column_service", 1).map_err(storage)?;
                 } else {
                     column_candidate = marker == Some(1)
-                        || matches!(
-                            version,
-                            crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
-                                | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
-                                | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
-                                | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
-                                | crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-                        );
-                }
-            }
-            // A V2 snapshot containing only row copies also requires v88.
-            // The legacy opener may accept that format only when there is no
-            // column-engine state that it would be unable to serve.
-            let row_only_v88 = !column_candidate
-                && !service
-                && version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION;
-            if row_only_v88 {
-                for kind in 1..=9 {
-                    if kind == 8 {
-                        continue;
-                    }
-                    let prefix = [1, kind];
-                    if tx
-                        .column_read_snapshot()
-                        .column_next_key(&prefix, &prefix)
-                        .map_err(storage)?
-                        .is_some()
-                    {
-                        return Err(Error::unsupported("unsupported column storage format"));
-                    }
+                        || !row_only_v88
+                            && matches!(
+                                version,
+                                crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
+                                    | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+                                    | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
+                                    | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
+                                    | crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+                            );
                 }
             }
             let maximum = if column_candidate || row_only_v88 {
