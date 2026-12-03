@@ -20,6 +20,9 @@ impl Budget {
     pub(crate) fn used(&self) -> usize {
         self.used.load(Ordering::SeqCst)
     }
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.used, &other.used)
+    }
     pub(crate) fn reserve(&self, bytes: usize) -> Result<Reservation> {
         self.used
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {

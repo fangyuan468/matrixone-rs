@@ -70,13 +70,17 @@ fn w4_p1a_bitmap_slice_and_composition() {
     assert!(flat.slice(129, 2).is_err());
     assert!(flat.slice(usize::MAX, 1).is_err());
     assert!(c.value(SlotId(1), 0).is_err());
-    c.select(SelectionVector::Indices(vec![128, 64, 63, 64, 1]))
+    c.select(SelectionVector::from_indices(&budget, &[128, 64, 63, 64, 1]).unwrap())
         .unwrap();
-    c.select(SelectionVector::Indices(vec![3, 0, 2])).unwrap();
+    c.select(SelectionVector::from_indices(&budget, &[3, 0, 2]).unwrap())
+        .unwrap();
     for (i, row) in [64, 128, 63].iter().enumerate() {
         assert_eq!(c.value(SlotId(0), i).unwrap().into_cell(), rows[*row][0]);
     }
-    assert!(c.select(SelectionVector::Indices(vec![3])).is_err());
+    assert!(
+        c.select(SelectionVector::from_indices(&budget, &[3]).unwrap())
+            .is_err()
+    );
     assert!(
         c.select(SelectionVector::Range {
             start: u32::MAX,
@@ -101,7 +105,7 @@ fn w4_p1a_dictionary_and_null() {
         DataChunk::new(
             vec![ChunkVector::Dict {
                 child: child.clone(),
-                indices: SelectionVector::Indices(vec![0, 1]),
+                indices: SelectionVector::from_indices(&budget, &[0, 1]).unwrap(),
             }],
             3,
             budget.clone()
@@ -112,7 +116,7 @@ fn w4_p1a_dictionary_and_null() {
         DataChunk::new(
             vec![ChunkVector::Dict {
                 child: child.clone(),
-                indices: SelectionVector::Indices(vec![0, 1, 3]),
+                indices: SelectionVector::from_indices(&budget, &[0, 1, 3]).unwrap(),
             }],
             3,
             budget.clone()
@@ -126,7 +130,7 @@ fn w4_p1a_dictionary_and_null() {
         vec![
             ChunkVector::Dict {
                 child,
-                indices: SelectionVector::Indices(vec![2, 1, 2]),
+                indices: SelectionVector::from_indices(&budget, &[2, 1, 2]).unwrap(),
             },
             ChunkVector::Const(scalar),
         ],
@@ -134,7 +138,7 @@ fn w4_p1a_dictionary_and_null() {
         budget.clone(),
     )
     .unwrap();
-    c.select(SelectionVector::Indices(vec![1, 2, 0, 1]))
+    c.select(SelectionVector::from_indices(&budget, &[1, 2, 0, 1]).unwrap())
         .unwrap();
     for (i, expected) in [Cell::Null, Cell::Int(3), Cell::Int(3), Cell::Null]
         .iter()
@@ -143,6 +147,49 @@ fn w4_p1a_dictionary_and_null() {
         assert_eq!(&c.value(SlotId(0), i).unwrap().into_cell(), expected);
         assert_eq!(c.value(SlotId(1), i).unwrap().into_cell(), Cell::Null);
     }
+}
+#[test]
+fn w4_p1a_dictionary_indices_budget() {
+    let budget = Budget::new(10_000);
+    let original = chunk(
+        &[vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]],
+        vec![Kind::Int],
+        &budget,
+    );
+    let ChunkVector::Flat(flat) = &original.columns()[0] else {
+        panic!()
+    };
+    let child = flat.clone();
+    drop(original);
+    let base = budget.used();
+    let full = budget.reserve(10_000 - base).unwrap();
+    assert!(SelectionVector::from_indices(&budget, &[2, 1, 2]).is_err());
+    assert_eq!(budget.used(), 10_000);
+    drop(full);
+    let other = Budget::new(100);
+    assert!(
+        DataChunk::new(
+            vec![ChunkVector::Dict {
+                child: child.clone(),
+                indices: SelectionVector::from_indices(&other, &[2, 1, 2]).unwrap(),
+            }],
+            3,
+            budget.clone()
+        )
+        .is_err()
+    );
+    assert_eq!(other.used(), 0);
+    let indices = SelectionVector::from_indices(&budget, &[2, 1, 2]).unwrap();
+    assert_eq!(budget.used(), base + 12);
+    let dictionary = DataChunk::new(
+        vec![ChunkVector::Dict { child, indices }],
+        3,
+        budget.clone(),
+    )
+    .unwrap();
+    assert_eq!(budget.used(), base + 12);
+    drop(dictionary);
+    assert_eq!(budget.used(), 0);
 }
 #[test]
 fn w4_p1a_empty_and_exact_values() {
@@ -164,7 +211,7 @@ fn w4_p1a_empty_and_exact_values() {
     .map(|(d, date)| vec![Cell::Decimal(d.into()), Cell::Date(date.into())])
     .collect();
     let mut c = chunk(&rows, vec![Kind::Decimal(38, 0), Kind::Date], &budget);
-    c.select(SelectionVector::Indices(vec![3, 1, 0, 2]))
+    c.select(SelectionVector::from_indices(&budget, &[3, 1, 0, 2]).unwrap())
         .unwrap();
     for (i, source) in [3, 1, 0, 2].iter().enumerate() {
         for (col, expected) in rows[*source].iter().enumerate() {
@@ -218,20 +265,34 @@ fn w4_p1a_selection_budget_peak_and_rollback() {
     c.select(SelectionVector::Range { start: 1, len: 1 })
         .unwrap();
     assert_eq!(budget.used(), 10_000);
-    assert_eq!(c.selected(), &SelectionVector::Range { start: 1, len: 1 });
-    assert!(c.select(SelectionVector::Indices(vec![0])).is_err());
-    assert_eq!(c.selected(), &SelectionVector::Range { start: 1, len: 1 });
+    assert!(matches!(
+        c.selected(),
+        SelectionVector::Range { start: 1, len: 1 }
+    ));
+    assert!(SelectionVector::from_indices(&budget, &[0]).is_err());
+    assert!(matches!(
+        c.selected(),
+        SelectionVector::Range { start: 1, len: 1 }
+    ));
     assert_eq!(c.value(SlotId(0), 0).unwrap().into_cell(), Cell::Int(2));
     assert_eq!(budget.used(), 10_000);
     drop(full);
-    c.select(SelectionVector::Indices(vec![0, 0])).unwrap();
+    c.select(SelectionVector::from_indices(&budget, &[0, 0]).unwrap())
+        .unwrap();
     assert_eq!(budget.used(), base + 8);
     let almost_full = budget.reserve(10_000 - budget.used() - 7).unwrap();
-    assert!(c.select(SelectionVector::Indices(vec![1, 0])).is_err());
+    assert!(
+        c.select(SelectionVector::Range { start: 0, len: 2 })
+            .is_err()
+    );
     assert_eq!(budget.used(), 9_993);
-    assert_eq!(c.selected(), &SelectionVector::Indices(vec![1, 1]));
+    assert_eq!(
+        (c.selected().get(0).unwrap(), c.selected().get(1).unwrap()),
+        (1, 1)
+    );
     drop(almost_full);
-    c.select(SelectionVector::Indices(vec![1])).unwrap();
+    c.select(SelectionVector::from_indices(&budget, &[1]).unwrap())
+        .unwrap();
     assert_eq!(budget.used(), base + 4);
     drop(c);
     assert_eq!(budget.used(), 0);
@@ -249,7 +310,7 @@ fn w4_p1a_budget_overflow_and_concurrency() {
 
     let budget = Budget::new(28);
     let barrier = Arc::new(Barrier::new(9));
-    std::thread::scope(|scope| {
+    let (observed, successes) = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 let budget = budget.clone();
@@ -263,17 +324,17 @@ fn w4_p1a_budget_overflow_and_concurrency() {
             })
             .collect();
         barrier.wait();
-        assert_eq!(budget.used(), 28);
+        let observed = budget.used();
         barrier.wait();
-        assert_eq!(
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap())
-                .filter(|ok| *ok)
-                .count(),
-            4
-        );
+        let successes = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|ok| *ok)
+            .count();
+        (observed, successes)
     });
+    assert_eq!(observed, 28);
+    assert_eq!(successes, 4);
     assert_eq!(budget.used(), 0);
 }
 

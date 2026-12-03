@@ -44,7 +44,7 @@
 - 所有真实输入都从现有 `Session::with_view_epoch` 选定的一份语句 `View` 绑定和授权。RR/SI 复用事务快照，RC 按会话现有规则刷新，写事务读自身私有版本，临时表沿用会话遮蔽与现有目录权限。历史读、锁定读、DML、结果保存等按现有契约和准入处理，保持 query ID、会话显示时区及 statement cleanup。P1 先启用符合已审条件的普通只读计划，显式事务中未覆盖的候选在同一视图走旧路径。
 - 列存继续解释同一 RocksDB snapshot 上的目录根、版本水位、RowID、覆盖、墓碑和私有写集。列裁剪必须对该视图安全，私有覆盖时不允许仅凭 base metadata 丢行。存储出具带租约的 morsel 和已验证 buffer，执行器只消费类型化可见行。若视图/iterator 无法经编译器和 owner 契约证明可并发借用，协调者在同一视图解码，交付有界的 owned chunk，或该视图按准入走旧路。不得另开读快照换取并行、绕过回收保护或给原生句柄强加 Send/Sync。
 - 单点路由拟为 `MORS_EXEC_ENGINE=legacy|auto|vector`，P1 默认 legacy。auto 对已鉴权并安全绑定、算子/类型/资源模式都受支持的完整计划选新路，其余完整走旧路。P1 逐叶复用角色权限与系统关系可见性，并验证派生表和 CTE 中的真实来源。持久视图与角色重写由现有路径执行。vector 为验收严格模式，对正式测试明确要求新路的语句报出不可用原因。会话控制、PREPARE 元数据和其余 SQL 正常分派。正式混合 22Q 用 auto 并校验每题的实际 route，严格测试用 vector。开关在服务启动时固定，语句执行中保持路线。能力不足的分流发生在执行和输出前，绑定、权限、取消、语义、I/O 或普通资源错误直接传播。执行开始后的内部预算压力由所选算子的 spill/错误契约处理，避免重扫和部分输出重放。
-- 每一类迁移依据语义覆盖、资源测试和上线回退记录清除旧快路径及调用者，保留适用于其他查询的路径。回退操作通过启动配置选择 legacy。证据门禁见 [实施蓝图](implementation-plan.md#p1-放行三张实测表)。
+- 每一类迁移依据语义覆盖、资源测试和上线回退记录清除旧快路径及调用者，保留适用于其他查询的路径。回退操作通过启动配置选择 legacy。P1 放行须提供三张实测门禁表：表 1 Q6 每扫描字节 CPU（ns/B）与解码占比；表 2 Q9 逐 JOIN 基数与 Build 峰值内存；表 3 Q15 CTE 单次物化计数与多消费者分账。
 
 [语句授权入口](/Users/fangyuan/code/matrixone-rs/crates/kernel/src/engine.rs:2107) [View 生命周期](/Users/fangyuan/code/matrixone-rs/crates/kernel/src/engine.rs:3029) [RC 刷新](/Users/fangyuan/code/matrixone-rs/crates/kernel/src/engine.rs:3101) [列快照](/Users/fangyuan/code/matrixone-rs/crates/kernel/src/storage/column_engine/mvcc.rs:90) [ADR 0178](/Users/fangyuan/code/matrixone-rs/docs/adr/0178-rocksdb-column-engine.md:1)
 

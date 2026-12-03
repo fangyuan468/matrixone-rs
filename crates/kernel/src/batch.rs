@@ -2117,23 +2117,44 @@ pub(crate) fn telemetry_query_id() -> String {
 pub(crate) struct SlotId(pub(crate) u16);
 
 #[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SelectionVector {
     Range { start: u32, len: u32 },
-    Indices(Vec<u32>),
+    Indices(ChargedIndices),
+}
+#[cfg(test)]
+pub(crate) struct ChargedIndices {
+    rows: Vec<u32>,
+    ticket: lease::Reservation,
 }
 #[cfg(test)]
 impl SelectionVector {
+    pub(crate) fn from_indices(budget: &lease::Budget, rows: &[u32]) -> Result<Self> {
+        let bytes = rows
+            .len()
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or_else(|| bad("selection too large"))?;
+        let ticket = budget.reserve(bytes)?;
+        Ok(Self::Indices(ChargedIndices {
+            rows: rows.to_vec(),
+            ticket,
+        }))
+    }
+    fn belongs_to(&self, budget: &lease::Budget) -> bool {
+        match self {
+            Self::Range { .. } => true,
+            Self::Indices(v) => v.ticket.budget().same_as(budget),
+        }
+    }
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Range { len, .. } => *len as usize,
-            Self::Indices(v) => v.len(),
+            Self::Indices(v) => v.rows.len(),
         }
     }
     fn validate(&self, domain: u32) -> Result<()> {
         let valid = match self {
             Self::Range { start, len } => start.checked_add(*len).is_some_and(|end| end <= domain),
-            Self::Indices(v) => v.iter().all(|i| *i < domain),
+            Self::Indices(v) => v.rows.iter().all(|i| *i < domain),
         };
         if valid {
             Ok(())
@@ -2147,6 +2168,7 @@ impl SelectionVector {
                 .checked_add(row as u32)
                 .ok_or_else(|| bad("invalid selection row")),
             Self::Indices(v) => v
+                .rows
                 .get(row)
                 .copied()
                 .ok_or_else(|| bad("invalid selection row")),
@@ -2212,7 +2234,6 @@ pub(crate) struct DataChunk {
     physical_len: u32,
     selected: SelectionVector,
     budget: lease::Budget,
-    selection_ticket: Option<lease::Reservation>,
 }
 #[cfg(test)]
 impl DataChunk {
@@ -2227,6 +2248,9 @@ impl DataChunk {
                     return Err(bad("invalid column length"));
                 }
                 ChunkVector::Dict { child, indices } => {
+                    if !indices.belongs_to(&budget) {
+                        return Err(bad("dictionary budget mismatch"));
+                    }
                     if indices.len() != physical_len as usize {
                         return Err(bad("invalid dictionary length"));
                     }
@@ -2245,7 +2269,6 @@ impl DataChunk {
                 len: physical_len,
             },
             budget,
-            selection_ticket: None,
         })
     }
     pub(crate) fn physical_len(&self) -> u32 {
@@ -2267,6 +2290,9 @@ impl DataChunk {
         Self::new(columns, physical_len, budget)
     }
     pub(crate) fn select(&mut self, rows: SelectionVector) -> Result<()> {
+        if !rows.belongs_to(&self.budget) {
+            return Err(bad("selection budget mismatch"));
+        }
         rows.validate(u32::try_from(self.selected.len()).map_err(|_| bad("selection too large"))?)?;
         if let (SelectionVector::Range { start: base, .. }, SelectionVector::Range { start, len }) =
             (&self.selected, &rows)
@@ -2286,8 +2312,10 @@ impl DataChunk {
         for i in 0..rows.len() {
             indices.push(self.selected.get(rows.get(i)? as usize)?);
         }
-        self.selected = SelectionVector::Indices(indices);
-        self.selection_ticket = Some(ticket);
+        self.selected = SelectionVector::Indices(ChargedIndices {
+            rows: indices,
+            ticket,
+        });
         Ok(())
     }
     pub(crate) fn value(&self, column: SlotId, row: usize) -> Result<BatchValue<'_>> {
