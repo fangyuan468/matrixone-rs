@@ -1225,6 +1225,10 @@ fn scan_rows_impl(
                     if !emit(batch, &identities)? {
                         return Ok(trace);
                     }
+                    check_cancel(cancel)?;
+                    if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+                        return Ok(trace);
+                    }
                     identities.clear();
                     batch_used = 0;
                     batch = DataBatch::new_empty(schema, Some(projection))?;
@@ -1277,13 +1281,23 @@ fn scan_rows_impl(
                 if !emit(batch, &identities)? {
                     return Ok(trace);
                 }
+                check_cancel(cancel)?;
+                if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+                    return Ok(trace);
+                }
                 identities.clear();
                 batch_used = 0;
                 batch = DataBatch::new_empty(schema, Some(projection))?;
             }
         }
-        if batch.rows() != 0 && !emit(batch, &identities)? {
-            return Ok(trace);
+        if batch.rows() != 0 {
+            if !emit(batch, &identities)? {
+                return Ok(trace);
+            }
+            check_cancel(cancel)?;
+            if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+                return Ok(trace);
+            }
         }
     }
     if single_block.is_some() {
@@ -1384,13 +1398,23 @@ fn scan_rows_impl(
             if !emit(batch, &identities)? {
                 return Ok(trace);
             }
+            check_cancel(cancel)?;
+            if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+                return Ok(trace);
+            }
             identities.clear();
             batch_used = 0;
             batch = DataBatch::new_empty(schema, Some(projection))?;
         }
     }
-    if batch.rows() != 0 && !emit(batch, &identities)? {
-        return Ok(trace);
+    if batch.rows() != 0 {
+        if !emit(batch, &identities)? {
+            return Ok(trace);
+        }
+        check_cancel(cancel)?;
+        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            return Ok(trace);
+        }
     }
     let mut batch = DataBatch::new_empty(schema, Some(projection))?;
     identities.clear();
@@ -1466,6 +1490,10 @@ fn scan_rows_impl(
             if !emit(batch, &identities)? {
                 return Ok(trace);
             }
+            check_cancel(cancel)?;
+            if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+                return Ok(trace);
+            }
             identities.clear();
             batch_used = 0;
             batch = DataBatch::new_empty(schema, Some(projection))?;
@@ -1478,6 +1506,7 @@ fn scan_rows_impl(
             return Ok(trace);
         }
     }
+    check_cancel(cancel)?;
     Ok(trace)
 }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-03 — 列存历史扫描 R4 终审收口
+
+- Fixed：`scan_rows_impl` 的冷行、热行与冻结私有行全部批次回调（含满批与尾批）后均检查 `cancel` 与 `stop`；`has_older_pin_for_version` 返回 `PositionBeforeNeed` 区分普通保留根与无冻结目录遗留命名根，普通 PITR 根在 `< v88` 写 `0x0c` 时仍升级至 v88，仅遗留命名根豁免。
+- Validation：列存定向单测 166/166、严格 Clippy、代码盘点和 `git diff --check`；合入 `main` 前跑宿主机完整 `make check`。
+- Limitations：不提升持久性或兼容性声明；同块合法错槽位复核留待后续独立切片。
+
 ### 2026-12-03 — 列存历史扫描复审收口
 
 - Fixed：位置解码和冷对象目录缓存未命中分配纳入历史扫描预算；批次回调后检查取消与停止；旧格式前像写入避免逐行全库枚举。

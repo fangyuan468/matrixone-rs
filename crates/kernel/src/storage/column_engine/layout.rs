@@ -319,9 +319,11 @@ fn stage_position_move(
     previous: Position,
     next: Position,
 ) -> Result<()> {
-    if catalog::has_older_pin_for_version(tx, tenant, table, begin_seq, next_gen)? {
+    if let catalog::PositionBeforeNeed::Required { legacy_named_root } =
+        catalog::has_older_pin_for_version(tx, tenant, table, begin_seq, next_gen)?
+    {
         let key = format::position_before_key(tenant, table, row_id, begin_seq, next_gen);
-        catalog::put_position_before(tx, key, previous)?;
+        catalog::put_position_before(tx, key, previous, legacy_named_root)?;
     }
     tx.column_put(
         format::row_position_key(tenant, table, row_id, begin_seq),

@@ -2912,13 +2912,19 @@ fn lock_retention(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<Rete
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PositionBeforeNeed {
+    None,
+    Required { legacy_named_root: bool },
+}
+
 pub(crate) fn has_older_pin_for_version(
     tx: &WriteTransaction,
     tenant: u64,
     table: u64,
     begin_seq: u64,
     next_gen: u64,
-) -> Result<bool> {
+) -> Result<PositionBeforeNeed> {
     let retention = lock_retention(tx, tenant, table)?;
     let count = retention
         .roots
@@ -2926,7 +2932,9 @@ pub(crate) fn has_older_pin_for_version(
         .filter(|root| root.kind == RootKind::NamedSnapshot)
         .count();
     if count > retention.named.len() {
-        return Ok(true);
+        return Ok(PositionBeforeNeed::Required {
+            legacy_named_root: true,
+        });
     }
     if count != retention.named.len()
         || retention.named.iter().any(|(id, root)| {
@@ -2941,30 +2949,34 @@ pub(crate) fn has_older_pin_for_version(
     {
         return Err(invalid("unmatched named snapshot root"));
     }
-    Ok(retention
+    let needed = retention
         .roots
         .values()
         .any(|root| root.kind != RootKind::NamedSnapshot)
         || retention
             .named
             .values()
-            .any(|root| root.read_seq >= begin_seq && root.pinned.generation < next_gen))
+            .any(|root| root.read_seq >= begin_seq && root.pinned.generation < next_gen);
+    Ok(if needed {
+        PositionBeforeNeed::Required {
+            legacy_named_root: false,
+        }
+    } else {
+        PositionBeforeNeed::None
+    })
 }
 
 pub(crate) fn put_position_before(
     tx: &WriteTransaction,
     key: Vec<u8>,
     position: Position,
+    legacy_named_root: bool,
 ) -> Result<()> {
     let encoded = encode_position_before(&key, position)?;
     if tx.column_lock(&key)?.is_some_and(|old| old != encoded) {
         return Err(invalid("position before already differs"));
     }
-    let version = tx
-        .open_table(crate::storage::FORMAT)?
-        .get("version")?
-        .map_or(1, |v| v.value());
-    if version >= NAMED_SNAPSHOT_FORMAT_VERSION {
+    if !legacy_named_root {
         upgrade_snapshot_format(tx)?;
     }
     tx.column_put(key, encoded)
