@@ -3,6 +3,8 @@
 </div>
 
 <p align="center">
+  <a href="#docker-快速开始">Docker 快速开始</a> ·
+  <a href="#与-matrixone-429-对比">与 MO 对比</a> ·
   <a href="#本地构建">本地构建</a> ·
   <a href="docs/compatibility.md">兼容矩阵</a> ·
   <a href="docs/architecture.md">架构设计</a> ·
@@ -18,6 +20,90 @@
 已有精确向量、事务性 IVFFlat、有限的持久全文倒排、命名快照和本地发布订阅。RocksDB 候选还接入了空表分段文本导入、表级时间点恢复和同库直接父子分支合并。能力范围、验证证据和替换门禁见[兼容矩阵](docs/compatibility.md)。完整功能、性能和迁移验收仍待完成。
 
 本分支标准服务新建库启用受限列布局候选；现有旧库仍使用原行布局。候选仅覆盖单整型主键表的自动提交 INSERT VALUES、扫描和点查等有限路径，其他 SQL 和完整持久化尚未验收。目标布局在同一 RocksDB 库中保存热行、权威列块、目录和索引，进展见 [ADR 0178](docs/adr/0178-rocksdb-column-engine.md#实现与验证状态)。
+
+## Docker 快速开始
+
+需要 Docker Engine 和 Docker Compose 插件，以及该私有仓库的 GitHub 访问权限。在仓库根目录运行 Compose。下列密码值是占位符，运行前用本地试用密码替换。
+
+```sh
+git clone https://github.com/fangyuan468/matrixone-rs.git
+cd matrixone-rs
+export MORS_PASSWORD='<your-local-development-password>'
+export MORS_REVISION="$(git rev-parse HEAD)"
+docker compose -f deploy/docker-compose.yaml up -d --build --wait
+docker compose -f deploy/docker-compose.yaml ps
+docker compose -f deploy/docker-compose.yaml exec -T mo \
+  mors ping --listen 127.0.0.1:6001 --user root
+```
+
+用宿主机上的 MySQL 8 客户端连接。密码由客户端交互读取。
+
+```sh
+mysql --ssl-mode=DISABLED -h 127.0.0.1 -P 16001 -u root -p default
+```
+
+```sql
+SELECT 1;
+CREATE TABLE quickstart (id INT PRIMARY KEY, label VARCHAR(32));
+INSERT INTO quickstart VALUES (1, 'matrixone-rs');
+SELECT * FROM quickstart;
+```
+
+默认容器为 `mors-mo`，宿主只发布 `127.0.0.1:16001`。同一 Docker 网络 `mors-moi` 上的客户端使用 `mo:6001`。服务使用独立命名卷 `mors-mo-data`，空卷首次启动时初始化认证和存储。用 `docker compose -f deploy/docker-compose.yaml down` 停止服务，卷会保留。重启需使用卷中已有的用户名和密码。若宿主端口已用，启动前设置 `MO_HOST_PORT`。当前连接无 TLS，试用时保留 loopback 绑定或使用隔离容器网络。 [容器配置及 Colima 转发说明](docs/container-replacement.md)
+
+### 单独构建和使用镜像
+
+从干净的 Git 检出构建。多阶段 Dockerfile 在容器中编译 Go 网关和 Rust/RocksDB 内核，输出可运行的 Linux 镜像。构建参数写入源代码提交标签，运行阶段以 UID/GID 10001 启动。
+
+```sh
+export MORS_REVISION="$(git rev-parse HEAD)"
+export MATRIXONE_IMAGE="mors:$(git rev-parse --short HEAD)"
+docker build -f deploy/Dockerfile \
+  --build-arg MORS_REVISION="$MORS_REVISION" \
+  -t "$MATRIXONE_IMAGE" .
+docker image inspect "$MATRIXONE_IMAGE" \
+  --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
+docker run --rm "$MATRIXONE_IMAGE" version
+```
+
+启动已构建的本地镜像时，沿用上一节的 `MORS_PASSWORD`、端口、网络和卷。Compose 通过 `MATRIXONE_IMAGE` 选择镜像。
+
+```sh
+docker compose -f deploy/docker-compose.yaml up -d --no-build --pull never --wait
+```
+
+MOI 开发试用建议连接独立空库，先走真实工作流、知识库和租户路径。Matrixflow 的 Compose override 用于独立开发环境的服务切换。应用前校验完整合并配置，核对隔离卷和 MOI 的连接设置。现有 MO 文件卷与 Rust 的存储格式不同，迁移需走逻辑导入并校验数据。 [Compose override](deploy/matrixflow-mo.override.yaml) · [Matrixflow 接入步骤](docs/container-replacement.md#3-matrixflow-compose-替换)
+
+## 与 MatrixOne 4.2.9 对比
+
+本组数据采集于 2026-12-04。对照为官方 Linux ARM64 镜像 `matrixorigin/matrixone:4.2.9`，候选为 MatrixOne-RS `7da3965`。候选数据只对应该提交。两者在同一台 Apple M5 的 Colima VM 串行测试，各限 2 vCPU、4 GiB，使用独立数据卷。MO 使用 quickstart 配置，Rust 容器设置 `MORS_EXEC_ENGINE=auto` 和 `MORS_PARALLEL_WORKERS=2`。上面的快速开始沿用默认执行模式 `legacy`。宿主存在其他负载。 [候选源码](https://github.com/fangyuan468/matrixone-rs/commit/7da39654e60820c820284d7cab01327b19ec275a)
+
+| 维度 | 官方 MO 4.2.9 | MatrixOne-RS `7da3965` |
+|---|---|---|
+| MySQL、SQL 和事务 | MOI 现役协议和行为基准 | 支持常用 MySQL 协议、SQL 和 RC/RR 子集，使用 RocksDB 同步 WAL。全进程连接上限 64，当前无 TLS |
+| MOI 工作流 | 现役产品基准 | 五条代表 SQL 的行值和列名一致。真实产品的事务、重试和连接池容量需同版验证 |
+| 全文、向量与权限 | MOI 使用中文全文、向量索引、索引目录、租户权限和发布订阅 | 支持 ngram、持久 IVFFlat、权限和本地发布订阅的部分路径。知识库、共享及多租户隔离需从 MOI 实际入口验收 |
+| 恢复与部署 | 支持分布式服务拓扑和运维能力 | 单进程部署，支持命名快照和有限的表级恢复。缺少分布式故障切换；现役切换还需同版恢复、逻辑迁移和回退演练 |
+
+| 同机实测 | 官方 MO 4.2.9 | MatrixOne-RS `7da3965` |
+|---|---:|---:|
+| TPC-H SF1 八表、22 题，结果正确 | 22/22 | 21/22，Q11 在 MySQL 鉴权阶段断连 |
+| 共同正确的 21 题耗时加总 | 16.829 s | 229.321 s（MO 的 13.63 倍） |
+| SF1 单题 Q6 | 170 ms | 4,509 ms |
+| 十万行、50 并发点查 | 122 QPS | 147 QPS |
+| 十万行、混合负载中的 20 并发点查 | 58 QPS | 86 QPS |
+| 同场景的 20 并发删除插入 | 5 TPS | 10 TPS |
+| 同场景的 20 并发更新 | 7 QPS，平均 2.68 s | 1 QPS，平均 15.80 s |
+| SF1 容器峰值内存 | 3,428.1 MiB | 2,493.3 MiB（低 27%） |
+| SF1 数据卷 | 1,254.8 MiB | 751.5 MiB（小 40%） |
+| SF1 累计 CPU 耗时 | 31.4 s | 246.9 s |
+| 十万行 OLTP 混合负载容器峰值内存 | 1,500.1 MiB | 134.0 MiB |
+| 十万行 OLTP 混合负载结束时数据卷 | 142.2 MiB | 29.3 MiB |
+| Linux ARM64 镜像本地大小 | 249.9 MiB | 82.0 MiB |
+
+SF1 共 8,661,245 行，按冻结预期逐题校验。峰值内存包括文件缓存并从容器启动累计。百万行 OLTP 未完成配对，本组缩至十万行，两端十表有序读回哈希全部一致。混合负载各组分批建连起跑，两端点查和混合组按客户端口径均为零错误。单轮结果未提供请求级 p95/p99 或 MOI 生产容量预测。候选的 Q6 冷块双扫描已通过定向测试，此次性能轮没有逐块轨迹，无法单独量化双扫描收益。
+
+**使用建议。** MatrixOne-RS 可用于隔离空库试用。现役 MOI 建议继续使用 MO 4.2.9。GA 仍需通过当前交付版本的完整门禁、真实 MOI 验收及迁移和回退演练。 [能力范围及替换门禁](docs/compatibility.md)
 
 ## 设计入口
 
@@ -66,11 +152,11 @@ Rust：SQL → 绑定/优化 → 执行 → 事务/MVCC → 存储/恢复
 SQLite 和 USearch 仅可选组件实验，需要 C/C++ 编译工具链。
 
 ```sh
-make check
+make build
 ./bin/mors version
 ```
 
-`version` 报告当前构建的内核版本、ABI 和能力位。能力位的范围见[原生接口](docs/native-api.md)。
+`version` 报告当前构建的内核版本、ABI 和能力位。运行 `make check` 可执行完整开发检查。 [原生接口](docs/native-api.md)
 
 启动独立本地服务（不要使用 MO 数据目录或占用现有 6001 端口）：
 
