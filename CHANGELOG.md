@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-04 — README 同机对比复测
+
+- Changed：用 `main` 的 `c101e25` 对照官方 MatrixOne 4.2.9，刷新 README 的 TPC-H SF1、十万行 OLTP、资源占用及 MOI 代表 SQL 结果。
+- Validation：复用同源码 Linux ARM64 镜像，两端 SF1 22/22、Q11 独立复跑各 3/3，十万行 OLTP 的初始数据哈希一致且客户端零错误，五条 MOI 代表 SQL 结果一致。
+- Limitations：上次 Q11 断连本轮未复现，原因尚未确认。两轮吞吐波动明显，真实 MOI 工作负载、迁移与回退仍需验收。
+
 ### 2026-12-04 — README 对比与容器使用
 
 - Changed：README 增加 MatrixOne 4.2.9 与候选 `7da3965` 的功能、性能和资源对比，以及 Docker Compose 快速开始、独立镜像构建和 MOI 空库试用入口。
