@@ -36,6 +36,11 @@ impl CpuPool {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn active_for_test(&self) -> usize {
+        *self.active.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
     fn acquire(&self, cancel: &AtomicBool) -> Result<CpuPermit<'_>> {
         let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
         loop {
@@ -56,6 +61,10 @@ impl CpuPool {
         self.available.notify_all();
     }
 
+    pub(super) fn has_idle_worker(&self) -> bool {
+        self.limit >= 2 && !self.worker.load(Ordering::Acquire)
+    }
+
     pub(super) fn run_ready<I: Send, O: Send, T>(
         &self,
         cancel: &AtomicBool,
@@ -68,36 +77,11 @@ impl CpuPool {
             cancel,
             permit: Some(self.acquire(cancel)?),
         };
-        if !parallel || self.limit < 2 || self.worker.swap(true, Ordering::AcqRel) {
-            return produce(&mut coordinator, None);
+        if parallel {
+            coordinator.with_worker(|input, _| run(input), produce)
+        } else {
+            produce(&mut coordinator, None)
         }
-        let _worker = WorkerSlot(&self.worker);
-        std::thread::scope(|scope| {
-            let (supply, next) = sync_channel(1);
-            let (complete, results) = sync_channel(1);
-            let task = std::thread::Builder::new()
-                .name("mors-morsel".into())
-                .spawn_scoped(scope, move || {
-                    while let Ok(input) = next.recv() {
-                        let result = self.acquire(cancel).and_then(|_permit| run(input));
-                        if complete.send(result).is_err() || check_cancel(cancel).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .map_err(storage)?;
-            let result = produce(
-                &mut coordinator,
-                Some(Worker {
-                    supply,
-                    results,
-                    pending: false,
-                }),
-            );
-            drop(coordinator);
-            task.join().map_err(|_| storage("morsel worker panicked"))?;
-            result
-        })
     }
 }
 
@@ -136,12 +120,73 @@ pub(super) struct Worker<I, O> {
 }
 
 impl Coordinator<'_> {
-    pub(super) fn without_cpu(&mut self, read: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+    pub(super) fn with_worker<I: Send, O: Send, T>(
+        &mut self,
+        mut run: impl FnMut(I, &mut Coordinator<'_>) -> Result<O> + Send,
+        produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
+    ) -> Result<T> {
+        let (pool, cancel) = (self.pool, self.cancel);
+        if pool.limit < 2 || pool.worker.swap(true, Ordering::AcqRel) {
+            return produce(self, None);
+        }
+        let _worker = WorkerSlot(&pool.worker);
+        std::thread::scope(|scope| {
+            let (supply, next) = sync_channel(1);
+            let (complete, results) = sync_channel(1);
+            let task = std::thread::Builder::new()
+                .name("mors-morsel".into())
+                .spawn_scoped(scope, move || {
+                    while let Ok(input) = next.recv() {
+                        let result = pool.acquire(cancel).and_then(|permit| {
+                            run(
+                                input,
+                                &mut Coordinator {
+                                    pool,
+                                    cancel,
+                                    permit: Some(permit),
+                                },
+                            )
+                        });
+                        if complete.send(result).is_err() || check_cancel(cancel).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(storage)?;
+            let result = produce(
+                self,
+                Some(Worker {
+                    supply,
+                    results,
+                    pending: false,
+                }),
+            );
+            // A stopped producer may leave a read in flight. Let it reacquire
+            // CPU and release its snapshot borrow before returning.
+            drop(self.permit.take());
+            task.join().map_err(|_| storage("morsel worker panicked"))?;
+            result
+        })
+    }
+
+    pub(super) fn receive<T>(&mut self, receiver: &Receiver<T>) -> Result<Option<T>> {
+        drop(self.permit.take());
+        let item = receiver.recv().ok();
+        check_cancel(self.cancel)?;
+        self.permit = Some(self.pool.acquire(self.cancel)?);
+        Ok(item)
+    }
+
+    pub(super) fn pause<T>(&mut self, wait: impl FnOnce() -> Result<T>) -> Result<T> {
         check_cancel(self.cancel)?;
         drop(self.permit.take());
-        read()?;
+        let result = wait()?;
         self.permit = Some(self.pool.acquire(self.cancel)?);
-        Ok(())
+        Ok(result)
+    }
+
+    pub(super) fn without_cpu(&mut self, read: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+        self.pause(read)
     }
 }
 

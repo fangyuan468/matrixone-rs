@@ -1,4 +1,147 @@
 use super::*;
+use crate::join::diagnostic::TestCommandOutput;
+
+#[test]
+fn w4_p1f2_real_legacy_retry_and_spill_events() {
+    for (test, expected_path) in [
+        ("bounded_inner_build_retries_and_then_spills", "row_spill"),
+        (
+            "grouped_integer_join_selects_column_spill_before_second_leaf",
+            "column_spill",
+        ),
+        (
+            "legacy_retry_then_filtered_primary_fallback",
+            "primary_lookup",
+        ),
+    ] {
+        let temp = std::env::temp_dir().join(format!("mors-p1f2-{}-{test}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("join::cascade_tests::{test}"),
+                "--nocapture",
+            ])
+            .env_remove("MORS_BATCH_TELEMETRY")
+            .env_remove("MORS_JOIN_DIAG")
+            .env("MORS_JOIN_EVENTS", "1")
+            .env("TMPDIR", &temp)
+            .join_test_output()
+            .unwrap();
+        std::fs::remove_dir_all(temp).unwrap();
+        assert!(
+            output.status.success(),
+            "{test}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+            eprintln!("{stderr}");
+        }
+        let events: Vec<serde_json::Value> = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("mors_join_event "))
+            .map(|line| serde_json::from_str(line.split(" event_seq=").next().unwrap()).unwrap())
+            .collect();
+        let observed = events
+            .iter()
+            .find(|event| event["path"] == expected_path)
+            .unwrap_or_else(|| panic!("missing {expected_path} in {test}"));
+        assert!(observed["statement_id"].is_string());
+        if expected_path == "primary_lookup" {
+            assert_eq!(observed["primary_retry"], true);
+            assert!(observed["parent_build_attempt"].is_number());
+            assert_eq!(observed["retry_from"], observed["parent_invocation"]);
+            assert!(events.iter().any(|parent| {
+                parent["record_type"] == "invocation"
+                    && parent["invocation"] == observed["parent_invocation"]
+                    && parent["node"] == observed["node"]
+                    && parent["statement_id"] == observed["statement_id"]
+                    && parent["delivery_accounting"] == "delegated_to_retry"
+            }));
+        } else {
+            assert_eq!(observed["status"], "complete");
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["record_type"] == "join_partition"
+                        && event["invocation"] == observed["invocation"]
+                        && event["partition"].is_number()
+                        && event["status"] == "complete")
+            );
+            assert!(events.iter().any(|event| event["record_type"] == "spill_io"
+                && event["invocation"] == observed["invocation"]
+                && event["complete_frames"].as_u64().unwrap_or(0) > 0));
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["record_type"] == "allocation_lifecycle"
+                        && event["invocation"] == observed["invocation"]
+                        && event["partition"].is_number()
+                        && event["start_ns"].as_u64().unwrap()
+                            <= event["complete_ns"].as_u64().unwrap()
+                        && event["complete_ns"].as_u64().unwrap()
+                            <= event["release_ns"].as_u64().unwrap())
+            );
+            if expected_path == "row_spill" {
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["record_type"] == "join_partition"
+                            && event["invocation"] == observed["invocation"]
+                            && event["partition"].is_number()
+                            && event["status"] == "complete"
+                            && event["build_input_rows"].as_u64().unwrap_or(0) > 0)
+                );
+                for attempt in [1, 2] {
+                    assert!(
+                        events
+                            .iter()
+                            .any(|event| event["record_type"] == "source_execution"
+                                && event["parent_invocation"] == observed["invocation"]
+                                && event["parent_build_attempt"] == attempt
+                                && event["delivered_rows"].as_u64().unwrap_or(0) > 0)
+                    );
+                }
+            }
+            assert!(observed["spill_write_frame_bytes"].as_u64().unwrap() > 0);
+            assert!(observed["spill_read_frame_bytes"].as_u64().unwrap() > 0);
+            let partitions: Vec<_> = events
+                .iter()
+                .filter(|event| {
+                    event["record_type"] == "join_partition"
+                        && event["statement_id"] == observed["statement_id"]
+                        && event["route"] == observed["route"]
+                        && event["node"] == observed["node"]
+                        && event["invocation"] == observed["invocation"]
+                        && event["active_build_attempt"] == observed["active_build_attempt"]
+                        && event["left_frame_bytes"].is_number()
+                })
+                .collect();
+            assert_eq!(
+                partitions.len() as u64,
+                observed["partition_count"].as_u64().unwrap()
+            );
+            assert!(
+                partitions
+                    .iter()
+                    .any(|p| p["left_frame_bytes"].as_u64().unwrap() > 0)
+            );
+            let mut indices: Vec<_> = partitions
+                .iter()
+                .map(|p| p["partition"].as_u64().unwrap())
+                .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            assert_eq!(indices.len(), partitions.len());
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["record_type"] == "build_attempt" && event["attempt"] == 2)
+            );
+        }
+    }
+}
 
 #[test]
 fn grouped_integer_join_selects_column_spill_before_second_leaf() {

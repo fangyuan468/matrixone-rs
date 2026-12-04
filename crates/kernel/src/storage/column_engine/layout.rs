@@ -2232,6 +2232,7 @@ pub(crate) fn position(
     }
     Err(invalid("missing row position"))
 }
+#[cfg(test)]
 pub(crate) fn hot_row(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2239,10 +2240,31 @@ pub(crate) fn hot_row(
     row: u64,
     seq: u64,
 ) -> Result<HotRow> {
+    hot_row_with_bytes(view, tenant, table, row, seq).map(|(row, _)| row)
+}
+
+pub(crate) fn hot_row_with_bytes(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row: u64,
+    seq: u64,
+) -> Result<(HotRow, usize)> {
+    hot_row_with_bytes_observed(view, tenant, table, row, seq, None)
+}
+
+pub(crate) fn hot_row_with_bytes_observed(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row: u64,
+    seq: u64,
+    observed: Option<&std::cell::Cell<u64>>,
+) -> Result<(HotRow, usize)> {
     let Position::Hot { key } = position(view, tenant, table, row, seq)? else {
         return Err(invalid("row version is not hot"));
     };
-    read_hot_key(view, tenant, table, row, seq, key, usize::MAX).map(|(row, _)| row)
+    read_hot_key_observed(view, tenant, table, row, seq, key, usize::MAX, 1, observed)
 }
 
 /// Check one staged, unchanged-key update against its statement snapshot.
@@ -2313,6 +2335,21 @@ fn read_hot_key_with_expansion(
     budget: usize,
     expansion: usize,
 ) -> Result<(HotRow, usize)> {
+    read_hot_key_observed(view, tenant, table, row, seq, key, budget, expansion, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_hot_key_observed(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row: u64,
+    seq: u64,
+    key: Vec<u8>,
+    budget: usize,
+    expansion: usize,
+    observed: Option<&std::cell::Cell<u64>>,
+) -> Result<(HotRow, usize)> {
     // Historical scans hold the decoded logical key while Rocks constructs its
     // physical namespace key. Reserve that allocation before entering Rocks.
     let budget = if expansion > 1 {
@@ -2344,6 +2381,9 @@ fn read_hot_key_with_expansion(
             }
         })?
         .ok_or_else(|| invalid("missing hot row"))?;
+    if let Some(observed) = observed {
+        observed.set(observed.get().saturating_add(bytes.len() as u64));
+    }
     let hot = decode_hot(&bytes)?;
     if hot.row_id != row
         || hot.begin_seq != seq
@@ -2521,6 +2561,10 @@ pub(crate) fn scan_block_coverage(
     Ok((entries, ticket))
 }
 
+#[cfg(test)]
+pub(crate) static FAIL_HOT_BUDGET_ONCE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Stream live hot rows from the same snapshot, using the layout owner's
 /// index/legacy visibility and identity rules. The codec input is pinned and
 /// the complete decoded row is reserved before it is materialized.
@@ -2533,9 +2577,10 @@ pub(crate) fn visit_hot_rows(
     cancel: &std::sync::atomic::AtomicBool,
     mut visit: impl FnMut(&Row, usize) -> crate::types::Result<bool>,
 ) -> crate::types::Result<()> {
-    visit_hot_rows_with_io(view, tenant, table, budget, cancel, None, &mut visit)
+    visit_hot_rows_with_io(view, tenant, table, budget, cancel, None, false, &mut visit)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn visit_hot_rows_with_io(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2543,6 +2588,7 @@ pub(crate) fn visit_hot_rows_with_io(
     budget: &crate::batch::lease::Budget,
     cancel: &std::sync::atomic::AtomicBool,
     io: Option<&crate::rocks::ScanIo<'_>>,
+    diagnostic: bool,
     mut visit: impl FnMut(&Row, usize) -> crate::types::Result<bool>,
 ) -> crate::types::Result<()> {
     let snapshot = view.snapshot();
@@ -2626,6 +2672,15 @@ pub(crate) fn visit_hot_rows_with_io(
                 return Ok(true);
             };
             snapshot.column_with_pinned_with_io(&hot_key, io, |bytes| {
+                if diagnostic {
+                    crate::scan_diagnostic::object_read(|c| {
+                        c.hot_payload_bytes = c.hot_payload_bytes.saturating_add(bytes.len() as u64)
+                    });
+                }
+                #[cfg(test)]
+                if FAIL_HOT_BUDGET_ONCE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    let _ = budget.reserve(usize::MAX)?;
+                }
                 let _row_ticket = budget.reserve(metadata_bound(bytes.len())?)?;
                 let hot = decode_hot(bytes).map_err(crate::types::storage)?;
                 if hot.row_id != id
@@ -2767,6 +2822,18 @@ pub(crate) fn select_hot_candidates(
     max_items: usize,
     max_bytes: usize,
 ) -> Result<HotCandidates> {
+    select_hot_candidates_observed(view, tenant, table, after, max_items, max_bytes, None)
+}
+
+pub(crate) fn select_hot_candidates_observed(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    after: Option<&[u8]>,
+    max_items: usize,
+    max_bytes: usize,
+    observed: Option<&std::cell::Cell<u64>>,
+) -> Result<HotCandidates> {
     if max_items == 0 || max_bytes == 0 {
         return Err(invalid("invalid hot candidate budget"));
     }
@@ -2838,8 +2905,9 @@ pub(crate) fn select_hot_candidates(
             )?;
             if head.begin_seq == seq && !head.deleted {
                 if let Position::Hot { key: hot_key } = pos {
-                    let (row, size) =
-                        read_hot_key(view, tenant, table, id, seq, hot_key, max_bytes)?;
+                    let (row, size) = read_hot_key_observed(
+                        view, tenant, table, id, seq, hot_key, max_bytes, 1, observed,
+                    )?;
                     if row.row.is_none() {
                         return Err(invalid("live head references tombstone"));
                     }
@@ -4752,7 +4820,7 @@ mod tests {
     }
 
     #[test]
-    fn rocks_hot_candidate_pages_exclude_deleted_and_historical_versions() {
+    fn w4_p1f1_rocks_hot_candidate_pages_exclude_deleted_and_historical_versions() {
         let dir = path("hot-candidate-pages");
         {
             let db = Database::builder().create(&dir).unwrap();
@@ -4772,6 +4840,33 @@ mod tests {
                     tx.commit().unwrap();
                 }
                 let view = publisher.read_view().unwrap();
+                let first_size = hot_row_with_bytes(&view, 1, 2, 1, updated).unwrap().1;
+                let last_size = hot_row_with_bytes(&view, 1, 2, 3, last).unwrap().1;
+                let consumed = std::cell::Cell::new(0);
+                let first_page = select_hot_candidates_observed(
+                    &view,
+                    1,
+                    2,
+                    None,
+                    1024,
+                    first_size.max(last_size),
+                    Some(&consumed),
+                )
+                .unwrap();
+                assert_eq!(first_page.rows, vec![(1, updated)]);
+                assert_eq!(consumed.get(), (first_size + last_size) as u64);
+                let second_page = select_hot_candidates_observed(
+                    &view,
+                    1,
+                    2,
+                    first_page.next.as_deref(),
+                    1024,
+                    first_size.max(last_size),
+                    Some(&consumed),
+                )
+                .unwrap();
+                assert_eq!(second_page.rows, vec![(3, last)]);
+                assert_eq!(consumed.get(), (first_size + 2 * last_size) as u64);
                 let mut cursor = None;
                 let mut found = Vec::new();
                 loop {

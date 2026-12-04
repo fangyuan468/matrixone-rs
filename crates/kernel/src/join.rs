@@ -17,6 +17,7 @@ use std::{
 
 pub(crate) mod budget;
 mod codec;
+pub(crate) mod diagnostic;
 pub(crate) mod external;
 mod fulltext;
 mod planner;
@@ -131,13 +132,21 @@ struct JoinDiag {
     rf_enabled: bool,
 }
 
-#[derive(Default)]
-struct JoinDiagSlot<const ENABLED: bool>(std::cell::RefCell<Option<JoinDiag>>);
+struct JoinDiagSlot<'a, const ENABLED: bool> {
+    diag: std::cell::RefCell<Option<JoinDiag>>,
+    observation: Option<&'a diagnostic::Event>,
+}
 
-impl<const ENABLED: bool> JoinDiagSlot<ENABLED> {
+impl<'a, const ENABLED: bool> JoinDiagSlot<'a, ENABLED> {
+    fn new(observation: Option<&'a diagnostic::Event>) -> Self {
+        Self {
+            diag: std::cell::RefCell::new(None),
+            observation,
+        }
+    }
     fn start(&self, mode: Mode, build_rows: usize) {
         if ENABLED {
-            *self.0.borrow_mut() = Some(JoinDiag {
+            *self.diag.borrow_mut() = Some(JoinDiag {
                 mode: match mode {
                     Mode::Inner => "inner",
                     Mode::Left => "left",
@@ -156,13 +165,13 @@ impl<const ENABLED: bool> JoinDiagSlot<ENABLED> {
         }
     }
     fn update(&self, f: impl FnOnce(&mut JoinDiag)) {
-        if ENABLED && let Some(diag) = self.0.borrow_mut().as_mut() {
+        if ENABLED && let Some(diag) = self.diag.borrow_mut().as_mut() {
             f(diag);
         }
     }
     fn materialize<T>(&self, f: impl FnOnce() -> T) -> T {
         let start = if ENABLED {
-            self.0.borrow().as_ref().map(|_| Instant::now())
+            self.diag.borrow().as_ref().map(|_| Instant::now())
         } else {
             None
         };
@@ -174,9 +183,19 @@ impl<const ENABLED: bool> JoinDiagSlot<ENABLED> {
     }
 }
 
-impl<const ENABLED: bool> Drop for JoinDiagSlot<ENABLED> {
+impl<const ENABLED: bool> Drop for JoinDiagSlot<'_, ENABLED> {
     fn drop(&mut self) {
-        if ENABLED && let Some(diag) = self.0.get_mut().take() {
+        if ENABLED && let Some(diag) = self.diag.get_mut().take() {
+            if let Some(event) = self.observation {
+                event.set("hash_probe_rows", diag.probe_rows_in);
+                event.set("hash_probe_rows_matched", diag.probe_rows_matched);
+                event.set("hash_probe_batches", diag.probe_batches);
+                event.set("batch_probe", diag.used_batch_probe);
+                event.set("runtime_filter", diag.rf_enabled);
+            }
+            if !join_diag_enabled() {
+                return;
+            }
             use std::io::Write;
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -1720,7 +1739,7 @@ fn unfold_star(
     }
 }
 
-fn row_cell_payload(cell: &Cell) -> usize {
+pub(crate) fn row_cell_payload(cell: &Cell) -> usize {
     match cell {
         Cell::Decimal(s)
         | Cell::Date(s)
@@ -1784,7 +1803,7 @@ fn hash_row_charge(row: &Row, columns: &[usize]) -> usize {
 }
 enum Input<'a> {
     Stored(String, bool),
-    Derived(&'a Query),
+    Derived(&'a Query, Option<crate::cte_diagnostics::Reference>),
     View(Box<Query>),
     Generated(Option<crate::series::Plan>),
     Applied(crate::series::Source<'a>),
@@ -1865,7 +1884,7 @@ fn scan_with(
         }
         Input::Derived(..) | Input::View(..) => {
             let query = match input {
-                Input::Derived(query) => *query,
+                Input::Derived(query, _) => *query,
                 Input::View(query) => query.as_ref(),
                 _ => unreachable!(),
             };
@@ -1878,6 +1897,10 @@ fn scan_with(
                     Ok(false)
                 }
             };
+            let _reference = crate::cte_diagnostics::enter(match input {
+                Input::Derived(_, reference) => *reference,
+                _ => None,
+            });
             execute_derived.ok_or_else(|| bad("derived source execution is unavailable"))?(
                 query,
                 false,
@@ -2860,6 +2883,22 @@ pub(crate) enum HashKey {
     Row(Vec<crate::keys::EqualityKey>),
 }
 
+fn observed_probe_key<T>(key: Option<T>, event: Option<&diagnostic::Event>) -> Option<T> {
+    if key.is_none()
+        && let Some(event) = event
+    {
+        event.add("probe_null_keys_at_lookup", 1);
+    }
+    key
+}
+
+fn record_null_output(event: Option<&diagnostic::Event>) {
+    if let Some(event) = event {
+        event.add("null_extended_output_rows", 1);
+        event.add("output_rows", 1);
+    }
+}
+
 fn join_equality_key(cell: &Cell) -> Result<crate::keys::EqualityKey> {
     if let Cell::Decimal(value) = cell {
         let Some(mut value) = crate::decimal::FixedDecimal::parse(value) else {
@@ -3357,7 +3396,7 @@ fn probe_intermediate_batch<const DIAG: bool>(
     build_right: bool,
     cancel: &AtomicBool,
     pair: &impl Fn(&Row, &Row, bool) -> Result<Option<Row>>,
-    diag: &JoinDiagSlot<DIAG>,
+    diag: &JoinDiagSlot<'_, DIAG>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
     diag.update(|d| {
@@ -3370,7 +3409,10 @@ fn probe_intermediate_batch<const DIAG: bool>(
     for (offset, selection) in selections[..batch.rows()].iter_mut().enumerate() {
         check_cancel(cancel)?;
         diag.update(|d| d.probe_rows_in += 1);
-        if let Some(key) = batch_hash_key(batch.row(offset), columns)? {
+        if let Some(key) = observed_probe_key(
+            batch_hash_key(batch.row(offset), columns)?,
+            diag.observation,
+        ) {
             *selection = table.get(&key).map(Vec::as_slice);
         }
     }
@@ -3388,6 +3430,9 @@ fn probe_intermediate_batch<const DIAG: bool>(
         let mut any = false;
         for &index in *bucket {
             check_cancel(cancel)?;
+            if let Some(event) = diag.observation {
+                event.add("candidate_pairs", 1);
+            }
             let (left, right) = if build_right {
                 (probe, &build_rows[index])
             } else {
@@ -3413,6 +3458,7 @@ fn probe_intermediate_batch<const DIAG: bool>(
 struct HashTable {
     groups: HashMap<HashKey, usize>,
     selections: Vec<Vec<usize>>,
+    lifecycle: Option<diagnostic::Lifecycle>,
 }
 impl HashTable {
     fn get(&self, key: &HashKey) -> Option<&Vec<usize>> {
@@ -3439,6 +3485,7 @@ impl HashTable {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_hash(
     rows: &[Row],
     columns: &[usize],
@@ -3446,8 +3493,13 @@ fn build_hash(
     row_bytes: usize,
     batch_allowance: usize,
     cancel: &AtomicBool,
+    observation: Option<&diagnostic::Event>,
+    partition: Option<usize>,
 ) -> Result<HashTable> {
-    let mut table = HashTable::default();
+    let mut table = HashTable {
+        lifecycle: diagnostic::Lifecycle::new(observation, "legacy_hash", partition),
+        ..HashTable::default()
+    };
     let mut bytes = 0usize;
     let mut projection = vec![false; schema.fields.len()];
     for &column in columns {
@@ -3458,7 +3510,15 @@ fn build_hash(
         && allowance > 0
         && crate::batch::DataBatch::supports(schema, Some(&projection));
     let mut insert = |index: usize, key: Option<HashKey>| -> Result<()> {
-        let Some(key) = key else { return Ok(()) };
+        if let Some(event) = observation {
+            event.add("hash_build_examined_rows", 1);
+        }
+        let Some(key) = key else {
+            if let Some(event) = observation {
+                event.add("hash_build_null_rows", 1);
+            }
+            return Ok(());
+        };
         bytes = bytes
             .saturating_add(std::mem::size_of::<Vec<crate::keys::EqualityKey>>())
             .saturating_add(std::mem::size_of::<Vec<usize>>())
@@ -3472,6 +3532,9 @@ fn build_hash(
             return Err(Error::resource("join hash build exceeds 128 MiB"));
         }
         table.insert(key, index);
+        if let Some(event) = observation {
+            event.add("hash_build_inserted_rows", 1);
+        }
         Ok(())
     };
     let mut start = 0;
@@ -3510,6 +3573,9 @@ fn build_hash(
             insert(start + offset, batch_hash_key(batch.row(offset), columns)?)?;
         }
         start = end;
+    }
+    if let Some(lifecycle) = &mut table.lifecycle {
+        lifecycle.complete();
     }
     Ok(table)
 }
@@ -4223,11 +4289,34 @@ fn complete_probe_ndv(
     Ok(Some(keys.len()))
 }
 
+fn emit_final_spill_batch(
+    observation: Option<&diagnostic::Event>,
+    emit: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
+    if let Some(event) = observation {
+        event.set("output_stage", "emit_final_batch");
+    }
+    emit()
+}
+
+fn finish_node_observation(event: &diagnostic::Event, result: &Result<bool>) {
+    match result {
+        Ok(true) => event.set("status", "complete"),
+        Ok(false) => event.set("status", "stopped"),
+        Err(error) => {
+            event.set("status", "error");
+            event.set("error_code", error.code);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_node(
+    parent_invocation: Option<u64>,
+    parent_build_attempt: Option<usize>,
     allow_column_spill: bool,
     node: &Node,
-    batch_emit: Option<&mut BatchVisitor<'_>>,
+    mut batch_emit: Option<&mut BatchVisitor<'_>>,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
@@ -4249,50 +4338,182 @@ fn execute_node(
     if matches!(node.kind, NodeKind::Join { .. }) {
         NODE_EXECUTION_TRACE.with(|trace| trace.borrow_mut().push((node.start, node.end)));
     }
-    if join_diag_enabled() {
-        execute_node_impl::<true>(
-            allow_column_spill,
-            node,
-            batch_emit,
-            view,
-            context,
-            cancel,
-            depth,
-            cache_candidate_scans,
-            independent_subqueries,
-            retry_filtered_primary,
-            execute_derived,
-            execute_system,
-            inputs,
-            scan_stats,
-            sources,
-            pairs,
-            pair_bytes,
-            probe_filters,
-            emit,
-        )
+    let observation = if diagnostic::enabled() && matches!(node.kind, NodeKind::Join { .. }) {
+        let event = diagnostic::Event::new("legacy", serde_json::json!([node.start, node.end]), 1);
+        event.set("record_type", "invocation");
+        event.set("parent_invocation", serde_json::json!(parent_invocation));
+        event.set(
+            "parent_build_attempt",
+            serde_json::json!(parent_build_attempt),
+        );
+        event.set("attempt", serde_json::Value::Null);
+        if let Some(retry) = crate::batch::join_retry_context()
+            && ((parent_invocation.is_none() && retry.root.get().is_none())
+                || (retry_filtered_primary
+                    && parent_invocation.is_some()
+                    && parent_invocation == retry.root.get()))
+        {
+            if parent_invocation.is_none() {
+                retry.root.set(event.invocation());
+            }
+            event.set("retry_edge", retry.edge);
+            event.set("carrier", retry.carrier);
+            event.set(
+                "carrier_attempt",
+                if retry.carrier == "batch" { 1 } else { 2 },
+            );
+            event.set("carrier_retry_from", serde_json::json!(retry.retry_from));
+            if parent_invocation.is_none() {
+                event.set("retry_from", serde_json::json!(retry.retry_from));
+            }
+            let accounting = if retry.carrier == "batch" {
+                "provisional_batch"
+            } else {
+                "retry_result"
+            };
+            event.set("carrier_delivery_accounting", accounting);
+            event.set("delivery_accounting", accounting);
+        }
+        if let NodeKind::Join {
+            left, right, mode, ..
+        } = &node.kind
+        {
+            let aliases = |side: &Node| {
+                sources[side.start..side.end]
+                    .iter()
+                    .map(|s| &s.alias)
+                    .collect::<Vec<_>>()
+            };
+            event.set("left", serde_json::json!(aliases(left)));
+            event.set("right", serde_json::json!(aliases(right)));
+            event.set(
+                "mode",
+                match mode {
+                    Mode::Inner => "inner",
+                    Mode::Left => "left",
+                    Mode::Right => "right",
+                    Mode::Full => "full",
+                },
+            );
+            event.set("primary_retry", retry_filtered_primary);
+            if retry_filtered_primary {
+                event.set("retry_from", serde_json::json!(parent_invocation));
+                event.set(
+                    "retry_from_attempt",
+                    serde_json::json!(parent_build_attempt),
+                );
+                event.set("retry_reason", "filtered_primary_build_overflow");
+                event.set("retry_carrier", "row");
+            }
+        }
+        Some(event)
     } else {
-        execute_node_impl::<false>(
-            allow_column_spill,
-            node,
-            batch_emit,
-            view,
-            context,
-            cancel,
-            depth,
-            cache_candidate_scans,
-            independent_subqueries,
-            retry_filtered_primary,
-            execute_derived,
-            execute_system,
-            inputs,
-            scan_stats,
-            sources,
-            pairs,
-            pair_bytes,
-            probe_filters,
-            emit,
-        )
+        None
+    };
+    let source_observation = if diagnostic::enabled()
+        && parent_invocation.is_some()
+        && matches!(node.kind, NodeKind::Leaf { .. })
+    {
+        let event = diagnostic::Event::new("legacy", serde_json::json!([node.start, node.end]), 1);
+        event.set("record_type", "source_execution");
+        event.set("parent_invocation", serde_json::json!(parent_invocation));
+        event.set(
+            "parent_build_attempt",
+            serde_json::json!(parent_build_attempt),
+        );
+        event.set("relation_instance", node.start);
+        event.set("alias", sources[node.start].alias.as_str());
+        event.set(
+            "role",
+            if parent_build_attempt.is_some() {
+                "build"
+            } else {
+                "probe_or_partition"
+            },
+        );
+        Some(event)
+    } else {
+        None
+    };
+    macro_rules! run {
+        ($batch:expr, $emit:expr) => {{
+            if join_diag_enabled() || observation.is_some() {
+                execute_node_impl::<true>(
+                    allow_column_spill,
+                    node,
+                    $batch,
+                    view,
+                    context,
+                    cancel,
+                    depth,
+                    cache_candidate_scans,
+                    independent_subqueries,
+                    retry_filtered_primary,
+                    execute_derived,
+                    execute_system,
+                    inputs,
+                    scan_stats,
+                    sources,
+                    pairs,
+                    pair_bytes,
+                    probe_filters,
+                    $emit,
+                    observation.as_ref(),
+                )
+            } else {
+                execute_node_impl::<false>(
+                    allow_column_spill,
+                    node,
+                    $batch,
+                    view,
+                    context,
+                    cancel,
+                    depth,
+                    cache_candidate_scans,
+                    independent_subqueries,
+                    retry_filtered_primary,
+                    execute_derived,
+                    execute_system,
+                    inputs,
+                    scan_stats,
+                    sources,
+                    pairs,
+                    pair_bytes,
+                    probe_filters,
+                    $emit,
+                    observation.as_ref(),
+                )
+            }
+        }};
+    }
+    if let Some(event) = observation.as_ref().or(source_observation.as_ref()) {
+        let has_batch = batch_emit.is_some();
+        let mut observed_batch = |batch: &crate::batch::DataBatch| {
+            event.add("delivered_rows", batch.rows());
+            let result = batch_emit.as_deref_mut().expect("batch sink exists")(batch);
+            if result.is_ok() {
+                event.add("downstream_success_rows", batch.rows());
+            }
+            result
+        };
+        let batch = if has_batch {
+            Some(&mut observed_batch as &mut BatchVisitor<'_>)
+        } else {
+            None
+        };
+        let mut observed_row = |row| {
+            event.add("delivered_rows", 1);
+            let result = emit(row);
+            if result.is_ok() {
+                event.add("downstream_success_rows", 1);
+            }
+            result
+        };
+        let result = run!(batch, &mut observed_row);
+        finish_node_observation(event, &result);
+        result
+    } else {
+        run!(batch_emit, emit)
     }
 }
 
@@ -4317,6 +4538,7 @@ fn execute_node_impl<const DIAG: bool>(
     pair_bytes: &SharedCell<usize>,
     probe_filters: &[&ProbePrefilter<'_>],
     emit: &mut RowVisitor<'_>,
+    observation: Option<&diagnostic::Event>,
 ) -> Result<bool> {
     // Each node owns temporary schemas. Their stack addresses can be reused by
     // another node, so a statement-wide type cache keyed by schema address can
@@ -4617,6 +4839,10 @@ fn execute_node_impl<const DIAG: bool>(
     let inherited_filters = probe_filters;
     let current_schema = schema(&sources[node.start..node.end]);
     let hash = hash_plan(condition.as_deref(), left.width, &current_schema);
+    if let (Some(event), Some(plan)) = (observation, hash.as_ref()) {
+        event.set("left_key_slots", serde_json::json!(plan.left));
+        event.set("right_key_slots", serde_json::json!(plan.right));
+    }
     let safe_condition = |p: &Expr| {
         if node.routed_direction_allowed {
             replay_predicate(p, &current_schema, context)
@@ -4857,7 +5083,7 @@ fn execute_node_impl<const DIAG: bool>(
     {
         build_right = false;
     }
-    if DIAG {
+    if DIAG && join_diag_enabled() {
         let leaf_stats = |child: &Node| {
             stored_leaf(child, inputs)
                 .and_then(|i| scan_stats[i])
@@ -4879,16 +5105,25 @@ fn execute_node_impl<const DIAG: bool>(
     } else {
         (left, right)
     };
+    if let Some(event) = observation {
+        event.set(
+            "initial_build_side",
+            if build_right { "right" } else { "left" },
+        );
+    }
     let mut build_rows = Vec::new();
     let mut build_bytes = 0usize;
     let compiled_condition = condition.as_ref().map(|condition| {
         crate::expr::CompiledFilter::compile(condition, Some(&current_schema), context)
     });
-    let diag = JoinDiagSlot::<DIAG>::default();
+    let diag = JoinDiagSlot::<DIAG>::new(observation);
     macro_rules! pair {
         ($timed:expr) => {
             |l: &Row, r: &Row, candidate: bool| -> Result<Option<Row>> {
                 check_cancel(cancel)?;
+                if let Some(event) = observation {
+                    event.add("pair_evaluator_calls", 1);
+                }
                 if candidate {
                     pairs.set(pairs.get().saturating_add(1));
                     if pairs.get() > MAX_PAIRS {
@@ -4931,6 +5166,11 @@ fn execute_node_impl<const DIAG: bool>(
                 {
                     return Ok(None);
                 }
+                if let Some(event) = observation {
+                    event.add("pair_evaluator_output", 1);
+                    event.add("matched_output_rows", 1);
+                    event.add("output_rows", 1);
+                }
                 Ok(Some(row))
             }
         };
@@ -4953,6 +5193,22 @@ fn execute_node_impl<const DIAG: bool>(
         && !(primary.target_right == build_right
             && build_within_budget(build_node, inputs, scan_stats, sources))
     {
+        if let Some(event) = observation {
+            event.set("path", "primary_lookup");
+            event.set("candidate_pairs", 0usize);
+            event.set("output_rows", 0usize);
+            event.set(
+                "lookup_target_side",
+                if primary.target_right {
+                    "right"
+                } else {
+                    "left"
+                },
+            );
+            event.set("ht_allocated_bytes", serde_json::Value::Null);
+            event.set("ht_peak_bytes", serde_json::Value::Null);
+            event.set("ht_unavailable_reason", "primary_lookup");
+        }
         let (probe_node, target_node) = if primary.target_right {
             (left, right)
         } else {
@@ -4993,6 +5249,8 @@ fn execute_node_impl<const DIAG: bool>(
         {
             let reader = view.primary_prefix_reader(target_name)?;
             return execute_node(
+                observation.and_then(|event| event.invocation()),
+                None,
                 false,
                 probe_node,
                 Some(&mut |batch| {
@@ -5000,9 +5258,15 @@ fn execute_node_impl<const DIAG: bool>(
                     let mut output_bytes = 0usize;
                     for offset in 0..batch.rows() {
                         check_cancel(cancel)?;
+                        if let Some(event) = observation {
+                            event.add("probe_input_rows", 1);
+                        }
                         let probe_row = batch.row(offset);
                         let Some(probe_hash) = batch_hash_key(probe_row, &primary.probe_columns)?
                         else {
+                            if let Some(event) = observation {
+                                event.add("probe_null_keys", 1);
+                            }
                             continue;
                         };
                         let values = primary
@@ -5017,12 +5281,18 @@ fn execute_node_impl<const DIAG: bool>(
                             .map(|column| probe_row.value(column).map(|v| v.into_cell()))
                             .collect::<Result<Row>>()?;
                         let mut completed = true;
+                        if let Some(event) = observation {
+                            event.add("lookup_calls", 1);
+                        }
                         reader.visit(
                             &target_schema,
                             &values,
                             cancel,
                             target_storage_projection.as_deref(),
                             &mut |(_, target)| {
+                                if let Some(event) = observation {
+                                    event.add("lookup_returned_rows", 1);
+                                }
                                 let target = if let Some(columns) = target_columns {
                                     columns
                                         .iter()
@@ -5043,7 +5313,13 @@ fn execute_node_impl<const DIAG: bool>(
                                 if hash_key(&target, &primary.target_columns)?.as_ref()
                                     != Some(&probe_hash)
                                 {
+                                    if let Some(event) = observation {
+                                        event.add("lookup_key_rejected_rows", 1);
+                                    }
                                     return Ok(true);
+                                }
+                                if let Some(event) = observation {
+                                    event.add("candidate_pairs", 1);
                                 }
                                 let (left, right) = if primary.target_right {
                                     (&probe, &target)
@@ -5126,6 +5402,8 @@ fn execute_node_impl<const DIAG: bool>(
         let mut lookup_probes = 0usize;
         let mut reader = None;
         return execute_node(
+            observation.and_then(|event| event.invocation()),
+            None,
             false,
             probe_node,
             None,
@@ -5145,6 +5423,9 @@ fn execute_node_impl<const DIAG: bool>(
             pair_bytes,
             &[],
             &mut |(_, probe)| {
+                if let Some(event) = observation {
+                    event.add("probe_input_rows", 1);
+                }
                 let null_probe = |probe: Row| {
                     if primary.target_right {
                         let mut row = probe;
@@ -5163,7 +5444,11 @@ fn execute_node_impl<const DIAG: bool>(
                     .collect::<Vec<_>>();
                 let probe_hash = hash_key(&probe, &primary.probe_columns)?;
                 if values.contains(&Cell::Null) || probe_hash.is_none() {
+                    if let Some(event) = observation {
+                        event.add("probe_null_keys", 1);
+                    }
                     return if preserve_probe {
+                        record_null_output(observation);
                         emit((String::new(), null_probe(probe)))
                     } else {
                         Ok(true)
@@ -5185,7 +5470,13 @@ fn execute_node_impl<const DIAG: bool>(
                     // Match the ordinary hash path before charging a
                     // candidate: a primary prefix can omit other join keys.
                     if hash_key(&target, &primary.target_columns)?.as_ref() != Some(&probe_hash) {
+                        if let Some(event) = observation {
+                            event.add("lookup_key_rejected_rows", 1);
+                        }
                         return Ok(true);
+                    }
+                    if let Some(event) = observation {
+                        event.add("candidate_pairs", 1);
                     }
                     let (left, right) = if primary.target_right {
                         (&probe, &target)
@@ -5228,6 +5519,9 @@ fn execute_node_impl<const DIAG: bool>(
                             .flatten()
                     });
                 if let Some(target) = cached {
+                    if let Some(event) = observation {
+                        event.add("lookup_cache_hits", 1);
+                    }
                     if let Some(target) = target {
                         visit_target(target)?;
                     }
@@ -5236,6 +5530,9 @@ fn execute_node_impl<const DIAG: bool>(
                         last_lookup = Some((values.clone(), None));
                     }
                     let mut visit = |(_, target): (String, Row)| {
+                        if let Some(event) = observation {
+                            event.add("lookup_returned_rows", 1);
+                        }
                         let target = if let Some(columns) = target_columns {
                             columns
                                 .iter()
@@ -5259,6 +5556,9 @@ fn execute_node_impl<const DIAG: bool>(
                         }
                         visit_target(target)
                     };
+                    if let Some(event) = observation {
+                        event.add("lookup_calls", 1);
+                    }
                     if view.column_table(target_name)?.is_some() {
                         view.for_each_primary_prefix(
                             target_name,
@@ -5292,10 +5592,16 @@ fn execute_node_impl<const DIAG: bool>(
                         if bytes <= MAX_RESULT.saturating_sub(lookup_bytes) {
                             lookup_cache.insert(key, target.clone());
                             lookup_bytes += bytes;
+                            if let Some(event) = observation {
+                                event.set("lookup_budget_proxy_bytes", lookup_bytes);
+                                event
+                                    .set("lookup_cache_capacity_elements", lookup_cache.capacity());
+                            }
                         }
                     }
                 }
                 if completed && preserve_probe && !matched {
+                    record_null_output(observation);
                     return emit((String::new(), null_probe(probe)));
                 }
                 Ok(completed)
@@ -5303,18 +5609,29 @@ fn execute_node_impl<const DIAG: bool>(
         );
     }
     let build_limit = join_build_limit()?;
+    if let Some(event) = observation {
+        event.set("build_budget_bytes", build_limit);
+        event.set("active_build_attempt", 1usize);
+    }
     let mut build_overflow = false;
     let mut build_workspace = 0usize;
     let mut build_spill: Option<external::BuildSpill> = None;
+    let first_attempt = observation.map(|event| event.build_attempt(1));
+    if let Some(event) = &first_attempt {
+        event.set("build_side", if build_right { "right" } else { "left" });
+        event.set("build_input_rows", 0usize);
+    }
     #[cfg(test)]
     BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow_mut().push((node.start, node.end, build_right)));
-    if DIAG {
+    if DIAG && join_diag_enabled() {
         eprintln!(
             "{}",
             serde_json::json!({"event":"join_build_attempt", "node":[node.start,node.end], "attempt":1, "side":if build_right {"right"} else {"left"}, "carrier":"rows", "budget":build_limit, "primary_fallback":retry_filtered_primary})
         );
     }
-    execute_node(
+    let first_result = execute_node(
+        observation.and_then(|event| event.invocation()),
+        Some(1),
         false,
         build_node,
         None,
@@ -5334,6 +5651,12 @@ fn execute_node_impl<const DIAG: bool>(
         pair_bytes,
         &routed_filters(inherited_filters, build_node),
         &mut |(_, row)| {
+            if let Some(event) = observation {
+                event.add("build_attempt_1_input_rows", 1);
+            }
+            if let Some(event) = &first_attempt {
+                event.add("build_input_rows", 1);
+            }
             if let Some(plan) = &hash {
                 let columns = if build_right { &plan.right } else { &plan.left };
                 if let Some(spill) = &mut build_spill {
@@ -5344,7 +5667,8 @@ fn execute_node_impl<const DIAG: bool>(
                 if charge > build_limit.saturating_sub(build_workspace) {
                     build_overflow = true;
                     if matches!(build_node.kind, NodeKind::Join { .. }) {
-                        let mut spill = external::BuildSpill::new(context, build_right);
+                        let mut spill =
+                            external::BuildSpill::new(context, build_right, observation);
                         for buffered in build_rows.drain(..) {
                             spill.write(&buffered, columns, cancel)?;
                         }
@@ -5367,7 +5691,28 @@ fn execute_node_impl<const DIAG: bool>(
             }
             Ok(true)
         },
-    )?;
+    );
+    if let Some(event) = &first_attempt {
+        match &first_result {
+            Err(error) => {
+                event.set("status", "error");
+                event.set("error_code", error.code);
+            }
+            Ok(_) if build_overflow => event.set(
+                "status",
+                if build_spill.is_some() {
+                    "budget_spill"
+                } else {
+                    "budget_stop"
+                },
+            ),
+            Ok(_) => event.set("status", "build_complete"),
+        }
+        event.set("build_buffered_rows", build_rows.len());
+        event.set("build_budget_proxy_bytes", build_workspace);
+    }
+    first_result?;
+    drop(first_attempt);
     // Preserve the pre-existing fixed-left retry, including its write-view and
     // filtered-primary paths. The additional symmetric retry is read-only and
     // must not run again when the primary fallback re-enters this node.
@@ -5448,6 +5793,10 @@ fn execute_node_impl<const DIAG: bool>(
             )?
             && (retry_left || (replayable && !retry_filtered_primary)));
     if retried {
+        if let Some(event) = observation {
+            event.set("build_attempt_1_status", "budget_retry");
+            event.set("active_build_attempt", 2usize);
+        }
         // clear() retains the potentially large first-side allocation.
         build_rows = Vec::new();
         build_bytes = 0;
@@ -5457,6 +5806,17 @@ fn execute_node_impl<const DIAG: bool>(
         } else {
             !build_right
         };
+        if let Some(event) = observation {
+            event.set(
+                "build_attempt_2_side",
+                if build_right { "right" } else { "left" },
+            );
+        }
+        let second_attempt = observation.map(|event| event.build_attempt(2));
+        if let Some(event) = &second_attempt {
+            event.set("build_side", if build_right { "right" } else { "left" });
+            event.set("build_input_rows", 0usize);
+        }
         (build_node, probe_node) = if build_right {
             (right, left)
         } else {
@@ -5466,7 +5826,7 @@ fn execute_node_impl<const DIAG: bool>(
         #[cfg(test)]
         BUILD_ATTEMPT_TRACE
             .with(|trace| trace.borrow_mut().push((node.start, node.end, build_right)));
-        if DIAG {
+        if DIAG && join_diag_enabled() {
             eprintln!(
                 "{}",
                 serde_json::json!({"event":"join_build_attempt", "node":[node.start,node.end], "attempt":2, "side":if build_right {"right"} else {"left"}, "carrier":"rows", "budget":build_limit, "legacy":retry_left, "unexecuted_subtree":retry_unexecuted_subtree})
@@ -5482,7 +5842,9 @@ fn execute_node_impl<const DIAG: bool>(
         } else {
             false
         };
-        execute_node(
+        let second_result = execute_node(
+            observation.and_then(|event| event.invocation()),
+            Some(2),
             false,
             build_node,
             None,
@@ -5502,6 +5864,12 @@ fn execute_node_impl<const DIAG: bool>(
             pair_bytes,
             &routed_filters(inherited_filters, build_node),
             &mut |(_, row)| {
+                if let Some(event) = observation {
+                    event.add("build_attempt_2_input_rows", 1);
+                }
+                if let Some(event) = &second_attempt {
+                    event.add("build_input_rows", 1);
+                }
                 if let Some(spill) = &mut build_spill {
                     let plan = hash.as_ref().expect("subtree spill requires hash keys");
                     spill.write(
@@ -5529,7 +5897,8 @@ fn execute_node_impl<const DIAG: bool>(
                     {
                         let plan = hash.as_ref().expect("subtree spill requires hash keys");
                         let columns = if build_right { &plan.right } else { &plan.left };
-                        let mut spill = external::BuildSpill::new(context, build_right);
+                        let mut spill =
+                            external::BuildSpill::new(context, build_right, observation);
                         for buffered in build_rows.drain(..) {
                             spill.write(&buffered, columns, cancel)?;
                         }
@@ -5549,7 +5918,27 @@ fn execute_node_impl<const DIAG: bool>(
                 }
                 Ok(true)
             },
-        )?;
+        );
+        if let Some(event) = &second_attempt {
+            match &second_result {
+                Err(error) => {
+                    event.set("status", "error");
+                    event.set("error_code", error.code);
+                }
+                Ok(_) if build_overflow => event.set(
+                    "status",
+                    if build_spill.is_some() {
+                        "budget_spill"
+                    } else {
+                        "budget_stop"
+                    },
+                ),
+                Ok(_) => event.set("status", "build_complete"),
+            }
+            event.set("build_buffered_rows", build_rows.len());
+            event.set("build_budget_proxy_bytes", build_workspace);
+        }
+        second_result?;
     }
     // A large filtered primary target spills both complete projections. Retry
     // this node once with streaming primary lookups before using external JOIN.
@@ -5564,7 +5953,14 @@ fn execute_node_impl<const DIAG: bool>(
         && view.column_table(target_name)?.is_none()
     {
         build_rows.clear();
+        if let Some(event) = observation {
+            event.set("retry_to", "filtered_primary");
+            event.set("retry_reason", "filtered_primary_build_overflow");
+            event.set("delivery_accounting", "delegated_to_retry");
+        }
         return execute_node(
+            observation.and_then(|event| event.invocation()),
+            Some(if retried { 2 } else { 1 }),
             false,
             node,
             None,
@@ -5587,6 +5983,10 @@ fn execute_node_impl<const DIAG: bool>(
         );
     }
     if build_overflow {
+        if let Some(event) = observation {
+            event.set("candidate_pairs", 0usize);
+            event.set("output_rows", 0usize);
+        }
         drop(build_rows);
         // This first column-spill slice is restricted to a single direct
         // integer equality over two unfiltered stored leaves. Admission is
@@ -5606,6 +6006,7 @@ fn execute_node_impl<const DIAG: bool>(
                 sources,
                 &pair,
                 &mut |batch| batch_emit.as_deref_mut().unwrap()(batch),
+                observation,
             );
             match result {
                 Ok(Some(completed)) => return Ok(completed),
@@ -5677,6 +6078,7 @@ fn execute_node_impl<const DIAG: bool>(
                 build_spill,
                 &pair,
                 &mut send,
+                observation,
             )?;
             if completed && output.rows() > 0 {
                 #[cfg(test)]
@@ -5684,7 +6086,9 @@ fn execute_node_impl<const DIAG: bool>(
                 if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                     eprintln!("batch_join_spill_output rows={}", output.rows());
                 }
-                return batch_emit.as_deref_mut().unwrap()(&output);
+                return emit_final_spill_batch(observation, || {
+                    batch_emit.as_deref_mut().unwrap()(&output)
+                });
             }
             return Ok(completed);
         }
@@ -5710,10 +6114,15 @@ fn execute_node_impl<const DIAG: bool>(
             build_spill,
             &pair,
             emit,
+            observation,
         );
     }
     let mut matched = vec![false; build_rows.len()];
     if let Some(plan) = hash {
+        if let Some(event) = observation {
+            event.set("candidate_pairs", 0usize);
+            event.set("output_rows", 0usize);
+        }
         let pair = pair!(DIAG);
         #[cfg(test)]
         HASH_BUILD_TRACE.with(|trace| {
@@ -5733,6 +6142,9 @@ fn execute_node_impl<const DIAG: bool>(
             (&plan.left, &plan.right)
         };
         let build_schema = schema(&sources[build_node.start..build_node.end]);
+        if let Some(event) = observation {
+            event.set("path", "memory_hash");
+        }
         let table = build_hash(
             &build_rows,
             build_columns,
@@ -5740,8 +6152,135 @@ fn execute_node_impl<const DIAG: bool>(
             build_bytes,
             build_limit.saturating_sub(build_workspace),
             cancel,
+            observation,
+            None,
         )?;
-        if DIAG {
+        if let Some(event) = observation {
+            event.set("path", "memory_hash");
+            event.set("build_side", if build_right { "right" } else { "left" });
+            event.set("build_buffered_rows", build_rows.len());
+            event.set(
+                "build_retained_rows",
+                table.selections.iter().map(Vec::len).sum::<usize>(),
+            );
+            event.set(
+                "build_null_keys",
+                build_rows
+                    .len()
+                    .saturating_sub(table.selections.iter().map(Vec::len).sum::<usize>()),
+            );
+            event.set("build_budget_proxy_bytes", build_workspace);
+            event.set(
+                "build_materialized_row_representation_bytes",
+                build_rows.iter().map(row_size).sum::<usize>(),
+            );
+            event.set(
+                "build_matched_row_representation_bytes",
+                table
+                    .selections
+                    .iter()
+                    .flatten()
+                    .map(|&i| row_size(&build_rows[i]))
+                    .sum::<usize>(),
+            );
+            event.set(
+                "selection_index_used_bytes",
+                table
+                    .selections
+                    .iter()
+                    .map(|v| v.len() * std::mem::size_of::<usize>())
+                    .sum::<usize>(),
+            );
+            event.set("hash_distinct_keys", table.groups.len());
+            event.set("hash_map_capacity_elements", table.groups.capacity());
+            event.set(
+                "selection_outer_capacity_bytes",
+                table.selections.capacity() * std::mem::size_of::<Vec<usize>>(),
+            );
+            event.set(
+                "selection_index_capacity_bytes",
+                table
+                    .selections
+                    .iter()
+                    .map(|v| v.capacity() * std::mem::size_of::<usize>())
+                    .sum::<usize>(),
+            );
+            let cell_payload = |cell: &Cell| match cell {
+                Cell::Decimal(v)
+                | Cell::Date(v)
+                | Cell::DateTime(v)
+                | Cell::Timestamp(v)
+                | Cell::Json(v)
+                | Cell::Text(v) => v.capacity(),
+                Cell::Binary(v) => v.capacity(),
+                Cell::Vector(v) => v.capacity() * std::mem::size_of::<f32>(),
+                Cell::Vector64(v) => v.capacity() * std::mem::size_of::<f64>(),
+                _ => 0,
+            };
+            let key_payload = |key: &crate::keys::EqualityKey| match key {
+                crate::keys::EqualityKey::Decimal(v)
+                | crate::keys::EqualityKey::Date(v)
+                | crate::keys::EqualityKey::DateTime(v)
+                | crate::keys::EqualityKey::Timestamp(v)
+                | crate::keys::EqualityKey::Text(v) => v.capacity(),
+                crate::keys::EqualityKey::Binary(v) => v.capacity(),
+                _ => 0,
+            };
+            event.set(
+                "build_row_outer_capacity_bytes",
+                build_rows.capacity() * std::mem::size_of::<Row>(),
+            );
+            event.set(
+                "build_row_cell_capacity_bytes",
+                build_rows
+                    .iter()
+                    .map(|row| row.capacity() * std::mem::size_of::<Cell>())
+                    .sum::<usize>(),
+            );
+            event.set(
+                "build_row_payload_capacity_bytes",
+                build_rows.iter().flatten().map(cell_payload).sum::<usize>(),
+            );
+            let key_payload_len = |key: &crate::keys::EqualityKey| match key {
+                crate::keys::EqualityKey::Decimal(v)
+                | crate::keys::EqualityKey::Date(v)
+                | crate::keys::EqualityKey::DateTime(v)
+                | crate::keys::EqualityKey::Timestamp(v)
+                | crate::keys::EqualityKey::Text(v) => v.len(),
+                crate::keys::EqualityKey::Binary(v) => v.len(),
+                _ => 0,
+            };
+            event.set(
+                "hash_key_heap_used_representation_bytes",
+                table
+                    .keys()
+                    .map(|key| match key {
+                        HashKey::Scalar(key) => key_payload_len(key),
+                        HashKey::Row(keys) => {
+                            keys.len() * std::mem::size_of::<crate::keys::EqualityKey>()
+                                + keys.iter().map(key_payload_len).sum::<usize>()
+                        }
+                    })
+                    .sum::<usize>(),
+            );
+            event.set(
+                "hash_key_heap_capacity_bytes",
+                table
+                    .keys()
+                    .map(|key| match key {
+                        HashKey::Scalar(key) => key_payload(key),
+                        HashKey::Row(keys) => {
+                            keys.capacity() * std::mem::size_of::<crate::keys::EqualityKey>()
+                                + keys.iter().map(key_payload).sum::<usize>()
+                        }
+                    })
+                    .sum::<usize>(),
+            );
+            event.set("build_encoded_bytes", serde_json::Value::Null);
+            event.set("ht_allocated_bytes", serde_json::Value::Null);
+            event.set("ht_peak_bytes", serde_json::Value::Null);
+        }
+        if DIAG && join_diag_enabled() {
             use std::io::Write;
             let bindings = |side: &Node, columns: &[usize]| {
                 columns
@@ -5835,7 +6374,7 @@ fn execute_node_impl<const DIAG: bool>(
                 // The cascade is scoped to this completed hash table. Do not
                 // retain the optional scan-cache copy of the key set.
                 filter.cache_key = None;
-                if DIAG {
+                if DIAG && join_diag_enabled() {
                     let mut offset = *build_col;
                     let mut build = String::new();
                     for source in &sources[build_node.start..build_node.end] {
@@ -6114,6 +6653,14 @@ fn execute_node_impl<const DIAG: bool>(
                 };
                 let mut output_bytes = 0usize;
                 let mut consume = |delivery| {
+                    if let Some(event) = observation {
+                        let rows = match &delivery {
+                            crate::storage::ColumnProbeDelivery::Batch(batch) => batch.rows(),
+                            crate::storage::ColumnProbeDelivery::Wide(_) => 1,
+                        };
+                        event.add("column_probe_delivered_rows", rows);
+                        event.add("column_probe_deliveries", 1);
+                    }
                     let batch = match delivery {
                         crate::storage::ColumnProbeDelivery::Batch(batch) => batch,
                         crate::storage::ColumnProbeDelivery::Wide(mut row) => {
@@ -6186,7 +6733,8 @@ fn execute_node_impl<const DIAG: bool>(
                             }
                             check_key_workspace(&row, batch_keys)?;
                             let bucket = {
-                                let key = hash_key(&row, batch_keys)?;
+                                let key =
+                                    observed_probe_key(hash_key(&row, batch_keys)?, observation);
                                 key.as_ref().and_then(|key| table.get(key))
                             };
                             let accepted =
@@ -6216,6 +6764,9 @@ fn execute_node_impl<const DIAG: bool>(
                             let mut any = false;
                             for &index in bucket.into_iter().flatten() {
                                 check_cancel(cancel)?;
+                                if let Some(event) = observation {
+                                    event.add("candidate_pairs", 1);
+                                }
                                 let build = &build_rows[index];
                                 // Both the scanner batch and output_batch have
                                 // already been flushed before delivering a wide
@@ -6270,6 +6821,7 @@ fn execute_node_impl<const DIAG: bool>(
                                     row.extend(probe);
                                     row
                                 };
+                                record_null_output(observation);
                                 if !emit((String::new(), row))? {
                                     completed = false;
                                     return Ok(false);
@@ -6311,6 +6863,8 @@ fn execute_node_impl<const DIAG: bool>(
                             {
                                 let key = HashKey::Scalar(crate::keys::EqualityKey::Int(value));
                                 selections[offset] = table.get(&key).map(Vec::as_slice);
+                            } else if let Some(event) = observation {
+                                event.add("probe_null_keys_at_lookup", 1);
                             }
                         }
                     } else if !ordered_predicate {
@@ -6318,7 +6872,10 @@ fn execute_node_impl<const DIAG: bool>(
                         {
                             check_cancel(cancel)?;
                             diag.update(|d| d.probe_rows_in += 1);
-                            if let Some(key) = batch_hash_key(batch.row(offset), batch_keys)? {
+                            if let Some(key) = observed_probe_key(
+                                batch_hash_key(batch.row(offset), batch_keys)?,
+                                observation,
+                            ) {
                                 *selection = table.get(&key).map(Vec::as_slice);
                             }
                         }
@@ -6371,7 +6928,7 @@ fn execute_node_impl<const DIAG: bool>(
                         }
                         let bucket = if ordered_predicate {
                             diag.update(|d| d.probe_rows_in += 1);
-                            batch_hash_key(batch_row, batch_keys)?
+                            observed_probe_key(batch_hash_key(batch_row, batch_keys)?, observation)
                                 .and_then(|key| table.get(&key).map(Vec::as_slice))
                         } else {
                             *bucket
@@ -6445,6 +7002,9 @@ fn execute_node_impl<const DIAG: bool>(
                         let mut any = false;
                         for &index in bucket.unwrap_or(&[]) {
                             check_cancel(cancel)?;
+                            if let Some(event) = observation {
+                                event.add("candidate_pairs", 1);
+                            }
                             let build = &build_rows[index];
                             if authoritative_probe {
                                 let pair_workspace = scan_allowance
@@ -6512,6 +7072,7 @@ fn execute_node_impl<const DIAG: bool>(
                                 row.extend(probe);
                                 row
                             };
+                            record_null_output(observation);
                             if !emit((String::new(), row))? {
                                 completed = false;
                                 return Ok(false);
@@ -6626,6 +7187,7 @@ fn execute_node_impl<const DIAG: bool>(
                             row.extend(std::iter::repeat_n(Cell::Null, right.width));
                             row
                         };
+                        record_null_output(observation);
                         if !emit((String::new(), row))? {
                             return Ok(false);
                         }
@@ -6679,6 +7241,8 @@ fn execute_node_impl<const DIAG: bool>(
                     });
                 }
                 return execute_node(
+                    observation.and_then(|event| event.invocation()),
+                    None,
                     false,
                     probe_node,
                     Some(&mut |batch| {
@@ -6692,7 +7256,10 @@ fn execute_node_impl<const DIAG: bool>(
                             check_cancel(cancel)?;
                             diag.update(|d| d.probe_rows_in += 1);
                             let probe_row = batch.row(offset);
-                            let Some(key) = batch_hash_key(probe_row, probe_columns)? else {
+                            let Some(key) = observed_probe_key(
+                                batch_hash_key(probe_row, probe_columns)?,
+                                observation,
+                            ) else {
                                 #[cfg(test)]
                                 if direct_keys.is_some() {
                                     DIRECT_BOUNDARY.with(|slot| {
@@ -6737,6 +7304,11 @@ fn execute_node_impl<const DIAG: bool>(
                                     if value != *other {
                                         continue;
                                     }
+                                    if let Some(event) = observation {
+                                        event.add("candidate_pairs", 1);
+                                        event.add("output_rows", 1);
+                                        event.add("matched_output_rows", 1);
+                                    }
                                     #[cfg(test)]
                                     BATCH_DIRECT_MATCH_TRACE
                                         .with(|trace| trace.set(trace.get() + 1));
@@ -6746,6 +7318,9 @@ fn execute_node_impl<const DIAG: bool>(
                                             .saturating_mul(3),
                                     )
                                 } else {
+                                    if let Some(event) = observation {
+                                        event.add("candidate_pairs", 1);
+                                    }
                                     if probe.is_none() {
                                         probe = Some(diag.materialize(|| {
                                             (0..probe_node.width)
@@ -6858,10 +7433,14 @@ fn execute_node_impl<const DIAG: bool>(
                         check_cancel(cancel)?;
                         diag.update(|d| d.probe_rows_in += 1);
                         let mut any = false;
-                        if let Some(key) = hash_key(&probe, probe_columns)?
+                        if let Some(key) =
+                            observed_probe_key(hash_key(&probe, probe_columns)?, observation)
                             && let Some(bucket) = table.get(&key)
                         {
                             for &index in bucket {
+                                if let Some(event) = observation {
+                                    event.add("candidate_pairs", 1);
+                                }
                                 let (left, right) = if build_right {
                                     (&probe, &build_rows[index])
                                 } else {
@@ -6910,6 +7489,8 @@ fn execute_node_impl<const DIAG: bool>(
                 let mut pending_bytes = 0usize;
                 let mut stopped = false;
                 let completed = execute_node(
+                    observation.and_then(|event| event.invocation()),
+                    None,
                     false,
                     probe_node,
                     None,
@@ -6959,10 +7540,14 @@ fn execute_node_impl<const DIAG: bool>(
                         if charge > allowance {
                             diag.update(|d| d.probe_rows_in += 1);
                             let mut any = false;
-                            if let Some(key) = hash_key(&probe, probe_columns)?
+                            if let Some(key) =
+                                observed_probe_key(hash_key(&probe, probe_columns)?, observation)
                                 && let Some(bucket) = table.get(&key)
                             {
                                 for &index in bucket {
+                                    if let Some(event) = observation {
+                                        event.add("candidate_pairs", 1);
+                                    }
                                     let (left, right) = if build_right {
                                         (&probe, &build_rows[index])
                                     } else {
@@ -7010,6 +7595,8 @@ fn execute_node_impl<const DIAG: bool>(
             }
         }
         if !execute_node(
+            observation.and_then(|event| event.invocation()),
+            None,
             false,
             probe_node,
             None,
@@ -7037,10 +7624,13 @@ fn execute_node_impl<const DIAG: bool>(
                     crate::exec_guard::record_rf_probe_rows(1);
                 }
                 let mut any = false;
-                if let Some(key) = hash_key(&probe, probe_columns)?
+                if let Some(key) = observed_probe_key(hash_key(&probe, probe_columns)?, observation)
                     && let Some(bucket) = table.get(&key)
                 {
                     for &index in bucket {
+                        if let Some(event) = observation {
+                            event.add("candidate_pairs", 1);
+                        }
                         let build = &build_rows[index];
                         let (l, r) = if build_right {
                             (&probe, build)
@@ -7074,6 +7664,7 @@ fn execute_node_impl<const DIAG: bool>(
                         row.extend(probe);
                         row
                     };
+                    record_null_output(observation);
                     return emit((String::new(), row));
                 }
                 Ok(true)
@@ -7083,6 +7674,8 @@ fn execute_node_impl<const DIAG: bool>(
         }
     } else if matches!(mode, Mode::Right) {
         if !execute_node(
+            observation.and_then(|event| event.invocation()),
+            None,
             false,
             probe_node,
             None,
@@ -7114,6 +7707,7 @@ fn execute_node_impl<const DIAG: bool>(
                 if !any {
                     let mut row = vec![Cell::Null; left.width];
                     row.extend(probe);
+                    record_null_output(observation);
                     return emit((String::new(), row));
                 }
                 Ok(true)
@@ -7122,6 +7716,8 @@ fn execute_node_impl<const DIAG: bool>(
             return Ok(false);
         }
     } else if !execute_node(
+        observation.and_then(|event| event.invocation()),
+        None,
         false,
         probe_node,
         None,
@@ -7154,6 +7750,7 @@ fn execute_node_impl<const DIAG: bool>(
             if !any && matches!(mode, Mode::Left | Mode::Full) {
                 let mut row = probe;
                 row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                record_null_output(observation);
                 return emit((String::new(), row));
             }
             Ok(true)
@@ -7167,6 +7764,7 @@ fn execute_node_impl<const DIAG: bool>(
                 check_cancel(cancel)?;
                 let mut row = left_row.clone();
                 row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                record_null_output(observation);
                 if !emit((String::new(), row))? {
                     return Ok(false);
                 }
@@ -7179,6 +7777,7 @@ fn execute_node_impl<const DIAG: bool>(
                 check_cancel(cancel)?;
                 let mut row = vec![Cell::Null; left.width];
                 row.extend(r);
+                record_null_output(observation);
                 if !emit((String::new(), row))? {
                     return Ok(false);
                 }
@@ -7444,7 +8043,7 @@ fn select_impl(
             (
                 alias.map_or_else(String::new, |alias| alias.name.value.clone()),
                 source_schema,
-                Input::Derived(inner),
+                Input::Derived(inner, crate::cte_diagnostics::source(query, index, "join")),
             )
         } else {
             let name = table_name(crate::sql::relation(table)?, context.database)?;
@@ -8014,6 +8613,8 @@ fn select_impl(
         let pair_bytes = SharedCell::new(0usize);
         let use_scan_cache = cache_candidate_scans && batch_emit.is_none();
         execute_node(
+            None,
+            None,
             !cache_candidate_scans,
             tree.as_ref().unwrap(),
             batch_emit,
@@ -8220,9 +8821,34 @@ fn select_impl(
                 true,
                 sink,
                 |_, _, emit, precheck| {
+                    let retry_edge = (batch_group && diagnostic::enabled()).then(|| {
+                        let event = diagnostic::Event::new("legacy", serde_json::Value::Null, 1);
+                        event.set("record_type", "join_group_carrier");
+                        event.set("carrier", "batch");
+                        event
+                    });
+                    let batch_root = retry_edge
+                        .as_ref()
+                        .map(|_| std::rc::Rc::new(std::cell::Cell::new(None)));
+                    let row_root = retry_edge
+                        .as_ref()
+                        .map(|_| std::rc::Rc::new(std::cell::Cell::new(None)));
                     if batch_group {
                         let result = plan.execute_group_inputs(
                             |consume| {
+                                let _retry_scope = retry_edge
+                                    .as_ref()
+                                    .and_then(|event| event.invocation())
+                                    .map(|edge| {
+                                        crate::batch::JoinRetryGuard::start(
+                                            crate::batch::JoinRetryContext {
+                                                edge,
+                                                carrier: "batch",
+                                                retry_from: None,
+                                                root: batch_root.as_ref().unwrap().clone(),
+                                            },
+                                        )
+                                    });
                                 let consume = std::cell::RefCell::new(consume);
                                 input(
                                     Some(&mut |batch| {
@@ -8269,15 +8895,37 @@ fn select_impl(
                         );
                         match result {
                             Ok(rows) => {
-                                precheck(&rows)?;
-                                for row in rows {
-                                    if !emit(row)? {
-                                        break;
-                                    }
+                                if let Some(event) = &retry_edge {
+                                    event.set(
+                                        "batch_root",
+                                        serde_json::json!(
+                                            batch_root.as_ref().and_then(|root| root.get())
+                                        ),
+                                    );
                                 }
-                                return Ok(());
+                                return diagnostic::emit_group_rows(
+                                    retry_edge.as_ref(),
+                                    rows,
+                                    precheck,
+                                    emit,
+                                );
                             }
                             Err(error) if !error.no_batch_retry && error.code == 1037 => {
+                                if let Some(event) = &retry_edge {
+                                    event.set("status", "retrying");
+                                    event.set("retry_reason", "batch_resource_error");
+                                    event.set("retry_error_code", error.code);
+                                    event.set(
+                                        "retry_from",
+                                        serde_json::json!(
+                                            batch_root.as_ref().and_then(|root| root.get())
+                                        ),
+                                    );
+                                    event.set("retry_from_carrier", "batch");
+                                    event.set("retry_to_carrier", "row");
+                                    event.set("retry_from_attempt", 1usize);
+                                    event.set("retry_to_attempt", 2usize);
+                                }
                                 #[cfg(test)]
                                 {
                                     BATCH_JOIN_GROUP_FALLBACK_TRACE
@@ -8288,23 +8936,56 @@ fn select_impl(
                                     eprintln!("batch_join_group_fallback");
                                 }
                             }
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                if let Some(event) = &retry_edge {
+                                    event.set("status", "error");
+                                    event.set("error_code", error.code);
+                                    event.set(
+                                        "batch_root",
+                                        serde_json::json!(
+                                            batch_root.as_ref().and_then(|root| root.get())
+                                        ),
+                                    );
+                                }
+                                return Err(error);
+                            }
                         }
                     }
                     let rows = plan.execute_with(
-                        |emit| input(None, emit),
+                        |emit| {
+                            let _retry_scope = retry_edge
+                                .as_ref()
+                                .and_then(|event| event.invocation())
+                                .map(|edge| {
+                                    crate::batch::JoinRetryGuard::start(
+                                        crate::batch::JoinRetryContext {
+                                            edge,
+                                            carrier: "row",
+                                            retry_from: batch_root
+                                                .as_ref()
+                                                .and_then(|root| root.get()),
+                                            root: row_root.as_ref().unwrap().clone(),
+                                        },
+                                    )
+                                });
+                            input(None, emit)
+                        },
                         Some(&combined),
                         select.selection.as_ref(),
                         context,
                         cancel,
-                    )?;
-                    precheck(&rows)?;
-                    for row in rows {
-                        if !emit(row)? {
-                            break;
+                    );
+                    if let Some(event) = &retry_edge {
+                        event.set(
+                            "retry_to",
+                            serde_json::json!(row_root.as_ref().and_then(|root| root.get())),
+                        );
+                        if let Err(error) = &rows {
+                            event.set("status", "error");
+                            event.set("error_code", error.code);
                         }
                     }
-                    Ok(())
+                    diagnostic::emit_group_rows(retry_edge.as_ref(), rows?, precheck, emit)
                 },
             ),
         );

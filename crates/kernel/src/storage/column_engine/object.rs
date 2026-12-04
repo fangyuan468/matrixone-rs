@@ -20,6 +20,9 @@ const MAX_DIRECTORY_ENTRIES: u32 = 65_536;
 pub(crate) const MAX_READ_DIRECTORY_BYTES: usize =
     MAX_DIRECTORY_ENTRIES as usize * DIRECTORY_ENTRY as usize;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) static FAIL_AFTER_PAYLOAD_ONCE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 const CACHE_HANDLES: usize = 128;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -93,6 +96,11 @@ pub(crate) fn with_cache_lock_for_test<T>(run: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(test)]
+pub(crate) fn clear_cache_for_test() {
+    *cache().lock().unwrap() = ObjectCache::default();
+}
+
+#[cfg(test)]
 fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedObject>, usize)> {
     cached_object_with_io(path, id, budget, None)
 }
@@ -148,8 +156,10 @@ fn cached_object_with_io(
         }
     })?;
     if let Some(hit) = hit {
+        crate::scan_diagnostic::object_read(|c| c.handle_hits = c.handle_hits.saturating_add(1));
         return Ok((hit, 0));
     }
+    crate::scan_diagnostic::object_read(|c| c.handle_misses = c.handle_misses.saturating_add(1));
     let file = super::column_engine_read::scan_io(io, || File::open(path))?;
     let opened =
         FileIdentity::from_metadata(&super::column_engine_read::scan_io(io, || file.metadata())?);
@@ -159,6 +169,9 @@ fn cached_object_with_io(
     let actual = identity.len;
     let mut header = [0; 32];
     super::column_engine_read::scan_io(io, || file.read_exact_at(&mut header, 0))?;
+    crate::scan_diagnostic::object_read(|c| {
+        c.side_bytes = c.side_bytes.saturating_add(header.len() as u64)
+    });
     let version = u16::from_le_bytes([header[4], header[5]]);
     if &header[..4] != b"MOBJ"
         || !matches!(version, VERSION | OBJECT_VERSION)
@@ -183,6 +196,9 @@ fn cached_object_with_io(
         }
         let mut tail = [0; 32];
         super::column_engine_read::scan_io(io, || file.read_exact_at(&mut tail, actual - FOOTER))?;
+        crate::scan_diagnostic::object_read(|c| {
+            c.side_bytes = c.side_bytes.saturating_add(tail.len() as u64)
+        });
         directory_offset = u64_at(&tail, 8);
         if &tail[..4] != b"MEND"
             || tail[4..6] != OBJECT_VERSION.to_le_bytes()
@@ -213,6 +229,9 @@ fn cached_object_with_io(
         super::column_engine_read::scan_io(io, || {
             file.read_exact_at(&mut directory, directory_offset)
         })?;
+        crate::scan_diagnostic::object_read(|c| {
+            c.side_bytes = c.side_bytes.saturating_add(directory.len() as u64)
+        });
     }
     let entry = Arc::new(CachedObject {
         file,
@@ -616,6 +635,10 @@ impl ColumnObjects {
                 return Err(invalid("object directory index out of bounds"));
             }
             let slot = index as usize * DIRECTORY_ENTRY as usize;
+            crate::scan_diagnostic::object_read(|c| {
+                c.directory_delivery_bytes =
+                    c.directory_delivery_bytes.saturating_add(DIRECTORY_ENTRY)
+            });
             if object.directory[slot..slot + DIRECTORY_ENTRY as usize] != directory_entry(range)
                 || end > object.directory_offset
             {
@@ -625,6 +648,9 @@ impl ColumnObjects {
             super::column_engine_read::scan_io(io, || {
                 object.file.read_exact_at(&mut entry, entry_offset)
             })?;
+            crate::scan_diagnostic::object_read(|c| {
+                c.side_bytes = c.side_bytes.saturating_add(entry.len() as u64)
+            });
             if entry != entry_header(range) {
                 return Err(invalid("object range identity or checksum mismatch"));
             }
@@ -639,6 +665,9 @@ impl ColumnObjects {
                 super::column_engine_read::scan_io(io, || {
                     object.file.read_exact_at(&mut entry, position)
                 })?;
+                crate::scan_diagnostic::object_read(|c| {
+                    c.side_bytes = c.side_bytes.saturating_add(entry.len() as u64)
+                });
                 if entry[12..16] != [0; 4] || u32_at(&entry, 28) != crc32fast::hash(&entry[..28]) {
                     return Err(invalid("invalid object entry header"));
                 }
@@ -671,6 +700,13 @@ impl ColumnObjects {
         super::column_engine_read::scan_io(io, || {
             object.file.read_exact_at(&mut bytes, range.offset)
         })?;
+        crate::scan_diagnostic::object_read(|c| {
+            c.payload_bytes = c.payload_bytes.saturating_add(bytes.len() as u64)
+        });
+        #[cfg(test)]
+        if FAIL_AFTER_PAYLOAD_ONCE.swap(false, Ordering::AcqRel) {
+            return Err(invalid("injected object checksum failure"));
+        }
         if crc32fast::hash(&bytes) != range.checksum {
             return Err(invalid("column checksum mismatch"));
         }

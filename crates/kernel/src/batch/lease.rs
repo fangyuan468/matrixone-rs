@@ -70,6 +70,9 @@ pub(crate) struct Reservation {
     parent: Option<Box<Reservation>>,
 }
 impl Reservation {
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
     pub(super) fn budget(&self) -> Budget {
         self.budget.clone()
     }
@@ -150,6 +153,38 @@ pub(crate) struct FlatLease {
     len: usize,
 }
 impl FlatLease {
+    pub(super) fn same_owner(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.owner, &other.owner)
+    }
+
+    // These values describe the actual vectors owned by this lease, not the
+    // surrounding query budget. Unsupported layouts are deliberately absent.
+    pub(super) fn cte_allocation(&self) -> Option<(usize, usize, usize)> {
+        fn payload<T>(data: &VectorData<T>) -> usize {
+            data.values.len() * std::mem::size_of::<T>()
+                + data.validity.as_ref().map_or(0, |bits| bits.len() * 8)
+                + data.legacy_validity.get().map_or(0, |bits| bits.len())
+        }
+        let batch = &self.owner.batch;
+        let mut bytes = 0usize;
+        for column in &batch.columns {
+            bytes += match column {
+                Vector::Int(v) => payload(v),
+                Vector::Decimal(DecimalColumn::Narrow(v, _)) => payload(v),
+                Vector::Decimal(DecimalColumn::Fixed(v, _)) => payload(v),
+                _ => return None,
+            };
+        }
+        Some((bytes, batch.allocation_bytes(), self.owner._ticket.bytes()))
+    }
+
+    pub(super) fn cte_slot_width(&self) -> Option<usize> {
+        match &self.owner.batch.columns[self.column] {
+            Vector::Int(_) | Vector::Decimal(DecimalColumn::Narrow(_, _)) => Some(8),
+            Vector::Decimal(DecimalColumn::Fixed(_, _)) => Some(16),
+            _ => None,
+        }
+    }
     pub(crate) fn matches_cte_kind(&self, kind: &crate::types::Kind) -> bool {
         match (&self.owner.batch.columns[self.column], kind) {
             (
@@ -333,6 +368,27 @@ impl DataBatch {
 #[cfg(test)]
 mod r2_tests {
     use super::*;
+
+    #[test]
+    fn w4_p1f_q6_lookahead_can_starve_earlier_work() {
+        // Model a front block already holding 60 bytes and needing 40 more.
+        // A later block can consume that headroom through a Budget clone,
+        // turning the otherwise successful front reservation into error 1037.
+        let parent = Budget::new(100);
+        let query = Budget::with_parent(100, &parent);
+        let front = query.reserve(60).unwrap();
+        let front_scratch = query.reserve(40).unwrap();
+        assert_eq!((query.used(), parent.used()), (100, 100));
+        drop(front_scratch);
+
+        let lookahead = query.clone().reserve(1).unwrap();
+        assert_eq!(query.reserve(40).err().unwrap().code, 1037);
+        assert_eq!((query.used(), parent.used()), (61, 61));
+        drop(lookahead);
+        let front_scratch = query.reserve(40).unwrap();
+        drop((front_scratch, front));
+        assert_eq!((query.used(), parent.used()), (0, 0));
+    }
 
     #[test]
     fn w4_p1b3_shared_budget_reserve_resize_split_refund() {

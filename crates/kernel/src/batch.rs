@@ -2080,21 +2080,91 @@ pub(crate) fn telemetry_enabled() -> bool {
     std::env::var_os("MORS_BATCH_TELEMETRY").is_some_and(|value| value == "1")
 }
 
+pub(crate) fn cte_telemetry_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(enabled) = TEST_CTE_TELEMETRY.get() {
+        return enabled;
+    }
+    std::env::var_os("MORS_CTE_TELEMETRY").is_some_and(|value| value == "1")
+}
+
+pub(crate) fn join_events_enabled() -> bool {
+    std::env::var_os("MORS_JOIN_EVENTS").is_some_and(|value| value == "1")
+}
+
+struct QueryContext {
+    id: String,
+    retry: Option<JoinRetryContext>,
+}
+
+#[derive(Clone)]
+pub(crate) struct JoinRetryContext {
+    pub edge: u64,
+    pub carrier: &'static str,
+    pub retry_from: Option<u64>,
+    pub root: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+}
+
 thread_local! {
-    static CURRENT_QUERY_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    static CURRENT_QUERY_ID: RefCell<Option<QueryContext>> = const { RefCell::new(None) };
+    #[cfg(test)]
+    pub(crate) static TEST_CTE_TELEMETRY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    #[cfg(test)]
+    pub(crate) static TEST_CTE_QUERY_ID_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct JoinRetryGuard {
+    previous: Option<Option<JoinRetryContext>>,
+}
+
+impl JoinRetryGuard {
+    pub(crate) fn start(context: JoinRetryContext) -> Self {
+        let previous = CURRENT_QUERY_ID.with(|current| {
+            current
+                .borrow_mut()
+                .as_mut()
+                .map(|query| query.retry.replace(context))
+        });
+        Self { previous }
+    }
+}
+
+impl Drop for JoinRetryGuard {
+    fn drop(&mut self) {
+        if let Some(previous) = self.previous.take() {
+            CURRENT_QUERY_ID.with(|current| {
+                if let Some(query) = current.borrow_mut().as_mut() {
+                    query.retry = previous;
+                }
+            });
+        }
+    }
+}
+
+pub(crate) fn join_retry_context() -> Option<JoinRetryContext> {
+    CURRENT_QUERY_ID.with(|current| current.borrow().as_ref()?.retry.clone())
 }
 
 /// Associates all synchronous storage/execution events with the outer SQL statement.
 pub(crate) struct QueryTelemetry {
-    previous: Option<Option<String>>,
+    previous: Option<Option<QueryContext>>,
 }
 
 impl QueryTelemetry {
     pub(crate) fn start(query_id: &str) -> Self {
-        if !telemetry_enabled() {
+        if !telemetry_enabled()
+            && !cte_telemetry_enabled()
+            && !join_events_enabled()
+            && !std::env::var_os("MORS_EXEC_ROUTE_TRACE").is_some_and(|v| v == "1")
+        {
             return Self { previous: None };
         }
-        let previous = CURRENT_QUERY_ID.with(|current| current.replace(Some(query_id.to_owned())));
+        let previous = CURRENT_QUERY_ID.with(|current| {
+            current.replace(Some(QueryContext {
+                id: query_id.to_owned(),
+                retry: None,
+            }))
+        });
         Self {
             previous: Some(previous),
         }
@@ -2111,12 +2181,25 @@ impl Drop for QueryTelemetry {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_has_query_id() -> bool {
+    CURRENT_QUERY_ID.with(|current| current.borrow().is_some())
+}
+
+#[cfg_attr(test, track_caller)]
 pub(crate) fn telemetry_query_id() -> String {
+    #[cfg(test)]
+    if std::panic::Location::caller()
+        .file()
+        .ends_with("execute/cte.rs")
+    {
+        TEST_CTE_QUERY_ID_BUILDS.set(TEST_CTE_QUERY_ID_BUILDS.get() + 1);
+    }
     CURRENT_QUERY_ID.with(|current| {
         current
             .borrow()
             .as_ref()
-            .map_or_else(|| "null".to_string(), |query_id| format!("\"{query_id}\""))
+            .map_or_else(|| "null".to_string(), |query| format!("\"{}\"", query.id))
     })
 }
 
@@ -2365,6 +2448,36 @@ impl DataChunk {
     }
     pub(crate) fn columns(&self) -> &[ChunkVector] {
         &self.columns
+    }
+    /// Metrics for a single-owner CTE batch; do not retain an additional lease.
+    pub(crate) fn cte_allocation(&self) -> Option<(usize, usize, usize)> {
+        #[cfg(not(test))]
+        let ChunkVector::Flat(first) = self.columns.first()?;
+        #[cfg(test)]
+        let ChunkVector::Flat(first) = self.columns.first()? else {
+            return None;
+        };
+        if !self
+            .columns
+            .iter()
+            .all(|column| matches!(column, ChunkVector::Flat(flat) if flat.same_owner(first)))
+        {
+            return None;
+        }
+        let (payload, capacity, owner_budget) = first.cte_allocation()?;
+        Some((
+            payload,
+            capacity + self.columns.capacity() * std::mem::size_of::<ChunkVector>(),
+            owner_budget + self._columns_ticket.bytes(),
+        ))
+    }
+
+    pub(crate) fn cte_slot_width(&self, slot: SlotId) -> Option<usize> {
+        match self.columns.get(slot.0 as usize)? {
+            ChunkVector::Flat(flat) => flat.cte_slot_width(),
+            #[cfg(test)]
+            _ => None,
+        }
     }
     pub(crate) fn selected(&self) -> &SelectionVector {
         &self.selected

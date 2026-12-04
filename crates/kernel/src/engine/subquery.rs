@@ -1467,7 +1467,12 @@ fn scan_cache_bytes(
 const SHARED_DERIVED_LIMIT: usize = 32;
 
 /// A body's materialized rows plus the schema its execution produced.
-type SharedDerived = (Rc<Vec<Row>>, Schema, usize);
+type SharedDerived = (
+    Rc<Vec<Row>>,
+    Schema,
+    usize,
+    Option<crate::cte_diagnostics::Generation>,
+);
 
 pub(super) struct Execution<'a, 'v> {
     session: &'a Session,
@@ -2664,13 +2669,23 @@ impl<'a, 'v> Execution<'a, 'v> {
             if amount > MAX_RESULT.saturating_sub(current) {
                 let needed = amount - MAX_RESULT.saturating_sub(current);
                 let mut released = 0usize;
-                self.derived.borrow_mut().retain(|_, (rows, _, bytes)| {
-                    if released >= needed || Rc::strong_count(rows) > 1 {
-                        return true;
-                    }
-                    released = released.saturating_add(*bytes);
-                    false
-                });
+                self.derived
+                    .borrow_mut()
+                    .retain(|_, (rows, _, bytes, generation)| {
+                        if released >= needed || Rc::strong_count(rows) > 1 {
+                            return true;
+                        }
+                        released = released.saturating_add(*bytes);
+                        if let Some(generation) = generation {
+                            crate::cte_diagnostics::record("memo_evict", || {
+                                format!(
+                                    "memo_generation={} producer_run={} budget_bytes={bytes}",
+                                    generation.number, generation.producer.run
+                                )
+                            });
+                        }
+                        false
+                    });
                 current = current.saturating_sub(released);
             }
             self.bytes.set(current);
@@ -2725,26 +2740,64 @@ impl<'a, 'v> Execution<'a, 'v> {
         reorder_forbidden: bool,
         rows: Rc<Vec<Row>>,
         schema: &Schema,
-    ) -> Result<()> {
+        producer: Option<crate::cte_diagnostics::Producer>,
+    ) -> Result<Option<crate::cte_diagnostics::Generation>> {
+        let started = producer.map(|_| std::time::Instant::now());
         if self.derived.borrow().len() >= SHARED_DERIVED_LIMIT {
-            return Ok(());
+            if let Some(producer) = producer {
+                crate::cte_diagnostics::record("memo_skip", || {
+                    format!("producer_run={} reason=entry_limit", producer.run)
+                });
+            }
+            return Ok(None);
         }
         let bytes = serde_json::to_vec(&*rows).map_err(storage)?.len();
-        self.charge_bytes(bytes)?;
-        if let Some((_, _, old_bytes)) = self.derived.borrow_mut().insert(
+        if let Err(error) = self.charge_bytes(bytes) {
+            if let Some(producer) = producer {
+                crate::cte_diagnostics::record("memo_skip", || {
+                    format!(
+                        "producer_run={} reason=budget budget_bytes={bytes}",
+                        producer.run
+                    )
+                });
+            }
+            return Err(error);
+        }
+        let generation = crate::cte_diagnostics::generation(producer, reorder_forbidden);
+        if let Some((_, _, old_bytes, old_generation)) = self.derived.borrow_mut().insert(
             (query.clone(), reorder_forbidden),
-            (rows, schema.clone(), bytes),
+            (rows, schema.clone(), bytes, generation),
         ) {
             self.bytes.set(self.bytes.get().saturating_sub(old_bytes));
+            if let Some(old) = old_generation {
+                crate::cte_diagnostics::record("memo_evict", || {
+                    format!(
+                        "memo_generation={} producer_run={} reason=replaced",
+                        old.number, old.producer.run
+                    )
+                });
+            }
         }
-        Ok(())
+        if let Some(generation) = generation {
+            crate::cte_diagnostics::record("memo_install", || {
+                format!(
+                    "memo_generation={} producer_run={} producer_cte={} ordered={} budget_bytes={bytes} install_wall_ns={} cpu_ns=unavailable",
+                    generation.number,
+                    generation.producer.run,
+                    crate::cte_diagnostics::declaration(generation.producer.declaration),
+                    generation.ordered,
+                    started.unwrap().elapsed().as_nanos()
+                )
+            });
+        }
+        Ok(generation)
     }
 
     fn shared_derived(
         &self,
         query: &Query,
         reorder_forbidden: bool,
-    ) -> Option<(Rc<Vec<Row>>, Schema)> {
+    ) -> Option<crate::context::DerivedRows> {
         let derived = self.derived.borrow();
         // An order-preserving execution can serve an unconstrained consumer.
         // Never replay a reordered execution for an order-sensitive consumer.
@@ -2755,7 +2808,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                     .then(|| derived.get(&(query.clone(), true)))
                     .flatten()
             })
-            .map(|(rows, schema, _)| (rows.clone(), schema.clone()))
+            .map(|(rows, schema, _, generation)| (rows.clone(), schema.clone(), *generation))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5690,7 +5743,7 @@ impl Subqueries for Execution<'_, '_> {
         &self,
         query: &Query,
         reorder_forbidden: bool,
-    ) -> Result<Option<(Rc<Vec<Row>>, Schema)>> {
+    ) -> Result<Option<crate::context::DerivedRows>> {
         Ok(self.shared_derived(query, reorder_forbidden))
     }
 
@@ -5700,8 +5753,9 @@ impl Subqueries for Execution<'_, '_> {
         reorder_forbidden: bool,
         rows: Rc<Vec<Row>>,
         schema: &Schema,
-    ) -> Result<()> {
-        self.share_derived(query, reorder_forbidden, rows, schema)
+        producer: Option<crate::cte_diagnostics::Producer>,
+    ) -> Result<Option<crate::cte_diagnostics::Generation>> {
+        self.share_derived(query, reorder_forbidden, rows, schema, producer)
     }
 }
 

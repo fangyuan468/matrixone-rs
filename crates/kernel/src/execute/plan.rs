@@ -482,6 +482,7 @@ impl<'a> ProfitShape<'a> {
             }
             Some(Leaf {
                 name: names[index].clone(),
+                instance: index,
                 mask: ColumnMask::new(mask).ok()?,
             })
         };
@@ -598,6 +599,8 @@ fn conjuncts<'a>(expr: &'a Expr, terms: &mut Vec<&'a Expr>) {
 
 pub(super) struct CteShape<'a> {
     id: crate::sql::CteId,
+    max_reference: crate::sql::CteReference,
+    join_reference: crate::sql::CteReference,
     producer: &'a Query,
     root: &'a Query,
     outer_cte: usize,
@@ -791,6 +794,12 @@ impl<'a> CteShape<'a> {
         };
         Some(Self {
             id: declaration.id,
+            max_reference: **[one, two]
+                .iter()
+                .find(|reference| reference.factor == nested)?,
+            join_reference: **[one, two]
+                .iter()
+                .find(|reference| reference.factor == [first, second][outer_cte])?,
             producer,
             root,
             outer_cte,
@@ -825,6 +834,8 @@ pub(super) struct CteInputPlan {
 
 pub(super) struct CtePlan {
     pub(super) id: crate::sql::CteId,
+    pub(super) max_reference: crate::sql::CteReference,
+    pub(super) join_reference: crate::sql::CteReference,
     pub(super) schema: Schema,
     pub(super) input: CteInputPlan,
     pub(super) supplier: String,
@@ -887,6 +898,8 @@ impl CteShape<'_> {
         };
         Ok(CteBinding::Bound(Box::new(CtePlan {
             id: self.id,
+            max_reference: self.max_reference,
+            join_reference: self.join_reference,
             schema: schema.clone(),
             input,
             supplier: names[1].clone(),
@@ -1133,6 +1146,7 @@ pub(super) enum ProfitBinding {
 
 pub(super) struct Leaf {
     pub(super) name: String,
+    pub(super) instance: usize,
     pub(super) mask: ColumnMask,
 }
 

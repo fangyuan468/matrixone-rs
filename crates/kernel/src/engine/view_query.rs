@@ -225,6 +225,7 @@ fn execute(
         .transpose()?;
     let rows: Option<Vec<(String, Row)>> = if let Some(name) = &source {
         if let Some(definition) = crate::views::definition(view, name)? {
+            let _stored_sql = crate::cte_diagnostics::stored_sql();
             // Stored definitions bind durable relations, never session aliases.
             let durable = view.without_temporary();
             let view = &durable;

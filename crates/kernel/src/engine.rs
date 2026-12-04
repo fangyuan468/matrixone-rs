@@ -1705,6 +1705,11 @@ impl Session {
         self.statement_deadline =
             Instant::now().checked_add(Duration::from_secs(self.lock_wait_timeout));
         let _query_telemetry = crate::batch::QueryTelemetry::start(&query_id);
+        let cte_enabled = !prepare && crate::batch::cte_telemetry_enabled();
+        let scan_diagnostic =
+            crate::scan_diagnostic::StatementGuard::start_with_cte(&query_id, cte_enabled);
+        let join_diagnostic = crate::join::diagnostic::Statement::start(&query_id);
+        let cte_diagnostics = crate::cte_diagnostics::Statement::start(&query_id, cte_enabled);
         let mut result = self
             .execute_inner(sql, params, prepare, &save_decision)
             .and_then(|mut reply| {
@@ -1751,6 +1756,9 @@ impl Session {
             self.permit.take();
             self.logical.take();
         }
+        join_diagnostic.finish(result.is_ok());
+        cte_diagnostics.finish(result.is_ok());
+        scan_diagnostic.finish(result.is_ok());
         result
     }
     fn execute_inner(
@@ -1818,6 +1826,15 @@ impl Session {
                 })?,
                 None,
             )
+        } else if !prepare && crate::batch::cte_telemetry_enabled() {
+            let (command, ctes, references) = crate::sql::compile_with_cte_diagnostics(
+                sql,
+                params,
+                prepare,
+                self.engine.execution.captures_read_ctes(),
+            )?;
+            crate::cte_diagnostics::install(references);
+            (command, ctes)
         } else if self.engine.execution.captures_read_ctes() {
             crate::sql::compile_with_ctes(sql, params, prepare)?
         } else {

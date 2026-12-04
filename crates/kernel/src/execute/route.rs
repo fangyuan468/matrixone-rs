@@ -1,4 +1,5 @@
 //! Admission and execution for a single ungrouped DECIMAL aggregate.
+pub(super) mod dual_scan;
 use std::ffi::OsString;
 use std::sync::atomic::AtomicBool;
 
@@ -61,8 +62,10 @@ thread_local! {
     pub(super) static LAST_ROUTE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(crate) static TEST_MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_PARENT_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
+    pub(super) static TEST_QUERY_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_READ_HOOK: std::cell::RefCell<TestReadHook> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_READ_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static TEST_MORSEL_SUBMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn record(mode: Mode, reason: &str, trace: bool) {
@@ -74,9 +77,9 @@ fn record(mode: Mode, reason: &str, trace: bool) {
             Mode::Vector => "vector",
         };
         let query_id = crate::batch::telemetry_query_id();
-        eprintln!(
+        crate::cte_diagnostics::write_diagnostic(format_args!(
             "mors_exec query_id={query_id} route={route} operator=decimal_sum reason={reason}"
-        );
+        ));
     }
 }
 
@@ -340,9 +343,9 @@ impl Route {
         LAST_ROUTE.set(Some(Mode::Legacy));
         if self.trace {
             let query_id = crate::batch::telemetry_query_id();
-            eprintln!(
+            crate::cte_diagnostics::write_diagnostic(format_args!(
                 "mors_exec query_id={query_id} route=legacy operator=derived_select reason=existing_path"
-            );
+            ));
         }
     }
 
@@ -377,15 +380,15 @@ impl Route {
                 return Ok(None);
             }
         };
-        let shared = shared_budget();
-        let budget = Budget::with_parent(64 * 1024 * 1024, &shared);
+        let (shared, _admission) = shared_budget(cancel)?;
+        let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
         #[cfg(test)]
         LAST_ROUTE.set(Some(Mode::Vector));
         let query_id = crate::batch::telemetry_query_id();
         if trace {
-            eprintln!(
+            crate::cte_diagnostics::write_diagnostic(format_args!(
                 "mors_exec query_id={query_id} route=vector operator=derived_select reason=grouped_profit leaves=6 joins=5 original_equalities=6"
-            );
+            ));
         }
         let result = cpu.run_ready(
             cancel,
@@ -407,15 +410,31 @@ impl Route {
                 plan.run(reply, view, &budget, cancel, &io, trace)
             },
         );
+        if crate::join::diagnostic::enabled() {
+            let event = crate::join::diagnostic::Event::new("vector", "grouped_join".into(), 0);
+            event.set("record_type", "resources");
+            event.set("query_budget_limit_bytes", 64 * 1024 * 1024usize);
+            event.set("query_budget_used_bytes", budget.used());
+            event.set("query_budget_peak_bytes", budget.peak());
+            event.set("parent_budget_used_bytes", shared.used());
+            event.set("parent_lifetime_peak_bytes", shared.peak());
+            match &result {
+                Ok(_) => event.set("status", "complete"),
+                Err(error) => {
+                    event.set("status", "error");
+                    event.set("error_code", error.code);
+                }
+            }
+        }
         if trace {
             let status = if result.is_ok() { "ok" } else { "error" };
-            eprintln!(
+            crate::cte_diagnostics::write_diagnostic(format_args!(
                 "mors_exec query_id={query_id} operator=grouped_join_complete status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
                 budget.used(),
                 budget.peak(),
                 shared.used(),
                 shared.peak()
-            );
+            ));
         }
         result.map(Some)
     }
@@ -446,8 +465,8 @@ impl Route {
                 return mode.unsupported("unsupported grouped CTE plan", trace);
             }
         };
-        let shared = shared_budget();
-        let budget = Budget::with_parent(64 * 1024 * 1024, &shared);
+        let (shared, _admission) = shared_budget(cancel)?;
+        let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
         #[cfg(test)]
         LAST_ROUTE.set(Some(Mode::Vector));
         let query_id = crate::batch::telemetry_query_id();
@@ -468,12 +487,38 @@ impl Route {
                         read()
                     })
                 };
-                plan.run(reply, view, &budget, cancel, &io, trace)
+                plan.run(
+                    reply,
+                    view,
+                    &budget,
+                    cancel,
+                    &io,
+                    (trace, crate::batch::cte_telemetry_enabled()),
+                )
             },
         );
+        if crate::batch::cte_telemetry_enabled() {
+            let (status, code) = match &result {
+                Ok(reply) if reply.rows.is_empty() => ("ok_empty", 0),
+                Ok(_) => ("ok", 0),
+                Err(error) if error.code == 1317 => ("cancelled", error.code),
+                Err(error) if error.code == 1037 => ("resource_exhausted", error.code),
+                Err(error) => ("error", error.code),
+            };
+            crate::cte_diagnostics::record_route("vector", "execution_terminal", || {
+                format!(
+                    "cte_scope={} cte_ordinal={} status={status} error_code={code} query_budget_used={} query_budget_peak={} parent_budget_used={}",
+                    plan.id.scope,
+                    plan.id.ordinal,
+                    budget.used(),
+                    budget.peak(),
+                    shared.used()
+                )
+            });
+        }
         if trace {
             let status = if result.is_ok() { "ok" } else { "error" };
-            eprintln!(
+            crate::cte_diagnostics::write_diagnostic(format_args!(
                 "mors_exec query_id={query_id} operator=cte_complete cte_scope={} cte_ordinal={} status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
                 plan.id.scope,
                 plan.id.ordinal,
@@ -481,7 +526,7 @@ impl Route {
                 budget.peak(),
                 shared.used(),
                 shared.peak()
-            );
+            ));
         }
         result.map(Some)
     }
@@ -545,21 +590,95 @@ impl Route {
         let Some(plan) = Plan::bind(left, right, filter, &schema, context) else {
             return mode.unsupported("predicate or aggregate input type", trace);
         };
-        let shared = shared_budget();
-        let budget = Budget::with_parent(64 * 1024 * 1024, &shared);
+        let (shared, admission) = shared_budget(cancel)?;
+        let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
+        #[cfg(test)]
+        if TEST_PARENT_BUDGET.with(|slot| slot.borrow().is_some()) {
+            TEST_QUERY_BUDGET.with(|slot| *slot.borrow_mut() = Some(budget.clone()));
+        }
         let mut sum = DecimalSum::new(plan.product_kind.clone(), &budget)?;
         record(Mode::Vector, "admitted", trace);
+        let diagnostic = crate::scan_diagnostic::current();
+        #[cfg(test)]
+        let dual_enabled = dual_scan::TEST_WINDOW.with(|probe| probe.borrow().is_some());
+        #[cfg(not(test))]
+        let dual_enabled = true;
+        if dual_enabled
+            && cpu.has_idle_worker()
+            && plan.parallel_product
+            && !trace
+            && diagnostic.is_none()
+            && let Some(admission) = admission.as_ref()
+            && let Some(exclusive) = admission.try_exclusive()
+        {
+            let scanned = dual_scan::Scan {
+                plan: &plan,
+                budget: &budget,
+                shared: &shared,
+                cancel,
+                sum: &mut sum,
+                admission,
+                exclusive: Some(exclusive),
+            }
+            .run(cpu, view, &name)?;
+            if scanned {
+                check_cancel(cancel)?;
+                reply.rows.push(vec![sum.finish()?.value().clone()]);
+                return Ok(Some(reply));
+            }
+        }
+        let diagnostic_scan = diagnostic.as_ref().map(|state| state.next_scan());
+        // One worker input can be pending at a time; its hot marker is set
+        // before the channel handoff and is not changed until that input drains.
+        let worker_is_hot = std::sync::atomic::AtomicBool::new(false);
         let execution = cpu.run_ready(
             cancel,
             plan.parallel_product,
-            |chunk| plan.partial(chunk, &budget, cancel),
+            |chunk: crate::batch::DataChunk| {
+                let is_hot = diagnostic.is_some() && worker_is_hot.load(std::sync::atomic::Ordering::Acquire);
+                let started = diagnostic.as_ref().filter(|_| !is_hot).and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
+                let result = plan.partial(chunk, &budget, cancel);
+                if let Some(diagnostic) = &diagnostic {
+                    let elapsed = if is_hot { None } else {
+                        started.zip(crate::scan_diagnostic::thread_cpu_ns())
+                            .map(|(start, end)| end.saturating_sub(start))
+                    };
+                    diagnostic.emit_with(|buffer| {
+                        let cpu = elapsed.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
+                        let status = if result.is_ok() { "ok" } else { "error" };
+                        buffer.write_fmt(format_args!("mors_scan query_id={} scan={} route=vector role=sum_worker attempt=1 worker={:?} morsels=1 cpu_ns={} cycles=NA status={}", diagnostic.query_id, diagnostic_scan.unwrap(), std::thread::current().id(), cpu, status))
+                    });
+                }
+                result
+            },
             |coordinator, mut worker| {
                 let coordinator = std::cell::RefCell::new(coordinator);
-                let io = |read: &mut dyn FnMut() -> Result<()>| coordinator.borrow_mut().without_cpu(&mut || {
-                    #[cfg(test)]
-                    record_test_read(&budget);
-                    read()
-                });
+                let wait_ns = std::cell::Cell::new(0u64);
+                let io = |read: &mut dyn FnMut() -> Result<()>| {
+                    let started = diagnostic.as_ref().map(|_| std::time::Instant::now());
+                    let result = coordinator.borrow_mut().without_cpu(&mut || {
+                        #[cfg(test)]
+                        record_test_read(&budget);
+                        read()
+                    });
+                    if let Some(started) = started {
+                        wait_ns.set(wait_ns.get().saturating_add(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64));
+                    }
+                    result
+                };
+                let scan_started = diagnostic.as_ref().and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
+                if let Some(diagnostic) = &diagnostic { diagnostic.begin_route(2); }
+                let object_reads = crate::scan_diagnostic::ObjectReadGuard::start(diagnostic.is_some());
+                let excluded_cpu = std::cell::Cell::new(Some(0u64));
+                let mut saw_hot = false;
+                let mut storage_metrics = None;
+                let mut trace_metrics = None;
+                let mut scan_morsels = 0u64;
+                let mut selected_rows = 0u64;
+                let mut zero_selected_morsels = 0u64;
+                let mut projected_morsels = 0u64;
+                let mut no_selected_blocks = 0u64;
+                let mut current_block: Option<(u64, bool)> = None;
                 let scan = view.with_scan_with_io(&name, &ScanSpec::default(), &budget, cancel, Some(&io), |source| {
                     let mut partials = 0usize;
                     let mut decoded_cold = 0u64;
@@ -571,11 +690,27 @@ impl Route {
                         }
                     };
                     let result = source.for_each_morsel_with_io(cancel, Some(&io), |morsel, io| {
+                        if diagnostic.is_some() && morsel.is_hot() { saw_hot = true; }
+                        if diagnostic.is_some() { scan_morsels = scan_morsels.saturating_add(1); }
+                        if diagnostic.is_some() && let Some(id) = morsel.cold_block_id() {
+                            if current_block.is_some_and(|(previous, _)| previous != id) {
+                                if current_block.is_some_and(|(_, selected)| !selected) {
+                                    no_selected_blocks = no_selected_blocks.saturating_add(1);
+                                }
+                                current_block = None;
+                            }
+                            if current_block.is_none() { current_block = Some((id, false)); }
+                        }
                         let mut early = source.decode_with_io(morsel, &plan.early, None, cancel, io)?;
                         count_decode(&early);
                         let selected = plan.select_rows(early.chunk(), &budget, cancel)?;
+                        if diagnostic.is_some() { selected_rows = selected_rows.saturating_add(selected.len() as u64); }
                         if selected.len() == 0 {
+                            if diagnostic.is_some() { zero_selected_morsels = zero_selected_morsels.saturating_add(1); }
                             return Ok(true);
+                        }
+                        if diagnostic.is_some() && !morsel.is_hot() && let Some((_, selected)) = &mut current_block {
+                            *selected = true;
                         }
                         early.chunk_mut().select(selected)?;
                         let late = source.decode_with_io(
@@ -585,34 +720,78 @@ impl Route {
                             cancel,
                             io,
                         )?;
+                        if diagnostic.is_some() { projected_morsels = projected_morsels.saturating_add(1); }
                         count_decode(&late);
                         drop(early);
-                        if let Some(worker) = &mut worker {
-                            if let Some(previous) = worker.drain(&mut coordinator.borrow_mut())? {
-                                previous.merge(&mut sum, cancel)?;
+                        let excluded_start = diagnostic.as_ref().filter(|_| !morsel.is_hot()).and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
+                        let aggregate_result = (|| -> Result<()> {
+                            if let Some(worker) = &mut worker {
+                                if let Some(previous) = worker.drain(&mut coordinator.borrow_mut())? {
+                                    previous.merge(&mut sum, cancel)?;
+                                }
+                                if diagnostic.is_some() {
+                                    worker_is_hot.store(morsel.is_hot(), std::sync::atomic::Ordering::Release);
+                                }
+                                worker.submit(late.into_chunk(), cancel)?;
+                                #[cfg(test)]
+                                TEST_MORSEL_SUBMITTED.with(|slot| slot.set(true));
+                                partials += 1;
+                            } else {
+                                let _scratch = budget.reserve(16_384)?;
+                                for row in 0..late.chunk().selected().len() {
+                                    check_cancel(cancel)?;
+                                    let physical = late.chunk().selected().get(row)? as usize;
+                                    let value = plan.projection.row(late.chunk(), physical)?;
+                                    sum.push_value(BatchValue::from_cell(&value))?;
+                                }
                             }
-                            worker.submit(late.into_chunk(), cancel)?;
-                            partials += 1;
-                        } else {
-                            let _scratch = budget.reserve(16_384)?;
-                            for row in 0..late.chunk().selected().len() {
-                                check_cancel(cancel)?;
-                                let physical = late.chunk().selected().get(row)? as usize;
-                                let value = plan.projection.row(late.chunk(), physical)?;
-                                sum.push_value(BatchValue::from_cell(&value))?;
-                            }
+                            Ok(())
+                        })();
+                        if diagnostic.is_some() && !morsel.is_hot() {
+                            excluded_cpu.set(excluded_start.zip(crate::scan_diagnostic::thread_cpu_ns())
+                                .zip(excluded_cpu.get())
+                                .map(|((start, end), sum)| sum.saturating_add(end.saturating_sub(start))));
                         }
+                        aggregate_result?;
                         Ok(true)
                     });
+                    storage_metrics = source.diagnostic_metrics().map(|counters| (counters, source.metrics()));
                     if trace {
-                        let query_id = crate::batch::telemetry_query_id();
-                        eprintln!(
-                            "mors_exec query_id={query_id} operator=scan partials={partials} decoded_cold={decoded_cold} decoded_hot={decoded_hot} metrics={:?}",
-                            source.metrics()
-                        );
+                        trace_metrics = Some((partials, decoded_cold, decoded_hot, source.metrics()));
                     }
                     result
                 });
+                if let Some(diagnostic) = &diagnostic {
+                    if current_block.is_some_and(|(_, selected)| !selected) {
+                        no_selected_blocks = no_selected_blocks.saturating_add(1);
+                    }
+                    let objects = object_reads.snapshot();
+                    let elapsed = scan_started.zip(crate::scan_diagnostic::thread_cpu_ns())
+                        .zip(excluded_cpu.get())
+                        .map(|((start, end), excluded)| end.saturating_sub(start).saturating_sub(excluded));
+                    let status = if scan.is_ok() { "ok" } else { "error" };
+                    let hot_bytes = objects.hot_payload_bytes;
+                    let hot_rows = storage_metrics.map_or(0, |(_, metrics)| metrics.hot_rows);
+                    diagnostic.finish_route(hot_bytes, hot_rows, scan.is_ok() && storage_metrics.is_some());
+                    if let Some((counters, metrics)) = storage_metrics {
+                        diagnostic.emit_with(|buffer| {
+                            let decode_cpu = counters.decode_cpu_ns.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
+                            buffer.write_fmt(format_args!("mors_scan query_id={} scan={} route=vector role=storage attempt=1 cold_blocks={} pruned=0 invisible_blocks={} repeated_payload_bytes={} encoded_cache_delivery_bytes=0 cold_rows={} hot_rows={} predicate_bytes={} projection_bytes={} visibility_bytes={} hot_bytes={} object_bytes={} inline_bytes={} location_bytes={} decoded_cache_requests={} decoded_cache_value_bytes={} logical_projection_bytes={} decode_cpu_ns={} compressed_bytes={} decoded_bytes={}",
+                                diagnostic.query_id, diagnostic_scan.unwrap(), counters.cold_blocks, counters.invisible_blocks, counters.repeated_payload_bytes, metrics.cold_rows, metrics.hot_rows,
+                                counters.predicate_bytes, counters.projection_bytes, counters.visibility_bytes,
+                                counters.hot_bytes, counters.object_bytes, counters.inline_bytes, counters.location_bytes,
+                                counters.decoded_cache_requests, counters.decoded_cache_value_bytes, counters.logical_projection_bytes, decode_cpu, metrics.compressed_bytes, metrics.decoded_bytes))
+                        });
+                    }
+                    diagnostic.emit_with(|buffer| {
+                        let cpu = if saw_hot || objects.hot_payload_bytes > 0 { "NA".to_string() } else { elapsed.map_or_else(|| "NA".to_string(), |ns| ns.to_string()) };
+                        buffer.write_fmt(format_args!("mors_scan query_id={} scan={} route=vector role=coordinator attempt=1 morsels={} zero_selected_morsels={} projected_morsels={} no_selected_blocks={} selected_rows={} scan_cpu_ns={} hot_scan_cpu_ns=NA hot_ns_per_byte=NA cycles=NA io_handoff_wall_ns={} pure_wait_ns=NA status={} storage_metrics_available={} incomplete_io_bytes=NA object_side_bytes={} object_payload_read_bytes={} inline_payload_read_bytes={} hot_payload_read_bytes={} object_handle_hits={} object_handle_misses={} directory_delivery_bytes={}", diagnostic.query_id, diagnostic_scan.unwrap(), scan_morsels, zero_selected_morsels, projected_morsels, no_selected_blocks, selected_rows, cpu, wait_ns.get(), status, storage_metrics.is_some(), objects.side_bytes, objects.payload_bytes, objects.inline_payload_bytes, objects.hot_payload_bytes, objects.handle_hits, objects.handle_misses, objects.directory_delivery_bytes))
+                    });
+                }
+                if let Some((partials, decoded_cold, decoded_hot, metrics)) = trace_metrics {
+                    let query_id = crate::batch::telemetry_query_id();
+                    crate::cte_diagnostics::write_diagnostic(format_args!("mors_exec query_id={query_id} operator=scan partials={partials} decoded_cold={decoded_cold} decoded_hot={decoded_hot} metrics={metrics:?}"));
+                }
                 // Finish earlier input before propagating any error from scan lookahead.
                 if let Some(worker) = &mut worker
                     && let Some(previous) = worker.drain(&mut coordinator.borrow_mut())?
@@ -625,13 +804,13 @@ impl Route {
         if trace {
             let query_id = crate::batch::telemetry_query_id();
             let status = if execution.is_ok() { "ok" } else { "error" };
-            eprintln!(
+            crate::cte_diagnostics::write_diagnostic(format_args!(
                 "mors_exec query_id={query_id} operator=decimal_sum scan_status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
                 budget.used(),
                 budget.peak(),
                 shared.used(),
                 shared.peak()
-            );
+            ));
         }
         execution?;
         check_cancel(cancel)?;
@@ -640,14 +819,20 @@ impl Route {
     }
 }
 
-fn shared_budget() -> Budget {
+const QUERY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+
+fn shared_budget(cancel: &AtomicBool) -> Result<(Budget, Option<dual_scan::BudgetUser>)> {
     static CANDIDATE_BUDGET: std::sync::OnceLock<Budget> = std::sync::OnceLock::new();
-    let shared = CANDIDATE_BUDGET.get_or_init(|| Budget::new(128 * 1024 * 1024));
+    let shared = CANDIDATE_BUDGET.get_or_init(|| Budget::new(2 * QUERY_BUDGET_BYTES));
     #[cfg(test)]
     if let Some(parent) = TEST_PARENT_BUDGET.with(|parent| parent.borrow().clone()) {
-        return parent;
+        let admission = dual_scan::TEST_WINDOW
+            .with(|probe| probe.borrow().is_some())
+            .then(|| dual_scan::BudgetUser::enter(cancel))
+            .transpose()?;
+        return Ok((parent, admission));
     }
-    shared.clone()
+    Ok((shared.clone(), Some(dual_scan::BudgetUser::enter(cancel)?)))
 }
 
 #[cfg(test)]
