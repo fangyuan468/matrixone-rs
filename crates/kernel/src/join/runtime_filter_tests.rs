@@ -1,4 +1,391 @@
 use super::*;
+use crate::join::diagnostic::TestCommandOutput;
+
+#[test]
+fn w4_p1f2_r2_group_retry_edge() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "join::runtime_filter_tests::join_group_budget_retries_external_aggregate",
+            "--nocapture",
+        ])
+        .env_remove("MORS_BATCH_TELEMETRY")
+        .env("MORS_JOIN_EVENTS", "1")
+        .join_test_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+        eprintln!("{stderr}");
+    }
+    let events = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("mors_join_event "))
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l.split(" event_seq=").next().unwrap())
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let edge = events
+        .iter()
+        .find(|e| {
+            e["record_type"] == "join_group_carrier"
+                && e["retry_from"].is_number()
+                && e["retry_to"].is_number()
+        })
+        .expect("missing top-level retry edge");
+    assert_eq!(edge["status"], "complete");
+    assert_eq!(edge["retry_from_attempt"], 1);
+    assert_eq!(edge["retry_to_attempt"], 2);
+    for (root, carrier, accounting, attempt) in [
+        (&edge["retry_from"], "batch", "provisional_batch", 1),
+        (&edge["retry_to"], "row", "retry_result", 2),
+    ] {
+        assert!(events.iter().any(|e| e["record_type"] == "invocation"
+            && e["invocation"] == *root
+            && e["retry_edge"] == edge["invocation"]
+            && e["statement_id"] == edge["statement_id"]
+            && e["carrier"] == carrier
+            && e["carrier_attempt"] == attempt
+            && e["delivery_accounting"] == accounting));
+    }
+}
+
+#[test]
+fn w4_p1f2_r2_non_equi_output() {
+    if std::env::var_os("MORS_P1F2_R2_NON_EQUI_CHILD").is_some() {
+        let path =
+            std::env::temp_dir().join(format!("mors-p1f2-r2-non-equi-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE la(k INT)",
+            "CREATE TABLE lb(k INT)",
+            "INSERT INTO la VALUES (1),(3)",
+            "INSERT INTO lb VALUES (2)",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let rows = session
+            .execute(
+                "SELECT a.k,b.k FROM la a LEFT JOIN lb b ON a.k < b.k ORDER BY a.k",
+                &[],
+                false,
+            )
+            .unwrap()
+            .rows;
+        assert_eq!(
+            rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(2)],
+                vec![Cell::Int(3), Cell::Null]
+            ]
+        );
+        println!("RESULT={}", serde_json::to_string(&rows).unwrap());
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+        return;
+    }
+    let run = |enabled: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([
+            "--exact",
+            "join::runtime_filter_tests::w4_p1f2_r2_non_equi_output",
+            "--nocapture",
+        ])
+        .env("MORS_P1F2_R2_NON_EQUI_CHILD", "1")
+        .env_remove("MORS_BATCH_TELEMETRY")
+        .env_remove("MORS_JOIN_EVENTS");
+        if enabled {
+            c.env("MORS_JOIN_EVENTS", "1");
+        }
+        let out = c.join_test_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let (off, _) = run(false);
+    let (on, stderr) = run(true);
+    if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+        eprintln!("{stderr}");
+    }
+    assert_eq!(
+        off.lines().find(|l| l.starts_with("RESULT=")),
+        on.lines().find(|l| l.starts_with("RESULT="))
+    );
+    let events = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("mors_join_event "))
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l.split(" event_seq=").next().unwrap())
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let event = events
+        .iter()
+        .find(|e| e["record_type"] == "invocation" && e["mode"] == "left")
+        .unwrap();
+    assert_eq!(event["matched_output_rows"], 1);
+    assert_eq!(event["null_extended_output_rows"], 1);
+    assert_eq!(event["output_rows"], 2);
+    assert_eq!(event["delivered_rows"], 2);
+}
+
+#[test]
+fn w4_p1f2_derived_batch_to_row_retry_edge() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "join::runtime_filter_tests::derived_group_consumes_join_chain_batches",
+            "--nocapture",
+        ])
+        .env_remove("MORS_BATCH_TELEMETRY")
+        .env_remove("MORS_JOIN_DIAG")
+        .env("MORS_JOIN_EVENTS", "1")
+        .join_test_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+        eprintln!("{stderr}");
+    }
+    let events = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("mors_join_event "))
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line.split(" event_seq=").next().unwrap())
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["record_type"] == "invocation"
+                && event["batch_probe"] == true
+                && event["output_rows"].as_u64().is_some_and(|n| n > 0)
+                && event["pair_evaluator_calls"].is_null()
+                && event["matched_output_rows"] == event["output_rows"]),
+        "missing direct integer batch match counts"
+    );
+    let edge = events
+        .iter()
+        .find(|event| {
+            event["record_type"] == "derived_group_carrier"
+                && event["retry_reason"] == "batch_resource_error"
+                && event["retry_from"].is_number()
+                && event["retry_to"].is_number()
+        })
+        .unwrap();
+    for (root, carrier, accounting) in [
+        (&edge["retry_from"], "batch", "provisional_batch"),
+        (&edge["retry_to"], "row", "retry_result"),
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|event| event["record_type"] == "invocation"
+                    && event["invocation"] == *root
+                    && event["retry_edge"] == edge["invocation"]
+                    && event["statement_id"] == edge["statement_id"]
+                    && event["carrier"] == carrier
+                    && event["delivery_accounting"] == accounting)
+        );
+    }
+}
+
+#[test]
+fn w4_p1f2_sql_failure_events_keep_errors_and_cleanup() {
+    for (test, code, path) in [
+        (
+            "authoritative_text_probe_cancel_after_batch_returns_1317",
+            1317,
+            None,
+        ),
+        (
+            "external_column_frames_reach_sql_group_and_match_row_spill",
+            1037,
+            Some("column_spill"),
+        ),
+    ] {
+        let temp = std::env::temp_dir().join(format!("mors-p1f2-{}-{test}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("join::runtime_filter_tests::{test}"),
+                "--nocapture",
+            ])
+            .env_remove("MORS_BATCH_TELEMETRY")
+            .env_remove("MORS_JOIN_DIAG")
+            .env("MORS_JOIN_EVENTS", "1")
+            .env("TMPDIR", &temp)
+            .join_test_output()
+            .unwrap();
+        std::fs::remove_dir_all(temp).unwrap();
+        assert!(
+            output.status.success(),
+            "{test}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+            eprintln!("{stderr}");
+        }
+        let events: Vec<serde_json::Value> = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("mors_join_event "))
+            .map(|line| serde_json::from_str(line.split(" event_seq=").next().unwrap()).unwrap())
+            .collect();
+        let event = events
+            .iter()
+            .find(|event| {
+                event["status"] == "error"
+                    && event["error_code"] == code
+                    && path.is_none_or(|path| event["path"] == path)
+            })
+            .unwrap_or_else(|| panic!("missing error {code} for {test}"));
+        assert!(event["statement_id"].is_string());
+        if code == 1317 {
+            assert!(event["column_probe_delivered_rows"].as_u64().unwrap() > 0);
+            assert!(event["column_probe_deliveries"].as_u64().unwrap() > 0);
+        }
+        if path.is_some() {
+            assert!(event["spill_write_frame_bytes"].as_u64().unwrap() > 0);
+            assert_eq!(event["partition_count"], 0);
+        }
+    }
+}
+
+#[test]
+fn w4_p1f2_column_probe_reports_scanner_deliveries() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "join::runtime_filter_tests::authoritative_text_probe_over_8192_in_pass_and_no_rf",
+            "--nocapture",
+        ])
+        .env_remove("MORS_BATCH_TELEMETRY")
+        .env_remove("MORS_JOIN_DIAG")
+        .env("MORS_JOIN_EVENTS", "1")
+        .join_test_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+        eprintln!("{stderr}");
+    }
+    assert!(
+        stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("mors_join_event "))
+            .map(|line| serde_json::from_str::<serde_json::Value>(
+                line.split(" event_seq=").next().unwrap()
+            )
+            .unwrap())
+            .any(|event| event["status"] == "complete"
+                && event["column_probe_delivered_rows"]
+                    .as_u64()
+                    .is_some_and(|rows| rows > 0)
+                && event["column_probe_deliveries"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0))
+    );
+}
+
+#[test]
+fn w4_p1f2_legacy_candidates_residual_and_switch() {
+    for carrier in ["row", "batch"] {
+        let run = |enabled: bool| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "storage::column_engine_read::join_diag_tests::join_diag_subprocess",
+                    "--nocapture",
+                ])
+                .env("MORS_JOIN_DIAG_TEST_CHILD", carrier)
+                .env_remove("MORS_BATCH_TELEMETRY")
+                .env_remove("MORS_JOIN_DIAG")
+                .env_remove("MORS_JOIN_EVENTS");
+            if enabled {
+                command.env("MORS_JOIN_EVENTS", "1");
+            }
+            let output = command.join_test_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            if enabled && std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+                eprintln!("{stderr}");
+            }
+            let rows = stdout
+                .lines()
+                .filter(|line| line.starts_with("RESULT="))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let events = stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix("mors_join_event "))
+                .map(|line| {
+                    serde_json::from_str::<serde_json::Value>(
+                        line.split(" event_seq=").next().unwrap(),
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            (rows, events)
+        };
+        let (off_rows, off_events) = run(false);
+        let (on_rows, events) = run(true);
+        assert_eq!(off_rows, on_rows);
+        assert!(off_events.is_empty());
+        let inner = events
+            .iter()
+            .find(|event| {
+                event["record_type"] == "invocation"
+                    && event["mode"] == "inner"
+                    && event["status"] == "complete"
+            })
+            .unwrap();
+        assert_eq!(inner["candidate_pairs"], 4);
+        assert_eq!(inner["output_rows"], 2);
+        assert_eq!(inner["delivered_rows"], 2);
+        let left = events
+            .iter()
+            .find(|event| {
+                event["record_type"] == "invocation"
+                    && event["mode"] == "left"
+                    && event["status"] == "complete"
+                    && event["delivered_rows"] == 5
+            })
+            .unwrap();
+        assert_eq!(left["matched_output_rows"], 2);
+        assert_eq!(left["null_extended_output_rows"], 3);
+        assert_eq!(left["output_rows"], 5);
+    }
+}
 use crate::engine::Engine;
 
 fn text_probe_fixture() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
@@ -6,13 +393,15 @@ fn text_probe_fixture() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
     use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
     use crate::storage::{View, column_catalog, column_mvcc};
 
+    static NEXT_FIXTURE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
-        "mors-text-probe-{}-{}",
+        "mors-text-probe-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let engine = Engine::open_column_candidate(&path).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -659,6 +1048,25 @@ fn authoritative_wide_pair_respects_join_workspace() {
 
 #[test]
 fn external_column_frames_reach_sql_group_and_match_row_spill() {
+    // The cleanup assertion examines spill files in the process temporary
+    // directory. Isolate it from other tests creating spill files concurrently.
+    if std::env::var_os("MORS_COLUMN_SPILL_TEST_CHILD").is_none() {
+        let temp =
+            std::env::temp_dir().join(format!("mors-column-spill-isolated-{}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "join::runtime_filter_tests::external_column_frames_reach_sql_group_and_match_row_spill", "--nocapture"])
+            .env("MORS_COLUMN_SPILL_TEST_CHILD", "1")
+            .env("TMPDIR", &temp)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(temp).unwrap();
+        assert!(
+            status.success(),
+            "isolated column spill test failed: {status}"
+        );
+        return;
+    }
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
     let path = std::env::temp_dir().join(format!(
         "mors-column-spill-{}-{}",
@@ -1916,4 +2324,277 @@ fn direct_boundary_sql_probe() {
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn w4_p1f2_r3_combined_carrier_primary() {
+    if std::env::var_os("MORS_P1F2_R3_CHILD").is_some() {
+        let path = std::env::temp_dir().join(format!("mors-p1f2-r3-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE r3_probe(k INT,v INT)",
+            "CREATE TABLE r3_target(k INT PRIMARY KEY,enabled INT)",
+            "INSERT INTO r3_probe SELECT 1,result FROM generate_series(1,10000,1) g",
+            "INSERT INTO r3_target VALUES(1,1),(2,0)",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+        BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+        let rows = session.execute("SELECT p.v,COUNT(DISTINCT p.v) FROM r3_probe p JOIN r3_target t ON p.k=t.k WHERE t.enabled=1 GROUP BY p.v", &[], false).unwrap().rows;
+        TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+        assert_eq!(rows.len(), 10000);
+        assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
+        let mut keys: Vec<_> = rows.iter().map(|row| row[0].clone()).collect();
+        keys.sort_by_key(|cell| match cell {
+            Cell::Int(value) => *value,
+            _ => unreachable!(),
+        });
+        assert_eq!(keys, (1..=10000).map(Cell::Int).collect::<Vec<_>>());
+        assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+        println!("RESULT={}", rows.len());
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+        return;
+    }
+    let off = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "join::runtime_filter_tests::w4_p1f2_r3_combined_carrier_primary",
+            "--nocapture",
+        ])
+        .env("MORS_P1F2_R3_CHILD", "1")
+        .env_remove("MORS_JOIN_EVENTS")
+        .env_remove("MORS_BATCH_TELEMETRY")
+        .join_test_output()
+        .unwrap();
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stderr)
+    );
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "join::runtime_filter_tests::w4_p1f2_r3_combined_carrier_primary",
+            "--nocapture",
+        ])
+        .env("MORS_P1F2_R3_CHILD", "1")
+        .env("MORS_JOIN_EVENTS", "1")
+        .env_remove("MORS_BATCH_TELEMETRY")
+        .join_test_output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() || !output.status.success() {
+        eprintln!("{stderr}");
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let off_stdout = String::from_utf8(off.stdout).unwrap();
+    let on_stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        off_stdout.lines().find(|l| l.starts_with("RESULT=")),
+        on_stdout.lines().find(|l| l.starts_with("RESULT="))
+    );
+    let events: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("mors_join_event "))
+        .map(|l| serde_json::from_str(l.split(" event_seq=").next().unwrap()).unwrap())
+        .collect();
+    let edge = events
+        .iter()
+        .find(|e| e["record_type"] == "join_group_carrier" && e["retry_to"].is_number())
+        .expect("carrier retry");
+    for (root, carrier, account, attempt) in [
+        (&edge["retry_from"], "batch", "provisional_batch", 1),
+        (&edge["retry_to"], "row", "retry_result", 2),
+    ] {
+        let parent = events
+            .iter()
+            .find(|e| e["record_type"] == "invocation" && e["invocation"] == *root)
+            .unwrap();
+        assert_eq!(parent["delivery_accounting"], "delegated_to_retry");
+        assert_eq!(parent["carrier_delivery_accounting"], account);
+        let child = events
+            .iter()
+            .find(|e| {
+                e["record_type"] == "invocation"
+                    && e["parent_invocation"] == *root
+                    && e["primary_retry"] == true
+            })
+            .expect("primary retry child");
+        assert_eq!(child["retry_edge"], edge["invocation"]);
+        assert_eq!(child["carrier"], carrier);
+        assert_eq!(child["carrier_attempt"], attempt);
+        assert_eq!(child["delivery_accounting"], account);
+        assert_eq!(child["carrier_delivery_accounting"], account);
+        assert_eq!(child["retry_from"], *root);
+        assert_eq!(
+            child["carrier_retry_from"],
+            if carrier == "row" {
+                edge["retry_from"].clone()
+            } else {
+                serde_json::Value::Null
+            }
+        );
+        assert_eq!(child["statement_id"], edge["statement_id"]);
+        assert!(child["delivered_rows"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(parent["delivered_rows"], child["delivered_rows"]);
+    }
+    let accepted: u64 = events
+        .iter()
+        .filter(|e| {
+            e["record_type"] == "invocation"
+                && e["retry_edge"] == edge["invocation"]
+                && e["delivery_accounting"] == "retry_result"
+        })
+        .map(|e| e["delivered_rows"].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(accepted, 10000);
+}
+
+#[test]
+fn w4_p1f2_r3_spill_final_batch_stage() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "join::runtime_filter_tests::external_join_feeds_bounded_mark_group_batches",
+            "--nocapture",
+        ])
+        .env("MORS_JOIN_EVENTS", "1")
+        .env_remove("MORS_BATCH_TELEMETRY")
+        .join_test_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+        eprintln!("{stderr}");
+    }
+    let events: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("mors_join_event "))
+        .map(|l| serde_json::from_str(l.split(" event_seq=").next().unwrap()).unwrap())
+        .collect();
+    let event = events
+        .iter()
+        .find(|e| {
+            e["record_type"] == "invocation"
+                && e["path"] == "row_spill"
+                && e["output_stage"] == "emit_final_batch"
+        })
+        .expect("actual final batch event");
+    assert_eq!(event["status"], "complete");
+    assert!(event["delivered_rows"].as_u64().unwrap_or(0) > 0);
+    let partitions: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            e["record_type"] == "join_partition"
+                && e["statement_id"] == event["statement_id"]
+                && e["route"] == event["route"]
+                && e["node"] == event["node"]
+                && e["invocation"] == event["invocation"]
+                && e["active_build_attempt"] == event["active_build_attempt"]
+        })
+        .collect();
+    assert_eq!(partitions.len(), 64);
+    assert_eq!(event["partition_count"], 64);
+    // The frozen caller trace for this synthetic fixture records 100 rows
+    // and 2,500 frame bytes on each side; hash seeds may redistribute partitions.
+    assert_eq!(event["delivered_rows"], 100);
+    assert_eq!(event["downstream_success_rows"], 100);
+    assert_eq!(
+        partitions
+            .iter()
+            .map(|p| p["left_frame_bytes"].as_u64().unwrap())
+            .sum::<u64>(),
+        2500
+    );
+    assert_eq!(
+        partitions
+            .iter()
+            .map(|p| p["right_frame_bytes"].as_u64().unwrap())
+            .sum::<u64>(),
+        2500
+    );
+    let mut indices: Vec<_> = partitions
+        .iter()
+        .map(|part| {
+            assert_eq!(part["status"], "complete");
+            assert!(part["left_frame_bytes"].is_u64());
+            assert!(part["right_frame_bytes"].is_u64());
+            part["partition"].as_u64().unwrap()
+        })
+        .collect();
+    indices.sort_unstable();
+    assert_eq!(indices, (0..64).collect::<Vec<_>>());
+}
+
+#[test]
+fn w4_p1f2_r3_final_batch_callback_result() {
+    if std::env::var_os("MORS_P1F2_R3_CALLBACK_CHILD").is_some() {
+        let _statement = diagnostic::Statement::start("test-callback");
+        for scenario in ["complete", "stop", "error"] {
+            let event = diagnostic::Event::new("legacy", scenario.into(), 1);
+            let mut calls = 0;
+            let result = emit_final_spill_batch(Some(&event), || {
+                calls += 1;
+                match scenario {
+                    "stop" => Ok(false),
+                    "error" => Err(Error::new(1317, "70100", "injected cancellation")),
+                    _ => Ok(true),
+                }
+            });
+            finish_node_observation(&event, &result);
+            assert_eq!(calls, 1);
+            match scenario {
+                "stop" => assert!(!result.unwrap()),
+                "error" => assert_eq!(result.unwrap_err().code, 1317),
+                _ => assert!(result.unwrap()),
+            }
+        }
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "join::runtime_filter_tests::w4_p1f2_r3_final_batch_callback_result",
+            "--nocapture",
+        ])
+        .env("MORS_P1F2_R3_CALLBACK_CHILD", "1")
+        .env("MORS_JOIN_EVENTS", "1")
+        .join_test_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    if std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
+        eprintln!("{stderr}");
+    }
+    let events: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("mors_join_event "))
+        .map(|l| serde_json::from_str(l.split(" event_seq=").next().unwrap()).unwrap())
+        .collect();
+    for (scenario, status, code) in [
+        ("complete", "complete", None),
+        ("stop", "stopped", None),
+        ("error", "error", Some(1317)),
+    ] {
+        let event = events.iter().find(|e| e["node"] == scenario).unwrap();
+        assert_eq!(event["output_stage"], "emit_final_batch");
+        assert_eq!(event["status"], status);
+        assert_eq!(event["error_code"].as_u64(), code);
+    }
 }

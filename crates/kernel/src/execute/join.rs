@@ -109,12 +109,11 @@ impl<T: Copy + Default> Buffer<T> {
             return Err(Error::resource("join capacity overflow"));
         }
         let ticket = budget.reserve(bytes)?;
-        *peak = (*peak).max(
-            retained
-                .checked_add(bytes)
-                .ok_or_else(|| Error::resource("join peak overflow"))?,
-        );
+        let allocated_with_old = retained
+            .checked_add(bytes)
+            .ok_or_else(|| Error::resource("join peak overflow"))?;
         let mut data = vec![T::default(); count].into_boxed_slice();
+        *peak = (*peak).max(allocated_with_old);
         data[..self.data.len()].copy_from_slice(&self.data);
         self.data = data;
         self.ticket = ticket;
@@ -159,6 +158,8 @@ pub(super) struct CompactHashTable<'a> {
     payload_len: usize,
     peak: usize,
     state: BuildState,
+    lifecycle: Option<crate::join::diagnostic::Lifecycle>,
+    diagnostic: Option<crate::join::diagnostic::Event>,
     #[cfg(test)]
     force_collision: bool,
 }
@@ -184,6 +185,8 @@ impl<'a> CompactHashTable<'a> {
             payload_len: 0,
             peak: 0,
             state: BuildState::Building,
+            lifecycle: None,
+            diagnostic: None,
             #[cfg(test)]
             force_collision: false,
         })
@@ -198,6 +201,63 @@ impl<'a> CompactHashTable<'a> {
             allocated_bytes: self.allocated(),
             peak_bytes: self.peak,
         }
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        node: &str,
+        attempt: usize,
+        build: &str,
+        probe: &str,
+        records: Option<&crate::join::diagnostic::Records>,
+    ) {
+        if crate::join::diagnostic::enabled() {
+            let mut event = crate::join::diagnostic::Event::new("vector", node.into(), attempt);
+            event.defer(records);
+            event.set("build", build);
+            event.set("probe", probe);
+            event.set("key_parts", self.layout.0.len());
+            event.set(
+                "key_slots",
+                serde_json::json!(
+                    self.layout
+                        .0
+                        .iter()
+                        .map(|part| (part.build.0, part.probe.0))
+                        .collect::<Vec<_>>()
+                ),
+            );
+            for name in [
+                "build_input_rows",
+                "build_null_keys",
+                "probe_input_rows",
+                "probe_null_keys",
+                "candidate_pairs",
+                "output_rows",
+                "delivered_rows",
+                "downstream_success_rows",
+            ] {
+                event.set(name, 0usize);
+            }
+            event.set("spill_read_bytes", 0usize);
+            event.set("spill_write_bytes", 0usize);
+            self.lifecycle =
+                crate::join::diagnostic::Lifecycle::new(Some(&event), "typed_hash", None);
+            self.diagnostic = Some(event);
+        }
+    }
+
+    pub(super) fn set_invocation(&mut self, invocation: u64) {
+        if let Some(event) = &self.diagnostic {
+            event.set("invocation", invocation);
+        }
+        if let Some(lifecycle) = &mut self.lifecycle {
+            lifecycle.set_invocation(invocation);
+        }
+    }
+
+    pub(super) fn observation(&self) -> Option<&crate::join::diagnostic::Event> {
+        self.diagnostic.as_ref()
     }
 
     pub(super) fn max_matches(&self) -> usize {
@@ -233,6 +293,9 @@ impl<'a> CompactHashTable<'a> {
             return Err(bad("join build is not open"));
         }
         self.state = BuildState::Ready;
+        if let Some(lifecycle) = &mut self.lifecycle {
+            lifecycle.complete();
+        }
         Ok(())
     }
     fn build_inner(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
@@ -247,7 +310,13 @@ impl<'a> CompactHashTable<'a> {
             .ok_or_else(|| Error::resource("join key width overflow"))?;
         for row in 0..chunk.selected().len() {
             check_cancel(cancel)?;
+            if let Some(event) = &self.diagnostic {
+                event.add("build_input_rows", 1);
+            }
             let Some(hash) = self.hash_row(chunk, row, true)? else {
+                if let Some(event) = &self.diagnostic {
+                    event.add("build_null_keys", 1);
+                }
                 continue;
             };
             let index = u32::try_from(self.rows)
@@ -368,6 +437,9 @@ impl<'a> CompactHashTable<'a> {
             let entry = self.entries.data[index];
             let start = index * width;
             if hash == entry.hash && matches(&self.keys.data[start..start + width])? {
+                if let Some(event) = &self.diagnostic {
+                    event.add("candidate_pairs", 1);
+                }
                 let payload_start = if index == 0 {
                     0
                 } else {
@@ -396,6 +468,9 @@ impl<'a> CompactHashTable<'a> {
     ) -> Result<()> {
         self.ready()?;
         check_cancel(cancel)?;
+        if let Some(event) = &self.diagnostic {
+            event.add("probe_input_rows", 1);
+        }
         let [part] = self.layout.0.as_slice() else {
             return Err(bad("chained probe requires one key"));
         };
@@ -403,7 +478,12 @@ impl<'a> CompactHashTable<'a> {
             return Err(bad("chained probe requires a signed key"));
         }
         let key = match value {
-            BatchValue::Null => return Ok(()),
+            BatchValue::Null => {
+                if let Some(event) = &self.diagnostic {
+                    event.add("probe_null_keys", 1);
+                }
+                return Ok(());
+            }
             BatchValue::Int(value) => i128::from(value).to_le_bytes(),
             _ => return Err(bad("invalid chained join key")),
         };
@@ -420,6 +500,20 @@ impl<'a> CompactHashTable<'a> {
             },
         )?;
         Ok(())
+    }
+}
+
+impl Drop for CompactHashTable<'_> {
+    fn drop(&mut self) {
+        if let Some(event) = &self.diagnostic {
+            let metrics = self.metrics();
+            event.set("build_retained_rows", metrics.retained_rows);
+            event.set("build_encoded_bytes", metrics.encoded_bytes);
+            event.set("ht_allocated_bytes", metrics.allocated_bytes);
+            event.set("ht_peak_bytes", metrics.peak_bytes);
+            event.set("budget_used_bytes", self.budget.used());
+            event.set("budget_peak_bytes", self.budget.peak());
+        }
     }
 }
 
@@ -600,7 +694,13 @@ impl Probe<'_> {
         }
         for row in 0..self.input.selected().len() {
             check_cancel(cancel)?;
+            if let Some(event) = &table.diagnostic {
+                event.add("probe_input_rows", 1);
+            }
             let Some(hash) = table.hash_row(self.input, row, false)? else {
+                if let Some(event) = &table.diagnostic {
+                    event.add("probe_null_keys", 1);
+                }
                 continue;
             };
             let flow = table.visit_matches(
@@ -1170,6 +1270,29 @@ mod tests {
         assert_eq!(
             (bytes.data[0], bytes.bytes(), budget.used(), peak),
             (42, 16, 16, 24)
+        );
+        drop(bytes);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn w4_p1f2_reserved_budget_is_not_observed_capacity() {
+        let budget = Budget::new(64);
+        let mut bytes = Buffer::<u8>::empty(&budget).unwrap();
+        let mut peak = 0;
+        bytes.grow(8, &budget, 0, &mut peak).unwrap();
+        // Reservation succeeds before checked bookkeeping fails; no new
+        // allocation was made, although the shared budget observed the ticket.
+        assert_eq!(
+            bytes
+                .grow(16, &budget, usize::MAX, &mut peak)
+                .unwrap_err()
+                .code,
+            1037
+        );
+        assert_eq!(
+            (bytes.bytes(), peak, budget.used(), budget.peak()),
+            (8, 8, 8, 24)
         );
         drop(bytes);
         assert_eq!(budget.used(), 0);

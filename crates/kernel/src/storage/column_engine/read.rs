@@ -108,6 +108,67 @@ pub(crate) struct ScanMetrics {
     pub(crate) repeated_column_reads: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TypedScanDiagnostic {
+    pub(crate) cold_blocks: u64,
+    pub(crate) invisible_blocks: u64,
+    pub(crate) repeated_payload_bytes: u64,
+    pub(crate) predicate_bytes: u64,
+    pub(crate) projection_bytes: u64,
+    pub(crate) visibility_bytes: u64,
+    pub(crate) hot_bytes: u64,
+    pub(crate) object_bytes: u64,
+    pub(crate) inline_bytes: u64,
+    pub(crate) location_bytes: u64,
+    pub(crate) decoded_cache_requests: u64,
+    pub(crate) decoded_cache_value_bytes: u64,
+    pub(crate) logical_projection_bytes: u64,
+    pub(crate) decode_cpu_ns: Option<u64>,
+}
+
+impl Default for TypedScanDiagnostic {
+    fn default() -> Self {
+        Self {
+            cold_blocks: 0,
+            invisible_blocks: 0,
+            repeated_payload_bytes: 0,
+            predicate_bytes: 0,
+            projection_bytes: 0,
+            visibility_bytes: 0,
+            hot_bytes: 0,
+            object_bytes: 0,
+            inline_bytes: 0,
+            location_bytes: 0,
+            decoded_cache_requests: 0,
+            decoded_cache_value_bytes: 0,
+            logical_projection_bytes: 0,
+            decode_cpu_ns: Some(0),
+        }
+    }
+}
+
+struct TypedDecodeTimer<'a> {
+    start: Option<u64>,
+    metrics: &'a std::sync::Mutex<TypedScanDiagnostic>,
+}
+
+impl Drop for TypedDecodeTimer<'_> {
+    fn drop(&mut self) {
+        let elapsed = self
+            .start
+            .zip(crate::scan_diagnostic::thread_cpu_ns())
+            .map(|(start, end)| end.saturating_sub(start));
+        let mut metrics = self
+            .metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        metrics.decode_cpu_ns = metrics
+            .decode_cpu_ns
+            .zip(elapsed)
+            .map(|(total, elapsed)| total.saturating_add(elapsed));
+    }
+}
+
 struct ScanMetricsState {
     metrics: ScanMetrics,
     seen_columns: Vec<(u64, u32)>,
@@ -115,13 +176,13 @@ struct ScanMetricsState {
 }
 
 impl ScanMetricsState {
-    fn record_column(&mut self, block: u64, column: u32, bytes: usize) -> Result<()> {
+    fn record_column(&mut self, block: u64, column: u32, bytes: usize) -> Result<bool> {
         self.metrics.compressed_bytes = self.metrics.compressed_bytes.saturating_add(bytes as u64);
         // ponytail: linear lookup per read; use a budgeted index if long scans dominate.
         if self.seen_columns.contains(&(block, column)) {
             self.metrics.repeated_column_reads =
                 self.metrics.repeated_column_reads.saturating_add(1);
-            return Ok(());
+            return Ok(true);
         }
         if self.seen_columns.len() == self.seen_columns.capacity() {
             let old = self.seen_columns.capacity();
@@ -142,7 +203,7 @@ impl ScanMetricsState {
                 .resize(self.seen_columns.capacity() * width)?;
         }
         self.seen_columns.push((block, column));
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -212,6 +273,13 @@ impl Morsel<'_> {
         matches!(self.kind, MorselKind::Hot { .. })
     }
 
+    pub(crate) fn cold_block_id(&self) -> Option<u64> {
+        match &self.kind {
+            MorselKind::Cold { block, .. } => Some(block.meta.block_id),
+            MorselKind::Hot { .. } => None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn bind_selection<'a>(
         &self,
@@ -262,21 +330,29 @@ impl DecodedChunk {
     }
 }
 
+pub(crate) type ColdScanBlock = (
+    super::column_catalog::BlockMeta,
+    crate::batch::lease::Reservation,
+);
+
 pub(crate) struct ScanSource<'a> {
     view: &'a super::column_mvcc::ReadView<'a>,
     tenant: u64,
     table: u64,
     schema: &'a crate::types::Schema,
-    catalog: super::column_catalog::CatalogSnapshot<'a>,
+    catalog: std::sync::Arc<super::column_catalog::CatalogSnapshot<'a>>,
     _catalog_ticket: crate::batch::lease::Reservation,
     id: u64,
     batch_rows: usize,
     budget: crate::batch::lease::Budget,
     metrics: std::sync::Mutex<ScanMetricsState>,
+    diagnostic: Option<std::sync::Mutex<TypedScanDiagnostic>>,
 }
 
 struct ChargedInput {
     bytes: Vec<u8>,
+    object: bool,
+    location_bytes: usize,
     _ticket: crate::batch::lease::Reservation,
 }
 
@@ -303,6 +379,7 @@ fn scan_read_error(error: std::io::Error) -> crate::types::Error {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_column_budgeted(
     snapshot: &crate::rocks::ReadTransaction,
     tenant: u64,
@@ -311,6 +388,7 @@ fn read_column_budgeted(
     reference: &super::column_catalog::ColumnRef,
     budget: &crate::batch::lease::Budget,
     io: Option<&ScanIo<'_>>,
+    diagnostic: bool,
 ) -> Result<ChargedInput> {
     let bytes = usize::try_from(reference.bytes)
         .map_err(|_| crate::types::Error::resource("column payload size overflow"))?;
@@ -324,7 +402,8 @@ fn read_column_budgeted(
         .checked_add(2048 + super::column_objects::MAX_READ_DIRECTORY_BYTES)
         .ok_or_else(|| crate::types::Error::resource("column read budget overflow"))?;
     let _location_ticket = budget.reserve(temporary)?;
-    let payload = super::column_catalog::read_column_with_io(
+    let observed = std::cell::Cell::new((false, 0));
+    let payload = super::column_catalog::read_column_with_io_observed(
         snapshot,
         tenant,
         table,
@@ -332,10 +411,14 @@ fn read_column_budgeted(
         reference,
         usize::MAX,
         io,
+        Some(&observed),
+        diagnostic,
     )
     .map_err(scan_read_error)?;
     Ok(ChargedInput {
         bytes: payload,
+        object: observed.get().0,
+        location_bytes: observed.get().1,
         _ticket: ticket,
     })
 }
@@ -389,7 +472,7 @@ impl<'a> ScanSource<'a> {
             tenant,
             table,
             schema,
-            catalog,
+            catalog: std::sync::Arc::new(catalog),
             _catalog_ticket: catalog_ticket,
             id: MorselDomain::new(0)?.id,
             batch_rows: spec.batch_rows,
@@ -399,7 +482,28 @@ impl<'a> ScanSource<'a> {
                 seen_columns: Vec::new(),
                 seen_ticket: budget.reserve(0)?,
             }),
+            diagnostic: crate::scan_diagnostic::current()
+                .map(|_| std::sync::Mutex::new(TypedScanDiagnostic::default())),
         })
+    }
+
+    fn diagnostic_update(&self, update: impl FnOnce(&mut TypedScanDiagnostic)) {
+        if let Some(diagnostic) = &self.diagnostic {
+            update(&mut diagnostic.lock().unwrap_or_else(|error| error.into_inner()));
+        }
+    }
+
+    fn decode_timer(&self) -> Option<TypedDecodeTimer<'_>> {
+        self.diagnostic.as_ref().map(|metrics| TypedDecodeTimer {
+            start: crate::scan_diagnostic::thread_cpu_ns(),
+            metrics,
+        })
+    }
+
+    pub(crate) fn diagnostic_metrics(&self) -> Option<TypedScanDiagnostic> {
+        self.diagnostic
+            .as_ref()
+            .map(|state| *state.lock().unwrap_or_else(|error| error.into_inner()))
     }
 
     #[cfg(test)]
@@ -417,6 +521,56 @@ impl<'a> ScanSource<'a> {
         io: Option<&ScanIo<'_>>,
         mut visit: impl FnMut(&Morsel<'_>, Option<&ScanIo<'_>>) -> Result<bool>,
     ) -> Result<()> {
+        check_cancel(cancel)?;
+        let mut pages = self.cold_blocks();
+        loop {
+            check_cancel(cancel)?;
+            let Some(block) = pages.next_scan_block(&self.budget, io)? else {
+                break;
+            };
+            if !self.scan_cold_block(block, cancel, io, &mut visit)? {
+                return Ok(());
+            }
+        }
+        self.scan_hot_rows(cancel, io, visit)
+    }
+
+    pub(crate) fn cold_blocks(&self) -> super::column_catalog::BlockPages<'_> {
+        self.catalog.block_pages()
+    }
+
+    /// An independent block reader using the same catalog and RocksDB snapshot.
+    /// The original reader keeps the catalog reservation for this reader's scope.
+    pub(crate) fn cold_reader(
+        &self,
+        budget: &crate::batch::lease::Budget,
+    ) -> Result<ScanSource<'_>> {
+        Ok(ScanSource {
+            view: self.view,
+            tenant: self.tenant,
+            table: self.table,
+            schema: self.schema,
+            catalog: self.catalog.clone(),
+            _catalog_ticket: budget.reserve(0)?,
+            id: MorselDomain::new(0)?.id,
+            batch_rows: self.batch_rows,
+            budget: budget.clone(),
+            metrics: std::sync::Mutex::new(ScanMetricsState {
+                metrics: ScanMetrics::default(),
+                seen_columns: Vec::new(),
+                seen_ticket: budget.reserve(0)?,
+            }),
+            diagnostic: None,
+        })
+    }
+
+    pub(crate) fn scan_cold_block(
+        &self,
+        (block, _block_ticket): ColdScanBlock,
+        cancel: &AtomicBool,
+        io: Option<&ScanIo<'_>>,
+        mut visit: impl FnMut(&Morsel<'_>, Option<&ScanIo<'_>>) -> Result<bool>,
+    ) -> Result<bool> {
         use super::{column_format as format, column_layout as layout};
         use crate::types::{Cell, Kind};
 
@@ -425,46 +579,69 @@ impl<'a> ScanSource<'a> {
             view,
             tenant,
             table,
-            catalog,
             budget,
             ..
         } = self;
         let (tenant, table) = (*tenant, *table);
-        let mut pages = catalog.block_pages();
-        loop {
+        self.diagnostic_update(|counters| {
+            counters.cold_blocks = counters.cold_blocks.saturating_add(1)
+        });
+        let scratch_bytes = (block.rows as usize)
+            .checked_mul(std::mem::size_of::<BaseVersion>() + std::mem::size_of::<u32>())
+            .ok_or_else(|| crate::types::Error::resource("morsel scratch overflow"))?;
+        let _scratch_ticket = budget.reserve(scratch_bytes)?;
+        let load_internal = |col_id: u32| -> Result<(
+            crate::batch::CompactFixedColumn,
+            crate::batch::lease::Reservation,
+            ReadBytes,
+        )> {
             check_cancel(cancel)?;
-            let Some((block_value, block_ticket)) = pages.next_scan_block(budget, io)? else {
-                break;
-            };
-            let _block_ticket = block_ticket;
-            let block = block_value;
-            let scratch_bytes = (block.rows as usize)
-                .checked_mul(std::mem::size_of::<BaseVersion>() + std::mem::size_of::<u32>())
-                .ok_or_else(|| crate::types::Error::resource("morsel scratch overflow"))?;
-            let _scratch_ticket = budget.reserve(scratch_bytes)?;
-            let load_internal = |col_id: u32,
-                                 state: &mut ScanMetricsState|
-             -> Result<(
-                crate::batch::CompactFixedColumn,
-                crate::batch::lease::Reservation,
-            )> {
-                check_cancel(cancel)?;
-                let reference = block
-                    .columns
-                    .iter()
-                    .find(|c| c.column_id == col_id)
-                    .ok_or_else(|| corrupt("missing internal block column reference"))?;
-                let input = read_column_budgeted(
-                    view.snapshot(),
-                    tenant,
-                    table,
-                    block.block_id,
-                    reference,
-                    budget,
-                    io,
-                )?;
-                state.record_column(block.block_id, col_id, input.bytes.len())?;
-                let (col, ticket) = format::decode_fixed_span(
+            let reference = block
+                .columns
+                .iter()
+                .find(|c| c.column_id == col_id)
+                .ok_or_else(|| corrupt("missing internal block column reference"))?;
+            let input = read_column_budgeted(
+                view.snapshot(),
+                tenant,
+                table,
+                block.block_id,
+                reference,
+                budget,
+                io,
+                self.diagnostic.is_some(),
+            )?;
+            self.diagnostic_update(|counters| {
+                let origin = if input.object {
+                    &mut counters.object_bytes
+                } else {
+                    &mut counters.inline_bytes
+                };
+                *origin = origin.saturating_add(input.bytes.len() as u64);
+                counters.location_bytes = counters
+                    .location_bytes
+                    .saturating_add(input.location_bytes as u64);
+            });
+            self.diagnostic_update(|counters| {
+                counters.visibility_bytes = counters
+                    .visibility_bytes
+                    .saturating_add(input.bytes.len() as u64)
+            });
+            let repeated = self.metrics.lock().unwrap().record_column(
+                block.block_id,
+                col_id,
+                input.bytes.len(),
+            )?;
+            if repeated {
+                self.diagnostic_update(|c| {
+                    c.repeated_payload_bytes = c
+                        .repeated_payload_bytes
+                        .saturating_add(input.bytes.len() as u64)
+                });
+            }
+            let (col, ticket) = {
+                let _decode_timer = self.decode_timer();
+                format::decode_fixed_span(
                     &Kind::Uint64,
                     block.schema_version,
                     &input.bytes,
@@ -472,130 +649,147 @@ impl<'a> ScanSource<'a> {
                     0..block.rows,
                     budget,
                     cancel,
-                )?;
-                state.metrics.decoded_bytes = state
-                    .metrics
-                    .decoded_bytes
-                    .saturating_add((col.len() * std::mem::size_of::<u64>()) as u64);
-                Ok((col, ticket))
+                )?
             };
-            let (ids_value, ids_ticket, versions_value, ver_ticket, visibility_bytes) = {
-                let mut metrics = self.metrics.lock().unwrap();
-                let before = metrics.metrics;
-                let (ids_value, ids_ticket_value) =
-                    load_internal(format::ROW_ID_COLUMN, &mut metrics)?;
-                let ids_ticket = ids_ticket_value;
-                let ids = ids_value;
-                let (versions, ver_ticket) = load_internal(format::BEGIN_SEQ_COLUMN, &mut metrics)?;
-                let bytes = ReadBytes {
-                    compressed: metrics.metrics.compressed_bytes - before.compressed_bytes,
-                    decoded: metrics.metrics.decoded_bytes - before.decoded_bytes,
-                };
-                (ids, ids_ticket, versions, ver_ticket, bytes)
+            let bytes = ReadBytes {
+                compressed: input.bytes.len() as u64,
+                decoded: (col.len() * std::mem::size_of::<u64>()) as u64,
             };
-            let _ids_ticket = ids_ticket;
-            let ids = ids_value;
-            let _ver_ticket = ver_ticket;
-            let versions = versions_value;
-            let mut base = Vec::with_capacity(block.rows as usize);
-            for offset in 0..block.rows as usize {
-                check_cancel(cancel)?;
-                match (
-                    ids.value(offset)?.into_cell(),
-                    versions.value(offset)?.into_cell(),
-                ) {
-                    (Cell::UInt(row_id), Cell::UInt(begin_seq)) => {
-                        base.push(BaseVersion { row_id, begin_seq });
-                    }
-                    _ => return Err(corrupt("invalid internal column value")),
+            let mut metrics = self.metrics.lock().unwrap();
+            metrics.metrics.decoded_bytes =
+                metrics.metrics.decoded_bytes.saturating_add(bytes.decoded);
+            Ok((col, ticket, bytes))
+        };
+        let (ids_value, ids_ticket_value, mut visibility_bytes) =
+            load_internal(format::ROW_ID_COLUMN)?;
+        let ids_ticket = ids_ticket_value;
+        let ids = ids_value;
+        let (versions, ver_ticket, version_bytes) = load_internal(format::BEGIN_SEQ_COLUMN)?;
+        visibility_bytes.add(version_bytes);
+        let _ids_ticket = ids_ticket;
+        let _ver_ticket = ver_ticket;
+        let mut base = Vec::with_capacity(block.rows as usize);
+        for offset in 0..block.rows as usize {
+            check_cancel(cancel)?;
+            match (
+                ids.value(offset)?.into_cell(),
+                versions.value(offset)?.into_cell(),
+            ) {
+                (Cell::UInt(row_id), Cell::UInt(begin_seq)) => {
+                    base.push(BaseVersion { row_id, begin_seq });
                 }
-            }
-            drop((ids, _ids_ticket, versions, _ver_ticket));
-            let mut visible: Vec<u32> = (0..block.rows).collect();
-            let (coverage_value, coverage_ticket_value) = layout::scan_block_coverage(
-                view,
-                tenant,
-                table,
-                block.block_id,
-                budget,
-                cancel,
-                io,
-            )?;
-            let coverage_ticket = coverage_ticket_value;
-            let coverage = coverage_value;
-            retain_visible_base_impl(
-                &base,
-                &mut visible,
-                &coverage,
-                &[],
-                view.read_seq,
-                cancel,
-                None,
-            )?;
-            drop((coverage, coverage_ticket));
-            drop(base);
-            if visible.is_empty() {
-                continue;
-            }
-            let cache_bytes = self
-                .schema
-                .fields
-                .len()
-                .checked_mul(std::mem::size_of::<Option<CachedColumn>>())
-                .ok_or_else(|| crate::types::Error::resource("cold column cache size overflow"))?;
-            let _cache_ticket = budget.reserve(cache_bytes)?;
-            let block = ColdBlock {
-                meta: block,
-                state: std::sync::Mutex::new(ColdState {
-                    visibility_bytes,
-                    columns: std::iter::repeat_with(|| None)
-                        .take(self.schema.fields.len())
-                        .collect(),
-                }),
-                _meta_ticket: _block_ticket,
-            };
-            for visible_offsets in visible.chunks(self.batch_rows) {
-                if !self.deliver(
-                    MorselKind::Cold {
-                        block: &block,
-                        visible_offsets,
-                    },
-                    visible_offsets.len(),
-                    ReadBytes::default(),
-                    cancel,
-                    &mut |morsel| visit(morsel, io),
-                )? {
-                    return Ok(());
-                }
+                _ => return Err(corrupt("invalid internal column value")),
             }
         }
-        layout::visit_hot_rows_with_io(view, tenant, table, budget, cancel, io, |row, bytes| {
-            let decoded = row.iter().try_fold(0usize, |sum, cell| {
-                sum.checked_add(cell_decoded_bytes(cell)?)
-                    .ok_or_else(|| crate::types::Error::resource("hot metric overflow"))
-            })?;
-            {
-                let mut metrics = self.metrics.lock().unwrap();
-                metrics.metrics.compressed_bytes = metrics
-                    .metrics
-                    .compressed_bytes
-                    .saturating_add(bytes as u64);
-                metrics.metrics.decoded_bytes =
-                    metrics.metrics.decoded_bytes.saturating_add(decoded as u64);
-            }
-            self.deliver(
-                MorselKind::Hot {
-                    rows: std::slice::from_ref(row),
+        drop((ids, _ids_ticket, versions, _ver_ticket));
+        let mut visible: Vec<u32> = (0..block.rows).collect();
+        let (coverage_value, coverage_ticket_value) =
+            layout::scan_block_coverage(view, tenant, table, block.block_id, budget, cancel, io)?;
+        let coverage_ticket = coverage_ticket_value;
+        let coverage = coverage_value;
+        retain_visible_base_impl(
+            &base,
+            &mut visible,
+            &coverage,
+            &[],
+            view.read_seq,
+            cancel,
+            None,
+        )?;
+        drop((coverage, coverage_ticket));
+        drop(base);
+        if visible.is_empty() {
+            self.diagnostic_update(|c| c.invisible_blocks = c.invisible_blocks.saturating_add(1));
+            return Ok(true);
+        }
+        let cache_bytes = self
+            .schema
+            .fields
+            .len()
+            .checked_mul(std::mem::size_of::<Option<CachedColumn>>())
+            .ok_or_else(|| crate::types::Error::resource("cold column cache size overflow"))?;
+        let _cache_ticket = budget.reserve(cache_bytes)?;
+        let block = ColdBlock {
+            meta: block,
+            state: std::sync::Mutex::new(ColdState {
+                visibility_bytes,
+                columns: std::iter::repeat_with(|| None)
+                    .take(self.schema.fields.len())
+                    .collect(),
+            }),
+            _meta_ticket: _block_ticket,
+        };
+        for visible_offsets in visible.chunks(self.batch_rows) {
+            if !self.deliver(
+                MorselKind::Cold {
+                    block: &block,
+                    visible_offsets,
                 },
-                1,
-                ReadBytes {
-                    compressed: bytes as u64,
-                    decoded: decoded as u64,
-                },
+                visible_offsets.len(),
+                ReadBytes::default(),
                 cancel,
                 &mut |morsel| visit(morsel, io),
-            )
-        })
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn scan_hot_rows(
+        &self,
+        cancel: &AtomicBool,
+        io: Option<&ScanIo<'_>>,
+        mut visit: impl FnMut(&Morsel<'_>, Option<&ScanIo<'_>>) -> Result<bool>,
+    ) -> Result<()> {
+        let Self {
+            view,
+            tenant,
+            table,
+            budget,
+            ..
+        } = self;
+        let (tenant, table) = (*tenant, *table);
+        use super::column_layout as layout;
+        layout::visit_hot_rows_with_io(
+            view,
+            tenant,
+            table,
+            budget,
+            cancel,
+            io,
+            self.diagnostic.is_some(),
+            |row, bytes| {
+                self.diagnostic_update(|counters| {
+                    counters.hot_bytes = counters.hot_bytes.saturating_add(bytes as u64)
+                });
+                let decoded = row.iter().try_fold(0usize, |sum, cell| {
+                    sum.checked_add(cell_decoded_bytes(cell)?)
+                        .ok_or_else(|| crate::types::Error::resource("hot metric overflow"))
+                })?;
+                {
+                    let mut metrics = self.metrics.lock().unwrap();
+                    metrics.metrics.compressed_bytes = metrics
+                        .metrics
+                        .compressed_bytes
+                        .saturating_add(bytes as u64);
+                    metrics.metrics.decoded_bytes =
+                        metrics.metrics.decoded_bytes.saturating_add(decoded as u64);
+                }
+                self.deliver(
+                    MorselKind::Hot {
+                        rows: std::slice::from_ref(row),
+                    },
+                    1,
+                    ReadBytes {
+                        compressed: bytes as u64,
+                        decoded: decoded as u64,
+                    },
+                    cancel,
+                    &mut |morsel| visit(morsel, io),
+                )
+            },
+        )
     }
 
     fn deliver(
@@ -631,6 +825,7 @@ impl<'a> ScanSource<'a> {
         &self,
         block: &super::column_catalog::BlockMeta,
         col_idx: usize,
+        early: bool,
         cancel: &AtomicBool,
         io: Option<&ScanIo<'_>>,
     ) -> Result<CachedColumn> {
@@ -652,21 +847,50 @@ impl<'a> ScanSource<'a> {
             reference,
             &self.budget,
             io,
+            self.diagnostic.is_some(),
         )?;
+        self.diagnostic_update(|counters| {
+            let origin = if input.object {
+                &mut counters.object_bytes
+            } else {
+                &mut counters.inline_bytes
+            };
+            *origin = origin.saturating_add(input.bytes.len() as u64);
+            counters.location_bytes = counters
+                .location_bytes
+                .saturating_add(input.location_bytes as u64);
+        });
+        self.diagnostic_update(|counters| {
+            let value = if early {
+                &mut counters.predicate_bytes
+            } else {
+                &mut counters.projection_bytes
+            };
+            *value = value.saturating_add(input.bytes.len() as u64);
+        });
         {
             let mut metrics = self.metrics.lock().unwrap();
-            metrics.record_column(block.block_id, col_id, input.bytes.len())?;
+            if metrics.record_column(block.block_id, col_id, input.bytes.len())? {
+                self.diagnostic_update(|c| {
+                    c.repeated_payload_bytes = c
+                        .repeated_payload_bytes
+                        .saturating_add(input.bytes.len() as u64)
+                });
+            }
         }
         if is_fixed_span_kind(&field.kind) {
-            let (values_value, ticket_value) = format::decode_fixed_span(
-                &field.kind,
-                block.schema_version,
-                &input.bytes,
-                block.rows,
-                0..block.rows,
-                &self.budget,
-                cancel,
-            )?;
+            let (values_value, ticket_value) = {
+                let _decode_timer = self.decode_timer();
+                format::decode_fixed_span(
+                    &field.kind,
+                    block.schema_version,
+                    &input.bytes,
+                    block.rows,
+                    0..block.rows,
+                    &self.budget,
+                    cancel,
+                )?
+            };
             let ticket = ticket_value;
             let values = values_value;
             let mut metrics = self.metrics.lock().unwrap();
@@ -709,20 +933,23 @@ impl<'a> ScanSource<'a> {
             .ok_or_else(|| Error::resource("column decode budget overflow"))?;
         let ticket = self.budget.reserve(decoded_bound)?;
         check_cancel(cancel)?;
-        let values = if field.kind.is_text() {
-            ColdValues::Text(format::decode_text_column_bounded(
-                &field.kind,
-                block.schema_version,
-                &input.bytes,
-                decoded_bound,
-            )?)
-        } else {
-            ColdValues::Cells(format::decode_column_bounded(
-                &field.kind,
-                block.schema_version,
-                &input.bytes,
-                decoded_bound,
-            )?)
+        let values = {
+            let _decode_timer = self.decode_timer();
+            if field.kind.is_text() {
+                ColdValues::Text(format::decode_text_column_bounded(
+                    &field.kind,
+                    block.schema_version,
+                    &input.bytes,
+                    decoded_bound,
+                )?)
+            } else {
+                ColdValues::Cells(format::decode_column_bounded(
+                    &field.kind,
+                    block.schema_version,
+                    &input.bytes,
+                    decoded_bound,
+                )?)
+            }
         };
         check_cancel(cancel)?;
         let decoded = match &values {
@@ -886,9 +1113,20 @@ impl<'a> ScanSource<'a> {
                     }
                     check_cancel(cancel)?;
                     let cached = &mut state.columns[col_idx];
+                    let reused = cached.is_some() && self.diagnostic.is_some();
                     if cached.is_none() {
-                        *cached =
-                            Some(self.read_projection_column(&block.meta, col_idx, cancel, io)?);
+                        *cached = Some(self.read_projection_column(
+                            &block.meta,
+                            col_idx,
+                            sel.is_none(),
+                            cancel,
+                            io,
+                        )?);
+                    } else {
+                        self.diagnostic_update(|counters| {
+                            counters.decoded_cache_requests =
+                                counters.decoded_cache_requests.saturating_add(1)
+                        });
                     }
                     let values = &cached.as_ref().unwrap().values;
                     for (row, &offset) in visible_offsets.iter().enumerate() {
@@ -901,6 +1139,35 @@ impl<'a> ScanSource<'a> {
                         match values {
                             ColdValues::Fixed(col) => {
                                 let value = col.value(offset)?;
+                                if sel.is_some() {
+                                    self.diagnostic_update(|c| {
+                                        c.logical_projection_bytes =
+                                            c.logical_projection_bytes.saturating_add(
+                                                crate::scan_diagnostic::logical_value_bytes(value),
+                                            )
+                                    });
+                                }
+                                if reused {
+                                    use crate::batch::BatchValue;
+                                    let bytes = match value {
+                                        BatchValue::Null => 0,
+                                        BatchValue::Date(text) => text.len(),
+                                        BatchValue::DateDays(_) => 4,
+                                        BatchValue::Decimal(_)
+                                            if matches!(
+                                                col,
+                                                crate::batch::CompactFixedColumn::Decimal128(..)
+                                            ) =>
+                                        {
+                                            16
+                                        }
+                                        _ => 8,
+                                    };
+                                    self.diagnostic_update(|c| {
+                                        c.decoded_cache_value_bytes =
+                                            c.decoded_cache_value_bytes.saturating_add(bytes as u64)
+                                    });
+                                }
                                 if let crate::batch::BatchValue::Date(text) = value {
                                     reserve_payload(text.len())?;
                                 }
@@ -908,6 +1175,20 @@ impl<'a> ScanSource<'a> {
                             }
                             ColdValues::Text(col) => {
                                 let value = col.get(offset)?;
+                                if sel.is_some() {
+                                    self.diagnostic_update(|c| {
+                                        c.logical_projection_bytes = c
+                                            .logical_projection_bytes
+                                            .saturating_add(value.map_or(0, str::len) as u64)
+                                    });
+                                }
+                                if reused {
+                                    self.diagnostic_update(|c| {
+                                        c.decoded_cache_value_bytes = c
+                                            .decoded_cache_value_bytes
+                                            .saturating_add(value.map_or(0, str::len) as u64)
+                                    });
+                                }
                                 reserve_payload(value.map_or(0, str::len))?;
                                 batch.push_projected_text(col_idx, value)?;
                             }
@@ -915,6 +1196,43 @@ impl<'a> ScanSource<'a> {
                                 let cell = col
                                     .get(offset)
                                     .ok_or_else(|| corrupt("column offset out of bounds"))?;
+                                if sel.is_some() {
+                                    self.diagnostic_update(|c| {
+                                        c.logical_projection_bytes =
+                                            c.logical_projection_bytes.saturating_add(
+                                                crate::scan_diagnostic::logical_value_bytes(
+                                                    crate::batch::BatchValue::from_cell(cell),
+                                                ),
+                                            )
+                                    });
+                                }
+                                if reused {
+                                    use crate::types::Cell;
+                                    let bytes = match cell {
+                                        Cell::Int(_)
+                                        | Cell::UInt(_)
+                                        | Cell::Float(_)
+                                        | Cell::Time(_) => 8,
+                                        Cell::Decimal(v)
+                                        | Cell::Date(v)
+                                        | Cell::DateTime(v)
+                                        | Cell::Timestamp(v)
+                                        | Cell::Json(v)
+                                        | Cell::Text(v) => v.len(),
+                                        Cell::Binary(v) => v.len(),
+                                        Cell::Vector(v) => {
+                                            v.len().saturating_mul(std::mem::size_of::<f32>())
+                                        }
+                                        Cell::Vector64(v) => {
+                                            v.len().saturating_mul(std::mem::size_of::<f64>())
+                                        }
+                                        _ => 0,
+                                    };
+                                    self.diagnostic_update(|c| {
+                                        c.decoded_cache_value_bytes =
+                                            c.decoded_cache_value_bytes.saturating_add(bytes as u64)
+                                    });
+                                }
                                 let size = cell_payload(cell)?;
                                 reserve_payload(size)?;
                                 batch.push_projected_value(col_idx, cell)?;
@@ -939,6 +1257,16 @@ impl<'a> ScanSource<'a> {
                                 continue;
                             }
                             let size = cell_payload(&row[col_idx])?;
+                            if sel.is_some() {
+                                self.diagnostic_update(|c| {
+                                    c.logical_projection_bytes =
+                                        c.logical_projection_bytes.saturating_add(
+                                            crate::scan_diagnostic::logical_value_bytes(
+                                                crate::batch::BatchValue::from_cell(&row[col_idx]),
+                                            ),
+                                        )
+                                });
+                            }
                             reserve_payload(size)?;
                             batch.push_projected_value(col_idx, &row[col_idx])?;
                         }
@@ -1767,6 +2095,200 @@ mod tests {
     }
 
     #[test]
+    fn w4_p1f_q6_visibility_io_releases_metrics_lock() {
+        use crate::batch::{SlotId, lease::Budget};
+        use crate::engine::Engine;
+        use crate::storage::{
+            View, column_format,
+            column_layout::{SealBudget, try_auto_seal_table},
+        };
+        use crate::types::Cell;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-q6-visibility-lock-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        session
+            .execute(
+                "CREATE TABLE items(id INT PRIMARY KEY, qty INT)",
+                &[],
+                false,
+            )
+            .unwrap();
+        session
+            .execute("INSERT INTO items VALUES (1, 7), (2, 8)", &[], false)
+            .unwrap();
+        let db = engine.test_db();
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.items").unwrap();
+        drop(access);
+        drop(snapshot);
+        assert!(
+            try_auto_seal_table(
+                db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                2,
+                16 * 1024 * 1024,
+                SealBudget {
+                    max_rows: 2,
+                    max_bytes: 16 * 1024 * 1024,
+                    max_blocks: 1
+                },
+            )
+            .unwrap()
+            .is_some()
+        );
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let budget = Budget::new(8 * 1024 * 1024);
+        let cancel = AtomicBool::new(false);
+        let _diagnostic = crate::scan_diagnostic::StatementGuard::start("q6-visibility-lock");
+        view.with_scan(
+            "default.items",
+            &ScanSpec::default(),
+            &budget,
+            &cancel,
+            |source| {
+                // Count the directory handoffs separately so a later empty-seen
+                // handoff proves that the first internal column has been reached.
+                let directory_calls = std::cell::Cell::new(0usize);
+                let directory_io = |read: &mut dyn FnMut() -> Result<()>| {
+                    directory_calls.set(directory_calls.get() + 1);
+                    read()
+                };
+                let mut pages = source.catalog.block_pages();
+                drop(pages.next_scan_block(&budget, Some(&directory_io))?);
+                assert!(directory_calls.get() > 0);
+
+                std::thread::scope(|scope| -> Result<()> {
+                    let (probe_tx, probe_rx) = mpsc::channel::<()>();
+                    let (result_tx, result_rx) = mpsc::channel();
+                    let source_ref = &source;
+                    let probe = scope.spawn(move || {
+                        while probe_rx.recv().is_ok() {
+                            let seen = source_ref.metrics.try_lock().ok().map(|metrics| {
+                                metrics
+                                    .seen_columns
+                                    .iter()
+                                    .map(|(_, column)| *column)
+                                    .collect::<Vec<_>>()
+                            });
+                            if result_tx.send(seen).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    let empty_calls = std::cell::Cell::new(0usize);
+                    let second_column = std::cell::Cell::new(false);
+                    let io = |read: &mut dyn FnMut() -> Result<()>| {
+                        // Probe from another thread on both sides of the actual
+                        // native read, including the permit-reacquisition edge.
+                        let check = || -> Result<()> {
+                            probe_tx.send(()).map_err(crate::types::storage)?;
+                            let seen = result_rx
+                                .recv_timeout(Duration::from_secs(10))
+                                .map_err(crate::types::storage)?
+                                .ok_or_else(|| {
+                                    crate::types::storage("metrics lock held during scan I/O")
+                                })?;
+                            if seen.is_empty() {
+                                empty_calls.set(empty_calls.get() + 1);
+                            }
+                            if seen == [column_format::ROW_ID_COLUMN] {
+                                second_column.set(true);
+                            }
+                            Ok(())
+                        };
+                        check()?;
+                        read()?;
+                        check()
+                    };
+                    let mut visibility = ReadBytes::default();
+                    let scan = source.for_each_morsel_with_io(&cancel, Some(&io), |morsel, _| {
+                        let MorselKind::Cold { block, .. } = &morsel.kind else {
+                            panic!("expected cold block")
+                        };
+                        let state = block.state.lock().unwrap();
+                        visibility = state.visibility_bytes;
+                        let encoded: u64 = block
+                            .meta
+                            .columns
+                            .iter()
+                            .filter(|column| {
+                                [
+                                    column_format::ROW_ID_COLUMN,
+                                    column_format::BEGIN_SEQ_COLUMN,
+                                ]
+                                .contains(&column.column_id)
+                            })
+                            .map(|column| column.bytes)
+                            .sum();
+                        assert_eq!(visibility.compressed, encoded);
+                        assert_eq!(visibility.decoded, 2 * 2 * 8);
+                        assert_eq!(source.metrics().compressed_bytes, encoded);
+                        assert_eq!(source.metrics().decoded_bytes, visibility.decoded);
+                        drop(state);
+                        let chunk = source.decode(
+                            morsel,
+                            &ColumnMask::new(vec![true, false])?,
+                            None,
+                            &cancel,
+                        )?;
+                        assert_eq!(chunk.chunk().value(SlotId(0), 0)?.into_cell(), Cell::Int(1));
+                        assert_eq!(chunk.chunk().value(SlotId(0), 1)?.into_cell(), Cell::Int(2));
+                        Ok(false)
+                    });
+                    drop(probe_tx);
+                    probe.join().unwrap();
+                    scan?;
+                    assert!(
+                        empty_calls.get() > 2 * directory_calls.get(),
+                        "first internal column did not issue I/O"
+                    );
+                    assert!(
+                        second_column.get(),
+                        "second internal column did not issue I/O"
+                    );
+                    let before = source.metrics();
+                    source.for_each_morsel(&cancel, |_| Ok(false))?;
+                    let after = source.metrics();
+                    assert_eq!(
+                        after.repeated_column_reads - before.repeated_column_reads,
+                        2
+                    );
+                    assert_eq!(
+                        after.compressed_bytes - before.compressed_bytes,
+                        visibility.compressed
+                    );
+                    assert_eq!(
+                        after.decoded_bytes - before.decoded_bytes,
+                        visibility.decoded
+                    );
+                    if let Some(diagnostic) = source.diagnostic_metrics() {
+                        assert_eq!(diagnostic.visibility_bytes, visibility.compressed * 2);
+                        assert_eq!(diagnostic.repeated_payload_bytes, visibility.compressed);
+                    }
+                    Ok(())
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(budget.used(), 0);
+        drop((snapshot, session, engine));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn w4_p1b1_cold_hot_switch_and_late_projection() {
         use crate::batch::{SelectionVector, SlotId, lease::Budget};
         use crate::engine::Engine;
@@ -1864,6 +2386,7 @@ mod tests {
         let mut actual = Vec::new();
         let mut final_metrics = ScanMetrics::default();
         let spec = ScanSpec { batch_rows: 5 };
+        let _diagnostic = crate::scan_diagnostic::StatementGuard::start("p1f-window-test");
         view.with_scan("default.items", &spec, &budget, &cancel, |source| {
             source.for_each_morsel(&cancel, |morsel| {
                 if morsel.is_hot() {
@@ -2009,6 +2532,16 @@ mod tests {
                 pred.chunk_mut().select(sel)?;
                 let proj =
                     source.decode(morsel, &proj_mask, Some(pred.morsel_selection()), &cancel)?;
+                if !morsel.is_hot()
+                    && pred.chunk().selected().len() != 0
+                    && source.diagnostic_metrics().is_some()
+                {
+                    let before = source.metrics().compressed_bytes;
+                    let cache_before = source.diagnostic_metrics().unwrap().decoded_cache_requests;
+                    let _overlap = source.decode(morsel, &pred_mask, Some(pred.morsel_selection()), &cancel)?;
+                    assert_eq!(source.metrics().compressed_bytes, before);
+                    assert!(source.diagnostic_metrics().unwrap().decoded_cache_requests > cache_before);
+                }
                 assert_eq!(proj.is_hot(), morsel.is_hot());
                 assert_eq!(empty_chunk.read_bytes(), empty_bytes);
                 if !morsel.is_hot() {
@@ -2051,6 +2584,22 @@ mod tests {
                 2
             );
             assert!(retried.compressed_bytes > final_metrics.compressed_bytes);
+            if let Some(diagnostic) = source.diagnostic_metrics() {
+                assert_eq!(
+                    diagnostic.repeated_payload_bytes,
+                    retried.compressed_bytes - final_metrics.compressed_bytes
+                );
+                assert!(diagnostic.decoded_cache_requests > 0);
+                assert!(diagnostic.decoded_cache_value_bytes > 0);
+                println!(
+                    "scan_window_metrics initial_encoded_bytes={} revisited_encoded_bytes={} repeated_payload_bytes={} decoded_cache_requests={} decoded_cache_value_bytes={}",
+                    final_metrics.compressed_bytes,
+                    retried.compressed_bytes,
+                    diagnostic.repeated_payload_bytes,
+                    diagnostic.decoded_cache_requests,
+                    diagnostic.decoded_cache_value_bytes
+                );
+            }
             Ok(())
         })
         .unwrap();
@@ -2078,6 +2627,27 @@ mod tests {
         });
         assert_eq!(actual, sql_expected);
         drop(snapshot);
+        if std::env::var_os("MORS_SCAN_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            let mut session = engine.session();
+            session.execute("DELETE FROM items", &[], false).unwrap();
+            let snapshot = db.begin_read().unwrap();
+            let view = View::Read(&snapshot, 0, None);
+            view.with_scan("default.items", &spec, &budget, &cancel, |source| {
+                source.for_each_morsel(&cancel, |_| panic!("deleted block delivered a morsel"))?;
+                let diagnostic = source.diagnostic_metrics().unwrap();
+                assert_eq!(diagnostic.cold_blocks, 1);
+                assert_eq!(diagnostic.invisible_blocks, 1);
+                assert!(diagnostic.visibility_bytes > 0);
+                println!(
+                    "scan_invisible_block blocks={} invisible_blocks={} visibility_bytes={}",
+                    diagnostic.cold_blocks,
+                    diagnostic.invisible_blocks,
+                    diagnostic.visibility_bytes
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
         drop(engine);
         let _ = std::fs::remove_dir_all(&path);
     }
@@ -2995,6 +3565,18 @@ impl ScanColumn {
         }
     }
 
+    fn decoded_value_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Fixed(values) => Some(values.decoded_value_bytes() as u64),
+            Self::Text(values) => (0..values.len()).try_fold(0u64, |sum, index| {
+                Some(sum.saturating_add(values.get(index).ok()?.map_or(0, str::len) as u64))
+            }),
+            Self::Cells(values) => values.iter().try_fold(0u64, |sum, value| {
+                Some(sum.saturating_add(cell_decoded_bytes(value).ok()? as u64))
+            }),
+        }
+    }
+
     fn cell(&self, offset: usize) -> Result<crate::types::Cell> {
         Ok(match self {
             Self::Cells(values) => values[offset].clone(),
@@ -3044,12 +3626,37 @@ impl ScanColumn {
         batch: &mut crate::batch::DataBatch,
         column: usize,
         offset: usize,
+        logical: Option<&std::cell::Cell<u64>>,
     ) -> Result<()> {
         match self {
-            Self::Cells(values) => batch.push_projected_value(column, &values[offset]),
-            Self::Text(values) => batch.push_projected_text(column, values.get(offset)?),
-            Self::Fixed(values) => batch.push_projected_fixed(column, values.value(offset)?),
+            Self::Cells(values) => {
+                let value = &values[offset];
+                batch.push_projected_value(column, value)?;
+                if let Some(total) = logical {
+                    add_scan_count(
+                        total,
+                        crate::scan_diagnostic::logical_value_bytes(
+                            crate::batch::BatchValue::from_cell(value),
+                        ),
+                    );
+                }
+            }
+            Self::Text(values) => {
+                let value = values.get(offset)?;
+                batch.push_projected_text(column, value)?;
+                if let Some(total) = logical {
+                    add_scan_count(total, value.map_or(0, str::len) as u64);
+                }
+            }
+            Self::Fixed(values) => {
+                let value = values.value(offset)?;
+                batch.push_projected_fixed(column, value)?;
+                if let Some(total) = logical {
+                    add_scan_count(total, crate::scan_diagnostic::logical_value_bytes(value));
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -3120,12 +3727,125 @@ pub(crate) fn scan_rows(
     request: ScanRowsRequest<'_>,
     may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
-    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    mut emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
 ) -> Result<ReadTrace> {
-    scan_rows_impl(
-        view, tenant, table, request, may_match, predicate, emit, None, None, None, None, None,
+    let diagnostic = crate::scan_diagnostic::current();
+    if let Some(diagnostic) = &diagnostic {
+        diagnostic.begin_route(4);
+    }
+    let scan = diagnostic.as_ref().map(|state| state.next_scan());
+    let mut cte_scan = crate::cte_diagnostics::PhysicalScan::start(
+        "legacy",
+        "cold_batches",
+        scan,
+        Some(crate::cte_diagnostics::ScanBinding {
+            tenant,
+            table,
+            read_seq: view.read_seq,
+            catalog_root: view.catalog_root,
+            snapshot: std::ptr::from_ref(view.snapshot()) as usize,
+        }),
+    );
+    let counters = LegacyScanCounters {
+        decode_cpu_ns: std::cell::Cell::new(Some(0)),
+        decoded_bytes: std::cell::Cell::new(Some(0)),
+        ..LegacyScanCounters::default()
+    };
+    let objects = crate::scan_diagnostic::ObjectReadGuard::start(diagnostic.is_some());
+    let started = diagnostic
+        .as_ref()
+        .and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
+    let downstream_cpu = std::cell::Cell::new(Some(0u64));
+    let result = scan_rows_impl(
+        view,
+        tenant,
+        table,
+        request,
+        may_match,
+        predicate,
+        |batch, identities| {
+            if let Some(scan) = &mut cte_scan {
+                scan.rows(identities.len());
+            }
+            let start = diagnostic
+                .as_ref()
+                .and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
+            let result = emit(batch, identities);
+            if matches!(result, Ok(false))
+                && let Some(scan) = &mut cte_scan
+            {
+                scan.stopped();
+            }
+            if diagnostic.is_some() {
+                downstream_cpu.set(
+                    start
+                        .zip(crate::scan_diagnostic::thread_cpu_ns())
+                        .zip(downstream_cpu.get())
+                        .map(|((start, end), total)| {
+                            total.saturating_add(end.saturating_sub(start))
+                        }),
+                );
+            }
+            result
+        },
         None,
-    )
+        None,
+        None,
+        None,
+        None,
+        None,
+        diagnostic.as_ref().map(|_| &counters),
+    );
+    if let Some(scan) = &mut cte_scan {
+        scan.finish(&result);
+    }
+    if let Some(diagnostic) = diagnostic {
+        diagnostic.finish_route(0, 0, result.is_ok());
+        let cpu = started
+            .zip(crate::scan_diagnostic::thread_cpu_ns())
+            .zip(downstream_cpu.get())
+            .map(|((start, end), downstream)| end.saturating_sub(start).saturating_sub(downstream));
+        diagnostic.emit_with(|buffer| {
+            let cpu = cpu.map_or_else(|| "NA".to_owned(), |value| value.to_string());
+            let decode = counters
+                .decode_cpu_ns
+                .get()
+                .map_or_else(|| "NA".to_owned(), |value| value.to_string());
+            let decoded = counters
+                .decoded_bytes
+                .get()
+                .map_or_else(|| "NA".to_owned(), |value| value.to_string());
+            let objects = objects.snapshot();
+            let status = if result.is_ok() { "ok" } else { "error" };
+            buffer.write_fmt(format_args!(
+                "mors_scan query_id={} scan={} route=sequential role=cold status={} scan_cpu_ns={} cycles=NA decode_cpu_ns={} decoded_bytes={} blocks={} pruned={} visible_rows={} selected_rows={} logical_projection_bytes={} predicate_bytes={} projection_bytes={} visibility_bytes={} location_bytes={} object_bytes={} inline_bytes={} object_side_bytes={} object_payload_read_bytes={} inline_payload_read_bytes={} object_handle_hits={} object_handle_misses={} directory_delivery_bytes={}",
+                diagnostic.query_id,
+                scan.unwrap(),
+                status,
+                cpu,
+                decode,
+                decoded,
+                counters.blocks_seen.get(),
+                counters.blocks_pruned.get(),
+                counters.visible_rows.get(),
+                counters.selected_rows.get(),
+                counters.logical_projection_bytes.get(),
+                counters.predicate_bytes.get(),
+                counters.projection_bytes.get(),
+                counters.visibility_bytes.get(),
+                counters.location_bytes.get(),
+                counters.object_bytes.get(),
+                counters.inline_bytes.get(),
+                objects.side_bytes,
+                objects.payload_bytes,
+                objects.inline_payload_bytes,
+                objects.handle_hits,
+                objects.handle_misses,
+                objects.directory_delivery_bytes
+            ))
+        });
+    }
+    result
 }
 
 /// Like `scan_rows`, but split output before exceeding the byte target and
@@ -3143,6 +3863,9 @@ pub(crate) fn scan_rows_bounded(
     batch_bytes: usize,
     wide: &mut WideRowVisitor<'_>,
 ) -> Result<ReadTrace> {
+    if let Some(diagnostic) = crate::scan_diagnostic::current() {
+        diagnostic.begin_route(4);
+    }
     if !request.private.is_empty() || !request.scan.inputs.deltas.is_empty() {
         return Err(corrupt(
             "bounded column probe requires coverage-only inputs",
@@ -3162,6 +3885,7 @@ pub(crate) fn scan_rows_bounded(
         None,
         None,
         Some((batch_bytes, wide)),
+        None,
     )
 }
 
@@ -3397,7 +4121,51 @@ fn scan_named_rows_bounded(
         None,
         Some(read_seq),
         Some((batch_bytes, wide)),
+        None,
     )
+}
+
+#[derive(Default)]
+struct LegacyScanCounters {
+    blocks_seen: std::cell::Cell<u64>,
+    blocks_pruned: std::cell::Cell<u64>,
+    visible_rows: std::cell::Cell<u64>,
+    selected_rows: std::cell::Cell<u64>,
+    delivered_batches: std::cell::Cell<u64>,
+    logical_projection_bytes: std::cell::Cell<u64>,
+    predicate_bytes: std::cell::Cell<u64>,
+    projection_bytes: std::cell::Cell<u64>,
+    visibility_bytes: std::cell::Cell<u64>,
+    budget_overhead_bytes: std::cell::Cell<u64>,
+    location_bytes: std::cell::Cell<u64>,
+    object_bytes: std::cell::Cell<u64>,
+    inline_bytes: std::cell::Cell<u64>,
+    decode_cpu_ns: std::cell::Cell<Option<u64>>,
+    decoded_bytes: std::cell::Cell<Option<u64>>,
+}
+
+struct LegacyDecodeTimer<'a> {
+    start: Option<u64>,
+    total: &'a std::cell::Cell<Option<u64>>,
+}
+
+impl Drop for LegacyDecodeTimer<'_> {
+    fn drop(&mut self) {
+        let elapsed = self
+            .start
+            .zip(crate::scan_diagnostic::thread_cpu_ns())
+            .map(|(start, end)| end.saturating_sub(start));
+        self.total.set(
+            self.total
+                .get()
+                .zip(elapsed)
+                .map(|(total, elapsed)| total.saturating_add(elapsed)),
+        );
+    }
+}
+
+fn add_scan_count(counter: &std::cell::Cell<u64>, amount: u64) {
+    counter.set(counter.get().saturating_add(amount));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3415,6 +4183,7 @@ fn scan_rows_impl(
     cold_predicate: Option<&ColdPredicate<'_>>,
     historical_seq: Option<u64>,
     mut bounded: Option<(usize, &mut WideRowVisitor<'_>)>,
+    diagnostic: Option<&LegacyScanCounters>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
     use crate::batch::{BATCH_ROWS, DataBatch};
@@ -3515,14 +4284,25 @@ fn scan_rows_impl(
         }
         #[cfg(test)]
         crate::exec_guard::record_block_seen();
+        if let Some(counters) = diagnostic {
+            add_scan_count(&counters.blocks_seen, 1);
+        }
         if !may_match(&block)? {
             #[cfg(test)]
             if !crate::exec_guard::block_pruning_disabled() {
+                if let Some(counters) = diagnostic {
+                    add_scan_count(&counters.blocks_pruned, 1);
+                }
                 crate::exec_guard::record_block_pruned();
                 continue;
             }
             #[cfg(not(test))]
-            continue;
+            {
+                if let Some(counters) = diagnostic {
+                    add_scan_count(&counters.blocks_pruned, 1);
+                }
+                continue;
+            }
         }
         #[cfg(test)]
         trace.blocks.push(block.block_id);
@@ -3547,13 +4327,15 @@ fn scan_rows_impl(
             let remaining = budget
                 .checked_sub(used)
                 .ok_or_else(|| crate::types::Error::resource("column scan budget exceeded"))?;
-            let (bytes, overhead) = catalog::read_column_accounted(
+            let object = std::cell::Cell::new((false, 0));
+            let column_result = catalog::read_column_accounted_observed(
                 view.snapshot(),
                 tenant,
                 table,
                 block.block_id,
                 reference,
                 remaining,
+                diagnostic.map(|_| &object),
             )
             .map_err(|error| {
                 if error.kind() == std::io::ErrorKind::InvalidInput
@@ -3563,7 +4345,37 @@ fn scan_rows_impl(
                 } else {
                     storage(error)
                 }
-            })?;
+            });
+            if let Some(counters) = diagnostic {
+                add_scan_count(&counters.location_bytes, object.get().1 as u64);
+            }
+            let (bytes, overhead) = column_result?;
+            if let Some(counters) = diagnostic {
+                add_scan_count(
+                    if object.get().0 {
+                        &counters.object_bytes
+                    } else {
+                        &counters.inline_bytes
+                    },
+                    bytes.len() as u64,
+                );
+                let is_internal = id == format::ROW_ID_COLUMN || id == format::BEGIN_SEQ_COLUMN;
+                let predicate = catalog
+                    .schema
+                    .columns
+                    .iter()
+                    .position(|column| column.id == id)
+                    .is_some_and(|index| predicate_columns[index]);
+                let counter = if is_internal {
+                    &counters.visibility_bytes
+                } else if predicate {
+                    &counters.predicate_bytes
+                } else {
+                    &counters.projection_bytes
+                };
+                add_scan_count(counter, bytes.len() as u64);
+                add_scan_count(&counters.budget_overhead_bytes, overhead as u64);
+            }
             #[cfg(test)]
             {
                 trace.column_bytes = trace.column_bytes.saturating_add(bytes.len());
@@ -3592,28 +4404,43 @@ fn scan_rows_impl(
                 }
                 return Err(crate::types::Error::resource("column scan budget exceeded"));
             }
-            let values = if kind.is_text() {
-                ScanColumn::Text(format::decode_text_column_bounded(
-                    kind,
-                    block.schema_version,
-                    &bytes,
-                    remaining - bytes.len() - overhead,
-                )?)
-            } else if crate::batch::CompactFixedColumn::new(kind, 0).is_some() {
-                ScanColumn::Fixed(format::decode_fixed_column_bounded(
-                    kind,
-                    block.schema_version,
-                    &bytes,
-                    remaining - bytes.len() - overhead,
-                )?)
-            } else {
-                ScanColumn::Cells(format::decode_column_bounded(
-                    kind,
-                    block.schema_version,
-                    &bytes,
-                    remaining - bytes.len() - overhead,
-                )?)
+            let values = {
+                let _decode = diagnostic.map(|counters| LegacyDecodeTimer {
+                    start: crate::scan_diagnostic::thread_cpu_ns(),
+                    total: &counters.decode_cpu_ns,
+                });
+                if kind.is_text() {
+                    ScanColumn::Text(format::decode_text_column_bounded(
+                        kind,
+                        block.schema_version,
+                        &bytes,
+                        remaining - bytes.len() - overhead,
+                    )?)
+                } else if crate::batch::CompactFixedColumn::new(kind, 0).is_some() {
+                    ScanColumn::Fixed(format::decode_fixed_column_bounded(
+                        kind,
+                        block.schema_version,
+                        &bytes,
+                        remaining - bytes.len() - overhead,
+                    )?)
+                } else {
+                    ScanColumn::Cells(format::decode_column_bounded(
+                        kind,
+                        block.schema_version,
+                        &bytes,
+                        remaining - bytes.len() - overhead,
+                    )?)
+                }
             };
+            if let Some(counters) = diagnostic {
+                counters.decoded_bytes.set(
+                    counters
+                        .decoded_bytes
+                        .get()
+                        .zip(values.decoded_value_bytes())
+                        .map(|(total, bytes)| total.saturating_add(bytes)),
+                );
+            }
             if values.len() != block.rows as usize {
                 return Err(corrupt("column row count mismatch"));
             }
@@ -3653,6 +4480,9 @@ fn scan_rows_impl(
             let id = base[*offset as usize].row_id;
             !is_private(id) && target.is_none_or(|wanted| wanted == id)
         });
+        if let Some(counters) = diagnostic {
+            add_scan_count(&counters.visible_rows, selected.len() as u64);
+        }
         let mut columns: Vec<Option<ScanColumn>> = (0..schema.fields.len()).map(|_| None).collect();
         for (i, required) in predicate_columns.iter().enumerate() {
             if *required && !selected.is_empty() {
@@ -3681,6 +4511,9 @@ fn scan_rows_impl(
             if matches {
                 filtered.push(ordinal as u32);
             }
+        }
+        if let Some(counters) = diagnostic {
+            add_scan_count(&counters.selected_rows, filtered.len() as u64);
         }
         for (i, required) in projection.iter().enumerate() {
             if *required && columns[i].is_none() && !filtered.is_empty() {
@@ -3758,10 +4591,12 @@ fn scan_rows_impl(
             )?;
             for (i, required) in projection.iter().enumerate() {
                 if *required {
-                    columns[i]
-                        .as_ref()
-                        .unwrap()
-                        .append(&mut batch, i, offset as usize)?;
+                    columns[i].as_ref().unwrap().append(
+                        &mut batch,
+                        i,
+                        offset as usize,
+                        diagnostic.map(|c| &c.logical_projection_bytes),
+                    )?;
                 }
             }
             batch.finish_projected_row();
@@ -4226,7 +5061,8 @@ fn parallel_count_cold_attempt(
                             None,
                             None,
                             None,
-                        )
+                        None,
+)
                         .map(|trace| (counts, batches, trace, std::thread::current().id()));
                         #[cfg(test)]
                         if diagnose && let Err(error) = &result {
@@ -4472,7 +5308,8 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                             None,
                             None,
                             None,
-                        )
+                        None,
+)
                         .map(|_| state);
                         #[cfg(test)]
                         if let Err(error) = &result && std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
@@ -4562,8 +5399,22 @@ pub(crate) fn parallel_aggregate_cold<
     reducer: &R,
     predicate: Option<&P>,
 ) -> Result<Option<R::State>> {
+    let diagnostic = crate::scan_diagnostic::current();
+    let scan_id = diagnostic.as_ref().map(|state| state.next_scan());
+    let mut attempt = 0u64;
+    let binding = crate::cte_diagnostics::ScanBinding {
+        tenant,
+        table,
+        read_seq: view.read_seq,
+        catalog_root: view.catalog_root,
+        snapshot: std::ptr::from_ref(view.snapshot()) as usize,
+    };
     retry_with_fewer_workers(workers, |workers, retry| {
-        parallel_aggregate_cold_attempt(
+        attempt = attempt.saturating_add(1);
+        let mut cte_producer = None;
+        let mut failure_phase = "prepare";
+        let mut failure_code = 0;
+        let result = parallel_aggregate_cold_attempt(
             view,
             tenant,
             table,
@@ -4575,7 +5426,49 @@ pub(crate) fn parallel_aggregate_cold<
             reducer,
             predicate,
             retry,
-        )
+            diagnostic
+                .as_deref()
+                .zip(scan_id)
+                .map(|(state, scan)| (state, scan, attempt)),
+            &mut cte_producer,
+            &mut failure_phase,
+            &mut failure_code,
+        );
+        let status = match &result {
+            Ok(Some(_)) => "ok",
+            Ok(None) if *retry && workers > 2 => "retry",
+            Ok(None) => "fallback",
+            Err(error) if error.code == 1317 => "cancelled",
+            Err(_) => "error",
+        };
+        if let (Some(producer), Some(scan)) = (cte_producer, scan_id) {
+            crate::cte_diagnostics::parallel_terminal(
+                producer,
+                scan,
+                attempt,
+                status,
+                if status == "ok" {
+                    "none"
+                } else {
+                    failure_phase
+                },
+                result
+                    .as_ref()
+                    .err()
+                    .map_or(failure_code, |error| error.code),
+                binding,
+            );
+        }
+        if let (Some(diagnostic), Some(scan)) = (&diagnostic, scan_id) {
+            if status != "ok" {
+                diagnostic.failed_or_retried();
+            }
+            diagnostic.emit(format_args!(
+                "mors_scan query_id={} scan={} attempt={} route=legacy role=attempt workers={} status={}",
+                diagnostic.query_id, scan, attempt, workers, status
+            ));
+        }
+        result
     })
 }
 
@@ -4595,11 +5488,51 @@ fn parallel_aggregate_cold_attempt<
     reducer: &R,
     predicate: Option<&P>,
     retry: &mut bool,
+    diagnostic: Option<(&crate::scan_diagnostic::Statement, u64, u64)>,
+    cte_producer: &mut Option<crate::cte_diagnostics::Producer>,
+    failure_phase: &mut &'static str,
+    failure_code: &mut u16,
 ) -> Result<Option<R::State>> {
     #[cfg(test)]
     use std::sync::{Mutex, atomic::AtomicUsize};
     use std::sync::{atomic::Ordering, mpsc};
-    let catalog = match super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table) {
+    struct CoordinatorScan<'a> {
+        diagnostic: Option<(&'a crate::scan_diagnostic::Statement, u64, u64)>,
+        cpu: std::cell::Cell<Option<u64>>,
+    }
+    impl CoordinatorScan<'_> {
+        fn span(&self) -> Option<LegacyDecodeTimer<'_>> {
+            self.diagnostic.map(|_| LegacyDecodeTimer {
+                start: crate::scan_diagnostic::thread_cpu_ns(),
+                total: &self.cpu,
+            })
+        }
+    }
+    impl Drop for CoordinatorScan<'_> {
+        fn drop(&mut self) {
+            if let Some((statement, scan, attempt)) = self.diagnostic {
+                statement.emit_with(|buffer| {
+                    let cpu = self
+                        .cpu
+                        .get()
+                        .map_or_else(|| "NA".to_string(), |ns| ns.to_string());
+                    buffer.write_fmt(format_args!(
+                        "mors_scan query_id={} scan={} attempt={} route=legacy role=coordinator scan_cpu_ns={} cycles=NA",
+                        statement.query_id, scan, attempt, cpu
+                    ))
+                });
+            }
+        }
+    }
+    let coordinator_scan = CoordinatorScan {
+        diagnostic,
+        cpu: std::cell::Cell::new(Some(0)),
+    };
+    let catalog_result = {
+        let _timer = coordinator_scan.span();
+        super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table)
+    };
+    let catalog = match catalog_result {
         Ok(catalog) => catalog,
         Err(_) => {
             check_cancel(cancel)?;
@@ -4616,8 +5549,26 @@ fn parallel_aggregate_cold_attempt<
     if catalog.block_count < 8 {
         return Ok(None);
     }
-    let mut pages = catalog.block_pages();
+    if let Some((_, scan, attempt)) = diagnostic {
+        *cte_producer = crate::cte_diagnostics::parallel_start(
+            scan,
+            attempt,
+            workers,
+            crate::cte_diagnostics::ScanBinding {
+                tenant,
+                table,
+                read_seq: view.read_seq,
+                catalog_root: view.catalog_root,
+                snapshot: std::ptr::from_ref(view.snapshot()) as usize,
+            },
+        );
+    }
+    let mut pages = {
+        let _timer = coordinator_scan.span();
+        catalog.block_pages()
+    };
     let mut total = reducer.new_state(crate::types::MAX_RESULT / 4);
+    let prepare_timer = coordinator_scan.span();
     let mut projection = vec![false; schema.fields.len()];
     for &column in projection_columns {
         if column >= projection.len() {
@@ -4632,6 +5583,7 @@ fn parallel_aggregate_cold_attempt<
     let prune = predicate.map_or_else(Vec::new, |predicate| {
         super::bind_column_prune(predicate.prune(), schema, &catalog.schema)
     });
+    drop(prepare_timer);
     // Coverage reserves 1/16, metadata reserves 1/8, final and worker states
     // together reserve MAX_RESULT/2 (1/8 of MAX_SCAN), leaving 5/8 (10 MiB)
     // for concurrent scan scratch and worker-local predicate evaluation
@@ -4695,6 +5647,7 @@ fn parallel_aggregate_cold_attempt<
             #[cfg(test)]
             spawned.fetch_add(1, Ordering::Relaxed);
             scope.spawn(move || {
+                let mut processed_rows = 0u64;
                 while let Ok((_index, block)) = rx.recv() {
                     if stop.load(Ordering::Acquire) {
                         if result_tx.send(None).is_err() {
@@ -4724,6 +5677,14 @@ fn parallel_aggregate_cold_attempt<
                     crate::exec_guard::reset_stats();
                     #[cfg(test)]
                     let mut batches = 0usize;
+                    let scan_counters = LegacyScanCounters {
+                        decode_cpu_ns: std::cell::Cell::new(Some(0)),
+                        decoded_bytes: std::cell::Cell::new(Some(0)),
+                        ..LegacyScanCounters::default()
+                    };
+                    let object_reads = crate::scan_diagnostic::ObjectReadGuard::start(diagnostic.is_some());
+                    let started = diagnostic.and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
+                    let reducer_cpu = std::cell::Cell::new(Some(0u64));
                     let mut scan = |mut filter: Option<&mut super::RowPredicate<'_>>| {
                         let cold_filter = |row: &ScanRow<'_>| predicate.unwrap().matches_cold(row);
                         scan_rows_impl(
@@ -4760,14 +5721,30 @@ fn parallel_aggregate_cold_attempt<
                                 if cancel_on_worker {
                                     cancel.store(true, Ordering::Release);
                                 }
-                                for index in 0..batch.rows() {
-                                    scan_checkpoint(cancel, Some(stop))?;
-                                    reducer.add_row(
-                                        &mut state,
-                                        crate::batch::RowRef::Batch(batch.row(index)),
-                                    )?;
+                                let reducer_started = diagnostic.and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
+                                let reduced = (|| {
+                                    for index in 0..batch.rows() {
+                                        scan_checkpoint(cancel, Some(stop))?;
+                                        reducer.add_row(
+                                            &mut state,
+                                            crate::batch::RowRef::Batch(batch.row(index)),
+                                        )?;
+                                        if diagnostic.is_some() {
+                                            processed_rows = processed_rows.saturating_add(1);
+                                        }
+                                    }
+                                    Ok(true)
+                                })();
+                                if reduced.is_ok() && diagnostic.is_some() {
+                                    add_scan_count(&scan_counters.delivered_batches, 1);
                                 }
-                                Ok(true)
+                                if diagnostic.is_some() {
+                                    reducer_cpu.set(reducer_started
+                                        .zip(crate::scan_diagnostic::thread_cpu_ns())
+                                        .zip(reducer_cpu.get())
+                                        .map(|((start, end), sum)| sum.saturating_add(end.saturating_sub(start))));
+                                }
+                                reduced
                             },
                             Some(&block),
                             Some(catalog),
@@ -4775,18 +5752,44 @@ fn parallel_aggregate_cold_attempt<
                             predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
                             None,
                             None,
-                        )
+                        diagnostic.map(|_| &scan_counters),
+)
                     };
-                    let result = if let Some(predicate) = predicate {
+                    let scan_result = if let Some(predicate) = predicate {
                         predicate.with_filter(schema, cancel, |filter| scan(Some(filter)))
                     } else {
                         scan(None)
+                    };
+                    if let Some((diagnostic, scan_id, attempt)) = diagnostic {
+                        let objects = object_reads.snapshot();
+                        let cpu = started.zip(crate::scan_diagnostic::thread_cpu_ns())
+                            .zip(reducer_cpu.get())
+                            .map(|((start, end), reducer)| end.saturating_sub(start).saturating_sub(reducer));
+                        diagnostic.emit_with(|buffer| {
+                            let cpu = cpu.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
+                            let status = if scan_result.is_ok() { "ok" } else { "error" };
+                            let decode_cpu = scan_counters.decode_cpu_ns.get().map_or_else(|| "NA".to_string(), |ns| ns.to_string());
+                            let decoded = scan_counters.decoded_bytes.get().map_or_else(|| "NA".to_string(), |bytes| bytes.to_string());
+                            buffer.write_fmt(format_args!("mors_scan query_id={} scan={} attempt={} route=legacy worker={} block={} scan_cpu_ns={} cycles=NA decode_cpu_ns={} decoded_bytes={} status={} blocks={} pruned={} visible_rows={} selected_rows={} delivered_batches={} repeated_payload_bytes=0 encoded_cache_delivery_bytes=0 logical_projection_bytes={} predicate_bytes={} projection_bytes={} visibility_bytes={} location_bytes={} budget_overhead_bytes={} object_bytes={} inline_bytes={} object_side_bytes={} object_payload_read_bytes={} inline_payload_read_bytes={} object_handle_hits={} object_handle_misses={} directory_delivery_bytes={}",
+                                diagnostic.query_id, scan_id, attempt, _worker, block.block_id, cpu, decode_cpu, decoded, status,
+                                scan_counters.blocks_seen.get(), scan_counters.blocks_pruned.get(), scan_counters.visible_rows.get(), scan_counters.selected_rows.get(), scan_counters.delivered_batches.get(), scan_counters.logical_projection_bytes.get(),
+                                scan_counters.predicate_bytes.get(), scan_counters.projection_bytes.get(), scan_counters.visibility_bytes.get(), scan_counters.location_bytes.get(), scan_counters.budget_overhead_bytes.get(),
+                                scan_counters.object_bytes.get(), scan_counters.inline_bytes.get(), objects.side_bytes, objects.payload_bytes, objects.inline_payload_bytes, objects.handle_hits, objects.handle_misses, objects.directory_delivery_bytes))
+                        });
                     }
-                    .and_then(|_| {
-                        reducer
-                            .validate(&state, &mut || scan_checkpoint(cancel, Some(stop)))?;
-                        Ok(state)
-                    });
+                    let (result, phase) = match scan_result {
+                        Err(error) => (Err(error), "scan"),
+                        Ok(_) => (reducer
+                            .validate(&state, &mut || scan_checkpoint(cancel, Some(stop)))
+                            .map(|()| state), "validate"),
+                    };
+                    if let Some((diagnostic, scan, attempt)) = diagnostic {
+                        let code = result.as_ref().err().map_or(0, |error| error.code);
+                        diagnostic.emit(format_args!(
+                            "mors_scan query_id={} scan={} attempt={} route=legacy role=worker_result worker_id={} block_id={} phase={} error_code={} processed_rows={}",
+                            diagnostic.query_id, scan, attempt, _worker, block.block_id, phase, code, processed_rows
+                        ));
+                    }
                     #[cfg(test)]
                     if let Err(error) = &result && std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
                         eprintln!("aggregate diagnostic workers={workers} scan_budget={worker_budget} group_budget={group_budget} block={} rows={} encoded_bytes={} index={_index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
@@ -4821,6 +5824,12 @@ fn parallel_aggregate_cold_attempt<
                         break;
                     }
                 }
+                if let Some((diagnostic, scan, attempt)) = diagnostic {
+                    diagnostic.emit(format_args!(
+                        "mors_scan query_id={} scan={} attempt={} route=legacy role=worker_exit worker_id={} processed_rows={}",
+                        diagnostic.query_id, scan, attempt, _worker, processed_rows
+                    ));
+                }
                 #[cfg(test)]
                 exited.fetch_add(1, Ordering::Relaxed);
             });
@@ -4830,6 +5839,7 @@ fn parallel_aggregate_cold_attempt<
             let mut blocks = Vec::new();
             let mut metadata_bytes = 0usize;
             for _ in 0..workers {
+                let _timer = coordinator_scan.span();
                 let page = match pages.next_page(1) {
                     Ok(page) => page,
                     Err(error) => {
@@ -4883,10 +5893,13 @@ fn parallel_aggregate_cold_attempt<
                 second_done.store(false, Ordering::Release);
                 force_reorder_wave.store(force_reorder_enabled && count >= 2, Ordering::Release);
             }
-            for (index, block) in blocks.into_iter().enumerate() {
-                jobs[index]
-                    .send((index, block))
-                    .expect("aggregate worker exited");
+            {
+                let _timer = coordinator_scan.span();
+                for (index, block) in blocks.into_iter().enumerate() {
+                    jobs[index]
+                        .send((index, block))
+                        .expect("aggregate worker exited");
+                }
             }
             let results = replies
                 .iter()
@@ -4925,6 +5938,13 @@ fn parallel_aggregate_cold_attempt<
                 PARALLEL_COUNT_THREADS.with(|slot| slot.set(slot.get().max(max_threads)));
             }
             if stop.load(Ordering::Acquire) {
+                *failure_phase = "worker_or_validate";
+                *failure_code = results
+                    .iter()
+                    .flatten()
+                    .filter_map(|result| result.as_ref().err())
+                    .find(|error| error.message != "parallel scan stopped")
+                    .map_or(0, |error| error.code);
                 check_cancel(cancel)?;
                 *retry = retryable_parallel_errors(&results);
                 return Ok(None);
@@ -4939,6 +5959,8 @@ fn parallel_aggregate_cold_attempt<
                     return Ok(None);
                 };
                 if let Err(error) = reducer.merge(&mut total, state) {
+                    *failure_phase = "merge";
+                    *failure_code = error.code;
                     #[cfg(test)]
                     if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
                         eprintln!("aggregate merge error: {error:?}");
@@ -4984,9 +6006,9 @@ thread_local! {
     pub(crate) static PARALLEL_COUNT_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_TEST_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static PARALLEL_COUNT_TEST_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    static PARALLEL_COUNT_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static PARALLEL_COUNT_CANCEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static PARALLEL_COUNT_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static PARALLEL_COUNT_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARALLEL_COUNT_CANCEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static PARALLEL_COUNT_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static PARALLEL_GROUP_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static PARALLEL_COUNT_HOLD_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PARALLEL_COUNT_PEER_STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -6441,6 +7463,372 @@ mod authoritative_tests {
     }
 
     #[test]
+    fn q15_parallel_attempt_and_fallback() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+        use crate::engine::Engine;
+        use crate::storage::View;
+        use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+        use std::sync::atomic::Ordering;
+
+        if std::thread::available_parallelism().unwrap().get() < 2 {
+            eprintln!("Q15 parallel evidence unavailable: fewer than two CPUs");
+            return;
+        }
+        if std::env::var_os("MORS_TEST_Q15_RETRY_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "storage::column_engine_read::authoritative_tests::q15_parallel_attempt_and_fallback", "--nocapture"])
+                .env("MORS_TEST_Q15_RETRY_CHILD", "1")
+                .env("MORS_EXEC_ENGINE", "legacy")
+                .env("MORS_SCAN_DIAGNOSTIC", "1")
+                .env("MORS_PARALLEL_WORKERS", "2")
+                .env_remove("MORS_BATCH_TELEMETRY")
+                .env_remove("MORS_BATCH_OPERATOR_TRACE")
+                .status().unwrap();
+            assert!(status.success(), "Q15 evidence child failed: {status}");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!(
+            "q15-parallel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        for statement in [
+            "CREATE TABLE source_rows (k INT, p DECIMAL(15,2), d DECIMAL(15,2), dt DATE)",
+            "CREATE TABLE sellers (k INT, name VARCHAR(50), address VARCHAR(80), phone VARCHAR(25))",
+            "INSERT INTO sellers VALUES (1,'one','address','1'),(2,'two','address','2')",
+            "INSERT INTO source_rows VALUES (1,20.00,0.10,'1995-12-01'),(2,18.00,0.00,'1996-02-29'),(1,20.00,0.10,'1995-12-01'),(2,18.00,0.00,'1996-02-29'),(1,20.00,0.10,'1995-12-01'),(2,18.00,0.00,'1996-02-29'),(1,20.00,0.10,'1995-12-01'),(2,18.00,0.00,'1996-02-29')",
+        ] {
+            session.execute(statement, &[], false).unwrap();
+        }
+        let db = engine.test_db();
+        let schema = {
+            let tx = db.begin_read().unwrap();
+            let view = View::Read(&tx, 0, None);
+            let _access = view.column_access();
+            view.schema("default.source_rows").unwrap()
+        };
+        for _ in 0..8 {
+            assert!(
+                try_auto_seal_table(
+                    db,
+                    0,
+                    schema.id.unwrap(),
+                    &schema.primary,
+                    1,
+                    16 * 1024 * 1024,
+                    SealBudget {
+                        max_rows: 1,
+                        max_bytes: 16 * 1024 * 1024,
+                        max_blocks: 1024
+                    }
+                )
+                .unwrap()
+                .is_some()
+            );
+        }
+        let tx = db.begin_read().unwrap();
+        let catalog = catalog::catalog_snapshot(&tx, 0, schema.id.unwrap()).unwrap();
+        assert!(catalog.block_count >= 8);
+        println!("q15 fixture cold_blocks={}", catalog.block_count);
+        drop(catalog);
+        drop(tx);
+        let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k, s.name, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY s.k";
+        TEST_CTE_TELEMETRY.set(Some(true));
+        PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(false));
+        let expected = session.execute(statement, &[], false).unwrap();
+        println!(
+            "q15 serial result {}",
+            serde_json::to_string(&expected).unwrap()
+        );
+        PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(true));
+        PARALLEL_COUNT_TEST_LIMIT.with(|v| v.set(Some(2)));
+        for budget in [None, Some(1)] {
+            TEST_EVENTS.with(|events| events.borrow_mut().clear());
+            PARALLEL_OUTCOME.with(|v| v.set(0));
+            PARALLEL_GROUP_BUDGET.with(|v| v.set(budget));
+            let actual = session.execute(statement, &[], false).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&actual).unwrap(),
+                serde_json::to_vec(&expected).unwrap()
+            );
+            println!(
+                "q15 result budget={budget:?} {}",
+                serde_json::to_string(&actual).unwrap()
+            );
+            let outcome = PARALLEL_OUTCOME.with(|v| v.get());
+            TEST_EVENTS.with(|events| {
+                let events = events.borrow();
+                for e in events.iter() {
+                    println!("q15 budget={budget:?} {e}");
+                }
+                assert!(
+                    events
+                        .iter()
+                        .any(|e| e.contains("event=parallel_attempt_start ")
+                            && e.contains("workers=2")),
+                    "{events:#?}"
+                );
+                if budget.is_some() {
+                    assert_eq!(outcome & 19, 19);
+                    assert!(
+                        events
+                            .iter()
+                            .any(|e| e.contains("event=parallel_attempt_terminal ")
+                                && e.contains("status=fallback")
+                                && e.contains("published_rows=0")),
+                        "{events:#?}"
+                    );
+                    assert!(
+                        events
+                            .iter()
+                            .any(|e| e.contains("event=parallel_sequential_takeover ")),
+                        "{events:#?}"
+                    );
+                } else {
+                    assert_eq!(outcome & 7, 5);
+                    assert!(
+                        events
+                            .iter()
+                            .any(|e| e.contains("event=parallel_attempt_terminal ")
+                                && e.contains("status=ok")),
+                        "{events:#?}"
+                    );
+                }
+            });
+        }
+        PARALLEL_GROUP_BUDGET.with(|v| v.set(None));
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        PARALLEL_AGGREGATE_ATTEMPTS.with(|v| v.borrow_mut().clear());
+        PARALLEL_COUNT_CANCEL.with(|v| v.set(true));
+        let error = session.execute(statement, &[], false).unwrap_err();
+        PARALLEL_COUNT_CANCEL.with(|v| v.set(false));
+        assert_eq!(error.code, 1317);
+        PARALLEL_AGGREGATE_ATTEMPTS.with(|v| {
+            let attempts = v.borrow();
+            assert_eq!((attempts[0].0, attempts[0].1), (2, 2));
+        });
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.contains("event=parallel_attempt_terminal ")
+                        && e.contains("status=cancelled")
+                        && e.contains("published_rows=0"))
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| e.contains("event=parallel_sequential_takeover "))
+            );
+        });
+        session.cancel.store(false, Ordering::Release);
+        // Exercise failures after scan completion with a real cold view and workers.
+        // This is a controlled reducer test, separate from the SQL budget injection.
+        struct FailAt(&'static str);
+        impl crate::storage::ParallelBlockReducer for FailAt {
+            type State = ();
+            fn new_state(&self, _: usize) -> Self::State {}
+            fn add_row(
+                &self,
+                _: &mut Self::State,
+                row: crate::batch::RowRef<'_>,
+            ) -> crate::types::Result<()> {
+                if self.0 == "hot" && matches!(row, crate::batch::RowRef::Cells(_)) {
+                    Err(crate::types::Error::resource("test hot failure"))
+                } else {
+                    Ok(())
+                }
+            }
+            fn validate(
+                &self,
+                _: &Self::State,
+                _: &mut dyn FnMut() -> crate::types::Result<()>,
+            ) -> crate::types::Result<()> {
+                if self.0 == "validate" {
+                    Err(crate::types::Error::resource("test validation failure"))
+                } else {
+                    Ok(())
+                }
+            }
+            fn merge(&self, _: &mut Self::State, _: Self::State) -> crate::types::Result<()> {
+                if self.0 == "merge" {
+                    Err(crate::types::Error::resource("test merge failure"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        session
+            .execute(
+                "INSERT INTO source_rows VALUES (1,1.00,0.00,'1995-12-01')",
+                &[],
+                false,
+            )
+            .unwrap();
+        let tx = db.begin_read().unwrap();
+        let read = mvcc::ReadView::borrow_snapshot(&tx).unwrap();
+        let inputs = crate::storage::column_layout::scan_coverage(
+            &read,
+            0,
+            schema.id.unwrap(),
+            8192,
+            crate::types::MAX_SCAN / 16,
+        )
+        .unwrap();
+        for stage in ["validate", "merge", "hot"] {
+            TEST_EVENTS.with(|events| events.borrow_mut().clear());
+            PARALLEL_AGGREGATE_ATTEMPTS.with(|v| v.borrow_mut().clear());
+            let query_id = if stage == "hot" {
+                "00000000-0000-4000-8000-000000000001"
+            } else {
+                stage
+            };
+            let scan_guard = crate::scan_diagnostic::StatementGuard::start(query_id);
+            let cte_guard = crate::cte_diagnostics::Statement::start(query_id, true);
+            let binding = crate::cte_diagnostics::CteReference {
+                factor: 1,
+                id: crate::cte_diagnostics::CteId {
+                    scope: 0,
+                    ordinal: 0,
+                },
+                select_position: None,
+                source_index: 0,
+            };
+            crate::cte_diagnostics::install(vec![binding]);
+            let producer =
+                crate::cte_diagnostics::start_producer(Some(crate::cte_diagnostics::Reference {
+                    binding,
+                    consumer: "direct",
+                }));
+            let _producer_guard = crate::cte_diagnostics::enter_producer(producer);
+            if stage == "hot" {
+                crate::cte_diagnostics::record("producer_start", || {
+                    "producer_run=1 producer_cte=0:0 ordered=true scan_id=unverified".to_owned()
+                });
+            }
+            if stage == "hot" {
+                let view = View::Read(&tx, 0, None);
+                let _access = view.column_access();
+                assert!(
+                    view.parallel_aggregate::<crate::query::ParallelPredicate, _>(
+                        "default.source_rows",
+                        &schema,
+                        &session.cancel,
+                        &[],
+                        &FailAt(stage),
+                        None,
+                    )
+                    .unwrap()
+                    .is_none()
+                );
+                TEST_EVENTS.with(|events| {
+                    let events = events.borrow();
+                    assert!(
+                        events
+                            .iter()
+                            .any(|e| e.contains("event=parallel_hot_fallback "))
+                    );
+                    assert!(
+                        !events
+                            .iter()
+                            .any(|e| e.contains("event=parallel_sequential_takeover "))
+                    );
+                });
+                view.for_each_batch_filtered(
+                    "default.source_rows",
+                    &schema,
+                    &session.cancel,
+                    None,
+                    &|_, _| true,
+                    &[],
+                    None,
+                    &mut |_| Ok(true),
+                )
+                .unwrap();
+            } else {
+                assert!(
+                    parallel_aggregate_cold::<crate::query::ParallelPredicate, _>(
+                        &read,
+                        0,
+                        schema.id.unwrap(),
+                        &schema,
+                        &inputs,
+                        &session.cancel,
+                        2,
+                        &[],
+                        &FailAt(stage),
+                        None,
+                    )
+                    .unwrap()
+                    .is_none()
+                );
+            }
+            PARALLEL_AGGREGATE_ATTEMPTS.with(|v| {
+                let attempts = v.borrow();
+                assert_eq!((attempts[0].0, attempts[0].1), (2, 2));
+            });
+            TEST_EVENTS.with(|events| {
+                let events = events.borrow();
+                for event in events.iter() {
+                    println!("controlled-{stage} {event}");
+                }
+                if stage == "hot" {
+                    assert!(
+                        events
+                            .iter()
+                            .any(|event| event.contains("event=parallel_attempt_terminal ")
+                                && event.contains("status=ok"))
+                    );
+                    assert!(
+                        events
+                            .iter()
+                            .any(|event| event.contains("event=parallel_sequential_takeover "))
+                    );
+                } else {
+                    let phase = if stage == "validate" {
+                        "worker_or_validate"
+                    } else {
+                        "merge"
+                    };
+                    assert!(events.iter().any(|event| {
+                        event.contains("event=parallel_attempt_terminal ")
+                            && event.contains("status=fallback")
+                            && event.contains(&format!("phase={phase}"))
+                    }));
+                    assert!(
+                        !events
+                            .iter()
+                            .any(|event| event.contains("event=parallel_sequential_takeover "))
+                    );
+                }
+            });
+            if stage == "hot" {
+                crate::cte_diagnostics::record("producer_terminal", || {
+                    "producer_run=1 producer_cte=0:0 status=ok wall_ns=0 cpu_ns=unavailable scan_id=unverified".to_owned()
+                });
+            }
+            cte_guard.finish(true);
+            scan_guard.finish(true);
+        }
+        drop(read);
+        drop(tx);
+        PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(false));
+        PARALLEL_COUNT_TEST_LIMIT.with(|v| v.set(None));
+        TEST_CTE_TELEMETRY.set(None);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         use crate::engine::Engine;
         use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
@@ -7530,6 +8918,9 @@ mod authoritative_tests {
             );
             assert_eq!(outcome & 23, 21, "4-to-2 retry did not complete: {outcome}");
             assert_eq!(completed, 2);
+            eprintln!(
+                "observed aggregate retry workers=4->2 outcome={outcome} completed_workers={completed}"
+            );
         }
         // The same SQL is run through the normal entry and the forced original
         // row path, over sealed blocks plus the update/delete and hot insert above.
@@ -8744,6 +10135,7 @@ mod authoritative_tests {
                             wide_calls += 1;
                             Ok(true)
                         })),
+                        None,
                     );
                     if cancel_mode {
                         assert_eq!(result.unwrap_err().code, 1317);

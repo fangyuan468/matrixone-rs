@@ -480,6 +480,16 @@ fn object_block_key(tenant: u64, table: u64, block: u64) -> Vec<u8> {
     key
 }
 
+#[cfg(test)]
+pub(crate) fn unmark_object_block_for_test(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+) -> Result<()> {
+    tx.column_delete(object_block_key(tenant, table, block))
+}
+
 pub(crate) fn mark_object_block(
     tx: &WriteTransaction,
     tenant: u64,
@@ -1352,6 +1362,24 @@ fn check_payload(bytes: Option<Vec<u8>>, reference: &ColumnRef) -> Result<Vec<u8
     Ok(bytes)
 }
 
+#[cfg(test)]
+pub(crate) static FAIL_INLINE_CHECK_ONCE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn check_inline_payload(bytes: Vec<u8>, reference: &ColumnRef) -> Result<Vec<u8>> {
+    #[cfg(test)]
+    let bytes = {
+        let mut bytes = bytes;
+        if FAIL_INLINE_CHECK_ONCE.swap(false, std::sync::atomic::Ordering::AcqRel)
+            && let Some(byte) = bytes.first_mut()
+        {
+            *byte ^= 1;
+        }
+        bytes
+    };
+    check_payload(Some(bytes), reference)
+}
+
 /// Create a catalog without touching the legacy SQL catalog. The caller must
 /// migrate and validate old data before publishing this record with D.
 pub(crate) fn create(
@@ -2124,6 +2152,23 @@ pub(crate) fn read_column_with_io(
     budget: usize,
     io: Option<&super::column_engine_read::ScanIo<'_>>,
 ) -> Result<Vec<u8>> {
+    read_column_with_io_observed(
+        view, tenant, table, block, reference, budget, io, None, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_column_with_io_observed(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    reference: &ColumnRef,
+    budget: usize,
+    io: Option<&super::column_engine_read::ScanIo<'_>>,
+    observed: Option<&std::cell::Cell<(bool, usize)>>,
+    diagnostic: bool,
+) -> Result<Vec<u8>> {
     let size = usize::try_from(reference.bytes)
         .map_err(|_| invalid("column payload length exceeds address space"))?;
     if size > budget {
@@ -2139,8 +2184,22 @@ pub(crate) fn read_column_with_io(
         .ok_or_else(|| invalid("missing published column location"))?;
     let marker = view.column_get_bounded_with_io(object_block_key(tenant, table, block), 1, io)?;
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
+    if let Some(observed) = observed {
+        observed.set((
+            location.is_some(),
+            marker.as_ref().map_or(0, Vec::len) + if location.is_some() { bytes.len() } else { 0 },
+        ));
+    }
     let payload = match location {
-        None => check_payload(Some(bytes), reference),
+        None => {
+            if diagnostic {
+                crate::scan_diagnostic::object_read(|c| {
+                    c.inline_payload_bytes =
+                        c.inline_payload_bytes.saturating_add(bytes.len() as u64)
+                });
+            }
+            check_inline_payload(bytes, reference)
+        }
         Some(location) => read_object_column_with_io(view, &location, reference, budget, io),
     }?;
     if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
@@ -2160,6 +2219,18 @@ pub(crate) fn read_column_accounted(
     block: u64,
     reference: &ColumnRef,
     budget: usize,
+) -> Result<(Vec<u8>, usize)> {
+    read_column_accounted_observed(view, tenant, table, block, reference, budget, None)
+}
+
+pub(crate) fn read_column_accounted_observed(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    reference: &ColumnRef,
+    budget: usize,
+    observed: Option<&std::cell::Cell<(bool, usize)>>,
 ) -> Result<(Vec<u8>, usize)> {
     let exhausted = || io::Error::new(io::ErrorKind::InvalidInput, "column payload exceeds budget");
     if reference.bytes > budget as u64 {
@@ -2184,8 +2255,22 @@ pub(crate) fn read_column_accounted(
     let marker = get(object_block_key(tenant, table, block), budget - bytes.len())?;
     let marker_len = marker.as_ref().map_or(0, Vec::len);
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
+    if let Some(observed) = observed {
+        observed.set((
+            location.is_some(),
+            marker_len + if location.is_some() { bytes.len() } else { 0 },
+        ));
+    }
     let (payload, overhead) = match location {
-        None => (check_payload(Some(bytes), reference)?, marker_len),
+        None => {
+            if observed.is_some() {
+                crate::scan_diagnostic::object_read(|c| {
+                    c.inline_payload_bytes =
+                        c.inline_payload_bytes.saturating_add(bytes.len() as u64)
+                });
+            }
+            (check_inline_payload(bytes, reference)?, marker_len)
+        }
         Some(location) => {
             let overhead = bytes.len() + marker_len;
             if reference.bytes > (budget - overhead) as u64 {

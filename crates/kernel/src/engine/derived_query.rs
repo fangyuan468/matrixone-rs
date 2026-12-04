@@ -410,6 +410,81 @@ pub(super) fn execute(
     sink: Option<&mut crate::query::RowSink<'_>>,
     depth: usize,
 ) -> Result<(Reply, Schema)> {
+    let reference = crate::cte_diagnostics::take_reference();
+    let Some(reference) = reference.filter(|_| !prepare) else {
+        return execute_inner(
+            session,
+            query,
+            view,
+            context,
+            prepare,
+            charge_result,
+            sink,
+            depth,
+            None,
+            None,
+        );
+    };
+    let consumer = crate::cte_diagnostics::Consumer::new(
+        reference,
+        context.join_reorder_forbidden,
+        sink.is_some(),
+    );
+    let result = if let Some(sink) = sink {
+        let mut forward = |row: crate::types::Row| {
+            consumer.row(
+                crate::join::row_size(&row),
+                row.iter().map(crate::join::row_cell_payload).sum(),
+            );
+            let keep = sink(row)?;
+            if !keep {
+                consumer.stop();
+            }
+            Ok(keep)
+        };
+        execute_inner(
+            session,
+            query,
+            view,
+            context,
+            prepare,
+            charge_result,
+            Some(&mut forward),
+            depth,
+            Some(reference),
+            Some(&consumer),
+        )
+    } else {
+        execute_inner(
+            session,
+            query,
+            view,
+            context,
+            prepare,
+            charge_result,
+            None,
+            depth,
+            Some(reference),
+            Some(&consumer),
+        )
+    };
+    consumer.close(&result);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_inner(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    prepare: bool,
+    charge_result: bool,
+    sink: Option<&mut crate::query::RowSink<'_>>,
+    depth: usize,
+    reference: Option<crate::cte_diagnostics::Reference>,
+    consumer: Option<&crate::cte_diagnostics::Consumer>,
+) -> Result<(Reply, Schema)> {
     check_cancel(&session.cancel)?;
     let memo = if !prepare && depth >= 1 && context.outer.is_none() {
         context.subqueries
@@ -435,7 +510,7 @@ pub(super) fn execute(
                 }
             });
         }
-        return execute_uncached(
+        return run_uncached(
             session,
             query,
             view,
@@ -444,9 +519,30 @@ pub(super) fn execute(
             charge_result,
             sink,
             depth,
-        );
+            reference,
+            consumer,
+        )
+        .0;
     };
     let cached = subqueries.derived_rows(query, context.join_reorder_forbidden)?;
+    if let Some(reference) = reference {
+        let generation = cached.as_ref().and_then(|(_, _, generation)| *generation);
+        crate::cte_diagnostics::record("memo_lookup", || {
+            format!(
+                "cte_scope={} cte_ordinal={} ref_factor={} requested_ordered={} hit={} memo_generation={} producer_run={} producer_cte={}",
+                reference.binding.id.scope,
+                reference.binding.id.ordinal,
+                reference.binding.factor,
+                context.join_reorder_forbidden,
+                cached.is_some(),
+                generation.map_or_else(|| "none".to_owned(), |g| g.number.to_string()),
+                generation.map_or_else(|| "none".to_owned(), |g| g.producer.run.to_string()),
+                crate::cte_diagnostics::declaration(
+                    generation.and_then(|g| g.producer.declaration)
+                )
+            )
+        });
+    }
     #[cfg(test)]
     DERIVED_LOOKUPS.with(|trace| {
         if let Some(trace) = trace.borrow_mut().as_mut() {
@@ -460,7 +556,10 @@ pub(super) fn execute(
             ));
         }
     });
-    if let Some((rows, schema)) = cached {
+    if let Some((rows, schema, generation)) = cached {
+        if let Some(consumer) = consumer {
+            consumer.mode("replay", generation);
+        }
         #[cfg(test)]
         DERIVED_MEMO_HITS.with(|hits| hits.set(hits.get() + 1));
         // Rows are already projected; field names must never be re-evaluated.
@@ -507,7 +606,7 @@ pub(super) fn execute(
         }
     });
     let Some(sink) = sink else {
-        let (reply, schema) = execute_uncached(
+        let (result, producer) = run_uncached(
             session,
             query,
             view,
@@ -516,16 +615,26 @@ pub(super) fn execute(
             charge_result,
             None,
             depth,
-        )?;
+            reference,
+            consumer,
+        );
+        let (reply, schema) = result?;
         // Sharing is best effort: the shared-materialization budget only
         // decides whether later references can replay this body; the rows
         // stay with the caller either way.
-        let _ = subqueries.remember_derived(
-            query,
-            context.join_reorder_forbidden,
-            std::rc::Rc::new(reply.rows.clone()),
-            &schema,
-        );
+        let installed = subqueries
+            .remember_derived(
+                query,
+                context.join_reorder_forbidden,
+                std::rc::Rc::new(reply.rows.clone()),
+                &schema,
+                producer,
+            )
+            .ok()
+            .flatten();
+        if let Some(consumer) = consumer {
+            consumer.mode("direct", installed);
+        }
         return Ok((reply, schema));
     };
     // Streaming callers: forward every row while teeing into the memo. A sink
@@ -535,14 +644,26 @@ pub(super) fn execute(
     let mut recording = true;
     let mut stopped = false;
     let mut bytes = 0usize;
+    let mut discarded_prefix = None;
+    if let Some(consumer) = consumer {
+        consumer.mode("tee", None);
+    }
+    let mut append_ns = 0u128;
     let mut forward = |row: crate::types::Row| {
         if recording {
-            bytes = bytes.saturating_add(crate::join::row_size(&row));
+            let started = consumer.map(|_| std::time::Instant::now());
+            let row_bytes = crate::join::row_size(&row);
+            let previous_bytes = bytes;
+            bytes = bytes.saturating_add(row_bytes);
             if bytes <= crate::types::MAX_RESULT {
                 recorded.push(row.clone());
             } else {
+                discarded_prefix = Some((recorded.len(), previous_bytes));
                 recording = false;
                 recorded = Vec::new();
+            }
+            if let Some(started) = started {
+                append_ns = append_ns.saturating_add(started.elapsed().as_nanos());
             }
         }
         let keep = sink(row)?;
@@ -551,7 +672,7 @@ pub(super) fn execute(
         }
         Ok(keep)
     };
-    let result = execute_uncached(
+    let (result, producer) = run_uncached(
         session,
         query,
         view,
@@ -560,19 +681,158 @@ pub(super) fn execute(
         charge_result,
         Some(&mut forward),
         depth,
+        reference,
+        consumer,
     );
+    if let Some(producer) = producer {
+        let (prefix_rows, prefix_bytes) = discarded_prefix.unwrap_or((recorded.len(), bytes));
+        let status = match &result {
+            Err(error) if error.code == 1317 => "cancelled",
+            Err(_) => "error",
+            Ok(_) if stopped => "early_stop",
+            Ok(_) => "ok",
+        };
+        crate::cte_diagnostics::record("tee_terminal", || {
+            format!(
+                "producer_run={} recorded_rows={} recorded_prefix_rows={prefix_rows} recorded_prefix_row_size_bytes={prefix_bytes} row_size_bytes={bytes} row_size_basis=join_estimate append_wall_ns={append_ns} cpu_ns=unavailable recording={} stopped={stopped} status={status}",
+                producer.run,
+                recorded.len(),
+                recording,
+            )
+        });
+    }
     if recording
         && !stopped
         && let Ok((_, schema)) = &result
     {
-        let _ = subqueries.remember_derived(
-            query,
-            context.join_reorder_forbidden,
-            std::rc::Rc::new(std::mem::take(&mut recorded)),
-            schema,
-        );
+        let installed = subqueries
+            .remember_derived(
+                query,
+                context.join_reorder_forbidden,
+                std::rc::Rc::new(std::mem::take(&mut recorded)),
+                schema,
+                producer,
+            )
+            .ok()
+            .flatten();
+        if let Some(consumer) = consumer {
+            consumer.mode("tee", installed);
+        }
+    } else if let Some(producer) = producer {
+        let reason = if result.is_err() {
+            "error"
+        } else if stopped {
+            "early_stop"
+        } else {
+            "capacity"
+        };
+        crate::cte_diagnostics::record("memo_skip", || {
+            format!("producer_run={} reason={reason}", producer.run)
+        });
     }
     result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_uncached(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    prepare: bool,
+    charge_result: bool,
+    sink: Option<&mut crate::query::RowSink<'_>>,
+    depth: usize,
+    reference: Option<crate::cte_diagnostics::Reference>,
+    consumer: Option<&crate::cte_diagnostics::Consumer>,
+) -> (
+    Result<(Reply, Schema)>,
+    Option<crate::cte_diagnostics::Producer>,
+) {
+    let producer = if !prepare && depth >= 1 {
+        crate::cte_diagnostics::start_producer(reference)
+    } else {
+        None
+    };
+    if let Some(consumer) = consumer {
+        consumer.producer(producer);
+    }
+    let started = producer.map(|_| std::time::Instant::now());
+    if let Some(producer) = producer {
+        crate::cte_diagnostics::record("producer_start", || {
+            format!(
+                "producer_run={} producer_cte={} ordered={} scan_id=unverified",
+                producer.run,
+                crate::cte_diagnostics::declaration(producer.declaration),
+                context.join_reorder_forbidden
+            )
+        });
+    }
+    let stopped = std::cell::Cell::new(false);
+    let _producer_scope = crate::cte_diagnostics::enter_producer(producer);
+    let result = if producer.is_some() {
+        if let Some(sink) = sink {
+            let mut forward = |row| {
+                let _downstream_scope = crate::cte_diagnostics::enter_producer(None);
+                let keep = sink(row)?;
+                if !keep {
+                    stopped.set(true);
+                }
+                Ok(keep)
+            };
+            execute_uncached(
+                session,
+                query,
+                view,
+                context,
+                prepare,
+                charge_result,
+                Some(&mut forward),
+                depth,
+            )
+        } else {
+            execute_uncached(
+                session,
+                query,
+                view,
+                context,
+                prepare,
+                charge_result,
+                None,
+                depth,
+            )
+        }
+    } else {
+        execute_uncached(
+            session,
+            query,
+            view,
+            context,
+            prepare,
+            charge_result,
+            sink,
+            depth,
+        )
+    };
+    if let (Some(producer), Some(started)) = (producer, started) {
+        let status = match &result {
+            Err(error) if error.code == 1317 => "cancelled",
+            Err(_) => "error",
+            Ok(_) if stopped.get() || consumer.is_some_and(|consumer| consumer.stopped()) => {
+                "early_stop"
+            }
+            Ok(_) => "ok",
+        };
+        crate::cte_diagnostics::record("producer_terminal", || {
+            format!(
+                "producer_run={} producer_cte={} status={status} wall_ns={} cpu_ns=unavailable scan_id=unverified",
+                producer.run,
+                crate::cte_diagnostics::declaration(producer.declaration),
+                started.elapsed().as_nanos()
+            )
+        });
+    }
+    (result, producer)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -718,6 +978,11 @@ fn execute_uncached(
         );
     }
     if let Some((inner, alias)) = crate::sql::derived(query) {
+        let reference = crate::cte_diagnostics::source(
+            query,
+            0,
+            crate::cte_diagnostics::single_source_consumer(query),
+        );
         if depth >= 8 {
             return Err(Error::resource("more than 8 nested derived tables"));
         }
@@ -774,6 +1039,9 @@ fn execute_uncached(
                         let filter = select.selection.as_ref().map(|selection| {
                             crate::expr::CompiledFilter::compile(selection, Some(&schema), context)
                         });
+                        let mut retry_edge = None;
+                        let mut batch_root = None;
+                        let mut row_root = None;
                         if !prepare
                             && matches!(view, View::Read(..))
                             && context.outer.is_none()
@@ -782,8 +1050,33 @@ fn execute_uncached(
                             && plan.batch_support(&schema)
                             && filter.as_ref().is_none_or(|filter| filter.batch_support())
                         {
+                            if crate::join::diagnostic::enabled() {
+                                let event = crate::join::diagnostic::Event::new(
+                                    "legacy",
+                                    serde_json::Value::Null,
+                                    1,
+                                );
+                                event.set("record_type", "derived_group_carrier");
+                                event.set("carrier", "batch");
+                                retry_edge = Some(event);
+                                batch_root = Some(std::rc::Rc::new(std::cell::Cell::new(None)));
+                                row_root = Some(std::rc::Rc::new(std::cell::Cell::new(None)));
+                            }
                             let result = plan.execute_group_inputs(
                                 |consume| {
+                                    let _retry_scope = retry_edge
+                                        .as_ref()
+                                        .and_then(|event| event.invocation())
+                                        .map(|edge| {
+                                            crate::batch::JoinRetryGuard::start(
+                                                crate::batch::JoinRetryContext {
+                                                    edge,
+                                                    carrier: "batch",
+                                                    retry_from: None,
+                                                    root: batch_root.as_ref().unwrap().clone(),
+                                                },
+                                            )
+                                        });
                                     let execute_system = |name: &str| {
                                         virtual_system_rows(
                                             view,
@@ -843,18 +1136,40 @@ fn execute_uncached(
                             );
                             match result {
                                 Ok(rows) => {
+                                    if let Some(event) = &retry_edge {
+                                        event.set(
+                                            "batch_root",
+                                            serde_json::json!(
+                                                batch_root.as_ref().and_then(|root| root.get())
+                                            ),
+                                        );
+                                    }
                                     #[cfg(test)]
                                     crate::join::BATCH_DERIVED_TRACE
                                         .with(|trace| trace.borrow_mut().3 += 1);
-                                    precheck(&rows)?;
-                                    for row in rows {
-                                        if !emit(row)? {
-                                            break;
-                                        }
-                                    }
-                                    return Ok(());
+                                    return crate::join::diagnostic::emit_group_rows(
+                                        retry_edge.as_ref(),
+                                        rows,
+                                        precheck,
+                                        emit,
+                                    );
                                 }
                                 Err(error) if error.code == 1037 && !error.no_batch_retry => {
+                                    if let Some(event) = &retry_edge {
+                                        event.set("status", "retrying");
+                                        event.set("retry_reason", "batch_resource_error");
+                                        event.set("retry_error_code", error.code);
+                                        event.set(
+                                            "retry_from",
+                                            serde_json::json!(
+                                                batch_root.as_ref().and_then(|root| root.get())
+                                            ),
+                                        );
+                                        event.set("retry_from_carrier", "batch");
+                                        event.set("retry_to_carrier", "row");
+                                        event.set("retry_from_attempt", 1usize);
+                                        event.set("retry_to_attempt", 2usize);
+                                    }
                                     #[cfg(test)]
                                     crate::join::BATCH_DERIVED_FALLBACK_TRACE
                                         .with(|trace| trace.set(trace.get() + 1));
@@ -862,12 +1177,40 @@ fn execute_uncached(
                                         eprintln!("batch_derived_group_fallback");
                                     }
                                 }
-                                Err(error) => return Err(error),
+                                Err(error) => {
+                                    if let Some(event) = &retry_edge {
+                                        event.set("status", "error");
+                                        event.set("error_code", error.code);
+                                        event.set(
+                                            "batch_root",
+                                            serde_json::json!(
+                                                batch_root.as_ref().and_then(|root| root.get())
+                                            ),
+                                        );
+                                    }
+                                    return Err(error);
+                                }
                             }
                         }
                         let rows = plan.execute_with(
                             |source| {
+                                let _retry_scope = retry_edge
+                                    .as_ref()
+                                    .and_then(|event| event.invocation())
+                                    .map(|edge| {
+                                        crate::batch::JoinRetryGuard::start(
+                                            crate::batch::JoinRetryContext {
+                                                edge,
+                                                carrier: "row",
+                                                retry_from: batch_root
+                                                    .as_ref()
+                                                    .and_then(|root| root.get()),
+                                                root: row_root.as_ref().unwrap().clone(),
+                                            },
+                                        )
+                                    });
                                 let mut inner_sink = |row| source((String::new(), row));
+                                let _reference = crate::cte_diagnostics::enter(reference);
                                 execute(
                                     session,
                                     inner,
@@ -889,14 +1232,24 @@ fn execute_uncached(
                             select.selection.as_ref(),
                             context,
                             &session.cancel,
-                        )?;
-                        precheck(&rows)?;
-                        for row in rows {
-                            if !emit(row)? {
-                                break;
+                        );
+                        if let Some(event) = &retry_edge {
+                            event.set(
+                                "retry_to",
+                                serde_json::json!(row_root.as_ref().and_then(|root| root.get())),
+                            );
+                            if let Err(error) = &rows {
+                                event.set("status", "error");
+                                event.set("error_code", error.code);
                             }
                         }
-                        Ok(())
+                        let rows = rows?;
+                        crate::join::diagnostic::emit_group_rows(
+                            retry_edge.as_ref(),
+                            rows,
+                            precheck,
+                            emit,
+                        )
                     },
                 ),
             );
@@ -923,6 +1276,7 @@ fn execute_uncached(
                 sink,
                 |_, materialize, emit, precheck| {
                     if materialize {
+                        let _reference = crate::cte_diagnostics::enter(reference);
                         let (reply, _) = execute(
                             session,
                             inner,
@@ -952,6 +1306,7 @@ fn execute_uncached(
                         return Ok(());
                     }
                     let mut inner_sink = |row| emit((String::new(), row));
+                    let _reference = crate::cte_diagnostics::enter(reference);
                     execute(
                         session,
                         inner,
@@ -1199,6 +1554,83 @@ mod derived_reuse_tests {
         (path, engine, session)
     }
 
+    #[test]
+    fn w4_p1f3_stored_view_coordinate_collision() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+
+        let (path, engine, mut admin) = seeded("view-coordinates");
+        sql(&mut admin, "CREATE TABLE view_base(k INT)");
+        sql(&mut admin, "INSERT INTO view_base VALUES (1)");
+        sql(&mut admin, "SET view_security_type = 'INVOKER'");
+        let view_sql = "SELECT z.k AS padding_name_more FROM (SELECT x.k FROM (SELECT k FROM view_base) AS x) AS z";
+        sql(&mut admin, &format!("CREATE VIEW vw AS {view_sql}"));
+        for statement in [
+            "CREATE ROLE view_reader",
+            "CREATE USER view_user IDENTIFIED BY 'synthetic' DEFAULT ROLE view_reader",
+            "GRANT SELECT ON TABLE default.d TO view_reader",
+            "GRANT SELECT ON VIEW default.vw TO view_reader",
+            "GRANT SELECT ON TABLE default.view_base TO view_reader",
+        ] {
+            sql(&mut admin, statement);
+        }
+        let identity = engine
+            .internal_account_user("sys", "view_user", None)
+            .unwrap()
+            .unwrap()
+            .session;
+        let mut reader = engine.session_for_user(identity).unwrap();
+        let prefix = "WITH a AS (SELECT k FROM d) SELECT (";
+        let offset = view_sql.find("SELECT x.k").unwrap();
+        let query = format!(
+            "{prefix}{}SELECT MAX(k) FROM a) FROM vw",
+            " ".repeat(offset - prefix.len())
+        );
+        assert_eq!(query.find("SELECT MAX(k) FROM a"), Some(offset));
+        println!(
+            "view_sql={view_sql}\nouter_sql={query}\ncollision=1:{} source_index=0",
+            offset + 1
+        );
+        for enabled in [false, true] {
+            TEST_CTE_TELEMETRY.set(Some(enabled));
+            TEST_EVENTS.with(|events| events.borrow_mut().clear());
+            assert_eq!(ints(&sql(&mut admin, &query)), vec![vec![3]]);
+            assert_eq!(ints(&sql(&mut reader, &query)), vec![vec![3]]);
+            TEST_EVENTS.with(|events| {
+                let events = events.borrow();
+                let opens = events
+                    .iter()
+                    .filter(|line| line.contains("event=consumer_open"))
+                    .collect::<Vec<_>>();
+                assert_eq!(opens.len(), 2 * usize::from(enabled), "{events:#?}");
+                assert!(
+                    opens.iter().all(|line| line.contains("consumer=max")),
+                    "{events:#?}"
+                );
+            });
+        }
+        sql(
+            &mut admin,
+            "REVOKE SELECT ON TABLE default.view_base FROM view_reader",
+        );
+        let mut denied = None;
+        for enabled in [false, true] {
+            TEST_CTE_TELEMETRY.set(Some(enabled));
+            let error = reader.execute(&query, &[], false).unwrap_err();
+            assert_eq!(error.code, 20101);
+            println!("enabled={enabled} error={} {}", error.code, error.message);
+            let actual = (error.code, error.state, error.message);
+            if let Some(expected) = &denied {
+                assert_eq!(&actual, expected);
+            } else {
+                denied = Some(actual);
+            }
+        }
+        TEST_CTE_TELEMETRY.set(None);
+        drop(reader);
+        finished(path, admin, engine);
+    }
+
     fn finished(path: std::path::PathBuf, session: Session, engine: std::sync::Arc<Engine>) {
         drop(session);
         drop(engine);
@@ -1252,6 +1684,558 @@ mod derived_reuse_tests {
             vec![vec![1, 21, 21], vec![2, 20, 20], vec![3, 30, 30]]
         );
         assert!(hits() >= 1, "CTE references in one statement must share");
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn w4_p1f3_legacy_same_and_distinct_declarations() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+
+        let (path, engine, mut session) = seeded("f3-identities");
+        for (sql_text, distinct) in [
+            (
+                "WITH a AS (SELECT k, SUM(v) s FROM d GROUP BY k) SELECT x.k,x.s,y.s FROM a x JOIN a y ON x.k=y.k",
+                false,
+            ),
+            (
+                "WITH a AS (SELECT k, SUM(v) s FROM d GROUP BY k), b AS (SELECT k, SUM(v) s FROM d GROUP BY k) SELECT x.k,x.s,y.s FROM a x JOIN b y ON x.k=y.k",
+                true,
+            ),
+        ] {
+            TEST_CTE_TELEMETRY.set(Some(false));
+            let expected = sql(&mut session, sql_text);
+            TEST_EVENTS.with(|events| events.borrow_mut().clear());
+            TEST_CTE_TELEMETRY.set(Some(true));
+            let actual = sql(&mut session, sql_text);
+            assert_eq!(actual.rows, expected.rows);
+            assert_eq!(
+                serde_json::to_value(&actual.columns).unwrap(),
+                serde_json::to_value(&expected.columns).unwrap()
+            );
+            TEST_EVENTS.with(|events| {
+                let events = events.borrow();
+                let closes = events
+                    .iter()
+                    .filter(|line| line.contains("event=consumer_close"))
+                    .collect::<Vec<_>>();
+                assert_eq!(closes.len(), 2, "{events:#?}");
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|line| line.contains("event=memo_install"))
+                        .count(),
+                    1,
+                    "{events:#?}"
+                );
+                assert_eq!(
+                    closes
+                        .iter()
+                        .filter(|line| line.contains("mode=replay"))
+                        .count(),
+                    1,
+                    "{events:#?}"
+                );
+                assert!(
+                    closes.iter().all(|line| line.contains("memo_generation=1")),
+                    "{events:#?}"
+                );
+                assert_eq!(
+                    closes.iter().any(|line| line.contains("cte_ordinal=1")),
+                    distinct,
+                    "{events:#?}"
+                );
+                let install = events
+                    .iter()
+                    .find(|line| line.contains("event=memo_install"))
+                    .unwrap();
+                let replay = closes
+                    .iter()
+                    .find(|line| line.contains("mode=replay"))
+                    .unwrap();
+                let value = |line: &str, field: &str| {
+                    line.split_whitespace()
+                        .find_map(|part| part.strip_prefix(field))
+                        .unwrap()
+                        .to_owned()
+                };
+                assert_eq!(
+                    value(install, "producer_run="),
+                    value(replay, "producer_run=")
+                );
+                assert_eq!(
+                    value(install, "producer_cte="),
+                    value(replay, "producer_cte=")
+                );
+                if distinct {
+                    assert_ne!(
+                        format!("0:{}", value(replay, "cte_ordinal=")),
+                        value(replay, "producer_cte=")
+                    );
+                }
+            });
+        }
+        TEST_CTE_TELEMETRY.set(None);
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn w4_p1f3_legacy_scalar_join_and_prepare() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+
+        let (path, engine, mut session) = seeded("f3-scalar");
+        let query = "WITH t AS (SELECT k, SUM(v) s FROM d GROUP BY k) SELECT a.k FROM d b JOIN t a ON a.k=b.k WHERE a.s=(SELECT MAX(s) FROM t)";
+        TEST_CTE_TELEMETRY.set(Some(false));
+        let expected = sql(&mut session, query);
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        TEST_CTE_TELEMETRY.set(Some(true));
+        session.execute(query, &[], true).unwrap();
+        assert!(TEST_EVENTS.with(|events| events.borrow().is_empty()));
+        let actual = sql(&mut session, query);
+        assert_eq!(actual.rows, expected.rows);
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            let closes = events
+                .iter()
+                .filter(|line| line.contains("event=consumer_close"))
+                .collect::<Vec<_>>();
+            assert_eq!(closes.len(), 3, "{events:#?}");
+            assert_eq!(
+                closes
+                    .iter()
+                    .filter(|line| line.contains("consumer=max"))
+                    .count(),
+                2,
+                "{events:#?}"
+            );
+            assert_eq!(
+                closes
+                    .iter()
+                    .filter(|line| line.contains("consumer=join"))
+                    .count(),
+                1,
+                "{events:#?}"
+            );
+            assert!(
+                closes.iter().all(
+                    |line| line.contains("cte_ordinal=0") && line.contains("memo_generation=1")
+                ),
+                "{events:#?}"
+            );
+            let instances: std::collections::HashSet<_> = closes
+                .iter()
+                .map(|line| {
+                    line.split_whitespace()
+                        .find(|field| field.starts_with("consumer_instance="))
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(instances.len(), closes.len(), "{events:#?}");
+            for id in instances {
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|line| line.contains("event=consumer_open") && line.contains(id))
+                        .count(),
+                    1,
+                    "{events:#?}"
+                );
+            }
+            assert!(
+                closes
+                    .iter()
+                    .all(|line| !line.contains("cpu_ns=unavailable")
+                        && line.contains("cpu_scope=execute_inclusive_producer_and_downstream")),
+                "{events:#?}"
+            );
+        });
+        TEST_CTE_TELEMETRY.set(None);
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn w4_p1f3_legacy_variable_payload_delivery() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+        let (path, engine, mut session) = seeded("f3-variable-payload");
+        sql(&mut session, "CREATE TABLE variable_input(k INT, v TEXT)");
+        sql(
+            &mut session,
+            "INSERT INTO variable_input VALUES (1,'x'),(2,'abcdefgh')",
+        );
+        let query = "WITH a AS (SELECT k,v FROM variable_input) SELECT x.v FROM a x JOIN a y ON x.k=y.k ORDER BY x.k";
+        TEST_CTE_TELEMETRY.set(Some(false));
+        let expected = sql(&mut session, query);
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        TEST_CTE_TELEMETRY.set(Some(true));
+        assert_eq!(sql(&mut session, query).rows, expected.rows);
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            for event in events.iter() {
+                println!("consumer_payload {event}");
+            }
+            let closes: Vec<_> = events
+                .iter()
+                .filter(|line| {
+                    line.contains("event=consumer_close") && line.contains("measurement=sink")
+                })
+                .collect();
+            for mode in ["tee", "replay"] {
+                assert!(closes.iter().any(|line| line.contains(&format!("mode={mode} ")) && line.contains("variable_payload_bytes=9 ") && line.contains("variable_payload_basis=delivered_owned_variable_cells_excludes_fixed")), "{events:#?}");
+            }
+        });
+        TEST_CTE_TELEMETRY.set(None);
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn w4_p1f3_legacy_empty_is_installed_and_replayed() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+
+        let (path, engine, mut session) = seeded("f3-empty");
+        let query =
+            "WITH a AS (SELECT k FROM d WHERE k < 0) SELECT x.k FROM a x JOIN a y ON x.k=y.k";
+        TEST_CTE_TELEMETRY.set(Some(false));
+        let expected = sql(&mut session, query);
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        TEST_CTE_TELEMETRY.set(Some(true));
+        let actual = sql(&mut session, query);
+        assert_eq!(actual.rows, expected.rows);
+        assert!(actual.rows.is_empty());
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            assert!(
+                events
+                    .iter()
+                    .any(|line| line.contains("event=memo_install")),
+                "{events:#?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|line| line.contains("event=consumer_close")
+                        && line.contains("status=ok_empty")),
+                "{events:#?}"
+            );
+        });
+        TEST_CTE_TELEMETRY.set(None);
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn w4_p1f3_legacy_limit_preserves_early_stop() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+
+        let (path, engine, mut session) = seeded("f3-stop");
+        let query = "WITH a AS (SELECT k FROM d) SELECT k FROM a LIMIT 1";
+        TEST_CTE_TELEMETRY.set(Some(false));
+        let expected = sql(&mut session, query);
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        TEST_CTE_TELEMETRY.set(Some(true));
+        let actual = sql(&mut session, query);
+        assert_eq!(actual.rows, expected.rows);
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            assert!(
+                events
+                    .iter()
+                    .any(|line| line.contains("event=producer_terminal")
+                        && line.contains("status=early_stop")),
+                "{events:#?}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|line| line.contains("event=memo_install")),
+                "{events:#?}"
+            );
+        });
+        TEST_CTE_TELEMETRY.set(None);
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn w4_p1f3_ordered_memo_direction_on_sql() {
+        let (path, engine, mut session) = seeded("f3-order");
+        for (branches, ordered_first) in [
+            (
+                "SELECT SUM(CAST(k AS DOUBLE)) FROM t UNION ALL SELECT CAST(k AS DOUBLE) FROM t",
+                true,
+            ),
+            (
+                "SELECT CAST(k AS DOUBLE) FROM t UNION ALL SELECT SUM(CAST(k AS DOUBLE)) FROM t",
+                false,
+            ),
+        ] {
+            DERIVED_LOOKUPS.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+            sql(
+                &mut session,
+                &format!("WITH t AS (SELECT k FROM d) {branches}"),
+            );
+            let lookups = DERIVED_LOOKUPS.with(|trace| trace.borrow_mut().take().unwrap());
+            let body = lookups
+                .iter()
+                .filter(|(query, _, _, _)| query.starts_with("SELECT k FROM d"))
+                .collect::<Vec<_>>();
+            assert!(
+                body.iter()
+                    .any(|(_, ordered, hit, _)| *ordered == ordered_first && !hit),
+                "{lookups:?}"
+            );
+            if ordered_first {
+                assert!(
+                    body.iter().any(|(_, ordered, hit, _)| !ordered && *hit),
+                    "{lookups:?}"
+                );
+            } else {
+                assert!(
+                    body.iter()
+                        .any(|(_, ordered, hit, unconstrained)| *ordered && !hit && *unconstrained),
+                    "{lookups:?}"
+                );
+            }
+        }
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn w4_p1f3_remap_and_historical_authorization_unchanged() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+        use crate::engine::TransactionIsolation;
+
+        let path = opened("remap-history");
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, true).unwrap();
+        let mut admin = engine.session();
+        for statement in [
+            "CREATE TABLE hist(id INT PRIMARY KEY)",
+            "CREATE TABLE live_a(id INT PRIMARY KEY)",
+            "CREATE TABLE live_b(id INT PRIMARY KEY)",
+            "INSERT INTO hist VALUES (1)",
+            "INSERT INTO live_a VALUES (2)",
+            "INSERT INTO live_b VALUES (3)",
+            "CREATE SNAPSHOT saved FOR TABLE default hist",
+            "CREATE ROLE f3_reader",
+            "ALTER ROLE f3_reader ADD RULE \"SELECT id FROM default.live_b\" ON TABLE default.live_a",
+            "CREATE USER f3_user IDENTIFIED BY 'synthetic' DEFAULT ROLE f3_reader",
+            "GRANT SELECT ON TABLE default.hist TO f3_reader",
+            "GRANT SELECT ON TABLE default.live_a TO f3_reader",
+            "GRANT SELECT ON TABLE default.live_b TO f3_reader",
+        ] {
+            sql(&mut admin, statement);
+        }
+        let identity = engine
+            .internal_account_user("sys", "f3_user", None)
+            .unwrap()
+            .unwrap()
+            .session;
+        let mut reader = engine.session_for_user(identity).unwrap();
+        sql(&mut reader, "SET enable_remap_hint=1");
+        for (statement, expected) in [
+            ("WITH a AS (SELECT id FROM live_a) SELECT id FROM a", 3),
+            (
+                "WITH h AS (SELECT id FROM hist {snapshot='saved'}) SELECT id FROM h",
+                1,
+            ),
+            (
+                "WITH unused AS (SELECT id FROM live_a) SELECT id FROM hist {snapshot='saved'}",
+                1,
+            ),
+        ] {
+            for enabled in [false, true] {
+                TEST_CTE_TELEMETRY.set(Some(enabled));
+                TEST_EVENTS.with(|events| events.borrow_mut().clear());
+                assert_eq!(ints(&sql(&mut reader, statement)), vec![vec![expected]]);
+                assert!(TEST_EVENTS.with(|events| events.borrow().is_empty()));
+            }
+        }
+        sql(&mut reader, "SET enable_remap_hint=0");
+        for enabled in [false, true] {
+            TEST_CTE_TELEMETRY.set(Some(enabled));
+            TEST_EVENTS.with(|events| events.borrow_mut().clear());
+            assert_eq!(
+                ints(&sql(
+                    &mut reader,
+                    "WITH h AS (SELECT id FROM hist {snapshot='saved'}) SELECT id FROM h"
+                )),
+                vec![vec![1]]
+            );
+            assert!(TEST_EVENTS.with(|events| events.borrow().is_empty()));
+        }
+        sql(&mut reader, "SET enable_remap_hint=1");
+        sql(
+            &mut admin,
+            "REVOKE SELECT ON TABLE default.live_b FROM f3_reader",
+        );
+        for statement in [
+            "WITH a AS (SELECT id FROM live_a) SELECT id FROM a",
+            "WITH unused AS (SELECT id FROM live_a) SELECT id FROM hist {snapshot='saved'}",
+            "WITH unused AS (SELECT id FROM live_a) SELECT missing FROM hist {snapshot='saved'}",
+        ] {
+            TEST_CTE_TELEMETRY.set(Some(false));
+            let before = reader.execute(statement, &[], false).unwrap_err();
+            TEST_CTE_TELEMETRY.set(Some(true));
+            let after = reader.execute(statement, &[], false).unwrap_err();
+            assert_eq!((before.code, &before.message), (after.code, &after.message));
+            assert_eq!(
+                after.code, 20101,
+                "declaration authorization must precede the root error"
+            );
+            eprintln!(
+                "f3_authorization sql={statement:?} code={} message={:?}",
+                after.code, after.message
+            );
+        }
+        TEST_CTE_TELEMETRY.set(None);
+        drop(reader);
+        drop(admin);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn w4_p1f3_budget_pressure_evicts_real_cte_memo() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+
+        let (path, engine, mut session) = seeded("f3-eviction");
+        sql(&mut session, "CREATE TABLE wide(k INT, pad TEXT)");
+        sql(
+            &mut session,
+            "INSERT INTO wide SELECT result, REPEAT('x',30000) FROM generate_series(1,90) g",
+        );
+        let query = "WITH a AS (SELECT k,pad FROM wide) SELECT (SELECT SUM(k) FROM a), OCTET_LENGTH((SELECT REPLACE(REPEAT('a',30000),'a',REPEAT('b',60)))), (SELECT SUM(k+0) FROM a)";
+        TEST_CTE_TELEMETRY.set(Some(false));
+        let expected = sql(&mut session, query);
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        TEST_CTE_TELEMETRY.set(Some(true));
+        let actual = sql(&mut session, query);
+        assert_eq!(actual.rows, expected.rows);
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            assert!(
+                events
+                    .iter()
+                    .any(|line| line.contains("event=memo_install")
+                        && line.contains("producer_cte=0:0")),
+                "{events:#?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|line| line.contains("event=memo_evict")
+                        && line.contains("memo_generation=1")),
+                "{events:#?}"
+            );
+            let eviction = events
+                .iter()
+                .position(|line| {
+                    line.contains("event=memo_evict") && line.contains("memo_generation=1")
+                })
+                .unwrap();
+            assert!(
+                events[eviction + 1..]
+                    .iter()
+                    .any(|line| line.contains("event=producer_start")
+                        && line.contains("producer_cte=0:0")
+                        && line.contains("producer_run=2")),
+                "{events:#?}"
+            );
+            assert!(
+                events[eviction + 1..]
+                    .iter()
+                    .any(|line| line.contains("event=memo_skip")
+                        && line.contains("producer_run=2")
+                        && line.contains("reason=budget")),
+                "{events:#?}"
+            );
+        });
+        let rebuild = "WITH a AS (SELECT k,pad FROM wide), b AS (SELECT k,pad FROM wide WHERE k<=60) SELECT (SELECT SUM(k) FROM a), (SELECT SUM(k) FROM b), (SELECT SUM(k+0) FROM a)";
+        TEST_CTE_TELEMETRY.set(Some(false));
+        let expected = sql(&mut session, rebuild);
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        TEST_CTE_TELEMETRY.set(Some(true));
+        let actual = sql(&mut session, rebuild);
+        assert_eq!(actual.rows, expected.rows);
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            let first = events
+                .iter()
+                .position(|line| {
+                    line.contains("event=memo_install")
+                        && line.contains("memo_generation=1")
+                        && line.contains("producer_cte=0:0")
+                })
+                .unwrap();
+            let eviction = events
+                .iter()
+                .position(|line| {
+                    line.contains("event=memo_evict") && line.contains("memo_generation=1")
+                })
+                .unwrap();
+            let rebuilt = events
+                .iter()
+                .position(|line| {
+                    line.contains("event=memo_install")
+                        && line.contains("producer_cte=0:0")
+                        && line.contains("producer_run=3")
+                        && line.contains("memo_generation=3 ")
+                })
+                .unwrap();
+            assert!(first < eviction && eviction < rebuilt, "{events:#?}");
+        });
+        TEST_CTE_TELEMETRY.set(None);
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn w4_p1f3_real_sql_rejects_recording_capacity_without_changing_result() {
+        use crate::batch::TEST_CTE_TELEMETRY;
+        use crate::cte_diagnostics::TEST_EVENTS;
+        let (path, engine, mut session) = seeded("f3-entry-limit");
+        sql(&mut session, "CREATE TABLE wide(k INT, pad TEXT)");
+        sql(
+            &mut session,
+            "INSERT INTO wide SELECT result, REPEAT('x',30000) FROM generate_series(1,150) g",
+        );
+        let query = "WITH a AS (SELECT k,pad FROM wide) SELECT (SELECT SUM(k) FROM a)";
+        TEST_CTE_TELEMETRY.set(Some(false));
+        let expected = sql(&mut session, query);
+        TEST_CTE_TELEMETRY.set(Some(true));
+        TEST_EVENTS.with(|events| events.borrow_mut().clear());
+        let actual = sql(&mut session, query);
+        assert_eq!(actual.rows, expected.rows);
+        TEST_EVENTS.with(|events| {
+            let events = events.borrow();
+            assert!(
+                events.iter().any(
+                    |line| line.contains("event=memo_skip") && line.contains("reason=capacity")
+                ),
+                "{events:#?}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|line| line.contains("event=memo_install")),
+                "{events:#?}"
+            );
+            let terminal = events
+                .iter()
+                .find(|line| line.contains("event=tee_terminal"))
+                .unwrap();
+            assert!(terminal.contains("recorded_rows=0") && terminal.contains("recording=false"));
+            let prefix = terminal
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix("recorded_prefix_rows="))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            assert!(prefix > 0 && prefix < 150, "{terminal}");
+        });
+        TEST_CTE_TELEMETRY.set(None);
         finished(path, session, engine);
     }
 
