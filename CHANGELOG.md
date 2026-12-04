@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-04 — README 对比与容器使用
+
+- Changed：README 增加 MatrixOne 4.2.9 与候选 `7da3965` 的功能、性能和资源对比，以及 Docker Compose 快速开始、独立镜像构建和 MOI 空库试用入口。
+- Validation：Dockerfile 静态检查、独立 Compose 与 Matrixflow 合并配置检查通过。Linux ARM64 的 `b45cfaa` 镜像通过独立空卷的认证健康检查、宿主 MySQL 建表写读和重启后回读。复用同源码提交的完整 `make check` 成功记录。
+- Limitations：对比数字对应固定版本和隔离测试负载。产品级验收、迁移与回退仍是现役切换条件。
+
 ### 2026-12-04 — W4 P1-F Q6 生产冷块双扫描
 
 - Added：Q6 窄 DECIMAL 扫描在同一快照并行读取相邻冷块，两个扫描者各自筛选和投影。协调者按窗口顺序合并精确 SUM。
