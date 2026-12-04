@@ -1057,8 +1057,9 @@ fn normalize_inner_graph(
     sources: &[Source],
     context: EvalContext<'_>,
 ) -> Result<()> {
+    let global_count = crate::sql::is_global_join_count(query);
     if context.outer.is_some()
-        || crate::aggregate::needed(query)
+        || (crate::aggregate::needed(query) && !global_count)
         || crate::query::has_subquery(query)
         || query.order_by.is_some()
         || query.limit.is_some()
@@ -1165,6 +1166,7 @@ fn normalize_inner_graph(
     }
     let wildcard = matches!(select.projection.as_slice(), [SelectItem::Wildcard(options)] if *options == WildcardAdditionalOptions::default());
     if !wildcard
+        && !global_count
         && select.projection.iter().any(|item| match item {
             SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
                 field(expr).is_none()
@@ -1301,12 +1303,11 @@ fn reorder_comma_sources(
     fn source(expr: &Expr, aliases: &[String], sources: &[Source]) -> Option<usize> {
         column(expr, aliases, sources).map(|column| column.source)
     }
-    fn collect_edges(
+    fn collect_keys(
         expr: &Expr,
         aliases: &[String],
         sources: &[Source],
-        edges: &mut Vec<(usize, usize)>,
-        primary_edges: &mut Vec<(usize, usize)>,
+        keys: &mut Vec<(ColumnRef, ColumnRef)>,
     ) {
         match crate::bind::unparenthesized(expr) {
             Expr::BinaryOp {
@@ -1314,8 +1315,8 @@ fn reorder_comma_sources(
                 op: BinaryOperator::And,
                 right,
             } => {
-                collect_edges(left, aliases, sources, edges, primary_edges);
-                collect_edges(right, aliases, sources, edges, primary_edges);
+                collect_keys(left, aliases, sources, keys);
+                collect_keys(right, aliases, sources, keys);
             }
             Expr::BinaryOp {
                 left,
@@ -1327,12 +1328,7 @@ fn reorder_comma_sources(
                     column(right, aliases, sources),
                 ) && left.source != right.source
                 {
-                    edges.push((left.source, right.source));
-                    for (target, probe) in [(left, right), (right, left)] {
-                        if sources[target.source].primary.first() == Some(&target.field) {
-                            primary_edges.push((target.source, probe.source));
-                        }
-                    }
+                    keys.push((left, right));
                 }
             }
             _ => {}
@@ -1393,14 +1389,20 @@ fn reorder_comma_sources(
             expr => output.push(expr),
         }
     }
-    let mut edges = Vec::new();
-    let mut primary_edges = Vec::new();
+    let mut keys = Vec::new();
     if let Some(selection) = &select.selection {
-        collect_edges(selection, &aliases, sources, &mut edges, &mut primary_edges);
+        collect_keys(selection, &aliases, sources, &mut keys);
     }
-    if edges.is_empty() {
+    if keys.is_empty() {
         return Ok(());
     }
+    let edges: Vec<_> = keys.iter().map(|(l, r)| (l.source, r.source)).collect();
+    let primary_edges: Vec<_> = keys
+        .iter()
+        .flat_map(|&(left, right)| [(left, right), (right, left)])
+        .filter(|(target, _)| sources[target.source].primary.first() == Some(&target.field))
+        .map(|(target, probe)| (target.source, probe.source))
+        .collect();
     let mut scores = vec![0usize; sources.len()];
     let mut predicates = Vec::new();
     if let Some(selection) = &select.selection {
@@ -1440,68 +1442,141 @@ fn reorder_comma_sources(
             scan_stats[index] = Some(stored_stats(view, context, name, cancel)?);
         }
     }
-    // MO compares scan selectivity before estimated output cardinality. Use
-    // its no-NDV fallback (equality 0.01, range 0.1) only for direct integer
-    // predicates and complete same-snapshot counts. Complex predicates and
-    // incomplete samples retain the existing conservative ordering.
-    let graph_order = (|| {
-        let mut estimates = scan_stats
-            .iter()
-            .map(|stats| {
-                stats
-                    .filter(|stats| stats.complete)
-                    .map(|stats| planner::Estimate {
-                        rows: stats.rows,
-                        selectivity: 1.0,
-                    })
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let mut predicates = Vec::new();
-        and_branches(select.selection.as_ref()?, &mut predicates);
-        for predicate in predicates {
-            let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(predicate) else {
-                return None;
-            };
-            if !matches!(
-                op,
-                BinaryOperator::Eq
-                    | BinaryOperator::NotEq
-                    | BinaryOperator::Lt
-                    | BinaryOperator::LtEq
-                    | BinaryOperator::Gt
-                    | BinaryOperator::GtEq
-            ) {
-                return None;
-            }
-            let l = column(left, &aliases, sources);
-            let r = column(right, &aliases, sources);
-            let numeric = |expr: &Expr| matches!(crate::bind::unparenthesized(expr), Expr::Value(Value::Number(value, _)) if value.parse::<i64>().is_ok());
-            let estimate = match op {
-                BinaryOperator::Eq => 0.01,
-                BinaryOperator::NotEq => 0.9,
-                _ => 0.1,
-            };
-            match (l, r) {
-                (Some(l), Some(r))
-                    if sources[l.source].fields[l.field].kind.is_integer()
-                        && sources[r.source].fields[r.field].kind.is_integer() => {}
-                (Some(c), None)
-                    if numeric(right) && sources[c.source].fields[c.field].kind.is_integer() =>
-                {
-                    estimates[c.source].selectivity =
-                        planner::and_selectivity(estimates[c.source].selectivity, estimate);
-                }
-                (None, Some(c))
-                    if numeric(left) && sources[c.source].fields[c.field].kind.is_integer() =>
-                {
-                    estimates[c.source].selectivity =
-                        planner::and_selectivity(estimates[c.source].selectivity, estimate);
-                }
-                _ => return None,
-            }
+    let graph_order = (|| -> Result<Option<Vec<usize>>> {
+        if correlated_candidates
+            || context.join_reorder_forbidden
+            || !matches!(view, View::Read(..))
+        {
+            return Ok(None);
         }
-        Some(planner::order(&estimates, &edges))
-    })();
+        // MO's fallback selectivities model ordinary local filters. An
+        // unrecognized residual can still be evaluated by the normal binder.
+        let mut selectivities = scores
+            .iter()
+            .map(|&score| if score == 2 { 0.1 } else { 1.0 })
+            .collect::<Vec<_>>();
+        let mut predicates = Vec::new();
+        and_branches(
+            select.selection.as_ref().expect("join selection"),
+            &mut predicates,
+        );
+        for predicate in predicates {
+            let Some(mask) =
+                mask(predicate, &aliases, sources).filter(|mask| mask.count_ones() == 1)
+            else {
+                continue;
+            };
+            let index = mask.trailing_zeros() as usize;
+            let estimate = match crate::bind::unparenthesized(predicate) {
+                Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Eq,
+                    right,
+                } if column(left, &aliases, sources).is_some()
+                    != column(right, &aliases, sources).is_some() =>
+                {
+                    0.01
+                }
+                Expr::BinaryOp {
+                    op: BinaryOperator::NotEq,
+                    ..
+                } => 0.9,
+                Expr::BinaryOp {
+                    op:
+                        BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq,
+                    ..
+                }
+                | Expr::Between { negated: false, .. } => 0.1,
+                _ => continue,
+            };
+            selectivities[index] = planner::and_selectivity(selectivities[index], estimate);
+        }
+        let mut estimates = Vec::with_capacity(inputs.len());
+        for ((input, stats), selectivity) in inputs.iter().zip(scan_stats.iter()).zip(selectivities)
+        {
+            let (Input::Stored(name, false), Some(stats)) = (input, stats) else {
+                return Ok(None);
+            };
+            let rows = if stats.complete {
+                stats.rows
+            } else if let Some(cold) = view.join_cold_rows_hint(name, cancel)? {
+                cold.max(stats.rows)
+            } else {
+                return Ok(None);
+            };
+            estimates.push(planner::Estimate { rows, selectivity });
+        }
+        let mut ndv = HashMap::new();
+        let mut graph = Vec::with_capacity(keys.len());
+        for (left, right) in keys.iter().copied() {
+            let left_source = &sources[left.source];
+            let right_source = &sources[right.source];
+            if !hash_compatible(
+                &left_source.fields[left.field].kind,
+                &right_source.fields[right.field].kind,
+            ) {
+                return Ok(None);
+            }
+            let unique = |key: ColumnRef, source: &Source| source.primary == [key.field];
+            let default_domain = estimates[left.source]
+                .rows
+                .max(estimates[right.source].rows);
+            let domain = match (unique(left, left_source), unique(right, right_source)) {
+                // A full primary key prevents fan-out on the opposite side.
+                (true, true) => default_domain,
+                (true, false) => estimates[left.source].rows,
+                (false, true) => estimates[right.source].rows,
+                (false, false)
+                    if left_source.fields[left.field].kind.is_integer()
+                        && right_source.fields[right.field].kind.is_integer()
+                        && [left, right].iter().all(|key| {
+                            scan_stats[key.source].is_some_and(|stats| stats.complete)
+                        }) =>
+                {
+                    let mut distinct = [None; 2];
+                    for (side, key) in [left, right].into_iter().enumerate() {
+                        let entry = ndv.entry((key.source, key.field));
+                        distinct[side] = match entry {
+                            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                let Input::Stored(name, false) = &inputs[key.source] else {
+                                    unreachable!()
+                                };
+                                let mut projection = vec![false; sources[key.source].fields.len()];
+                                projection[key.field] = true;
+                                *entry.insert(
+                                    complete_key_ndv(
+                                        view,
+                                        name,
+                                        scan_stats[key.source],
+                                        &[key.field],
+                                        &projection,
+                                        cancel,
+                                    )?
+                                    .map(|(_, count)| count as u64),
+                                )
+                            }
+                        };
+                    }
+                    distinct[0]
+                        .zip(distinct[1])
+                        .map_or(1, |(left, right)| left.max(right))
+                }
+                // Without statistics or a uniqueness proof, the join may
+                // fan out to the Cartesian product. Keep that risk in the cost.
+                (false, false) => 1,
+            };
+            graph.push(planner::Edge {
+                left: left.source,
+                right: right.source,
+                selectivity: 1.0 / domain.max(1) as f64,
+            });
+        }
+        Ok(Some(planner::order(&estimates, &graph)))
+    })()?;
     let cost = |index: usize| -> Option<Reverse<u64>> {
         scan_stats[index]
             .filter(|stats| stats.complete)
@@ -1559,11 +1634,8 @@ fn reorder_comma_sources(
         }
         Some(order)
     };
-    let mut order = graph_order.clone();
-    for first in 0..aliases.len() {
-        if graph_order.is_some() {
-            break;
-        }
+    let mut order: Option<Vec<usize>> = None;
+    for first in (0..aliases.len()).filter(|_| graph_order.is_none()) {
         if let Some(candidate) = primary_order(first)
             && order.as_ref().is_none_or(|best| {
                 scores[first]
@@ -1597,8 +1669,8 @@ fn reorder_comma_sources(
     if prefer_filtered {
         order = None;
     }
-    let order = order.unwrap_or_else(|| {
-        // No complete primary lookup order exists. Retain the bounded hash
+    let order = graph_order.or(order).unwrap_or_else(|| {
+        // No costed or complete primary lookup order exists. Retain the bounded hash
         // fallback and its filtered-small-first ordering.
         let mut first = 0usize;
         if prefer_filtered
@@ -4257,36 +4329,56 @@ fn complete_probe_ndv(
     {
         return Ok(None);
     }
+    let Some((rows, keys)) = complete_key_ndv(
+        view,
+        name,
+        Some(stats),
+        &prefilter.columns,
+        &prefilter.projection,
+        cancel,
+    )?
+    else {
+        return Ok(None);
+    };
+    #[cfg(test)]
+    PROBE_NDV_TRACE.with(|trace| trace.set(Some((rows, keys))));
+    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+        eprintln!("runtime_filter_probe_ndv rows={rows} distinct={keys}");
+    }
+    Ok(Some(keys))
+}
+
+fn complete_key_ndv(
+    view: &View<'_>,
+    name: &str,
+    stats: Option<ScanStats>,
+    columns: &[usize],
+    projection: &[bool],
+    cancel: &AtomicBool,
+) -> Result<Option<(usize, usize)>> {
+    let Some(stats) = stats.filter(|stats| stats.complete && stats.rows <= STATS_SCAN_ROWS as u64)
+    else {
+        return Ok(None);
+    };
     let mut keys = HashSet::new();
     let mut rows = 0usize;
-    view.scan_rows(
+    view.scan_rows_values(
         name,
         cancel,
         crate::storage::RowScan {
-            projection: Some(&prefilter.projection),
+            projection: Some(projection),
             ..Default::default()
         },
         None,
-        &mut |(_, row)| {
+        &mut |row| {
             rows += 1;
-            if let Some(key) = hash_key(&row, &prefilter.columns)? {
+            if let Some(key) = hash_key(&row, columns)? {
                 keys.insert(key);
             }
             Ok(rows <= STATS_SCAN_ROWS)
         },
     )?;
-    if rows as u64 != stats.rows || rows > STATS_SCAN_ROWS {
-        return Ok(None);
-    }
-    #[cfg(test)]
-    PROBE_NDV_TRACE.with(|trace| trace.set(Some((rows, keys.len()))));
-    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
-        eprintln!(
-            "runtime_filter_probe_ndv rows={rows} distinct={}",
-            keys.len()
-        );
-    }
-    Ok(Some(keys.len()))
+    Ok((rows as u64 == stats.rows && rows <= STATS_SCAN_ROWS).then_some((rows, keys.len())))
 }
 
 fn emit_final_spill_batch(

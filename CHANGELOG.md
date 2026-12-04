@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-05 — 基于连接输出的普通表排序
+
+- Changed：显式 INNER 链与逗号 JOIN 的公共排序按累计中间行数选取连通前缀，考虑主键、同视图有界 NDV 和冷块行数提示。缺估计时沿用已有回退。
+- Added：多表全局 `COUNT(*)` 支持逻辑 EXPLAIN，并用含冷块的大表和重复键回归覆盖改写前后的等价性。
+- Validation：本机同一份 SF1 数据快照对照，两版 22/22 查询结果 SHA 一致。两个 worker，分别热跑三次，Q5 中位数 4.73 s → 2.44 s，Q7 5.00 s → 4.96 s。宿主机共享负载，未作为 Linux 2C4G 基准。
+
 ### 2026-12-04 — README 同机对比复测
 
 - Changed：用 `main` 的 `c101e25` 对照官方 MatrixOne 4.2.9，刷新 README 的 TPC-H SF1、十万行 OLTP、资源占用及 MOI 代表 SQL 结果。

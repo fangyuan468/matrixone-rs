@@ -3594,6 +3594,48 @@ pub(crate) fn validate_index_hints(table: &TableWithJoins, schema: &Schema) -> R
 
 const MAX_JOIN_SOURCES: usize = 8;
 
+/// A global COUNT(*) is invariant under an equivalent inner-join order.
+pub(crate) fn is_global_join_count(query: &Query) -> bool {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    if query.with.is_some()
+        || query.order_by.is_some()
+        || query.limit.is_some()
+        || query.offset.is_some()
+        || query.fetch.is_some()
+        || !query.limit_by.is_empty()
+        || select.distinct.is_some()
+        || select.having.is_some()
+        || !matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.is_empty())
+        || !is_multi(query)
+    {
+        return false;
+    }
+    let expr = match select.projection.as_slice() {
+        [SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }] => expr,
+        _ => return false,
+    };
+    let Expr::Function(function) = crate::bind::unparenthesized(expr) else {
+        return false;
+    };
+    let FunctionArguments::List(args) = &function.args else {
+        return false;
+    };
+    matches!(function.name.0.as_slice(), [name] if name.value.eq_ignore_ascii_case("count"))
+        && matches!(function.parameters, FunctionArguments::None)
+        && function.filter.is_none()
+        && function.over.is_none()
+        && function.null_treatment.is_none()
+        && function.within_group.is_empty()
+        && args.duplicate_treatment.is_none()
+        && args.clauses.is_empty()
+        && matches!(
+            args.args.as_slice(),
+            [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]
+        )
+}
+
 pub(crate) fn is_multi(query: &Query) -> bool {
     fn nested(table: &TableWithJoins) -> bool {
         !table.joins.is_empty()
@@ -5450,7 +5492,7 @@ fn classify_with_index_options(
             if let ControlFlow::Break(error) = query.visit(&mut Scalar) {
                 return Err(error);
             }
-            if crate::aggregate::needed(query) {
+            if crate::aggregate::needed(query) && !is_global_join_count(query) {
                 return Err(Error::unsupported("EXPLAIN aggregates are not implemented"));
             }
             Ok(Command::ExplainSelect(*query.clone(), count))

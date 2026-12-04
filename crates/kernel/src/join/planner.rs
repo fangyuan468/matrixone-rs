@@ -31,46 +31,78 @@ pub(super) fn and_selectivity(left: f64, right: f64) -> f64 {
     }
 }
 
-fn before(left: Estimate, right: Estimate) -> bool {
-    if (left.selectivity - right.selectivity).abs() > 0.01 {
-        left.selectivity < right.selectivity
-    } else {
-        (left.rows as f64 * left.selectivity) < (right.rows as f64 * right.selectivity)
-    }
+#[derive(Clone, Copy)]
+pub(super) struct Edge {
+    pub left: usize,
+    pub right: usize,
+    /// Estimated join rows divided by the unfiltered Cartesian product.
+    pub selectivity: f64,
 }
 
-/// Select the cheapest connected leaf first; defer Cartesian inputs until no
-/// remaining leaf is adjacent to the already joined component.
-pub(super) fn order(estimates: &[Estimate], edges: &[(usize, usize)]) -> Vec<usize> {
-    let mut result = Vec::with_capacity(estimates.len());
-    while result.len() < estimates.len() {
-        let connected = |index| {
-            edges.iter().any(|(a, b)| {
-                (*a == index && result.contains(b)) || (*b == index && result.contains(a))
-            })
+/// Compare connected left-deep plans by their cumulative output, as in DuckDB's
+/// join cost model. Keep the existing source ceiling (eight) for the bitsets.
+pub(super) fn order(estimates: &[Estimate], edges: &[Edge]) -> Vec<usize> {
+    #[derive(Clone)]
+    struct Prefix {
+        leaves: Vec<usize>,
+        rows: f64,
+        cost: f64,
+    }
+
+    let limit = 1 << estimates.len();
+    let mut plans = vec![None::<Prefix>; limit];
+    let rows = |index: usize| estimates[index].rows as f64 * estimates[index].selectivity;
+    let connected = edges.iter().fold(0usize, |mask, edge| {
+        mask | (1 << edge.left) | (1 << edge.right)
+    });
+    for index in 0..estimates.len() {
+        if connected == 0 || connected & (1 << index) != 0 {
+            plans[1 << index] = Some(Prefix {
+                leaves: vec![index],
+                rows: rows(index),
+                cost: rows(index),
+            });
+        }
+    }
+    for mask in 1..limit {
+        let Some(prefix) = plans[mask].clone() else {
+            continue;
         };
-        let has_connected = if result.is_empty() {
-            !edges.is_empty()
-        } else {
-            (0..estimates.len()).any(|index| !result.contains(&index) && connected(index))
-        };
-        let mut best = None;
-        for index in 0..estimates.len() {
-            let eligible = if result.is_empty() {
-                edges.iter().any(|(a, b)| *a == index || *b == index)
-            } else {
-                connected(index)
-            };
-            if result.contains(&index) || (has_connected && !eligible) {
-                continue;
-            }
-            if best.is_none_or(|old| before(estimates[index], estimates[old])) {
-                best = Some(index);
+        let mut selectivities = vec![None::<f64>; estimates.len()];
+        for edge in edges {
+            let left = mask & (1 << edge.left) != 0;
+            let right = mask & (1 << edge.right) != 0;
+            if left != right {
+                let next = if left { edge.right } else { edge.left };
+                // Additional conditions may be correlated. Use the strongest
+                // available estimate without multiplying redundant edges.
+                let current = &mut selectivities[next];
+                *current = Some(current.map_or(edge.selectivity, |s| s.min(edge.selectivity)));
             }
         }
-        result.push(best.expect("remaining join leaf"));
+        let has_connected = selectivities.iter().any(Option::is_some);
+        for (index, selectivity) in selectivities.into_iter().enumerate() {
+            let bit = 1 << index;
+            if mask & bit != 0 || (has_connected && selectivity.is_none()) {
+                continue;
+            }
+            let next_rows = prefix.rows * rows(index) * selectivity.unwrap_or(1.0);
+            let cost = prefix.cost + next_rows;
+            let next = &mut plans[mask | bit];
+            if next.as_ref().is_none_or(|other| {
+                cost < other.cost || (cost == other.cost && next_rows < other.rows)
+            }) {
+                let mut leaves = prefix.leaves.clone();
+                leaves.push(index);
+                *next = Some(Prefix {
+                    leaves,
+                    rows: next_rows,
+                    cost,
+                });
+            }
+        }
     }
-    result
+    plans[limit - 1].take().expect("complete join order").leaves
 }
 
 #[cfg(test)]
@@ -94,7 +126,105 @@ mod tests {
                 selectivity: 1.0,
             },
         ];
-        assert_eq!(super::order(&estimates, &[(1, 2)]), [2, 1, 0]);
+        let edges = [super::Edge {
+            left: 1,
+            right: 2,
+            selectivity: 0.2,
+        }];
+        assert_eq!(super::order(&estimates, &edges), [2, 1, 0]);
+    }
+
+    #[test]
+    fn global_count_avoids_repeated_key_fanout_with_an_incomplete_cold_input() {
+        use crate::rocks::ReadableDatabase;
+        use crate::storage::{View, column_layout, column_mvcc::CommitOutcome};
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-costed-joins-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE ja(id INT PRIMARY KEY, k INT)",
+            "CREATE TABLE jb(id INT PRIMARY KEY, k INT)",
+            "CREATE TABLE jc(id INT PRIMARY KEY, b INT)",
+            "INSERT INTO ja SELECT result,7 FROM generate_series(1,1000) g",
+            "INSERT INTO jb SELECT result,7 FROM generate_series(1,1000) g",
+            "INSERT INTO jc VALUES (1,700)",
+            "INSERT INTO jc SELECT result,result+10000 FROM generate_series(2,8192) g",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let db = engine.test_db();
+        let schema = {
+            let snapshot = db.begin_read().unwrap();
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            view.schema("default.jc").unwrap()
+        };
+        assert!(matches!(
+            column_layout::try_auto_seal_table(
+                db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                1,
+                65536,
+                column_layout::SealBudget {
+                    max_rows: 5000,
+                    max_bytes: 4 * 1024 * 1024,
+                    max_blocks: 32,
+                },
+            )
+            .unwrap(),
+            Some(CommitOutcome::Committed(_))
+        ));
+        for sql in [
+            "SELECT COUNT(*) FROM ja a JOIN jb b ON a.k=b.k JOIN jc c ON b.id=c.b",
+            "SELECT COUNT(*) FROM ja a,jb b,jc c WHERE a.k=b.k AND b.id=c.b",
+            "SELECT COUNT(*) FROM jc c JOIN jb b ON b.id=c.b JOIN ja a ON a.k=b.k",
+        ] {
+            let plan = session
+                .execute(&format!("EXPLAIN {sql}"), &[], false)
+                .unwrap();
+            let scans = plan
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let Cell::Text(text) = &row[0] else {
+                        return None;
+                    };
+                    text.trim().strip_prefix("Table Scan on ")
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                matches!(scans.as_slice(), ["b", "c", "a"] | ["c", "b", "a"]),
+                "{scans:?}"
+            );
+            assert_eq!(
+                session.execute(sql, &[], false).unwrap().rows,
+                [vec![Cell::Int(1000)]]
+            );
+            super::super::JOIN_ORDER_TRACE.with(|trace| {
+                assert_eq!(
+                    trace
+                        .borrow()
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    scans
+                );
+            });
+        }
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
@@ -200,7 +330,7 @@ mod tests {
         let aggregate =
             "SELECT COUNT(*) FROM ja a JOIN jb b ON a.id=b.id JOIN jc c ON b.id=c.id WHERE c.id=1";
         assert_eq!(run(&mut session, aggregate).rows, vec![vec![Cell::Int(2)]]);
-        super::super::JOIN_ORDER_TRACE.with(|trace| assert_eq!(*trace.borrow(), ["a", "b", "c"]));
+        super::super::JOIN_ORDER_TRACE.with(|trace| assert_eq!(*trace.borrow(), ["c", "b", "a"]));
         let expression =
             "SELECT a.v+1 FROM ja a JOIN jb b ON a.id=b.id JOIN jc c ON b.id=c.id WHERE c.id=1";
         assert_eq!(run(&mut session, expression).rows.len(), 2);
