@@ -83,7 +83,12 @@ fn record(mode: Mode, reason: &str, trace: bool) {
     }
 }
 
-fn candidate(query: &Query) -> Option<(&sqlparser::ast::ObjectName, &Expr, &Expr, &Expr)> {
+enum AggregateInput<'a> {
+    Product { left: &'a Expr, right: &'a Expr },
+    Column(&'a Expr),
+}
+
+fn candidate(query: &Query) -> Option<(&sqlparser::ast::ObjectName, &Expr, AggregateInput<'_>)> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
     };
@@ -121,15 +126,16 @@ fn candidate(query: &Query) -> Option<(&sqlparser::ast::ObjectName, &Expr, &Expr
         return None;
     };
     let input = sum_input(expr)?;
-    let Expr::BinaryOp {
-        left,
-        op: BinaryOperator::Multiply,
-        right,
-    } = crate::bind::unparenthesized(input)
-    else {
-        return None;
+    let input = match crate::bind::unparenthesized(input) {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Multiply,
+            right,
+        } => AggregateInput::Product { left, right },
+        column @ Expr::Identifier(_) => AggregateInput::Column(column),
+        _ => return None,
     };
-    Some((name, predicate, left, right))
+    Some((name, predicate, input))
 }
 
 pub(super) fn sum_input(expr: &Expr) -> Option<&Expr> {
@@ -168,6 +174,55 @@ struct Plan {
 
 impl Plan {
     fn bind(
+        input: AggregateInput<'_>,
+        filter: &Expr,
+        schema: &Schema,
+        context: EvalContext<'_>,
+    ) -> Option<Self> {
+        match input {
+            AggregateInput::Product { left, right } => {
+                Self::bind_product(left, right, filter, schema, context)
+            }
+            AggregateInput::Column(column) => Self::bind_column(column, filter, schema, context),
+        }
+    }
+
+    fn bind_column(
+        column: &Expr,
+        filter: &Expr,
+        schema: &Schema,
+        context: EvalContext<'_>,
+    ) -> Option<Self> {
+        let Expr::Identifier(name) = crate::bind::unparenthesized(column) else {
+            return None;
+        };
+        if crate::bind::is_unquoted_variable(name) {
+            return None;
+        }
+        let index = crate::schema::field_index(schema, &name.value).ok()?;
+        let kind = schema.fields[index].kind.clone();
+        if !matches!(kind, Kind::Decimal(1..=38, _)) {
+            return None;
+        }
+        let predicate = ParallelPredicate::new(filter, schema, context)?;
+        let early = ColumnMask::new(predicate.columns.clone()).ok()?;
+        let mut columns = vec![false; schema.fields.len()];
+        columns[index] = true;
+        let late = ColumnMask::new(columns).ok()?;
+        Some(Self {
+            predicate,
+            early,
+            late,
+            projection: BoundExpr::Slot {
+                slot: SlotId(index.try_into().ok()?),
+                kind: kind.clone(),
+            },
+            product_kind: kind,
+            parallel_product: false,
+        })
+    }
+
+    fn bind_product(
         left: &Expr,
         right: &Expr,
         filter: &Expr,
@@ -544,7 +599,7 @@ impl Route {
         if mode == Mode::Legacy && !trace && !cfg!(test) {
             return Ok(None);
         }
-        let Some((name, _, _, _)) = candidate(query) else {
+        let Some((name, _, _)) = candidate(query) else {
             return Ok(None);
         };
         if mode == Mode::Legacy {
@@ -575,7 +630,7 @@ impl Route {
                 binding => binding?,
             };
         let bound = crate::relation_bind::query(query, false)?;
-        let Some((_, filter, left, right)) = candidate(&bound) else {
+        let Some((_, filter, input)) = candidate(&bound) else {
             return mode.unsupported("bound statement shape", trace);
         };
         let Some((_, schema)) = view.column_table(&name)? else {
@@ -587,7 +642,7 @@ impl Route {
         {
             return mode.unsupported("index lookup", trace);
         }
-        let Some(plan) = Plan::bind(left, right, filter, &schema, context) else {
+        let Some(plan) = Plan::bind(input, filter, &schema, context) else {
             return mode.unsupported("predicate or aggregate input type", trace);
         };
         let (shared, admission) = shared_budget(cancel)?;

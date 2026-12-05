@@ -1,5 +1,18 @@
 # Changelog
 
+### 2026-12-05 — 单表无分组 DECIMAL 列 SUM 进入向量管道
+
+- Changed：普通列存单表的无分组 `SUM` 可以是一个 `DECIMAL(1..=38)` 列，也可以是原来的两列 DECIMAL 乘积。两者走同一条扫描、过滤、求和。单列留在协调者路径，不开启冷块双扫描。
+- Validation：debug 定向测试 `w4_sum_of_one_decimal_column_uses_vector_pipeline`、`w4_p1b3_wide_scale_predicate_uses_exact_comparison`、`w4_p1b3_variable_projection_is_not_a_column` 均通过（0.18s）。单列 `SUM(amount)` 与 legacy 结果一致，`auto` 记为 Vector；`SUM(qty)` 仍回旧路径，严格模式返回 1235。
+- Limitations：分组、连接和 CTE 仍由 ProfitShape、CteShape 承接。没有新增按查询编号的 Shape，也不把 22 条 TPC-H 记为已覆盖。
+
+### 2026-12-05 — 非点自动提交 UPDATE 只锁命中的主键
+
+- Fixed：简单等值合取恰好命中一行时，自动提交 UPDATE 先在已提交快照上定位单整数主键，再只锁该行并重验原谓词。零行不再取表级排他锁。多行、改主键、外键和非简单谓词仍走原来的表级排他锁。
+- Validation：debug 探针，1 万行列存、无二级索引。改前 `WHERE c = ?` 的 20 并发 p50 11.7s、逻辑锁等待平均 8.66s、执行平均 601ms，`shared=0`。改后同一探针 p50 881ms、逻辑锁等待平均 14.0ms、执行平均 850ms、`shared=40`，吞吐 1.7 QPS → 21.6 QPS。单线程仍约 522ms，时间在发现行的表扫描上。主键点更新仍是共享锁，p50 24.8ms。正确性测试 `non_point_autocommit_update_locks_matched_row` 通过：两行谓词仍更新两行，同一行并发 `k=k+1` 得到 +2，零行 affected 为 0。
+- Changed：README 在 2026-12-04 同机对比之后分开记录这次 debug 补测。
+- Limitations：快照之后才命中的行本次看不到。发现阶段仍可能扫完整张表；没有可用索引时，单条语句的扫描时间还在。显式事务未改。十表混合负载的 2 QPS 一行尚未按同样的 Linux 2C4G 条件重测。
+
 ### 2026-12-05 — 基于连接输出的普通表排序
 
 - Changed：显式 INNER 链与逗号 JOIN 的公共排序按累计中间行数选取连通前缀，考虑主键、同视图有界 NDV 和冷块行数提示。缺估计时沿用已有回退。

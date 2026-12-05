@@ -2616,6 +2616,47 @@ mod route_tests {
     }
 
     #[test]
+    fn w4_sum_of_one_decimal_column_uses_vector_pipeline() {
+        let engine = Engine::open_column_candidate(&test_path("sum-column")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE sales (id INT PRIMARY KEY, amount DECIMAL(10,2), qty INT, eligible INT)",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO sales VALUES (1, 10.50, 3, 1), (2, 20.25, 4, 1), (3, NULL, 5, 1), (4, 99.00, 6, 0)",
+        );
+        for statement in [
+            "SELECT SUM(amount) FROM sales WHERE eligible > 0",
+            "SELECT SUM((amount)) FROM sales WHERE eligible > 0",
+            "SELECT SUM(amount) FROM sales WHERE eligible > 9",
+        ] {
+            TEST_MODE.set(Some(Mode::Legacy));
+            let expected = sql(&mut session, statement).rows;
+            TEST_MODE.set(Some(Mode::Auto));
+            LAST_ROUTE.set(None);
+            assert_eq!(sql(&mut session, statement).rows, expected, "{statement}");
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{statement}");
+            TEST_MODE.set(Some(Mode::Vector));
+            LAST_ROUTE.set(None);
+            assert_eq!(sql(&mut session, statement).rows, expected, "{statement}");
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{statement}");
+        }
+        let integer = "SELECT SUM(qty) FROM sales WHERE eligible > 0";
+        TEST_MODE.set(Some(Mode::Legacy));
+        let integer_expected = sql(&mut session, integer).rows;
+        TEST_MODE.set(Some(Mode::Auto));
+        LAST_ROUTE.set(None);
+        assert_eq!(sql(&mut session, integer).rows, integer_expected);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+        TEST_MODE.set(Some(Mode::Vector));
+        assert_eq!(session.execute(integer, &[], false).unwrap_err().code, 1235);
+        TEST_MODE.set(None);
+    }
+
+    #[test]
     fn w4_p1b3_variable_projection_is_not_a_column() {
         let engine = Engine::open_column_candidate(&test_path("variable-projection")).unwrap();
         engine.stop_column_maintenance_for_test();

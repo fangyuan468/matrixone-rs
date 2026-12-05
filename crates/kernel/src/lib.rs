@@ -72,6 +72,7 @@ mod vector_ops;
 mod views;
 mod window;
 mod write;
+mod write_phase;
 
 #[cfg(test)]
 mod binary_storage_tests;
@@ -81,6 +82,8 @@ mod comment_storage_tests;
 mod exec_guard;
 #[cfg(test)]
 mod exec_guard_tests;
+#[cfg(test)]
+mod oltp_update_probe;
 #[cfg(test)]
 mod text_tests;
 #[cfg(test)]

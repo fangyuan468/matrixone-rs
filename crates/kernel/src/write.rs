@@ -2963,7 +2963,7 @@ struct PendingColumns {
     inner: crate::storage::column_blocks::Pending,
 }
 
-fn dml_rows(
+pub(crate) fn dml_rows(
     view: &View<'_>,
     name: &str,
     schema: &Schema,
