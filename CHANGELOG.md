@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-06 — 排序工作集与结果单帧
+
+- Changed：8 MiB 只限制一次 native JSON 帧。无界 `ORDER BY` 用语句级 spill，内存 run 128 MiB，超出写排序 run，256 MiB 与聚合、JOIN 共用同一笔账。比较仍是 SQL 排序，不是等值键。结果按 `fetch` 续传，MySQL 编码不再按 8 MiB 合计拒绝。ABI 升到 15.0。见 [ADR 0183](docs/adr/0183-sort-workspace-and-result-frames.md)。
+- Validation：强制 spill 的顺序、NULL 和输入序号与内存排序一致；1500 行约 21 MiB 的 `SELECT` 和按大列排序都返回全量；native `execute`/`fetch` 把 200 行、每行 60000 字节的有序结果分帧取完，单帧不超过 8 MiB。MySQL 编码三行约 3 MiB 文本不再按 8 MiB 合计拒绝。Go 侧 ABI 契约为 15.0。
+- Limitations：语句结果在分帧前仍组装在内存里。单行放不进一帧仍返回 1037。`SELECT DISTINCT` 仍是 4 MiB。按批从归并拉行还没有做。
+
 ### 2026-12-05 — README 对比标出当前更新路径
 
 - Changed：同机对比的 20 并发更新一行同时写出 `c101e25` 的十表结果和当前 `1b9589b`。补测表改为 `0cfa495` 对 `1b9589b`。单列 DECIMAL SUM 只记行为，不改 Q6 计时。

@@ -74,7 +74,11 @@ func (s *Session) ExecuteLocal(ctx context.Context, sql string, receive func(fun
 	defer call(map[string]any{"op": "local_abort", "stream": opened.Stream}, nil)
 	done := make(chan error, 1)
 	go func() {
-		done <- call(map[string]any{"op": "local_execute", "handle": s.handle, "stream": opened.Stream, "sql": sql}, &reply)
+		err := call(map[string]any{"op": "local_execute", "handle": s.handle, "stream": opened.Stream, "sql": sql}, &reply)
+		if err == nil {
+			err = s.drain(&reply)
+		}
+		done <- err
 	}()
 	stop := make(chan struct{})
 	watchDone := make(chan struct{})

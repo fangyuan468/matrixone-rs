@@ -11,7 +11,11 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 14.1: adds trusted in-process LOCAL stream requests. A bounded queue
+/* ABI 15.0: one mors_call response stays at most 8 MiB. A statement result
+ * that does not fit returns cursor=1 and the unsent rows; fetch with the same
+ * session handle reads the next frame. Old 14.x gateways ignore cursor and
+ * would return a partial result, so they must not be mixed.
+ * ABI 14.1: adds trusted in-process LOCAL stream requests. A bounded queue
  * transfers chunks while execute runs on another thread; finish is the only
  * successful end-of-stream and abort/connection failure is an error.
  * ABI 14.0: bounded JSON request and owned batch reply, not an Arrow stream.

@@ -731,7 +731,7 @@ impl super::plan::CtePlan {
         use crate::batch::SlotId;
         use crate::decimal::{FixedDecimal, fixed_compiled_arithmetic};
         use crate::storage::column_engine_read::ScanSpec;
-        use crate::types::{Cell, MAX_RESPONSE, storage};
+        use crate::types::Cell;
         use sqlparser::ast::BinaryOperator;
         use std::time::Instant;
 
@@ -1098,7 +1098,6 @@ impl super::plan::CtePlan {
             let mut output = Vec::<(i64, usize, Vec<Cell>)>::new();
             let mut ticket = budget.reserve(0)?;
             let mut output_bound = 0usize;
-            let mut encoded_bytes = 0usize;
             view.with_scan_with_io(
                 &self.supplier,
                 &ScanSpec::default(),
@@ -1138,14 +1137,6 @@ impl super::plan::CtePlan {
                                 .map(BatchValue::into_cell)
                                 .collect::<Vec<_>>();
                             row_values.push(maximum.expect("key implies maximum").into_cell());
-                            encoded_bytes = encoded_bytes.saturating_add(
-                                serde_json::to_vec(&row_values).map_err(storage)?.len(),
-                            );
-                            if encoded_bytes > MAX_RESPONSE {
-                                return Err(Error::resource(
-                                    "result/sort exceeds 8 MiB; reduce projection or data",
-                                ));
-                            }
                             output.push((key, output.len(), row_values));
                         }
                         Ok(true)

@@ -19,7 +19,7 @@ use crate::{
         View,
         column_engine_read::{ScanMetrics, ScanSpec},
     },
-    types::{Error, Kind, MAX_RESPONSE, Reply, Result, Schema, bad, check_cancel, storage},
+    types::{Kind, Reply, Result, Schema, bad, check_cancel},
 };
 use sqlparser::ast::{BinaryOperator, DateTimeField};
 
@@ -585,7 +585,6 @@ impl ProfitPlan {
         cancel: &AtomicBool,
     ) -> Result<Reply> {
         groups.finish(cancel, |batch| {
-            let mut bytes = 0usize;
             let mut output = budget.reserve(0)?;
             let mut output_bound = 0usize;
             for row in 0..batch.selected().len() {
@@ -606,12 +605,6 @@ impl ProfitPlan {
                     batch.value(SlotId(1), row)?.into_cell(),
                     batch.value(SlotId(2), row)?.into_cell(),
                 ];
-                bytes = bytes.saturating_add(serde_json::to_vec(&values).map_err(storage)?.len());
-                if bytes > MAX_RESPONSE {
-                    return Err(Error::resource(
-                        "result/sort exceeds 8 MiB; reduce projection or data",
-                    ));
-                }
                 reply.rows.push(values);
             }
             Ok(Flow::Continue)

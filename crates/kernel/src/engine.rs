@@ -27,6 +27,8 @@ mod cancellation_tests;
 #[cfg(test)]
 mod column_concurrency_tests;
 #[cfg(test)]
+mod sort_result_tests;
+#[cfg(test)]
 thread_local! {
     static TEST_LAST_WRITE_SHARED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }

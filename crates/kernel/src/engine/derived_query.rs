@@ -573,7 +573,6 @@ fn execute_inner(
             result_schema: Some(schema.clone()),
             ..Default::default()
         };
-        let mut bytes = 0usize;
         let mut sink = sink;
         for row in rows.iter() {
             check_cancel(&session.cancel)?;
@@ -582,18 +581,6 @@ fn execute_inner(
                     break;
                 }
             } else {
-                if charge_result {
-                    bytes = bytes.saturating_add(
-                        serde_json::to_vec(row)
-                            .map_err(crate::types::storage)?
-                            .len(),
-                    );
-                    if bytes > crate::types::MAX_RESPONSE {
-                        return Err(crate::types::Error::resource(
-                            "result/sort exceeds 8 MiB; reduce projection or data",
-                        ));
-                    }
-                }
                 reply.rows.push(row.clone());
             }
         }

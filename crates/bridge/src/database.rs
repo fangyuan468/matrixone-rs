@@ -1,5 +1,5 @@
 use mors_kernel::engine::{
-    AuthAttempt, Cell, Engine, Error, MAX_NATIVE_REQUEST, MAX_RESPONSE, Session,
+    AuthAttempt, Cell, Engine, Error, MAX_NATIVE_REQUEST, MAX_RESPONSE, Reply, Session,
     TransactionIsolation, UserSessionIdentity,
 };
 use serde::Deserialize;
@@ -18,6 +18,8 @@ use std::{
 
 struct Connection {
     state: Mutex<Session>,
+    // One unsent result per connection. Lock session, then this.
+    pending: Mutex<Option<Reply>>,
     engine: Arc<Engine>,
     cancel: Arc<AtomicBool>,
     closed: AtomicBool,
@@ -203,6 +205,9 @@ enum Request {
         stream: u64,
         sql: String,
     },
+    Fetch {
+        handle: u64,
+    },
     UseDatabase {
         handle: u64,
         name: String,
@@ -252,6 +257,7 @@ fn open_session(handle: u64, identity: SessionIdentity, no_database: bool) -> Re
     let connection = Arc::new(Connection {
         cancel: session.cancel.clone(),
         state: Mutex::new(session),
+        pending: Mutex::new(None),
         engine,
         closed: AtomicBool::new(false),
     });
@@ -337,14 +343,17 @@ fn invoke(request: Request) -> Result<Value> {
                 if connection.closed.load(Ordering::Acquire) {
                     return Err(invalid());
                 }
+                *connection
+                    .pending
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))? = None;
                 let reader = LoadReader {
                     receiver,
                     current: io::Cursor::new(Vec::new()),
                     finished: false,
                     cancel: Arc::clone(&connection.cancel),
                 };
-                serde_json::to_value(session.execute_local(&sql, Box::new(reader))?)
-                    .map_err(|_| internal("result serialization failed"))
+                frame_reply(&connection, session.execute_local(&sql, Box::new(reader))?)
             }));
             match result {
                 Ok(value) => value,
@@ -507,6 +516,10 @@ fn invoke(request: Request) -> Result<Value> {
                 .state
                 .lock()
                 .map_err(|_| internal("session poisoned"))?;
+            *connection
+                .pending
+                .lock()
+                .map_err(|_| internal("session poisoned"))? = None;
             drop(guard);
             Ok(json!({}))
         }
@@ -534,8 +547,11 @@ fn invoke(request: Request) -> Result<Value> {
                 if connection.closed.load(Ordering::Acquire) {
                     return Err(invalid());
                 }
-                serde_json::to_value(session.execute(&sql, &params, prepare)?)
-                    .map_err(|_| internal("result serialization failed"))
+                *connection
+                    .pending
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))? = None;
+                frame_reply(&connection, session.execute(&sql, &params, prepare)?)
             }));
             match result {
                 Ok(value) => value,
@@ -545,7 +561,42 @@ fn invoke(request: Request) -> Result<Value> {
                 }
             }
         }
+        Request::Fetch { handle } => {
+            let connection = connection(handle)?;
+            let session = connection
+                .state
+                .lock()
+                .map_err(|_| internal("session poisoned"))?;
+            if connection.closed.load(Ordering::Acquire) {
+                return Err(invalid());
+            }
+            let stored = {
+                let mut pending = connection
+                    .pending
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))?;
+                pending
+                    .take()
+                    .ok_or_else(|| internal("no result continuation"))?
+            };
+            let value = frame_reply(&connection, stored);
+            drop(session);
+            value
+        }
     }
+}
+
+fn frame_reply(connection: &Connection, mut reply: Reply) -> Result<Value> {
+    if let Some(rest) = reply.detach_continuation()? {
+        reply.cursor = 1;
+        *connection
+            .pending
+            .lock()
+            .map_err(|_| internal("session poisoned"))? = Some(rest);
+    } else {
+        reply.cursor = 0;
+    }
+    serde_json::to_value(&reply).map_err(|_| internal("result serialization failed"))
 }
 
 #[repr(C)]
@@ -827,6 +878,89 @@ mod tests {
             .is_err()
         );
         assert!(invoke(Request::BootstrapLookup { engine: handle }).is_err());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    fn native_value(request: Value) -> Value {
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert!(bytes.len() <= MAX_NATIVE_REQUEST);
+        // SAFETY: `bytes` stays alive until mors_call returns, and the buffer
+        // is copied out before its token is freed.
+        let buffer = unsafe { mors_call(bytes.as_ptr(), bytes.len() as u64) };
+        assert_eq!(buffer.status, 0);
+        assert!(buffer.len as usize <= MAX_RESPONSE);
+        let value: Value = serde_json::from_slice(unsafe {
+            std::slice::from_raw_parts(buffer.data, buffer.len as usize)
+        })
+        .unwrap();
+        assert_eq!(mors_buffer_free(buffer.token), 0);
+        assert!(value.get("error").is_none(), "{value}");
+        value["value"].clone()
+    }
+
+    #[test]
+    fn execute_frames_an_ordered_result_above_eight_mib() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-frame-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let opened = native_value(json!({
+            "op": "engine_open",
+            "path": path.to_str().unwrap(),
+        }));
+        let engine = opened["handle"].as_u64().unwrap();
+        let session = native_value(json!({"op": "session_open", "engine": engine}))["handle"]
+            .as_u64()
+            .unwrap();
+        let exec = |sql: &str| {
+            native_value(json!({
+                "op": "execute",
+                "handle": session,
+                "sql": sql,
+            }))
+        };
+        exec("CREATE TABLE t(id INT PRIMARY KEY, k INT, b VARCHAR)");
+        // repeat() above 65535 bytes is NULL, so many 60000-byte values cross 8 MiB.
+        exec(
+            "INSERT INTO t SELECT result, result % 3, repeat('z', 60000) FROM generate_series(1, 200) g",
+        );
+        let mut page = exec("SELECT id, b FROM t ORDER BY k, id");
+        assert_eq!(page["cursor"].as_u64(), Some(1));
+        let mut rows = page["rows"].as_array().cloned().unwrap();
+        let mut frames = 1usize;
+        while page["cursor"].as_u64() == Some(1) {
+            page = native_value(json!({"op": "fetch", "handle": session}));
+            frames += 1;
+            rows.extend(page["rows"].as_array().cloned().unwrap_or_default());
+        }
+        assert!(frames > 1);
+        assert_eq!(rows.len(), 200);
+        let ids = rows
+            .iter()
+            .map(|row| row[0]["value"].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        let mut expected: Vec<i64> = (1..=200).collect();
+        expected.sort_by_key(|id| (id % 3, *id));
+        assert_eq!(ids, expected);
+        assert!(
+            rows.iter()
+                .all(|row| row[1]["value"].as_str().unwrap().len() == 60_000)
+        );
+        let missing = serde_json::to_vec(&json!({"op": "fetch", "handle": session})).unwrap();
+        let buffer = unsafe { mors_call(missing.as_ptr(), missing.len() as u64) };
+        let value: Value = serde_json::from_slice(unsafe {
+            std::slice::from_raw_parts(buffer.data, buffer.len as usize)
+        })
+        .unwrap();
+        assert_eq!(mors_buffer_free(buffer.token), 0);
+        assert_eq!(value["error"]["message"], "no result continuation");
+        exec("SELECT 1");
+        invoke(Request::SessionClose { handle: session }).unwrap();
+        invoke(Request::EngineClose { handle: engine }).unwrap();
         std::fs::remove_dir_all(path).unwrap();
     }
 }

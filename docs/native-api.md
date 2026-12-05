@@ -20,6 +20,7 @@ Go 校验 major=14 和必需能力位 31，不凭版本字符串推断功能；�
 mors_call 同步借用最多 8 MiB UTF-8 JSON，不保存 Go 指针；拒绝未知操作与额外字段。SQL 文本自身限 4 MiB，native 传输信封独立为 8 MiB；逐语句 prepared long data 保持 4 MiB，扫描、写集和单个表达式结果预算不变。
 MorsBuffer 为 struct_size:u32 / status:i32 / data:pointer / len:u64 / token:u64，由 C 头文件和 repr(C) 保证布局。
 status=0 时 data/len 指向 Rust 持有的不可变响应，最多 8 MiB；响应为 value 或 error(code/state/message) 信封。
+15.0 起这 8 MiB 只是单帧。`execute` 和 `local_execute` 的 value 在还有后续行时带 `cursor: 1`；同一会话 `fetch` 取下一帧，`cursor` 缺省或 0 表示该语句结果已结束。单行本身放不进一帧仍返回 1037 `serialized result exceeds 8 MiB`。14.x 网关会忽略 `cursor` 并把第一帧当成完整结果，因此主版本升到 15，新旧网关与内核不能混用。C 布局、值标签、能力位和磁盘格式不变。见 [ADR 0183](adr/0183-sort-workspace-and-result-frames.md)。
 非零 status 表示无法构造响应，不能解引用 data。Go 验证布局/长度，复制到 Go 后释放 token。
 整数保留 i64 或 u64，不经 JSON float64；值显式标记 null/int/uint/float/decimal/date/date_time/timestamp/time/json/text/binary/vector/vector64。
 1.2 的 vector64 保存 f64 元素；vector 仍为 f32。参数绑定保留两者类型，不先转换为默认 f32 文本；C 布局与释放协议不变。

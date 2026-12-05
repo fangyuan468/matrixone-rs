@@ -1,8 +1,19 @@
 //! Shared scalar ordering for query result rows and window partitions.
+use crate::aggregate::external::{decode_pair, encode_pair, pair_len};
+use crate::context::SpillBudget;
 use crate::expr::compare;
 use crate::types::*;
 use sqlparser::ast::Expr;
-use std::cmp::Ordering;
+use std::{
+    cell::RefCell,
+    cmp::Ordering,
+    collections::BinaryHeap,
+    fs::{File, OpenOptions},
+    io::{BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct SortDirection {
@@ -56,5 +67,495 @@ pub(crate) fn compare_sort_values(
                 ordering.reverse()
             }
         }),
+    }
+}
+
+const MAX_RUNS: usize = 64;
+const MAX_SPILL_BYTES: usize = 256 * 1024 * 1024;
+const SORT_MEMORY_BYTES: usize = 128 * 1024 * 1024;
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_SORT_MEMORY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static TEST_SORT_SPILL_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    pub(crate) static TEST_SORT_SPILLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn memory_limit() -> usize {
+    #[cfg(test)]
+    {
+        let forced = TEST_SORT_MEMORY.with(std::cell::Cell::get);
+        if forced != 0 {
+            return forced;
+        }
+    }
+    SORT_MEMORY_BYTES
+}
+
+fn spill_limit() -> usize {
+    #[cfg(test)]
+    {
+        return MAX_SPILL_BYTES.min(TEST_SORT_SPILL_LIMIT.with(std::cell::Cell::get));
+    }
+    #[cfg(not(test))]
+    MAX_SPILL_BYTES
+}
+
+fn temporary(error: impl std::fmt::Display) -> Error {
+    Error::new(
+        1105,
+        "HY000",
+        format!("external sort temporary storage failure: {error}"),
+    )
+}
+
+struct Item {
+    row: Row,
+    keys: Row,
+    sequence: u64,
+}
+
+fn compare_items(
+    left: &Item,
+    right: &Item,
+    directions: &[SortDirection],
+    error: &RefCell<Option<Error>>,
+) -> Ordering {
+    for (index, direction) in directions.iter().enumerate() {
+        match compare_sort_values(&left.keys[index], &right.keys[index], *direction) {
+            Ok(ordering) if !ordering.is_eq() => return ordering,
+            Err(found) => {
+                let mut slot = error.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(found);
+                }
+                return Ordering::Equal;
+            }
+            _ => {}
+        }
+    }
+    left.sequence.cmp(&right.sequence)
+}
+
+struct Run {
+    path: PathBuf,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct Runs(Vec<Run>);
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        for run in &self.0 {
+            let _ = std::fs::remove_file(&run.path);
+        }
+    }
+}
+
+/// Unbounded SQL ORDER BY. Memory runs and spilled runs share one total order
+/// with `compare_sort_values`, then input sequence. Top-k LIMIT does not use this.
+pub(crate) struct ExternalRowSort {
+    directions: Rc<Vec<SortDirection>>,
+    error: Rc<RefCell<Option<Error>>>,
+    memory: Vec<Item>,
+    mem_bytes: usize,
+    spilled: usize,
+    runs: Runs,
+    prefix: PathBuf,
+    next_run: usize,
+    budget: SpillBudget,
+}
+
+impl Drop for ExternalRowSort {
+    fn drop(&mut self) {
+        self.budget
+            .set(self.budget.get().saturating_sub(self.spilled));
+    }
+}
+
+impl ExternalRowSort {
+    pub(crate) fn new(
+        directions: Rc<Vec<SortDirection>>,
+        budget: SpillBudget,
+        error: Rc<RefCell<Option<Error>>>,
+    ) -> Self {
+        let id = TEMP_SEQUENCE.fetch_add(1, AtomicOrdering::Relaxed);
+        Self {
+            directions,
+            error,
+            memory: Vec::new(),
+            mem_bytes: 0,
+            spilled: 0,
+            runs: Runs::default(),
+            prefix: std::env::temp_dir().join(format!("mors-sort-{}-{id}", std::process::id())),
+            next_run: 0,
+            budget,
+        }
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        row: Row,
+        keys: Row,
+        sequence: u64,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        check_cancel(cancel)?;
+        let charge = pair_len(&keys, &row);
+        if !self.memory.is_empty() && self.mem_bytes.saturating_add(charge) > memory_limit() {
+            self.flush(cancel)?;
+        }
+        self.mem_bytes = self.mem_bytes.saturating_add(charge);
+        self.memory.push(Item {
+            row,
+            keys,
+            sequence,
+        });
+        if self.mem_bytes > memory_limit() {
+            self.flush(cancel)?;
+        }
+        Ok(())
+    }
+
+    fn create_run(&mut self) -> Result<BufWriter<File>> {
+        let index = self.next_run;
+        self.next_run = self
+            .next_run
+            .checked_add(1)
+            .ok_or_else(|| Error::resource("external sort run sequence exhausted"))?;
+        let path = self.prefix.with_extension(format!("{index}.tmp"));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path).map_err(temporary)?;
+        self.runs.0.push(Run { path, bytes: 0 });
+        Ok(BufWriter::new(file))
+    }
+
+    fn write_item(
+        &mut self,
+        writer: &mut BufWriter<File>,
+        item: &Item,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        check_cancel(cancel)?;
+        let encoded = encode_pair(&item.keys, &item.row, item.sequence);
+        let charge = encoded.len().saturating_add(8);
+        self.spilled = self.spilled.saturating_add(charge);
+        self.budget.set(self.budget.get().saturating_add(charge));
+        if self.budget.get() > spill_limit() {
+            return Err(Error::resource(
+                "external sort exceeds 256 MiB spill budget",
+            ));
+        }
+        self.runs.0.last_mut().unwrap().bytes =
+            self.runs.0.last().unwrap().bytes.saturating_add(charge);
+        writer
+            .write_all(&(encoded.len() as u64).to_be_bytes())
+            .and_then(|_| writer.write_all(&encoded))
+            .map_err(temporary)?;
+        #[cfg(test)]
+        TEST_SORT_SPILLED.with(|flag| flag.set(true));
+        Ok(())
+    }
+
+    fn coalesce(&mut self, cancel: &AtomicBool) -> Result<()> {
+        self.runs.0.sort_unstable_by_key(|run| run.bytes);
+        let old = Runs(self.runs.0.drain(..2.min(self.runs.0.len())).collect());
+        let old_bytes = old
+            .0
+            .iter()
+            .map(|run| run.bytes)
+            .fold(0usize, usize::saturating_add);
+        let mut writer = self.create_run()?;
+        let directions = Rc::clone(&self.directions);
+        let error = Rc::clone(&self.error);
+        let mut emit = |item: Item| {
+            self.write_item(&mut writer, &item, cancel)?;
+            Ok(true)
+        };
+        merge_runs(&old.0, &directions, &error, cancel, &mut emit)?;
+        writer.flush().map_err(temporary)?;
+        drop(old);
+        self.spilled = self.spilled.saturating_sub(old_bytes);
+        self.budget.set(self.budget.get().saturating_sub(old_bytes));
+        Ok(())
+    }
+
+    fn flush(&mut self, cancel: &AtomicBool) -> Result<()> {
+        if self.memory.is_empty() {
+            return Ok(());
+        }
+        check_cancel(cancel)?;
+        if self.runs.0.len() == MAX_RUNS {
+            self.coalesce(cancel)?;
+        }
+        let directions = Rc::clone(&self.directions);
+        let error = Rc::clone(&self.error);
+        self.memory
+            .sort_unstable_by(|left, right| compare_items(left, right, &directions, &error));
+        let mut writer = self.create_run()?;
+        for item in std::mem::take(&mut self.memory) {
+            self.write_item(&mut writer, &item, cancel)?;
+        }
+        writer.flush().map_err(temporary)?;
+        self.mem_bytes = 0;
+        Ok(())
+    }
+
+    pub(crate) fn into_rows(mut self, cancel: &AtomicBool) -> Result<Vec<Row>> {
+        // ponytail: the sorted statement result is assembled before the 8 MiB
+        // frame split. Pull-from-merge is the streaming ABI when the result
+        // itself cannot reside in memory.
+        let mut rows = Vec::new();
+        if self.runs.0.is_empty() {
+            let directions = Rc::clone(&self.directions);
+            let error = Rc::clone(&self.error);
+            self.memory
+                .sort_unstable_by(|left, right| compare_items(left, right, &directions, &error));
+            rows.extend(
+                std::mem::take(&mut self.memory)
+                    .into_iter()
+                    .map(|item| item.row),
+            );
+            return Ok(rows);
+        }
+        self.flush(cancel)?;
+        let directions = Rc::clone(&self.directions);
+        let error = Rc::clone(&self.error);
+        merge_runs(&self.runs.0, &directions, &error, cancel, &mut |item| {
+            rows.push(item.row);
+            Ok(true)
+        })?;
+        Ok(rows)
+    }
+}
+
+fn merge_runs(
+    runs: &[Run],
+    directions: &Rc<Vec<SortDirection>>,
+    error: &Rc<RefCell<Option<Error>>>,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(Item) -> Result<bool>,
+) -> Result<()> {
+    let mut heap = BinaryHeap::new();
+    let mut readers = Vec::with_capacity(runs.len());
+    for (index, run) in runs.iter().enumerate() {
+        let mut reader = RunReader::new(&run.path)?;
+        if let Some(item) = reader.read(cancel)? {
+            heap.push(HeapItem {
+                item,
+                run: index,
+                directions: Rc::clone(directions),
+                error: Rc::clone(error),
+            });
+        }
+        readers.push(reader);
+    }
+    while let Some(HeapItem {
+        item,
+        run,
+        directions,
+        error,
+    }) = heap.pop()
+    {
+        check_cancel(cancel)?;
+        if let Some(next) = readers[run].read(cancel)? {
+            heap.push(HeapItem {
+                item: next,
+                run,
+                directions: Rc::clone(&directions),
+                error: Rc::clone(&error),
+            });
+        }
+        if !emit(item)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+struct HeapItem {
+    item: Item,
+    run: usize,
+    directions: Rc<Vec<SortDirection>>,
+    error: Rc<RefCell<Option<Error>>>,
+}
+
+impl PartialEq for HeapItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for HeapItem {}
+impl PartialOrd for HeapItem {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for HeapItem {
+    fn cmp(&self, other: &Self) -> Ordering {
+        compare_items(&other.item, &self.item, &self.directions, &self.error)
+            .then_with(|| other.run.cmp(&self.run))
+    }
+}
+
+struct RunReader {
+    reader: BufReader<File>,
+}
+
+impl RunReader {
+    fn new(path: &Path) -> Result<Self> {
+        Ok(Self {
+            reader: BufReader::new(File::open(path).map_err(temporary)?),
+        })
+    }
+
+    fn read(&mut self, cancel: &AtomicBool) -> Result<Option<Item>> {
+        check_cancel(cancel)?;
+        let mut length = [0u8; 8];
+        let read = self.reader.read(&mut length[..1]).map_err(temporary)?;
+        if read == 0 {
+            return Ok(None);
+        }
+        self.reader
+            .read_exact(&mut length[1..])
+            .map_err(temporary)?;
+        let length = usize::try_from(u64::from_be_bytes(length))
+            .map_err(|_| bad("invalid external sort record length"))?;
+        if length > MAX_SPILL_BYTES {
+            return Err(temporary("external sort record exceeds spill budget"));
+        }
+        let mut encoded = vec![0; length];
+        self.reader.read_exact(&mut encoded).map_err(temporary)?;
+        let (keys, row, sequence) = decode_pair(&encoded)?;
+        Ok(Some(Item {
+            row,
+            keys,
+            sequence,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Force;
+
+    impl Force {
+        fn new(memory: usize, spill: usize) -> Self {
+            TEST_SORT_MEMORY.with(|cell| cell.set(memory));
+            TEST_SORT_SPILL_LIMIT.with(|cell| cell.set(spill));
+            TEST_SORT_SPILLED.with(|cell| cell.set(false));
+            Self
+        }
+    }
+
+    impl Drop for Force {
+        fn drop(&mut self) {
+            TEST_SORT_MEMORY.with(|cell| cell.set(0));
+            TEST_SORT_SPILL_LIMIT.with(|cell| cell.set(usize::MAX));
+            TEST_SORT_SPILLED.with(|cell| cell.set(false));
+        }
+    }
+
+    fn ascending() -> Rc<Vec<SortDirection>> {
+        Rc::new(vec![SortDirection {
+            ascending: true,
+            nulls_first: true,
+        }])
+    }
+
+    fn run(values: &[Option<i64>], memory: usize) -> (Vec<Option<i64>>, bool) {
+        let _force = Force::new(memory, usize::MAX);
+        let cancel = AtomicBool::new(false);
+        let error = Rc::new(RefCell::new(None));
+        let budget = SpillBudget::default();
+        budget.set(40);
+        let mut sort = ExternalRowSort::new(ascending(), budget.clone(), error);
+        let prefix = sort.prefix.clone();
+        for (sequence, key) in values.iter().enumerate() {
+            let key = match key {
+                Some(value) => Cell::Int(*value),
+                None => Cell::Null,
+            };
+            sort.push(
+                vec![Cell::Int(sequence as i64)],
+                vec![key],
+                sequence as u64,
+                &cancel,
+            )
+            .unwrap();
+        }
+        let rows = sort.into_rows(&cancel).unwrap();
+        assert_eq!(budget.get(), 40);
+        let stem = prefix.file_name().unwrap().to_owned();
+        let leftover = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .any(|entry| {
+                entry.ok().is_some_and(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .contains(stem.to_string_lossy().as_ref())
+                })
+            });
+        assert!(!leftover);
+        let spilled = TEST_SORT_SPILLED.with(std::cell::Cell::get);
+        let ids = rows
+            .into_iter()
+            .map(|row| match row[0] {
+                Cell::Int(value) => Some(value),
+                _ => panic!("missing row id"),
+            })
+            .collect();
+        (ids, spilled)
+    }
+
+    #[test]
+    fn spilled_runs_keep_nulls_direction_and_input_sequence() {
+        let input = [Some(2), Some(1), None, Some(2), Some(1)];
+        let (memory, spilled_memory) = run(&input, SORT_MEMORY_BYTES);
+        let (spilled, did_spill) = run(&input, 1);
+        assert!(!spilled_memory);
+        assert!(did_spill);
+        assert_eq!(memory, spilled);
+        // NULLS FIRST, then key 1 (input 1 then 4), then key 2 (input 0 then 3).
+        assert_eq!(spilled, vec![Some(2), Some(1), Some(4), Some(0), Some(3)]);
+    }
+
+    #[test]
+    fn coalesce_keeps_order_and_a_failed_spill_releases_the_budget() {
+        let values: Vec<_> = (0..70).map(Some).collect();
+        let (rows, spilled) = run(&values, 1);
+        assert!(spilled);
+        assert_eq!(rows, (0..70).map(Some).collect::<Vec<_>>());
+
+        let _force = Force::new(1, 0);
+        let cancel = AtomicBool::new(false);
+        let budget = SpillBudget::default();
+        budget.set(7);
+        let error = Rc::new(RefCell::new(None));
+        let mut sort = ExternalRowSort::new(ascending(), budget.clone(), error);
+        let prefix = sort.prefix.clone();
+        let failure = sort
+            .push(vec![Cell::Int(1)], vec![Cell::Int(1)], 0, &cancel)
+            .unwrap_err();
+        assert_eq!(failure.code, 1037);
+        assert!(!failure.aggregate_spill_limit);
+        assert_eq!(
+            failure.message,
+            "external sort exceeds 256 MiB spill budget"
+        );
+        drop(sort);
+        assert_eq!(budget.get(), 7);
+        assert!(!prefix.with_extension("0.tmp").exists());
     }
 }

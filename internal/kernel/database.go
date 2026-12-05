@@ -24,7 +24,7 @@ const MaxNativeRequestBytes = 8 * 1024 * 1024
 // MaxPreparedLongDataBytes is the raw long-data budget for one prepared statement.
 const MaxPreparedLongDataBytes = 4 * 1024 * 1024
 
-// MaxResultBytes is the serialized native and encoded wire result budget.
+// MaxResultBytes is one native JSON response frame. It is not a statement result limit.
 const MaxResultBytes = 8 * 1024 * 1024
 
 type Error struct {
@@ -54,6 +54,7 @@ type Reply struct {
 	InTransaction bool     `json:"in_transaction"`
 	Autocommit    bool     `json:"autocommit"`
 	Parameters    int      `json:"parameters"`
+	Cursor        uint64   `json:"cursor,omitempty"`
 }
 
 func call(request any, out any) error {
@@ -383,6 +384,9 @@ func (s *Session) UseDatabase(name string) (Reply, error) {
 		return reply, err
 	}
 	err := call(map[string]any{"op": "use_database", "handle": s.handle, "name": name}, &reply)
+	if err == nil {
+		err = s.drain(&reply)
+	}
 	return reply, err
 }
 func (s *Session) execute(ctx context.Context, sql string, args []any, prepare bool) (Reply, error) {
@@ -424,10 +428,25 @@ func (s *Session) execute(ctx context.Context, sql string, args []any, prepare b
 		}
 	}()
 	err = call(map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare}, &result)
+	if err == nil {
+		err = s.drain(&result)
+	}
 	close(stop)
 	<-done // an old cancel cannot race the next request's reset
 	// Successful durable writes stay successful even if their context was cancelled after commit.
 	return result, err
+}
+
+func (s *Session) drain(reply *Reply) error {
+	for reply.Cursor != 0 {
+		var next Reply
+		if err := call(map[string]any{"op": "fetch", "handle": s.handle}, &next); err != nil {
+			return err
+		}
+		reply.Rows = append(reply.Rows, next.Rows...)
+		reply.Cursor = next.Cursor
+	}
+	return nil
 }
 
 // Binary is an explicit byte-string parameter. Ordinary []byte parameters

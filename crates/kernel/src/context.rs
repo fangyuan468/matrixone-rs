@@ -647,7 +647,7 @@ pub(crate) struct EvalContext<'a> {
     pub exists_only: bool,
     pub evaluation_cache: Option<&'a EvaluationCache>,
     pub validate_in_range_constants: ValidateInRangeConstants,
-    // One statement-wide account shared by aggregate and JOIN temporary files.
+    // One statement-wide account shared by aggregate, JOIN, and SQL ORDER BY spills.
     pub spill_budget: Option<&'a SpillBudget>,
     // An enclosing consumer requires the legacy JOIN input order.
     pub join_reorder_forbidden: bool,

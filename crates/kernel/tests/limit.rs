@@ -246,10 +246,12 @@ fn insert_select_write_set_is_not_a_client_result() {
             .sum::<usize>()
             > 4 * 1024 * 1024
     );
-    let result = s.execute("SELECT b FROM t", &[], false).unwrap_err();
-    assert_eq!(result.code, 1037);
-    assert_eq!(
-        result.message,
-        "result/sort exceeds 8 MiB; reduce projection or data"
-    );
+    let result = s.execute("SELECT b FROM t", &[], false).unwrap();
+    assert_eq!(result.rows.len(), 1500);
+    assert!(matches!(&result.rows[0][0], Cell::Text(value) if value.len() == 14_000));
+    assert!(matches!(&result.rows[1499][0], Cell::Text(value) if value.len() == 14_000));
+    let ordered = sql(&mut s, "SELECT a FROM t ORDER BY b, a");
+    assert_eq!(ordered.rows.first(), Some(&vec![Cell::Int(1)]));
+    assert_eq!(ordered.rows.last(), Some(&vec![Cell::Int(1500)]));
+    assert_eq!(ordered.rows.len(), 1500);
 }

@@ -56,10 +56,12 @@ fn row_len(row: &Row) -> usize {
     row.iter().map(cell_len).fold(4usize, usize::saturating_add)
 }
 
+pub(crate) fn pair_len(keys: &Row, row: &Row) -> usize {
+    row_len(keys).saturating_add(row_len(row)).saturating_add(8)
+}
+
 fn record_len(record: &Record) -> usize {
-    row_len(&record.values)
-        .saturating_add(row_len(&record.row))
-        .saturating_add(8)
+    pair_len(&record.values, &record.row)
 }
 
 fn encode_length(output: &mut Vec<u8>, length: usize) {
@@ -122,12 +124,26 @@ fn encode_string(output: &mut Vec<u8>, tag: u8, value: &str) {
     output.extend_from_slice(value.as_bytes());
 }
 
-fn encode_record(record: &Record) -> Vec<u8> {
-    let mut output = Vec::with_capacity(record_len(record));
-    encode_row(&mut output, &record.values);
-    encode_row(&mut output, &record.row);
-    output.extend_from_slice(&record.sequence.to_be_bytes());
+fn encode_rows(values: &Row, row: &Row, sequence: u64) -> Vec<u8> {
+    let mut output = Vec::with_capacity(pair_len(values, row));
+    encode_row(&mut output, values);
+    encode_row(&mut output, row);
+    output.extend_from_slice(&sequence.to_be_bytes());
     output
+}
+
+fn encode_record(record: &Record) -> Vec<u8> {
+    encode_rows(&record.values, &record.row, record.sequence)
+}
+
+/// Sort keys travel in the values slot. SQL ORDER BY uses the same run bytes.
+pub(crate) fn encode_pair(keys: &Row, row: &Row, sequence: u64) -> Vec<u8> {
+    encode_rows(keys, row, sequence)
+}
+
+pub(crate) fn decode_pair(bytes: &[u8]) -> Result<(Row, Row, u64)> {
+    let record = decode_record(bytes, false)?;
+    Ok((record.values, record.row, record.sequence))
 }
 
 struct Decoder<'a> {

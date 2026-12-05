@@ -3,17 +3,13 @@ use crate::context::EvalContext;
 use crate::expr::{eval, row_count, truth};
 use crate::labels;
 use crate::schema::table_name;
-use crate::sort::{SortDirection, SortKey, compare_sort_values};
+use crate::sort::{ExternalRowSort, SortDirection, SortKey, compare_sort_values};
 use crate::sql::relation;
 use crate::storage::View;
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
-    cell::RefCell,
-    cmp::Ordering,
-    collections::{BTreeSet, BinaryHeap},
-    ops::ControlFlow,
-    rc::Rc,
+    cell::RefCell, cmp::Ordering, collections::BTreeSet, ops::ControlFlow, rc::Rc,
     sync::atomic::AtomicBool,
 };
 
@@ -2019,7 +2015,7 @@ fn select_rows_without_window<F>(
     cancel: &AtomicBool,
     prepare: bool,
     ordered_source: bool,
-    charge_result: bool,
+    _charge_result: bool,
     sink: Option<&mut RowSink<'_>>,
     input: F,
 ) -> Result<(Reply, Schema)>
@@ -2348,27 +2344,21 @@ where
             .collect::<Vec<_>>(),
     );
     let comparison_error = Rc::new(RefCell::new(None));
-    let mut heap = BinaryHeap::new();
     let mut top = Vec::new();
     let mut seen = BTreeSet::new();
     let mut distinct_bytes = 0usize;
     let mut matched = 0u64;
     let mut returned = 0u64;
     let mut reply_rows = Vec::new();
-    let mut result_bytes = 0usize;
-    let mut scan_bytes = 0usize;
     let mut sink = sink;
-    let collect_result = sink.is_none();
+    let mut external = (!orders.is_empty() && !ordered && take == usize::MAX).then(|| {
+        ExternalRowSort::new(
+            Rc::clone(&directions),
+            context.spill_budget.cloned().unwrap_or_default(),
+            Rc::clone(&comparison_error),
+        )
+    });
     let mut deliver = |row: Row| {
-        if charge_result && collect_result {
-            result_bytes =
-                result_bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
-            if result_bytes > MAX_RESPONSE {
-                return Err(Error::resource(
-                    "result/sort exceeds 8 MiB; reduce projection or data",
-                ));
-            }
-        }
         if let Some(sink) = sink.as_deref_mut() {
             sink(row)
         } else {
@@ -2439,15 +2429,9 @@ where
                 returned = returned.saturating_add(1);
                 return Ok(more && returned < limit);
             }
-            if charge_result && collect_result && offset == 0 && take == usize::MAX {
-                scan_bytes = scan_bytes
-                    .saturating_add(serde_json::to_vec(&row).map_err(storage)?.len())
-                    .saturating_add(serde_json::to_vec(&keys).map_err(storage)?.len());
-                if scan_bytes > MAX_RESPONSE {
-                    return Err(Error::resource(
-                        "result/sort exceeds 8 MiB; reduce projection or data",
-                    ));
-                }
+            if let Some(sorter) = external.as_mut() {
+                sorter.push(row, keys, matched, cancel)?;
+                return Ok(true);
             }
             let candidate = RankedRow {
                 row,
@@ -2456,9 +2440,7 @@ where
                 directions: Rc::clone(&directions),
                 error: Rc::clone(&comparison_error),
             };
-            if take == usize::MAX {
-                heap.push(candidate);
-            } else if top.len() < take {
+            if top.len() < take {
                 top.push(candidate);
                 if top.len() == take {
                     top_heap_init(&mut top);
@@ -2471,11 +2453,8 @@ where
         },
         &precheck,
     )?;
-    if let Some(error) = comparison_error.borrow_mut().take() {
-        return Err(error);
-    }
-    let ordered = if take == usize::MAX {
-        heap.into_sorted_vec()
+    let ordered_rows = if let Some(sorter) = external {
+        sorter.into_rows(cancel)?
     } else {
         if top.len() < take {
             top_heap_init(&mut top);
@@ -2485,10 +2464,13 @@ where
             ordered.push(top_heap_pop(&mut top));
         }
         ordered.reverse();
-        ordered
+        ordered.into_iter().map(|candidate| candidate.row).collect()
     };
-    for candidate in ordered.into_iter().skip(offset_rows) {
-        if !deliver(candidate.row)? {
+    if let Some(error) = comparison_error.borrow_mut().take() {
+        return Err(error);
+    }
+    for row in ordered_rows.into_iter().skip(offset_rows) {
+        if !deliver(row)? {
             break;
         }
     }

@@ -227,7 +227,6 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 		rs.Fields[i] = field
 		rs.FieldNames[col.Name] = i
 	}
-	encodedBytes := 0
 	for _, values := range reply.Rows {
 		if len(values) != len(reply.Columns) {
 			return nil, fmt.Errorf("native row width mismatch")
@@ -250,10 +249,6 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				return nil, err
 			}
 			row = append(row, data...)
-		}
-		encodedBytes += len(row)
-		if encodedBytes > kernel.MaxResultBytes {
-			return nil, &kernel.Error{Code: 1037, State: "HY001", Message: "encoded result exceeds 8 MiB"}
 		}
 		rs.RowDatas = append(rs.RowDatas, row)
 	}
