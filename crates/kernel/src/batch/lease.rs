@@ -77,9 +77,6 @@ pub(crate) struct Reservation {
     parent: Option<Box<Reservation>>,
 }
 impl Reservation {
-    pub(crate) fn bytes(&self) -> usize {
-        self.bytes
-    }
     pub(super) fn budget(&self) -> Budget {
         self.budget.clone()
     }
@@ -160,60 +157,6 @@ pub(crate) struct FlatLease {
     len: usize,
 }
 impl FlatLease {
-    pub(super) fn same_owner(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.owner, &other.owner)
-    }
-
-    // These values describe the actual vectors owned by this lease, not the
-    // surrounding query budget. Unsupported layouts are deliberately absent.
-    pub(super) fn cte_allocation(&self) -> Option<(usize, usize, usize)> {
-        fn payload<T>(data: &VectorData<T>) -> usize {
-            data.values.len() * std::mem::size_of::<T>()
-                + data.validity.as_ref().map_or(0, |bits| bits.len() * 8)
-                + data.legacy_validity.get().map_or(0, |bits| bits.len())
-        }
-        let batch = &self.owner.batch;
-        let mut bytes = 0usize;
-        for column in &batch.columns {
-            bytes += match column {
-                Vector::Int(v) => payload(v),
-                Vector::Decimal(DecimalColumn::Narrow(v, _)) => payload(v),
-                Vector::Decimal(DecimalColumn::Fixed(v, _)) => payload(v),
-                _ => return None,
-            };
-        }
-        Some((bytes, batch.allocation_bytes(), self.owner._ticket.bytes()))
-    }
-
-    pub(super) fn cte_slot_width(&self) -> Option<usize> {
-        match &self.owner.batch.columns[self.column] {
-            Vector::Int(_) | Vector::Decimal(DecimalColumn::Narrow(_, _)) => Some(8),
-            Vector::Decimal(DecimalColumn::Fixed(_, _)) => Some(16),
-            _ => None,
-        }
-    }
-    pub(crate) fn matches_cte_kind(&self, kind: &crate::types::Kind) -> bool {
-        match (&self.owner.batch.columns[self.column], kind) {
-            (
-                Vector::Int(_),
-                crate::types::Kind::Int
-                | crate::types::Kind::Int32
-                | crate::types::Kind::Int24
-                | crate::types::Kind::Int16
-                | crate::types::Kind::Int8,
-            ) => true,
-            (
-                Vector::Decimal(super::DecimalColumn::Narrow(_, actual)),
-                crate::types::Kind::Decimal(p, scale),
-            ) => (1..=18).contains(p) && actual == scale,
-            (
-                Vector::Decimal(super::DecimalColumn::Fixed(_, actual)),
-                crate::types::Kind::Decimal(p, scale),
-            ) => (19..=38).contains(p) && actual == scale,
-            _ => false,
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn belongs_to(&self, budget: &Budget) -> bool {
         self.owner._ticket.budget().same_as(budget)

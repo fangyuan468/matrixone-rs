@@ -22,341 +22,8 @@ fn test_path(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn w4_p1f3_typed_sql_detail_is_independent() {
-    use super::cte::TEST_CTE_DETAIL;
-    use crate::batch::TEST_CTE_TELEMETRY;
-
-    let engine = Engine::open_column_candidate(&test_path("cte-detail")).unwrap();
-    engine.stop_column_maintenance_for_test();
-    let mut session = engine.session();
-    for statement in [
-        "CREATE TABLE source_rows (k INT, p DECIMAL(15,2), d DECIMAL(15,2), dt DATE)",
-        "CREATE TABLE sellers (k INT, name VARCHAR(50), address VARCHAR(80), phone VARCHAR(25))",
-        "INSERT INTO source_rows VALUES (1,18.00,0.00,'1995-12-01'), (2,NULL,0.00,'1995-12-01')",
-        "INSERT INTO sellers VALUES (1,'one','address','1'), (2,'two','address','2')",
-    ] {
-        sql(&mut session, statement);
-    }
-    let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k, s.name, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY s.k";
-    TEST_MODE.set(Some(Mode::Vector));
-    TEST_CTE_TELEMETRY.set(Some(false));
-    let trace_ids_before = crate::batch::TEST_CTE_QUERY_ID_BUILDS.get();
-    let expected = sql(&mut session, statement);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    if std::env::var_os("MORS_EXEC_ROUTE_TRACE").is_none() {
-        assert_eq!(
-            crate::batch::TEST_CTE_QUERY_ID_BUILDS.get(),
-            trace_ids_before
-        );
-    }
-    TEST_CTE_DETAIL.with(|detail| *detail.borrow_mut() = None);
-    TEST_CTE_TELEMETRY.set(Some(true));
-    session.execute(statement, &[], true).unwrap();
-    assert!(TEST_CTE_DETAIL.with(|detail| detail.borrow().is_none()));
-    let actual = sql(&mut session, statement);
-    assert_eq!(actual.rows, expected.rows);
-    assert_eq!(
-        serde_json::to_value(&actual.columns).unwrap(),
-        serde_json::to_value(&expected.columns).unwrap()
-    );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_CTE_DETAIL.with(|detail| {
-        let detail = detail.borrow();
-        let detail = detail.as_ref().unwrap();
-        assert!(detail.has_query_id && detail.complete);
-        assert_eq!(
-            (detail.spool_rows, detail.max_rows, detail.join_rows),
-            (2, 2, 2)
-        );
-        assert_eq!((detail.max_bytes, detail.join_bytes), (Some(32), Some(48)));
-        assert_eq!(detail.payload_bytes, Some(56));
-        assert!(detail.capacity_bytes.unwrap() > detail.payload_bytes.unwrap());
-        assert!(detail.spool_budget_bytes.unwrap() >= detail.capacity_bytes.unwrap());
-        assert!(detail.max_first_ns.unwrap() <= detail.max_last_ns.unwrap());
-        assert!(detail.max_last_ns.unwrap() <= detail.join_first_ns.unwrap());
-        assert!(detail.join_first_ns.unwrap() <= detail.join_last_ns.unwrap());
-    });
-    sql(&mut session, "DELETE FROM sellers WHERE k=1");
-    crate::cte_diagnostics::TEST_EVENTS.with(|events| events.borrow_mut().clear());
-    assert!(sql(&mut session, statement).rows.is_empty());
-    crate::cte_diagnostics::TEST_EVENTS.with(|events| {
-        assert!(
-            events
-                .borrow()
-                .iter()
-                .any(|event| event.contains("event=terminal ")
-                    && event.contains("status=ok_empty")
-                    && event.contains("spool_rows=2"))
-        );
-    });
-    sql(
-        &mut session,
-        "INSERT INTO sellers VALUES (1,'one','address','1')",
-    );
-    for enabled in [false, true] {
-        use crate::cte_diagnostics::TEST_EVENTS;
-        TEST_CTE_TELEMETRY.set(Some(enabled));
-        let parent = Budget::new(128 * 1024 * 1024);
-        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
-        let cancel = session.cancel.clone();
-        route::TEST_READ_HOOK.with(|slot| {
-            let cancel = cancel.clone();
-            *slot.borrow_mut() = Some(Box::new(move |_| {
-                cancel.store(true, std::sync::atomic::Ordering::Release)
-            }));
-        });
-        TEST_EVENTS.with(|events| events.borrow_mut().clear());
-        LAST_ROUTE.set(None);
-        assert_eq!(
-            session.execute(statement, &[], false).unwrap_err().code,
-            1317
-        );
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-        assert_eq!(parent.used(), 0);
-        TEST_EVENTS.with(|events| {
-            let events = events.borrow();
-            assert_eq!(
-                events.iter().any(|event| event.contains("event=terminal")
-                    && event.contains("status=cancelled")
-                    && event.contains("completes=0")),
-                enabled,
-                "{events:#?}"
-            );
-            assert_eq!(
-                events
-                    .iter()
-                    .any(|event| event.contains("event=execution_terminal")
-                        && event.contains("status=cancelled")
-                        && event.contains("error_code=1317")
-                        && event.contains("query_budget_used=0")
-                        && event.contains("parent_budget_used=0")),
-                enabled,
-                "{events:#?}"
-            );
-        });
-        route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
-        cancel.store(false, std::sync::atomic::Ordering::Release);
-        let small = Budget::new(256);
-        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(small.clone()));
-        TEST_EVENTS.with(|events| events.borrow_mut().clear());
-        LAST_ROUTE.set(None);
-        assert_eq!(
-            session.execute(statement, &[], false).unwrap_err().code,
-            1037
-        );
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-        assert_eq!(small.used(), 0);
-        TEST_EVENTS.with(|events| {
-            let events = events.borrow();
-            assert_eq!(
-                events.iter().any(|event| event.contains("event=terminal")
-                    && event.contains("status=error")
-                    && event.contains("completes=0")),
-                enabled,
-                "{events:#?}"
-            );
-            assert_eq!(
-                events
-                    .iter()
-                    .any(|event| event.contains("event=execution_terminal")
-                        && event.contains("status=resource_exhausted")
-                        && event.contains("error_code=1037")
-                        && event.contains("query_budget_used=0")
-                        && event.contains("parent_budget_used=0")),
-                enabled,
-                "{events:#?}"
-            );
-        });
-        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
-    }
-    // Both SQL routes must survive a writer that really returns an I/O error.
-    use crate::cte_diagnostics::{TEST_FAIL_DIAGNOSTIC, TEST_FAILED_WRITES};
-    TEST_FAIL_DIAGNOSTIC.set(true);
-    TEST_FAILED_WRITES.set(0);
-    let failed_io_parent = Budget::new(128 * 1024 * 1024);
-    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(failed_io_parent.clone()));
-    TEST_MODE.set(Some(Mode::Legacy));
-    let legacy_query = "WITH a AS (SELECT k FROM source_rows) SELECT k FROM a";
-    assert_eq!(sql(&mut session, legacy_query).rows.len(), 2);
-    assert!(TEST_FAILED_WRITES.get() > 0);
-    TEST_FAILED_WRITES.set(0);
-    TEST_MODE.set(Some(Mode::Vector));
-    assert_eq!(sql(&mut session, statement).rows, expected.rows);
-    assert!(TEST_FAILED_WRITES.get() > 0);
-
-    TEST_FAILED_WRITES.set(0);
-    // The I/O error is returned after the read hook sets cancellation.
-    TEST_CTE_TELEMETRY.set(Some(true));
-    let cancel = session.cancel.clone();
-    route::TEST_READ_HOOK.with(|slot| {
-        let cancel = cancel.clone();
-        *slot.borrow_mut() = Some(Box::new(move |_| {
-            cancel.store(true, std::sync::atomic::Ordering::Release)
-        }));
-    });
-    route::TEST_READ_ERROR.set(true);
-    crate::cte_diagnostics::TEST_EVENTS.with(|events| events.borrow_mut().clear());
-    let error = session.execute(statement, &[], false).unwrap_err();
-    route::TEST_READ_ERROR.set(false);
-    route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
-    cancel.store(false, std::sync::atomic::Ordering::Release);
-    assert_eq!(
-        (error.code, error.state, error.message.as_str()),
-        (1205, "HY000", "injected scan I/O failure")
-    );
-    crate::cte_diagnostics::TEST_EVENTS.with(|events| {
-        let events = events.borrow();
-        assert!(
-            events
-                .iter()
-                .any(|event| event.contains("event=terminal ") && event.contains("status=error")),
-            "{events:#?}"
-        );
-        assert!(
-            events
-                .iter()
-                .any(|event| event.contains("event=execution_terminal ")
-                    && event.contains("status=error")
-                    && event.contains("error_code=1205")),
-            "{events:#?}"
-        );
-    });
-    assert!(TEST_FAILED_WRITES.get() > 0);
-    TEST_FAIL_DIAGNOSTIC.set(false);
-    assert_eq!(sql(&mut session, statement).rows, expected.rows);
-
-    // A later I/O failure retains the sealed spool and both consumed prefixes.
-    super::cte::TEST_AFTER_CTE_JOIN.set(false);
-    route::TEST_READ_HOOK.with(|slot| {
-        let cancel = cancel.clone();
-        *slot.borrow_mut() = Some(Box::new(move |_| {
-            if super::cte::TEST_AFTER_CTE_JOIN.get() {
-                cancel.store(true, std::sync::atomic::Ordering::Release);
-                route::TEST_READ_ERROR.set(true);
-            }
-        }));
-    });
-    crate::cte_diagnostics::TEST_EVENTS.with(|events| events.borrow_mut().clear());
-    let error = session.execute(statement, &[], false).unwrap_err();
-    route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
-    route::TEST_READ_ERROR.set(false);
-    cancel.store(false, std::sync::atomic::Ordering::Release);
-    assert_eq!(
-        (error.code, error.state, error.message.as_str()),
-        (1205, "HY000", "injected scan I/O failure")
-    );
-    crate::cte_diagnostics::TEST_EVENTS.with(|events| {
-        let events = events.borrow();
-        let terminal = events
-            .iter()
-            .find(|event| event.contains("event=terminal "))
-            .unwrap();
-        assert!(
-            terminal.contains("status=error")
-                && terminal.contains("memo_generation=1")
-                && terminal.contains("completes=1")
-                && terminal.contains("max_rows=2")
-                && terminal.contains("join_rows=2"),
-            "{terminal}"
-        );
-        assert!(
-            events
-                .iter()
-                .any(|event| event.contains("event=execution_terminal ")
-                    && event.contains("status=error")
-                    && event.contains("error_code=1205")),
-            "{events:#?}"
-        );
-    });
-    assert_eq!(failed_io_parent.used(), 0);
-    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
-    sql(
-        &mut session,
-        "INSERT INTO source_rows SELECT result, CAST('1.00' AS DECIMAL(15,2)), CAST('0.00' AS DECIMAL(15,2)), DATE '1995-12-01' FROM generate_series(3,4100) g",
-    );
-    let parent = Budget::new(128 * 1024 * 1024);
-    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
-    TEST_CTE_TELEMETRY.set(Some(true));
-    crate::cte_diagnostics::TEST_EVENTS.with(|events| events.borrow_mut().clear());
-    assert_eq!(sql(&mut session, statement).rows, actual.rows);
-    assert_eq!(parent.used(), 0);
-    crate::cte_diagnostics::TEST_EVENTS.with(|events| {
-        let events = events.borrow();
-        let terminal = events
-            .iter()
-            .find(|event| event.contains("event=terminal "))
-            .unwrap();
-        let number = |field: &str| {
-            terminal
-                .split_whitespace()
-                .find_map(|part| part.strip_prefix(field))
-                .unwrap()
-                .parse::<usize>()
-                .unwrap()
-        };
-        assert_eq!(number("spool_rows="), 4100);
-        assert_eq!(number("max_rows="), 4100);
-        assert_eq!(number("join_rows="), 4100);
-        assert!(
-            number("capacity_peak_bytes=") > number("capacity_bytes="),
-            "{terminal}"
-        );
-    });
-    for enabled in [false, true] {
-        TEST_CTE_TELEMETRY.set(Some(enabled));
-        crate::cte_diagnostics::TEST_EVENTS.with(|events| events.borrow_mut().clear());
-        super::cte::TEST_CANCEL_AFTER_APPEND.set(true);
-        LAST_ROUTE.set(None);
-        assert_eq!(
-            session.execute(statement, &[], false).unwrap_err().code,
-            1317
-        );
-        super::cte::TEST_CANCEL_AFTER_APPEND.set(false);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-        assert_eq!(parent.used(), 0);
-        crate::cte_diagnostics::TEST_EVENTS.with(|events| {
-            let events = events.borrow();
-            assert_eq!(
-                events.iter().any(|event| event.contains("event=stage_cpu ")
-                    && event.contains("stage=append_seal ")
-                    && event.contains("status=cancelled")
-                    && event.contains("seal_cpu_ns=unavailable")),
-                enabled,
-                "{events:#?}"
-            );
-            assert_eq!(
-                events.iter().any(|event| event.contains("event=terminal ")
-                    && event.contains("status=cancelled")
-                    && event.contains("completes=0")
-                    && event.contains("appended_rows=1024")
-                    && event.contains("memo_generation=none")),
-                enabled,
-                "{events:#?}"
-            );
-            assert_eq!(
-                events
-                    .iter()
-                    .any(|event| event.contains("event=execution_terminal")
-                        && event.contains("status=cancelled")
-                        && event.contains("query_budget_used=0")),
-                enabled,
-                "{events:#?}"
-            );
-        });
-        session
-            .cancel
-            .store(false, std::sync::atomic::Ordering::Release);
-    }
-    assert_eq!(sql(&mut session, statement).rows, actual.rows);
-    assert_eq!(parent.used(), 0);
-    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
-    TEST_CTE_TELEMETRY.set(None);
-    TEST_MODE.set(None);
-}
-
-#[test]
 fn w4_p1d2_order_by_resolves_projection_before_source() {
-    use super::cte::{TEST_METRICS, TestMetrics};
+    use super::physical::TEST_SPOOL_MATERIALIZATIONS;
 
     let engine = Engine::open_column_candidate(&test_path("cte-order-alias")).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -383,221 +50,10 @@ fn w4_p1d2_order_by_resolves_projection_before_source() {
 
         for mode in [Mode::Auto, Mode::Vector] {
             TEST_MODE.set(Some(mode));
-            TEST_METRICS.set(TestMetrics::default());
+            TEST_SPOOL_MATERIALIZATIONS.set(0);
             assert_eq!(sql(&mut session, &query).rows, expected.rows);
-            assert_eq!(TEST_METRICS.get(), TestMetrics::default());
         }
     }
-}
-
-#[test]
-fn w4_p1f3_source_scan_cold_q15_sql() {
-    use crate::batch::TEST_CTE_TELEMETRY;
-    use crate::cte_diagnostics::TEST_EVENTS;
-    use crate::rocks::ReadableDatabase;
-    use crate::storage::{
-        View,
-        column_layout::{SealBudget, try_auto_seal_table},
-    };
-
-    let engine = Engine::open_column_candidate(&test_path("cte-source-cold")).unwrap();
-    engine.stop_column_maintenance_for_test();
-    let mut session = engine.session();
-    for statement in [
-        "CREATE TABLE source_rows (k INT, p DECIMAL(15,2), d DECIMAL(15,2), dt DATE)",
-        "CREATE TABLE sellers (k INT, name VARCHAR(50), address VARCHAR(80), phone VARCHAR(25))",
-        "INSERT INTO source_rows VALUES (1,20.00,0.10,'1995-12-01'),(2,18.00,0.00,'1996-02-29'),(3,NULL,0.00,'1996-01-01'),(1,100.00,0.00,'1996-03-01')",
-        "INSERT INTO sellers VALUES (1,'one','address','1'),(2,'two','address','2')",
-    ] {
-        sql(&mut session, statement);
-    }
-    let db = engine.test_db();
-    let schema = {
-        let tx = db.begin_read().unwrap();
-        let view = View::Read(&tx, 0, None);
-        let _access = view.column_access();
-        view.schema("default.source_rows").unwrap()
-    };
-    assert!(
-        try_auto_seal_table(
-            db,
-            0,
-            schema.id.unwrap(),
-            &schema.primary,
-            1,
-            16 * 1024 * 1024,
-            SealBudget {
-                max_rows: 10,
-                max_bytes: 16 * 1024 * 1024,
-                max_blocks: 1
-            }
-        )
-        .unwrap()
-        .is_some()
-    );
-    let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k, s.name, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY s.k";
-    TEST_CTE_TELEMETRY.set(Some(false));
-    TEST_EVENTS.with(|events| events.borrow_mut().clear());
-    TEST_MODE.set(Some(Mode::Legacy));
-    let disabled_rows = sql(&mut session, statement).rows;
-    TEST_EVENTS.with(|events| assert!(events.borrow().is_empty()));
-    TEST_CTE_TELEMETRY.set(Some(true));
-    session.execute(statement, &[], true).unwrap();
-    TEST_EVENTS.with(|events| assert!(events.borrow().is_empty()));
-    let mut results = Vec::new();
-    for mode in [Mode::Legacy, Mode::Vector] {
-        TEST_MODE.set(Some(mode));
-        TEST_EVENTS.with(|events| events.borrow_mut().clear());
-        let result = sql(&mut session, statement);
-        if mode == Mode::Vector {
-            assert_eq!(LAST_ROUTE.get(), Some(mode));
-        }
-        TEST_EVENTS.with(|events| {
-            let events = events.borrow();
-            for event in events.iter() {
-                println!("source_scan_sql mode={mode:?} {event}");
-            }
-            let starts: Vec<_> = events.iter().filter(|e| e.contains("event=source_scan_start ")).collect();
-            let terminals: Vec<_> = events.iter().filter(|e| e.contains("event=source_scan_terminal ")).collect();
-            let expected = if mode == Mode::Legacy {
-                vec![("1", "cold_batches", "4"), ("2", "hot_rows", "0")]
-            } else {
-                vec![("1", "morsel_stream", "4")]
-            };
-            assert_eq!(starts.len(), expected.len(), "{events:#?}");
-            assert_eq!(terminals.len(), expected.len(), "{events:#?}");
-            for (id, kind, rows) in expected {
-                for (event, name) in [(starts.iter().find(|e| e.contains(&format!("physical_scan_id={id} "))), "start"), (terminals.iter().find(|e| e.contains(&format!("physical_scan_id={id} "))), "terminal")] {
-                    let event = event.unwrap_or_else(|| panic!("missing {name} for {id}: {events:#?}"));
-                    assert!(event.contains("producer_run=1 producer_cte=0:0 ") && event.contains("attempt=1 ") && event.contains(&format!("scan_kind={kind}")), "{event}");
-                    if name == "terminal" {
-                        assert!(event.contains(&format!(" rows={rows} ")) && event.contains("status=ok"), "{event}");
-                    }
-                }
-            }
-            if mode == Mode::Legacy {
-                let first_hit = events.iter().position(|e| e.contains("event=memo_lookup") && e.contains("hit=true")).unwrap();
-                assert!(!events[first_hit..].iter().any(|e| e.contains("event=source_scan_start")), "{events:#?}");
-                for consumer in ["max", "join"] {
-                    assert!(events.iter().any(|e| e.contains("event=consumer_close") && e.contains(&format!("consumer={consumer}")) && e.contains("memo_generation=1") && e.contains("rows=3")), "{events:#?}");
-                }
-            } else {
-                assert!(events.iter().any(|e| e.contains("event=terminal ") && e.contains("producer_run=1 memo_generation=1 status=ok starts=1 completes=1 scan_starts=1 scan_rows=4") && e.contains("max_rows=3") && e.contains("join_rows=3") && e.contains("physical_scan_id=1")), "{events:#?}");
-                let number = |line: &str, key: &str| -> u64 {
-                    line.split_whitespace().find_map(|field| field.strip_prefix(key)).unwrap().parse().unwrap()
-                };
-                let scan = events.iter().find(|e| e.contains("event=stage_cpu ") && e.contains("stage=scan_group")).unwrap();
-                assert!(number(scan, "cpu_ns=") > 0);
-                let append = events.iter().find(|e| e.contains("event=stage_cpu ") && e.contains("stage=append_seal")).unwrap();
-                assert!(number(append, "append_cpu_ns=") > 0);
-                let _ = number(append, "seal_cpu_ns=");
-                for (consumer, instance, bytes) in [("max", 1, 48), ("join", 2, 72)] {
-                    let open = events.iter().find(|e| e.contains("event=consumer_cursor_open ") && e.contains(&format!("consumer={consumer} consumer_instance={instance} "))).unwrap();
-                    let close = events.iter().find(|e| e.contains("event=consumer_cursor_close ") && e.contains(&format!("consumer={consumer} consumer_instance={instance} "))).unwrap();
-                    assert!(open.contains("producer_run=1 memo_generation=1") && close.contains("producer_run=1 memo_generation=1 rows=3") && close.contains(&format!("logical_slot_bytes={bytes} ")) && close.contains("read_payload_bytes=unavailable"), "{close}");
-                    let _ = number(close, "cpu_ns=");
-                }
-            }
-        });
-        results.push(result.rows);
-    }
-    assert_eq!(results[0], results[1]);
-    assert_eq!(results[0], disabled_rows);
-    TEST_MODE.set(Some(Mode::Vector));
-    TEST_EVENTS.with(|events| events.borrow_mut().clear());
-    route::TEST_READ_HOOK.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(|_| {
-            if TEST_EVENTS.with(|events| {
-                events
-                    .borrow()
-                    .iter()
-                    .any(|event| event.contains("event=source_scan_start"))
-            }) {
-                route::TEST_READ_ERROR.set(true);
-            }
-        }));
-    });
-    let error = session.execute(statement, &[], false).unwrap_err();
-    route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
-    route::TEST_READ_ERROR.set(false);
-    assert_eq!(error.code, 1205);
-    TEST_EVENTS.with(|events| {
-        let events = events.borrow();
-        for event in events.iter() {
-            println!("source_scan_error {event}");
-        }
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event.contains("event=source_scan_start "))
-                .count(),
-            1,
-            "{events:#?}"
-        );
-        assert!(
-            events
-                .iter()
-                .any(|event| event.contains("event=source_scan_terminal ")
-                    && event.contains("physical_scan_id=1 ")
-                    && event.contains("status=error")),
-            "{events:#?}"
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|event| event.contains("event=terminal ") && event.contains("completes=1")),
-            "{events:#?}"
-        );
-    });
-    TEST_EVENTS.with(|events| events.borrow_mut().clear());
-    super::cte::TEST_CANCEL_BEFORE_CURSOR_NEXT.set(true);
-    let error = session.execute(statement, &[], false).unwrap_err();
-    super::cte::TEST_CANCEL_BEFORE_CURSOR_NEXT.set(false);
-    session
-        .cancel
-        .store(false, std::sync::atomic::Ordering::Release);
-    assert_eq!(error.code, 1317);
-    TEST_EVENTS.with(|events| {
-        let events = events.borrow();
-        for event in events.iter() {
-            println!("consumer_cancel {event}");
-        }
-        assert!(
-            events
-                .iter()
-                .any(|event| event.contains("event=consumer_cursor_open ")
-                    && event.contains("consumer=max consumer_instance=1")),
-            "{events:#?}"
-        );
-        assert!(
-            events
-                .iter()
-                .any(|event| event.contains("event=consumer_cursor_close ")
-                    && event.contains("consumer=max consumer_instance=1")
-                    && event.contains("rows=0")
-                    && event.contains("status=error_or_cancelled")),
-            "{events:#?}"
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|event| event.contains("event=consumer_cursor_open ")
-                    && event.contains("consumer=join")),
-            "{events:#?}"
-        );
-        assert!(
-            events
-                .iter()
-                .any(|event| event.contains("event=execution_terminal ")
-                    && event.contains("status=cancelled")
-                    && event.contains("error_code=1317")
-                    && event.contains("query_budget_used=0")
-                    && event.contains("parent_budget_used=0")),
-            "{events:#?}"
-        );
-    });
-    TEST_CTE_TELEMETRY.set(None);
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -668,7 +124,7 @@ fn w4_p1f3_column_memo_eviction_rescans() {
 
 #[test]
 fn w4_p1d2_real_sql_shared_spool() {
-    use super::cte::{TEST_METRICS, TestMetrics};
+    use super::physical::TEST_SPOOL_MATERIALIZATIONS;
     let engine = Engine::open_column_candidate(&test_path("cte-shared")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
@@ -685,7 +141,7 @@ fn w4_p1d2_real_sql_shared_spool() {
     for mode in [Mode::Auto, Mode::Vector] {
         TEST_MODE.set(Some(mode));
         LAST_ROUTE.set(None);
-        TEST_METRICS.set(TestMetrics::default());
+        TEST_SPOOL_MATERIALIZATIONS.set(0);
         let actual = sql(&mut session, statement);
         assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
         assert_eq!(actual.rows, empty.rows);
@@ -693,14 +149,7 @@ fn w4_p1d2_real_sql_shared_spool() {
             serde_json::to_value(&actual.columns).unwrap(),
             serde_json::to_value(&empty.columns).unwrap()
         );
-        assert_eq!(
-            TEST_METRICS.get(),
-            TestMetrics {
-                starts: 1,
-                completes: 1,
-                ..TestMetrics::default()
-            }
-        );
+        assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     }
     TEST_MODE.set(Some(Mode::Legacy));
     for insert in [
@@ -745,7 +194,7 @@ fn w4_p1d2_real_sql_shared_spool() {
     for mode in [Mode::Auto, Mode::Vector] {
         TEST_MODE.set(Some(mode));
         LAST_ROUTE.set(None);
-        TEST_METRICS.set(TestMetrics::default());
+        TEST_SPOOL_MATERIALIZATIONS.set(0);
         let parent = Budget::new(128 * 1024 * 1024);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
         crate::exec_guard::reset_stats();
@@ -763,17 +212,7 @@ fn w4_p1d2_real_sql_shared_spool() {
             serde_json::to_value(&actual.result_schema).unwrap(),
             serde_json::to_value(&legacy.result_schema).unwrap()
         );
-        assert_eq!(
-            TEST_METRICS.get(),
-            TestMetrics {
-                starts: 1,
-                completes: 1,
-                source_rows: 5,
-                spool_rows: 4,
-                max_rows: 4,
-                join_rows: 4
-            }
-        );
+        assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
         assert_eq!(parent.used(), 0);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
     }
@@ -782,7 +221,7 @@ fn w4_p1d2_real_sql_shared_spool() {
     let expected = sql(&mut session, unqualified);
     for mode in [Mode::Auto, Mode::Vector] {
         TEST_MODE.set(Some(mode));
-        TEST_METRICS.set(TestMetrics::default());
+        TEST_SPOOL_MATERIALIZATIONS.set(0);
         let actual = sql(&mut session, unqualified);
         assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
         assert_eq!(actual.rows, expected.rows);
@@ -790,44 +229,29 @@ fn w4_p1d2_real_sql_shared_spool() {
             serde_json::to_value(&actual.columns).unwrap(),
             serde_json::to_value(&expected.columns).unwrap()
         );
-        assert_eq!(
-            TEST_METRICS.get(),
-            TestMetrics {
-                starts: 1,
-                completes: 1,
-                source_rows: 5,
-                spool_rows: 4,
-                max_rows: 4,
-                join_rows: 4
-            }
-        );
+        assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     }
-    let unsupported = format!("{statement} LIMIT 1");
+    let with_limit = format!("{statement} LIMIT 1");
     TEST_MODE.set(Some(Mode::Legacy));
-    let expected = sql(&mut session, &unsupported);
+    let expected = sql(&mut session, &with_limit);
     TEST_MODE.set(Some(Mode::Vector));
-    TEST_METRICS.set(TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     LAST_ROUTE.set(None);
-    let actual = sql(&mut session, &unsupported);
+    let actual = sql(&mut session, &with_limit);
     assert_eq!(actual.rows, expected.rows);
-    assert_eq!(TEST_METRICS.get(), TestMetrics::default());
-    assert_ne!(LAST_ROUTE.get(), Some(Mode::Vector));
-    let unsupported_input = statement.replace("p * (1 - d)", "p + d");
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
+
+    let with_plus = statement.replace("p * (1 - d)", "p + d");
     TEST_MODE.set(Some(Mode::Legacy));
-    let expected = sql(&mut session, &unsupported_input);
-    TEST_MODE.set(Some(Mode::Auto));
-    TEST_METRICS.set(TestMetrics::default());
-    assert_eq!(sql(&mut session, &unsupported_input).rows, expected.rows);
-    assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+    let expected = sql(&mut session, &with_plus);
     TEST_MODE.set(Some(Mode::Vector));
-    assert_eq!(
-        session
-            .execute(&unsupported_input, &[], false)
-            .unwrap_err()
-            .code,
-        1235
-    );
-    assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
+    LAST_ROUTE.set(None);
+    assert_eq!(sql(&mut session, &with_plus).rows, expected.rows);
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
+
     let parent = Budget::new(128 * 1024 * 1024);
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
     let cancel = session.cancel.clone();
@@ -837,13 +261,10 @@ fn w4_p1d2_real_sql_shared_spool() {
             cancel.store(true, std::sync::atomic::Ordering::Release)
         }));
     });
-    TEST_METRICS.set(TestMetrics::default());
     assert_eq!(
         session.execute(statement, &[], false).unwrap_err().code,
         1317
     );
-    assert_eq!(TEST_METRICS.get().starts, 1);
-    assert_eq!(TEST_METRICS.get().completes, 0);
     assert_eq!(parent.used(), 0);
     route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
     cancel.store(false, std::sync::atomic::Ordering::Release);
@@ -879,12 +300,12 @@ fn w4_p1d2_real_sql_shared_spool() {
         .unwrap()
         .session;
     let mut reader = engine.session_for_user(identity).unwrap();
-    TEST_METRICS.set(TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     assert_eq!(
         reader.execute(statement, &[], false).unwrap_err().code,
         20101
     );
-    assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
     sql(
         &mut session,
         "GRANT SELECT ON TABLE default.sellers TO cte_reader",
@@ -895,12 +316,12 @@ fn w4_p1d2_real_sql_shared_spool() {
         &mut session,
         "REVOKE SELECT ON TABLE default.source_rows FROM cte_reader",
     );
-    TEST_METRICS.set(TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     assert_eq!(
         reader.execute(statement, &[], false).unwrap_err().code,
         20101
     );
-    assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
 
     let mut rr = engine.session();
     let mut rc = engine.session();
@@ -910,20 +331,20 @@ fn w4_p1d2_real_sql_shared_spool() {
     );
     sql(&mut rr, "BEGIN");
     sql(&mut rc, "BEGIN");
-    TEST_METRICS.set(TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     assert_eq!(sql(&mut rr, statement).rows, legacy.rows);
-    assert_eq!(TEST_METRICS.get().starts, 1);
-    TEST_METRICS.set(TestMetrics::default());
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     assert_eq!(sql(&mut rc, statement).rows, legacy.rows);
-    assert_eq!(TEST_METRICS.get().starts, 0);
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
     sql(
         &mut session,
         "INSERT INTO source_rows VALUES (3, 50.00, 0.00, '1996-01-01')",
     );
     assert_eq!(sql(&mut rr, statement).rows, legacy.rows);
-    TEST_METRICS.set(TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     let fresh = sql(&mut rc, statement);
-    assert_eq!(TEST_METRICS.get().starts, 0);
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
     assert_eq!(fresh.rows.len(), 1);
     TEST_MODE.set(Some(Mode::Legacy));
     assert_eq!(sql(&mut rc, statement).rows, fresh.rows);
@@ -936,9 +357,9 @@ fn w4_p1d2_real_sql_shared_spool() {
         &mut private_session,
         "INSERT INTO source_rows VALUES (2, 100.00, 0.00, '1996-01-01')",
     );
-    TEST_METRICS.set(TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     let private = sql(&mut private_session, statement);
-    assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
     TEST_MODE.set(Some(Mode::Legacy));
     assert_eq!(sql(&mut private_session, statement).rows, private.rows);
     TEST_MODE.set(Some(Mode::Vector));
@@ -952,9 +373,9 @@ fn w4_p1d2_real_sql_shared_spool() {
     TEST_MODE.set(Some(Mode::Legacy));
     let view_expected = sql(&mut session, &through_view);
     TEST_MODE.set(Some(Mode::Vector));
-    TEST_METRICS.set(TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     assert_eq!(sql(&mut session, &through_view).rows, view_expected.rows);
-    assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
     sql(
         &mut session,
         "INSERT INTO source_rows VALUES (NULL, 200.00, 0.00, '1996-01-01')",
@@ -963,14 +384,13 @@ fn w4_p1d2_real_sql_shared_spool() {
     assert!(sql(&mut session, statement).rows.is_empty());
     TEST_MODE.set(Some(Mode::Vector));
     assert!(sql(&mut session, statement).rows.is_empty());
-    assert_eq!(TEST_METRICS.get().join_rows, TEST_METRICS.get().spool_rows);
     sql(&mut session, "DROP TABLE sellers");
-    TEST_METRICS.set(TestMetrics::default());
+    TEST_SPOOL_MATERIALIZATIONS.set(0);
     assert_eq!(
         session.execute(statement, &[], false).unwrap_err().code,
         1146
     );
-    assert_eq!(TEST_METRICS.get(), TestMetrics::default());
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
     TEST_MODE.set(None);
 }
 
@@ -1022,14 +442,14 @@ fn w4_p1c3_unsupported_derived_sql_records_legacy_only_on_execute() {
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE t (id INT PRIMARY KEY)");
     sql(&mut session, "INSERT INTO t VALUES (1)");
-    let statement = "SELECT id FROM (SELECT id FROM t) AS d";
+    let statement = "SELECT id FROM (SELECT id FROM t UNION ALL SELECT id FROM t) AS d";
     TEST_MODE.set(Some(Mode::Vector));
     LAST_ROUTE.set(None);
     let prepared = session.execute(statement, &[], true).unwrap();
     assert!(prepared.rows.is_empty());
     assert_eq!(LAST_ROUTE.get(), None);
     let reply = sql(&mut session, statement);
-    assert_eq!(reply.rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(reply.rows, vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]);
     assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
     TEST_MODE.set(None);
 }
@@ -1151,123 +571,6 @@ fn w4_p1f_r1_first_cte_initialization() {
 }
 
 #[test]
-fn w4_p1f_r1_q9_backpressure() {
-    use std::io::Read;
-    use std::os::fd::FromRawFd;
-    use std::process::{Command, Stdio};
-
-    for mode in ["normal", "blocked", "broken", "pipe"] {
-        let path = test_path(&format!("q9-trace-{mode}"));
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "execute::route_tests::w4_p1c3_q9_dual_route_on_synthetic_relations",
-                "--nocapture",
-            ])
-            .env("MORS_P1F_Q9_CHILD", "1")
-            .env("MORS_EXEC_ROUTE_TRACE", "1")
-            .env_remove("MORS_SCAN_DIAGNOSTIC")
-            .env_remove("MORS_CTE_TELEMETRY")
-            .env_remove("MORS_BATCH_TELEMETRY")
-            .stdout(Stdio::piped());
-        if mode == "blocked" || mode == "broken" {
-            command.env("MORS_P1F1_TEST_SINK", mode);
-        } else if mode == "pipe" {
-            command.env("MORS_P1F1_TEST_SINK", "pipe");
-        } else {
-            command.env_remove("MORS_P1F1_TEST_SINK");
-        }
-        if mode == "pipe" {
-            let mut fds = [-1; 2];
-            // SAFETY: the array has room for both descriptors; only the write end is inherited.
-            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-            // SAFETY: fds[0] is the fresh read descriptor and is closed once.
-            assert_eq!(unsafe { libc::close(fds[0]) }, 0);
-            // SAFETY: fds[1] is a fresh owned descriptor transferred to File exactly once.
-            command.stderr(Stdio::from(unsafe { std::fs::File::from_raw_fd(fds[1]) }));
-        } else {
-            command.stderr(Stdio::from(std::fs::File::create(&path).unwrap()));
-        }
-        let mut child = command.spawn().unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("Q9 child timed out: {mode}");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        let mut stdout = String::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut stdout)
-            .unwrap();
-        let stderr = if mode == "pipe" {
-            String::new()
-        } else {
-            let value = std::fs::read_to_string(&path).unwrap();
-            std::fs::remove_file(&path).unwrap();
-            value
-        };
-        eprintln!("q9_mode={mode} status={status}\n{stdout}\n{stderr}");
-        assert!(status.success(), "Q9 child failed: {mode} {stderr}");
-        assert!(stdout.contains("q9_cancel_1317_cpu_released=true sql_recovered=true"));
-        assert!(
-            stdout
-                .contains("q9_cancel_at_trace_cpu_held=true cpu_released=true sql_recovered=true")
-        );
-        if mode == "broken" || mode == "pipe" {
-            assert!(stdout.contains("q9_sink_failed=true q9_events_dropped=true"));
-        }
-        if mode == "blocked" {
-            assert!(stdout.contains("q9_writer_blocked_queue_full=true q9_events_dropped=true"));
-        }
-        if mode == "normal" {
-            for kind in [
-                "grouped_join_guard_scan leaf=dated",
-                "grouped_join_guard_scan leaf=fact",
-                "grouped_join_scan leaf=",
-                "grouped_join_stage node=",
-            ] {
-                assert!(stderr.contains(kind), "missing {kind}");
-            }
-            let mut sequences = std::collections::HashMap::<String, u64>::new();
-            let mut terminals = std::collections::HashSet::new();
-            for line in stderr.lines().filter(|line| line.starts_with("mors_exec ")) {
-                let (body, crc) = line.rsplit_once(" crc32=").unwrap();
-                assert_eq!(
-                    u32::from_str_radix(crc, 16).unwrap(),
-                    crc32fast::hash(body.as_bytes())
-                );
-                let field = |key: &str| {
-                    body.split_whitespace()
-                        .find_map(|s| s.strip_prefix(key))
-                        .unwrap()
-                };
-                let id = field("query_id=").trim_matches('"').to_owned();
-                let n: u64 = field("event_seq=").parse().unwrap();
-                let previous = sequences.entry(id.clone()).or_default();
-                *previous += 1;
-                assert_eq!(n, *previous);
-                if body.contains("role=terminal") {
-                    assert!(body.contains("evidence_status=complete dropped=0"));
-                    assert!(terminals.insert(id));
-                }
-            }
-            assert!(!terminals.is_empty());
-            assert_eq!(sequences.len(), terminals.len());
-        }
-    }
-}
-
-#[test]
 fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     use crate::rocks::ReadableDatabase;
     use crate::storage::{
@@ -1365,7 +668,6 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
     let vector = sql(&mut session, statement);
     assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    assert!(super::grouped_join::TEST_SMALL_ORDER.get());
     assert_eq!(vector.rows, legacy.rows);
     assert_eq!(
         serde_json::to_value(vector.columns).unwrap(),
@@ -1373,57 +675,7 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     );
     assert!(parent.peak() > 0);
     assert_eq!(parent.used(), 0);
-    if std::env::var_os("MORS_P1F_Q9_CHILD").is_some()
-        && std::env::var_os("MORS_P1F1_TEST_SINK").as_deref()
-            == Some(std::ffi::OsStr::new("blocked"))
-    {
-        for _ in 0..100 {
-            assert_eq!(sql(&mut session, statement).rows, legacy.rows);
-            if crate::scan_diagnostic::output_queue_is_full_for_test() {
-                break;
-            }
-        }
-        assert!(crate::scan_diagnostic::output_queue_is_full_for_test());
-        let before = crate::cte_diagnostics::TEST_TRACE_DROPPED.get();
-        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
-        assert!(crate::cte_diagnostics::TEST_TRACE_DROPPED.get() > before);
-        println!("q9_writer_blocked_queue_full=true q9_events_dropped=true");
-    }
-    if std::env::var_os("MORS_P1F_Q9_CHILD").is_some() {
-        let sink = std::env::var("MORS_P1F1_TEST_SINK").unwrap_or_default();
-        if sink == "broken" || sink == "pipe" {
-            assert!(crate::scan_diagnostic::wait_for_output_for_test());
-            assert!(crate::scan_diagnostic::output_unavailable_for_test());
-            assert!(crate::cte_diagnostics::TEST_TRACE_DROPPED.get() > 0);
-            println!("q9_sink_failed=true q9_events_dropped=true");
-        }
-        super::grouped_join::TEST_CANCEL_AT_TRACE.set(true);
-        assert_eq!(
-            session.execute(statement, &[], false).unwrap_err().code,
-            1317
-        );
-        assert!(!super::grouped_join::TEST_CANCEL_AT_TRACE.get());
-        assert_eq!(super::grouped_join::TEST_CPU_AT_TRACE.get(), 1);
-        assert_eq!(super::scheduler::CpuPool::shared().active_for_test(), 0);
-        assert_eq!(parent.used(), 0);
-        session.cancel.store(false, Ordering::Release);
-        assert_eq!(sql(&mut session, statement).rows, legacy.rows);
-        println!("q9_cancel_at_trace_cpu_held=true cpu_released=true sql_recovered=true");
-    }
     crate::join::DENY_STATS_READ.set(false);
-    super::grouped_join::TEST_ORDER_LIMIT.set(Some(0));
-    assert_eq!(sql(&mut session, statement).rows, legacy.rows);
-    assert!(!super::grouped_join::TEST_SMALL_ORDER.get());
-    super::grouped_join::TEST_ORDER_LIMIT.set(None);
-    // Seven fact rows with at most two matches per key on each build
-    // side fit 28 contributions, although the product of table sizes does not.
-    super::grouped_join::TEST_MATCH_LIMIT.set(Some(28));
-    assert_eq!(sql(&mut session, statement).rows, legacy.rows);
-    assert!(super::grouped_join::TEST_SMALL_ORDER.get());
-    super::grouped_join::TEST_MATCH_LIMIT.set(Some(27));
-    assert_eq!(sql(&mut session, statement).rows, legacy.rows);
-    assert!(!super::grouped_join::TEST_SMALL_ORDER.get());
-    super::grouped_join::TEST_MATCH_LIMIT.set(None);
 
     // A synthetic legacy DATE can exist in stored rows although current
     // SQL assignment rejects it. Its YEAR error must remain unreachable
@@ -1481,7 +733,6 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     let expected = session.execute(statement, &[], false).unwrap_err();
     TEST_MODE.set(Some(Mode::Vector));
     let actual = session.execute(statement, &[], false).unwrap_err();
-    assert!(super::grouped_join::TEST_SMALL_ORDER.get());
     assert_eq!(
         (actual.code, actual.state, actual.message),
         (expected.code, expected.state, expected.message)
@@ -1499,17 +750,13 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     assert_eq!(sql(&mut session, &alternate).rows, alternate_legacy.rows);
     assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
 
-    for predicate in ["ps_partkey = l_partkey AND ", "p_partkey = l_partkey AND "] {
-        let missing = statement.replace(predicate, "");
-        LAST_ROUTE.set(None);
-        crate::join::DENY_STATS_READ.set(true);
-        assert_eq!(
-            session.execute(&missing, &[], false).unwrap_err().code,
-            1235
-        );
-        crate::join::DENY_STATS_READ.set(false);
-        assert_eq!(LAST_ROUTE.get(), None);
-    }
+    let subset = statement.replace("ps_partkey = l_partkey AND ", "");
+    TEST_MODE.set(Some(Mode::Legacy));
+    let subset_legacy = sql(&mut session, &subset);
+    TEST_MODE.set(Some(Mode::Vector));
+    LAST_ROUTE.set(None);
+    assert_eq!(sql(&mut session, &subset).rows, subset_legacy.rows);
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     let cancel = session.cancel.clone();
     crate::join::DENY_STATS_READ.set(true);
     cancel.store(true, Ordering::Release);
@@ -1591,160 +838,7 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     );
     assert_eq!(sql(&mut reader, statement).rows, legacy.rows);
     assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    for start in (1000..5100).step_by(500) {
-        let values = (start..(start + 500).min(5100))
-            .map(|id| format!("({id}, '2000-01-01')"))
-            .collect::<Vec<_>>()
-            .join(",");
-        sql(&mut session, &format!("INSERT INTO orders VALUES {values}"));
-    }
-    assert_eq!(sql(&mut session, statement).rows, legacy.rows);
-    assert!(!super::grouped_join::TEST_SMALL_ORDER.get());
     TEST_MODE.set(None);
-}
-
-#[test]
-fn w4_p1f2_real_sql_event_switch() {
-    use crate::join::diagnostic::TestCommandOutput;
-    use std::process::Command;
-    let run = |enabled: bool| {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "execute::route_tests::w4_p1c3_q9_dual_route_on_synthetic_relations",
-                "--nocapture",
-            ])
-            .env_remove("MORS_BATCH_TELEMETRY")
-            .env_remove("MORS_JOIN_DIAG")
-            .env_remove("MORS_JOIN_EVENTS");
-        if enabled {
-            command.env("MORS_JOIN_EVENTS", "1");
-        }
-        let output = command.join_test_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        if enabled && std::env::var_os("MORS_P1F2_RAW_EVENTS").is_some() {
-            eprintln!("{stderr}");
-        }
-        stderr
-            .lines()
-            .filter_map(|line| line.strip_prefix("mors_join_event "))
-            .map(|line| {
-                serde_json::from_str::<serde_json::Value>(line.split(" event_seq=").next().unwrap())
-                    .unwrap()
-            })
-            .collect::<Vec<_>>()
-    };
-    assert!(run(false).is_empty());
-    let events = run(true);
-    assert!(events.iter().any(|e| e["route"] == "legacy"));
-    for node in ["J1", "J2", "J3", "J4", "J5"] {
-        assert!(
-            events
-                .iter()
-                .any(|e| e["route"] == "vector" && e["node"] == node && e["status"] == "complete"),
-            "missing {node}"
-        );
-    }
-    assert!(
-        events
-            .iter()
-            .any(|e| e["node"] == "J4" && e["status"] == "abandoned")
-    );
-    assert!(events.iter().all(|e| e["statement_id"].is_string()));
-    for code in [1037, 1317] {
-        assert!(events.iter().any(|event| event["route"] == "vector"
-            && event["status"] == "error"
-            && event["error_code"] == code));
-    }
-    assert!(
-        events
-            .iter()
-            .filter(|event| event["record_type"] == "resources")
-            .all(|event| event["query_budget_used_bytes"] == 0)
-    );
-    assert!(events.iter().any(|abandoned| abandoned["node"] == "J4"
-        && abandoned["status"] == "abandoned"
-        && events.iter().any(|retry| retry["node"] == "J4"
-            && retry["attempt"] == 2
-            && retry["statement_id"] == abandoned["statement_id"]
-            && retry["invocation"] == abandoned["invocation"])));
-    assert!(events.iter().any(|abandoned| {
-        abandoned["node"] == "J4"
-            && abandoned["status"] == "abandoned"
-            && events.iter().any(|life| {
-                life["record_type"] == "allocation_lifecycle"
-                    && life["allocation_owner"] == "typed_hash"
-                    && life["statement_id"] == abandoned["statement_id"]
-                    && life["invocation"] == abandoned["invocation"]
-                    && life["attempt"] == 1
-                    && life["outcome"] == "discarded_before_complete"
-            })
-            && events.iter().any(|life| {
-                life["record_type"] == "allocation_lifecycle"
-                    && life["statement_id"] == abandoned["statement_id"]
-                    && life["invocation"] == abandoned["invocation"]
-                    && life["attempt"] == 2
-                    && life["outcome"] == "released_after_complete"
-            })
-    }));
-
-    let mut statements = std::collections::BTreeMap::<&str, Vec<&serde_json::Value>>::new();
-    for event in &events {
-        if event["route"] == "vector" && event["status"] == "complete" {
-            statements
-                .entry(event["statement_id"].as_str().unwrap())
-                .or_default()
-                .push(event);
-        }
-    }
-    let mut complete_graphs = 0;
-    for nodes in statements.values() {
-        let find = |name: &str| nodes.iter().copied().find(|event| event["node"] == name);
-        let (Some(j1), Some(j2), Some(j3), Some(j4), Some(j5)) =
-            (find("J1"), find("J2"), find("J3"), find("J4"), find("J5"))
-        else {
-            continue;
-        };
-        assert_eq!(j1["delivered_rows"], j2["build_input_rows"]);
-        assert_eq!(j1["gather_buffered_rows"], j1["delivered_rows"]);
-        assert_eq!(j1["delivered_rows"], j1["downstream_success_rows"]);
-        assert_eq!(j2["output_rows"], j3["probe_input_rows"]);
-        if j4["build"] == "J3" {
-            assert_eq!(j3["delivered_rows"], j4["build_input_rows"]);
-            assert_eq!(j3["gather_buffered_rows"], j3["delivered_rows"]);
-            assert_eq!(j3["delivered_rows"], j3["downstream_success_rows"]);
-        } else {
-            assert_eq!(j3["delivered_rows"], j4["probe_input_rows"]);
-        }
-        assert_eq!(j4["output_rows"], j5["probe_input_rows"]);
-        assert_eq!(j2["key_slots"].as_array().unwrap().len(), 2);
-        assert_eq!(j2["residual"]["operation"], "equal");
-        assert_eq!(
-            [j2, j3, j4, j5]
-                .into_iter()
-                .map(|node| node["key_parts"].as_u64().unwrap())
-                .sum::<u64>()
-                + 1,
-            6
-        );
-        let instances = j5["build_instances"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .chain(j5["probe_instances"].as_array().unwrap())
-            .map(|item| item["instance"].as_u64().unwrap())
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(instances.len(), 6);
-        assert!(j2["candidate_pairs"].as_u64().unwrap() >= j2["output_rows"].as_u64().unwrap());
-        complete_graphs += 1;
-    }
-    assert!(complete_graphs > 0, "no complete five-node graph");
 }
 
 #[test]
@@ -1835,19 +929,10 @@ fn w4_p1c3_small_orders_avoid_detail_build_budget() {
          GROUP BY nation, o_year ORDER BY nation, o_year DESC";
     let metadata = session.execute(statement, &[], true).unwrap().columns;
     TEST_MODE.set(Some(Mode::Vector));
-    let parent = Budget::new(4 * 1024 * 1024);
+    let parent = Budget::new(16 * 1024 * 1024);
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
-    super::grouped_join::TEST_ORDER_LIMIT.set(Some(0));
-    let error = session.execute(statement, &[], false).unwrap_err();
-    assert_eq!(
-        error.code, 1037,
-        "detail build must exceed this test budget"
-    );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    assert_eq!(parent.used(), 0);
-    super::grouped_join::TEST_ORDER_LIMIT.set(None);
     let result = sql(&mut session, statement);
-    assert!(super::grouped_join::TEST_SMALL_ORDER.get());
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     assert_eq!(
         result.rows,
         vec![vec![

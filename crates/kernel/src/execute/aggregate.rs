@@ -7,11 +7,16 @@ use crate::batch::{
 use crate::batch::{ChunkVector, SelectionVector};
 use crate::types::{Cell, Error, Kind, Result, bad};
 
+const MAX_DECIMAL128_COEF: i128 = 99_999_999_999_999_999_999_999_999_999_999_999_999_i128;
+
 pub(super) struct DecimalSum {
     input_kind: Kind,
     value: Cell,
+    fixed_acc: Option<i128>,
+    fixed_scale: Option<usize>,
     prefix: Option<crate::decimal::DecimalPrefix>,
     partial: bool,
+    scratch_checked: bool,
     // The reservation follows the output value when finish transfers ownership.
     reservation: Reservation,
     budget: Budget,
@@ -49,11 +54,24 @@ impl DecimalSum {
             Kind::Decimal(p, s) if (1..=65).contains(&p) && s <= p => {}
             _ => return Err(bad("invalid DECIMAL SUM type")),
         }
+        let fixed_scale = if let Kind::Decimal(p, scale) = input_kind
+            && (1..=38).contains(&p)
+            && matches!(
+                crate::aggregate::decimal_sum_result(&input_kind),
+                Kind::Decimal(38, out_scale) if out_scale == scale
+            ) {
+            Some(scale)
+        } else {
+            None
+        };
         Ok(Self {
             input_kind,
             value: Cell::Null,
+            fixed_acc: None,
+            fixed_scale,
             prefix: None,
             partial: false,
+            scratch_checked: false,
             reservation: budget.reserve(512)?,
             budget: budget.clone(),
         })
@@ -64,7 +82,20 @@ impl DecimalSum {
     pub(super) fn new_partial(input_kind: Kind, budget: &Budget) -> Result<Self> {
         let mut result = Self::new(input_kind, budget)?;
         result.partial = true;
+        result.fixed_scale = None;
         Ok(result)
+    }
+
+    fn flush_fixed(&mut self) {
+        if let (Some(coef), Some(scale)) = (self.fixed_acc.take(), self.fixed_scale.take()) {
+            self.value = crate::decimal::FixedDecimal {
+                coefficient: coef,
+                scale,
+            }
+            .into_cell();
+        } else {
+            self.fixed_scale = None;
+        }
     }
 
     #[cfg(test)]
@@ -99,13 +130,41 @@ impl DecimalSum {
             BatchValue::Cell(Cell::Decimal(s)) => text_len(s)?,
             _ => return Err(bad("invalid DECIMAL aggregate input")),
         };
-        // The scalar exact owner allocates transient coefficients and strings.
-        // Reserve before materializing the one input and release after the call.
         let bytes = input_len
             .checked_mul(16)
             .and_then(|n| n.checked_add(8192))
             .ok_or_else(|| Error::resource("DECIMAL SUM scratch overflow"))?;
-        let _scratch = self.budget.reserve(bytes)?;
+        if !self.scratch_checked {
+            let _scratch = self.budget.reserve(bytes)?;
+            self.scratch_checked = true;
+        } else if self.budget.available() < bytes {
+            return Err(Error::resource("execution memory budget exceeded"));
+        }
+        if let Some(target_scale) = self.fixed_scale
+            && self.value == Cell::Null
+        {
+            let fixed = match value {
+                BatchValue::Decimal(v) => Some(v),
+                BatchValue::DecimalText(s) => crate::decimal::FixedDecimal::parse(s),
+                BatchValue::Cell(Cell::Decimal(s)) => crate::decimal::FixedDecimal::parse(s),
+                _ => None,
+            };
+            if let Some(d) = fixed
+                && d.scale <= target_scale
+                && let Some(factor) = u32::try_from(target_scale - d.scale)
+                    .ok()
+                    .and_then(|exp| 10i128.checked_pow(exp))
+                && let Some(scaled) = d.coefficient.checked_mul(factor)
+                && let Some(next) = self.fixed_acc.unwrap_or(0).checked_add(scaled)
+                && next
+                    .checked_abs()
+                    .is_some_and(|abs| abs <= MAX_DECIMAL128_COEF)
+            {
+                self.fixed_acc = Some(next);
+                return Ok(());
+            }
+            self.flush_fixed();
+        }
         let input = value.into_cell();
         if self.partial {
             let Cell::Decimal(text) = input else {
@@ -154,6 +213,7 @@ impl DecimalSum {
         if self.partial {
             return Err(Error::unsupported("cannot merge into an unguarded partial"));
         }
+        self.flush_fixed();
         let Some(prefix) = &partial.prefix else {
             return Ok(());
         };
@@ -195,10 +255,11 @@ impl DecimalSum {
         }
     }
 
-    pub(super) fn finish(self) -> Result<TypedScalar> {
+    pub(super) fn finish(mut self) -> Result<TypedScalar> {
         if self.partial {
             return Err(Error::unsupported("unguarded partial cannot be finished"));
         }
+        self.flush_fixed();
         let kind = crate::aggregate::decimal_sum_result(&self.input_kind);
         Ok(TypedScalar::new(kind, self.value)?.with_reservation(self.reservation))
     }

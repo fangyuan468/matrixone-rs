@@ -84,6 +84,7 @@ fn compile(pattern: &str, escape: char) -> Result<Regex> {
 }
 
 /// Fixed substring matching using the scalar LIKE parser and work limit.
+#[cfg(test)]
 pub(crate) struct LikeProgram<'a> {
     pattern: &'a str,
     escape: char,
@@ -91,15 +92,8 @@ pub(crate) struct LikeProgram<'a> {
     literal: Option<(String, crate::batch::lease::Reservation)>,
 }
 
+#[cfg(test)]
 impl<'a> LikeProgram<'a> {
-    pub(crate) fn can_push_down(pattern: &str, max_chars: usize) -> bool {
-        // Keep even worst-case regex compilation and UTF-8 search within
-        // the scalar limits before evaluating a row ahead of its JOIN.
-        pattern.len() <= 128
-            && max_chars.saturating_mul(4).saturating_mul(pattern.len()) <= MAX_WORK
-            && Self::fixed_substring(pattern, '\\')
-    }
-
     fn fixed_substring(pattern: &str, escape: char) -> bool {
         if pattern.len() > MAX_PATTERN {
             // The scalar path reports the limit only if a non-NULL row is evaluated.

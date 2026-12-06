@@ -15,12 +15,22 @@ use crate::types::{Error, Kind, Result, bad, check_cancel};
 const NONE: u32 = u32::MAX;
 const MAX_CHAIN: usize = 4096;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyDomain {
+    Signed,
+    Unsigned,
+    MixedInt,
+    Decimal,
+    Text,
+    Date,
+}
+
 struct KeyPart {
     build: SlotId,
     probe: SlotId,
     build_unsigned: bool,
     probe_unsigned: bool,
-    domain: ComparisonKey,
+    domain: KeyDomain,
 }
 
 pub(super) struct KeyLayout(Vec<KeyPart>);
@@ -29,13 +39,31 @@ impl KeyLayout {
     pub(super) fn key_count(&self) -> usize {
         self.0.len()
     }
+    pub(super) fn is_int_part(&self, part_index: usize) -> bool {
+        matches!(
+            self.0.get(part_index).map(|part| part.domain),
+            Some(KeyDomain::Signed | KeyDomain::Unsigned | KeyDomain::MixedInt)
+        )
+    }
+    fn fixed_width(&self) -> Option<usize> {
+        let mut total = 0usize;
+        for part in &self.0 {
+            let part_bytes = match part.domain {
+                KeyDomain::Signed | KeyDomain::Unsigned | KeyDomain::MixedInt => 16,
+                KeyDomain::Date => 4,
+                KeyDomain::Decimal | KeyDomain::Text => return None,
+            };
+            total = total.checked_add(part_bytes)?;
+        }
+        Some(total)
+    }
     pub(super) fn build_key_value(
         &self,
         chunk: &DataChunk,
         row: usize,
         part_index: usize,
     ) -> Result<Option<i128>> {
-        self.value(chunk, row, &self.0[part_index], true)
+        self.int_value(chunk, row, &self.0[part_index], true)
     }
     pub(super) fn bind(parts: &[(SlotId, Kind, SlotId, Kind)]) -> Result<Self> {
         if parts.is_empty() {
@@ -43,11 +71,27 @@ impl KeyLayout {
         }
         let mut keys = Vec::with_capacity(parts.len());
         for (build, left, probe, right) in parts {
-            if !left.is_integer() || !right.is_integer() {
-                return Err(Error::unsupported("fixed join requires integer keys"));
-            }
-            let domain = ComparisonKey::bind(left, right)
-                .ok_or_else(|| Error::unsupported("unsupported join comparison"))?;
+            let domain = if left.is_integer() && right.is_integer() {
+                match ComparisonKey::bind(left, right)
+                    .ok_or_else(|| Error::unsupported("unsupported join comparison"))?
+                {
+                    ComparisonKey::Signed => KeyDomain::Signed,
+                    ComparisonKey::Unsigned => KeyDomain::Unsigned,
+                    ComparisonKey::ExactNumeric => KeyDomain::MixedInt,
+                }
+            } else if (left.is_integer() || matches!(left, Kind::Decimal(..)))
+                && (right.is_integer() || matches!(right, Kind::Decimal(..)))
+            {
+                let _ = ComparisonKey::bind(left, right)
+                    .ok_or_else(|| Error::unsupported("unsupported join comparison"))?;
+                KeyDomain::Decimal
+            } else if left.is_text() && right.is_text() {
+                KeyDomain::Text
+            } else if matches!((left, right), (Kind::Date, Kind::Date)) {
+                KeyDomain::Date
+            } else {
+                return Err(Error::unsupported("unsupported join key types"));
+            };
             keys.push(KeyPart {
                 build: *build,
                 probe: *probe,
@@ -59,7 +103,7 @@ impl KeyLayout {
         Ok(Self(keys))
     }
 
-    fn value(
+    fn int_value(
         &self,
         chunk: &DataChunk,
         row: usize,
@@ -74,16 +118,133 @@ impl KeyLayout {
         let value = chunk.value(slot, row)?;
         match (&part.domain, value, unsigned) {
             (_, BatchValue::Null, _) => Ok(None),
-            (ComparisonKey::Signed | ComparisonKey::ExactNumeric, BatchValue::Int(v), false) => {
-                Ok(Some(i128::from(v)))
-            }
-            (ComparisonKey::Unsigned | ComparisonKey::ExactNumeric, BatchValue::UInt(v), true) => {
-                Ok(Some(i128::from(v)))
-            }
+            (
+                KeyDomain::Signed | KeyDomain::MixedInt | KeyDomain::Decimal,
+                BatchValue::Int(v),
+                false,
+            ) => Ok(Some(i128::from(v))),
+            (
+                KeyDomain::Unsigned | KeyDomain::MixedInt | KeyDomain::Decimal,
+                BatchValue::UInt(v),
+                true,
+            ) => Ok(Some(i128::from(v))),
             _ => Err(Error::unsupported(
                 "value outside bound join comparison domain",
             )),
         }
+    }
+
+    fn encode_part(
+        &self,
+        chunk: &DataChunk,
+        row: usize,
+        part: &KeyPart,
+        build: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        let (slot, unsigned) = if build {
+            (part.build, part.build_unsigned)
+        } else {
+            (part.probe, part.probe_unsigned)
+        };
+        let value = chunk.value(slot, row)?;
+        if matches!(value, BatchValue::Null) {
+            return Ok(false);
+        }
+        match part.domain {
+            KeyDomain::Signed | KeyDomain::Unsigned | KeyDomain::MixedInt => {
+                let Some(v) = self.int_value(chunk, row, part, build)? else {
+                    return Ok(false);
+                };
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            KeyDomain::Decimal => {
+                let normalized = match value {
+                    BatchValue::Int(v) if !unsigned => Some(FixedDecimal {
+                        coefficient: i128::from(v),
+                        scale: 0,
+                    }),
+                    BatchValue::UInt(v) if unsigned => Some(FixedDecimal {
+                        coefficient: i128::from(v),
+                        scale: 0,
+                    }),
+                    BatchValue::Decimal(d) => Some(d),
+                    BatchValue::DecimalText(s) => FixedDecimal::parse(s),
+                    _ => {
+                        return Err(Error::unsupported(
+                            "value outside bound join comparison domain",
+                        ));
+                    }
+                };
+                if let Some(mut d) = normalized {
+                    while d.scale > 0 && d.coefficient % 10 == 0 {
+                        d.coefficient /= 10;
+                        d.scale -= 1;
+                    }
+                    if d.coefficient == 0 {
+                        d.scale = 0;
+                    }
+                    let scale = u16::try_from(d.scale)
+                        .map_err(|_| Error::resource("join decimal key scale overflow"))?;
+                    out.push(1);
+                    out.extend_from_slice(&d.coefficient.to_le_bytes());
+                    out.extend_from_slice(&scale.to_le_bytes());
+                } else if let BatchValue::DecimalText(s) = value {
+                    let trimmed = s.trim();
+                    let len = u32::try_from(trimmed.len())
+                        .map_err(|_| Error::resource("join key length overflow"))?;
+                    out.push(2);
+                    out.extend_from_slice(&len.to_le_bytes());
+                    out.extend_from_slice(trimmed.as_bytes());
+                } else {
+                    unreachable!();
+                }
+            }
+            KeyDomain::Text => {
+                let s = match value {
+                    BatchValue::Text(s) => s,
+                    _ => {
+                        return Err(Error::unsupported(
+                            "value outside bound join comparison domain",
+                        ));
+                    }
+                };
+                let len = u32::try_from(s.len())
+                    .map_err(|_| Error::resource("join key length overflow"))?;
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+            KeyDomain::Date => {
+                let days = match value {
+                    BatchValue::DateDays(days) => days,
+                    BatchValue::Date(s) => crate::batch::canonical_date_days(s)
+                        .ok_or_else(|| Error::unsupported("invalid date value in join key"))?,
+                    _ => {
+                        return Err(Error::unsupported(
+                            "value outside bound join comparison domain",
+                        ));
+                    }
+                };
+                out.extend_from_slice(&days.to_le_bytes());
+            }
+        }
+        Ok(true)
+    }
+
+    fn encode_row_into(
+        &self,
+        chunk: &DataChunk,
+        row: usize,
+        build: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        out.clear();
+        for part in &self.0 {
+            if !self.encode_part(chunk, row, part, build, out)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -140,6 +301,7 @@ struct Entry {
     payload_end: u32,
 }
 
+#[cfg(test)]
 #[derive(Default, Clone, Copy)]
 pub(super) struct BuildMetrics {
     pub(super) retained_rows: usize,
@@ -160,17 +322,18 @@ pub(super) struct CompactHashTable<'a> {
     projected: &'a [SlotId],
     budget: Budget,
     hash: ahash::RandomState,
+    fixed_key_width: Option<usize>,
     keys: Buffer<u8>,
+    var_key_ends: Buffer<u32>,
     entries: Buffer<Entry>,
     buckets: Buffer<u32>,
     payload: Buffer<u8>,
     rows: usize,
+    #[cfg(test)]
     max_matches: usize,
     payload_len: usize,
     peak: usize,
     state: BuildState,
-    lifecycle: Option<crate::join::diagnostic::Lifecycle>,
-    diagnostic: Option<crate::join::diagnostic::Event>,
     #[cfg(test)]
     force_collision: bool,
 }
@@ -187,17 +350,18 @@ impl<'a> CompactHashTable<'a> {
             projected,
             budget: budget.clone(),
             hash,
+            fixed_key_width: layout.fixed_width(),
             keys: Buffer::empty(budget)?,
+            var_key_ends: Buffer::empty(budget)?,
             entries: Buffer::empty(budget)?,
             buckets: Buffer::empty(budget)?,
             payload: Buffer::empty(budget)?,
             rows: 0,
+            #[cfg(test)]
             max_matches: 0,
             payload_len: 0,
             peak: 0,
             state: BuildState::Building,
-            lifecycle: None,
-            diagnostic: None,
             #[cfg(test)]
             force_collision: false,
         })
@@ -215,12 +379,8 @@ impl<'a> CompactHashTable<'a> {
         keys_out: &mut Vec<u8>,
         payload_out: &mut Vec<u8>,
     ) -> Result<bool> {
-        keys_out.clear();
-        for part in &self.layout.0 {
-            let Some(v) = self.layout.value(chunk, row, part, true)? else {
-                return Ok(false);
-            };
-            keys_out.extend_from_slice(&v.to_le_bytes());
+        if !self.layout.encode_row_into(chunk, row, true, keys_out)? {
+            return Ok(false);
         }
         payload_out.clear();
         let mut total = 0usize;
@@ -242,24 +402,16 @@ impl<'a> CompactHashTable<'a> {
         row: usize,
         keys_out: &mut Vec<u8>,
     ) -> Result<bool> {
-        keys_out.clear();
-        for part in &self.layout.0 {
-            let Some(v) = self.layout.value(chunk, row, part, false)? else {
-                return Ok(false);
-            };
-            keys_out.extend_from_slice(&v.to_le_bytes());
-        }
-        Ok(true)
+        self.layout.encode_row_into(chunk, row, false, keys_out)
     }
     pub(super) fn for_each_raw_row(
         &self,
         cancel: &AtomicBool,
         mut visit: impl FnMut(&[u8], &[u8]) -> Result<()>,
     ) -> Result<()> {
-        let width = self.layout.0.len() * 16;
         for index in 0..self.rows {
             check_cancel(cancel)?;
-            let key_start = index * width;
+            let (key_start, key_end) = self.key_range(index);
             let payload_start = if index == 0 {
                 0
             } else {
@@ -267,7 +419,7 @@ impl<'a> CompactHashTable<'a> {
             };
             let payload_end = self.entries.data[index].payload_end as usize;
             visit(
-                &self.keys.data[key_start..key_start + width],
+                &self.keys.data[key_start..key_end],
                 &self.payload.data[payload_start..payload_end],
             )?;
         }
@@ -282,29 +434,12 @@ impl<'a> CompactHashTable<'a> {
         if self.state != BuildState::Building {
             return Err(bad("join build is not open"));
         }
-        let width = self
-            .layout
-            .0
-            .len()
-            .checked_mul(16)
-            .ok_or_else(|| Error::resource("join key width overflow"))?;
-        if keys.len() != width {
-            return Err(bad("invalid spilled join key width"));
-        }
-        let mut h = self.hash.build_hasher();
-        for chunk in keys.chunks_exact(16) {
-            h.write(chunk);
-        }
-        #[cfg(test)]
-        let hash = if self.force_collision { 0 } else { h.finish() };
-        #[cfg(not(test))]
-        let hash = h.finish();
+        let hash = self.hash_encoded(keys);
 
         let prev_state = self.state;
         self.state = BuildState::Failed;
         self.insert_encoded_entry(
             hash,
-            width,
             keys,
             payload.len(),
             |dst| {
@@ -317,91 +452,58 @@ impl<'a> CompactHashTable<'a> {
         Ok(())
     }
     fn allocated(&self) -> usize {
-        self.keys.bytes() + self.entries.bytes() + self.buckets.bytes() + self.payload.bytes()
+        self.keys.bytes()
+            + self.var_key_ends.bytes()
+            + self.entries.bytes()
+            + self.buckets.bytes()
+            + self.payload.bytes()
     }
+    fn key_range(&self, index: usize) -> (usize, usize) {
+        if let Some(width) = self.fixed_key_width {
+            let start = index * width;
+            (start, start + width)
+        } else {
+            let start = if index == 0 {
+                0
+            } else {
+                self.var_key_ends.data[index - 1] as usize
+            };
+            let end = self.var_key_ends.data[index] as usize;
+            (start, end)
+        }
+    }
+    fn key_bytes_len(&self) -> usize {
+        if self.rows == 0 {
+            0
+        } else if let Some(width) = self.fixed_key_width {
+            self.rows * width
+        } else {
+            self.var_key_ends.data[self.rows - 1] as usize
+        }
+    }
+    #[cfg(test)]
     pub(super) fn metrics(&self) -> BuildMetrics {
         BuildMetrics {
             retained_rows: self.rows,
-            encoded_bytes: self.rows * self.layout.0.len() * 16 + self.payload_len,
+            encoded_bytes: self.key_bytes_len() + self.payload_len,
             allocated_bytes: self.allocated(),
             peak_bytes: self.peak,
         }
     }
 
-    pub(super) fn observe(
-        &mut self,
-        node: &str,
-        attempt: usize,
-        build: &str,
-        probe: &str,
-        records: Option<&crate::join::diagnostic::Records>,
-    ) {
-        if crate::join::diagnostic::enabled() {
-            let mut event = crate::join::diagnostic::Event::new("vector", node.into(), attempt);
-            event.defer(records);
-            event.set("build", build);
-            event.set("probe", probe);
-            event.set("key_parts", self.layout.0.len());
-            event.set(
-                "key_slots",
-                serde_json::json!(
-                    self.layout
-                        .0
-                        .iter()
-                        .map(|part| (part.build.0, part.probe.0))
-                        .collect::<Vec<_>>()
-                ),
-            );
-            for name in [
-                "build_input_rows",
-                "build_null_keys",
-                "probe_input_rows",
-                "probe_null_keys",
-                "candidate_pairs",
-                "output_rows",
-                "delivered_rows",
-                "downstream_success_rows",
-            ] {
-                event.set(name, 0usize);
-            }
-            event.set("spill_read_bytes", 0usize);
-            event.set("spill_write_bytes", 0usize);
-            self.lifecycle =
-                crate::join::diagnostic::Lifecycle::new(Some(&event), "typed_hash", None);
-            self.diagnostic = Some(event);
-        }
-    }
-
-    pub(super) fn set_invocation(&mut self, invocation: u64) {
-        if let Some(event) = &self.diagnostic {
-            event.set("invocation", invocation);
-        }
-        if let Some(lifecycle) = &mut self.lifecycle {
-            lifecycle.set_invocation(invocation);
-        }
-    }
-
-    pub(super) fn observation(&self) -> Option<&crate::join::diagnostic::Event> {
-        self.diagnostic.as_ref()
-    }
-
+    #[cfg(test)]
     pub(super) fn max_matches(&self) -> usize {
         self.max_matches
     }
 
-    fn hash_row(&self, chunk: &DataChunk, row: usize, build: bool) -> Result<Option<u64>> {
+    fn hash_encoded(&self, keys: &[u8]) -> u64 {
         let mut h = self.hash.build_hasher();
-        for part in &self.layout.0 {
-            let Some(v) = self.layout.value(chunk, row, part, build)? else {
-                return Ok(None);
-            };
-            h.write(&v.to_le_bytes());
-        }
+        h.write(keys);
         #[cfg(test)]
         if self.force_collision {
-            return Ok(Some(0));
+            return 0;
         }
-        Ok(Some(h.finish()))
+        h.finish()
     }
     pub(super) fn build(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
         if self.state != BuildState::Building {
@@ -418,48 +520,22 @@ impl<'a> CompactHashTable<'a> {
             return Err(bad("join build is not open"));
         }
         self.state = BuildState::Ready;
-        if let Some(lifecycle) = &mut self.lifecycle {
-            lifecycle.complete();
-        }
         Ok(())
     }
     fn build_inner(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
         if !chunk.budget().same_as(&self.budget) {
             return Err(bad("join budget mismatch"));
         }
-        let width = self
-            .layout
-            .0
-            .len()
-            .checked_mul(16)
-            .ok_or_else(|| Error::resource("join key width overflow"))?;
+        let mut key_buf = Vec::new();
         for row in 0..chunk.selected().len() {
             check_cancel(cancel)?;
-            if let Some(event) = &self.diagnostic {
-                event.add("build_input_rows", 1);
-            }
-            let Some(hash) = self.hash_row(chunk, row, true)? else {
-                if let Some(event) = &self.diagnostic {
-                    event.add("build_null_keys", 1);
-                }
+            if !self
+                .layout
+                .encode_row_into(chunk, row, true, &mut key_buf)?
+            {
                 continue;
-            };
-            let mut scratch_keys = [0u8; 64];
-            let mut heap_keys;
-            let key_slice: &mut [u8] = if width <= scratch_keys.len() {
-                &mut scratch_keys[..width]
-            } else {
-                heap_keys = vec![0u8; width];
-                &mut heap_keys
-            };
-            for (i, part) in self.layout.0.iter().enumerate() {
-                let v = self
-                    .layout
-                    .value(chunk, row, part, true)?
-                    .ok_or_else(|| bad("join key changed"))?;
-                let start = i * 16;
-                key_slice[start..start + 16].copy_from_slice(&v.to_le_bytes());
             }
+            let hash = self.hash_encoded(&key_buf);
             let mut payload_size = 0usize;
             for slot in self.projected {
                 payload_size = payload_size
@@ -469,8 +545,7 @@ impl<'a> CompactHashTable<'a> {
             let projected = self.projected;
             self.insert_encoded_entry(
                 hash,
-                width,
-                key_slice,
+                &key_buf,
                 payload_size,
                 |dst| {
                     let mut pos = 0usize;
@@ -487,7 +562,6 @@ impl<'a> CompactHashTable<'a> {
     fn insert_encoded_entry(
         &mut self,
         hash: u64,
-        width: usize,
         key_bytes: &[u8],
         payload_size: usize,
         write_payload_dst: impl FnOnce(&mut [u8]) -> Result<()>,
@@ -497,8 +571,10 @@ impl<'a> CompactHashTable<'a> {
             .ok()
             .filter(|&index| index != NONE)
             .ok_or_else(|| Error::resource("join row index overflow"))?;
-        let key_end = (self.rows + 1)
-            .checked_mul(width)
+        let key_start = self.key_bytes_len();
+        let key_end = key_start
+            .checked_add(key_bytes.len())
+            .and_then(|end| u32::try_from(end).ok())
             .ok_or_else(|| Error::resource("join key overflow"))?;
         let payload_end = self
             .payload_len
@@ -507,12 +583,22 @@ impl<'a> CompactHashTable<'a> {
             .ok_or_else(|| Error::resource("join payload overflow"))?;
         // Grow the payload before the fixed arrays. For wide projections
         // this releases the largest old allocation before the other copies.
+        if let Some(width) = self.fixed_key_width
+            && key_bytes.len() != width
+        {
+            return Err(bad("join fixed key width mismatch"));
+        }
         let retained = self.allocated();
         self.payload
             .grow(payload_end as usize, &self.budget, retained, &mut self.peak)?;
         let retained = self.allocated();
         self.keys
-            .grow(key_end, &self.budget, retained, &mut self.peak)?;
+            .grow(key_end as usize, &self.budget, retained, &mut self.peak)?;
+        if self.fixed_key_width.is_none() {
+            let retained = self.allocated();
+            self.var_key_ends
+                .grow(self.rows + 1, &self.budget, retained, &mut self.peak)?;
+        }
         let retained = self.allocated();
         self.entries
             .grow(self.rows + 1, &self.budget, retained, &mut self.peak)?;
@@ -535,10 +621,10 @@ impl<'a> CompactHashTable<'a> {
             }
         }
         let bucket = hash as usize % self.buckets.data.len();
-        let key_start = self.rows * width;
-        self.keys.data[key_start..key_end].copy_from_slice(key_bytes);
+        self.keys.data[key_start..key_end as usize].copy_from_slice(key_bytes);
         let mut cursor = self.buckets.data[bucket];
         let mut chain = 0;
+        #[cfg(test)]
         let mut matches = 1;
         while cursor != NONE {
             check_cancel(cancel)?;
@@ -547,15 +633,22 @@ impl<'a> CompactHashTable<'a> {
                 return Err(Error::resource("join collision or skew limit exceeded"));
             }
             let entry = self.entries.data[cursor as usize];
-            let start = cursor as usize * width;
+            let (entry_key_start, entry_key_end) = self.key_range(cursor as usize);
             if entry.hash == hash
-                && self.keys.data[start..start + width] == self.keys.data[key_start..key_end]
+                && self.keys.data[entry_key_start..entry_key_end]
+                    == self.keys.data[key_start..key_end as usize]
             {
-                matches += 1;
+                #[cfg(test)]
+                {
+                    matches += 1;
+                }
             }
             cursor = entry.next;
         }
         write_payload_dst(&mut self.payload.data[self.payload_len..payload_end as usize])?;
+        if self.fixed_key_width.is_none() {
+            self.var_key_ends.data[self.rows] = key_end;
+        }
         self.entries.data[self.rows] = Entry {
             hash,
             next: self.buckets.data[bucket],
@@ -563,7 +656,10 @@ impl<'a> CompactHashTable<'a> {
         };
         self.buckets.data[bucket] = index;
         self.rows += 1;
-        self.max_matches = self.max_matches.max(matches);
+        #[cfg(test)]
+        {
+            self.max_matches = self.max_matches.max(matches);
+        }
         self.payload_len = payload_end as usize;
         Ok(())
     }
@@ -578,25 +674,23 @@ impl<'a> CompactHashTable<'a> {
     fn visit_matches(
         &self,
         hash: u64,
-        mut matches: impl FnMut(&[u8]) -> Result<bool>,
+        probe_key: &[u8],
         probe_row: usize,
         cancel: &AtomicBool,
         mut emit: impl FnMut(MatchRef<'_>) -> Result<Flow>,
-    ) -> Result<Flow> {
+    ) -> Result<(Flow, bool)> {
         if self.buckets.data.is_empty() {
-            return Ok(Flow::Continue);
+            return Ok((Flow::Continue, false));
         }
-        let width = self.layout.0.len() * 16;
+        let mut matched_any = false;
         let mut cursor = self.buckets.data[hash as usize % self.buckets.data.len()];
         while cursor != NONE {
             check_cancel(cancel)?;
             let index = cursor as usize;
             let entry = self.entries.data[index];
-            let start = index * width;
-            if hash == entry.hash && matches(&self.keys.data[start..start + width])? {
-                if let Some(event) = &self.diagnostic {
-                    event.add("candidate_pairs", 1);
-                }
+            let (key_start, key_end) = self.key_range(index);
+            if hash == entry.hash && &self.keys.data[key_start..key_end] == probe_key {
+                matched_any = true;
                 let payload_start = if index == 0 {
                     0
                 } else {
@@ -606,7 +700,7 @@ impl<'a> CompactHashTable<'a> {
                 let flow = emit(MatchRef { probe_row, payload })?;
                 #[cfg(test)]
                 if flow != Flow::Continue {
-                    return Ok(flow);
+                    return Ok((flow, matched_any));
                 }
                 #[cfg(not(test))]
                 let Flow::Continue = flow;
@@ -614,9 +708,10 @@ impl<'a> CompactHashTable<'a> {
             }
             cursor = entry.next;
         }
-        Ok(Flow::Continue)
+        Ok((Flow::Continue, matched_any))
     }
 
+    #[cfg(test)]
     pub(super) fn probe_signed(
         &self,
         value: BatchValue<'_>,
@@ -625,9 +720,6 @@ impl<'a> CompactHashTable<'a> {
     ) -> Result<()> {
         self.ready()?;
         check_cancel(cancel)?;
-        if let Some(event) = &self.diagnostic {
-            event.add("probe_input_rows", 1);
-        }
         let [part] = self.layout.0.as_slice() else {
             return Err(bad("chained probe requires one key"));
         };
@@ -636,51 +728,30 @@ impl<'a> CompactHashTable<'a> {
         }
         let key = match value {
             BatchValue::Null => {
-                if let Some(event) = &self.diagnostic {
-                    event.add("probe_null_keys", 1);
-                }
                 return Ok(());
             }
             BatchValue::Int(value) => i128::from(value).to_le_bytes(),
             _ => return Err(bad("invalid chained join key")),
         };
-        let mut hash = self.hash.build_hasher();
-        hash.write(&key);
-        self.visit_matches(
-            hash.finish(),
-            |stored| Ok(stored == key),
-            0,
-            cancel,
-            |matched| {
-                emit(matched)?;
-                Ok(Flow::Continue)
-            },
-        )?;
+        self.visit_matches(self.hash_encoded(&key), &key, 0, cancel, |matched| {
+            emit(matched)?;
+            Ok(Flow::Continue)
+        })?;
         Ok(())
     }
 }
 
 impl Drop for CompactHashTable<'_> {
-    fn drop(&mut self) {
-        if let Some(event) = &self.diagnostic {
-            let metrics = self.metrics();
-            event.set("build_retained_rows", metrics.retained_rows);
-            event.set("build_encoded_bytes", metrics.encoded_bytes);
-            event.set("ht_allocated_bytes", metrics.allocated_bytes);
-            event.set("ht_peak_bytes", metrics.peak_bytes);
-            event.set("budget_used_bytes", self.budget.used());
-            event.set("budget_peak_bytes", self.budget.peak());
-        }
-    }
+    fn drop(&mut self) {}
 }
 
 fn payload_size_of(value: BatchValue<'_>) -> Result<usize> {
     match value {
         BatchValue::Null => Ok(1),
-        BatchValue::Int(_) | BatchValue::UInt(_) => Ok(9),
+        BatchValue::Int(_) | BatchValue::UInt(_) | BatchValue::Float(_) => Ok(9),
         BatchValue::Decimal(_) => Ok(25),
         BatchValue::DateDays(_) => Ok(5),
-        BatchValue::Text(v) | BatchValue::Date(v) => 9usize
+        BatchValue::Text(v) | BatchValue::Date(v) | BatchValue::DecimalText(v) => 9usize
             .checked_add(v.len())
             .ok_or_else(|| Error::resource("join payload overflow")),
         _ => Err(Error::unsupported("unsupported join payload")),
@@ -715,6 +786,15 @@ fn write_payload(value: BatchValue<'_>, out: &mut [u8], pos: &mut usize) -> Resu
         }
         BatchValue::Date(v) => {
             dst[0] = 6;
+            dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
+            dst[9..].copy_from_slice(v.as_bytes());
+        }
+        BatchValue::Float(v) => {
+            dst[0] = 7;
+            dst[1..9].copy_from_slice(&v.to_bits().to_le_bytes());
+        }
+        BatchValue::DecimalText(v) => {
+            dst[0] = 8;
             dst[1..9].copy_from_slice(&(v.len() as u64).to_le_bytes());
             dst[9..].copy_from_slice(v.as_bytes());
         }
@@ -794,6 +874,26 @@ impl MatchRef<'_> {
                         std::str::from_utf8(data).map_err(|_| bad("invalid join payload UTF-8"))?,
                     )
                 }
+                7 => {
+                    let bytes: [u8; 8] = rest
+                        .get(..8)
+                        .ok_or_else(|| bad("invalid join payload"))?
+                        .try_into()
+                        .map_err(|_| bad("invalid join payload"))?;
+                    rest = &rest[8..];
+                    BatchValue::Float(f64::from_le_bytes(bytes))
+                }
+                8 => {
+                    let size = rest.get(..8).ok_or_else(|| bad("invalid join payload"))?;
+                    let len = usize::try_from(u64::from_le_bytes(size.try_into().unwrap()))
+                        .map_err(|_| bad("invalid join payload"))?;
+                    rest = &rest[8..];
+                    let data = rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
+                    rest = &rest[len..];
+                    BatchValue::DecimalText(
+                        std::str::from_utf8(data).map_err(|_| bad("invalid join payload UTF-8"))?,
+                    )
+                }
                 _ => return Err(bad("invalid join payload")),
             };
             if index == column {
@@ -825,12 +925,37 @@ impl Probe<'_> {
         cancel: &AtomicBool,
         emit: &mut dyn FnMut(MatchRef<'_>) -> Result<Flow>,
     ) -> Result<Flow> {
+        self.run_with_mode(
+            cancel,
+            &mut |_, matched| {
+                if let Some(m) = matched {
+                    emit(m)
+                } else {
+                    Ok(Flow::Continue)
+                }
+            },
+            false,
+        )
+    }
+    pub(super) fn run_left(
+        &mut self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(usize, Option<MatchRef<'_>>) -> Result<Flow>,
+    ) -> Result<Flow> {
+        self.run_with_mode(cancel, emit, true)
+    }
+    fn run_with_mode(
+        &mut self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(usize, Option<MatchRef<'_>>) -> Result<Flow>,
+        emit_unmatched: bool,
+    ) -> Result<Flow> {
         if self.state != ProbeState::Ready {
             return Err(bad("join probe already attempted"));
         }
         // Fail closed even if a callback panics after receiving a match.
         self.state = ProbeState::Failed;
-        let result = self.run_inner(cancel, emit);
+        let result = self.run_inner(cancel, emit, emit_unmatched);
         self.state = match &result {
             Ok(Flow::Continue) => ProbeState::Complete,
             #[cfg(test)]
@@ -842,45 +967,52 @@ impl Probe<'_> {
     fn run_inner(
         &self,
         cancel: &AtomicBool,
-        emit: &mut dyn FnMut(MatchRef<'_>) -> Result<Flow>,
+        emit: &mut dyn FnMut(usize, Option<MatchRef<'_>>) -> Result<Flow>,
+        emit_unmatched: bool,
     ) -> Result<Flow> {
         let table = self.table;
         table.ready()?;
         if !self.input.budget().same_as(&table.budget) {
             return Err(bad("join budget mismatch"));
         }
+        let mut probe_key = Vec::new();
         for row in 0..self.input.selected().len() {
             check_cancel(cancel)?;
-            if let Some(event) = &table.diagnostic {
-                event.add("probe_input_rows", 1);
-            }
-            let Some(hash) = table.hash_row(self.input, row, false)? else {
-                if let Some(event) = &table.diagnostic {
-                    event.add("probe_null_keys", 1);
+            if !table
+                .layout
+                .encode_row_into(self.input, row, false, &mut probe_key)?
+            {
+                if emit_unmatched {
+                    let flow = emit(row, None)?;
+                    #[cfg(test)]
+                    if flow != Flow::Continue {
+                        return Ok(flow);
+                    }
+                    #[cfg(not(test))]
+                    let Flow::Continue = flow;
                 }
                 continue;
-            };
-            let flow = table.visit_matches(
-                hash,
-                |key| {
-                    for (part, encoded) in table.layout.0.iter().zip(key.chunks_exact(16)) {
-                        let value = table.layout.value(self.input, row, part, false)?;
-                        if !value.is_some_and(|value| value.to_le_bytes() == encoded) {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(true)
-                },
-                row,
-                cancel,
-                &mut *emit,
-            )?;
+            }
+            let hash = table.hash_encoded(&probe_key);
+            let (flow, matched) =
+                table.visit_matches(hash, &probe_key, row, cancel, |matched| {
+                    emit(row, Some(matched))
+                })?;
             #[cfg(test)]
             if flow != Flow::Continue {
                 return Ok(flow);
             }
             #[cfg(not(test))]
             let Flow::Continue = flow;
+            if !matched && emit_unmatched {
+                let flow = emit(row, None)?;
+                #[cfg(test)]
+                if flow != Flow::Continue {
+                    return Ok(flow);
+                }
+                #[cfg(not(test))]
+                let Flow::Continue = flow;
+            }
         }
         check_cancel(cancel)?;
         Ok(Flow::Continue)
@@ -1063,8 +1195,11 @@ mod tests {
         .unwrap();
         assert_eq!(signed_found, vec![0, 1, 2]);
         assert!(
-            KeyLayout::bind(&[(SlotId(0), Kind::Decimal(10, 0), SlotId(0), Kind::Int)]).is_err()
+            KeyLayout::bind(&[(SlotId(0), Kind::Decimal(10, 0), SlotId(0), Kind::Int)]).is_ok()
         );
+        assert!(KeyLayout::bind(&[(SlotId(0), Kind::Text, SlotId(0), Kind::Text)]).is_ok());
+        assert!(KeyLayout::bind(&[(SlotId(0), Kind::Date, SlotId(0), Kind::Date)]).is_ok());
+        assert!(KeyLayout::bind(&[(SlotId(0), Kind::Text, SlotId(0), Kind::Int)]).is_err());
         let wrong = chunk(&[vec![Cell::Int(0)]], vec![Kind::Int], &budget);
         assert!(
             Probe {

@@ -467,10 +467,6 @@ impl PhysicalScan {
         self.rows = self.rows.saturating_add(rows);
     }
 
-    pub(crate) fn id(&self) -> u64 {
-        self.scan
-    }
-
     pub(crate) fn stopped(&mut self) {
         self.stopped = true;
     }

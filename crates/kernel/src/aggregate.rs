@@ -230,6 +230,10 @@ pub(crate) fn decimal_sum_result(kind: &Kind) -> Kind {
     numeric_result(Operation::Sum, kind)
 }
 
+pub(crate) fn decimal_avg_result(kind: &Kind) -> Kind {
+    numeric_result(Operation::Avg, kind)
+}
+
 pub(crate) struct Plan {
     groups: Vec<Expr>,
     aggregates: Vec<Aggregate>,
@@ -797,6 +801,10 @@ pub(crate) fn numeric_add(kind: &Kind, slot: &Cell, value: &Cell) -> Result<Cell
         }
         _ => Err(bad("invalid numeric aggregate kind")),
     }
+}
+
+pub(crate) fn finish_avg_cell(kind: &Kind, value: &Cell, count: i64) -> Result<Cell> {
+    finish_avg(kind, value, count)
 }
 
 fn finish_avg(kind: &Kind, value: &Cell, count: i64) -> Result<Cell> {

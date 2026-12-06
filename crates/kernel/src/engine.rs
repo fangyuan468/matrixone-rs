@@ -2765,6 +2765,7 @@ impl Session {
                         };
                         if let Some(checked) = _checked_read_ctes.as_ref()
                             && let Some(reply) = self.engine.execution.select_cte(
+                                query,
                                 checked,
                                 &view,
                                 context,

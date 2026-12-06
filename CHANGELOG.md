@@ -1,5 +1,18 @@
 # Changelog
 
+### 2026-12-07 — S2B 通用向量物理算子、表达式扩展、LEFT JOIN / Spool CTE 与双轨退场
+
+- Added：大幅扩展通用 `PhysicalOp` 算子树与 `compile_select` 编译覆盖（[compile.rs](crates/kernel/src/execute/compile.rs)、[physical.rs](crates/kernel/src/execute/physical.rs)、[expression.rs](crates/kernel/src/execute/expression.rs)、[join.rs](crates/kernel/src/execute/join.rs)）：
+  - **算子与聚合**：`LimitOp`（无序 `LIMIT`/`OFFSET` 早停短路）、`SpoolNode`（非递归 CTE/重复引用派生表一次物化、多处复扫并支持 32 路 `HashPartitions` 外排）、`JoinType::Left`（内存与多级分片外排左外连接，含 `ON` 右表叶谓词下推与残余条件分离）、`HAVING`（聚合后过滤）、`SELECT DISTINCT`（去重算子）、聚合组合表达式重写（`__mors_agg_N`）、`ORDER BY` 隐藏排序列自动裁剪，以及 `AVG`、`COUNT(DISTINCT)` 聚合；
+  - **表达式与连接键**：支持 `CASE WHEN`、`SUBSTRING`/`SUBSTR`、`/` 除法（含零除错误对齐）、全 `+ - * /` 标量及 `DECIMAL` 算术、`DATE +- INTERVAL` 常量折叠、`OR`/`NOT`/`BETWEEN`/`IN (...)`（含三值逻辑公因子上提与隐含单叶析取预过滤）、预编译常量 `LIKE`；`KeyLayout` 扩展至 `Text`/`Char`/`Varchar`、`Date`、`Decimal` 及有符号/无符号混算整型（保持 16 字节定长 `Entry`），并接入无关联标量子查询与 `IN (SELECT ...)` 子查询；
+  - **热路径与预算加固**：[aggregate.rs](crates/kernel/src/execute/aggregate.rs) 为 `DecimalSum` 增加 `DECIMAL(1..=38)` 栈上定长 `i128` 累加器，[expression.rs](crates/kernel/src/execute/expression.rs) 增加无堆分配 `FastRowValue` 与 `KeyRef` 零分配分组探测，[physical.rs](crates/kernel/src/execute/physical.rs) 在 `HashJoinOp`/`AggTable` 扩容前计入 `2×` 增量与 `16 MiB` 裕量触发平滑外排，[route.rs](crates/kernel/src/execute/route.rs) 将通用/候选查询预算上限提升至 `128 MiB`（共享上限 `256 MiB`，测试覆盖的 `TEST_PARENT_BUDGET` 紧预算行为不变）。
+- Changed：移除针对特定查询形态的 `CteShape` 与 `ProfitShape` 双轨代码（删除 `execute/cte.rs`、`execute/grouped_join.rs` 并精简 [plan.rs](crates/kernel/src/execute/plan.rs) 与 [route.rs](crates/kernel/src/execute/route.rs)），`select_cte` 与 `select_derived` 统一汇入 `select_general` 通用物理规划器，同步保留 `cte_diagnostics` 观测事件与 [batch.rs](crates/kernel/src/batch.rs) 调用方归属。
+- Validation：
+  - 新增 `s2b_operators_expressions_left_join_cte_subquery_parity` 并刷新 `w4_p2_general_physical_plan_multi_join_agg_sort_matches_legacy`，全部 91 项 `execute::` 单元测试、58 项 `predicate_subqueries`（1 ignored 为既有 P3A 限制）与 5 项 `select_cte` 集成测试通过；
+  - Linux ARM64 2C4G Docker（`MORS_EXEC_ENGINE=auto`、`MORS_PARALLEL_WORKERS=2`）完整 TPC-H SF1 验证：**22/22 全部通过 golden 校验且无误差**，`MORS_EXEC_ROUTE_TRACE=1` 实证 **16/22 条**（`Q1`/`Q3`/`Q5`/`Q6`/`Q7`/`Q8`/`Q9`/`Q10`/`Q11`/`Q12`/`Q13`/`Q14`/`Q15`/`Q16`/`Q18`/`Q19`）走 `Vector` 路径；Q1 从优化前 13.11 s 降至 3.02 s，Q10 稳定在 810 ms 并平滑外排（`spill_partitions=32`，`spill_bytes=10.8 MB`、`rf_pruned_rows=5.87M`、`query_peak=70.7 MiB`），Q6（905 ms vs 1239 ms）/ Q9（2024 ms vs 2640 ms）/ Q15（540 ms vs 1703 ms）均明显优于基线；16 条 `Vector` 查询合计 **19.43 s**，22 条总耗时 **41.85 s**（对比 `abb3753` 93.18 s 下降 55%，剩余 22.42 s 来自 S2C 待迁的 6 条相关子查询 `Q2`/`Q4`/`Q17`/`Q20`/`Q21`/`Q22`），容器 `memory.peak=394534912`（~376.3 MiB）；
+  - 全量 `make inventory` 与 `make check` 验证通过（见最终结果）。
+- Limitations：`HashSemi` / `HashAnti` 与相关子查询去关联（`Q2`/`Q4`/`Q17`/`Q20`/`Q21`/`Q22`）、窗口函数 `ROW_NUMBER`、`SELECT DISTINCT` 外部溢写、部分并行聚合以及将 `MORS_EXEC_ENGINE` 默认值切换为 `auto` 留待后续 S2C / S3B 切片。
+
 ### 2026-12-06 — S1.1 列引擎 Stage103 DDL/DML 缺口闭环与 s95 异步统计差异登记
 
 - Added：

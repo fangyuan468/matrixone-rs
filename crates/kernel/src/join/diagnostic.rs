@@ -160,10 +160,6 @@ impl Event {
         }
     }
 
-    pub(crate) fn defer(&mut self, records: Option<&Records>) {
-        self.deferred = records.cloned();
-    }
-
     pub(crate) fn set(&self, name: &str, value: impl Into<Value>) {
         if let Some(fields) = self.fields.borrow_mut().as_mut() {
             fields.insert(name.to_owned(), value.into());
@@ -312,9 +308,6 @@ impl Lifecycle {
             state: event.state.clone(),
         })
     }
-    pub(crate) fn set_invocation(&mut self, invocation: u64) {
-        self.fields.insert("invocation".into(), json!(invocation));
-    }
     pub(crate) fn complete(&mut self) {
         self.fields.insert("complete_ns".into(), monotonic_ns());
         self.fields.insert("complete_os_tid".into(), os_thread_id());
@@ -336,19 +329,6 @@ impl Drop for Lifecycle {
         self.fields.insert("release_ns".into(), monotonic_ns());
         self.fields.insert("release_os_tid".into(), os_thread_id());
         emit(std::mem::take(&mut self.fields), &self.state);
-    }
-}
-
-pub(crate) fn flush(records: &Records, error: Option<u16>) {
-    for mut fields in records.borrow_mut().drain(..) {
-        if fields.get("status") == Some(&json!("interrupted"))
-            && let Some(code) = error
-        {
-            fields.insert("status".into(), json!("error"));
-            fields.insert("error_code".into(), json!(code));
-        }
-        let state = CURRENT.with(|current| current.borrow().clone());
-        emit(fields, &state);
     }
 }
 

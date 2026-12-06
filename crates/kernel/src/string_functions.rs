@@ -2341,6 +2341,36 @@ fn oct_text(value: &str) -> Result<u64> {
     })
 }
 
+pub(crate) fn slice_substring(value: Cell, from: Cell, len: Option<Cell>) -> Result<Cell> {
+    let text = match value {
+        Cell::Null => return Ok(Cell::Null),
+        Cell::Text(s) => s,
+        other => {
+            let Some(bytes) =
+                expansion_bytes(other, &Kind::Text, &crate::time_zone::TimeZone::utc())?
+            else {
+                return Ok(Cell::Null);
+            };
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+    };
+    let Some(start) = slice_index(from)? else {
+        return Ok(Cell::Null);
+    };
+    let length = match len {
+        None => None,
+        Some(len) => match slice_index(len)? {
+            None => return Ok(Cell::Null),
+            Some(n) => Some(n),
+        },
+    };
+    let part = slice(&text, start, length);
+    if part.len() > MAX_RESULT {
+        return Err(Error::resource("SUBSTRING result exceeds 4 MiB"));
+    }
+    Ok(Cell::Text(part.to_owned()))
+}
+
 #[cfg(test)]
 mod crc32_tests {
     use super::*;

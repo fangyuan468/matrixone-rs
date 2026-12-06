@@ -2181,17 +2181,12 @@ impl Drop for QueryTelemetry {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_has_query_id() -> bool {
-    CURRENT_QUERY_ID.with(|current| current.borrow().is_some())
-}
-
 #[cfg_attr(test, track_caller)]
 pub(crate) fn telemetry_query_id() -> String {
     #[cfg(test)]
     if std::panic::Location::caller()
         .file()
-        .ends_with("execute/cte.rs")
+        .ends_with("execute/route.rs")
     {
         TEST_CTE_QUERY_ID_BUILDS.set(TEST_CTE_QUERY_ID_BUILDS.get() + 1);
     }
@@ -2336,14 +2331,6 @@ pub(crate) enum ChunkVector {
     },
 }
 impl ChunkVector {
-    pub(crate) fn matches_cte_kind(&self, kind: &Kind) -> bool {
-        match self {
-            Self::Flat(value) => value.matches_cte_kind(kind),
-            #[cfg(test)]
-            _ => false,
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn belongs_to(&self, budget: &lease::Budget) -> bool {
         match self {
@@ -2444,36 +2431,6 @@ impl DataChunk {
     }
     pub(crate) fn columns(&self) -> &[ChunkVector] {
         &self.columns
-    }
-    /// Metrics for a single-owner CTE batch; do not retain an additional lease.
-    pub(crate) fn cte_allocation(&self) -> Option<(usize, usize, usize)> {
-        #[cfg(not(test))]
-        let ChunkVector::Flat(first) = self.columns.first()?;
-        #[cfg(test)]
-        let ChunkVector::Flat(first) = self.columns.first()? else {
-            return None;
-        };
-        if !self
-            .columns
-            .iter()
-            .all(|column| matches!(column, ChunkVector::Flat(flat) if flat.same_owner(first)))
-        {
-            return None;
-        }
-        let (payload, capacity, owner_budget) = first.cte_allocation()?;
-        Some((
-            payload,
-            capacity + self.columns.capacity() * std::mem::size_of::<ChunkVector>(),
-            owner_budget + self._columns_ticket.bytes(),
-        ))
-    }
-
-    pub(crate) fn cte_slot_width(&self, slot: SlotId) -> Option<usize> {
-        match self.columns.get(slot.0 as usize)? {
-            ChunkVector::Flat(flat) => flat.cte_slot_width(),
-            #[cfg(test)]
-            _ => None,
-        }
     }
     pub(crate) fn selected(&self) -> &SelectionVector {
         &self.selected

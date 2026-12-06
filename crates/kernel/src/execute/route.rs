@@ -10,7 +10,7 @@ use sqlparser::ast::{
 
 use super::aggregate::DecimalSum;
 use super::expression::BoundExpr;
-use super::plan::{CheckedReadSelectCtes, CteBinding, CteShape, ProfitBinding, ProfitShape};
+use super::plan::CheckedReadSelectCtes;
 use super::scheduler::CpuPool;
 use crate::batch::{
     BatchValue, DataChunk, SelectionVector, SlotId,
@@ -412,178 +412,43 @@ impl Route {
         cancel: &AtomicBool,
         prepare: impl FnOnce() -> Result<Reply>,
     ) -> Result<Option<Reply>> {
-        let Self { mode, trace, cpu } = *self;
-        #[cfg(test)]
-        let mode = TEST_MODE.get().unwrap_or(mode);
-        if mode == Mode::Legacy || !view.is_committed_read() {
-            return Ok(None);
-        }
-        let Some(shape) = ProfitShape::recognize(query) else {
-            return Ok(None);
-        };
-        check_cancel(cancel)?;
-        let reply = prepare()?;
-        let plan = match shape.bind(view, context)? {
-            ProfitBinding::Bound(plan) => plan,
-            ProfitBinding::OtherRelation => return Ok(None),
-            ProfitBinding::Unsupported => {
-                if mode == Mode::Vector {
-                    return Err(Error::unsupported(
-                        "vector execution: unsupported grouped profit plan",
-                    ));
-                }
-                return Ok(None);
-            }
-        };
-        let (shared, _admission) = shared_budget(cancel)?;
-        let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
-        #[cfg(test)]
-        LAST_ROUTE.set(Some(Mode::Vector));
-        let query_id = crate::batch::telemetry_query_id();
-        if trace {
-            crate::cte_diagnostics::write_diagnostic(format_args!(
-                "mors_exec query_id={query_id} route=vector operator=derived_select reason=grouped_profit leaves=6 joins=5 original_equalities=6"
-            ));
-        }
-        let result = cpu.run_ready(
-            cancel,
-            false,
-            |()| Ok(()),
-            |coordinator, _| {
-                let coordinator = std::cell::RefCell::new(coordinator);
-                let io = |read: &mut dyn FnMut() -> Result<()>| {
-                    coordinator.borrow_mut().without_cpu(&mut || {
-                        #[cfg(test)]
-                        record_test_read(&budget);
-                        #[cfg(test)]
-                        if TEST_READ_ERROR.get() {
-                            return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
-                        }
-                        read()
-                    })
-                };
-                plan.run(reply, view, &budget, cancel, &io, trace)
-            },
-        );
-        if crate::join::diagnostic::enabled() {
-            let event = crate::join::diagnostic::Event::new("vector", "grouped_join".into(), 0);
-            event.set("record_type", "resources");
-            event.set("query_budget_limit_bytes", 64 * 1024 * 1024usize);
-            event.set("query_budget_used_bytes", budget.used());
-            event.set("query_budget_peak_bytes", budget.peak());
-            event.set("parent_budget_used_bytes", shared.used());
-            event.set("parent_lifetime_peak_bytes", shared.peak());
-            match &result {
-                Ok(_) => event.set("status", "complete"),
-                Err(error) => {
-                    event.set("status", "error");
-                    event.set("error_code", error.code);
-                }
-            }
-        }
-        if trace {
-            let status = if result.is_ok() { "ok" } else { "error" };
-            crate::cte_diagnostics::write_diagnostic(format_args!(
-                "mors_exec query_id={query_id} operator=grouped_join_complete status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
-                budget.used(),
-                budget.peak(),
-                shared.used(),
-                shared.peak()
-            ));
-        }
-        result.map(Some)
+        self.select_general(query, view, context, cancel, prepare)
     }
 
     pub(crate) fn select_cte(
         &self,
+        query: &Query,
         checked: &CheckedReadSelectCtes,
         view: &View<'_>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
         prepare: impl FnOnce() -> Result<Reply>,
     ) -> Result<Option<Reply>> {
-        let Self { mode, trace, cpu } = *self;
-        #[cfg(test)]
-        let mode = TEST_MODE.get().unwrap_or(mode);
-        if mode == Mode::Legacy || !view.is_committed_read() {
-            return Ok(None);
-        }
-        let Some(shape) = CteShape::recognize(checked) else {
-            return Ok(None);
+        let result = self.select_general(query, view, context, cancel, prepare);
+        let outcome = match &result {
+            Ok(None) => return Ok(None),
+            Ok(Some(reply)) => Some((
+                if reply.rows.is_empty() {
+                    "ok_empty"
+                } else {
+                    "ok"
+                },
+                0u16,
+            )),
+            Err(err) => Some(("error", err.code)),
         };
-        check_cancel(cancel)?;
-        let reply = prepare()?;
-        let plan = match shape.bind(checked, view, context)? {
-            CteBinding::Bound(plan) => plan,
-            CteBinding::OtherRelation => return Ok(None),
-            CteBinding::Unsupported => {
-                return mode.unsupported("unsupported grouped CTE plan", trace);
-            }
-        };
-        let (shared, _admission) = shared_budget(cancel)?;
-        let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
-        #[cfg(test)]
-        LAST_ROUTE.set(Some(Mode::Vector));
-        let query_id = crate::batch::telemetry_query_id();
-        let result = cpu.run_ready(
-            cancel,
-            false,
-            |()| Ok(()),
-            |coordinator, _| {
-                let coordinator = std::cell::RefCell::new(coordinator);
-                let io = |read: &mut dyn FnMut() -> Result<()>| {
-                    coordinator.borrow_mut().without_cpu(&mut || {
-                        #[cfg(test)]
-                        record_test_read(&budget);
-                        #[cfg(test)]
-                        if TEST_READ_ERROR.get() {
-                            return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
-                        }
-                        read()
-                    })
-                };
-                plan.run(
-                    reply,
-                    view,
-                    &budget,
-                    cancel,
-                    &io,
-                    (trace, crate::batch::cte_telemetry_enabled()),
-                )
-            },
-        );
-        if crate::batch::cte_telemetry_enabled() {
-            let (status, code) = match &result {
-                Ok(reply) if reply.rows.is_empty() => ("ok_empty", 0),
-                Ok(_) => ("ok", 0),
-                Err(error) if error.code == 1317 => ("cancelled", error.code),
-                Err(error) if error.code == 1037 => ("resource_exhausted", error.code),
-                Err(error) => ("error", error.code),
-            };
+        if let Some((status, error_code)) = outcome
+            && crate::batch::cte_telemetry_enabled()
+            && let Some(first) = checked.parsed.declarations.first()
+        {
             crate::cte_diagnostics::record_route("vector", "execution_terminal", || {
                 format!(
-                    "cte_scope={} cte_ordinal={} status={status} error_code={code} query_budget_used={} query_budget_peak={} parent_budget_used={}",
-                    plan.id.scope,
-                    plan.id.ordinal,
-                    budget.used(),
-                    budget.peak(),
-                    shared.used()
+                    "cte_scope={} cte_ordinal={} status={status} error_code={error_code}",
+                    first.id.scope, first.id.ordinal
                 )
             });
         }
-        if trace {
-            let status = if result.is_ok() { "ok" } else { "error" };
-            crate::cte_diagnostics::write_diagnostic(format_args!(
-                "mors_exec query_id={query_id} operator=cte_complete cte_scope={} cte_ordinal={} status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={}",
-                plan.id.scope,
-                plan.id.ordinal,
-                budget.used(),
-                budget.peak(),
-                shared.used(),
-                shared.peak()
-            ));
-        }
-        result.map(Some)
+        result
     }
 
     pub(crate) fn select_general(
@@ -610,11 +475,14 @@ impl Route {
         #[cfg(test)]
         LAST_ROUTE.set(Some(Mode::Vector));
         let stats = super::physical::ExecutionStats::default();
-        let query_id = crate::batch::telemetry_query_id();
         if trace {
-            crate::cte_diagnostics::write_diagnostic(format_args!(
-                "mors_exec query_id={query_id} route=vector operator=physical_plan reason=general_compiled"
-            ));
+            crate::cte_diagnostics::write_diagnostic_with(|buf| {
+                let query_id = crate::batch::telemetry_query_id();
+                write!(
+                    buf,
+                    "mors_exec query_id={query_id} route=vector operator=physical_plan reason=general_compiled"
+                )
+            });
         }
         let result = cpu.run_ready(
             cancel,
@@ -633,18 +501,22 @@ impl Route {
         if trace {
             use std::sync::atomic::Ordering::Relaxed;
             let status = if result.is_ok() { "ok" } else { "error" };
-            crate::cte_diagnostics::write_diagnostic(format_args!(
-                "mors_exec query_id={query_id} operator=physical_plan_complete status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={} pruned_blocks={} rf_pruned_rows={} spill_partitions={} spill_bytes={} workers={}",
-                budget.used(),
-                budget.peak(),
-                shared.used(),
-                shared.peak(),
-                stats.zm_pruned_blocks.load(Relaxed),
-                stats.rf_pruned_rows.load(Relaxed),
-                stats.spill_partitions.load(Relaxed),
-                stats.spill_bytes.load(Relaxed),
-                stats.workers_used.load(Relaxed).max(1)
-            ));
+            let query_used = budget.used();
+            let query_peak = budget.peak();
+            let parent_used = shared.used();
+            let parent_peak = shared.peak();
+            let zm_pruned = stats.zm_pruned_blocks.load(Relaxed);
+            let rf_pruned = stats.rf_pruned_rows.load(Relaxed);
+            let spill_parts = stats.spill_partitions.load(Relaxed);
+            let spill_bytes = stats.spill_bytes.load(Relaxed);
+            let workers = stats.workers_used.load(Relaxed).max(1);
+            crate::cte_diagnostics::write_diagnostic_with(|buf| {
+                let query_id = crate::batch::telemetry_query_id();
+                write!(
+                    buf,
+                    "mors_exec query_id={query_id} operator=physical_plan_complete status={status} query_used={query_used} query_peak={query_peak} parent_used={parent_used} parent_lifetime_peak={parent_peak} pruned_blocks={zm_pruned} rf_pruned_rows={rf_pruned} spill_partitions={spill_parts} spill_bytes={spill_bytes} workers={workers}"
+                )
+            });
         }
         result.map(Some)
     }
@@ -940,7 +812,7 @@ impl Route {
     }
 }
 
-const QUERY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+const QUERY_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 fn shared_budget(cancel: &AtomicBool) -> Result<(Budget, Option<dual_scan::BudgetUser>)> {
     static CANDIDATE_BUDGET: std::sync::OnceLock<Budget> = std::sync::OnceLock::new();

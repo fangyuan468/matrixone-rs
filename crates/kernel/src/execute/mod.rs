@@ -8,10 +8,9 @@ mod aggregate;
 mod compile;
 #[cfg(test)]
 pub(crate) mod correlation;
-mod cte;
 mod expression;
+#[cfg(test)]
 mod group;
-mod grouped_join;
 mod join;
 mod physical;
 pub(crate) mod plan;
@@ -28,7 +27,7 @@ enum Flow {
     Stop,
 }
 
-fn schema(kinds: Vec<Kind>) -> Schema {
+pub(super) fn schema(kinds: Vec<Kind>) -> Schema {
     Schema {
         fields: kinds
             .into_iter()
