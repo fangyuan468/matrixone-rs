@@ -13,7 +13,7 @@ use super::{
     join::KeyLayout,
     physical::{
         AggregateSpec, FilterOp, HashAggregateOp, HashJoinOp, JoinOutputSlot, PhysicalOp,
-        PhysicalPlan, ProjectOp, ScanOp, SortOp,
+        PhysicalPlan, ProjectOp, RuntimeTarget, ScanOp, SortOp,
     },
 };
 use crate::{
@@ -23,7 +23,10 @@ use crate::{
     keys::ComparisonKey,
     query::ParallelPredicate,
     sort::SortDirection,
-    storage::{View, column_engine_read::ColumnMask},
+    storage::{
+        View,
+        column_engine_read::{ColumnMask, PruneOp},
+    },
     types::{Cell, Kind, Result, Schema},
 };
 
@@ -941,11 +944,13 @@ fn plan_join_order(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_leaf_node(
     parsed: &ParsedSelect<'_>,
     clauses: &BoundClauses,
     leaf_predicates: &[Expr],
     all_needed: &BTreeSet<usize>,
+    join_key_globals: &BTreeSet<usize>,
     table_idx: usize,
     filtered_rows: f64,
     context: EvalContext<'_>,
@@ -956,11 +961,17 @@ fn build_leaf_node(
     let global_info = &clauses.global_info;
     let mut pushdown_exprs = Vec::new();
     let mut residual_leaf_exprs = Vec::new();
+    let mut prune_ops: Vec<(usize, PruneOp)> = Vec::new();
     for pred in leaf_predicates {
-        if let Some(local) = remap_expr_to_local(pred, range.start, schema)
-            && ParallelPredicate::new(&local, schema, context).is_some()
-        {
-            pushdown_exprs.push(local);
+        if let Some(local) = remap_expr_to_local(pred, range.start, schema) {
+            prune_ops.extend(crate::expr::CompiledFilter::column_prune_expr(
+                &local, schema, context,
+            ));
+            if ParallelPredicate::new(&local, schema, context).is_some() {
+                pushdown_exprs.push(local);
+            } else {
+                residual_leaf_exprs.push(pred.clone());
+            }
         } else {
             residual_leaf_exprs.push(pred.clone());
         }
@@ -996,13 +1007,18 @@ fn build_leaf_node(
     let mut early_bits = parallel_predicate
         .as_ref()
         .map_or_else(|| vec![false; schema.fields.len()], |p| p.columns.clone());
+    let has_rf_early = leaf_output_globals
+        .iter()
+        .any(|g| join_key_globals.contains(g));
     let mut late_bits = vec![false; schema.fields.len()];
     let mut has_late = false;
     let mut output_sources = Vec::with_capacity(leaf_output_globals.len());
 
+    let use_split = parallel_predicate.is_some() || has_rf_early;
     for &g in &leaf_output_globals {
         let local = g - range.start;
-        if parallel_predicate.is_some() && !early_bits[local] {
+        let is_early_col = early_bits[local] || join_key_globals.contains(&g);
+        if use_split && !is_early_col {
             late_bits[local] = true;
             has_late = true;
             output_sources.push((true, local));
@@ -1019,10 +1035,12 @@ fn build_leaf_node(
         None
     };
     let mut node = PhysicalOp::ColumnScan(Box::new(ScanOp {
+        scan_id: table_idx,
         table: table.to_string(),
         early,
         late,
         predicate: parallel_predicate,
+        prune: prune_ops,
         output_sources,
     }));
 
@@ -1043,7 +1061,10 @@ fn build_leaf_node(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assemble_join_pipeline(
+    inputs: &[(TableFactor, Schema)],
+    est_rows: &[u64],
     order: &[usize],
     leaf_nodes: &mut [Option<LeafNode>],
     join_edges: &[JoinEdge],
@@ -1100,6 +1121,7 @@ fn assemble_join_pipeline(
         };
 
         let mut key_parts = Vec::with_capacity(step_edges.len());
+        let mut runtime_targets = Vec::with_capacity(step_edges.len());
         for edge in &step_edges {
             let (next_g, cur_g) = if edge.left_table == next_table {
                 (edge.left_global, edge.right_global)
@@ -1117,6 +1139,12 @@ fn assemble_join_pipeline(
             let Some(p_pos) = probe_globals.iter().position(|&g| g == probe_g) else {
                 return Ok(None);
             };
+            let (probe_table, probe_col, probe_kind) = &global_info[probe_g];
+            runtime_targets.push(Some(RuntimeTarget {
+                scan_id: *probe_table,
+                column: *probe_col,
+                kind: probe_kind.clone(),
+            }));
             key_parts.push((
                 SlotId(b_pos as u16),
                 global_info[build_g].2.clone(),
@@ -1192,19 +1220,45 @@ fn assemble_join_pipeline(
             None
         };
 
+        let probe_schema = super::schema(
+            probe_globals
+                .iter()
+                .map(|&g| global_info[g].2.clone())
+                .collect(),
+        );
         let output_schema = super::schema(output_kinds);
-        current_op = PhysicalOp::HashJoin(HashJoinOp {
+        current_op = PhysicalOp::HashJoin(Box::new(HashJoinOp {
             build: Box::new(build_op),
             probe: Box::new(probe_op),
             layout,
             build_projected,
+            probe_schema,
             output_sources,
             output_schema,
             residual,
-        });
+            runtime_targets,
+        }));
         current_globals = new_globals;
         current_mask = combined_mask;
-        current_rows = (current_rows * next_rows * 0.1).max(1.0);
+        let mut join_sel = None::<f64>;
+        for edge in &step_edges {
+            let lu = inputs[edge.left_table].1.primary == [edge.left_col];
+            let ru = inputs[edge.right_table].1.primary == [edge.right_col];
+            let domain = match (lu, ru) {
+                (true, true) => est_rows[edge.left_table].max(est_rows[edge.right_table]),
+                (true, false) => est_rows[edge.left_table],
+                (false, true) => est_rows[edge.right_table],
+                (false, false) => continue,
+            };
+            let sel = 1.0 / domain.max(1) as f64;
+            join_sel = Some(join_sel.map_or(sel, |prev| prev.min(sel)));
+        }
+        current_rows = match join_sel {
+            Some(sel) => (current_rows * next_rows * sel).max(1.0),
+            None => (current_rows * next_rows * 0.1)
+                .min(current_rows.max(next_rows) * 4.0)
+                .max(1.0),
+        };
     }
 
     Ok(Some((current_op, current_globals)))
@@ -1375,9 +1429,12 @@ pub(super) fn compile_select(
     }
 
     let mut all_needed = top_slots.clone();
+    let mut join_key_globals = BTreeSet::new();
     for edge in &preds.join_edges {
         all_needed.insert(edge.left_global);
         all_needed.insert(edge.right_global);
+        join_key_globals.insert(edge.left_global);
+        join_key_globals.insert(edge.right_global);
     }
     for (_, _, slots) in &preds.residuals {
         all_needed.extend(slots.iter().copied());
@@ -1397,6 +1454,7 @@ pub(super) fn compile_select(
             &clauses,
             &preds.leaf_predicates[t],
             &all_needed,
+            &join_key_globals,
             t,
             filtered_rows,
             context,
@@ -1408,6 +1466,8 @@ pub(super) fn compile_select(
     }
 
     let Some((current_op, current_globals)) = assemble_join_pipeline(
+        &parsed.inputs,
+        &join_plan.est_rows,
         &join_plan.order,
         &mut leaf_nodes,
         &preds.join_edges,

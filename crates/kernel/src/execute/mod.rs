@@ -19,6 +19,7 @@ pub(crate) mod route;
 mod scheduler;
 #[cfg(test)]
 mod sort;
+mod spill;
 
 #[derive(Debug, PartialEq)]
 enum Flow {

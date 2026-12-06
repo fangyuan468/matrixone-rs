@@ -35,6 +35,13 @@ impl Budget {
     pub(crate) fn peak(&self) -> usize {
         self.peak.load(Ordering::SeqCst)
     }
+    pub(crate) fn available(&self) -> usize {
+        let local = self.limit.saturating_sub(self.used());
+        match &self.parent {
+            Some(parent) => local.min(parent.available()),
+            None => local,
+        }
+    }
     /// A point-in-time bound; callers must still reserve before allocating.
     #[cfg(test)]
     pub(crate) fn remaining(&self) -> usize {

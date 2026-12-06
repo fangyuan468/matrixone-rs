@@ -1,6 +1,6 @@
 # MO 替代能力矩阵
 
-**W4 P2 Slice 1 通用物理算子树（按能力接入 `auto`/`vector`）。** 新增通用 `PhysicalOp` 树（`ColumnScan` / `Filter` / `HashJoin` / `HashAggregate` / `Project` / `Sort`）及 `compile_select` 编译入口：支持单表或多表 `INNER JOIN`/逗号连接、复用 `join::planner::order` 选顺序、下推局部定长谓词并按需回落残余过滤、上层裁剪未使用列、多键分组聚合（`COUNT(*)`/`COUNT(col)`/`SUM`/`MIN`/`MAX`）及有界 `ORDER BY` 排序（含列别名与 1 基序号）；共用 64 MiB/语句与 128 MiB/进程预算并检查取消。不包含外连接、标量/关联子查询、非整型等值连接、`DISTINCT`、`HAVING`、`AVG` 与表达式内自由函数组合，默认 `legacy` 及不支持形态回落现有路径（不扩展既定公开 SQL 兼容宣称）。
+**W4 P2 Slice 1–2 通用物理算子树（按能力接入 `auto`/`vector`）。** 新增通用 `PhysicalOp` 树（`ColumnScan` / `Filter` / `HashJoin` / `HashAggregate` / `Project` / `Sort`）及 `compile_select` 编译入口：支持单表或多表 `INNER JOIN`/逗号连接、基于主外键域基数与 `join::planner::order` 选顺序与构建/探测侧、冷块 ZoneMap/Bloom 裁剪、连接 `KeyRangeBloom` Runtime Filter 下推至探测端、`CpuPool` 多核并行冷块扫描、多键分组聚合（`COUNT(*)`/`COUNT(col)`/`SUM`/`MIN`/`MAX`，含空输入语义）、TopN 有界堆与无界二进制归并排序，以及 32 路二进制哈希分片外排（共用 256 MiB 共享外排配额、`0o700`/`0o600` 临时文件自动回收，64 MiB/语句与 128 MiB/进程预算并检查取消）。不包含外连接、标量/关联子查询、非整型等值连接、`DISTINCT`、`HAVING`、`AVG` 与表达式内自由函数组合，默认 `legacy` 及不支持形态回落现有路径（不扩展既定公开 SQL 兼容宣称）。
 
 **W4 P1-F Q15 并行关联（定向验证中）。** 默认关闭的 CTE 与扫描诊断可关联受支持的冷并行尝试、worker 退出与实际同快照顺序接手；不扩展 SQL 兼容性。消费者真实字节及 legacy 独占 CPU 仍不完整，Linux wire 与冻结 SF1 由调用方验收。
 

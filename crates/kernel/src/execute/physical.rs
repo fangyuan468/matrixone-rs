@@ -1,11 +1,19 @@
-//! Composable vectorized physical operator tree over DataChunk and Budget.
-use std::sync::atomic::AtomicBool;
+//! Composable vectorized physical operator tree over DataChunk, Budget, and external spill.
+use std::cell::RefCell;
+use std::collections::BinaryHeap;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
+    mpsc::{SyncSender, sync_channel},
+};
 
 use super::{
     Flow,
     aggregate::DecimalSum,
     expression::{BoundExpr, BoundPredicate, ExprScratch},
     join::{CompactHashTable, KeyLayout, Probe, ProbeState},
+    scheduler::Coordinator,
+    spill::{self, ExternalSortRuns, HashPartitions, PARTITIONS, read_record},
 };
 use crate::{
     batch::{
@@ -17,12 +25,213 @@ use crate::{
     sort::{SortDirection, compare_sort_values},
     storage::{
         View,
-        column_engine_read::{ColumnMask, ScanSpec},
+        column_engine_read::{ColdScanBlock, ColumnMask, Morsel, PruneOp, ScanSource, ScanSpec},
     },
     types::{Cell, Error, Kind, Reply, Result, Schema, bad, check_cancel},
 };
 
 const CHUNK_ROWS: usize = 1024;
+const JOIN_SPILL_THRESHOLD_BYTES: usize = 24 * 1024 * 1024;
+const JOIN_HEADROOM_BYTES: usize = 16 * 1024 * 1024;
+const AGG_SPILL_THRESHOLD_BYTES: usize = 20 * 1024 * 1024;
+const AGG_HEADROOM_BYTES: usize = 12 * 1024 * 1024;
+const SORT_SPILL_THRESHOLD_BYTES: usize = 12 * 1024 * 1024;
+const SORT_HEADROOM_BYTES: usize = 10 * 1024 * 1024;
+const TOPN_HEAP_LIMIT: usize = 16_384;
+const MAX_SPILL_DEPTH: usize = 3;
+const RF_BLOOM_WORDS: usize = 32 * 1024;
+const RF_BLOOM_MAX_ROWS: usize = 524_288;
+
+fn join_spill_threshold() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = spill::TEST_FORCE_JOIN_SPILL_BYTES.get() {
+        return limit;
+    }
+    JOIN_SPILL_THRESHOLD_BYTES
+}
+
+fn agg_spill_threshold() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = spill::TEST_FORCE_AGG_SPILL_BYTES.get() {
+        return limit;
+    }
+    AGG_SPILL_THRESHOLD_BYTES
+}
+
+fn sort_spill_threshold() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = spill::TEST_FORCE_SORT_SPILL_BYTES.get() {
+        return limit;
+    }
+    SORT_SPILL_THRESHOLD_BYTES
+}
+
+#[derive(Default)]
+pub(super) struct ExecutionStats {
+    pub(super) zm_pruned_blocks: AtomicU64,
+    pub(super) rf_pruned_rows: AtomicU64,
+    pub(super) spill_partitions: AtomicU64,
+    pub(super) spill_bytes: AtomicU64,
+    pub(super) workers_used: AtomicU64,
+}
+
+#[derive(Clone)]
+pub(super) struct RuntimeTarget {
+    pub(super) scan_id: usize,
+    pub(super) column: usize,
+    pub(super) kind: Kind,
+}
+
+pub(super) struct KeyRangeBloom {
+    min_val: i128,
+    max_val: i128,
+    is_empty: bool,
+    bloom: Option<Vec<u64>>,
+}
+
+impl KeyRangeBloom {
+    #[inline]
+    fn mix(v: i128) -> u64 {
+        let mut x = (v as u64) ^ ((v >> 64) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
+    #[inline]
+    fn may_contain(&self, v: i128) -> bool {
+        if self.is_empty || v < self.min_val || v > self.max_val {
+            return false;
+        }
+        let Some(words) = &self.bloom else {
+            return true;
+        };
+        let bit_mask = words.len() * 64 - 1;
+        let h1 = Self::mix(v);
+        let h2 = h1.rotate_left(23) ^ 0x517c_c1b7_2722_0a95;
+        let p1 = (h1 as usize) & bit_mask;
+        let p2 = (h2 as usize) & bit_mask;
+        (words[p1 >> 6] & (1u64 << (p1 & 63))) != 0 && (words[p2 >> 6] & (1u64 << (p2 & 63))) != 0
+    }
+
+    fn push_prune_ops(&self, col_idx: usize, kind: &Kind, out: &mut Vec<(usize, PruneOp)>) {
+        if self.is_empty {
+            return;
+        }
+        let to_cell = |v: i128| -> Option<Cell> {
+            match kind {
+                Kind::Uint64 => u64::try_from(v).ok().map(Cell::UInt),
+                _ => i64::try_from(v).ok().map(Cell::Int),
+            }
+        };
+        if self.min_val == self.max_val {
+            if let Some(cell) = to_cell(self.min_val) {
+                out.push((col_idx, PruneOp::Eq(cell)));
+            }
+        } else {
+            if let Some(min_cell) = to_cell(self.min_val) {
+                out.push((col_idx, PruneOp::Ge(min_cell)));
+            }
+            if let Some(max_cell) = to_cell(self.max_val) {
+                out.push((col_idx, PruneOp::Le(max_cell)));
+            }
+        }
+    }
+}
+
+struct RuntimeFilterBuilder {
+    min_val: i128,
+    max_val: i128,
+    count: usize,
+    bloom: Option<Vec<u64>>,
+}
+
+impl RuntimeFilterBuilder {
+    fn new() -> Self {
+        Self {
+            min_val: i128::MAX,
+            max_val: i128::MIN,
+            count: 0,
+            bloom: Some(vec![0u64; RF_BLOOM_WORDS]),
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, v: i128) {
+        self.min_val = self.min_val.min(v);
+        self.max_val = self.max_val.max(v);
+        self.count += 1;
+        if let Some(words) = &mut self.bloom {
+            if self.count > RF_BLOOM_MAX_ROWS {
+                self.bloom = None;
+                return;
+            }
+            let bit_mask = words.len() * 64 - 1;
+            let h1 = KeyRangeBloom::mix(v);
+            let h2 = h1.rotate_left(23) ^ 0x517c_c1b7_2722_0a95;
+            let p1 = (h1 as usize) & bit_mask;
+            let p2 = (h2 as usize) & bit_mask;
+            words[p1 >> 6] |= 1u64 << (p1 & 63);
+            words[p2 >> 6] |= 1u64 << (p2 & 63);
+        }
+    }
+
+    fn finish(self) -> Arc<KeyRangeBloom> {
+        Arc::new(KeyRangeBloom {
+            min_val: self.min_val,
+            max_val: self.max_val,
+            is_empty: self.count == 0,
+            bloom: if self.count == 0 { None } else { self.bloom },
+        })
+    }
+}
+
+struct RuntimeFilterEntry {
+    scan_id: usize,
+    col: usize,
+    kind: Kind,
+    filter: Arc<KeyRangeBloom>,
+}
+
+pub(super) struct RuntimeFilterTable {
+    entries: Mutex<Vec<RuntimeFilterEntry>>,
+}
+
+impl RuntimeFilterTable {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn publish(&self, scan_id: usize, col: usize, kind: Kind, filter: Arc<KeyRangeBloom>) {
+        self.entries.lock().unwrap().push(RuntimeFilterEntry {
+            scan_id,
+            col,
+            kind,
+            filter,
+        });
+    }
+
+    fn filters_for(&self, scan_id: usize) -> Vec<(usize, Kind, Arc<KeyRangeBloom>)> {
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.scan_id == scan_id)
+            .map(|entry| (entry.col, entry.kind.clone(), entry.filter.clone()))
+            .collect()
+    }
+}
+
+pub(super) struct ExecContext<'a, 'b, 'c> {
+    pub(super) view: &'a View<'a>,
+    pub(super) budget: &'a Budget,
+    pub(super) cancel: &'a AtomicBool,
+    pub(super) coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
+    pub(super) stats: &'a ExecutionStats,
+    pub(super) runtime_filters: &'a RuntimeFilterTable,
+}
 
 pub(super) struct PhysicalPlan {
     pub(super) root: PhysicalOp,
@@ -36,9 +245,20 @@ impl PhysicalPlan {
         view: &View<'_>,
         budget: &Budget,
         cancel: &AtomicBool,
-        io: &crate::rocks::ScanIo<'_>,
+        coordinator: &mut Coordinator<'_>,
+        stats: &ExecutionStats,
     ) -> Result<Reply> {
-        self.root.execute(view, budget, cancel, io, &mut |chunk| {
+        let coordinator = RefCell::new(coordinator);
+        let runtime_filters = RuntimeFilterTable::new();
+        let exec = ExecContext {
+            view,
+            budget,
+            cancel,
+            coordinator: &coordinator,
+            stats,
+            runtime_filters: &runtime_filters,
+        };
+        self.root.execute(&exec, &mut |chunk| {
             let count = chunk.selected().len();
             let width = self.output_width.min(chunk.columns().len());
             for row in 0..count {
@@ -60,7 +280,7 @@ pub(super) enum PhysicalOp {
     ColumnScan(Box<ScanOp>),
     Filter(FilterOp),
     Project(ProjectOp),
-    HashJoin(HashJoinOp),
+    HashJoin(Box<HashJoinOp>),
     HashAggregate(HashAggregateOp),
     Sort(SortOp),
 }
@@ -68,107 +288,316 @@ pub(super) enum PhysicalOp {
 impl PhysicalOp {
     pub(super) fn execute(
         &self,
-        view: &View<'_>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        io: &crate::rocks::ScanIo<'_>,
+        exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        check_cancel(cancel)?;
+        check_cancel(exec.cancel)?;
         match self {
-            Self::ColumnScan(op) => op.execute(view, budget, cancel, io, sink),
-            Self::Filter(op) => op.execute(view, budget, cancel, io, sink),
-            Self::Project(op) => op.execute(view, budget, cancel, io, sink),
-            Self::HashJoin(op) => op.execute(view, budget, cancel, io, sink),
-            Self::HashAggregate(op) => op.execute(view, budget, cancel, io, sink),
-            Self::Sort(op) => op.execute(view, budget, cancel, io, sink),
+            Self::ColumnScan(op) => op.execute(exec, sink),
+            Self::Filter(op) => op.execute(exec, sink),
+            Self::Project(op) => op.execute(exec, sink),
+            Self::HashJoin(op) => op.execute(exec, sink),
+            Self::HashAggregate(op) => op.execute(exec, sink),
+            Self::Sort(op) => op.execute(exec, sink),
         }
     }
 }
 
 pub(super) struct ScanOp {
+    pub(super) scan_id: usize,
     pub(super) table: String,
     pub(super) early: ColumnMask,
     pub(super) late: Option<ColumnMask>,
     pub(super) predicate: Option<ParallelPredicate>,
+    pub(super) prune: Vec<(usize, PruneOp)>,
     pub(super) output_sources: Vec<(bool, usize)>,
 }
 
+#[derive(Clone, Copy)]
+struct MorselScanCtx<'a> {
+    budget: &'a Budget,
+    cancel: &'a AtomicBool,
+    stats: &'a ExecutionStats,
+}
+
 impl ScanOp {
+    fn scan_morsel(
+        &self,
+        source: &ScanSource<'_>,
+        morsel: &Morsel<'_>,
+        rf_checks: &[(usize, bool, Arc<KeyRangeBloom>)],
+        ctx: MorselScanCtx<'_>,
+        io: Option<&crate::rocks::ScanIo<'_>>,
+    ) -> Result<Option<DataChunk>> {
+        check_cancel(ctx.cancel)?;
+        let mut early = source.decode_with_io(morsel, &self.early, None, ctx.cancel, io)?;
+        let count = early.chunk().selected().len();
+        if count == 0 {
+            return Ok(None);
+        }
+
+        if self.predicate.is_some() || !rf_checks.is_empty() {
+            let _ticket = ctx.budget.reserve(count * std::mem::size_of::<u32>())?;
+            let mut rows = Vec::with_capacity(count);
+            for row in 0..count {
+                check_cancel(ctx.cancel)?;
+                if let Some(predicate) = &self.predicate {
+                    let ok = predicate.matches_values(true, |column| {
+                        early.chunk().value(
+                            SlotId(column.try_into().map_err(|_| bad("invalid filter slot"))?),
+                            row,
+                        )
+                    })?;
+                    if !ok {
+                        continue;
+                    }
+                }
+                let mut rf_ok = true;
+                for (col, unsigned, bloom) in rf_checks {
+                    let val = early.chunk().value(SlotId(*col as u16), row)?;
+                    let matched = match (val, *unsigned) {
+                        (BatchValue::Int(v), false) => bloom.may_contain(i128::from(v)),
+                        (BatchValue::UInt(v), true) => bloom.may_contain(i128::from(v)),
+                        (BatchValue::Null, _) => false,
+                        _ => true,
+                    };
+                    if !matched {
+                        ctx.stats
+                            .rf_pruned_rows
+                            .fetch_add(1, AtomicOrdering::Relaxed);
+                        rf_ok = false;
+                        break;
+                    }
+                }
+                if rf_ok {
+                    rows.push(u32::try_from(row).map_err(|_| bad("selection too large"))?);
+                }
+            }
+            if rows.is_empty() {
+                return Ok(None);
+            }
+            let selected = SelectionVector::from_indices(ctx.budget, &rows)?;
+            early.chunk_mut().select(selected)?;
+        }
+
+        let out = if let Some(late_mask) = &self.late {
+            let late = source.decode_with_io(
+                morsel,
+                late_mask,
+                Some(early.morsel_selection()),
+                ctx.cancel,
+                io,
+            )?;
+            let projected = early
+                .chunk()
+                .project_selected_from(Some(late.chunk()), &self.output_sources)?;
+            drop(late);
+            drop(early);
+            projected
+        } else {
+            let projected = early
+                .chunk()
+                .project_selected_from(None, &self.output_sources)?;
+            drop(early);
+            projected
+        };
+        Ok(Some(out))
+    }
+
     fn execute(
         &self,
-        view: &View<'_>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        io: &crate::rocks::ScanIo<'_>,
+        exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        view.with_scan_with_io(
+        let active_filters = exec.runtime_filters.filters_for(self.scan_id);
+        if active_filters.iter().any(|(_, _, rf)| rf.is_empty) {
+            return Ok(());
+        }
+
+        let mut prune = self.prune.clone();
+        let mut rf_checks = Vec::new();
+        for (col, kind, filter) in &active_filters {
+            filter.push_prune_ops(*col, kind, &mut prune);
+            if *col < self.early.as_slice().len() && self.early.as_slice()[*col] {
+                rf_checks.push((*col, *kind == Kind::Uint64, filter.clone()));
+            }
+        }
+        let spec = ScanSpec {
+            batch_rows: crate::batch::BATCH_ROWS,
+            prune,
+        };
+        let scan_ctx = MorselScanCtx {
+            budget: exec.budget,
+            cancel: exec.cancel,
+            stats: exec.stats,
+        };
+
+        let outer_io =
+            |read: &mut dyn FnMut() -> Result<()>| exec.coordinator.borrow_mut().without_cpu(read);
+
+        exec.view.with_scan_with_io(
             &self.table,
-            &ScanSpec::default(),
-            budget,
-            cancel,
-            Some(io),
+            &spec,
+            exec.budget,
+            exec.cancel,
+            Some(&outer_io),
             |source| {
-                source.for_each_morsel_with_io(cancel, Some(io), |morsel, io| {
-                    check_cancel(cancel)?;
-                    let mut early = source.decode_with_io(morsel, &self.early, None, cancel, io)?;
-                    if let Some(predicate) = &self.predicate {
-                        let count = early.chunk().selected().len();
-                        let _ticket = budget.reserve(count * std::mem::size_of::<u32>())?;
-                        let mut rows = Vec::with_capacity(count);
-                        for row in 0..count {
-                            check_cancel(cancel)?;
-                            if predicate.matches_values(true, |column| {
-                                early.chunk().value(
-                                    SlotId(
-                                        column
-                                            .try_into()
-                                            .map_err(|_| bad("invalid filter slot"))?,
-                                    ),
-                                    row,
-                                )
-                            })? {
-                                rows.push(
-                                    u32::try_from(row).map_err(|_| bad("selection too large"))?,
-                                );
-                            }
-                        }
-                        if rows.is_empty() {
-                            return Ok(true);
-                        }
-                        let selected = SelectionVector::from_indices(budget, &rows)?;
-                        early.chunk_mut().select(selected)?;
-                    } else if early.chunk().selected().len() == 0 {
-                        return Ok(true);
-                    }
-                    let out = if let Some(late_mask) = &self.late {
-                        let late = source.decode_with_io(
-                            morsel,
-                            late_mask,
-                            Some(early.morsel_selection()),
-                            cancel,
-                            io,
+                let scan_res = exec.coordinator.borrow_mut().with_worker(
+                    |input: ColdScanInput, peer| {
+                        let reader = source.cold_reader(scan_ctx.budget)?;
+                        let peer = RefCell::new(peer);
+                        let peer_io = |read: &mut dyn FnMut() -> Result<()>| {
+                            peer.borrow_mut().without_cpu(read)
+                        };
+                        reader.scan_cold_block(
+                            input.block,
+                            scan_ctx.cancel,
+                            Some(&peer_io),
+                            |morsel, io| {
+                                if input.stop.load(AtomicOrdering::Acquire) {
+                                    return Ok(false);
+                                }
+                                if let Some(chunk) =
+                                    self.scan_morsel(&reader, morsel, &rf_checks, scan_ctx, io)?
+                                {
+                                    return peer
+                                        .borrow_mut()
+                                        .pause(|| Ok(input.tx.send(chunk).is_ok()));
+                                }
+                                Ok(true)
+                            },
                         )?;
-                        let projected = early
-                            .chunk()
-                            .project_selected_from(Some(late.chunk()), &self.output_sources)?;
-                        drop(late);
-                        drop(early);
-                        projected
-                    } else {
-                        let projected = early
-                            .chunk()
-                            .project_selected_from(None, &self.output_sources)?;
-                        drop(early);
-                        projected
-                    };
-                    sink(out)?;
-                    Ok(true)
-                })
+                        let metrics = reader.metrics();
+                        scan_ctx
+                            .stats
+                            .zm_pruned_blocks
+                            .fetch_add(metrics.cold_blocks_pruned, AtomicOrdering::Relaxed);
+                        Ok(())
+                    },
+                    |primary, worker| {
+                        let primary = RefCell::new(primary);
+                        let prim_io = |read: &mut dyn FnMut() -> Result<()>| {
+                            primary.borrow_mut().without_cpu(read)
+                        };
+                        let Some(mut worker) = worker else {
+                            return source.for_each_morsel_with_io(
+                                scan_ctx.cancel,
+                                Some(&prim_io),
+                                |morsel, io| {
+                                    if let Some(chunk) =
+                                        self.scan_morsel(&source, morsel, &rf_checks, scan_ctx, io)?
+                                    {
+                                        sink(chunk)?;
+                                    }
+                                    Ok(true)
+                                },
+                            );
+                        };
+
+                        let mut pages = source.cold_blocks();
+                        let mut next_block =
+                            |prim: &RefCell<&mut Coordinator<'_>>| -> Result<Option<ColdScanBlock>> {
+                                let fetch_io = |read: &mut dyn FnMut() -> Result<()>| {
+                                    prim.borrow_mut().without_cpu(read)
+                                };
+                                loop {
+                                    check_cancel(scan_ctx.cancel)?;
+                                    let Some(block) =
+                                        pages.next_scan_block(scan_ctx.budget, Some(&fetch_io))?
+                                    else {
+                                        return Ok(None);
+                                    };
+                                    if !source.cold_block_may_match(&block.0) {
+                                        source.record_pruned_block();
+                                        continue;
+                                    }
+                                    return Ok(Some(block));
+                                }
+                            };
+
+                        let mut current = next_block(&primary)?;
+                        while let Some(b0) = current {
+                            let b1 = next_block(&primary)?;
+                            let pending = if let Some(b1) = b1 {
+                                scan_ctx
+                                    .stats
+                                    .workers_used
+                                    .fetch_max(2, AtomicOrdering::Relaxed);
+                                let (tx, rx) = sync_channel(8);
+                                let stop = Arc::new(AtomicBool::new(false));
+                                worker.submit(
+                                    ColdScanInput {
+                                        block: b1,
+                                        tx,
+                                        stop: stop.clone(),
+                                    },
+                                    scan_ctx.cancel,
+                                )?;
+                                Some((rx, stop))
+                            } else {
+                                None
+                            };
+
+                            let front = source.scan_cold_block(
+                                b0,
+                                scan_ctx.cancel,
+                                Some(&prim_io),
+                                |morsel, io| {
+                                    if let Some(chunk) =
+                                        self.scan_morsel(&source, morsel, &rf_checks, scan_ctx, io)?
+                                    {
+                                        sink(chunk)?;
+                                    }
+                                    Ok(true)
+                                },
+                            );
+
+                            if let Some((rx, stop)) = pending {
+                                let recv_res = front.and_then(|_| {
+                                    while let Some(chunk) = primary.borrow_mut().receive(&rx)? {
+                                        sink(chunk)?;
+                                    }
+                                    Ok(())
+                                });
+                                if recv_res.is_err() {
+                                    stop.store(true, AtomicOrdering::Release);
+                                }
+                                drop(rx);
+                                let drain_res = worker.drain(&mut primary.borrow_mut());
+                                recv_res?;
+                                drain_res?;
+                            } else {
+                                front?;
+                                break;
+                            }
+                            current = next_block(&primary)?;
+                        }
+
+                        source.scan_hot_rows(scan_ctx.cancel, Some(&prim_io), |morsel, io| {
+                            if let Some(chunk) =
+                                self.scan_morsel(&source, morsel, &rf_checks, scan_ctx, io)?
+                            {
+                                sink(chunk)?;
+                            }
+                            Ok(true)
+                        })
+                    },
+                );
+                let metrics = source.metrics();
+                scan_ctx
+                    .stats
+                    .zm_pruned_blocks
+                    .fetch_add(metrics.cold_blocks_pruned, AtomicOrdering::Relaxed);
+                scan_res
             },
         )
     }
+}
+
+struct ColdScanInput {
+    block: ColdScanBlock,
+    tx: SyncSender<DataChunk>,
+    stop: Arc<AtomicBool>,
 }
 
 pub(super) struct FilterOp {
@@ -179,22 +608,18 @@ pub(super) struct FilterOp {
 impl FilterOp {
     fn execute(
         &self,
-        view: &View<'_>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        io: &crate::rocks::ScanIo<'_>,
+        exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut scratch = ExprScratch::new(budget);
-        self.input
-            .execute(view, budget, cancel, io, &mut |mut chunk| {
-                let selected = self.predicate.select(&chunk, &mut scratch, cancel)?;
-                if selected.len() == 0 {
-                    return Ok(());
-                }
-                chunk.select(selected)?;
-                sink(chunk)
-            })
+        let mut scratch = ExprScratch::new(exec.budget);
+        self.input.execute(exec, &mut |mut chunk| {
+            let selected = self.predicate.select(&chunk, &mut scratch, exec.cancel)?;
+            if selected.len() == 0 {
+                return Ok(());
+            }
+            chunk.select(selected)?;
+            sink(chunk)
+        })
     }
 }
 
@@ -207,10 +632,7 @@ pub(super) struct ProjectOp {
 impl ProjectOp {
     fn execute(
         &self,
-        view: &View<'_>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        io: &crate::rocks::ScanIo<'_>,
+        exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
         let passthrough: Option<Vec<(bool, usize)>> = self
@@ -222,7 +644,7 @@ impl ProjectOp {
             })
             .collect();
         if let Some(sources) = passthrough {
-            return self.input.execute(view, budget, cancel, io, &mut |chunk| {
+            return self.input.execute(exec, &mut |chunk| {
                 if chunk.selected().len() == 0 {
                     return Ok(());
                 }
@@ -231,22 +653,22 @@ impl ProjectOp {
                 sink(projected)
             });
         }
-        let mut gather = ChunkGather::new(self.output_schema.clone(), budget);
-        self.input.execute(view, budget, cancel, io, &mut |chunk| {
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+        self.input.execute(exec, &mut |chunk| {
             let count = chunk.selected().len();
             let mut evaluated = Vec::with_capacity(self.exprs.len());
             for row in 0..count {
-                check_cancel(cancel)?;
+                check_cancel(exec.cancel)?;
                 let physical = chunk.selected().get(row)? as usize;
                 evaluated.clear();
                 for expr in &self.exprs {
                     evaluated.push(expr.row(&chunk, physical)?);
                 }
-                gather.push_cells(&evaluated, cancel, sink)?;
+                gather.push_cells(&evaluated, exec.cancel, sink)?;
             }
             Ok(())
         })?;
-        gather.flush(cancel, sink)
+        gather.flush(exec.cancel, sink)
     }
 }
 
@@ -261,32 +683,208 @@ pub(super) struct HashJoinOp {
     pub(super) probe: Box<PhysicalOp>,
     pub(super) layout: KeyLayout,
     pub(super) build_projected: Vec<SlotId>,
+    pub(super) probe_schema: Schema,
     pub(super) output_sources: Vec<JoinOutputSlot>,
     pub(super) output_schema: Schema,
     pub(super) residual: Option<BoundPredicate>,
+    pub(super) runtime_targets: Vec<Option<RuntimeTarget>>,
+}
+
+#[inline]
+fn partition_hash(bytes: &[u8], seed: u64) -> usize {
+    let mut h = seed ^ 0x9e37_79b9_7f4a_7c15;
+    for chunk in bytes.chunks_exact(8) {
+        let v = u64::from_le_bytes(chunk.try_into().unwrap());
+        h ^= v.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h = h.rotate_left(27).wrapping_mul(0x94d0_49bb_1331_11eb);
+    }
+    (h as usize) % PARTITIONS
+}
+
+fn encode_join_partition_record(keys: &[u8], payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    out.clear();
+    out.extend_from_slice(keys);
+    let len = u32::try_from(payload.len()).map_err(|_| Error::resource("join payload overflow"))?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(payload);
+    Ok(())
 }
 
 impl HashJoinOp {
+    fn publish_runtime_filters(
+        &self,
+        builders: Vec<RuntimeFilterBuilder>,
+        rf_table: &RuntimeFilterTable,
+    ) {
+        for (target, builder) in self.runtime_targets.iter().zip(builders) {
+            if let Some(target) = target {
+                rf_table.publish(
+                    target.scan_id,
+                    target.column,
+                    target.kind.clone(),
+                    builder.finish(),
+                );
+            }
+        }
+    }
+
+    fn probe_chunk_into(
+        &self,
+        table: &CompactHashTable<'_>,
+        probe_chunk: &DataChunk,
+        cancel: &AtomicBool,
+        gather: &mut ChunkGather<'_>,
+        emit_filtered: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let mut probe = Probe {
+            table,
+            input: probe_chunk,
+            state: ProbeState::Ready,
+        };
+        probe.run(cancel, &mut |matched| {
+            let row = matched.probe_row;
+            let mut values = Vec::with_capacity(self.output_sources.len());
+            for source in &self.output_sources {
+                let value = match *source {
+                    JoinOutputSlot::Probe(slot) => probe_chunk.value(SlotId(slot as u16), row)?,
+                    JoinOutputSlot::Build(col) => matched.value(col)?,
+                };
+                values.push(value);
+            }
+            gather.push_batch_values(&values, cancel, emit_filtered)?;
+            Ok(Flow::Continue)
+        })?;
+        Ok(())
+    }
+
     fn execute(
         &self,
-        view: &View<'_>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        io: &crate::rocks::ScanIo<'_>,
+        exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
         let hash = ahash::RandomState::new();
-        let mut table = CompactHashTable::new(&self.layout, &self.build_projected, budget, hash)?;
-        self.build.execute(view, budget, cancel, io, &mut |chunk| {
-            table.build(&chunk, cancel)
-        })?;
-        table.finish()?;
+        let mut table = Some(CompactHashTable::new(
+            &self.layout,
+            &self.build_projected,
+            exec.budget,
+            hash,
+        )?);
+        let mut build_spiller: Option<HashPartitions> = None;
+        let mut rf_builders: Vec<RuntimeFilterBuilder> = self
+            .runtime_targets
+            .iter()
+            .map(|_| RuntimeFilterBuilder::new())
+            .collect();
+        let mut key_buf = Vec::new();
+        let mut payload_buf = Vec::new();
+        let mut rec_buf = Vec::new();
+        let threshold = join_spill_threshold();
+        let seed = 0x517c_c1b7_2722_0a95u64;
 
-        let mut scratch = ExprScratch::new(budget);
-        let mut gather = ChunkGather::new(self.output_schema.clone(), budget);
+        let mut build_rows = 0usize;
+        self.build.execute(exec, &mut |chunk| {
+            let count = chunk.selected().len();
+            if !self.runtime_targets.is_empty() {
+                for row in 0..count {
+                    check_cancel(exec.cancel)?;
+                    let mut all_valid = true;
+                    let mut vals = [0i128; 8];
+                    let n = self.layout.key_count().min(8);
+                    for (i, slot) in vals.iter_mut().enumerate().take(n) {
+                        let Some(v) = self.layout.build_key_value(&chunk, row, i)? else {
+                            all_valid = false;
+                            break;
+                        };
+                        *slot = v;
+                    }
+                    if all_valid {
+                        for (i, &v) in vals.iter().enumerate().take(n) {
+                            if let Some(builder) = rf_builders.get_mut(i)
+                                && self.runtime_targets[i].is_some()
+                            {
+                                builder.insert(v);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(spiller) = &mut build_spiller {
+                let helper = CompactHashTable::new(
+                    &self.layout,
+                    &self.build_projected,
+                    exec.budget,
+                    ahash::RandomState::new(),
+                )?;
+                for row in 0..count {
+                    check_cancel(exec.cancel)?;
+                    if helper.encode_chunk_row(&chunk, row, &mut key_buf, &mut payload_buf)? {
+                        encode_join_partition_record(&key_buf, &payload_buf, &mut rec_buf)?;
+                        let p = partition_hash(&key_buf, seed);
+                        spiller.write_record(p, &rec_buf)?;
+                        build_rows += 1;
+                    }
+                }
+                return Ok(());
+            }
+
+            let tbl = table.as_mut().unwrap();
+            let needs_spill =
+                tbl.allocated_bytes() >= threshold || exec.budget.available() < JOIN_HEADROOM_BYTES;
+            if !needs_spill {
+                let before_rows = tbl.rows();
+                tbl.build(&chunk, exec.cancel)?;
+                build_rows += tbl.rows() - before_rows;
+                if tbl.allocated_bytes() >= threshold
+                    || exec.budget.available() < JOIN_HEADROOM_BYTES
+                {
+                    let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
+                    tbl.for_each_raw_row(exec.cancel, |keys, payload| {
+                        encode_join_partition_record(keys, payload, &mut rec_buf)?;
+                        let p = partition_hash(keys, seed);
+                        parts.write_record(p, &rec_buf)
+                    })?;
+                    table.take();
+                    build_spiller = Some(parts);
+                }
+            } else {
+                let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
+                tbl.for_each_raw_row(exec.cancel, |keys, payload| {
+                    encode_join_partition_record(keys, payload, &mut rec_buf)?;
+                    let p = partition_hash(keys, seed);
+                    parts.write_record(p, &rec_buf)
+                })?;
+                let helper = CompactHashTable::new(
+                    &self.layout,
+                    &self.build_projected,
+                    exec.budget,
+                    ahash::RandomState::new(),
+                )?;
+                for row in 0..count {
+                    check_cancel(exec.cancel)?;
+                    if helper.encode_chunk_row(&chunk, row, &mut key_buf, &mut payload_buf)? {
+                        encode_join_partition_record(&key_buf, &payload_buf, &mut rec_buf)?;
+                        let p = partition_hash(&key_buf, seed);
+                        parts.write_record(p, &rec_buf)?;
+                        build_rows += 1;
+                    }
+                }
+                table.take();
+                build_spiller = Some(parts);
+            }
+            Ok(())
+        })?;
+
+        self.publish_runtime_filters(rf_builders, exec.runtime_filters);
+        if build_rows == 0 {
+            return Ok(());
+        }
+
+        let mut scratch = ExprScratch::new(exec.budget);
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         let mut emit_filtered = |chunk: DataChunk| -> Result<()> {
             if let Some(residual) = &self.residual {
-                let selected = residual.select(&chunk, &mut scratch, cancel)?;
+                let selected = residual.select(&chunk, &mut scratch, exec.cancel)?;
                 if selected.len() == 0 {
                     return Ok(());
                 }
@@ -298,32 +896,275 @@ impl HashJoinOp {
             }
         };
 
-        self.probe
-            .execute(view, budget, cancel, io, &mut |probe_chunk| {
-                let mut probe = Probe {
-                    table: &table,
-                    input: &probe_chunk,
-                    state: ProbeState::Ready,
-                };
-                probe.run(cancel, &mut |matched| {
-                    let row = matched.probe_row;
-                    let mut values = Vec::with_capacity(self.output_sources.len());
-                    for source in &self.output_sources {
-                        let value = match *source {
-                            JoinOutputSlot::Probe(slot) => {
-                                probe_chunk.value(SlotId(slot as u16), row)?
-                            }
-                            JoinOutputSlot::Build(col) => matched.value(col)?,
-                        };
-                        values.push(value);
-                    }
-                    gather.push_batch_values(&values, cancel, &mut emit_filtered)?;
-                    Ok(Flow::Continue)
-                })?;
-                Ok(())
+        if let Some(mut table) = table {
+            table.finish()?;
+            self.probe.execute(exec, &mut |probe_chunk| {
+                self.probe_chunk_into(
+                    &table,
+                    &probe_chunk,
+                    exec.cancel,
+                    &mut gather,
+                    &mut emit_filtered,
+                )
             })?;
-        drop(table);
-        gather.flush(cancel, &mut emit_filtered)
+            drop(table);
+            return gather.flush(exec.cancel, &mut emit_filtered);
+        }
+
+        let mut build_parts = build_spiller.unwrap();
+        build_parts.finish_writers()?;
+        let mut probe_parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?;
+        let mut saw_probe_rows = false;
+        let cols = self.probe_schema.fields.len();
+        let key_helper = CompactHashTable::new(
+            &self.layout,
+            &self.build_projected,
+            exec.budget,
+            ahash::RandomState::new(),
+        )?;
+        self.probe.execute(exec, &mut |probe_chunk| {
+            let count = probe_chunk.selected().len();
+            if count == 0 {
+                return Ok(());
+            }
+            saw_probe_rows = true;
+            for row in 0..count {
+                check_cancel(exec.cancel)?;
+                if !key_helper.encode_probe_keys(&probe_chunk, row, &mut key_buf)? {
+                    continue;
+                }
+                let p = partition_hash(&key_buf, seed);
+                if build_parts.partition_rows(p) == 0 {
+                    continue;
+                }
+                rec_buf.clear();
+                spill::encode_chunk_row_cells(&probe_chunk, row, cols, &mut rec_buf)?;
+                probe_parts.write_record(p, &rec_buf)?;
+            }
+            Ok(())
+        })?;
+        probe_parts.finish_writers()?;
+
+        exec.stats.spill_partitions.fetch_add(
+            (build_parts.non_empty_partitions() + probe_parts.non_empty_partitions()) as u64,
+            AtomicOrdering::Relaxed,
+        );
+        exec.stats.spill_bytes.fetch_add(
+            (build_parts.total_bytes() + probe_parts.total_bytes()) as u64,
+            AtomicOrdering::Relaxed,
+        );
+
+        if !saw_probe_rows {
+            return Ok(());
+        }
+        for p in 0..PARTITIONS {
+            check_cancel(exec.cancel)?;
+            if build_parts.partition_rows(p) > 0 && probe_parts.partition_rows(p) > 0 {
+                let build_reader = build_parts.open_partition(p)?.unwrap();
+                let probe_reader = probe_parts.open_partition(p)?.unwrap();
+                self.execute_spilled_partition(
+                    build_reader,
+                    probe_reader,
+                    &self.probe_schema,
+                    0,
+                    seed.wrapping_add(1),
+                    exec,
+                    &mut gather,
+                    &mut emit_filtered,
+                )?;
+            }
+            build_parts.remove_partition(p);
+            probe_parts.remove_partition(p);
+        }
+        gather.flush(exec.cancel, &mut emit_filtered)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_spilled_partition(
+        &self,
+        mut build_reader: std::io::BufReader<std::fs::File>,
+        mut probe_reader: std::io::BufReader<std::fs::File>,
+        probe_schema: &Schema,
+        depth: usize,
+        seed: u64,
+        exec: &ExecContext<'_, '_, '_>,
+        gather: &mut ChunkGather<'_>,
+        emit_filtered: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let key_width = self.key_width();
+        let mut table = Some(CompactHashTable::new(
+            &self.layout,
+            &self.build_projected,
+            exec.budget,
+            ahash::RandomState::new(),
+        )?);
+        let mut sub_build: Option<HashPartitions> = None;
+        let mut rec = Vec::new();
+        let threshold = join_spill_threshold();
+
+        while read_record(&mut build_reader, &mut rec)? {
+            check_cancel(exec.cancel)?;
+            let keys = &rec[..key_width];
+            let plen =
+                u32::from_le_bytes(rec[key_width..key_width + 4].try_into().unwrap()) as usize;
+            let payload = &rec[key_width + 4..key_width + 4 + plen];
+
+            if let Some(parts) = &mut sub_build {
+                let p = partition_hash(keys, seed);
+                parts.write_record(p, &rec)?;
+                continue;
+            }
+            let tbl = table.as_mut().unwrap();
+            if depth < MAX_SPILL_DEPTH
+                && (tbl.allocated_bytes() >= threshold
+                    || exec.budget.available() < JOIN_HEADROOM_BYTES)
+            {
+                let mut parts = HashPartitions::new("mors-exec-join-rb", PARTITIONS)?;
+                let mut tmp = Vec::new();
+                tbl.for_each_raw_row(exec.cancel, |k, pl| {
+                    encode_join_partition_record(k, pl, &mut tmp)?;
+                    parts.write_record(partition_hash(k, seed), &tmp)
+                })?;
+                table.take();
+                let p = partition_hash(keys, seed);
+                parts.write_record(p, &rec)?;
+                sub_build = Some(parts);
+            } else {
+                tbl.insert_raw_row(keys, payload, exec.cancel)?;
+            }
+        }
+        drop(build_reader);
+
+        if let Some(mut sub_b) = sub_build {
+            sub_b.finish_writers()?;
+            let mut sub_p = HashPartitions::new("mors-exec-join-rp", PARTITIONS)?;
+            let cols = probe_schema.fields.len();
+            let mut single_gather = ChunkGather::new(probe_schema.clone(), exec.budget);
+            let helper = CompactHashTable::new(
+                &self.layout,
+                &self.build_projected,
+                exec.budget,
+                ahash::RandomState::new(),
+            )?;
+            let mut key_buf = Vec::new();
+            let mut raw_rows: Vec<Vec<u8>> = Vec::with_capacity(CHUNK_ROWS);
+            while read_record(&mut probe_reader, &mut rec)? {
+                check_cancel(exec.cancel)?;
+                let mut cur = spill::Cursor::new(&rec);
+                single_gather.ensure_batch()?;
+                let batch = &mut single_gather.batch.as_mut().unwrap().0;
+                cur.push_to_batch(batch, cols)?;
+                raw_rows.push(rec.clone());
+                if batch.rows() == CHUNK_ROWS {
+                    let (b, t) = single_gather.batch.take().unwrap();
+                    let chunk = DataChunk::from_batch(b, t)?;
+                    for (r, raw) in raw_rows.drain(..).enumerate() {
+                        if helper.encode_probe_keys(&chunk, r, &mut key_buf)? {
+                            let p = partition_hash(&key_buf, seed);
+                            if sub_b.partition_rows(p) > 0 {
+                                sub_p.write_record(p, &raw)?;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((b, t)) = single_gather.batch.take()
+                && b.rows() > 0
+            {
+                let chunk = DataChunk::from_batch(b, t)?;
+                for (r, raw) in raw_rows.drain(..).enumerate() {
+                    if helper.encode_probe_keys(&chunk, r, &mut key_buf)? {
+                        let p = partition_hash(&key_buf, seed);
+                        if sub_b.partition_rows(p) > 0 {
+                            sub_p.write_record(p, &raw)?;
+                        }
+                    }
+                }
+            }
+            drop(probe_reader);
+            sub_p.finish_writers()?;
+            exec.stats.spill_partitions.fetch_add(
+                (sub_b.non_empty_partitions() + sub_p.non_empty_partitions()) as u64,
+                AtomicOrdering::Relaxed,
+            );
+            exec.stats.spill_bytes.fetch_add(
+                (sub_b.total_bytes() + sub_p.total_bytes()) as u64,
+                AtomicOrdering::Relaxed,
+            );
+            for p in 0..PARTITIONS {
+                if sub_b.partition_rows(p) > 0 && sub_p.partition_rows(p) > 0 {
+                    let br = sub_b.open_partition(p)?.unwrap();
+                    let pr = sub_p.open_partition(p)?.unwrap();
+                    self.execute_spilled_partition(
+                        br,
+                        pr,
+                        probe_schema,
+                        depth + 1,
+                        seed.wrapping_add(1),
+                        exec,
+                        gather,
+                        emit_filtered,
+                    )?;
+                }
+                sub_b.remove_partition(p);
+                sub_p.remove_partition(p);
+            }
+            return Ok(());
+        }
+
+        let mut table = table.unwrap();
+        if table.rows() == 0 {
+            return Ok(());
+        }
+        table.finish()?;
+        let cols = probe_schema.fields.len();
+        let mut batch_holder = Some((
+            DataBatch::new_empty(probe_schema, None)?,
+            exec.budget.reserve(DataBatch::scan_allocation_bound(
+                probe_schema,
+                cols,
+                CHUNK_ROWS,
+                0,
+            )?)?,
+        ));
+        while read_record(&mut probe_reader, &mut rec)? {
+            check_cancel(exec.cancel)?;
+            if batch_holder.is_none() {
+                let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
+                    probe_schema,
+                    cols,
+                    CHUNK_ROWS,
+                    0,
+                )?)?;
+                batch_holder = Some((DataBatch::new_empty(probe_schema, None)?, ticket));
+            }
+            let (batch, _) = batch_holder.as_mut().unwrap();
+            let mut cur = spill::Cursor::new(&rec);
+            cur.push_to_batch(batch, cols)?;
+            if batch.rows() == CHUNK_ROWS {
+                let (b, t) = batch_holder.take().unwrap();
+                let probe_chunk = DataChunk::from_batch(b, t)?;
+                self.probe_chunk_into(&table, &probe_chunk, exec.cancel, gather, emit_filtered)?;
+            }
+        }
+        if let Some((b, t)) = batch_holder.take()
+            && b.rows() > 0
+        {
+            let probe_chunk = DataChunk::from_batch(b, t)?;
+            self.probe_chunk_into(&table, &probe_chunk, exec.cancel, gather, emit_filtered)?;
+        }
+        Ok(())
+    }
+
+    fn key_width(&self) -> usize {
+        // Every bound integer key is encoded as 16-byte LE i128.
+        self.layout_len_bytes()
+    }
+}
+
+impl HashJoinOp {
+    fn layout_len_bytes(&self) -> usize {
+        self.layout.key_count() * 16
     }
 }
 
@@ -366,36 +1207,40 @@ impl AggState {
         })
     }
 
-    fn update(&mut self, spec: &AggregateSpec, chunk: &DataChunk, physical: usize) -> Result<()> {
+    fn input_cell(spec: &AggregateSpec, chunk: &DataChunk, physical: usize) -> Result<Cell> {
+        match spec {
+            AggregateSpec::CountAll => Ok(Cell::Null),
+            AggregateSpec::Count(expr)
+            | AggregateSpec::Sum { expr, .. }
+            | AggregateSpec::Min(expr)
+            | AggregateSpec::Max(expr) => expr.row(chunk, physical),
+        }
+    }
+
+    fn update_value(&mut self, spec: &AggregateSpec, val: Cell) -> Result<()> {
         match (self, spec) {
             (Self::Count(count), AggregateSpec::CountAll) => {
                 *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
             }
-            (Self::Count(count), AggregateSpec::Count(expr)) => {
-                if expr.row(chunk, physical)? != Cell::Null {
+            (Self::Count(count), AggregateSpec::Count(_)) => {
+                if val != Cell::Null {
                     *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
                 }
             }
-            (Self::DecimalSum(sum), AggregateSpec::Sum { expr, .. }) => {
-                let value = expr.row(chunk, physical)?;
-                sum.push_value(BatchValue::from_cell(&value))?;
+            (Self::DecimalSum(sum), AggregateSpec::Sum { .. }) => {
+                sum.push_value(BatchValue::from_cell(&val))?;
             }
-            (Self::NumericSum { kind, value }, AggregateSpec::Sum { expr, .. }) => {
-                let next = expr.row(chunk, physical)?;
-                if next != Cell::Null {
-                    *value = crate::aggregate::numeric_add(kind, value, &next)?;
+            (Self::NumericSum { kind, value }, AggregateSpec::Sum { .. }) => {
+                if val != Cell::Null {
+                    *value = crate::aggregate::numeric_add(kind, value, &val)?;
                 }
             }
-            (
-                Self::Extremum { is_max, value },
-                AggregateSpec::Min(expr) | AggregateSpec::Max(expr),
-            ) => {
-                let next = expr.row(chunk, physical)?;
-                if next != Cell::Null {
+            (Self::Extremum { is_max, value }, AggregateSpec::Min(_) | AggregateSpec::Max(_)) => {
+                if val != Cell::Null {
                     let replace = match &*value {
                         Cell::Null => true,
                         current => {
-                            let order = crate::expr::compare(&next, current)?;
+                            let order = crate::expr::compare(&val, current)?;
                             if *is_max {
                                 order.is_gt()
                             } else {
@@ -404,7 +1249,7 @@ impl AggState {
                         }
                     };
                     if replace {
-                        *value = next;
+                        *value = val;
                     }
                 }
             }
@@ -470,6 +1315,151 @@ struct GroupEntry {
     _ticket: Reservation,
 }
 
+struct AggTable<'a> {
+    aggregates: &'a [AggregateSpec],
+    budget: &'a Budget,
+    hash_state: ahash::RandomState,
+    entries: Vec<GroupEntry>,
+    buckets: Vec<usize>,
+    bucket_ticket: Reservation,
+    entry_ticket: Reservation,
+    approx_bytes: usize,
+}
+
+impl<'a> AggTable<'a> {
+    fn new(aggregates: &'a [AggregateSpec], budget: &'a Budget) -> Result<Self> {
+        Ok(Self {
+            aggregates,
+            budget,
+            hash_state: ahash::RandomState::new(),
+            entries: Vec::new(),
+            buckets: Vec::new(),
+            bucket_ticket: budget.reserve(0)?,
+            entry_ticket: budget.reserve(0)?,
+            approx_bytes: 0,
+        })
+    }
+
+    fn find(&self, hash: u64, atoms: &[KeyAtom]) -> Result<Option<usize>> {
+        if self.buckets.is_empty() {
+            return Ok(None);
+        }
+        let mut cursor = self.buckets[hash as usize % self.buckets.len()];
+        while cursor != usize::MAX {
+            let entry = &self.entries[cursor];
+            if entry.hash == hash && entry.atoms == atoms {
+                return Ok(Some(cursor));
+            }
+            cursor = entry.next;
+        }
+        Ok(None)
+    }
+
+    fn insert_or_update(
+        &mut self,
+        hash: u64,
+        atoms: &[KeyAtom],
+        cells: &[Cell],
+        inputs: Vec<Cell>,
+        can_spill: bool,
+        cancel: &AtomicBool,
+    ) -> Result<std::result::Result<(), Vec<Cell>>> {
+        if let Some(idx) = self.find(hash, atoms)? {
+            let entry = &mut self.entries[idx];
+            for ((state, spec), val) in entry.states.iter_mut().zip(self.aggregates).zip(inputs) {
+                state.update_value(spec, val)?;
+            }
+            return Ok(Ok(()));
+        }
+
+        if can_spill
+            && (self.approx_bytes >= agg_spill_threshold()
+                || self.budget.available() < AGG_HEADROOM_BYTES)
+        {
+            return Ok(Err(inputs));
+        }
+
+        check_cancel(cancel)?;
+        if self.buckets.is_empty() || self.entries.len() >= self.buckets.len() {
+            let next_buckets = (self.buckets.len() * 2).max(16);
+            self.bucket_ticket = self
+                .budget
+                .reserve(next_buckets * std::mem::size_of::<usize>())?;
+            self.buckets.resize(next_buckets, usize::MAX);
+            self.buckets.fill(usize::MAX);
+            for (i, entry) in self.entries.iter_mut().enumerate() {
+                let b = entry.hash as usize % self.buckets.len();
+                entry.next = self.buckets[b];
+                self.buckets[b] = i;
+            }
+        }
+        if self.entries.len() == self.entries.capacity() {
+            let next_cap = (self.entries.capacity() * 2).max(16);
+            self.entry_ticket = self
+                .budget
+                .reserve(next_cap * std::mem::size_of::<GroupEntry>())?;
+        }
+        let row_bytes = cells
+            .iter()
+            .map(|c| match c {
+                Cell::Text(s) | Cell::Decimal(s) | Cell::Date(s) => s.len() + 32,
+                _ => 32,
+            })
+            .sum::<usize>()
+            + self.aggregates.len() * 576
+            + 96;
+        let ticket = self.budget.reserve(row_bytes)?;
+        self.approx_bytes = self.approx_bytes.saturating_add(row_bytes);
+
+        let mut states = Vec::with_capacity(self.aggregates.len());
+        for (spec, val) in self.aggregates.iter().zip(inputs) {
+            let mut st = AggState::new(spec, self.budget)?;
+            st.update_value(spec, val)?;
+            states.push(st);
+        }
+        let b = hash as usize % self.buckets.len();
+        let index = self.entries.len();
+        self.entries.push(GroupEntry {
+            hash,
+            atoms: atoms.to_vec(),
+            cells: cells.to_vec(),
+            states,
+            next: self.buckets[b],
+            _ticket: ticket,
+        });
+        self.buckets[b] = index;
+        Ok(Ok(()))
+    }
+
+    fn drain_into_gather(
+        mut self,
+        group_empty_ok: bool,
+        cancel: &AtomicBool,
+        gather: &mut ChunkGather<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        drop(self.buckets);
+        drop(self.bucket_ticket);
+        if self.entries.is_empty() && group_empty_ok {
+            let mut row = Vec::with_capacity(self.aggregates.len());
+            for spec in self.aggregates {
+                row.push(AggState::new(spec, self.budget)?.finish()?);
+            }
+            gather.push_cells(&row, cancel, sink)?;
+        } else {
+            for entry in self.entries.drain(..) {
+                check_cancel(cancel)?;
+                let mut row = entry.cells;
+                for state in entry.states {
+                    row.push(state.finish()?);
+                }
+                gather.push_cells(&row, cancel, sink)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct HashAggregateOp {
     pub(super) input: Box<PhysicalOp>,
     pub(super) group_by: Vec<BoundExpr>,
@@ -478,26 +1468,39 @@ pub(super) struct HashAggregateOp {
 }
 
 impl HashAggregateOp {
+    fn encode_spill_row(
+        group_cells: &[Cell],
+        agg_inputs: &[Cell],
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        out.clear();
+        for c in group_cells {
+            spill::encode_cell(c, out)?;
+        }
+        for c in agg_inputs {
+            spill::encode_cell(c, out)?;
+        }
+        Ok(())
+    }
+
     fn execute(
         &self,
-        view: &View<'_>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        io: &crate::rocks::ScanIo<'_>,
+        exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let hash_state = ahash::RandomState::new();
-        let mut entries: Vec<GroupEntry> = Vec::new();
-        let mut buckets: Vec<usize> = Vec::new();
-        let mut bucket_ticket = budget.reserve(0)?;
-        let mut entry_ticket = budget.reserve(0)?;
+        let mut table = AggTable::new(&self.aggregates, exec.budget)?;
+        let hash_state = table.hash_state.clone();
+        let mut partitions: Option<HashPartitions> = None;
+        let can_spill = !self.group_by.is_empty();
+        let mut rec_buf = Vec::new();
+        let seed = 0x94d0_49bb_1331_11ebu64;
 
-        self.input.execute(view, budget, cancel, io, &mut |chunk| {
+        self.input.execute(exec, &mut |chunk| {
             let count = chunk.selected().len();
             let mut cells = Vec::with_capacity(self.group_by.len());
             let mut atoms = Vec::with_capacity(self.group_by.len());
             for row in 0..count {
-                check_cancel(cancel)?;
+                check_cancel(exec.cancel)?;
                 let physical = chunk.selected().get(row)? as usize;
                 cells.clear();
                 atoms.clear();
@@ -507,95 +1510,117 @@ impl HashAggregateOp {
                     cells.push(cell);
                 }
                 let hash = key_hash(&hash_state, &atoms);
-                let mut found = None;
-                if !buckets.is_empty() {
-                    let mut cursor = buckets[hash as usize % buckets.len()];
-                    while cursor != usize::MAX {
-                        check_cancel(cancel)?;
-                        let entry = &entries[cursor];
-                        if entry.hash == hash && entry.atoms == atoms {
-                            found = Some(cursor);
-                            break;
-                        }
-                        cursor = entry.next;
-                    }
+                let mut agg_inputs = Vec::with_capacity(self.aggregates.len());
+                for spec in &self.aggregates {
+                    agg_inputs.push(AggState::input_cell(spec, &chunk, physical)?);
                 }
-                let index = if let Some(index) = found {
-                    index
-                } else {
-                    if buckets.is_empty() || entries.len() >= buckets.len() {
-                        let next_buckets = (buckets.len() * 2).max(16);
-                        bucket_ticket =
-                            budget.reserve(next_buckets * std::mem::size_of::<usize>())?;
-                        buckets.resize(next_buckets, usize::MAX);
-                        buckets.fill(usize::MAX);
-                        for (i, entry) in entries.iter_mut().enumerate() {
-                            let b = entry.hash as usize % buckets.len();
-                            entry.next = buckets[b];
-                            buckets[b] = i;
-                        }
+                let allow_spill = can_spill && partitions.is_none();
+                if let Err(unapplied) = table.insert_or_update(
+                    hash,
+                    &atoms,
+                    &cells,
+                    agg_inputs,
+                    can_spill,
+                    exec.cancel,
+                )? {
+                    if allow_spill {
+                        partitions = Some(HashPartitions::new("mors-exec-agg", PARTITIONS)?);
                     }
-                    if entries.len() == entries.capacity() {
-                        let next_cap = (entries.capacity() * 2).max(16);
-                        entry_ticket =
-                            budget.reserve(next_cap * std::mem::size_of::<GroupEntry>())?;
-                    }
-                    let row_bytes = cells
-                        .iter()
-                        .map(|c| match c {
-                            Cell::Text(s) | Cell::Decimal(s) | Cell::Date(s) => s.len() + 32,
-                            _ => 32,
-                        })
-                        .sum::<usize>()
-                        + self.aggregates.len() * 64
-                        + 64;
-                    let ticket = budget.reserve(row_bytes)?;
-                    let mut states = Vec::with_capacity(self.aggregates.len());
-                    for spec in &self.aggregates {
-                        states.push(AggState::new(spec, budget)?);
-                    }
-                    let b = hash as usize % buckets.len();
-                    let index = entries.len();
-                    entries.push(GroupEntry {
-                        hash,
-                        atoms: atoms.clone(),
-                        cells: cells.clone(),
-                        states,
-                        next: buckets[b],
-                        _ticket: ticket,
-                    });
-                    buckets[b] = index;
-                    index
-                };
-                let entry = &mut entries[index];
-                for (state, spec) in entry.states.iter_mut().zip(&self.aggregates) {
-                    state.update(spec, &chunk, physical)?;
+                    let parts = partitions.as_mut().unwrap();
+                    Self::encode_spill_row(&cells, &unapplied, &mut rec_buf)?;
+                    let p = ((hash ^ seed) as usize) % parts.partition_count();
+                    parts.write_record(p, &rec_buf)?;
                 }
             }
             Ok(())
         })?;
-        drop(buckets);
-        drop(bucket_ticket);
 
-        let mut gather = ChunkGather::new(self.output_schema.clone(), budget);
-        if entries.is_empty() && self.group_by.is_empty() {
-            let mut row = Vec::with_capacity(self.aggregates.len());
-            for spec in &self.aggregates {
-                row.push(AggState::new(spec, budget)?.finish()?);
-            }
-            gather.push_cells(&row, cancel, sink)?;
-        } else {
-            for entry in entries {
-                check_cancel(cancel)?;
-                let mut row = entry.cells;
-                for state in entry.states {
-                    row.push(state.finish()?);
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+        let group_empty_ok = self.group_by.is_empty() && partitions.is_none();
+        table.drain_into_gather(group_empty_ok, exec.cancel, &mut gather, sink)?;
+
+        if let Some(mut parts) = partitions {
+            parts.finish_writers()?;
+            exec.stats
+                .spill_partitions
+                .fetch_add(parts.non_empty_partitions() as u64, AtomicOrdering::Relaxed);
+            exec.stats
+                .spill_bytes
+                .fetch_add(parts.total_bytes() as u64, AtomicOrdering::Relaxed);
+            for p in 0..parts.partition_count() {
+                check_cancel(exec.cancel)?;
+                if let Some(reader) = parts.open_partition(p)? {
+                    self.execute_partition(reader, 0, exec, &mut gather, sink)?;
                 }
-                gather.push_cells(&row, cancel, sink)?;
+                parts.remove_partition(p);
             }
         }
-        drop(entry_ticket);
-        gather.flush(cancel, sink)
+        gather.flush(exec.cancel, sink)
+    }
+
+    fn execute_partition(
+        &self,
+        mut reader: std::io::BufReader<std::fs::File>,
+        depth: usize,
+        exec: &ExecContext<'_, '_, '_>,
+        gather: &mut ChunkGather<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let mut table = AggTable::new(&self.aggregates, exec.budget)?;
+        let hash_state = table.hash_state.clone();
+        let mut sub_parts: Option<HashPartitions> = None;
+        let mut rec = Vec::new();
+        let mut cells = Vec::with_capacity(self.group_by.len());
+        let mut atoms = Vec::with_capacity(self.group_by.len());
+        let seed = 0xbf58_476d_1ce4_e5b9u64.wrapping_add(depth as u64);
+
+        while read_record(&mut reader, &mut rec)? {
+            check_cancel(exec.cancel)?;
+            let mut cur = spill::Cursor::new(&rec);
+            cells.clear();
+            atoms.clear();
+            for _ in 0..self.group_by.len() {
+                let c = cur.decode_cell()?;
+                atoms.push(canonical_atom(&c)?);
+                cells.push(c);
+            }
+            let mut agg_inputs = Vec::with_capacity(self.aggregates.len());
+            for _ in 0..self.aggregates.len() {
+                agg_inputs.push(cur.decode_cell()?);
+            }
+            let hash = key_hash(&hash_state, &atoms);
+            let can_spill = depth < MAX_SPILL_DEPTH;
+            if let Err(_unapplied) =
+                table.insert_or_update(hash, &atoms, &cells, agg_inputs, can_spill, exec.cancel)?
+            {
+                if sub_parts.is_none() {
+                    sub_parts = Some(HashPartitions::new("mors-exec-agg-r", PARTITIONS)?);
+                }
+                let parts = sub_parts.as_mut().unwrap();
+                let p = ((hash ^ seed) as usize) % parts.partition_count();
+                parts.write_record(p, &rec)?;
+            }
+        }
+        drop(reader);
+
+        table.drain_into_gather(false, exec.cancel, gather, sink)?;
+        if let Some(mut parts) = sub_parts {
+            parts.finish_writers()?;
+            exec.stats
+                .spill_partitions
+                .fetch_add(parts.non_empty_partitions() as u64, AtomicOrdering::Relaxed);
+            exec.stats
+                .spill_bytes
+                .fetch_add(parts.total_bytes() as u64, AtomicOrdering::Relaxed);
+            for p in 0..parts.partition_count() {
+                check_cancel(exec.cancel)?;
+                if let Some(sub_reader) = parts.open_partition(p)? {
+                    self.execute_partition(sub_reader, depth + 1, exec, gather, sink)?;
+                }
+                parts.remove_partition(p);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -607,28 +1632,172 @@ pub(super) struct SortOp {
     pub(super) output_schema: Schema,
 }
 
+fn compare_sort_key_slices(
+    left: &[Cell],
+    right: &[Cell],
+    specs: &[(BoundExpr, SortDirection)],
+) -> Result<std::cmp::Ordering> {
+    for ((a, (_, direction)), b) in left.iter().zip(specs).zip(right) {
+        let order = compare_sort_values(a, b, *direction)?;
+        if order != std::cmp::Ordering::Equal {
+            return Ok(order);
+        }
+    }
+    Ok(std::cmp::Ordering::Equal)
+}
+
 impl SortOp {
     fn execute(
         &self,
-        view: &View<'_>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        io: &crate::rocks::ScanIo<'_>,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        if self.limit == Some(0) {
+            self.input.execute(exec, &mut |_| Ok(()))?;
+            return Ok(());
+        }
+        if let Some(limit) = self.limit {
+            let keep = self.offset.saturating_add(limit);
+            if keep <= TOPN_HEAP_LIMIT {
+                return self.execute_topn(keep, exec, sink);
+            }
+        }
+        self.execute_full_or_spill(exec, sink)
+    }
+
+    fn execute_topn(
+        &self,
+        keep: usize,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        struct TopEntry<'a> {
+            keys: Vec<Cell>,
+            seq: u64,
+            row: Vec<Cell>,
+            specs: &'a [(BoundExpr, SortDirection)],
+            _ticket: Reservation,
+        }
+        impl Eq for TopEntry<'_> {}
+        impl PartialEq for TopEntry<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.seq == other.seq
+            }
+        }
+        impl Ord for TopEntry<'_> {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                // Max-heap: largest key compares Greater so heap.peek() holds worst element to evict.
+                compare_sort_key_slices(&self.keys, &other.keys, self.specs)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| self.seq.cmp(&other.seq))
+            }
+        }
+        impl PartialOrd for TopEntry<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        let mut heap: BinaryHeap<TopEntry<'_>> = BinaryHeap::with_capacity(keep.min(1024));
+        let mut seq = 0u64;
+        self.input.execute(exec, &mut |chunk| {
+            let count = chunk.selected().len();
+            let width = chunk.columns().len();
+            for row_idx in 0..count {
+                check_cancel(exec.cancel)?;
+                let physical = chunk.selected().get(row_idx)? as usize;
+                let mut keys = Vec::with_capacity(self.keys.len());
+                for (expr, _) in &self.keys {
+                    keys.push(expr.row(&chunk, physical)?);
+                }
+                if heap.len() == keep {
+                    let worst = heap.peek().unwrap();
+                    if compare_sort_key_slices(&keys, &worst.keys, &self.keys)?
+                        != std::cmp::Ordering::Less
+                    {
+                        seq += 1;
+                        continue;
+                    }
+                }
+                let mut row = Vec::with_capacity(width);
+                let mut payload_bytes = 64usize;
+                for col in 0..width {
+                    let cell = chunk.value(SlotId(col as u16), row_idx)?.into_cell();
+                    payload_bytes += match &cell {
+                        Cell::Text(s) | Cell::Decimal(s) | Cell::Date(s) => s.len() + 24,
+                        _ => 24,
+                    };
+                    row.push(cell);
+                }
+                if heap.len() == keep {
+                    heap.pop();
+                }
+                let ticket = exec.budget.reserve(payload_bytes)?;
+                heap.push(TopEntry {
+                    keys,
+                    seq,
+                    row,
+                    specs: &self.keys,
+                    _ticket: ticket,
+                });
+                seq += 1;
+            }
+            Ok(())
+        })?;
+
+        let sorted = heap.into_sorted_vec();
+        let start = self.offset.min(sorted.len());
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+        for entry in sorted.into_iter().skip(start) {
+            check_cancel(exec.cancel)?;
+            gather.push_cells(&entry.row, exec.cancel, sink)?;
+        }
+        gather.flush(exec.cancel, sink)
+    }
+
+    fn execute_full_or_spill(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
         struct SortEntry {
             keys: Vec<Cell>,
             row: Vec<Cell>,
+            bytes: usize,
             _ticket: Reservation,
         }
 
+        let sort_entries = |entries: &mut Vec<SortEntry>| -> Result<()> {
+            let mut sort_error: Option<Error> = None;
+            entries.sort_by(|left, right| {
+                if sort_error.is_some() {
+                    return std::cmp::Ordering::Equal;
+                }
+                match compare_sort_key_slices(&left.keys, &right.keys, &self.keys) {
+                    Ok(order) => order,
+                    Err(err) => {
+                        sort_error = Some(err);
+                        std::cmp::Ordering::Equal
+                    }
+                }
+            });
+            if let Some(error) = sort_error {
+                return Err(error);
+            }
+            Ok(())
+        };
+
         let mut entries: Vec<SortEntry> = Vec::new();
-        let mut vec_ticket = budget.reserve(0)?;
-        self.input.execute(view, budget, cancel, io, &mut |chunk| {
+        let mut buffered_bytes = 0usize;
+        let mut vec_ticket = exec.budget.reserve(0)?;
+        let mut runs: Option<ExternalSortRuns> = None;
+        let threshold = sort_spill_threshold();
+
+        self.input.execute(exec, &mut |chunk| {
             let count = chunk.selected().len();
             let width = chunk.columns().len();
             for row_idx in 0..count {
-                check_cancel(cancel)?;
+                check_cancel(exec.cancel)?;
                 let physical = chunk.selected().get(row_idx)? as usize;
                 let mut keys = Vec::with_capacity(self.keys.len());
                 for (expr, _) in &self.keys {
@@ -644,60 +1813,91 @@ impl SortOp {
                     };
                     row.push(cell);
                 }
+
+                if buffered_bytes >= threshold || exec.budget.available() < SORT_HEADROOM_BYTES {
+                    sort_entries(&mut entries)?;
+                    if runs.is_none() {
+                        runs = Some(ExternalSortRuns::new()?);
+                    }
+                    let drained: Vec<_> = entries.drain(..).map(|e| (e.keys, e.row)).collect();
+                    vec_ticket = exec.budget.reserve(0)?;
+                    buffered_bytes = 0;
+                    runs.as_mut().unwrap().write_run(drained)?;
+                }
+
                 if entries.len() == entries.capacity() {
                     let next_cap = (entries.capacity() * 2).max(32);
-                    vec_ticket = budget.reserve(next_cap * std::mem::size_of::<SortEntry>())?;
+                    vec_ticket = exec
+                        .budget
+                        .reserve(next_cap * std::mem::size_of::<SortEntry>())?;
                 }
-                let ticket = budget.reserve(payload_bytes)?;
+                let ticket = exec.budget.reserve(payload_bytes)?;
+                buffered_bytes = buffered_bytes.saturating_add(payload_bytes);
                 entries.push(SortEntry {
                     keys,
                     row,
+                    bytes: payload_bytes,
                     _ticket: ticket,
                 });
             }
             Ok(())
         })?;
 
-        let mut sort_error: Option<Error> = None;
-        entries.sort_by(|left, right| {
-            if sort_error.is_some() {
-                return std::cmp::Ordering::Equal;
+        sort_entries(&mut entries)?;
+        if let Some(mut external) = runs {
+            if !entries.is_empty() {
+                let drained: Vec<_> = entries.drain(..).map(|e| (e.keys, e.row)).collect();
+                drop(vec_ticket);
+                external.write_run(drained)?;
+            } else {
+                drop(vec_ticket);
             }
-            for ((a, (_, direction)), b) in left.keys.iter().zip(&self.keys).zip(&right.keys) {
-                match compare_sort_values(a, b, *direction) {
-                    Ok(std::cmp::Ordering::Equal) => continue,
-                    Ok(order) => return order,
-                    Err(err) => {
-                        sort_error = Some(err);
-                        return std::cmp::Ordering::Equal;
-                    }
+            exec.stats
+                .spill_partitions
+                .fetch_add(external.run_count() as u64, AtomicOrdering::Relaxed);
+            exec.stats
+                .spill_bytes
+                .fetch_add(external.total_bytes() as u64, AtomicOrdering::Relaxed);
+
+            let directions: Vec<SortDirection> = self.keys.iter().map(|(_, d)| *d).collect();
+            let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+            let mut seen = 0usize;
+            let mut emitted = 0usize;
+            let limit = self.limit.unwrap_or(usize::MAX);
+            external.merge_into(&directions, exec.cancel, |row| {
+                if seen < self.offset {
+                    seen += 1;
+                    return Ok(());
                 }
-            }
-            std::cmp::Ordering::Equal
-        });
-        if let Some(error) = sort_error {
-            return Err(error);
+                if emitted >= limit {
+                    return Ok(());
+                }
+                emitted += 1;
+                gather.push_cells(row, exec.cancel, sink)
+            })?;
+            return gather.flush(exec.cancel, sink);
         }
 
         let start = self.offset.min(entries.len());
         let end = self.limit.map_or(entries.len(), |limit| {
             start.saturating_add(limit).min(entries.len())
         });
-        let mut gather = ChunkGather::new(self.output_schema.clone(), budget);
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         for entry in entries.drain(start..end) {
-            check_cancel(cancel)?;
-            gather.push_cells(&entry.row, cancel, sink)?;
+            check_cancel(exec.cancel)?;
+            let _ = entry.bytes;
+            gather.push_cells(&entry.row, exec.cancel, sink)?;
         }
         drop(entries);
         drop(vec_ticket);
-        gather.flush(cancel, sink)
+        gather.flush(exec.cancel, sink)
     }
 }
 
-struct ChunkGather<'a> {
+pub(super) struct ChunkGather<'a> {
     schema: Schema,
     budget: &'a Budget,
-    batch: Option<(DataBatch, Reservation)>,
+    pub(super) batch: Option<(DataBatch, Reservation)>,
     payload_bytes: usize,
 }
 
@@ -711,7 +1911,7 @@ impl<'a> ChunkGather<'a> {
         }
     }
 
-    fn ensure_batch(&mut self) -> Result<()> {
+    pub(super) fn ensure_batch(&mut self) -> Result<()> {
         if self.batch.is_none() {
             let bytes = DataBatch::scan_allocation_bound(
                 &self.schema,
@@ -795,5 +1995,357 @@ impl<'a> ChunkGather<'a> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Engine;
+    use crate::execute::route::{LAST_ROUTE, Mode, TEST_MODE, TEST_PARENT_BUDGET};
+    use crate::kv::ReadableDatabase;
+    use crate::storage::{
+        column_layout::{SealBudget, try_auto_seal_table},
+        column_mvcc::CommitOutcome,
+    };
+
+    static TEST_SPILL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct S2aTestGuards {
+        dir: std::path::PathBuf,
+        _spill_lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl S2aTestGuards {
+        fn new(tag: &str, parent_limit: usize) -> (Self, Budget) {
+            let lock = TEST_SPILL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let parent = Budget::new(parent_limit);
+            TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+            let dir = std::env::temp_dir().join(format!(
+                "mors-s2a-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            (
+                Self {
+                    dir,
+                    _spill_lock: lock,
+                },
+                parent,
+            )
+        }
+    }
+
+    impl Drop for S2aTestGuards {
+        fn drop(&mut self) {
+            TEST_MODE.set(None);
+            TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+            spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+            spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+            spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+            spill::TEST_SPILL_CAP.set(None);
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn exec(session: &mut crate::engine::Session, sql: &str) -> Reply {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|e| panic!("{sql}: {} ({})", e.message, e.code))
+    }
+
+    fn seal_blocks(engine: &Engine, table: &str, rows_per_block: usize) {
+        let db = engine.test_db();
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        let schema = view.schema(table).unwrap();
+        let tid = schema.id.unwrap();
+        let pk = schema.primary.clone();
+        drop(_access);
+        drop(snapshot);
+        loop {
+            match try_auto_seal_table(
+                db,
+                0,
+                tid,
+                &pk,
+                1,
+                16 * 1024 * 1024,
+                SealBudget {
+                    max_rows: rows_per_block,
+                    max_bytes: 16 * 1024 * 1024,
+                    max_blocks: 256,
+                },
+            )
+            .unwrap()
+            {
+                Some(CommitOutcome::Committed(_)) => continue,
+                None => break,
+                _ => panic!("unexpected seal outcome"),
+            }
+        }
+    }
+
+    fn assert_auto_matches_legacy(session: &mut crate::engine::Session, sql: &str) {
+        TEST_MODE.set(Some(Mode::Legacy));
+        let legacy = exec(session, sql);
+        TEST_MODE.set(Some(Mode::Auto));
+        LAST_ROUTE.set(None);
+        let auto = exec(session, sql);
+        assert_eq!(
+            LAST_ROUTE.get(),
+            Some(Mode::Vector),
+            "expected vector for: {sql}"
+        );
+        assert_eq!(auto.rows, legacy.rows, "parity mismatch for: {sql}");
+        TEST_MODE.set(None);
+    }
+
+    #[test]
+    fn s2a_cold_block_zonemap_pruning_and_hot_overlay_parity() {
+        let (guard, parent) = S2aTestGuards::new("zm", 64 * 1024 * 1024);
+        let engine = Engine::open_column_candidate(&guard.dir).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+
+        exec(
+            &mut session,
+            "CREATE TABLE items (id INT PRIMARY KEY, dt DATE, tag VARCHAR(16), amt DECIMAL(10,2))",
+        );
+        let mut vals = Vec::new();
+        for i in 1..=40 {
+            let dt = if i <= 20 { "1995-01-10" } else { "1996-06-15" };
+            let tag = if i % 2 == 0 { "EVEN" } else { "ODD" };
+            vals.push(format!("({i}, '{dt}', '{tag}', {}.25)", i * 10));
+        }
+        exec(
+            &mut session,
+            &format!("INSERT INTO items VALUES {}", vals.join(",")),
+        );
+        seal_blocks(&engine, "default.items", 5);
+        // Update one cold row so its new value moves into hot overlay while old cold version stays covered.
+        exec(
+            &mut session,
+            "UPDATE items SET dt = '1994-12-01' WHERE id = 35",
+        );
+        exec(
+            &mut session,
+            "INSERT INTO items VALUES (41, '1995-02-01', 'EVEN', 99.50)",
+        );
+
+        assert_auto_matches_legacy(
+            &mut session,
+            "SELECT tag, COUNT(*), SUM(amt) FROM items WHERE dt < DATE '1995-06-01' GROUP BY tag ORDER BY tag",
+        );
+
+        // Verify ScanSource actually prunes the 1996 cold blocks when scanning with ScanSpec::prune.
+        let db = engine.test_db();
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let cancel = AtomicBool::new(false);
+        let mut pruned = 0u64;
+        let spec = ScanSpec {
+            batch_rows: 1024,
+            prune: vec![(1, PruneOp::Lt(Cell::Date("1995-06-01".into())))],
+        };
+        view.with_scan("default.items", &spec, &parent, &cancel, |source| {
+            source.for_each_morsel(&cancel, |_| Ok(true))?;
+            pruned = source.metrics().cold_blocks_pruned;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            pruned >= 3,
+            "expected >= 3 pruned cold blocks, got {pruned}"
+        );
+        assert_eq!(parent.used(), 0);
+        drop(snapshot);
+        drop(session);
+        drop(engine);
+    }
+
+    #[test]
+    fn s2a_runtime_filter_pushdown_and_empty_short_circuit_parity() {
+        let (guard, parent) = S2aTestGuards::new("rf", 64 * 1024 * 1024);
+        let engine = Engine::open_column_candidate(&guard.dir).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+
+        exec(
+            &mut session,
+            "CREATE TABLE dim (id INT PRIMARY KEY, grp VARCHAR(16))",
+        );
+        exec(
+            &mut session,
+            "CREATE TABLE mid (id INT PRIMARY KEY, dim_id INT, tag INT)",
+        );
+        exec(
+            &mut session,
+            "CREATE TABLE fact (id INT PRIMARY KEY, mid_id INT, val DECIMAL(10,2))",
+        );
+        exec(
+            &mut session,
+            "INSERT INTO dim VALUES (1,'KEEP'),(2,'DROP'),(3,'DROP'),(4,'DROP')",
+        );
+        let mut mid_vals = Vec::new();
+        for i in 1..=20 {
+            mid_vals.push(format!("({i}, {}, {})", ((i - 1) % 4) + 1, i * 10));
+        }
+        exec(
+            &mut session,
+            &format!("INSERT INTO mid VALUES {}", mid_vals.join(",")),
+        );
+        let mut fact_vals = Vec::new();
+        for i in 1..=80 {
+            fact_vals.push(format!("({i}, {}, {}.50)", ((i - 1) % 20) + 1, i));
+        }
+        exec(
+            &mut session,
+            &format!("INSERT INTO fact VALUES {}", fact_vals.join(",")),
+        );
+        seal_blocks(&engine, "default.dim", 2);
+        seal_blocks(&engine, "default.mid", 5);
+        seal_blocks(&engine, "default.fact", 10);
+
+        let _stmt = crate::cte_diagnostics::Statement::start("s2a-rf", true);
+        assert_auto_matches_legacy(
+            &mut session,
+            "SELECT f.mid_id, SUM(f.val), COUNT(*) \
+             FROM dim d, mid m, fact f \
+             WHERE d.id = m.dim_id AND m.id = f.mid_id AND d.grp = 'KEEP' \
+             GROUP BY f.mid_id ORDER BY f.mid_id LIMIT 10",
+        );
+        // Empty build short-circuit check
+        assert_auto_matches_legacy(
+            &mut session,
+            "SELECT f.id, m.tag FROM dim d, mid m, fact f \
+             WHERE d.id = m.dim_id AND m.id = f.mid_id AND d.grp = 'NONE' ORDER BY f.id",
+        );
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(parent.used(), 0);
+    }
+
+    #[test]
+    fn s2a_forced_join_agg_sort_spill_parity_and_cleanup() {
+        let (guard, parent) = S2aTestGuards::new("spill", 64 * 1024 * 1024);
+        let engine = Engine::open_column_candidate(&guard.dir).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+
+        exec(
+            &mut session,
+            "CREATE TABLE b (id INT PRIMARY KEY, tag VARCHAR(16))",
+        );
+        exec(
+            &mut session,
+            "CREATE TABLE p (id INT PRIMARY KEY, bid INT, dt DATE, price DECIMAL(10,2), disc DECIMAL(4,2))",
+        );
+        let mut b_vals = Vec::new();
+        for i in 1..=60 {
+            b_vals.push(format!("({i}, 'g{}')", i % 15));
+        }
+        exec(
+            &mut session,
+            &format!("INSERT INTO b VALUES {}", b_vals.join(",")),
+        );
+
+        let mut p_vals = Vec::new();
+        for i in 1..=240 {
+            let dt = if i % 2 == 0 {
+                "1995-03-01"
+            } else {
+                "1996-01-01"
+            };
+            let sign = if i % 7 == 0 { "-" } else { "" };
+            p_vals.push(format!(
+                "({i}, {}, '{dt}', {sign}{}.25, 0.10)",
+                ((i - 1) % 60) + 1,
+                i
+            ));
+        }
+        exec(
+            &mut session,
+            &format!("INSERT INTO p VALUES {}", p_vals.join(",")),
+        );
+        // Force spill at tiny thresholds (256 B) for Join, HashAggregate, and Sort!
+        spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(256));
+        spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(256));
+        spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(256));
+
+        // TopN bounded heap + Join spill + Agg spill
+        assert_auto_matches_legacy(
+            &mut session,
+            "SELECT b.id, b.tag, p.dt, SUM(p.price * (1 - p.disc)) AS rev, MIN(p.price), MAX(p.price), COUNT(*) \
+             FROM b INNER JOIN p ON b.id = p.bid \
+             WHERE p.dt <= DATE '1996-01-01' \
+             GROUP BY b.id, b.tag, p.dt \
+             ORDER BY rev DESC, b.id ASC LIMIT 7 OFFSET 2",
+        );
+
+        // Full external sort spill (no LIMIT -> unbounded ORDER BY)
+        assert_auto_matches_legacy(
+            &mut session,
+            "SELECT b.tag, SUM(p.price) AS total \
+             FROM b INNER JOIN p ON b.id = p.bid \
+             GROUP BY b.tag ORDER BY total DESC, b.tag ASC",
+        );
+
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(parent.used(), 0);
+    }
+
+    #[test]
+    fn s2a_spill_cap_exceeded_returns_resource_error_without_leak() {
+        let (guard, parent) = S2aTestGuards::new("cap", 64 * 1024 * 1024);
+        let engine = Engine::open_column_candidate(&guard.dir).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+
+        exec(&mut session, "CREATE TABLE l (id INT PRIMARY KEY, k INT)");
+        exec(
+            &mut session,
+            "CREATE TABLE r (id INT PRIMARY KEY, k INT, pad VARCHAR(64))",
+        );
+        let mut l_vals = Vec::new();
+        let mut r_vals = Vec::new();
+        for i in 1..=40 {
+            l_vals.push(format!("({i}, {i})"));
+            r_vals.push(format!(
+                "({i}, {i}, 'payload-padding-for-spill-budget-cap-{i}')"
+            ));
+        }
+        exec(
+            &mut session,
+            &format!("INSERT INTO l VALUES {}", l_vals.join(",")),
+        );
+        exec(
+            &mut session,
+            &format!("INSERT INTO r VALUES {}", r_vals.join(",")),
+        );
+
+        TEST_MODE.set(Some(Mode::Vector));
+        spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(128));
+        spill::TEST_SPILL_CAP.set(Some(128));
+
+        let err = session
+            .execute(
+                "SELECT l.id, r.pad FROM l INNER JOIN r ON l.k = r.k",
+                &[],
+                false,
+            )
+            .unwrap_err();
+        assert!(
+            err.message.contains("spill budget"),
+            "unexpected error: {} ({})",
+            err.message,
+            err.code
+        );
+        assert_eq!(spill::spill_used_bytes(), 0);
+        assert_eq!(parent.used(), 0);
     }
 }

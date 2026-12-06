@@ -68,12 +68,14 @@ pub(crate) struct MorselSelection<'a> {
 
 pub(crate) struct ScanSpec {
     pub(crate) batch_rows: usize,
+    pub(crate) prune: Vec<(usize, PruneOp)>,
 }
 
 impl Default for ScanSpec {
     fn default() -> Self {
         Self {
             batch_rows: crate::batch::BATCH_ROWS,
+            prune: Vec::new(),
         }
     }
 }
@@ -106,11 +108,13 @@ pub(crate) struct ScanMetrics {
     pub(crate) cold_rows: u64,
     pub(crate) hot_rows: u64,
     pub(crate) repeated_column_reads: u64,
+    pub(crate) cold_blocks_pruned: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TypedScanDiagnostic {
     pub(crate) cold_blocks: u64,
+    pub(crate) pruned_blocks: u64,
     pub(crate) invisible_blocks: u64,
     pub(crate) repeated_payload_bytes: u64,
     pub(crate) predicate_bytes: u64,
@@ -130,6 +134,7 @@ impl Default for TypedScanDiagnostic {
     fn default() -> Self {
         Self {
             cold_blocks: 0,
+            pruned_blocks: 0,
             invisible_blocks: 0,
             repeated_payload_bytes: 0,
             predicate_bytes: 0,
@@ -344,6 +349,7 @@ pub(crate) struct ScanSource<'a> {
     _catalog_ticket: crate::batch::lease::Reservation,
     id: u64,
     batch_rows: usize,
+    prune_predicates: Vec<PrunePredicate>,
     budget: crate::batch::lease::Budget,
     metrics: std::sync::Mutex<ScanMetricsState>,
     diagnostic: Option<std::sync::Mutex<TypedScanDiagnostic>>,
@@ -467,6 +473,22 @@ impl<'a> ScanSource<'a> {
         {
             return Err(corrupt("column scan schema mismatch"));
         }
+        let prune_predicates = spec
+            .prune
+            .iter()
+            .filter_map(|(index, op)| {
+                let column = catalog.schema.columns.get(*index)?;
+                let field = schema.fields.get(*index)?;
+                if column.field.name != field.name || column.field.kind != field.kind {
+                    return None;
+                }
+                Some(PrunePredicate {
+                    column_id: column.id,
+                    kind: field.kind.clone(),
+                    op: op.clone(),
+                })
+            })
+            .collect();
         Ok(Self {
             view,
             tenant,
@@ -476,6 +498,7 @@ impl<'a> ScanSource<'a> {
             _catalog_ticket: catalog_ticket,
             id: MorselDomain::new(0)?.id,
             batch_rows: spec.batch_rows,
+            prune_predicates,
             budget: budget.clone(),
             metrics: std::sync::Mutex::new(ScanMetricsState {
                 metrics: ScanMetrics::default(),
@@ -528,11 +551,29 @@ impl<'a> ScanSource<'a> {
             let Some(block) = pages.next_scan_block(&self.budget, io)? else {
                 break;
             };
+            if !self.cold_block_may_match(&block.0) {
+                self.record_pruned_block();
+                continue;
+            }
             if !self.scan_cold_block(block, cancel, io, &mut visit)? {
                 return Ok(());
             }
         }
         self.scan_hot_rows(cancel, io, visit)
+    }
+
+    pub(crate) fn cold_block_may_match(&self, block: &super::column_catalog::BlockMeta) -> bool {
+        self.prune_predicates
+            .iter()
+            .all(|predicate| predicate.may_match_block(block, &self.catalog.schema))
+    }
+
+    pub(crate) fn record_pruned_block(&self) {
+        self.diagnostic_update(|counters| {
+            counters.pruned_blocks = counters.pruned_blocks.saturating_add(1);
+        });
+        let mut metrics = self.metrics.lock().unwrap();
+        metrics.metrics.cold_blocks_pruned = metrics.metrics.cold_blocks_pruned.saturating_add(1);
     }
 
     pub(crate) fn cold_blocks(&self) -> super::column_catalog::BlockPages<'_> {
@@ -554,6 +595,7 @@ impl<'a> ScanSource<'a> {
             _catalog_ticket: budget.reserve(0)?,
             id: MorselDomain::new(0)?.id,
             batch_rows: self.batch_rows,
+            prune_predicates: self.prune_predicates.clone(),
             budget: budget.clone(),
             metrics: std::sync::Mutex::new(ScanMetricsState {
                 metrics: ScanMetrics::default(),
@@ -1439,7 +1481,6 @@ fn retain_visible_base_impl(
 /// that SQL comparison and the column's sort/equality encoding agree (no
 /// coercion). Unsupported expressions must not be represented here.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) enum PruneOp {
     Eq(crate::types::Cell),
     Lt(crate::types::Cell),
@@ -1450,7 +1491,7 @@ pub(crate) enum PruneOp {
     IsNotNull,
 }
 
-#[allow(dead_code)]
+#[derive(Clone)]
 pub(crate) struct PrunePredicate {
     pub(crate) column_id: u32,
     pub(crate) kind: crate::types::Kind,

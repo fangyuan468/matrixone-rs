@@ -1,0 +1,712 @@
+//! Compact binary spill codecs, partitioned temp files, and external sort runs.
+use std::collections::BinaryHeap;
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+};
+
+use crate::batch::{BatchValue, DataBatch, DataChunk, SlotId};
+use crate::decimal::FixedDecimal;
+use crate::sort::{SortDirection, compare_sort_values};
+use crate::types::{Cell, Error, Result, check_cancel};
+
+pub(super) const PARTITIONS: usize = 32;
+pub(super) const MAX_SPILL_BYTES: usize = 256 * 1024 * 1024;
+const SPILL_MAGIC: [u8; 4] = *b"MSP1";
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_FORCE_JOIN_SPILL_BYTES: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    pub(super) static TEST_FORCE_AGG_SPILL_BYTES: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    pub(super) static TEST_FORCE_SORT_SPILL_BYTES: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    pub(super) static TEST_SPILL_CAP: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn shared_spill_counter() -> &'static AtomicUsize {
+    static USED: OnceLock<AtomicUsize> = OnceLock::new();
+    USED.get_or_init(|| AtomicUsize::new(0))
+}
+
+#[cfg(test)]
+pub(super) fn spill_used_bytes() -> usize {
+    shared_spill_counter().load(Ordering::SeqCst)
+}
+
+fn spill_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = TEST_SPILL_CAP.get() {
+        return limit;
+    }
+    MAX_SPILL_BYTES
+}
+
+pub(super) struct SpillReservation {
+    bytes: usize,
+}
+
+impl SpillReservation {
+    pub(super) fn empty() -> Self {
+        Self { bytes: 0 }
+    }
+
+    pub(super) fn grow(&mut self, add: usize) -> Result<()> {
+        if add == 0 {
+            return Ok(());
+        }
+        let limit = spill_limit();
+        let counter = shared_spill_counter();
+        counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+                used.checked_add(add).filter(|next| *next <= limit)
+            })
+            .map_err(|_| Error::resource("execution spill budget exceeded"))?;
+        self.bytes = self.bytes.saturating_add(add);
+        Ok(())
+    }
+
+    pub(super) fn release_all(&mut self) {
+        if self.bytes > 0 {
+            shared_spill_counter().fetch_sub(self.bytes, Ordering::SeqCst);
+            self.bytes = 0;
+        }
+    }
+}
+
+impl Drop for SpillReservation {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
+
+fn temporary(context: &str, error: impl std::fmt::Display) -> Error {
+    Error::new(1105, "HY000", format!("{context}: {error}"))
+}
+
+fn create_private_dir(path: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(path)
+        .map_err(|error| temporary("failed to create execution spill directory", error))
+}
+
+fn create_private_file(path: &Path) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+        .map_err(|error| temporary("failed to create execution spill file", error))
+}
+
+pub(super) struct SpillDir {
+    dir: PathBuf,
+}
+
+impl SpillDir {
+    pub(super) fn new(prefix: &str) -> Result<Self> {
+        let id = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+        create_private_dir(&dir)?;
+        Ok(Self { dir })
+    }
+
+    pub(super) fn file_path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+}
+
+impl Drop for SpillDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct PartitionFile {
+    path: PathBuf,
+    writer: Option<BufWriter<File>>,
+    rows: usize,
+    reservation: SpillReservation,
+    created: bool,
+}
+
+impl PartitionFile {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            writer: None,
+            rows: 0,
+            reservation: SpillReservation::empty(),
+            created: false,
+        }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        self.reservation.grow(bytes.len())?;
+        if self.writer.is_none() {
+            let file = create_private_file(&self.path)?;
+            self.created = true;
+            let mut writer = BufWriter::with_capacity(64 * 1024, file);
+            writer
+                .write_all(&SPILL_MAGIC)
+                .map_err(|e| temporary("spill partition write failed", e))?;
+            self.writer = Some(writer);
+        }
+        self.writer
+            .as_mut()
+            .unwrap()
+            .write_all(bytes)
+            .map_err(|e| temporary("spill partition write failed", e))
+    }
+
+    fn finish_writer(&mut self) -> Result<()> {
+        if let Some(mut writer) = self.writer.take() {
+            writer
+                .flush()
+                .map_err(|e| temporary("spill partition flush failed", e))?;
+        }
+        Ok(())
+    }
+
+    fn open_reader(&mut self) -> Result<Option<BufReader<File>>> {
+        self.finish_writer()?;
+        if !self.created || self.rows == 0 {
+            return Ok(None);
+        }
+        let file =
+            File::open(&self.path).map_err(|e| temporary("spill partition open failed", e))?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut magic = [0u8; 4];
+        reader
+            .read_exact(&mut magic)
+            .map_err(|e| temporary("spill partition header read failed", e))?;
+        if magic != SPILL_MAGIC {
+            return Err(Error::new(
+                1105,
+                "HY000",
+                "corrupt execution spill partition header",
+            ));
+        }
+        Ok(Some(reader))
+    }
+
+    fn remove(&mut self) {
+        if let Some(writer) = self.writer.take() {
+            let (file, _) = writer.into_parts();
+            drop(file);
+        }
+        if self.created {
+            let _ = std::fs::remove_file(&self.path);
+            self.created = false;
+        }
+        self.reservation.release_all();
+    }
+}
+
+impl Drop for PartitionFile {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+pub(super) struct HashPartitions {
+    _dir: SpillDir,
+    files: Vec<PartitionFile>,
+    total_bytes: usize,
+}
+
+impl HashPartitions {
+    pub(super) fn new(prefix: &str, count: usize) -> Result<Self> {
+        let dir = SpillDir::new(prefix)?;
+        let mut files = Vec::with_capacity(count);
+        for index in 0..count {
+            files.push(PartitionFile::new(dir.file_path(&format!("p{index}.bin"))));
+        }
+        Ok(Self {
+            _dir: dir,
+            files,
+            total_bytes: 0,
+        })
+    }
+
+    pub(super) fn write_record(&mut self, part: usize, record: &[u8]) -> Result<()> {
+        let len = u32::try_from(record.len())
+            .map_err(|_| Error::resource("spill record exceeds 4 GiB"))?;
+        let file = &mut self.files[part];
+        file.write_bytes(&len.to_le_bytes())?;
+        file.write_bytes(record)?;
+        file.rows += 1;
+        self.total_bytes = self.total_bytes.saturating_add(4 + record.len());
+        Ok(())
+    }
+
+    pub(super) fn finish_writers(&mut self) -> Result<()> {
+        for file in &mut self.files {
+            file.finish_writer()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub(super) fn partition_count(&self) -> usize {
+        self.files.len()
+    }
+
+    pub(super) fn partition_rows(&self, part: usize) -> usize {
+        self.files[part].rows
+    }
+
+    pub(super) fn non_empty_partitions(&self) -> usize {
+        self.files.iter().filter(|f| f.rows > 0).count()
+    }
+
+    pub(super) fn open_partition(&mut self, part: usize) -> Result<Option<BufReader<File>>> {
+        self.files[part].open_reader()
+    }
+
+    pub(super) fn remove_partition(&mut self, part: usize) {
+        self.files[part].remove();
+    }
+}
+
+pub(super) fn read_record(reader: &mut BufReader<File>, out: &mut Vec<u8>) -> Result<bool> {
+    let mut len_buf = [0u8; 4];
+    match reader.read_exact(&mut len_buf) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(error) => return Err(temporary("spill record length read failed", error)),
+    }
+    let len = u32::from_le_bytes(len_buf) as usize;
+    out.resize(len, 0);
+    reader
+        .read_exact(out)
+        .map_err(|e| temporary("spill record payload read failed", e))?;
+    Ok(true)
+}
+
+pub(super) fn encode_cell(value: &Cell, out: &mut Vec<u8>) -> Result<()> {
+    match value {
+        Cell::Null => out.push(0),
+        Cell::Int(v) => {
+            out.push(1);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        Cell::UInt(v) => {
+            out.push(2);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        Cell::Float(v) => {
+            out.push(3);
+            out.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+        Cell::Decimal(s) => encode_str_cell(4, s, out)?,
+        Cell::Date(s) => encode_str_cell(5, s, out)?,
+        Cell::DateTime(s) => encode_str_cell(6, s, out)?,
+        Cell::Timestamp(s) => encode_str_cell(7, s, out)?,
+        Cell::Time(v) => {
+            out.push(8);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        Cell::Json(s) => encode_str_cell(9, s, out)?,
+        Cell::Text(s) => encode_str_cell(10, s, out)?,
+        Cell::Binary(b) => {
+            out.push(11);
+            let len =
+                u32::try_from(b.len()).map_err(|_| Error::resource("spill binary overflow"))?;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        Cell::Vector(v) => {
+            out.push(12);
+            let len =
+                u32::try_from(v.len()).map_err(|_| Error::resource("spill vector overflow"))?;
+            out.extend_from_slice(&len.to_le_bytes());
+            for item in v {
+                out.extend_from_slice(&item.to_bits().to_le_bytes());
+            }
+        }
+        Cell::Vector64(v) => {
+            out.push(13);
+            let len =
+                u32::try_from(v.len()).map_err(|_| Error::resource("spill vector overflow"))?;
+            out.extend_from_slice(&len.to_le_bytes());
+            for item in v {
+                out.extend_from_slice(&item.to_bits().to_le_bytes());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn encode_batch_value(value: BatchValue<'_>, out: &mut Vec<u8>) -> Result<()> {
+    match value {
+        BatchValue::Null => out.push(0),
+        BatchValue::Int(v) => {
+            out.push(1);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        BatchValue::UInt(v) => {
+            out.push(2);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        BatchValue::Float(v) => {
+            out.push(3);
+            out.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+        BatchValue::Text(s) => encode_str_cell(10, s, out)?,
+        BatchValue::DecimalText(s) => encode_str_cell(4, s, out)?,
+        BatchValue::Date(s) => encode_str_cell(5, s, out)?,
+        BatchValue::DateTime(s) => encode_str_cell(6, s, out)?,
+        BatchValue::Timestamp(s) => encode_str_cell(7, s, out)?,
+        BatchValue::Time(v) => {
+            out.push(8);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        BatchValue::Decimal(d) => {
+            out.push(14);
+            out.extend_from_slice(&d.coefficient.to_le_bytes());
+            out.extend_from_slice(&(d.scale as u64).to_le_bytes());
+        }
+        BatchValue::DateDays(days) => {
+            out.push(15);
+            out.extend_from_slice(&days.to_le_bytes());
+        }
+        BatchValue::Cell(cell) => encode_cell(cell, out)?,
+    }
+    Ok(())
+}
+
+pub(super) fn encode_chunk_row_cells(
+    chunk: &DataChunk,
+    row: usize,
+    cols: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    for col in 0..cols {
+        encode_batch_value(chunk.value(SlotId(col as u16), row)?, out)?;
+    }
+    Ok(())
+}
+
+fn encode_str_cell(tag: u8, s: &str, out: &mut Vec<u8>) -> Result<()> {
+    out.push(tag);
+    let len = u32::try_from(s.len()).map_err(|_| Error::resource("spill string overflow"))?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+    Ok(())
+}
+
+pub(super) struct Cursor<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> Cursor<'a> {
+    pub(super) fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    pub(super) fn take(&mut self, len: usize) -> Result<&'a [u8]> {
+        let end = self
+            .offset
+            .checked_add(len)
+            .filter(|&end| end <= self.bytes.len())
+            .ok_or_else(|| Error::new(1105, "HY000", "corrupt execution spill record"))?;
+        let slice = &self.bytes[self.offset..end];
+        self.offset = end;
+        Ok(slice)
+    }
+
+    pub(super) fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    pub(super) fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    pub(super) fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+
+    pub(super) fn i32(&mut self) -> Result<i32> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    pub(super) fn i128(&mut self) -> Result<i128> {
+        Ok(i128::from_le_bytes(self.take(16)?.try_into().unwrap()))
+    }
+
+    pub(super) fn decode_cell(&mut self) -> Result<Cell> {
+        let tag = self.u8()?;
+        Ok(match tag {
+            0 => Cell::Null,
+            1 => Cell::Int(self.u64()? as i64),
+            2 => Cell::UInt(self.u64()?),
+            3 => Cell::Float(f64::from_bits(self.u64()?)),
+            tag @ (4 | 5 | 6 | 7 | 9 | 10) => {
+                let len = self.u32()? as usize;
+                let s = std::str::from_utf8(self.take(len)?)
+                    .map_err(|_| Error::new(1105, "HY000", "invalid UTF-8 in spill record"))?
+                    .to_string();
+                match tag {
+                    4 => Cell::Decimal(s),
+                    5 => Cell::Date(s),
+                    6 => Cell::DateTime(s),
+                    7 => Cell::Timestamp(s),
+                    9 => Cell::Json(s),
+                    10 => Cell::Text(s),
+                    _ => unreachable!(),
+                }
+            }
+            8 => Cell::Time(self.u64()? as i64),
+            11 => {
+                let len = self.u32()? as usize;
+                Cell::Binary(self.take(len)?.to_vec())
+            }
+            12 => {
+                let len = self.u32()? as usize;
+                if len > (self.bytes.len() - self.offset) / 4 {
+                    return Err(Error::new(1105, "HY000", "corrupt spill vector"));
+                }
+                let mut out = Vec::with_capacity(len);
+                for _ in 0..len {
+                    out.push(f32::from_bits(self.u32()?));
+                }
+                Cell::Vector(out)
+            }
+            13 => {
+                let len = self.u32()? as usize;
+                if len > (self.bytes.len() - self.offset) / 8 {
+                    return Err(Error::new(1105, "HY000", "corrupt spill vector64"));
+                }
+                let mut out = Vec::with_capacity(len);
+                for _ in 0..len {
+                    out.push(f64::from_bits(self.u64()?));
+                }
+                Cell::Vector64(out)
+            }
+            14 => {
+                let coefficient = self.i128()?;
+                let scale = self.u64()? as usize;
+                FixedDecimal { coefficient, scale }.into_cell()
+            }
+            15 => {
+                let days = self.i32()?;
+                BatchValue::DateDays(days).into_cell()
+            }
+            _ => return Err(Error::new(1105, "HY000", "unknown spill cell tag")),
+        })
+    }
+
+    pub(super) fn push_to_batch(&mut self, batch: &mut DataBatch, cols: usize) -> Result<()> {
+        for col in 0..cols {
+            let tag = self.u8()?;
+            let val = match tag {
+                0 => BatchValue::Null,
+                1 => BatchValue::Int(self.u64()? as i64),
+                2 => BatchValue::UInt(self.u64()?),
+                4 => {
+                    let len = self.u32()? as usize;
+                    let s = std::str::from_utf8(self.take(len)?)
+                        .map_err(|_| Error::new(1105, "HY000", "invalid UTF-8 in spill"))?;
+                    BatchValue::DecimalText(s)
+                }
+                5 => {
+                    let len = self.u32()? as usize;
+                    let s = std::str::from_utf8(self.take(len)?)
+                        .map_err(|_| Error::new(1105, "HY000", "invalid UTF-8 in spill"))?;
+                    BatchValue::Date(s)
+                }
+                10 => {
+                    let len = self.u32()? as usize;
+                    let s = std::str::from_utf8(self.take(len)?)
+                        .map_err(|_| Error::new(1105, "HY000", "invalid UTF-8 in spill"))?;
+                    BatchValue::Text(s)
+                }
+                14 => {
+                    let coefficient = self.i128()?;
+                    let scale = self.u64()? as usize;
+                    BatchValue::Decimal(FixedDecimal { coefficient, scale })
+                }
+                15 => BatchValue::DateDays(self.i32()?),
+                other => {
+                    self.offset -= 1;
+                    let cell = self.decode_cell()?;
+                    let _ = other;
+                    batch.push_projected_value(col, &cell)?;
+                    continue;
+                }
+            };
+            batch.push_projected_fixed(col, val)?;
+        }
+        batch.finish_projected_row();
+        Ok(())
+    }
+}
+
+pub(super) struct ExternalSortRuns {
+    dir: SpillDir,
+    runs: Vec<PartitionFile>,
+    total_bytes: usize,
+}
+
+impl ExternalSortRuns {
+    pub(super) fn new() -> Result<Self> {
+        Ok(Self {
+            dir: SpillDir::new("mors-exec-sort")?,
+            runs: Vec::new(),
+            total_bytes: 0,
+        })
+    }
+
+    pub(super) fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub(super) fn run_count(&self) -> usize {
+        self.runs.len()
+    }
+
+    pub(super) fn write_run(&mut self, rows: Vec<(Vec<Cell>, Vec<Cell>)>) -> Result<()> {
+        let path = self.dir.file_path(&format!("run{}.bin", self.runs.len()));
+        let mut file = PartitionFile::new(path);
+        let mut buf = Vec::with_capacity(256);
+        for (keys, row) in rows {
+            buf.clear();
+            let klen = u32::try_from(keys.len())
+                .map_err(|_| Error::resource("sort key length overflow"))?;
+            buf.extend_from_slice(&klen.to_le_bytes());
+            for k in &keys {
+                encode_cell(k, &mut buf)?;
+            }
+            let rlen = u32::try_from(row.len())
+                .map_err(|_| Error::resource("sort row length overflow"))?;
+            buf.extend_from_slice(&rlen.to_le_bytes());
+            for c in &row {
+                encode_cell(c, &mut buf)?;
+            }
+            let rec_len = u32::try_from(buf.len())
+                .map_err(|_| Error::resource("sort record exceeds 4 GiB"))?;
+            file.write_bytes(&rec_len.to_le_bytes())?;
+            file.write_bytes(&buf)?;
+            file.rows += 1;
+            self.total_bytes = self.total_bytes.saturating_add(4 + buf.len());
+        }
+        file.finish_writer()?;
+        self.runs.push(file);
+        Ok(())
+    }
+
+    pub(super) fn merge_into(
+        mut self,
+        directions: &[SortDirection],
+        cancel: &AtomicBool,
+        mut emit: impl FnMut(&[Cell]) -> Result<()>,
+    ) -> Result<()> {
+        struct HeapItem<'a> {
+            run_idx: usize,
+            keys: Vec<Cell>,
+            row: Vec<Cell>,
+            directions: &'a [SortDirection],
+        }
+        impl Eq for HeapItem<'_> {}
+        impl PartialEq for HeapItem<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.run_idx == other.run_idx && self.keys == other.keys
+            }
+        }
+        impl Ord for HeapItem<'_> {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                // Reverse ordering for BinaryHeap min-heap.
+                for ((a, &dir), b) in self.keys.iter().zip(self.directions).zip(&other.keys) {
+                    if let Ok(ord) = compare_sort_values(a, b, dir)
+                        && ord != std::cmp::Ordering::Equal
+                    {
+                        return ord.reverse();
+                    }
+                }
+                other.run_idx.cmp(&self.run_idx)
+            }
+        }
+        impl PartialOrd for HeapItem<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        let decode_entry = |buf: &[u8]| -> Result<(Vec<Cell>, Vec<Cell>)> {
+            let mut cur = Cursor::new(buf);
+            let klen = cur.u32()? as usize;
+            let mut keys = Vec::with_capacity(klen);
+            for _ in 0..klen {
+                keys.push(cur.decode_cell()?);
+            }
+            let rlen = cur.u32()? as usize;
+            let mut row = Vec::with_capacity(rlen);
+            for _ in 0..rlen {
+                row.push(cur.decode_cell()?);
+            }
+            Ok((keys, row))
+        };
+
+        let mut readers: Vec<Option<BufReader<File>>> = Vec::with_capacity(self.runs.len());
+        let mut buf = Vec::new();
+        let mut heap = BinaryHeap::with_capacity(self.runs.len());
+        for (idx, file) in self.runs.iter_mut().enumerate() {
+            let mut reader = file.open_reader()?;
+            if let Some(r) = reader.as_mut()
+                && read_record(r, &mut buf)?
+            {
+                let (keys, row) = decode_entry(&buf)?;
+                heap.push(HeapItem {
+                    run_idx: idx,
+                    keys,
+                    row,
+                    directions,
+                });
+            }
+            readers.push(reader);
+        }
+
+        while let Some(item) = heap.pop() {
+            check_cancel(cancel)?;
+            emit(&item.row)?;
+            let idx = item.run_idx;
+            if let Some(r) = readers[idx].as_mut() {
+                if read_record(r, &mut buf)? {
+                    let (keys, row) = decode_entry(&buf)?;
+                    heap.push(HeapItem {
+                        run_idx: idx,
+                        keys,
+                        row,
+                        directions,
+                    });
+                } else {
+                    readers[idx] = None;
+                    self.runs[idx].remove();
+                }
+            }
+        }
+        Ok(())
+    }
+}

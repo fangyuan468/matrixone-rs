@@ -26,6 +26,17 @@ struct KeyPart {
 pub(super) struct KeyLayout(Vec<KeyPart>);
 
 impl KeyLayout {
+    pub(super) fn key_count(&self) -> usize {
+        self.0.len()
+    }
+    pub(super) fn build_key_value(
+        &self,
+        chunk: &DataChunk,
+        row: usize,
+        part_index: usize,
+    ) -> Result<Option<i128>> {
+        self.value(chunk, row, &self.0[part_index], true)
+    }
     pub(super) fn bind(parts: &[(SlotId, Kind, SlotId, Kind)]) -> Result<Self> {
         if parts.is_empty() {
             return Err(bad("join needs at least one key"));
@@ -191,6 +202,120 @@ impl<'a> CompactHashTable<'a> {
             force_collision: false,
         })
     }
+    pub(super) fn allocated_bytes(&self) -> usize {
+        self.allocated()
+    }
+    pub(super) fn rows(&self) -> usize {
+        self.rows
+    }
+    pub(super) fn encode_chunk_row(
+        &self,
+        chunk: &DataChunk,
+        row: usize,
+        keys_out: &mut Vec<u8>,
+        payload_out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        keys_out.clear();
+        for part in &self.layout.0 {
+            let Some(v) = self.layout.value(chunk, row, part, true)? else {
+                return Ok(false);
+            };
+            keys_out.extend_from_slice(&v.to_le_bytes());
+        }
+        payload_out.clear();
+        let mut total = 0usize;
+        for slot in self.projected {
+            total = total
+                .checked_add(payload_size_of(chunk.value(*slot, row)?)?)
+                .ok_or_else(|| Error::resource("join payload overflow"))?;
+        }
+        payload_out.resize(total, 0);
+        let mut pos = 0usize;
+        for slot in self.projected {
+            write_payload(chunk.value(*slot, row)?, payload_out, &mut pos)?;
+        }
+        Ok(true)
+    }
+    pub(super) fn encode_probe_keys(
+        &self,
+        chunk: &DataChunk,
+        row: usize,
+        keys_out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        keys_out.clear();
+        for part in &self.layout.0 {
+            let Some(v) = self.layout.value(chunk, row, part, false)? else {
+                return Ok(false);
+            };
+            keys_out.extend_from_slice(&v.to_le_bytes());
+        }
+        Ok(true)
+    }
+    pub(super) fn for_each_raw_row(
+        &self,
+        cancel: &AtomicBool,
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let width = self.layout.0.len() * 16;
+        for index in 0..self.rows {
+            check_cancel(cancel)?;
+            let key_start = index * width;
+            let payload_start = if index == 0 {
+                0
+            } else {
+                self.entries.data[index - 1].payload_end as usize
+            };
+            let payload_end = self.entries.data[index].payload_end as usize;
+            visit(
+                &self.keys.data[key_start..key_start + width],
+                &self.payload.data[payload_start..payload_end],
+            )?;
+        }
+        Ok(())
+    }
+    pub(super) fn insert_raw_row(
+        &mut self,
+        keys: &[u8],
+        payload: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if self.state != BuildState::Building {
+            return Err(bad("join build is not open"));
+        }
+        let width = self
+            .layout
+            .0
+            .len()
+            .checked_mul(16)
+            .ok_or_else(|| Error::resource("join key width overflow"))?;
+        if keys.len() != width {
+            return Err(bad("invalid spilled join key width"));
+        }
+        let mut h = self.hash.build_hasher();
+        for chunk in keys.chunks_exact(16) {
+            h.write(chunk);
+        }
+        #[cfg(test)]
+        let hash = if self.force_collision { 0 } else { h.finish() };
+        #[cfg(not(test))]
+        let hash = h.finish();
+
+        let prev_state = self.state;
+        self.state = BuildState::Failed;
+        self.insert_encoded_entry(
+            hash,
+            width,
+            keys,
+            payload.len(),
+            |dst| {
+                dst.copy_from_slice(payload);
+                Ok(())
+            },
+            cancel,
+        )?;
+        self.state = prev_state;
+        Ok(())
+    }
     fn allocated(&self) -> usize {
         self.keys.bytes() + self.entries.bytes() + self.buckets.bytes() + self.payload.bytes()
     }
@@ -319,96 +444,128 @@ impl<'a> CompactHashTable<'a> {
                 }
                 continue;
             };
-            let index = u32::try_from(self.rows)
-                .ok()
-                .filter(|&index| index != NONE)
-                .ok_or_else(|| Error::resource("join row index overflow"))?;
+            let mut scratch_keys = [0u8; 64];
+            let mut heap_keys;
+            let key_slice: &mut [u8] = if width <= scratch_keys.len() {
+                &mut scratch_keys[..width]
+            } else {
+                heap_keys = vec![0u8; width];
+                &mut heap_keys
+            };
+            for (i, part) in self.layout.0.iter().enumerate() {
+                let v = self
+                    .layout
+                    .value(chunk, row, part, true)?
+                    .ok_or_else(|| bad("join key changed"))?;
+                let start = i * 16;
+                key_slice[start..start + 16].copy_from_slice(&v.to_le_bytes());
+            }
             let mut payload_size = 0usize;
             for slot in self.projected {
                 payload_size = payload_size
                     .checked_add(payload_size_of(chunk.value(*slot, row)?)?)
                     .ok_or_else(|| Error::resource("join payload overflow"))?;
             }
-            let key_end = (self.rows + 1)
-                .checked_mul(width)
-                .ok_or_else(|| Error::resource("join key overflow"))?;
-            let payload_end = self
-                .payload_len
-                .checked_add(payload_size)
-                .and_then(|end| u32::try_from(end).ok())
-                .ok_or_else(|| Error::resource("join payload overflow"))?;
-            // Grow the payload before the fixed arrays. For wide projections
-            // this releases the largest old allocation before the other copies.
-            let retained = self.allocated();
-            self.payload
-                .grow(payload_end as usize, &self.budget, retained, &mut self.peak)?;
-            let retained = self.allocated();
-            self.keys
-                .grow(key_end, &self.budget, retained, &mut self.peak)?;
-            let retained = self.allocated();
-            self.entries
-                .grow(self.rows + 1, &self.budget, retained, &mut self.peak)?;
-            if self.buckets.data.is_empty() || self.rows >= self.buckets.data.len() {
-                let old_len = self.buckets.data.len();
-                let retained = self.allocated();
-                self.buckets.grow(
-                    old_len.saturating_add(1),
-                    &self.budget,
-                    retained,
-                    &mut self.peak,
-                )?;
-                self.buckets.data.fill(NONE);
-                for index in 0..self.rows {
-                    check_cancel(cancel)?;
-                    let bucket = self.entries.data[index].hash as usize % self.buckets.data.len();
-                    self.entries.data[index].next = self.buckets.data[bucket];
-                    // Every appended entry was checked against the u32 sentinel.
-                    self.buckets.data[bucket] = index as u32;
-                }
-            }
-            let bucket = hash as usize % self.buckets.data.len();
-            let key_start = self.rows * width;
-            for (i, part) in self.layout.0.iter().enumerate() {
-                let v = self
-                    .layout
-                    .value(chunk, row, part, true)?
-                    .ok_or_else(|| bad("join key changed"))?;
-                let start = key_start + i * 16;
-                self.keys.data[start..start + 16].copy_from_slice(&v.to_le_bytes());
-            }
-            let mut cursor = self.buckets.data[bucket];
-            let mut chain = 0;
-            let mut matches = 1;
-            while cursor != NONE {
-                check_cancel(cancel)?;
-                chain += 1;
-                if chain >= MAX_CHAIN {
-                    return Err(Error::resource("join collision or skew limit exceeded"));
-                }
-                let entry = self.entries.data[cursor as usize];
-                let start = cursor as usize * width;
-                if entry.hash == hash
-                    && self.keys.data[start..start + width] == self.keys.data[key_start..key_end]
-                {
-                    matches += 1;
-                }
-                cursor = entry.next;
-            }
-            let mut pos = self.payload_len;
-            for slot in self.projected {
-                write_payload(chunk.value(*slot, row)?, &mut self.payload.data, &mut pos)?;
-            }
-            self.entries.data[self.rows] = Entry {
+            let projected = self.projected;
+            self.insert_encoded_entry(
                 hash,
-                next: self.buckets.data[bucket],
-                payload_end,
-            };
-            self.buckets.data[bucket] = index;
-            self.rows += 1;
-            self.max_matches = self.max_matches.max(matches);
-            self.payload_len = payload_end as usize;
+                width,
+                key_slice,
+                payload_size,
+                |dst| {
+                    let mut pos = 0usize;
+                    for slot in projected {
+                        write_payload(chunk.value(*slot, row)?, dst, &mut pos)?;
+                    }
+                    Ok(())
+                },
+                cancel,
+            )?;
         }
         check_cancel(cancel)
+    }
+    fn insert_encoded_entry(
+        &mut self,
+        hash: u64,
+        width: usize,
+        key_bytes: &[u8],
+        payload_size: usize,
+        write_payload_dst: impl FnOnce(&mut [u8]) -> Result<()>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let index = u32::try_from(self.rows)
+            .ok()
+            .filter(|&index| index != NONE)
+            .ok_or_else(|| Error::resource("join row index overflow"))?;
+        let key_end = (self.rows + 1)
+            .checked_mul(width)
+            .ok_or_else(|| Error::resource("join key overflow"))?;
+        let payload_end = self
+            .payload_len
+            .checked_add(payload_size)
+            .and_then(|end| u32::try_from(end).ok())
+            .ok_or_else(|| Error::resource("join payload overflow"))?;
+        // Grow the payload before the fixed arrays. For wide projections
+        // this releases the largest old allocation before the other copies.
+        let retained = self.allocated();
+        self.payload
+            .grow(payload_end as usize, &self.budget, retained, &mut self.peak)?;
+        let retained = self.allocated();
+        self.keys
+            .grow(key_end, &self.budget, retained, &mut self.peak)?;
+        let retained = self.allocated();
+        self.entries
+            .grow(self.rows + 1, &self.budget, retained, &mut self.peak)?;
+        if self.buckets.data.is_empty() || self.rows >= self.buckets.data.len() {
+            let old_len = self.buckets.data.len();
+            let retained = self.allocated();
+            self.buckets.grow(
+                old_len.saturating_add(1),
+                &self.budget,
+                retained,
+                &mut self.peak,
+            )?;
+            self.buckets.data.fill(NONE);
+            for index in 0..self.rows {
+                check_cancel(cancel)?;
+                let bucket = self.entries.data[index].hash as usize % self.buckets.data.len();
+                self.entries.data[index].next = self.buckets.data[bucket];
+                // Every appended entry was checked against the u32 sentinel.
+                self.buckets.data[bucket] = index as u32;
+            }
+        }
+        let bucket = hash as usize % self.buckets.data.len();
+        let key_start = self.rows * width;
+        self.keys.data[key_start..key_end].copy_from_slice(key_bytes);
+        let mut cursor = self.buckets.data[bucket];
+        let mut chain = 0;
+        let mut matches = 1;
+        while cursor != NONE {
+            check_cancel(cancel)?;
+            chain += 1;
+            if chain >= MAX_CHAIN {
+                return Err(Error::resource("join collision or skew limit exceeded"));
+            }
+            let entry = self.entries.data[cursor as usize];
+            let start = cursor as usize * width;
+            if entry.hash == hash
+                && self.keys.data[start..start + width] == self.keys.data[key_start..key_end]
+            {
+                matches += 1;
+            }
+            cursor = entry.next;
+        }
+        write_payload_dst(&mut self.payload.data[self.payload_len..payload_end as usize])?;
+        self.entries.data[self.rows] = Entry {
+            hash,
+            next: self.buckets.data[bucket],
+            payload_end,
+        };
+        self.buckets.data[bucket] = index;
+        self.rows += 1;
+        self.max_matches = self.max_matches.max(matches);
+        self.payload_len = payload_end as usize;
+        Ok(())
     }
     fn ready(&self) -> Result<()> {
         match self.state {

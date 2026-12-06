@@ -1,5 +1,21 @@
 # Changelog
 
+### 2026-12-06 — S2A 通用向量物理执行器性能乘数与有界外排（ZoneMap / RuntimeFilter / CpuPool / Spill）
+
+- Added：为通用 `PhysicalOp` 算子树（[physical.rs](crates/kernel/src/execute/physical.rs)、[compile.rs](crates/kernel/src/execute/compile.rs) 与新增共享二进制外排模块 [spill.rs](crates/kernel/src/execute/spill.rs)）补齐四项通用加速与资源有界机制：
+  - **冷块 ZoneMap/Bloom 裁剪**：扩展 [read.rs](crates/kernel/src/storage/column_engine/read.rs) `ScanSpec::prune` 与 `ScanSource::cold_block_may_match`，`compile_select` 从单叶谓词提取 `PruneOp` 并在读前按 `BlockMeta` 元数据直接跳过不命中冷块（热行与覆盖层仍按快照扫描以保持 MVCC 语义一致），同步回填 `mors_scan` / `mors_exec` 裁剪计数；
+  - **Runtime Filter 下推**：`HashJoinOp` 在构建阶段为整型连接键同步收集 `KeyRangeBloom`（范围 `[min, max]` + 固定 256 KiB Bloom 位图，空表直接短路），推回探测侧 `ScanOp` 参与冷块裁剪并在解码 `late` 载荷列前按行预过滤；
+  - **`CpuPool` 多核并行冷块扫描**：`ScanOp` 经 `Coordinator::with_worker` 与 `ScanSource::cold_reader` 协同双核并发扫描/过滤/晚物化并按块序交付上游算子（阻塞与存储 I/O 让出 CPU 许可）；
+  - **有界 TopN 与二进制分片外排**：`SortOp` 对有界 `LIMIT` 改用最大堆避免全量缓存，无界排序改用 `ExternalSortRuns`；`HashJoinOp` 与 `HashAggregateOp`（配合 [join.rs](crates/kernel/src/execute/join.rs) 原生行导出/导入）在逼近 64 MiB 语句预算时自动切入 32 路二进制哈希分片外排，全部临时目录（`0o700`/`0o600`）随消费即删并在 `Drop` 回收到 256 MiB 共享外排上限。
+- Fixed：
+  - 修复 `compile.rs::assemble_join_pipeline` 多表连接基数未计入主外键连接域导致的构建/探测方向反转，使大事实表稳定留在 `probe` 侧并触发 Runtime Filter 预过滤；
+  - 为 `Route::select_general`（[route.rs](crates/kernel/src/execute/route.rs)）补齐终态 `mors_exec`（`operator=physical_plan_complete`）诊断输出（含预算高水位、裁剪、外排分区/字节及并行 worker 数），并提升 Q3 等通用查询在 `auto` 下的预算韧性，消除 `ERROR 1037`；同步刷新 [compatibility.md](docs/compatibility.md) 与 [ADR 0182](docs/adr/0182-vectorized-execution-engine.md)。
+- Validation：
+  - 新增并全通过 `s2a_cold_block_zonemap_pruning_and_hot_overlay_parity`、`s2a_runtime_filter_pushdown_and_empty_short_circuit_parity`、`s2a_forced_join_agg_sort_spill_parity_and_cleanup`、`s2a_spill_cap_exceeded_returns_resource_error_without_leak` 及全部 107 项 `execute::` 单元测试；
+  - Linux ARM64 2C4G Docker（`MORS_EXEC_ENGINE=auto`、`MORS_PARALLEL_WORKERS=2`、`MORS_EXEC_ROUTE_TRACE=1`）复用冻结 `tpch_1g` 实测：**Q3 从基线 315.6 ms `ERROR 1037` 修复并提速至 882.8 ms**（对比同期 `legacy` 3755.1 ms 提速 4.25×，SHA-256 `e7be2f4f0e0f` 一致），`mors_exec` 实证 `rf_pruned_rows=3709898`、`workers=2`、`query_peak=54225547`（~51.7 MiB）、`query_used=0`；22/22 全部查询零错误通过且与 `legacy` / 基线 SHA-256 完全一致，容器总墙钟 74.38 s，容器 `memory.peak=421072896`（~401.6 MiB，对比基线 ~717.8 MiB 下降 44%）；
+  - 全量 `make inventory` 与 `make check`（详见提交后最终验证结果）全部通过。
+- Limitations：`select_general` 仍不覆盖外连接、相关子查询、`DISTINCT`/`HAVING`/`AVG` 等算子；`HashJoinOp` 溢出分区仍以单遍行缓冲解码 `probe` 批而非持久化零拷贝列块；并行作用域目前落在 `ScanOp` 冷块解码与行过滤阶段。
+
 ### 2026-12-06 — 大文件测试分离与 compile_select 结构化拆分
 
 - Changed：按职责与定位边界精简头部膨胀文件、清理单函数巨块与内联测试混装，不改动外部 SQL/ABI 行为：

@@ -609,8 +609,9 @@ impl Route {
         let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
         #[cfg(test)]
         LAST_ROUTE.set(Some(Mode::Vector));
+        let stats = super::physical::ExecutionStats::default();
+        let query_id = crate::batch::telemetry_query_id();
         if trace {
-            let query_id = crate::batch::telemetry_query_id();
             crate::cte_diagnostics::write_diagnostic(format_args!(
                 "mors_exec query_id={query_id} route=vector operator=physical_plan reason=general_compiled"
             ));
@@ -620,21 +621,31 @@ impl Route {
             false,
             |()| Ok(()),
             |coordinator, _| {
-                let coordinator = std::cell::RefCell::new(coordinator);
-                let io = |read: &mut dyn FnMut() -> Result<()>| {
-                    coordinator.borrow_mut().without_cpu(&mut || {
-                        #[cfg(test)]
-                        record_test_read(&budget);
-                        #[cfg(test)]
-                        if TEST_READ_ERROR.get() {
-                            return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
-                        }
-                        read()
-                    })
-                };
-                plan.run(reply, view, &budget, cancel, &io)
+                #[cfg(test)]
+                record_test_read(&budget);
+                #[cfg(test)]
+                if TEST_READ_ERROR.get() {
+                    return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
+                }
+                plan.run(reply, view, &budget, cancel, coordinator, &stats)
             },
         );
+        if trace {
+            use std::sync::atomic::Ordering::Relaxed;
+            let status = if result.is_ok() { "ok" } else { "error" };
+            crate::cte_diagnostics::write_diagnostic(format_args!(
+                "mors_exec query_id={query_id} operator=physical_plan_complete status={status} query_used={} query_peak={} parent_used={} parent_lifetime_peak={} pruned_blocks={} rf_pruned_rows={} spill_partitions={} spill_bytes={} workers={}",
+                budget.used(),
+                budget.peak(),
+                shared.used(),
+                shared.peak(),
+                stats.zm_pruned_blocks.load(Relaxed),
+                stats.rf_pruned_rows.load(Relaxed),
+                stats.spill_partitions.load(Relaxed),
+                stats.spill_bytes.load(Relaxed),
+                stats.workers_used.load(Relaxed).max(1)
+            ));
+        }
         result.map(Some)
     }
 
@@ -886,8 +897,8 @@ impl Route {
                     if let Some((counters, metrics)) = storage_metrics {
                         diagnostic.emit_with(|buffer| {
                             let decode_cpu = counters.decode_cpu_ns.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
-                            buffer.write_fmt(format_args!("mors_scan query_id={} scan={} route=vector role=storage attempt=1 cold_blocks={} pruned=0 invisible_blocks={} repeated_payload_bytes={} encoded_cache_delivery_bytes=0 cold_rows={} hot_rows={} predicate_bytes={} projection_bytes={} visibility_bytes={} hot_bytes={} object_bytes={} inline_bytes={} location_bytes={} decoded_cache_requests={} decoded_cache_value_bytes={} logical_projection_bytes={} decode_cpu_ns={} compressed_bytes={} decoded_bytes={}",
-                                diagnostic.query_id, diagnostic_scan.unwrap(), counters.cold_blocks, counters.invisible_blocks, counters.repeated_payload_bytes, metrics.cold_rows, metrics.hot_rows,
+                            buffer.write_fmt(format_args!("mors_scan query_id={} scan={} route=vector role=storage attempt=1 cold_blocks={} pruned={} invisible_blocks={} repeated_payload_bytes={} encoded_cache_delivery_bytes=0 cold_rows={} hot_rows={} predicate_bytes={} projection_bytes={} visibility_bytes={} hot_bytes={} object_bytes={} inline_bytes={} location_bytes={} decoded_cache_requests={} decoded_cache_value_bytes={} logical_projection_bytes={} decode_cpu_ns={} compressed_bytes={} decoded_bytes={}",
+                                diagnostic.query_id, diagnostic_scan.unwrap(), counters.cold_blocks, counters.pruned_blocks, counters.invisible_blocks, counters.repeated_payload_bytes, metrics.cold_rows, metrics.hot_rows,
                                 counters.predicate_bytes, counters.projection_bytes, counters.visibility_bytes,
                                 counters.hot_bytes, counters.object_bytes, counters.inline_bytes, counters.location_bytes,
                                 counters.decoded_cache_requests, counters.decoded_cache_value_bytes, counters.logical_projection_bytes, decode_cpu, metrics.compressed_bytes, metrics.decoded_bytes))

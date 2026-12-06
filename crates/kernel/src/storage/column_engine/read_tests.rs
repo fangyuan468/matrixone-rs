@@ -927,7 +927,10 @@ fn w4_p1b1_cold_hot_switch_and_late_projection() {
     assert_eq!(pred_mask.as_slice().len(), schema.fields.len());
     let mut actual = Vec::new();
     let mut final_metrics = ScanMetrics::default();
-    let spec = ScanSpec { batch_rows: 5 };
+    let spec = ScanSpec {
+        batch_rows: 5,
+        ..ScanSpec::default()
+    };
     let _diagnostic = crate::scan_diagnostic::StatementGuard::start("p1f-window-test");
     view.with_scan("default.items", &spec, &budget, &cancel, |source| {
         source.for_each_morsel(&cancel, |morsel| {
