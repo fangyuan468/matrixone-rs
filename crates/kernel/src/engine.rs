@@ -1967,6 +1967,7 @@ impl Session {
                     | crate::sql::Command::DropMany(..)
                     | crate::sql::Command::DropDatabase(..)
                     | crate::sql::Command::Truncate(..)
+                    | crate::sql::Command::Alter(..)
             )
         {
             let has_column = self.with_view(|view| {
@@ -1978,7 +1979,8 @@ impl Session {
                 };
                 match &command {
                     crate::sql::Command::Drop(object, _)
-                    | crate::sql::Command::Truncate(object) => {
+                    | crate::sql::Command::Truncate(object)
+                    | crate::sql::Command::Alter(object, _) => {
                         is_column(&crate::schema::table_name(object, &self.database)?)
                     }
                     crate::sql::Command::DropMany(objects, _) => {
@@ -3355,7 +3357,9 @@ impl Session {
                         .flatten();
                     let _ddl_access = matches!(
                         command,
-                        crate::sql::Command::Drop(..)
+                        crate::sql::Command::Create(..)
+                            | crate::sql::Command::Alter(..)
+                            | crate::sql::Command::Drop(..)
                             | crate::sql::Command::DropMany(..)
                             | crate::sql::Command::DropDatabase(..)
                             | crate::sql::Command::Truncate(..)

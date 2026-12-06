@@ -1130,6 +1130,55 @@ impl<T: ReadableTable<&'static str, &'static [u8]>> PrimaryPrefixReader<T> {
 }
 
 impl View<'_> {
+    /// Resolve one visible row on a column table directly by primary key cells.
+    pub(crate) fn column_row_by_primary(
+        &self,
+        name: &str,
+        tenant: u64,
+        schema: &Schema,
+        values: &[Cell],
+    ) -> Result<Option<Row>> {
+        if schema.primary.is_empty() {
+            return Ok(None);
+        }
+        let table = schema
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        let index = column_primary_index(schema)?;
+        let kinds = schema
+            .primary
+            .iter()
+            .map(|&i| schema.fields[i].kind.clone())
+            .collect::<Vec<_>>();
+        let key = column_format::sort_key(&kinds, values)?;
+        let pending = match self {
+            Self::Write(tx, _, _) if tx.has_column_pending() => Some(ColumnPending::Native(tx)),
+            Self::Read(tx, _, _) => tx.sql_writes().map(|writes| ColumnPending::Sql(writes)),
+            _ => None,
+        };
+        if let Some(pending) = pending
+            && let Some(row) = pending.by_key(tenant, table, index, &key)?
+        {
+            return Ok(row.row);
+        }
+        if self.private_new_column_table(name, tenant, schema)? {
+            return Ok(None);
+        }
+        let snapshot = match self {
+            Self::Read(tx, _, _) => *tx,
+            Self::Write(tx, _, _) => tx.column_read_snapshot(),
+        };
+        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+        let Some((id, seq)) =
+            column_layout::lookup(&view, tenant, table, index, &key, 100_000, MAX_SCAN)
+                .map_err(storage)?
+        else {
+            return Ok(None);
+        };
+        column_layout::read_version_projected(&view, tenant, table, id, seq, MAX_SCAN, None)
+            .map_err(storage)
+    }
+
     pub(crate) fn is_committed_read(&self) -> bool {
         matches!(self, Self::Read(tx, _, _) if tx.sql_writes().is_none())
     }

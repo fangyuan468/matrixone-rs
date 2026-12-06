@@ -42,14 +42,14 @@
 | [crates/kernel/src/datetime.rs](../crates/kernel/src/datetime.rs) | 190 |
 | [crates/kernel/src/decimal.rs](../crates/kernel/src/decimal.rs) | 1718 |
 | [crates/kernel/src/default_expr.rs](../crates/kernel/src/default_expr.rs) | 108 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 4551 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 4555 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 213 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 807 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 222 |
 | [crates/kernel/src/engine/cancellation_tests.rs](../crates/kernel/src/engine/cancellation_tests.rs) | 187 |
 | [crates/kernel/src/engine/column_concurrency_tests.rs](../crates/kernel/src/engine/column_concurrency_tests.rs) | 1550 |
 | [crates/kernel/src/engine/column_maintenance.rs](../crates/kernel/src/engine/column_maintenance.rs) | 596 |
-| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 8621 |
+| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 8911 |
 | [crates/kernel/src/engine/data_branch_tests.rs](../crates/kernel/src/engine/data_branch_tests.rs) | 450 |
 | [crates/kernel/src/engine/derived_query.rs](../crates/kernel/src/engine/derived_query.rs) | 2352 |
 | [crates/kernel/src/engine/insert_select.rs](../crates/kernel/src/engine/insert_select.rs) | 367 |
@@ -167,8 +167,8 @@
 | [crates/kernel/src/snapshots/restore_scopes.rs](../crates/kernel/src/snapshots/restore_scopes.rs) | 562 |
 | [crates/kernel/src/snapshots/v2.rs](../crates/kernel/src/snapshots/v2.rs) | 1365 |
 | [crates/kernel/src/sort.rs](../crates/kernel/src/sort.rs) | 563 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 6595 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 4686 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 6607 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 4735 |
 | [crates/kernel/src/storage/column_blocks.rs](../crates/kernel/src/storage/column_blocks.rs) | 791 |
 | [crates/kernel/src/storage/column_engine/bulk_load.rs](../crates/kernel/src/storage/column_engine/bulk_load.rs) | 2248 |
 | [crates/kernel/src/storage/column_engine/catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) | 4502 |
@@ -208,7 +208,7 @@
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 222 |
 | [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 1363 |
 | [crates/kernel/src/window.rs](../crates/kernel/src/window.rs) | 386 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 5858 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 6171 |
 | [crates/kernel/src/write_phase.rs](../crates/kernel/src/write_phase.rs) | 114 |
 | [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2522 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 250 |
@@ -392,8 +392,8 @@
 | [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 141 |
 | [experiments/run.py](../experiments/run.py) | 237 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
-| [internal/compare/compare_test.go](../internal/compare/compare_test.go) | 405 |
-| [internal/compare/report.go](../internal/compare/report.go) | 507 |
+| [internal/compare/compare_test.go](../internal/compare/compare_test.go) | 430 |
+| [internal/compare/report.go](../internal/compare/report.go) | 529 |
 | [internal/compare/runner.go](../internal/compare/runner.go) | 658 |
 | [internal/compare/workload.go](../internal/compare/workload.go) | 393 |
 | [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 247 |
@@ -581,7 +581,7 @@
 | [scripts/decimal_probe.py](../scripts/decimal_probe.py) | 52 |
 | [scripts/in_list_probe.py](../scripts/in_list_probe.py) | 73 |
 | [scripts/integer_32_probe.py](../scripts/integer_32_probe.py) | 59 |
-| [scripts/mo_compare.py](../scripts/mo_compare.py) | 409 |
+| [scripts/mo_compare.py](../scripts/mo_compare.py) | 420 |
 | [scripts/mo_regression.py](../scripts/mo_regression.py) | 407 |
 | [scripts/mo_regression_isolate.py](../scripts/mo_regression_isolate.py) | 121 |
 | [scripts/mo_regression_report.py](../scripts/mo_regression_report.py) | 194 |
@@ -594,7 +594,7 @@
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
 | [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 85 |
 | [scripts/test_code_inventory.py](../scripts/test_code_inventory.py) | 198 |
-| [scripts/test_mo_compare.py](../scripts/test_mo_compare.py) | 68 |
+| [scripts/test_mo_compare.py](../scripts/test_mo_compare.py) | 71 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 299 |
 | [scripts/test_w4_cte_evidence.py](../scripts/test_w4_cte_evidence.py) | 347 |
 | [scripts/test_w4_join_evidence.py](../scripts/test_w4_join_evidence.py) | 211 |
@@ -646,6 +646,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 639 个代码文件，345732 行。
+合计 639 个代码文件，346461 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

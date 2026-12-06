@@ -21,7 +21,8 @@ class CompareTests(unittest.TestCase):
         report = {"run_id": "test", "workload_sha256": "digest", "parameters": {"repeat": 3},
                   "comparisons": [{"phase": "capability", "scope": "s", "statement_index": 0,
                                    "status": "row_mismatch", "rows_match": False, "column_names_match": True,
-                                   "column_types_match": True, "affected_rows_match": True}],
+                                   "column_types_match": True, "affected_rows_match": True,
+                                   "known_approximation": "mo_async_approximate_table_rows"}],
                   "performance_skips": [{"query_id": "different", "status": "row_mismatch", "reason": "values"}],
                   "performance_summaries": [
                       dict(base, query_id="q", target="mo", concurrency=1),
@@ -43,6 +44,8 @@ class CompareTests(unittest.TestCase):
         self.assertIsNone(bad["ratios"])
         self.assertEqual(summary["storage_delta"]["mo"], {"apparent_bytes": 50, "allocated_kib": 4})
         self.assertEqual(summary["comparison_status_counts"], {"row_mismatch": 1})
+        self.assertEqual(len(summary["known_approximate_stats_differences"]), 1)
+        self.assertEqual(summary["unexpected_non_match_comparisons"], [])
         self.assertEqual(summary["performance_skips"][0]["query_id"], "different")
 
     def test_official_selection_requires_all_four_complete_files(self):

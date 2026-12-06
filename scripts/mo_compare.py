@@ -151,9 +151,18 @@ def run_logged(arguments, log_path, env=None, timeout=None):
 def summarize_report(report):
     """Derive ratios only when both targets have complete, correct measurements."""
     statuses = collections.Counter(item["status"] for item in report["comparisons"])
-    comparisons = [{key: item[key] for key in ["phase", "scope", "statement_index", "status",
-                    "rows_match", "column_names_match", "column_types_match", "affected_rows_match"]}
-                   for item in report["comparisons"] if item["status"] != "match"]
+    comparisons = []
+    known_approximations = []
+    for item in report["comparisons"]:
+        if item["status"] == "match":
+            continue
+        entry = {key: item[key] for key in ["phase", "scope", "statement_index", "status",
+                 "rows_match", "column_names_match", "column_types_match", "affected_rows_match"]}
+        if item.get("known_approximation"):
+            entry["known_approximation"] = item["known_approximation"]
+            known_approximations.append(entry)
+        comparisons.append(entry)
+    unexpected_non_match = [item for item in comparisons if "known_approximation" not in item]
     grouped = {(item["query_id"], item["target"], item["concurrency"]): item
                for item in report["performance_summaries"]}
     performance = []
@@ -185,6 +194,8 @@ def summarize_report(report):
                                      for key in ["apparent_bytes", "allocated_kib"]}
     return {"schema_version": 1, "run_id": report["run_id"], "workload_sha256": report["workload_sha256"],
             "comparison_status_counts": dict(sorted(statuses.items())), "non_match_comparisons": comparisons,
+            "known_approximate_stats_differences": known_approximations,
+            "unexpected_non_match_comparisons": unexpected_non_match,
             "performance_skips": report["performance_skips"], "performance": performance,
             "storage_before_after": storage, "storage_delta": storage_delta,
             "development_replacement_line_complete": report["user_development_replacement_line_complete"],

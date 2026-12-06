@@ -1,5 +1,17 @@
 # Changelog
 
+### 2026-12-06 — S1.1 列引擎 Stage103 DDL/DML 缺口闭环与 s95 异步统计差异登记
+
+- Added：
+  - **列存 `CREATE TABLE ... LIKE` / `CLONE`**：放开 [write.rs](crates/kernel/src/write.rs) 中 `validate_column_schema` 对 `CLONE` 的阻塞，新增 `clone_column_data` 经统一快照遍历（冷块 + 热行）并按列式写入布局、自增序列高水位与常规二级索引重建目标列存表（亦支持从列存表克隆至临时行表），保持显式事务列生命周期门禁与既有不支持约束拒绝不变；
+  - **列存 `ALTER TABLE`（含 `MODIFY COLUMN`）**：[write.rs](crates/kernel/src/write.rs) `alter` 支持列存表 `ModifyColumn` / `AddColumn` / `DropColumn` / `RenameColumn` / `DropIndex` / `AddPrimary` / `DropPrimary`（拒绝外键、历史保护表及显式事务列 `ALTER`），经 `column_catalog::detach` 与新 `SchemaVersion`/表身份重建列布局、二级索引及迁移行数据；
+  - **列存 `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` / `REPLACE INTO`**：在 [storage.rs](crates/kernel/src/storage.rs) 新增 `View::column_row_by_primary`，扩展 `DuplicateState` 与 `apply_referential_writes` `Insert` 路径以统一处理列存主键及 `UNIQUE` 二级索引冲突探测、原地更新、`REPLACE` 冲突行墓碑删除与同批先插后改，同时补齐 [sql.rs](crates/kernel/src/sql.rs) `REPLACE INTO` 规范化校验与 [engine.rs](crates/kernel/src/engine.rs) 列访问守卫；
+  - **`s95_identity_relation_stats` 已知差异登记**：在 [report.go](internal/compare/report.go) `Comparison` 新增可选字段 `known_approximation`（保留原始 `status: "row_mismatch"`、`rows_match: false` 与 `performance_eligible: false`），在 [mo_compare.py](scripts/mo_compare.py) `summarize_report` 中同步拆分 `known_approximate_stats_differences` 与 `unexpected_non_match_comparisons`，并在 [compatibility.md](docs/compatibility.md) 登记 `mo_table_rows` 返回精确活行数 `2` 与 MO 4.2.9 异步近似统计 `0` 的语义差异。
+- Validation：
+  - 更新 `column_sql_create_insert_scan_point_duplicate_and_reopen`、`column_round12_pk_update_cold_spill_and_ddl_guards`，新增 `column_sql_clone_and_like_preserve_cold_hot_indexes_and_sequences_across_reopen`、`column_sql_alter_modify_column_cold_hot_indexes_and_reopen`、`column_sql_upsert_and_replace_into_cold_hot_savepoint_and_reopen`、Go `TestCompareResultsAnnotatesS95ApproximateTableRowsWithoutHidingMismatch` 与 Python `test_summary_requires_both_targets_and_preserves_errors` 覆盖；
+  - 完整 `make inventory` 与 `make check` 通过（具体见本切片提交结果）。
+- Limitations：列存 `CREATE TABLE ... AS SELECT`、`ALTER TABLE` 在显式事务或历史保护表上的执行、无主键列存表 `REPLACE INTO` 以及 Linux 容器内 Stage103 对照复跑留待后续总验收。
+
 ### 2026-12-06 — S2A 通用向量物理执行器性能乘数与有界外排（ZoneMap / RuntimeFilter / CpuPool / Spill）
 
 - Added：为通用 `PhysicalOp` 算子树（[physical.rs](crates/kernel/src/execute/physical.rs)、[compile.rs](crates/kernel/src/execute/compile.rs) 与新增共享二进制外排模块 [spill.rs](crates/kernel/src/execute/spill.rs)）补齐四项通用加速与资源有界机制：

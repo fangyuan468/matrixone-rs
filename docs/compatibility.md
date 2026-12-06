@@ -2616,3 +2616,8 @@ TEXT 列与空字符串和非空字符串分别形成 CHAR、VARCHAR 比较目�
 # W3A 切片 2 施工状态
 
 **Unverified：** 工作区与逻辑锁已接入共享实例预算、启动期 `(0,0,0)` SQL 私有片段分页回收与双门 `Visibility` 并发修复；行存键值及列存增量回放前已统一预留工作区预算并保持至原生 `WriteTransaction` 结束。唯一键候选在 `row_lock_sql.rs` 解码/克隆/锁键构造阶段早于 `acquire_many()` 预留，以及列存 spill 片段编码阶段的细粒度预留仍待后续补齐；当前变更尚未完成全部指定验收与 2C4G 混合负载验证，不提升事务兼容或持久性声明。
+
+# S1.1 列存 Stage103 DDL/DML 与 `s95` 统计口径（2026-12-06）
+
+- **`s95_identity_relation_stats`（`mo_table_rows`）**：Rust 内核保持返回真实实时活行数（在 `s95_catalog.items` 插入两行后返回 `2`）；固定对照 MO 4.2.9 返回异步近似统计 `0`。`internal/compare/report.go` 保留原始 `status: "row_mismatch"` 与 `rows_match: false`，仅通过 `known_approximation: "mo_async_approximate_table_rows"` 标记该已知统计口径差异。
+- **列存 `CREATE TABLE ... LIKE` / `CLONE`、`ALTER TABLE` 与 Upsert/Replace**：autocommit 列存表支持 `LIKE` / `CLONE`（含冷热行、自增高水位及常规二级索引；不含外键与显式事务）、`ALTER TABLE`（含 `MODIFY COLUMN` / `ADD` / `DROP` / `RENAME` / `PRIMARY` / `DROP INDEX`，通过 `column_catalog::detach` 与新表身份重建列布局，不含外键与历史保护表）以及 `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` / `REPLACE INTO`（覆盖冷块、热行、唯一索引与 savepoint 回滚；不含无主键 `REPLACE INTO` 与 `CREATE TABLE ... AS SELECT`）。

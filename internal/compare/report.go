@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -112,6 +113,7 @@ type Comparison struct {
 	ColumnTypesMatch    bool   `json:"column_types_match"`
 	AffectedRowsMatch   bool   `json:"affected_rows_match"`
 	PerformanceEligible bool   `json:"performance_eligible"`
+	KnownApproximation  string `json:"known_approximation,omitempty"`
 }
 
 type PerformanceSkip struct {
@@ -221,7 +223,27 @@ func CompareResults(mo, rust StatementResult) (Comparison, error) {
 		comparison.Status = "different_errors"
 	}
 	comparison.PerformanceEligible = mo.Error == nil && rust.Error == nil && comparison.RowsMatch && comparison.ColumnNamesMatch
+	comparison.KnownApproximation = classifyKnownApproximation(mo, rust, comparison)
 	return comparison, nil
+}
+
+// classifyKnownApproximation annotates documented semantic differences where Rust
+// returns exact state while upstream MO returns an asynchronous approximation,
+// without hiding the raw mismatch status.
+func classifyKnownApproximation(mo, rust StatementResult, comparison Comparison) string {
+	if mo.Phase != "capability" || mo.Scope != "s95_identity_relation_stats" || comparison.Status != "row_mismatch" {
+		return ""
+	}
+	if !strings.Contains(mo.SQL, "mo_table_rows('s95_catalog', 'items')") || len(mo.Rows) != 1 || len(rust.Rows) != 1 {
+		return ""
+	}
+	if len(mo.Rows[0]) != 2 || len(rust.Rows[0]) != 2 || mo.Rows[0][0] == nil || rust.Rows[0][0] == nil || mo.Rows[0][1] == nil || rust.Rows[0][1] == nil {
+		return ""
+	}
+	if *mo.Rows[0][0] == *rust.Rows[0][0] && *mo.Rows[0][1] == "0" && *rust.Rows[0][1] == "2" {
+		return "mo_async_approximate_table_rows"
+	}
+	return ""
 }
 
 func columnNames(columns []Column) []string {

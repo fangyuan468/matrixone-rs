@@ -114,6 +114,31 @@ func TestCompareResultsDistinguishesNullEmptyAndMetadata(t *testing.T) {
 	}
 }
 
+func TestCompareResultsAnnotatesS95ApproximateTableRowsWithoutHidingMismatch(t *testing.T) {
+	sqlText := "SELECT current_account_id() AS account_id, mo_table_rows('s95_catalog', 'items') AS item_rows"
+	zero := "0"
+	two := "2"
+	acct := "0"
+	mo := StatementResult{
+		Phase:           "capability",
+		Scope:           "s95_identity_relation_stats",
+		StatementIndex:  5,
+		SQL:             sqlText,
+		StatementSHA256: TextSHA256(sqlText),
+		Columns:         []Column{{Name: "account_id", DatabaseType: "UINT"}, {Name: "item_rows", DatabaseType: "BIGINT"}},
+		Rows:            [][]*string{{&acct, &zero}},
+	}
+	rust := mo
+	rust.Rows = [][]*string{{&acct, &two}}
+	comparison, err := CompareResults(mo, rust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if comparison.Status != "row_mismatch" || comparison.RowsMatch || comparison.KnownApproximation != "mo_async_approximate_table_rows" {
+		t.Fatalf("unexpected s95 comparison annotation: %#v", comparison)
+	}
+}
+
 func TestExecuteStatementReturnsElapsedDuration(t *testing.T) {
 	db := sql.OpenDB(delayConnector{})
 	defer db.Close()

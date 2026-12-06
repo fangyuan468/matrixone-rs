@@ -141,6 +141,131 @@ pub(crate) fn validate_column_schema(schema: &Schema, create_from_table: bool) -
     Ok(())
 }
 
+struct CloneRelation<'a> {
+    view: &'a View<'a>,
+    name: &'a str,
+}
+
+fn clone_column_data(
+    source: CloneRelation<'_>,
+    tx: &WriteTransaction,
+    target: CloneRelation<'_>,
+    target_schema: &Schema,
+    tenant: u64,
+    target_column: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let _source_access = source.view.column_access();
+    let mut rows = Vec::new();
+    source
+        .view
+        .for_each_row(source.name, cancel, None, None, None, &mut |(_, row)| {
+            rows.push(row);
+            Ok(true)
+        })?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let target_key = target.view.key(target.name);
+    let mut indexed_rows =
+        (!target_schema.indexes.is_empty()).then(|| Vec::with_capacity(rows.len()));
+    if target_column {
+        let table = target_schema
+            .id
+            .ok_or_else(|| storage("missing table identity"))?;
+        let index = crate::storage::column_primary_index(target_schema)?;
+        let primary_kinds = target_schema
+            .primary
+            .iter()
+            .map(|&i| target_schema.fields[i].kind.clone())
+            .collect::<Vec<_>>();
+        let ids = crate::object_ids::reserve_column_ids_in(
+            tx,
+            crate::object_ids::ColumnIdKind::Row,
+            rows.len() as u64,
+        )?;
+        for (row, row_id) in rows.into_iter().zip(ids) {
+            check_cancel(cancel)?;
+            let sort_key = if target_schema.primary.is_empty() {
+                crate::storage::column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))?
+            } else {
+                let values = target_schema
+                    .primary
+                    .iter()
+                    .map(|&i| row[i].clone())
+                    .collect::<Vec<_>>();
+                crate::storage::column_format::sort_key(&primary_kinds, &values)?
+            };
+            if let Some(indexed) = indexed_rows.as_mut() {
+                let key = if target_schema.primary.is_empty() {
+                    row_key(&target_key, i64::try_from(row_id).map_err(storage)?)
+                } else {
+                    primary_row_key(&target_key, target_schema, &row)?
+                };
+                indexed.push((key, row.clone()));
+            }
+            tx.stage_column_row(
+                tenant,
+                table,
+                index,
+                crate::storage::column_layout::RowMutation {
+                    row_id,
+                    expected: None,
+                    sort_key,
+                    row: Some(row),
+                },
+            )
+            .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+        }
+    } else {
+        let row_lane = RowIdLane::for_batch(rows.len());
+        let mut hidden = if target_schema.primary.is_empty() {
+            Some(next_row_id(tx, &target_key, row_lane)?)
+        } else {
+            None
+        };
+        let mut table = tx.open_table(ROWS).map_err(storage)?;
+        let count = rows.len();
+        for (i, row) in rows.into_iter().enumerate() {
+            check_cancel(cancel)?;
+            let key = if target_schema.primary.is_empty() {
+                let id = hidden.ok_or_else(|| Error::resource("hidden row identity exhausted"))?;
+                if i + 1 < count {
+                    hidden = Some(row_lane.advance(id)?);
+                }
+                row_key(&target_key, id)
+            } else {
+                primary_row_key(&target_key, target_schema, &row)?
+            };
+            let bytes = serde_json::to_vec(&row).map_err(storage)?;
+            table
+                .insert(key.as_str(), bytes.as_slice())
+                .map_err(storage)?;
+            if let Some(indexed) = indexed_rows.as_mut() {
+                indexed.push((key, row));
+            }
+        }
+    }
+    if let Some(indexed_rows) = indexed_rows {
+        for index in target_schema
+            .indexes
+            .iter()
+            .filter(|index| index.is_regular())
+        {
+            let changes = crate::indexes::prepare_backfill(
+                tx,
+                &target_key,
+                target_schema,
+                index,
+                indexed_rows.clone(),
+                cancel,
+            )?;
+            crate::indexes::apply(tx, changes)?;
+        }
+    }
+    Ok(())
+}
+
 /// Validate table-specific DROP protection without modifying the transaction.
 pub(crate) fn preflight_drop_table(
     tx: &WriteTransaction,
@@ -727,6 +852,8 @@ struct DuplicateConflict {
 #[derive(Default)]
 struct DuplicateState {
     rows: BTreeMap<String, Row>,
+    originals: HashMap<String, Row>,
+    inserted: HashSet<String>,
     unique: HashMap<String, String>,
     sequence_values: HashMap<usize, u64>,
 }
@@ -739,12 +866,49 @@ enum DuplicateAction<'a, 'context> {
     },
 }
 
+struct DuplicateTarget<'a> {
+    view: &'a View<'a>,
+    tx: &'a WriteTransaction,
+    name: &'a str,
+    table: &'a str,
+    schema: &'a Schema,
+    cancel: &'a AtomicBool,
+}
+
 impl DuplicateState {
-    fn current_row(&self, tx: &WriteTransaction, key: &str) -> Result<Option<Row>> {
+    fn current_row(
+        &self,
+        target: &DuplicateTarget<'_>,
+        key: &str,
+        primary_values: Option<&[Cell]>,
+    ) -> Result<Option<Row>> {
         if let Some(row) = self.rows.get(key) {
             return Ok(Some(row.clone()));
         }
-        tx.open_table(ROWS)
+        if let Some((tenant, col_schema)) = target.view.column_table(target.name)? {
+            if let Some(primary_values) = primary_values {
+                return target.view.column_row_by_primary(
+                    target.name,
+                    tenant,
+                    &col_schema,
+                    primary_values,
+                );
+            }
+            let mut found = None;
+            target.view.for_each_row_by_key(
+                target.name,
+                vec![key.to_owned()],
+                target.cancel,
+                &mut |(_, row)| {
+                    found = Some(row);
+                    Ok(false)
+                },
+            )?;
+            return Ok(found);
+        }
+        target
+            .tx
+            .open_table(ROWS)
             .map_err(storage)?
             .get(key)
             .map_err(storage)?
@@ -754,19 +918,24 @@ impl DuplicateState {
 
     fn primary_conflict(
         &self,
-        tx: &WriteTransaction,
-        schema: &Schema,
+        target: &DuplicateTarget<'_>,
         key: &str,
         candidate: &[Cell],
     ) -> Result<Option<DuplicateConflict>> {
-        if schema.primary.is_empty() {
+        if target.schema.primary.is_empty() {
             return Ok(None);
         }
-        match self.current_row(tx, key)? {
+        let primary_values = target
+            .schema
+            .primary
+            .iter()
+            .map(|&i| candidate[i].clone())
+            .collect::<Vec<_>>();
+        match self.current_row(target, key, Some(&primary_values))? {
             Some(row) => Ok(Some(DuplicateConflict {
                 key: key.into(),
                 row,
-                duplicate: duplicate_primary(schema, candidate)?,
+                duplicate: duplicate_primary(target.schema, candidate)?,
             })),
             None => Ok(None),
         }
@@ -774,25 +943,26 @@ impl DuplicateState {
 
     fn unique_conflicts(
         &self,
-        tx: &WriteTransaction,
-        table: &str,
-        schema: &Schema,
+        target: &DuplicateTarget<'_>,
         candidate: &[Cell],
     ) -> Result<Vec<DuplicateConflict>> {
         let mut conflicts: Vec<DuplicateConflict> = Vec::new();
-        for index in schema
+        for index in target
+            .schema
             .indexes
             .iter()
             .filter(|index| index.unique && !index.is_fulltext())
         {
-            let Some(unique) = crate::indexes::unique_key(table, index, schema, candidate)? else {
+            let Some(unique) =
+                crate::indexes::unique_key(target.table, index, target.schema, candidate)?
+            else {
                 continue;
             };
             let mut keys = Vec::new();
             if let Some(key) = self.unique.get(&unique.prefix) {
                 keys.push(key.clone());
             }
-            for key in crate::indexes::find_unique(tx, table, &unique)? {
+            for key in crate::indexes::find_unique(target.tx, target.table, &unique)? {
                 if !keys.contains(&key) {
                     keys.push(key);
                 }
@@ -801,7 +971,7 @@ impl DuplicateState {
                 if conflicts.iter().any(|conflict| conflict.key == key) {
                     continue;
                 }
-                let Some(row) = self.current_row(tx, &key)? else {
+                let Some(row) = self.current_row(target, &key, None)? else {
                     continue;
                 };
                 conflicts.push(DuplicateConflict {
@@ -827,6 +997,7 @@ impl DuplicateState {
                 return Err(Error::new(1062, "23000", unique.duplicate));
             }
         }
+        self.inserted.insert(key.clone());
         self.rows.insert(key, row);
         Ok(())
     }
@@ -865,6 +1036,11 @@ impl DuplicateState {
             &auto_columns,
             &mut self.sequence_values,
         )?;
+        if !self.inserted.contains(&conflict.key) {
+            self.originals
+                .entry(conflict.key.clone())
+                .or_insert(conflict.row);
+        }
         self.rows.insert(conflict.key, updated);
         // MO's MultiUpdate counts the replacement row once, including a
         // conflict update whose projected values are unchanged.
@@ -873,15 +1049,13 @@ impl DuplicateState {
 
     fn apply(
         &mut self,
-        tx: &WriteTransaction,
-        table: &str,
-        schema: &Schema,
+        target: &DuplicateTarget<'_>,
         candidate: (String, Row),
         action: DuplicateAction<'_, '_>,
     ) -> Result<u64> {
         let (key, candidate) = candidate;
-        let primary = self.primary_conflict(tx, schema, &key, &candidate)?;
-        let unique = self.unique_conflicts(tx, table, schema, &candidate)?;
+        let primary = self.primary_conflict(target, &key, &candidate)?;
+        let unique = self.unique_conflicts(target, &candidate)?;
         if matches!(&action, DuplicateAction::Ignore) && (primary.is_some() || !unique.is_empty()) {
             return Ok(0);
         }
@@ -910,10 +1084,10 @@ impl DuplicateState {
                 DuplicateAction::Update {
                     assignments,
                     context,
-                } => self.update(conflict, &candidate, assignments, schema, *context),
+                } => self.update(conflict, &candidate, assignments, target.schema, *context),
             }
         } else {
-            self.insert(table, schema, key, candidate)?;
+            self.insert(target.table, target.schema, key, candidate)?;
             Ok(1)
         }
     }
@@ -1908,9 +2082,10 @@ fn alter(
     protect_system_table(&view, &name)?;
     view.database_exists(name.split('.').next().unwrap())?;
     let old_schema = view.schema(&name)?;
-    if view.column_table(&name)?.is_some() {
+    let column_table = view.column_table(&name)?;
+    if column_table.is_some() && tx.history_registered(&view.key(&name)).map_err(storage)? {
         return Err(Error::unsupported(
-            "ALTER TABLE on column tables is not implemented",
+            "ALTER TABLE of a history-protected column table is not implemented",
         ));
     }
     if old_schema.view {
@@ -1920,12 +2095,13 @@ fn alter(
             "internal error: do not have privilege to execute the statement",
         ));
     }
-    let needs_rows = operations.iter().any(|operation| {
-        !matches!(
-            operation,
-            AlterOperation::RenameColumn(..) | AlterOperation::DropIndex(..)
-        )
-    });
+    let needs_rows = column_table.is_some()
+        || operations.iter().any(|operation| {
+            !matches!(
+                operation,
+                AlterOperation::RenameColumn(..) | AlterOperation::DropIndex(..)
+            )
+        });
     let old_rows = if needs_rows {
         view.rows(&name, cancel, None)?
     } else {
@@ -2283,6 +2459,9 @@ fn alter(
     if !changed {
         return Ok(Reply::default());
     }
+    if column_table.is_some() {
+        validate_column_schema(&schema, false)?;
+    }
     crate::schema::validate_primary(&schema.fields, &schema.primary)?;
     crate::foreign_keys::validate_dependencies(&view, &name, &schema)?;
     if !schema.foreign_keys.is_empty() {
@@ -2314,7 +2493,7 @@ fn alter(
         }
     }
 
-    let serialized_rows = if rows_changed {
+    let serialized_rows = if rows_changed && column_table.is_none() {
         let mut serialized = Vec::with_capacity(rows.len());
         let mut size = 0usize;
         for ((old_key, _), (new_key, row)) in old_rows.iter().zip(&rows) {
@@ -2417,11 +2596,71 @@ fn alter(
         )?;
         required = required.max(3);
     }
+    if let Some((tenant, old_column_schema)) = &column_table {
+        let old_id = old_column_schema
+            .id
+            .ok_or_else(|| storage("missing relation identity"))?;
+        crate::storage::column_catalog::detach(tx, *tenant, old_id).map_err(storage)?;
+        schema.id = None;
+        schema.primary_id = None;
+    }
     crate::object_ids::initialize_schema(
         tx,
         &view.key(name.split('.').next().unwrap()),
         &mut schema,
     )?;
+    if let Some((tenant, _)) = &column_table {
+        let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
+        let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+            1,
+            schema.fields.clone(),
+            schema.indexes.clone(),
+        )
+        .map_err(storage)?;
+        crate::storage::column_catalog::create(tx, *tenant, id, &column_schema).map_err(storage)?;
+        crate::storage::column_catalog::activate_new_table(tx, *tenant, id).map_err(storage)?;
+        if !rows.is_empty() {
+            let index = crate::storage::column_primary_index(&schema)?;
+            let primary_kinds = schema
+                .primary
+                .iter()
+                .map(|&i| schema.fields[i].kind.clone())
+                .collect::<Vec<_>>();
+            let ids = crate::object_ids::reserve_column_ids_in(
+                tx,
+                crate::object_ids::ColumnIdKind::Row,
+                rows.len() as u64,
+            )?;
+            for ((_, row), row_id) in rows.iter().zip(ids) {
+                check_cancel(cancel)?;
+                let sort_key = if schema.primary.is_empty() {
+                    crate::storage::column_format::sort_key_field(
+                        &Kind::Uint64,
+                        &Cell::UInt(row_id),
+                    )?
+                } else {
+                    let values = schema
+                        .primary
+                        .iter()
+                        .map(|&i| row[i].clone())
+                        .collect::<Vec<_>>();
+                    crate::storage::column_format::sort_key(&primary_kinds, &values)?
+                };
+                tx.stage_column_row(
+                    *tenant,
+                    id,
+                    index,
+                    crate::storage::column_layout::RowMutation {
+                        row_id,
+                        expected: None,
+                        sort_key,
+                        row: Some(row.clone()),
+                    },
+                )
+                .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+            }
+        }
+    }
     let data = serde_json::to_vec(&schema).map_err(storage)?;
     check_cancel(cancel)?;
 
@@ -2485,7 +2724,7 @@ fn alter(
     drop(catalog);
     #[cfg(test)]
     crate::ownership::checkpoint("alter_catalog_written")?;
-    if rows_changed {
+    if rows_changed && column_table.is_none() {
         let mut table = tx.open_table(ROWS).map_err(storage)?;
         if primary_changed || dropped_column {
             for (key, _) in &old_rows {
@@ -3034,7 +3273,7 @@ fn apply_referential_writes(
                 None => Ok(None),
             }
         };
-        if root.operation != ReferentialOperation::Insert {
+        if root.operation != ReferentialOperation::Insert || !root.column_original.is_empty() {
             if root.changes.is_empty() {
                 return Ok(0);
             }
@@ -3083,6 +3322,8 @@ fn apply_referential_writes(
                     changes
                         .get(new_key.ok_or_else(|| storage("missing update lineage"))?)
                         .and_then(|value| value.as_ref())
+                } else if root.operation == ReferentialOperation::Insert {
+                    changes.get(key).and_then(|value| value.as_ref())
                 } else {
                     None
                 };
@@ -3099,7 +3340,7 @@ fn apply_referential_writes(
                         .collect::<Vec<_>>();
                     let new_sort_key =
                         crate::storage::column_format::sort_key(&primary_kinds, &primary)?;
-                    inserts.push((new_sort_key, row));
+                    inserts.push((new_sort_key, row, None));
                 }
                 tx.stage_column_row(
                     tenant,
@@ -3114,8 +3355,44 @@ fn apply_referential_writes(
                 )
                 .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
             }
+            if root.operation == ReferentialOperation::Insert {
+                for (row_key, value) in &root.changes {
+                    check_cancel(cancel)?;
+                    if root.column_original.contains_key(row_key) {
+                        continue;
+                    }
+                    let Some(bytes) = value else {
+                        continue;
+                    };
+                    let row: Row = serde_json::from_slice(bytes).map_err(storage)?;
+                    let primary = schema
+                        .primary
+                        .iter()
+                        .map(|&i| row[i].clone())
+                        .collect::<Vec<_>>();
+                    let sort_key = if schema.primary.is_empty() {
+                        let row_id =
+                            crate::storage::column_hidden_row_id(&view.key(&root.name), row_key)?;
+                        crate::storage::column_format::sort_key_field(
+                            &Kind::Uint64,
+                            &Cell::UInt(row_id),
+                        )?
+                    } else {
+                        crate::storage::column_format::sort_key(&primary_kinds, &primary)?
+                    };
+                    let hidden_id = if schema.primary.is_empty() {
+                        Some(crate::storage::column_hidden_row_id(
+                            &view.key(&root.name),
+                            row_key,
+                        )?)
+                    } else {
+                        None
+                    };
+                    inserts.push((sort_key, row, hidden_id));
+                }
+            }
             let mut target_keys = HashSet::new();
-            for (key, row) in &inserts {
+            for (key, row, _) in &inserts {
                 if !target_keys.insert(key) {
                     return Err(duplicate_primary(&schema, row)?);
                 }
@@ -3140,26 +3417,34 @@ fn apply_referential_writes(
                 cancel,
             )?;
             crate::indexes::apply(tx, index_changes)?;
-            if !inserts.is_empty() {
-                let ids = crate::object_ids::reserve_column_ids_in(
+            let new_count = inserts.iter().filter(|(_, _, id)| id.is_none()).count() as u64;
+            let mut ids = if new_count > 0 {
+                Some(crate::object_ids::reserve_column_ids_in(
                     tx,
                     crate::object_ids::ColumnIdKind::Row,
-                    inserts.len() as u64,
-                )?;
-                for ((sort_key, row), row_id) in inserts.into_iter().zip(ids) {
-                    tx.stage_column_row(
-                        tenant,
-                        table,
-                        index,
-                        crate::storage::column_layout::RowMutation {
-                            row_id,
-                            expected: None,
-                            sort_key,
-                            row: Some(row),
-                        },
-                    )
-                    .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
-                }
+                    new_count,
+                )?)
+            } else {
+                None
+            }
+            .into_iter()
+            .flatten();
+            for (sort_key, row, reserved) in inserts {
+                let row_id = reserved
+                    .or_else(|| ids.next())
+                    .ok_or_else(|| storage("missing row identity"))?;
+                tx.stage_column_row(
+                    tenant,
+                    table,
+                    index,
+                    crate::storage::column_layout::RowMutation {
+                        row_id,
+                        expected: None,
+                        sort_key,
+                        row: Some(row),
+                    },
+                )
+                .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
             }
             return Ok(root.changes.len() as u64);
         }
@@ -3934,9 +4219,15 @@ fn execute_with_columns(
             _ => return Err(storage("staged DML requires a read view")),
         },
     };
-    let _index_column_access = matches!(command, Command::CreateIndex(..) | Command::DropIndex(..))
-        .then(|| view.column_access())
-        .flatten();
+    let _index_column_access = matches!(
+        command,
+        Command::Create(..)
+            | Command::Alter(..)
+            | Command::CreateIndex(..)
+            | Command::DropIndex(..)
+    )
+    .then(|| view.column_access())
+    .flatten();
     if crate::sql::projected_update(&command) {
         let tx = target.native()?;
         let Some(WriteInput::Update(update)) = selected_rows else {
@@ -4382,10 +4673,7 @@ fn execute_with_columns(
                     }
                 }
                 if tx.column_candidate() && !create.temporary {
-                    validate_column_schema(
-                        &schema,
-                        create.query.is_some() || create.clone.is_some(),
-                    )?;
+                    validate_column_schema(&schema, create.query.is_some())?;
                     let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
                     let column_schema = crate::storage::column_catalog::SchemaVersion::new(
                         1,
@@ -4438,30 +4726,50 @@ fn execute_with_columns(
                     // Catalog mutation has started. Finish the complete raw copy so a
                     // recoverable cancellation cannot expose a partially cloned table.
                     let finish = AtomicBool::new(false);
-                    crate::storage::clone_rows(
-                        source_view,
-                        &input.source,
-                        tx,
-                        &view,
-                        &name,
-                        &finish,
-                    )?;
-                    crate::indexes::clone(
-                        (source_view, &input.source, &input.schema),
-                        tx,
-                        &view,
-                        &name,
-                        &schema,
-                        &finish,
-                    )?;
-                    crate::ivfflat::clone(
-                        (source_view, &input.source, &input.schema),
-                        tx,
-                        &view,
-                        &name,
-                        &schema,
-                        &finish,
-                    )?;
+                    let target_column = tx.column_candidate() && !create.temporary;
+                    let source_column = source_view.column_table(&input.source)?.is_some();
+                    if target_column || source_column {
+                        clone_column_data(
+                            CloneRelation {
+                                view: source_view,
+                                name: &input.source,
+                            },
+                            tx,
+                            CloneRelation {
+                                view: &view,
+                                name: &name,
+                            },
+                            &schema,
+                            context.tenant,
+                            target_column,
+                            &finish,
+                        )?;
+                    } else {
+                        crate::storage::clone_rows(
+                            source_view,
+                            &input.source,
+                            tx,
+                            &view,
+                            &name,
+                            &finish,
+                        )?;
+                        crate::indexes::clone(
+                            (source_view, &input.source, &input.schema),
+                            tx,
+                            &view,
+                            &name,
+                            &schema,
+                            &finish,
+                        )?;
+                        crate::ivfflat::clone(
+                            (source_view, &input.source, &input.schema),
+                            tx,
+                            &view,
+                            &name,
+                            &schema,
+                            &finish,
+                        )?;
+                    }
                     #[cfg(test)]
                     crate::ownership::checkpoint("clone_data_written")?;
                 }
@@ -5064,9 +5372,7 @@ fn execute_with_columns(
         match &command {
             Command::Insert(insert, _) => {
                 if view.column_table(&name)?.is_some()
-                    && (insert.ignore
-                        || insert.on.is_some()
-                        || (insert.replace_into && matches!(target, DmlTarget::Native(_)))
+                    && (!matches!(&insert.on, None | Some(OnInsert::DuplicateKeyUpdate(_)))
                         || insert.overwrite
                         || insert.or.is_some()
                         || (!load_input
@@ -5077,7 +5383,7 @@ fn execute_with_columns(
                             })))
                 {
                     return Err(Error::unsupported(
-                        "column candidate supports ordinary INSERT only",
+                        "column candidate does not support this INSERT form",
                     ));
                 }
                 let indices = insert_assignments(insert, &schema, context)?;
@@ -5190,7 +5496,10 @@ fn execute_with_columns(
                     &mut rows,
                     !crate::variables::sql_mode_enabled(context.sql_mode, "NO_AUTO_VALUE_ON_ZERO"),
                 )?;
-                if insert.replace_into && matches!(target, DmlTarget::Staged(_)) {
+                if insert.replace_into
+                    && (matches!(target, DmlTarget::Staged(_))
+                        || (view.column_table(&name)?.is_some() && !schema.primary.is_empty()))
+                {
                     let (replacement_changes, originals, affected) =
                         staged_replace(&view, &name, &schema, rows, context, cancel)?;
                     changes = replacement_changes;
@@ -5199,6 +5508,15 @@ fn execute_with_columns(
                 } else if insert.ignore
                     || matches!(&insert.on, Some(OnInsert::DuplicateKeyUpdate(_)))
                 {
+                    let table_key = view.key(&name);
+                    let duplicate_target = DuplicateTarget {
+                        view: &view,
+                        tx: target.native()?,
+                        name: &name,
+                        table: &table_key,
+                        schema: &schema,
+                        cancel,
+                    };
                     let mut state = DuplicateState::default();
                     let mut affected = 0;
                     for (row_index, row) in rows.into_iter().enumerate() {
@@ -5229,15 +5547,10 @@ fn execute_with_columns(
                                 context: &context,
                             }
                         };
-                        affected += state.apply(
-                            target.native()?,
-                            &view.key(&name),
-                            &schema,
-                            (key, row),
-                            action,
-                        )?;
+                        affected += state.apply(&duplicate_target, (key, row), action)?;
                     }
                     sequences.advance_update(&schema, &state.sequence_values)?;
+                    column_original = state.originals;
                     for (key, row) in state.rows {
                         let bytes = serde_json::to_vec(&row).map_err(storage)?;
                         if bounded_input {

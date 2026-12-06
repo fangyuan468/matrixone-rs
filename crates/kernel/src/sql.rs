@@ -6095,16 +6095,28 @@ fn classify_with_index_options(
                     ));
                 }
             };
-            supported(
-                &statement,
+            if insert.replace_into && (insert.ignore || insert.on.is_some()) {
+                return Err(Error::unsupported(
+                    "REPLACE with conflict or IGNORE clauses is not implemented",
+                ));
+            }
+            let canonical = if insert.replace_into {
+                format!(
+                    "REPLACE {}{}{} {source_sql}",
+                    if insert.into { "INTO " } else { "" },
+                    insert.table_name,
+                    cols
+                )
+            } else {
                 format!(
                     "INSERT {}{}{}{} {source_sql}{on_duplicate}",
                     if insert.ignore { "IGNORE " } else { "" },
                     if insert.into { "INTO " } else { "" },
                     insert.table_name,
                     cols
-                ),
-            )?;
+                )
+            };
+            supported(&statement, canonical)?;
             Ok(Command::Insert(insert.clone(), count))
         }
         Statement::Update {

@@ -1989,10 +1989,9 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
         .execute("INSERT INTO t VALUES(4,40),(4,41)", &[], false)
         .unwrap_err();
     assert_eq!(error.code, 1062);
-    assert!(
-        session
-            .execute("INSERT IGNORE INTO t VALUES(5,50)", &[], false)
-            .is_err()
+    assert_eq!(
+        sql(&mut session, "INSERT IGNORE INTO t VALUES(2,99),(1,99)").affected,
+        0
     );
     sql(&mut session, "BEGIN");
     sql(&mut session, "INSERT INTO t VALUES(6,60)");
@@ -4623,6 +4622,10 @@ fn column_round12_pk_update_cold_spill_and_ddl_guards() {
         "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40),(5,50),(6,60)",
     );
     round12_seal_int_rows(&engine, &[1, 2, 3]);
+    let fk_statement = "ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (v) REFERENCES t(id)";
+    let fk_error = s.execute(fk_statement, &[], false).unwrap_err();
+    assert_eq!(fk_error.code, 1235, "{fk_statement}: {fk_error:?}");
+    sql(&mut s, "BEGIN");
     for statement in [
         "ALTER TABLE t ADD COLUMN z INT",
         "ALTER TABLE t RENAME COLUMN v TO z",
@@ -4630,6 +4633,7 @@ fn column_round12_pk_update_cold_spill_and_ddl_guards() {
         let error = s.execute(statement, &[], false).unwrap_err();
         assert_eq!(error.code, 1235, "{statement}: {error:?}");
     }
+    sql(&mut s, "ROLLBACK");
     let snapshot = engine.db.begin_read().unwrap();
     assert_eq!(
         snapshot
@@ -8618,4 +8622,290 @@ fn snapshot_v2_reopen_rejects_missing_root_or_sql_member() {
         assert!(Engine::open_column_candidate(&path).is_err());
         std::fs::remove_dir_all(path).unwrap();
     }
+}
+
+#[test]
+fn column_sql_clone_and_like_preserve_cold_hot_indexes_and_sequences_across_reopen() {
+    let path = std::env::temp_dir().join(format!("mors-col-clone-like-{}", std::process::id()));
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE origin(id INT PRIMARY KEY AUTO_INCREMENT, u INT UNIQUE, v VARCHAR(30))",
+        );
+        sql(&mut session, "INSERT INTO origin(u, v) VALUES(10, 'cold')");
+        seal_int_rows(&engine, "default.origin", &[1]);
+        sql(&mut session, "INSERT INTO origin(u, v) VALUES(20, 'hot')");
+        sql(&mut session, "CREATE TABLE copied CLONE origin");
+        sql(&mut session, "CREATE TABLE like_tbl LIKE origin");
+
+        assert_eq!(
+            sql(&mut session, "SELECT id, u, v FROM copied ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10), Cell::Text("cold".into())],
+                vec![Cell::Int(2), Cell::Int(20), Cell::Text("hot".into())],
+            ]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM copied WHERE u=10").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            session
+                .execute("INSERT INTO copied(u, v) VALUES(10, 'dup')", &[], false)
+                .unwrap_err()
+                .code,
+            1062
+        );
+        sql(&mut session, "INSERT INTO copied(u, v) VALUES(30, 'next')");
+        sql(&mut session, "UPDATE copied SET v='mutated' WHERE id=1");
+        assert_eq!(
+            sql(&mut session, "SELECT v FROM origin WHERE id=1").rows,
+            vec![vec![Cell::Text("cold".into())]]
+        );
+        assert!(sql(&mut session, "SELECT id FROM like_tbl").rows.is_empty());
+        sql(
+            &mut session,
+            "INSERT INTO like_tbl(u, v) VALUES(10, 'fresh')",
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id, u, v FROM like_tbl").rows,
+            vec![vec![
+                Cell::Int(1),
+                Cell::Int(10),
+                Cell::Text("fresh".into())
+            ]]
+        );
+
+        sql(&mut session, "CREATE TABLE keyless(a INT, b VARCHAR(10))");
+        sql(&mut session, "INSERT INTO keyless VALUES(7, 'x'),(8, 'y')");
+        sql(&mut session, "CREATE TABLE keyless_copy CLONE keyless");
+        assert_eq!(
+            sql(&mut session, "SELECT a, b FROM keyless_copy ORDER BY a").rows,
+            vec![
+                vec![Cell::Int(7), Cell::Text("x".into())],
+                vec![Cell::Int(8), Cell::Text("y".into())],
+            ]
+        );
+
+        sql(&mut session, "BEGIN");
+        assert!(
+            session
+                .execute("CREATE TABLE bad CLONE origin", &[], false)
+                .is_err()
+        );
+        assert!(
+            session
+                .execute("CREATE TABLE bad_like LIKE origin", &[], false)
+                .is_err()
+        );
+        sql(&mut session, "ROLLBACK");
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            sql(&mut session, "SELECT id, u, v FROM copied ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10), Cell::Text("mutated".into())],
+                vec![Cell::Int(2), Cell::Int(20), Cell::Text("hot".into())],
+                vec![Cell::Int(10002), Cell::Int(30), Cell::Text("next".into())],
+            ]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM copied WHERE u=30").rows,
+            vec![vec![Cell::Int(10002)]]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_alter_modify_column_cold_hot_indexes_and_reopen() {
+    let path = std::env::temp_dir().join(format!("mors-col-alter-modify-{}", std::process::id()));
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE items(id INT PRIMARY KEY, u INT UNIQUE, note VARCHAR(20))",
+        );
+        sql(&mut session, "INSERT INTO items VALUES(1, 10, 'cold')");
+        seal_int_rows(&engine, "default.items", &[1]);
+        sql(&mut session, "INSERT INTO items VALUES(2, 20, NULL)");
+
+        assert!(
+            session
+                .execute(
+                    "ALTER TABLE items MODIFY COLUMN note VARCHAR(80) NOT NULL DEFAULT 'unknown'",
+                    &[],
+                    false
+                )
+                .is_err()
+        );
+        sql(&mut session, "UPDATE items SET note='hot' WHERE id=2");
+        sql(
+            &mut session,
+            "ALTER TABLE items MODIFY COLUMN note VARCHAR(80) NOT NULL DEFAULT 'unknown'",
+        );
+        sql(&mut session, "INSERT INTO items(id, u) VALUES(3, 30)");
+        let wide = "x".repeat(60);
+        sql(
+            &mut session,
+            &format!("INSERT INTO items VALUES(4, 40, '{wide}')"),
+        );
+
+        sql(
+            &mut session,
+            "ALTER TABLE items ADD COLUMN extra INT DEFAULT 7",
+        );
+        sql(&mut session, "ALTER TABLE items RENAME COLUMN u TO uk");
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM items WHERE uk=30").rows,
+            vec![vec![Cell::Int(3)]]
+        );
+        sql(&mut session, "ALTER TABLE items DROP COLUMN extra");
+        assert!(
+            session
+                .execute(
+                    "ALTER TABLE items ADD CONSTRAINT fk_bad FOREIGN KEY (id) REFERENCES items(id)",
+                    &[],
+                    false
+                )
+                .is_err()
+        );
+        sql(&mut session, "BEGIN");
+        assert!(
+            session
+                .execute("ALTER TABLE items ADD COLUMN bad INT", &[], false)
+                .is_err()
+        );
+        sql(&mut session, "ROLLBACK");
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            sql(&mut session, "SELECT id, uk, note FROM items ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10), Cell::Text("cold".into())],
+                vec![Cell::Int(2), Cell::Int(20), Cell::Text("hot".into())],
+                vec![Cell::Int(3), Cell::Int(30), Cell::Text("unknown".into())],
+                vec![Cell::Int(4), Cell::Int(40), Cell::Text("x".repeat(60))],
+            ]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM items WHERE uk=10").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_upsert_and_replace_into_cold_hot_savepoint_and_reopen() {
+    let path = std::env::temp_dir().join(format!("mors-col-upsert-replace-{}", std::process::id()));
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE, v INT)",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO t VALUES(1, 10, 100),(2, 20, 200)",
+        );
+        seal_int_rows(&engine, "default.t", &[1, 2]);
+        sql(&mut session, "INSERT INTO t VALUES(3, 30, 300)");
+
+        assert_eq!(
+            sql(
+                &mut session,
+                "INSERT IGNORE INTO t VALUES(1, 99, 999),(4, 20, 400),(5, 50, 500)",
+            )
+            .affected,
+            1
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "INSERT INTO t VALUES(1, 10, 10),(3, 30, 30),(6, 60, 600),(6, 60, 40) ON DUPLICATE KEY UPDATE v = v + VALUES(v)",
+            )
+            .affected,
+            4
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id, u, v FROM t ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10), Cell::Int(110)],
+                vec![Cell::Int(2), Cell::Int(20), Cell::Int(200)],
+                vec![Cell::Int(3), Cell::Int(30), Cell::Int(330)],
+                vec![Cell::Int(5), Cell::Int(50), Cell::Int(500)],
+                vec![Cell::Int(6), Cell::Int(60), Cell::Int(640)],
+            ]
+        );
+
+        assert_eq!(
+            sql(&mut session, "REPLACE INTO t VALUES(2, 50, 999)").affected,
+            3
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM t WHERE u=20").rows,
+            Vec::<crate::types::Row>::new()
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM t WHERE u=50").rows,
+            vec![vec![Cell::Int(2)]]
+        );
+
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "INSERT INTO t VALUES(7, 70, 700)");
+        sql(&mut session, "SAVEPOINT sp1");
+        sql(
+            &mut session,
+            "INSERT IGNORE INTO t VALUES(7, 70, 7),(8, 80, 800)",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO t VALUES(7, 70, 77) ON DUPLICATE KEY UPDATE v = v + VALUES(v)",
+        );
+        sql(&mut session, "REPLACE INTO t VALUES(3, 80, 888)");
+        sql(&mut session, "ROLLBACK TO sp1");
+        sql(&mut session, "COMMIT");
+
+        assert_eq!(
+            sql(&mut session, "SELECT id, u, v FROM t ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10), Cell::Int(110)],
+                vec![Cell::Int(2), Cell::Int(50), Cell::Int(999)],
+                vec![Cell::Int(3), Cell::Int(30), Cell::Int(330)],
+                vec![Cell::Int(6), Cell::Int(60), Cell::Int(640)],
+                vec![Cell::Int(7), Cell::Int(70), Cell::Int(700)],
+            ]
+        );
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            sql(&mut session, "SELECT id, u, v FROM t ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10), Cell::Int(110)],
+                vec![Cell::Int(2), Cell::Int(50), Cell::Int(999)],
+                vec![Cell::Int(3), Cell::Int(30), Cell::Int(330)],
+                vec![Cell::Int(6), Cell::Int(60), Cell::Int(640)],
+                vec![Cell::Int(7), Cell::Int(70), Cell::Int(700)],
+            ]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM t WHERE u=50").rows,
+            vec![vec![Cell::Int(2)]]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
 }
