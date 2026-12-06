@@ -122,7 +122,35 @@ fn split_conjuncts(expr: &Expr, out: &mut Vec<Expr>) {
     }
 }
 
+fn simple_function_args(expr: &Expr) -> Option<(&sqlparser::ast::Function, &[FunctionArg])> {
+    let Expr::Function(f) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    if f.over.is_some()
+        || f.filter.is_some()
+        || f.null_treatment.is_some()
+        || !f.within_group.is_empty()
+        || !matches!(f.parameters, FunctionArguments::None)
+    {
+        return None;
+    }
+    let FunctionArguments::List(args) = &f.args else {
+        return None;
+    };
+    if args.duplicate_treatment.is_some() || !args.clauses.is_empty() {
+        return None;
+    }
+    Some((f, args.args.as_slice()))
+}
+
 fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
+    if let Some((_, args)) = simple_function_args(expr) {
+        return match args {
+            [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] => true,
+            [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))] => collect_slots(e, out),
+            _ => false,
+        };
+    }
     match crate::bind::unparenthesized(expr) {
         Expr::Identifier(id) => {
             if let Some(index) = id
@@ -151,27 +179,6 @@ fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
                     crate::bind::unparenthesized(pattern),
                     Expr::Value(Value::SingleQuotedString(_))
                 )
-        }
-        Expr::Function(f) => {
-            if f.over.is_some()
-                || f.filter.is_some()
-                || f.null_treatment.is_some()
-                || !f.within_group.is_empty()
-                || !matches!(f.parameters, FunctionArguments::None)
-            {
-                return false;
-            }
-            let FunctionArguments::List(args) = &f.args else {
-                return false;
-            };
-            if args.duplicate_treatment.is_some() || !args.clauses.is_empty() {
-                return false;
-            }
-            match args.args.as_slice() {
-                [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] => true,
-                [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))] => collect_slots(e, out),
-                _ => false,
-            }
         }
         _ => false,
     }
@@ -483,63 +490,30 @@ fn parse_aggregate(
     expr: &Expr,
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
 ) -> Option<(AggregateSpec, Kind)> {
-    let Expr::Function(f) = crate::bind::unparenthesized(expr) else {
-        return None;
-    };
-    if f.over.is_some()
-        || f.filter.is_some()
-        || f.null_treatment.is_some()
-        || !f.within_group.is_empty()
-        || !matches!(f.parameters, FunctionArguments::None)
-    {
-        return None;
-    }
-    let FunctionArguments::List(args) = &f.args else {
-        return None;
-    };
-    if args.duplicate_treatment.is_some() || !args.clauses.is_empty() {
-        return None;
-    }
+    let (f, args) = simple_function_args(expr)?;
     let name = f.name.to_string().to_ascii_lowercase();
-    match (name.as_str(), args.args.as_slice()) {
-        ("count", [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]) => {
-            Some((AggregateSpec::CountAll, Kind::Int))
-        }
-        ("count", [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))]) => {
-            if contains_aggregate(arg) {
-                return None;
-            }
-            let bound = compile_bound_expr(arg, slot_lookup, None)?;
-            Some((AggregateSpec::Count(bound), Kind::Int))
-        }
-        ("sum", [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))]) => {
-            if contains_aggregate(arg) {
-                return None;
-            }
-            let bound = compile_bound_expr(arg, slot_lookup, None)?;
-            let kind = bound.kind().clone();
+    if name == "count" && matches!(args, [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]) {
+        return Some((AggregateSpec::CountAll, Kind::Int));
+    }
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] = args else {
+        return None;
+    };
+    if contains_aggregate(arg) {
+        return None;
+    }
+    let bound = compile_bound_expr(arg, slot_lookup, None)?;
+    let kind = bound.kind().clone();
+    match name.as_str() {
+        "count" => Some((AggregateSpec::Count(bound), Kind::Int)),
+        "sum" => {
             if !(kind.is_integer() || matches!(kind, Kind::Decimal(1..=38, _))) {
                 return None;
             }
             let out_kind = crate::aggregate::decimal_sum_result(&kind);
             Some((AggregateSpec::Sum { expr: bound, kind }, out_kind))
         }
-        ("min", [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))]) => {
-            if contains_aggregate(arg) {
-                return None;
-            }
-            let bound = compile_bound_expr(arg, slot_lookup, None)?;
-            let kind = bound.kind().clone();
-            Some((AggregateSpec::Min(bound), kind))
-        }
-        ("max", [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))]) => {
-            if contains_aggregate(arg) {
-                return None;
-            }
-            let bound = compile_bound_expr(arg, slot_lookup, None)?;
-            let kind = bound.kind().clone();
-            Some((AggregateSpec::Max(bound), kind))
-        }
+        "min" => Some((AggregateSpec::Min(bound), kind)),
+        "max" => Some((AggregateSpec::Max(bound), kind)),
         _ => None,
     }
 }
@@ -575,12 +549,40 @@ struct JoinEdge {
     right_global: usize,
 }
 
-pub(super) fn compile_select(
-    query: &Query,
+fn combine_conjuncts(exprs: Vec<Expr>) -> Option<Expr> {
+    exprs.into_iter().reduce(|a, b| Expr::BinaryOp {
+        left: Box::new(a),
+        op: BinaryOperator::And,
+        right: Box::new(b),
+    })
+}
+
+fn slot_lookup_map(
+    globals: &[usize],
+    global_info: &[(usize, usize, Kind)],
+) -> HashMap<usize, (SlotId, Kind)> {
+    globals
+        .iter()
+        .enumerate()
+        .map(|(i, &g)| (g, (SlotId(i as u16), global_info[g].2.clone())))
+        .collect()
+}
+
+struct ParsedSelect<'a> {
+    select: &'a Select,
+    group_exprs: &'a [Expr],
+    limit: Option<usize>,
+    offset: usize,
+    names: Vec<String>,
+    inputs: Vec<(TableFactor, Schema)>,
+    join_predicates: Vec<Expr>,
+}
+
+fn parse_select_inputs<'a>(
+    query: &'a Query,
     view: &View<'_>,
     context: EvalContext<'_>,
-    cancel: &AtomicBool,
-) -> Result<Option<PhysicalPlan>> {
+) -> Result<Option<ParsedSelect<'a>>> {
     if !view.is_committed_read() {
         return Ok(None);
     }
@@ -647,6 +649,30 @@ pub(super) fn compile_select(
         inputs.push((factor.clone(), schema));
     }
 
+    Ok(Some(ParsedSelect {
+        select,
+        group_exprs,
+        limit,
+        offset,
+        names,
+        inputs,
+        join_predicates,
+    }))
+}
+
+struct BoundClauses {
+    all_exprs: Vec<Expr>,
+    predicate_count: usize,
+    select_range: std::ops::Range<usize>,
+    group_range: std::ops::Range<usize>,
+    order_range: std::ops::Range<usize>,
+    order_specs: Vec<(bool, Option<bool>)>,
+    ranges: Vec<std::ops::Range<usize>>,
+    global_info: Vec<(usize, usize, Kind)>,
+}
+
+fn bind_select_clauses(query: &Query, parsed: &ParsedSelect<'_>) -> Option<BoundClauses> {
+    let select = parsed.select;
     let mut select_exprs = Vec::with_capacity(select.projection.len());
     let mut select_aliases: Vec<Option<String>> = Vec::with_capacity(select.projection.len());
     for item in &select.projection {
@@ -663,7 +689,7 @@ pub(super) fn compile_select(
                 select_exprs.push(expr.clone());
                 select_aliases.push(Some(alias.value.clone()));
             }
-            _ => return Ok(None),
+            _ => return None,
         }
     }
 
@@ -671,15 +697,17 @@ pub(super) fn compile_select(
     if let Some(selection) = &select.selection {
         split_conjuncts(selection, &mut all_exprs);
     }
-    for predicate in &join_predicates {
+    for predicate in &parsed.join_predicates {
         split_conjuncts(predicate, &mut all_exprs);
     }
     let predicate_count = all_exprs.len();
     let select_start = all_exprs.len();
     all_exprs.extend(select_exprs.iter().cloned());
     let select_end = all_exprs.len();
+
     let is_input_col = |name: &str| {
-        inputs
+        parsed
+            .inputs
             .iter()
             .any(|(_, schema)| crate::schema::field_index(schema, name).is_ok())
     };
@@ -699,27 +727,28 @@ pub(super) fn compile_select(
         let first = matches.next()?;
         matches.next().is_none().then_some(first)
     };
+
     let group_start = all_exprs.len();
-    for g_expr in group_exprs {
+    for g_expr in parsed.group_exprs {
         all_exprs.push(resolve_alias(g_expr).unwrap_or_else(|| g_expr.clone()));
     }
     let group_end = all_exprs.len();
+
     let order_start = all_exprs.len();
     let order_specs: Vec<(bool, Option<bool>)> = query
         .order_by
         .as_ref()
         .map(|order| {
             for item in &order.exprs {
-                let mut resolved = None;
-                if let Expr::Value(Value::Number(digits, false)) =
-                    crate::bind::unparenthesized(&item.expr)
-                    && let Ok(ordinal) = digits.parse::<usize>()
-                    && ordinal >= 1
-                    && ordinal <= select_exprs.len()
-                {
-                    resolved = Some(select_exprs[ordinal - 1].clone());
-                }
-                let expr = resolved
+                let ordinal = match crate::bind::unparenthesized(&item.expr) {
+                    Expr::Value(Value::Number(digits, false)) => digits
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|&o| o >= 1 && o <= select_exprs.len())
+                        .map(|o| select_exprs[o - 1].clone()),
+                    _ => None,
+                };
+                let expr = ordinal
                     .or_else(|| resolve_alias(&item.expr))
                     .unwrap_or_else(|| item.expr.clone());
                 all_exprs.push(expr);
@@ -733,19 +762,43 @@ pub(super) fn compile_select(
         .unwrap_or_default();
     let order_end = all_exprs.len();
 
-    let Ok(ranges) = crate::join::bind_inner_slots(&inputs, &mut all_exprs) else {
-        return Ok(None);
-    };
-
+    let ranges = crate::join::bind_inner_slots(&parsed.inputs, &mut all_exprs).ok()?;
     let mut global_info: Vec<(usize, usize, Kind)> = Vec::new();
-    for (table_idx, ((_, schema), range)) in inputs.iter().zip(&ranges).enumerate() {
+    for (table_idx, ((_, schema), range)) in parsed.inputs.iter().zip(&ranges).enumerate() {
         debug_assert_eq!(range.start, global_info.len());
         for (col_idx, field) in schema.fields.iter().enumerate() {
             global_info.push((table_idx, col_idx, field.kind.clone()));
         }
     }
 
-    let expr_table_mask = |expr: &Expr| -> Option<(u16, BTreeSet<usize>)> {
+    Some(BoundClauses {
+        all_exprs,
+        predicate_count,
+        select_range: select_start..select_end,
+        group_range: group_start..group_end,
+        order_range: order_start..order_end,
+        order_specs,
+        ranges,
+        global_info,
+    })
+}
+
+struct PredicatePlan {
+    leaf_predicates: Vec<Vec<Expr>>,
+    join_edges: Vec<JoinEdge>,
+    residuals: Vec<(u16, Expr, BTreeSet<usize>)>,
+}
+
+fn classify_predicates(
+    predicates: &[Expr],
+    table_count: usize,
+    global_info: &[(usize, usize, Kind)],
+) -> Option<PredicatePlan> {
+    let mut leaf_predicates: Vec<Vec<Expr>> = vec![Vec::new(); table_count];
+    let mut join_edges: Vec<JoinEdge> = Vec::new();
+    let mut residuals: Vec<(u16, Expr, BTreeSet<usize>)> = Vec::new();
+
+    for expr in predicates {
         let mut slots = BTreeSet::new();
         if !collect_slots(expr, &mut slots) {
             return None;
@@ -758,22 +811,10 @@ pub(super) fn compile_select(
             }
             mask |= 1u16 << t;
         }
-        Some((mask, slots))
-    };
-
-    let mut leaf_predicates: Vec<Vec<Expr>> = vec![Vec::new(); inputs.len()];
-    let mut join_edges: Vec<JoinEdge> = Vec::new();
-    let mut residuals: Vec<(u16, Expr, BTreeSet<usize>)> = Vec::new();
-
-    for expr in &all_exprs[..predicate_count] {
-        let Some((mask, slots)) = expr_table_mask(expr) else {
-            return Ok(None);
-        };
         if mask.count_ones() == 0 {
             residuals.push((1, expr.clone(), slots));
         } else if mask.count_ones() == 1 {
-            let t = mask.trailing_zeros() as usize;
-            leaf_predicates[t].push(expr.clone());
+            leaf_predicates[mask.trailing_zeros() as usize].push(expr.clone());
         } else {
             if let Expr::BinaryOp {
                 left,
@@ -804,238 +845,224 @@ pub(super) fn compile_select(
         }
     }
 
-    // Verify connectivity for multi-table plans and choose DP join order.
-    let mut est_rows = Vec::with_capacity(inputs.len());
-    let mut selectivities = vec![1.0f64; inputs.len()];
-    for (t, preds) in leaf_predicates.iter().enumerate() {
-        for pred in preds {
+    Some(PredicatePlan {
+        leaf_predicates,
+        join_edges,
+        residuals,
+    })
+}
+
+struct JoinOrderPlan {
+    order: Vec<usize>,
+    est_rows: Vec<u64>,
+    selectivities: Vec<f64>,
+}
+
+struct LeafNode {
+    op: PhysicalOp,
+    globals: Vec<usize>,
+    filtered_rows: f64,
+}
+
+fn plan_join_order(
+    parsed: &ParsedSelect<'_>,
+    preds: &PredicatePlan,
+    view: &View<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<JoinOrderPlan>> {
+    let table_count = parsed.inputs.len();
+    let mut est_rows = Vec::with_capacity(table_count);
+    let mut selectivities = vec![1.0f64; table_count];
+    for (t, list) in preds.leaf_predicates.iter().enumerate() {
+        for pred in list {
             selectivities[t] = planner::and_selectivity(selectivities[t], leaf_selectivity(pred));
         }
         let rows = view
-            .join_cold_rows_hint(&names[t], cancel)?
+            .join_cold_rows_hint(&parsed.names[t], cancel)?
             .unwrap_or(1024)
             .max(1);
         est_rows.push(rows);
     }
 
-    let order = if inputs.len() == 1 {
-        vec![0]
-    } else {
-        let mut adj = vec![0u16; inputs.len()];
-        for edge in &join_edges {
-            adj[edge.left_table] |= 1 << edge.right_table;
-            adj[edge.right_table] |= 1 << edge.left_table;
-        }
-        let mut visited = 1u16;
-        let mut stack = vec![0usize];
-        while let Some(node) = stack.pop() {
-            let neighbors = adj[node] & !visited;
-            for next in 0..inputs.len() {
-                if neighbors & (1 << next) != 0 {
-                    visited |= 1 << next;
-                    stack.push(next);
-                }
+    if table_count == 1 {
+        return Ok(Some(JoinOrderPlan {
+            order: vec![0],
+            est_rows,
+            selectivities,
+        }));
+    }
+    let mut adj = vec![0u16; table_count];
+    for edge in &preds.join_edges {
+        adj[edge.left_table] |= 1 << edge.right_table;
+        adj[edge.right_table] |= 1 << edge.left_table;
+    }
+    let mut visited = 1u16;
+    let mut stack = vec![0usize];
+    while let Some(node) = stack.pop() {
+        let neighbors = adj[node] & !visited;
+        for next in 0..table_count {
+            if neighbors & (1 << next) != 0 {
+                visited |= 1 << next;
+                stack.push(next);
             }
         }
-        if visited.count_ones() as usize != inputs.len() {
-            return Ok(None);
+    }
+    if visited.count_ones() as usize != table_count {
+        return Ok(None);
+    }
+    let estimates: Vec<planner::Estimate> = est_rows
+        .iter()
+        .zip(&selectivities)
+        .map(|(&rows, &selectivity)| planner::Estimate { rows, selectivity })
+        .collect();
+    let graph: Vec<planner::Edge> = preds
+        .join_edges
+        .iter()
+        .map(|edge| {
+            let lu = parsed.inputs[edge.left_table].1.primary == [edge.left_col];
+            let ru = parsed.inputs[edge.right_table].1.primary == [edge.right_col];
+            let domain = match (lu, ru) {
+                (true, true) => est_rows[edge.left_table].max(est_rows[edge.right_table]),
+                (true, false) => est_rows[edge.left_table],
+                (false, true) => est_rows[edge.right_table],
+                (false, false) => 1,
+            };
+            planner::Edge {
+                left: edge.left_table,
+                right: edge.right_table,
+                selectivity: 1.0 / domain.max(1) as f64,
+            }
+        })
+        .collect();
+    Ok(Some(JoinOrderPlan {
+        order: planner::order(&estimates, &graph),
+        est_rows,
+        selectivities,
+    }))
+}
+
+fn build_leaf_node(
+    parsed: &ParsedSelect<'_>,
+    clauses: &BoundClauses,
+    leaf_predicates: &[Expr],
+    all_needed: &BTreeSet<usize>,
+    table_idx: usize,
+    filtered_rows: f64,
+    context: EvalContext<'_>,
+) -> Result<Option<LeafNode>> {
+    let table = &parsed.names[table_idx];
+    let schema = &parsed.inputs[table_idx].1;
+    let range = clauses.ranges[table_idx].clone();
+    let global_info = &clauses.global_info;
+    let mut pushdown_exprs = Vec::new();
+    let mut residual_leaf_exprs = Vec::new();
+    for pred in leaf_predicates {
+        if let Some(local) = remap_expr_to_local(pred, range.start, schema)
+            && ParallelPredicate::new(&local, schema, context).is_some()
+        {
+            pushdown_exprs.push(local);
+        } else {
+            residual_leaf_exprs.push(pred.clone());
         }
-        let estimates: Vec<planner::Estimate> = est_rows
-            .iter()
-            .zip(&selectivities)
-            .map(|(&rows, &selectivity)| planner::Estimate { rows, selectivity })
-            .collect();
-        let graph: Vec<planner::Edge> = join_edges
-            .iter()
-            .map(|edge| {
-                let lu = inputs[edge.left_table].1.primary == [edge.left_col];
-                let ru = inputs[edge.right_table].1.primary == [edge.right_col];
-                let domain = match (lu, ru) {
-                    (true, true) => est_rows[edge.left_table].max(est_rows[edge.right_table]),
-                    (true, false) => est_rows[edge.left_table],
-                    (false, true) => est_rows[edge.right_table],
-                    (false, false) => 1,
-                };
-                planner::Edge {
-                    left: edge.left_table,
-                    right: edge.right_table,
-                    selectivity: 1.0 / domain.max(1) as f64,
-                }
-            })
-            .collect();
-        planner::order(&estimates, &graph)
+    }
+    let parallel_predicate = if let Some(combined) = combine_conjuncts(pushdown_exprs) {
+        Some(
+            ParallelPredicate::new(&combined, schema, context)
+                .ok_or_else(|| crate::types::bad("leaf predicate vanished"))?,
+        )
+    } else {
+        None
     };
 
-    // Determine all global slots needed above the scan/join pipeline.
-    let mut top_slots = BTreeSet::new();
-    for expr in &all_exprs[select_start..select_end] {
-        if !collect_slots(expr, &mut top_slots) {
-            return Ok(None);
+    let mut leaf_output_globals: Vec<usize> = all_needed
+        .iter()
+        .copied()
+        .filter(|g| range.contains(g))
+        .collect();
+    let mut filter_slots = BTreeSet::new();
+    for expr in &residual_leaf_exprs {
+        collect_slots(expr, &mut filter_slots);
+    }
+    for g in filter_slots {
+        if !leaf_output_globals.contains(&g) {
+            leaf_output_globals.push(g);
         }
     }
-    for expr in &all_exprs[group_start..group_end] {
-        if !collect_slots(expr, &mut top_slots) {
-            return Ok(None);
-        }
-    }
-    let mut resolved_order_exprs = Vec::with_capacity(order_end - order_start);
-    for expr in &all_exprs[order_start..order_end] {
-        if !collect_slots(expr, &mut top_slots) {
-            return Ok(None);
-        }
-        resolved_order_exprs.push(expr.clone());
+    if leaf_output_globals.is_empty() {
+        // Ensure at least one column (e.g. for COUNT(*)) is decoded per row.
+        leaf_output_globals.push(range.start);
     }
 
-    // Track which global slots each leaf must output (needed by top, joins, residuals).
-    let mut all_needed = top_slots.clone();
-    for edge in &join_edges {
-        all_needed.insert(edge.left_global);
-        all_needed.insert(edge.right_global);
-    }
-    for (_, _, slots) in &residuals {
-        all_needed.extend(slots.iter().copied());
-    }
-    for &slot in &all_needed {
-        if !supported_column_kind(&global_info[slot].2) {
-            return Ok(None);
-        }
-    }
+    let mut early_bits = parallel_predicate
+        .as_ref()
+        .map_or_else(|| vec![false; schema.fields.len()], |p| p.columns.clone());
+    let mut late_bits = vec![false; schema.fields.len()];
+    let mut has_late = false;
+    let mut output_sources = Vec::with_capacity(leaf_output_globals.len());
 
-    // Build leaf ScanOp (+ optional FilterOp) for each table.
-    let mut leaf_nodes: Vec<Option<(PhysicalOp, Vec<usize>, f64)>> =
-        (0..inputs.len()).map(|_| None).collect();
-    for (t, ((_, schema), range)) in inputs.iter().zip(&ranges).enumerate() {
-        let mut pushdown_exprs = Vec::new();
-        let mut residual_leaf_exprs = Vec::new();
-        for pred in &leaf_predicates[t] {
-            if let Some(local) = remap_expr_to_local(pred, range.start, schema)
-                && ParallelPredicate::new(&local, schema, context).is_some()
-            {
-                pushdown_exprs.push(local);
-            } else {
-                residual_leaf_exprs.push(pred.clone());
-            }
-        }
-        let parallel_predicate = if pushdown_exprs.is_empty() {
-            None
+    for &g in &leaf_output_globals {
+        let local = g - range.start;
+        if parallel_predicate.is_some() && !early_bits[local] {
+            late_bits[local] = true;
+            has_late = true;
+            output_sources.push((true, local));
         } else {
-            let combined = pushdown_exprs
-                .into_iter()
-                .reduce(|a, b| Expr::BinaryOp {
-                    left: Box::new(a),
-                    op: BinaryOperator::And,
-                    right: Box::new(b),
-                })
-                .unwrap();
-            Some(
-                ParallelPredicate::new(&combined, schema, context)
-                    .ok_or_else(|| crate::types::bad("leaf predicate vanished"))?,
-            )
+            early_bits[local] = true;
+            output_sources.push((false, local));
+        }
+    }
+
+    let early = ColumnMask::new(early_bits)?;
+    let late = if has_late {
+        Some(ColumnMask::new(late_bits)?)
+    } else {
+        None
+    };
+    let mut node = PhysicalOp::ColumnScan(Box::new(ScanOp {
+        table: table.to_string(),
+        early,
+        late,
+        predicate: parallel_predicate,
+        output_sources,
+    }));
+
+    if let Some(combined) = combine_conjuncts(residual_leaf_exprs) {
+        let slot_map = slot_lookup_map(&leaf_output_globals, global_info);
+        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned()) else {
+            return Ok(None);
         };
-
-        let mut leaf_output_globals: Vec<usize> = all_needed
-            .iter()
-            .copied()
-            .filter(|g| range.contains(g))
-            .collect();
-        let mut filter_slots = BTreeSet::new();
-        for expr in &residual_leaf_exprs {
-            collect_slots(expr, &mut filter_slots);
-        }
-        for g in filter_slots {
-            if !leaf_output_globals.contains(&g) {
-                leaf_output_globals.push(g);
-            }
-        }
-        if leaf_output_globals.is_empty() {
-            // Ensure at least one column (e.g. for COUNT(*)) is decoded per row.
-            leaf_output_globals.push(range.start);
-        }
-
-        let mut early_bits = if let Some(pred) = &parallel_predicate {
-            pred.columns.clone()
-        } else {
-            vec![false; schema.fields.len()]
-        };
-        let mut late_bits = vec![false; schema.fields.len()];
-        let mut has_late = false;
-        let mut output_sources = Vec::with_capacity(leaf_output_globals.len());
-
-        if parallel_predicate.is_none() {
-            for &g in &leaf_output_globals {
-                let local = g - range.start;
-                early_bits[local] = true;
-                output_sources.push((false, local));
-            }
-        } else {
-            for &g in &leaf_output_globals {
-                let local = g - range.start;
-                if early_bits[local] {
-                    output_sources.push((false, local));
-                } else {
-                    late_bits[local] = true;
-                    has_late = true;
-                    output_sources.push((true, local));
-                }
-            }
-        }
-
-        let early = ColumnMask::new(early_bits)?;
-        let late = if has_late {
-            Some(ColumnMask::new(late_bits)?)
-        } else {
-            None
-        };
-        let mut node = PhysicalOp::ColumnScan(Box::new(ScanOp {
-            table: names[t].clone(),
-            early,
-            late,
-            predicate: parallel_predicate,
-            output_sources,
-        }));
-
-        if !residual_leaf_exprs.is_empty() {
-            let combined = residual_leaf_exprs
-                .into_iter()
-                .reduce(|a, b| Expr::BinaryOp {
-                    left: Box::new(a),
-                    op: BinaryOperator::And,
-                    right: Box::new(b),
-                })
-                .unwrap();
-            let slot_map: HashMap<usize, (SlotId, Kind)> = leaf_output_globals
-                .iter()
-                .enumerate()
-                .map(|(i, &g)| (g, (SlotId(i as u16), global_info[g].2.clone())))
-                .collect();
-            let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned())
-            else {
-                return Ok(None);
-            };
-            node = PhysicalOp::Filter(FilterOp {
-                input: Box::new(node),
-                predicate: pred,
-            });
-        }
-        let filtered_rows = (est_rows[t] as f64 * selectivities[t]).max(1.0);
-        leaf_nodes[t] = Some((node, leaf_output_globals, filtered_rows));
+        node = PhysicalOp::Filter(FilterOp {
+            input: Box::new(node),
+            predicate: pred,
+        });
     }
+    Ok(Some(LeafNode {
+        op: node,
+        globals: leaf_output_globals,
+        filtered_rows,
+    }))
+}
 
-    // Assemble left-deep HashJoin pipeline along DP join order.
+fn assemble_join_pipeline(
+    order: &[usize],
+    leaf_nodes: &mut [Option<LeafNode>],
+    join_edges: &[JoinEdge],
+    residuals: &[(u16, Expr, BTreeSet<usize>)],
+    top_slots: &BTreeSet<usize>,
+    global_info: &[(usize, usize, Kind)],
+) -> Result<Option<(PhysicalOp, Vec<usize>)>> {
     let first = order[0];
-    let (mut current_op, mut current_globals, mut current_rows) = leaf_nodes[first].take().unwrap();
+    let LeafNode {
+        op: mut current_op,
+        globals: mut current_globals,
+        filtered_rows: mut current_rows,
+    } = leaf_nodes[first].take().unwrap();
     let mut current_mask = 1u16 << first;
-
-    // Track which residual predicates have been placed.
     let mut residual_placed = vec![false; residuals.len()];
-    // Place any 0-table / single-table residuals on `first` if not placed on leaf.
+
     for (idx, (mask, expr, _)) in residuals.iter().enumerate() {
         if (*mask & !current_mask) == 0 {
-            let slot_map: HashMap<usize, (SlotId, Kind)> = current_globals
-                .iter()
-                .enumerate()
-                .map(|(i, &g)| (g, (SlotId(i as u16), global_info[g].2.clone())))
-                .collect();
+            let slot_map = slot_lookup_map(&current_globals, global_info);
             let Some(pred) = compile_bound_predicate(expr, &|g| slot_map.get(&g).cloned()) else {
                 return Ok(None);
             };
@@ -1048,7 +1075,11 @@ pub(super) fn compile_select(
     }
 
     for (step, &next_table) in order.iter().enumerate().skip(1) {
-        let (next_op, next_globals, next_rows) = leaf_nodes[next_table].take().unwrap();
+        let LeafNode {
+            op: next_op,
+            globals: next_globals,
+            filtered_rows: next_rows,
+        } = leaf_nodes[next_table].take().unwrap();
         let next_mask = 1u16 << next_table;
         let step_edges: Vec<&JoinEdge> = join_edges
             .iter()
@@ -1069,18 +1100,16 @@ pub(super) fn compile_select(
         };
 
         let mut key_parts = Vec::with_capacity(step_edges.len());
-        let mut key_globals = BTreeSet::new();
         for edge in &step_edges {
-            let (build_g, probe_g) = if build_next {
-                if edge.left_table == next_table {
-                    (edge.left_global, edge.right_global)
-                } else {
-                    (edge.right_global, edge.left_global)
-                }
-            } else if edge.left_table == next_table {
-                (edge.right_global, edge.left_global)
-            } else {
+            let (next_g, cur_g) = if edge.left_table == next_table {
                 (edge.left_global, edge.right_global)
+            } else {
+                (edge.right_global, edge.left_global)
+            };
+            let (build_g, probe_g) = if build_next {
+                (next_g, cur_g)
+            } else {
+                (cur_g, next_g)
             };
             let Some(b_pos) = build_globals.iter().position(|&g| g == build_g) else {
                 return Ok(None);
@@ -1094,8 +1123,6 @@ pub(super) fn compile_select(
                 SlotId(p_pos as u16),
                 global_info[probe_g].2.clone(),
             ));
-            key_globals.insert(build_g);
-            key_globals.insert(probe_g);
         }
         let layout = KeyLayout::bind(&key_parts)?;
 
@@ -1110,36 +1137,30 @@ pub(super) fn compile_select(
             }
         }
 
-        // Compute globals needed after this join step.
-        let mut needed_after = top_slots.clone();
+        let mut keep = top_slots.clone();
+        keep.extend(step_residual_slots);
         for &later_table in &order[step + 1..] {
             let later_mask = 1u16 << later_table;
-            for edge in &join_edges {
+            for edge in join_edges {
                 let em = (1u16 << edge.left_table) | (1u16 << edge.right_table);
                 if (em & later_mask) != 0 {
-                    needed_after.insert(edge.left_global);
-                    needed_after.insert(edge.right_global);
+                    keep.insert(edge.left_global);
+                    keep.insert(edge.right_global);
                 }
             }
         }
         for (idx, (_, _, slots)) in residuals.iter().enumerate() {
             if !residual_placed[idx] {
-                needed_after.extend(slots.iter().copied());
+                keep.extend(slots.iter().copied());
             }
         }
 
-        let mut keep = needed_after;
-        keep.extend(step_residual_slots);
-
         let mut build_projected = Vec::new();
-        let mut probe_keep_indices = Vec::new();
         let mut new_globals = Vec::new();
         let mut output_sources = Vec::new();
         let mut output_kinds = Vec::new();
-
         for (i, &g) in probe_globals.iter().enumerate() {
             if keep.contains(&g) {
-                probe_keep_indices.push(i);
                 new_globals.push(g);
                 output_sources.push(JoinOutputSlot::Probe(i));
                 output_kinds.push(global_info[g].2.clone());
@@ -1155,33 +1176,20 @@ pub(super) fn compile_select(
             }
         }
         if new_globals.is_empty() {
-            // Keep at least one slot from probe so the chunk width stays non-zero.
             new_globals.push(probe_globals[0]);
             output_sources.push(JoinOutputSlot::Probe(0));
             output_kinds.push(global_info[probe_globals[0]].2.clone());
         }
 
-        let residual = if step_residuals.is_empty() {
-            None
-        } else {
-            let combined = step_residuals
-                .into_iter()
-                .reduce(|a, b| Expr::BinaryOp {
-                    left: Box::new(a),
-                    op: BinaryOperator::And,
-                    right: Box::new(b),
-                })
-                .unwrap();
-            let slot_map: HashMap<usize, (SlotId, Kind)> = new_globals
-                .iter()
-                .enumerate()
-                .map(|(i, &g)| (g, (SlotId(i as u16), global_info[g].2.clone())))
-                .collect();
+        let residual = if let Some(combined) = combine_conjuncts(step_residuals) {
+            let slot_map = slot_lookup_map(&new_globals, global_info);
             let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned())
             else {
                 return Ok(None);
             };
             Some(pred)
+        } else {
+            None
         };
 
         let output_schema = super::schema(output_kinds);
@@ -1199,73 +1207,65 @@ pub(super) fn compile_select(
         current_rows = (current_rows * next_rows * 0.1).max(1.0);
     }
 
-    let base_slots: HashMap<usize, (SlotId, Kind)> = current_globals
-        .iter()
-        .enumerate()
-        .map(|(i, &g)| (g, (SlotId(i as u16), global_info[g].2.clone())))
-        .collect();
+    Ok(Some((current_op, current_globals)))
+}
 
-    let has_aggregates = !group_exprs.is_empty()
-        || all_exprs[select_start..select_end]
-            .iter()
-            .any(contains_aggregate);
+fn build_output_pipeline(
+    input_op: PhysicalOp,
+    base_slots: &HashMap<usize, (SlotId, Kind)>,
+    clauses: &BoundClauses,
+    has_group_by: bool,
+    limit: Option<usize>,
+    offset: usize,
+) -> Option<PhysicalPlan> {
+    let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
+    let group_ast = &clauses.all_exprs[clauses.group_range.clone()];
+    let has_aggregates = has_group_by || select_ast.iter().any(contains_aggregate);
 
     let (mut root_op, post_kinds) = if has_aggregates {
-        let mut bound_groups = Vec::with_capacity(group_exprs.len());
-        let mut group_kinds = Vec::with_capacity(group_exprs.len());
-        let group_ast = &all_exprs[group_start..group_end];
+        let mut bound_groups = Vec::with_capacity(group_ast.len());
+        let mut group_kinds = Vec::with_capacity(group_ast.len());
         for g_expr in group_ast {
-            let Some(bound) = compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None)
-            else {
-                return Ok(None);
-            };
+            let bound = compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None)?;
             group_kinds.push(bound.kind().clone());
             bound_groups.push(bound);
         }
 
         let mut agg_specs = Vec::new();
         let mut agg_kinds = Vec::new();
-        let mut select_post_exprs = Vec::with_capacity(select_end - select_start);
-        let mut select_post_kinds = Vec::with_capacity(select_end - select_start);
+        let mut select_post_exprs = Vec::with_capacity(select_ast.len());
+        let mut select_post_kinds = Vec::with_capacity(select_ast.len());
 
-        let mut map_grouped_expr = |expr: &Expr| -> Option<(BoundExpr, Kind)> {
-            let normalized = crate::bind::unparenthesized(expr);
-            if let Some(pos) = group_ast
+        for s_expr in select_ast {
+            let normalized = crate::bind::unparenthesized(s_expr);
+            let (bound, kind) = if let Some(pos) = group_ast
                 .iter()
                 .position(|g| crate::bind::unparenthesized(g) == normalized)
             {
                 let kind = group_kinds[pos].clone();
-                return Some((
+                (
                     BoundExpr::Slot {
                         slot: SlotId(pos as u16),
                         kind: kind.clone(),
                     },
                     kind,
-                ));
-            }
-            if contains_aggregate(expr) {
-                let (spec, kind) = parse_aggregate(expr, &|g| base_slots.get(&g).cloned())?;
+                )
+            } else if contains_aggregate(s_expr) {
+                let (spec, kind) = parse_aggregate(s_expr, &|g| base_slots.get(&g).cloned())?;
                 let slot = SlotId((group_kinds.len() + agg_specs.len()) as u16);
                 agg_specs.push(spec);
                 agg_kinds.push(kind.clone());
-                return Some((
+                (
                     BoundExpr::Slot {
                         slot,
                         kind: kind.clone(),
                     },
                     kind,
-                ));
-            }
-            if let Some(scalar) = literal_scalar(expr, None) {
+                )
+            } else {
+                let scalar = literal_scalar(s_expr, None)?;
                 let kind = scalar.kind().clone();
-                return Some((BoundExpr::Const(scalar), kind));
-            }
-            None
-        };
-
-        for s_expr in &all_exprs[select_start..select_end] {
-            let Some((bound, kind)) = map_grouped_expr(s_expr) else {
-                return Ok(None);
+                (BoundExpr::Const(scalar), kind)
             };
             select_post_exprs.push(bound);
             select_post_kinds.push(kind);
@@ -1273,53 +1273,44 @@ pub(super) fn compile_select(
 
         let mut agg_out_kinds = group_kinds;
         agg_out_kinds.extend(agg_kinds);
-        let agg_schema = super::schema(agg_out_kinds);
         let agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
-            input: Box::new(current_op),
+            input: Box::new(input_op),
             group_by: bound_groups,
             aggregates: agg_specs,
-            output_schema: agg_schema,
+            output_schema: super::schema(agg_out_kinds),
         });
-        let proj_schema = super::schema(select_post_kinds.clone());
         let proj_op = PhysicalOp::Project(ProjectOp {
             input: Box::new(agg_op),
             exprs: select_post_exprs,
-            output_schema: proj_schema,
+            output_schema: super::schema(select_post_kinds.clone()),
         });
         (proj_op, select_post_kinds)
     } else {
-        let mut proj_exprs = Vec::with_capacity(select_end - select_start);
-        let mut proj_kinds = Vec::with_capacity(select_end - select_start);
-        for s_expr in &all_exprs[select_start..select_end] {
-            let Some(bound) = compile_bound_expr(s_expr, &|g| base_slots.get(&g).cloned(), None)
-            else {
-                return Ok(None);
-            };
+        let mut proj_exprs = Vec::with_capacity(select_ast.len());
+        let mut proj_kinds = Vec::with_capacity(select_ast.len());
+        for s_expr in select_ast {
+            let bound = compile_bound_expr(s_expr, &|g| base_slots.get(&g).cloned(), None)?;
             proj_kinds.push(bound.kind().clone());
             proj_exprs.push(bound);
         }
-        let proj_schema = super::schema(proj_kinds.clone());
         let proj_op = PhysicalOp::Project(ProjectOp {
-            input: Box::new(current_op),
+            input: Box::new(input_op),
             exprs: proj_exprs,
-            output_schema: proj_schema,
+            output_schema: super::schema(proj_kinds.clone()),
         });
         (proj_op, proj_kinds)
     };
 
-    let output_width = select_end - select_start;
-    if !order_specs.is_empty() {
-        let select_ast = &all_exprs[select_start..select_end];
-        let mut sort_keys = Vec::with_capacity(order_specs.len());
-        for (o_expr, (asc, nulls_first)) in resolved_order_exprs.iter().zip(order_specs) {
+    if !clauses.order_specs.is_empty() {
+        let mut sort_keys = Vec::with_capacity(clauses.order_specs.len());
+        for (o_expr, &(asc, nulls_first)) in clauses.all_exprs[clauses.order_range.clone()]
+            .iter()
+            .zip(&clauses.order_specs)
+        {
             let normalized = crate::bind::unparenthesized(o_expr);
-            let Some(pos) = select_ast
+            let pos = select_ast
                 .iter()
-                .position(|s| crate::bind::unparenthesized(s) == normalized)
-            else {
-                return Ok(None);
-            };
-            let kind = post_kinds[pos].clone();
+                .position(|s| crate::bind::unparenthesized(s) == normalized)?;
             let direction = SortDirection {
                 ascending: asc,
                 nulls_first: nulls_first.unwrap_or(asc),
@@ -1327,25 +1318,115 @@ pub(super) fn compile_select(
             sort_keys.push((
                 BoundExpr::Slot {
                     slot: SlotId(pos as u16),
-                    kind,
+                    kind: post_kinds[pos].clone(),
                 },
                 direction,
             ));
         }
-        let sort_schema = super::schema(post_kinds);
         root_op = PhysicalOp::Sort(SortOp {
             input: Box::new(root_op),
             keys: sort_keys,
             limit,
             offset,
-            output_schema: sort_schema,
+            output_schema: super::schema(post_kinds),
         });
     }
 
-    Ok(Some(PhysicalPlan {
+    Some(PhysicalPlan {
         root: root_op,
-        output_width,
-    }))
+        output_width: select_ast.len(),
+    })
+}
+
+pub(super) fn compile_select(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<PhysicalPlan>> {
+    let Some(parsed) = parse_select_inputs(query, view, context)? else {
+        return Ok(None);
+    };
+    let Some(clauses) = bind_select_clauses(query, &parsed) else {
+        return Ok(None);
+    };
+    let Some(preds) = classify_predicates(
+        &clauses.all_exprs[..clauses.predicate_count],
+        parsed.inputs.len(),
+        &clauses.global_info,
+    ) else {
+        return Ok(None);
+    };
+    let Some(join_plan) = plan_join_order(&parsed, &preds, view, cancel)? else {
+        return Ok(None);
+    };
+
+    let mut top_slots = BTreeSet::new();
+    for range in [
+        clauses.select_range.clone(),
+        clauses.group_range.clone(),
+        clauses.order_range.clone(),
+    ] {
+        for expr in &clauses.all_exprs[range] {
+            if !collect_slots(expr, &mut top_slots) {
+                return Ok(None);
+            }
+        }
+    }
+
+    let mut all_needed = top_slots.clone();
+    for edge in &preds.join_edges {
+        all_needed.insert(edge.left_global);
+        all_needed.insert(edge.right_global);
+    }
+    for (_, _, slots) in &preds.residuals {
+        all_needed.extend(slots.iter().copied());
+    }
+    if all_needed
+        .iter()
+        .any(|&slot| !supported_column_kind(&clauses.global_info[slot].2))
+    {
+        return Ok(None);
+    }
+
+    let mut leaf_nodes: Vec<Option<LeafNode>> = Vec::with_capacity(parsed.inputs.len());
+    for t in 0..parsed.inputs.len() {
+        let filtered_rows = (join_plan.est_rows[t] as f64 * join_plan.selectivities[t]).max(1.0);
+        let Some(leaf) = build_leaf_node(
+            &parsed,
+            &clauses,
+            &preds.leaf_predicates[t],
+            &all_needed,
+            t,
+            filtered_rows,
+            context,
+        )?
+        else {
+            return Ok(None);
+        };
+        leaf_nodes.push(Some(leaf));
+    }
+
+    let Some((current_op, current_globals)) = assemble_join_pipeline(
+        &join_plan.order,
+        &mut leaf_nodes,
+        &preds.join_edges,
+        &preds.residuals,
+        &top_slots,
+        &clauses.global_info,
+    )?
+    else {
+        return Ok(None);
+    };
+    let base_slots = slot_lookup_map(&current_globals, &clauses.global_info);
+    Ok(build_output_pipeline(
+        current_op,
+        &base_slots,
+        &clauses,
+        !parsed.group_exprs.is_empty(),
+        parsed.limit,
+        parsed.offset,
+    ))
 }
 
 #[cfg(test)]

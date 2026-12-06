@@ -474,7 +474,7 @@ mod tests {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "execute::w4_p1f1_sql_scan_diagnostic",
+                "execute::tests::w4_p1f1_sql_scan_diagnostic",
                 "--nocapture",
             ])
             .env("MORS_P1F1_TEST_CHILD", "1")

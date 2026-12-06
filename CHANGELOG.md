@@ -1,5 +1,15 @@
 # Changelog
 
+### 2026-12-06 — 大文件测试分离与 compile_select 结构化拆分
+
+- Changed：按职责与定位边界精简头部膨胀文件、清理单函数巨块与内联测试混装，不改动外部 SQL/ABI 行为：
+  - [execute/mod.rs](crates/kernel/src/execute/mod.rs)（`4612 → 73` 行）：将内联单测迁至同级 [execute/tests.rs](crates/kernel/src/execute/tests.rs) 与 [execute/route_tests.rs](crates/kernel/src/execute/route_tests.rs)，同步更新子进程 `--exact` 路径，保持 `execute::chunk` 测试辅助导出与 `execute::route_tests::*` 路径；
+  - [execute/compile.rs](crates/kernel/src/execute/compile.rs)（`1641` 行）：将 `compile_select` 拆分为 `parse_select_inputs`、`bind_select_clauses`、`classify_predicates`、`plan_join_order`、`build_leaf_node`、`assemble_join_pipeline`、`build_output_pipeline` 七个单职责阶段函数，消除 `simple_function_args`、`combine_conjuncts` 与 `slot_lookup_map` 重复；
+  - `storage/column_engine/`：将 [read.rs](crates/kernel/src/storage/column_engine/read.rs)（`10530 → 4205` 行）、[layout.rs](crates/kernel/src/storage/column_engine/layout.rs)（`7963 → 4346` 行）、[catalog.rs](crates/kernel/src/storage/column_engine/catalog.rs)（`7689 → 4502` 行）中合计约 1.3 万行内联 `#[cfg(test)]` 模块迁至同级 `*_tests.rs` 文件，打通 `read.rs` 中段生产逻辑连续性并保留原测试模块名；
+  - [engine.rs](crates/kernel/src/engine.rs)（`6151 → 4551` 行）：将 `impl Drop for Session` 移回 `impl Session` 邻近位置，并将末尾 5 个内联测试模块迁出至 `crates/kernel/src/engine/*_tests.rs`，同步运行 `make inventory` 刷新 [code-size-report.md](docs/code-size-report.md)（638 个文件，依赖环检查通过）。
+- Validation：由下方 `make check` 完整套件统一验证。
+- Limitations：`join.rs`（9130 行生产代码）、`sql.rs`（6595 行）、`write.rs`（5858 行）、`engine/subquery.rs`（7413 行）与 `expr.rs`（4529 行）仍属大型核心模块，保留原位以避免高风险机械切块，后续随 W4 P2/P3 通用物理执行树收拢与演进按职责逐步拆分。
+
 ### 2026-12-06 — W4 P2 Slice 1 通用向量物理算子树
 
 - Added：在 `crates/kernel/src/execute/` 新增通用物理算子树（[physical.rs](crates/kernel/src/execute/physical.rs)）与通用 SQL 编译器（[compile.rs](crates/kernel/src/execute/compile.rs)），覆盖 `ColumnScan`（单表/多表早晚双阶段列裁剪与 `ParallelPredicate` 下推）、`Filter`、`HashJoin`（复用意图整数 `CompactHashTable` 与复合连接键、`NULL` 拒配及残余谓词）、`HashAggregate`（通用哈希分组与 `COUNT(*)`/`COUNT(col)`/`SUM`/`MIN`/`MAX`，含空输入语义）、`Project` 与 `Sort`（`ORDER BY` 列别名/序号解析及 `LIMIT`/`OFFSET`）。复用 `join::planner::order` 选择多表连接顺序，经 `Route::select_general` 接入单表与多表查询的 `auto`/`vector` 路由（保留 B3/C3/D2 既定形状门禁与测试边界，不支持形态回落既有路径）。
