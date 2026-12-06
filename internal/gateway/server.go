@@ -21,7 +21,7 @@ import (
 
 // MaxConnections matches the bridge's process-wide native session limit.
 const MaxConnections = 64
-const DefaultMaxConnections = 32
+const DefaultMaxConnections = 64
 
 type ServeOptions struct {
 	MaxConnections     int

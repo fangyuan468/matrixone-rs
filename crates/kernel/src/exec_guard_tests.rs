@@ -1103,6 +1103,10 @@ fn secondary_integer_index_lookup_guard() {
             "SELECT id, k1, k2 FROM idx_items WHERE -5 = k1 ORDER BY id",
         ),
         (
+            "text_column_eq",
+            "SELECT id, tag FROM idx_items WHERE tag = 'beta' ORDER BY id",
+        ),
+        (
             "renamed_table_eq",
             "SELECT pk, a_int, b_int FROM idx_renamed_88 WHERE 7 = b_int AND 42 = a_int ORDER BY pk",
         ),
@@ -1124,7 +1128,7 @@ fn secondary_integer_index_lookup_guard() {
         }
     }
 
-    // Counterexamples: arithmetic expression, OR, non-integer column must not use integer index.
+    // Counterexamples: arithmetic expression, OR, and unindexed column must not use index lookup.
     for (label, sql) in [
         (
             "expr_plus_zero",
@@ -1135,15 +1139,15 @@ fn secondary_integer_index_lookup_guard() {
             "SELECT id, k1 FROM idx_items WHERE k1 = 42 OR k1 = 99 ORDER BY id",
         ),
         (
-            "non_integer_column",
-            "SELECT id, tag FROM idx_items WHERE tag = 'beta' ORDER BY id",
+            "unindexed_column",
+            "SELECT id, note FROM idx_items WHERE note = 'keep' ORDER BY id",
         ),
     ] {
         let (reply, stats) = assert_diff_index(&mut session, label, sql);
         assert!(!reply.rows.is_empty(), "{label}: unexpected empty result");
         assert_eq!(
             stats.secondary_index_lookups, 0,
-            "{label}: counterexample unexpectedly used integer secondary index"
+            "{label}: counterexample unexpectedly used secondary index"
         );
     }
 

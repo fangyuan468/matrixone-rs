@@ -6,7 +6,7 @@ use rocksdb::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -151,8 +151,39 @@ struct Inner {
     column_aux: Mutex<bool>,
     column_candidate: AtomicBool,
     column_protection: Mutex<ColumnProtection>,
+    block_indexed_cache: Mutex<BlockIndexedCache>,
     #[cfg(test)]
     fail_column_gc_sync: AtomicBool,
+}
+
+type BlockIndexedKey = (u64, u64, u64, u64, u64);
+type CachedBlockDir = Arc<dyn std::any::Any + Send + Sync>;
+
+#[derive(Default)]
+struct BlockIndexedCache {
+    entries: VecDeque<(BlockIndexedKey, CachedBlockDir)>,
+}
+
+impl BlockIndexedCache {
+    const MAX_ENTRIES: usize = 64;
+
+    fn get(&mut self, key: BlockIndexedKey) -> Option<CachedBlockDir> {
+        let index = self.entries.iter().position(|(k, _)| *k == key)?;
+        let item = self.entries.remove(index)?;
+        let value = Arc::clone(&item.1);
+        self.entries.push_back(item);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: BlockIndexedKey, blocks: CachedBlockDir) {
+        if let Some(index) = self.entries.iter().position(|(k, _)| *k == key) {
+            self.entries.remove(index);
+        }
+        if self.entries.len() >= Self::MAX_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, blocks));
+    }
 }
 
 #[derive(Default)]
@@ -491,6 +522,7 @@ impl Builder {
             column_aux: Mutex::new(false),
             column_candidate: AtomicBool::new(false),
             column_protection: Mutex::new(ColumnProtection::default()),
+            block_indexed_cache: Mutex::new(BlockIndexedCache::default()),
             #[cfg(test)]
             fail_column_gc_sync: AtomicBool::new(false),
         })))
@@ -694,6 +726,22 @@ impl ReadTransaction {
             }
         }
         Ok(true)
+    }
+
+    pub(crate) fn cached_indexed_blocks(&self, key: BlockIndexedKey) -> Option<CachedBlockDir> {
+        self._owner
+            .block_indexed_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+    }
+
+    pub(crate) fn cache_indexed_blocks(&self, key: BlockIndexedKey, blocks: CachedBlockDir) {
+        self._owner
+            .block_indexed_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, blocks);
     }
 }
 

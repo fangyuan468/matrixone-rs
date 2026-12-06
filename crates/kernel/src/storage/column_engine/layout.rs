@@ -1705,87 +1705,78 @@ fn locate_block_indexed_row_in(
     }
     let rid_key = format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))
         .map_err(|e| invalid(e.message))?;
-    let mut pages = cat.block_pages();
+    let indexed = cat.indexed_blocks()?;
     let mut found: Option<(catalog::BlockMeta, u32, u64)> = None;
-    loop {
-        let blocks = pages.next_page(128)?;
-        if blocks.is_empty() {
-            break;
+    for block in indexed.iter() {
+        let (Some(min_rid), Some(max_rid)) = (block.min_row_id, block.max_row_id) else {
+            return Err(invalid("block-indexed block missing row ID bounds"));
+        };
+        if row_id < min_rid || row_id > max_rid {
+            continue;
         }
-        for block in blocks {
-            if !block.block_indexed {
-                continue;
-            }
-            let (Some(min_rid), Some(max_rid)) = (block.min_row_id, block.max_row_id) else {
-                return Err(invalid("block-indexed block missing row ID bounds"));
+        if let Some(stats) = block_column_stats(block, format::ROW_ID_COLUMN)?
+            && (!stats.may_intersect(Some((&rid_key, true)), Some((&rid_key, true)))
+                || !stats.may_contain(&rid_key))
+        {
+            continue;
+        }
+        let (ids, _) = read_and_decode_column(
+            view.snapshot(),
+            tenant,
+            table,
+            block,
+            format::ROW_ID_COLUMN,
+            &Kind::Uint64,
+            max_bytes,
+        )?;
+        let mut matched = None;
+        for (offset, cell) in ids.iter().enumerate() {
+            let Cell::UInt(id) = *cell else {
+                return Err(invalid("invalid hidden row ID value"));
             };
-            if row_id < min_rid || row_id > max_rid {
-                continue;
+            if id < min_rid || id > max_rid {
+                return Err(invalid("block row ID outside bounds"));
             }
-            if let Some(stats) = block_column_stats(&block, format::ROW_ID_COLUMN)?
-                && (!stats.may_intersect(Some((&rid_key, true)), Some((&rid_key, true)))
-                    || !stats.may_contain(&rid_key))
-            {
-                continue;
-            }
-            let (ids, _) = read_and_decode_column(
-                view.snapshot(),
-                tenant,
-                table,
-                &block,
-                format::ROW_ID_COLUMN,
-                &Kind::Uint64,
-                max_bytes,
-            )?;
-            let mut matched = None;
-            for (offset, cell) in ids.iter().enumerate() {
-                let Cell::UInt(id) = *cell else {
-                    return Err(invalid("invalid hidden row ID value"));
-                };
-                if id < min_rid || id > max_rid {
-                    return Err(invalid("block row ID outside bounds"));
+            if id == row_id {
+                if matched.is_some() {
+                    return Err(invalid("duplicate row ID in block"));
                 }
-                if id == row_id {
-                    if matched.is_some() {
-                        return Err(invalid("duplicate row ID in block"));
-                    }
-                    matched =
-                        Some(u32::try_from(offset).map_err(|_| invalid("block offset overflow"))?);
-                }
+                matched =
+                    Some(u32::try_from(offset).map_err(|_| invalid("block offset overflow"))?);
             }
-            drop(ids);
-            let Some(offset) = matched else {
-                continue;
-            };
-            let (seq_cell, _) = read_column_cell(
-                view.snapshot(),
-                tenant,
-                table,
-                &block,
-                format::BEGIN_SEQ_COLUMN,
-                &Kind::Uint64,
-                offset,
-                max_bytes,
-            )?;
-            let Cell::UInt(begin_seq) = seq_cell else {
-                return Err(invalid("invalid hidden begin sequence value"));
-            };
-            if begin_seq == 0 || begin_seq > view.read_seq {
-                return Err(invalid("invalid block row sequence"));
+        }
+        drop(ids);
+        let Some(offset) = matched else {
+            continue;
+        };
+        let (seq_cell, _) = read_column_cell(
+            view.snapshot(),
+            tenant,
+            table,
+            block,
+            format::BEGIN_SEQ_COLUMN,
+            &Kind::Uint64,
+            offset,
+            max_bytes,
+        )?;
+        let Cell::UInt(begin_seq) = seq_cell else {
+            return Err(invalid("invalid hidden begin sequence value"));
+        };
+        if begin_seq == 0 || begin_seq > view.read_seq {
+            return Err(invalid("invalid block row sequence"));
+        }
+        if expected_seq.is_some_and(|want| want != begin_seq) {
+            continue;
+        }
+        if let Some((_, _, existing_seq)) = &found {
+            if *existing_seq == begin_seq {
+                return Err(invalid("duplicate block row version"));
             }
-            if expected_seq.is_some_and(|want| want != begin_seq) {
-                continue;
+            if begin_seq > *existing_seq {
+                found = Some((block.clone(), offset, begin_seq));
             }
-            if let Some((_, _, existing_seq)) = &found {
-                if *existing_seq == begin_seq {
-                    return Err(invalid("duplicate block row version"));
-                }
-                if begin_seq > *existing_seq {
-                    found = Some((block, offset, begin_seq));
-                }
-            } else {
-                found = Some((block, offset, begin_seq));
-            }
+        } else {
+            found = Some((block.clone(), offset, begin_seq));
         }
     }
     Ok(found)
@@ -1929,18 +1920,11 @@ pub(crate) fn lookup_at(
     let mut latest = lookup_primary_index_only_at(
         view, tenant, table, index, key, max_items, max_bytes, read_seq,
     )?;
-    let mut pages = cat.block_pages();
-    loop {
-        let blocks = pages.next_page(128)?;
-        if blocks.is_empty() {
-            break;
-        }
-        for block in blocks {
-            if !block.block_indexed {
-                continue;
-            }
+    if cat.block_indexed_count != 0 {
+        let indexed = cat.indexed_blocks()?;
+        for block in indexed.iter() {
             let Some((offset, id, seq)) =
-                binary_search_block_indexed(view, tenant, table, &cat, &block, key, max_bytes)?
+                binary_search_block_indexed(view, tenant, table, &cat, block, key, max_bytes)?
             else {
                 continue;
             };
@@ -2114,6 +2098,11 @@ pub(crate) fn lookup_at(
     Ok(found)
 }
 
+pub(crate) struct LocatedBlockRow {
+    pub(crate) block: catalog::BlockMeta,
+    pub(crate) offset: u32,
+}
+
 /// Visible index entries for an exact, complete canonical key. SQL uniqueness
 /// must be enforced by the caller under the key lock before committing.
 pub(crate) fn lookup(
@@ -2125,75 +2114,92 @@ pub(crate) fn lookup(
     max_items: usize,
     max_bytes: usize,
 ) -> Result<Option<(u64, u64)>> {
+    Ok(
+        lookup_located(view, tenant, table, index, key, max_items, max_bytes)?
+            .map(|(id, seq, _)| (id, seq)),
+    )
+}
+
+pub(crate) fn lookup_located(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    key: &[u8],
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<Option<(u64, u64, Option<LocatedBlockRow>)>> {
     let mut latest =
         lookup_primary_index_only(view, tenant, table, index, key, max_items, max_bytes)?;
+    let mut resolved = BTreeMap::new();
     if !key.is_empty()
         && let Some(cat) = catalog_if_present(view.snapshot(), tenant, table)?
         && cat.block_indexed_count != 0
     {
-        let mut pages = cat.block_pages();
-        loop {
-            let blocks = pages.next_page(128)?;
-            if blocks.is_empty() {
-                break;
-            }
-            for block in blocks {
-                if !block.block_indexed {
-                    continue;
-                }
-                let Some((offset, row_id, begin_seq)) =
-                    binary_search_block_indexed(view, tenant, table, &cat, &block, key, max_bytes)?
-                else {
-                    continue;
-                };
-                if let Some((pos_seq, pos)) =
-                    latest_visible_position(view, tenant, table, row_id, max_bytes)?
-                {
-                    if pos_seq > begin_seq {
-                        if !latest
-                            .get(&row_id)
-                            .is_some_and(|(idx_seq, _)| *idx_seq >= pos_seq)
-                        {
-                            return Err(invalid("missing primary index update for block row"));
-                        }
-                        continue;
-                    }
-                    if pos_seq == begin_seq
-                        && pos
-                            != (Position::Block {
-                                block: block.block_id,
-                                offset,
-                            })
+        let indexed = cat.indexed_blocks()?;
+        for block in indexed.iter() {
+            let Some((offset, row_id, begin_seq)) =
+                binary_search_block_indexed(view, tenant, table, &cat, block, key, max_bytes)?
+            else {
+                continue;
+            };
+            if let Some((pos_seq, pos)) =
+                latest_visible_position(view, tenant, table, row_id, max_bytes)?
+            {
+                if pos_seq > begin_seq {
+                    if !latest
+                        .get(&row_id)
+                        .is_some_and(|(idx_seq, _)| *idx_seq >= pos_seq)
                     {
-                        return Err(invalid("block row position mismatch"));
+                        return Err(invalid("missing primary index update for block row"));
                     }
+                    continue;
                 }
-                if let Some((ov_seq, ov_row_id)) =
-                    latest_visible_overlay(view, tenant, table, block.block_id, offset)?
+                if pos_seq == begin_seq
+                    && pos
+                        != (Position::Block {
+                            block: block.block_id,
+                            offset,
+                        })
                 {
-                    if ov_row_id != row_id {
-                        return Err(invalid("overlay row identity mismatch"));
-                    }
-                    if ov_seq > begin_seq {
-                        if !latest
-                            .get(&row_id)
-                            .is_some_and(|(idx_seq, _)| *idx_seq >= ov_seq)
-                        {
-                            return Err(invalid(
-                                "missing primary index update for covered block row",
-                            ));
-                        }
-                        continue;
-                    }
+                    return Err(invalid("block row position mismatch"));
                 }
-                match latest.get(&row_id) {
-                    Some(&(idx_seq, _)) if idx_seq > begin_seq => {}
-                    Some(&(idx_seq, _)) if idx_seq == begin_seq => {
-                        return Err(invalid("duplicate primary key version"));
+            }
+            if let Some((ov_seq, ov_row_id)) =
+                latest_visible_overlay(view, tenant, table, block.block_id, offset)?
+            {
+                if ov_row_id != row_id {
+                    return Err(invalid("overlay row identity mismatch"));
+                }
+                if ov_seq > begin_seq {
+                    if !latest
+                        .get(&row_id)
+                        .is_some_and(|(idx_seq, _)| *idx_seq >= ov_seq)
+                    {
+                        return Err(invalid(
+                            "missing primary index update for covered block row",
+                        ));
                     }
-                    _ => {
-                        latest.insert(row_id, (begin_seq, true));
-                    }
+                    continue;
+                }
+            }
+            match latest.get(&row_id) {
+                Some(&(idx_seq, _)) if idx_seq > begin_seq => {}
+                Some(&(idx_seq, _)) if idx_seq == begin_seq => {
+                    return Err(invalid("duplicate primary key version"));
+                }
+                _ => {
+                    latest.insert(row_id, (begin_seq, true));
+                    resolved.insert(
+                        row_id,
+                        (
+                            begin_seq,
+                            LocatedBlockRow {
+                                block: block.clone(),
+                                offset,
+                            },
+                        ),
+                    );
                 }
             }
         }
@@ -2201,11 +2207,17 @@ pub(crate) fn lookup(
     let mut found = latest
         .into_iter()
         .filter_map(|(id, (seq, live))| live.then_some((id, seq)));
-    let one = found.next();
+    let Some((id, seq)) = found.next() else {
+        return Ok(None);
+    };
     if found.next().is_some() {
         return Err(invalid("multiple visible primary key owners"));
     }
-    Ok(one)
+    let location = resolved
+        .remove(&id)
+        .filter(|(located_seq, _)| *located_seq == seq)
+        .map(|(_, location)| location);
+    Ok(Some((id, seq, location)))
 }
 
 pub(crate) fn position(
@@ -4145,6 +4157,22 @@ pub(crate) fn read_version_projected(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn read_version_projected_located(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    seq: u64,
+    budget: usize,
+    projection: Option<&[bool]>,
+    located: Option<&LocatedBlockRow>,
+) -> Result<Option<Row>> {
+    read_version_projected_at_with_location(
+        view, tenant, table, row_id, seq, budget, projection, None, located,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn read_version_projected_named(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -4220,6 +4248,23 @@ pub(crate) fn read_version_projected_at(
     projection: Option<&[bool]>,
     historical: Option<(u64, &catalog::CatalogSnapshot<'_>)>,
 ) -> Result<Option<Row>> {
+    read_version_projected_at_with_location(
+        view, tenant, table, row_id, seq, budget, projection, historical, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_version_projected_at_with_location(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    seq: u64,
+    budget: usize,
+    projection: Option<&[bool]>,
+    historical: Option<(u64, &catalog::CatalogSnapshot<'_>)>,
+    located: Option<&LocatedBlockRow>,
+) -> Result<Option<Row>> {
     if seq > view.read_seq {
         return Err(invalid("row version not visible to view"));
     }
@@ -4267,6 +4312,11 @@ pub(crate) fn read_version_projected_at(
                 (meta, offset)
             }
         }
+    } else if let Some(loc) = located
+        && historical.is_none()
+        && loc.block.block_indexed
+    {
+        (loc.block.clone(), loc.offset)
     } else {
         let Some((meta, offset, _)) =
             locate_block_indexed_row_in(view, tenant, table, row_id, Some(seq), budget, cat)?

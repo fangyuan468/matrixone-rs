@@ -3250,8 +3250,7 @@ pub(crate) fn dml_rows(
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
     if view.column_table(name)?.is_some()
-        && let Some((index, values)) =
-            crate::query::secondary_integer_lookup(selection, schema, context)
+        && let Some((index, values)) = crate::query::secondary_lookup(selection, schema, context)
     {
         let keys = crate::storage::lookup(view, name, schema, &index, &values, cancel)?;
         let mut rows = Vec::new();

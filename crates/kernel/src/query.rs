@@ -13,9 +13,10 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-// Only exact integer literals are used here; other SQL coercions retain the
-// normal scan until their equality semantics have a proven index encoding.
-pub(crate) fn secondary_integer_lookup(
+// Only exact integer and text literals are used here; other SQL coercions
+// retain the normal scan until their equality semantics have a proven index
+// encoding.
+pub(crate) fn secondary_lookup(
     selection: Option<&Expr>,
     schema: &Schema,
     context: EvalContext<'_>,
@@ -47,13 +48,41 @@ pub(crate) fn secondary_integer_lookup(
             _ => false,
         }
     }
+    fn match_column_literal(
+        expression: &Expr,
+        field: &Field,
+        context: EvalContext<'_>,
+    ) -> Option<Cell> {
+        if field.kind.is_integer() {
+            if !integer_literal(expression) {
+                return None;
+            }
+            let value = eval(expression, None, &[], context).ok()?;
+            return crate::schema::coerce(value, field).ok();
+        }
+        if field.kind.is_text()
+            && let Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) =
+                crate::bind::unparenthesized(expression)
+        {
+            return Some(Cell::Text(text.clone()));
+        }
+        None
+    }
     let mut predicates = Vec::new();
     conjuncts(selection?, &mut predicates);
-    for index in schema.indexes.iter().filter(|index| index.is_regular()) {
+    let unique_first = schema
+        .indexes
+        .iter()
+        .filter(|index| index.is_regular() && index.unique);
+    let non_unique = schema
+        .indexes
+        .iter()
+        .filter(|index| index.is_regular() && !index.unique);
+    for index in unique_first.chain(non_unique) {
         let mut values = Vec::new();
         for &column in &index.columns {
             let field = &schema.fields[column];
-            if !field.kind.is_integer() {
+            if !field.kind.is_integer() && !field.kind.is_text() {
                 break;
             }
             let value = predicates.iter().find_map(|predicate| {
@@ -71,13 +100,10 @@ pub(crate) fn secondary_integer_lookup(
                         let Expr::Identifier(name) = crate::bind::unparenthesized(column) else {
                             return None;
                         };
-                        if !crate::schema::name_eq(&name.value, &field.name)
-                            || !integer_literal(expression)
-                        {
+                        if !crate::schema::name_eq(&name.value, &field.name) {
                             return None;
                         }
-                        let value = eval(expression, None, &[], context).ok()?;
-                        crate::schema::coerce(value, field).ok()
+                        match_column_literal(expression, field, context)
                     })
             });
             let Some(value) = value else { break };
@@ -1053,7 +1079,7 @@ where
     let secondary = if !prepare && ivfflat.is_none() && fulltext_candidates.is_none() {
         match (&name, &schema) {
             (Some(name), Some(schema)) if view.column_table(name)?.is_some() => {
-                secondary_integer_lookup(select.selection.as_ref(), schema, context)
+                secondary_lookup(select.selection.as_ref(), schema, context)
             }
             _ => None,
         }

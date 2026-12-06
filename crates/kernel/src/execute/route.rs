@@ -451,6 +451,63 @@ impl Route {
         result
     }
 
+    fn single_table_index_lookup(
+        query: &Query,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+    ) -> Result<bool> {
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return Ok(false);
+        };
+        let [source] = select.from.as_slice() else {
+            return Ok(false);
+        };
+        let TableFactor::Table {
+            name,
+            args: None,
+            version: None,
+            ..
+        } = &source.relation
+        else {
+            return Ok(false);
+        };
+        let Some(filter) = select.selection.as_ref() else {
+            return Ok(false);
+        };
+        if !source.joins.is_empty()
+            || query.with.is_some()
+            || select.distinct.is_some()
+            || select.having.is_some()
+            || !matches!(&select.group_by, GroupByExpr::Expressions(keys, modifiers)
+                if keys.is_empty() && modifiers.is_empty())
+        {
+            return Ok(false);
+        }
+        let Ok(name) = crate::schema::table_name(name, context.database) else {
+            return Ok(false);
+        };
+        let database = name
+            .split_once('.')
+            .map_or(context.database, |(database, _)| database);
+        if view.temporary(&name)?.is_some()
+            || view.virtual_system_table(&name)?.is_some()
+            || crate::views::definition(view, &name)?.is_some()
+            || view.subscription(context.tenant, database)?.is_some()
+        {
+            return Ok(false);
+        }
+        let Some((_, schema)) = view.column_table(&name)? else {
+            return Ok(false);
+        };
+        Ok(Self::has_index_lookup(Some(filter), &schema, context))
+    }
+
+    fn has_index_lookup(filter: Option<&Expr>, schema: &Schema, context: EvalContext<'_>) -> bool {
+        crate::expr::primary_key(filter, schema, context).is_some()
+            || crate::expr::primary_key_prefix(filter, schema, context).is_some()
+            || crate::query::secondary_lookup(filter, schema, context).is_some()
+    }
+
     pub(crate) fn select_general(
         &self,
         query: &Query,
@@ -463,6 +520,10 @@ impl Route {
         #[cfg(test)]
         let mode = TEST_MODE.get().unwrap_or(mode);
         if mode == Mode::Legacy || !view.is_committed_read() {
+            return Ok(None);
+        }
+        if mode == Mode::Auto && Self::single_table_index_lookup(query, view, context)? {
+            record(Mode::Legacy, "index lookup", trace);
             return Ok(None);
         }
         check_cancel(cancel)?;
@@ -574,10 +635,7 @@ impl Route {
         let Some((_, schema)) = view.column_table(&name)? else {
             return mode.unsupported("ordinary column table required", trace);
         };
-        if crate::expr::primary_key(Some(filter), &schema, context).is_some()
-            || crate::expr::primary_key_prefix(Some(filter), &schema, context).is_some()
-            || crate::query::secondary_integer_lookup(Some(filter), &schema, context).is_some()
-        {
+        if Self::has_index_lookup(Some(filter), &schema, context) {
             return mode.unsupported("index lookup", trace);
         }
         let Some(plan) = Plan::bind(input, filter, &schema, context) else {

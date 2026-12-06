@@ -1622,10 +1622,10 @@ impl View<'_> {
                 }
                 return Ok(());
             }
-            if let Some((id, seq)) =
-                column_layout::lookup(&view, tenant, table, index, &key, 100_000, MAX_SCAN)
+            if let Some((id, seq, located)) =
+                column_layout::lookup_located(&view, tenant, table, index, &key, 100_000, MAX_SCAN)
                     .map_err(storage)?
-                && let Some(row) = column_layout::read_version_projected(
+                && let Some(row) = column_layout::read_version_projected_located(
                     &view,
                     tenant,
                     table,
@@ -1633,6 +1633,7 @@ impl View<'_> {
                     seq,
                     MAX_SCAN,
                     Some(&scan_projection),
+                    located.as_ref(),
                 )
                 .map_err(storage)?
             {

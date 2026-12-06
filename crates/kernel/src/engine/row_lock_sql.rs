@@ -405,11 +405,13 @@ fn index_locks(
         || schema.indexes.len() > 16
         || schema.indexes.iter().any(|index| {
             !index.is_regular()
-                || index.columns.len() != 1
-                || index.prefix_lengths.iter().any(Option::is_some)
-                || !schema.fields.get(index.columns[0]).is_some_and(|field| {
-                    field.kind.is_integer() || matches!(field.kind, Kind::Varchar(_))
-                })
+                || (index.unique
+                    && (index.columns.len() != 1
+                        || index.prefix_lengths.iter().any(Option::is_some)
+                        || !schema.fields.get(index.columns[0]).is_some_and(|field| {
+                            field.kind.is_integer()
+                                || matches!(field.kind, Kind::Varchar(_) | Kind::Char(_))
+                        })))
         })
     {
         return Ok(None);

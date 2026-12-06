@@ -937,6 +937,38 @@ thread_local! {
 }
 
 impl CatalogSnapshot<'_> {
+    pub(crate) fn indexed_blocks(&self) -> Result<std::sync::Arc<Vec<BlockMeta>>> {
+        let key = (
+            self.tenant,
+            self.table,
+            self.generation,
+            self.block_count,
+            self.block_indexed_count,
+        );
+        if let Some(cached) = self.view.cached_indexed_blocks(key)
+            && let Ok(typed) = cached.downcast::<Vec<BlockMeta>>()
+        {
+            return Ok(typed);
+        }
+        let mut pages = self.block_pages();
+        let mut indexed =
+            Vec::with_capacity(usize::try_from(self.block_indexed_count).unwrap_or(0));
+        loop {
+            let blocks = pages.next_page(128)?;
+            if blocks.is_empty() {
+                break;
+            }
+            for block in blocks {
+                if block.block_indexed {
+                    indexed.push(block);
+                }
+            }
+        }
+        let cached = std::sync::Arc::new(indexed);
+        self.view.cache_indexed_blocks(key, cached.clone());
+        Ok(cached)
+    }
+
     /// Validate a nonempty head, its indexed count against the target block, and
     /// the block metadata. BlockPages checks total directory counts by scanning.
     pub(crate) fn block_by_id(&self, id: u64) -> Result<BlockMeta> {

@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**S3A OLTP 索引更新、`auto` 点查旁路与 `MORS_PAIRED_WAL` 实证收敛。** 规则二级索引等值查询与 DML 行级锁查找支持 `CHAR`/`VARCHAR`/`TEXT` 字面量等值谓词与优先唯一索引匹配，普通非唯一二级索引不阻塞自动提交主键共享行锁；`MORS_EXEC_ENGINE=auto` 下单表主键/主键前缀/二级索引等值查询回流索引路径执行（不再全表扫描）；只读不可变 `block_indexed` 代次启用有界目录缓存并透传块定位以消除重复目录扫描，同时将默认服务并发连接上限 `DefaultMaxConnections` 由 `32` 调整为 `64`（与 `MaxConnections = 64` 对齐）。Linux ARM64 2C4G 实测表明 `MORS_PAIRED_WAL=1` 目前仅对无二级索引且无外键的热行生效、在含二级索引的 `sbtest` 表上成对次数为 `0`，因此维持默认关闭（不扩大事务组提交兼容宣称）。
+
 **S1.2 默认列存外键、FULLTEXT 与 IVFFLAT 接线。** 默认列存表已接入表级/列级外键（`RESTRICT`/`NO ACTION`/`CASCADE`/`SET NULL` 及跨冷热行/混合表级联写）、`FULLTEXT` 索引（`default`/`ngram`/`json_value` 与实时 posting 维护）与 `IVFFLAT` 向量索引（有/无主键建表、`CREATE INDEX ... USING ivfflat`、增删改增量维护、`TRUNCATE` 保留质心、`ALTER`/`CLONE` 重建及 Savepoint/重开一致性），均经原生事务与主数据原子提交。`CREATE TABLE ... CLONE` 携带外键、显式事务内建表/生命期 DDL 及历史保护列表的 `ALTER`/`DROP`/历史索引查询仍保持受限。
 
 **W4 P2 S2B 通用物理算子扩展与双轨退场（按能力接入 `auto`/`vector`）。** 在既有 `PhysicalOp` 树基础上补充 `LimitOp`、`SpoolNode`（非递归 CTE/重复派生表一次物化与外排）、`LEFT JOIN`（内存与多级分片外排）、`AVG`/`COUNT(DISTINCT)`、`HAVING`、`SELECT DISTINCT`、聚合组合表达式、`ORDER BY` 隐藏列、`CASE`/`SUBSTRING`/`/`/`DATE +- INTERVAL`/`OR`/`NOT`/`BETWEEN`/`IN`/预编译常量 `LIKE`、`Text`/`Date`/`Decimal` 等值连接及无关联标量/`IN` 子查询，并退场窄 `CteShape`/`ProfitShape` 双轨；单句预算 128 MiB（进程共享 256 MiB）并保留 256 MiB 共享外排上限。仍不包含相关子查询去关联/`HashSemi`/`HashAnti`、`RIGHT`/`FULL OUTER JOIN`、窗口函数，默认 `legacy` 及不支持形态回落既有路径（不扩展既定公开 SQL 兼容宣称）。

@@ -1347,3 +1347,34 @@ fn w4_p1b3_first_projection_or_sum_error_matches_legacy() {
     assert_ne!(product_legacy, sum_legacy);
     TEST_MODE.set(None);
 }
+
+#[test]
+fn s3a_auto_mode_bypasses_full_scan_for_point_and_secondary_index_lookups() {
+    let engine = Engine::open_column_candidate(&test_path("auto-index-bypass")).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE sbtest_rt (id INT PRIMARY KEY, k INT, c CHAR(32), INDEX idx_c (c))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO sbtest_rt VALUES (1, 10, 'alpha'), (2, 20, 'beta')",
+    );
+    for query in [
+        "SELECT k FROM sbtest_rt WHERE id = 2",
+        "SELECT id, k FROM sbtest_rt WHERE c = 'alpha'",
+    ] {
+        TEST_MODE.set(Some(Mode::Auto));
+        LAST_ROUTE.set(None);
+        let auto_reply = sql(&mut session, query);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+
+        TEST_MODE.set(Some(Mode::Vector));
+        LAST_ROUTE.set(None);
+        let vector_reply = sql(&mut session, query);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(auto_reply.rows, vector_reply.rows);
+    }
+    TEST_MODE.set(None);
+}

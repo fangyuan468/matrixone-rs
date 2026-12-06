@@ -1942,6 +1942,32 @@ mod tests {
                 .unwrap(),
             Some(vec![Cell::Null, Cell::Text("f".into())])
         );
+        // Repeated block-indexed lookup on an unchanged generation reuses the cached directory and block location.
+        crate::storage::column_catalog::BLOCK_READ_TRACE.with(|trace| trace.set((0, 0)));
+        let (found_id, found_seq, located) =
+            layout::lookup_located(&view, 1, 2, 7, &key25, 100, 65536)
+                .unwrap()
+                .unwrap();
+        assert_eq!((found_id, found_seq), (rid25, seq25));
+        assert!(located.is_some());
+        assert_eq!(
+            layout::read_version_projected_located(
+                &view,
+                1,
+                2,
+                found_id,
+                found_seq,
+                65536,
+                Some(&[false, true]),
+                located.as_ref(),
+            )
+            .unwrap(),
+            Some(vec![Cell::Null, Cell::Text("f".into())])
+        );
+        assert_eq!(
+            crate::storage::column_catalog::BLOCK_READ_TRACE.with(|trace| trace.get()),
+            (0, 0)
+        );
         let key_missing = format::sort_key(&[Kind::Int], &[Cell::Int(999)]).unwrap();
         assert_eq!(
             layout::lookup(&view, 1, 2, 7, &key_missing, 100, 65536).unwrap(),

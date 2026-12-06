@@ -1,5 +1,19 @@
 # Changelog
 
+### 2026-12-07 — S3A OLTP 索引更新、60s 稳态点查抗衰减与 `MORS_PAIRED_WAL` 实证评估
+
+- Added / Changed：
+  - **非主键二级索引路径扩展与并发写锁放行**：将 [query.rs](crates/kernel/src/query.rs) `secondary_integer_lookup` 扩展为 `secondary_lookup`（同步更新 [write.rs](crates/kernel/src/write.rs) `dml_rows` 与 [route.rs](crates/kernel/src/execute/route.rs)），在精确整型字面量之外支持 `CHAR`/`VARCHAR`/`TEXT` 规则索引等值匹配并优先选择 `UNIQUE` 索引；放开 [row_lock_sql.rs](crates/kernel/src/engine/row_lock_sql.rs) `index_locks` 对普通非唯一二级索引（含 `CHAR`、前缀及复合索引）及 `CHAR` 单列唯一索引的行级共享锁限制，使 `UPDATE ... WHERE <indexed_char> = '...'` 直接经二级索引定位并持有主键共享行锁；
+  - **`MORS_EXEC_ENGINE=auto` 单表索引点查旁路**：在 [route.rs](crates/kernel/src/execute/route.rs) `select_general` 新增 `single_table_index_lookup` 判断，当 `MORS_EXEC_ENGINE=auto` 遇到单表 `WHERE` 命中主键、主键前缀或二级索引时直接回流既有索引点查路径（不再退化为全表 `ScanOp`，`vector` 显式模式不受影响）；
+  - **点查目录缓存与稳态链路加固**：在 [rocks.rs](crates/kernel/src/rocks.rs) 与 [catalog.rs](crates/kernel/src/storage/column_engine/catalog.rs) 为只读不可变 `(tenant, table, generation, block_count, block_indexed_count)` 增加有界 LRU 索引块目录缓存（上限 64 表），[layout.rs](crates/kernel/src/storage/column_engine/layout.rs) 新增 `lookup_located` / `read_version_projected_located` 向 [storage.rs](crates/kernel/src/storage.rs) 直接传递已定位块元数据与偏移量以跳过重复目录扫描与线性 `row_id` 查找；将 [object.rs](crates/kernel/src/storage/column_engine/object.rs) `CACHE_HANDLES` 由 128 提至 512（仍受 `CACHE_BYTES = 32 MiB` 上限约束）减少多表 `.mcol` 句柄抖动，并移除 [column_maintenance.rs](crates/kernel/src/engine/column_maintenance.rs) 只读高负载下 `wake = true` 空转唤醒；
+  - **网关默认并发连接上限调整**：将 [server.go](internal/gateway/server.go) `DefaultMaxConnections` 从 `32` 调整为 `64`（与 `MaxConnections = 64`、桥接层 64 会话上限及 [main.go](cmd/mors/main.go) 一致），避免默认配置下 50–60 并发连接建连即被拒绝；
+  - **`MORS_PAIRED_WAL` 实证评估与边界保持**：Linux ARM64 2C4G 容器 20 并发实测显示，现有 `try_publish_hot_pair` 依赖 `schema.indexes.is_empty()` 且行已处于热区，在包含二级索引的 `sbtest` 表上成对提交为 `0` 次且未提升 TPS（`329.3 QPS` vs 关闭时 `429.5 QPS`）；保留 `MORS_PAIRED_WAL` 默认关闭（`false`），维持显式 opt-in。
+- Validation：
+  - 新增 `non_pk_indexed_char_update_uses_secondary_index_and_row_locks`、`s3a_auto_mode_bypasses_full_scan_for_point_and_secondary_index_lookups`，更新 `exec_guard_tests::secondary_integer_index_lookup_guard` 与 `bulk_load::tests::block_indexed_lookup_version_compact_all_dead_conflict_and_corruption`（验证缓存复用后 `BLOCK_READ_TRACE == (0, 0)`）；
+  - Linux ARM64 2C4G 容器（`MORS_EXEC_ENGINE=auto`、`MORS_PARALLEL_WORKERS=2`、`10 tables x 20k rows` 后台封存后）实测：`50` 并发 `60s` 稳态点查达 **`2925.9 QPS`（`0` 错误，各 `10s` 窗口 `2981.6 → 3112.0 → 2811.8 → 2952.0 → 3018.8 → 2674.0`，p50 `11.79 ms`，对比 `abb3753` `108 QPS / 32 errors` 提升 ~27×）**；`20` 并发非主键 `CHAR(120)` 索引更新 `update_c` `10s` 窗口达 **`411.1 QPS`**（接近 `update_pk` `429.5 QPS`）；
+  - 通过严格 Clippy、`make inventory` 与全量 `make check`（详见提交记录）。
+- Limitations：`MORS_PAIRED_WAL=1` 仍仅覆盖无二级索引且无外键的列存热行点更新；点查与更新的 10 表 × 10 万行正式 `mo-load` 3 轮 AB/BA 对照留待后续 S3C 总验收执行。
+
 ### 2026-12-07 — S1.2 默认列存外键、FULLTEXT 与 IVFFLAT 能力闭环
 
 - Added：解除默认列存表对外键、`FULLTEXT` 与 `IVFFLAT` 索引的能力门禁，并与列事务及二级索引维护完整接通：

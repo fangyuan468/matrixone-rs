@@ -37,7 +37,7 @@ func run() error {
 		return runPing(os.Args[2:])
 	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		return errors.New("usage: mors version | mors ping [--listen 127.0.0.1:16001] [--user local] | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--allow-non-loopback] [--max-connections 32] [--transaction-isolation REPEATABLE-READ|READ-COMMITTED]; set MORS_PASSWORD")
+		return errors.New("usage: mors version | mors ping [--listen 127.0.0.1:16001] [--user local] | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--allow-non-loopback] [--max-connections 64] [--transaction-isolation REPEATABLE-READ|READ-COMMITTED]; set MORS_PASSWORD")
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	data := flags.String("data", "", "required, independent data directory")

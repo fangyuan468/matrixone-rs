@@ -225,7 +225,6 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
             return;
         }
         if config.pacing && db.foreground_busy() && !db.foreground_writing() {
-            shared.state.lock().unwrap_or_else(|e| e.into_inner()).wake = true;
             continue;
         }
         let tables = match tables(&db) {

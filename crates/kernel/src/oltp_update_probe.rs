@@ -327,3 +327,74 @@ fn non_point_autocommit_update_pins_negative_primary_keys() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&path);
 }
+
+#[test]
+fn non_pk_indexed_char_update_uses_secondary_index_and_row_locks() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-oltp-update-idx-char-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
+        .expect("open service");
+    let mut session = engine.session();
+    exec(
+        &mut session,
+        "CREATE TABLE sbtest_idx (id INT PRIMARY KEY, k INT, c CHAR(32), pad CHAR(16), INDEX idx_c (c))",
+    );
+    exec(
+        &mut session,
+        "INSERT INTO sbtest_idx VALUES (1,1,'key-one','p'),(2,2,'key-two','p')",
+    );
+    crate::exec_guard::reset_stats();
+    exec(
+        &mut session,
+        "UPDATE sbtest_idx SET pad = 'upd-1' WHERE c = 'key-one'",
+    );
+    assert!(
+        crate::exec_guard::snapshot_stats().secondary_index_lookups >= 1,
+        "expected secondary index lookup on indexed CHAR column update"
+    );
+    let barrier = Arc::new(Barrier::new(2));
+    let mut workers = Vec::new();
+    for (thread, key) in [(0, "key-one"), (1, "key-two")] {
+        let engine = Arc::clone(&engine);
+        let barrier = Arc::clone(&barrier);
+        workers.push(std::thread::spawn(move || {
+            let mut session = engine.session();
+            exec(&mut session, "SET lock_wait_timeout=2");
+            barrier.wait();
+            exec(
+                &mut session,
+                &format!("UPDATE sbtest_idx SET k = k + 1, pad = 't{thread}' WHERE c = '{key}'"),
+            );
+        }));
+    }
+    for worker in workers {
+        worker.join().expect("worker panicked");
+    }
+    let rows = session
+        .execute("SELECT id, k, pad FROM sbtest_idx ORDER BY id", &[], false)
+        .expect("read updated rows");
+    assert_eq!(
+        rows.rows,
+        vec![
+            vec![
+                crate::types::Cell::Int(1),
+                crate::types::Cell::Int(2),
+                crate::types::Cell::Text("t0".into()),
+            ],
+            vec![
+                crate::types::Cell::Int(2),
+                crate::types::Cell::Int(3),
+                crate::types::Cell::Text("t1".into()),
+            ],
+        ]
+    );
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&path);
+}

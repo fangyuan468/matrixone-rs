@@ -23,7 +23,7 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 pub(crate) static FAIL_AFTER_PAYLOAD_ONCE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-const CACHE_HANDLES: usize = 128;
+const CACHE_HANDLES: usize = 512;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
