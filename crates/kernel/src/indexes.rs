@@ -366,11 +366,51 @@ pub(crate) fn prepare_column(
     changes: &[(String, Option<Vec<u8>>)],
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
-    if schema.indexes.is_empty() || changes.is_empty() {
+    if !schema.indexes.iter().any(|index| !index.is_fulltext()) || changes.is_empty() {
         return Ok(None);
     }
-    let entries = tx.open_table(ENTRIES).map_err(storage)?;
-    prepare_regular(&entries, table, schema, old_rows, changes, cancel)
+    if version(tx)? < VERSION {
+        return Err(storage("index definition predates its storage format"));
+    }
+    let regular = if schema.indexes.iter().any(|index| index.is_regular()) {
+        let entries = tx.open_table(ENTRIES).map_err(storage)?;
+        prepare_regular(&entries, table, schema, old_rows, changes, cancel)?
+    } else {
+        None
+    };
+    let ivfflat = if schema.indexes.iter().any(Index::is_ivfflat) {
+        let mut merged: std::collections::BTreeMap<String, (Option<Row>, Option<Row>)> = old_rows
+            .iter()
+            .map(|(key, row)| (key.clone(), (Some(row.clone()), None)))
+            .collect();
+        for (key, value) in changes {
+            check_cancel(cancel)?;
+            let new = value
+                .as_ref()
+                .map(|bytes| serde_json::from_slice::<Row>(bytes).map_err(storage))
+                .transpose()?;
+            merged.entry(key.clone()).or_default().1 = new;
+        }
+        let rows = merged
+            .into_iter()
+            .map(|(key, (old, new))| (key, old, new))
+            .collect::<Vec<_>>();
+        crate::ivfflat::prepare_write(tx, table, schema, &rows, cancel)?
+    } else {
+        None
+    };
+    match (regular, ivfflat) {
+        (None, None) => Ok(None),
+        (Some(mut changes), ivfflat) => {
+            changes.ivfflat = ivfflat;
+            Ok(Some(changes))
+        }
+        (None, Some(ivfflat)) => Ok(Some(Changes {
+            remove: HashSet::new(),
+            insert: Vec::new(),
+            ivfflat: Some(ivfflat),
+        })),
+    }
 }
 
 /// Account for all batches in a restored table, not just the current batch.
@@ -401,7 +441,7 @@ pub(crate) fn prepare_regular(
     changes: &[(String, Option<Vec<u8>>)],
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
-    if schema.indexes.is_empty() || changes.is_empty() {
+    if !schema.indexes.iter().any(|index| index.is_regular()) || changes.is_empty() {
         return Ok(None);
     }
     let mut remove = HashSet::new();

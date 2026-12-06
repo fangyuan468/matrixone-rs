@@ -1,5 +1,16 @@
 # Changelog
 
+### 2026-12-07 — S1.2 默认列存外键、FULLTEXT 与 IVFFLAT 能力闭环
+
+- Added：解除默认列存表对外键、`FULLTEXT` 与 `IVFFLAT` 索引的能力门禁，并与列事务及二级索引维护完整接通：
+  - **列存外键与级联写协调**：放开 [write.rs](crates/kernel/src/write.rs) `validate_column_schema`、`CREATE TABLE` 及 `apply_referential_writes` 中对外键与多表级联写的限制，新增 `stage_column_table_write` 统一承担列存单表写与经过 `prepare_referential_writes` 校验/级联后的多表读写提交（涵盖 `RESTRICT`/`NO ACTION` `1451`/`1452`、`ON DELETE CASCADE`/`SET NULL`、`ON UPDATE CASCADE`、自引用外键、`ALTER TABLE ... ADD/DROP FOREIGN KEY`、主键重复优先报错以及列行表混合外键）；
+  - **列存 `FULLTEXT` 与 `IVFFLAT` 同事务维护**：放开 [write.rs](crates/kernel/src/write.rs) `CREATE INDEX` 对非规则索引与无主键索引的限制，在 [indexes.rs](crates/kernel/src/indexes.rs) `prepare_column` 中接入 `ivfflat::prepare_write`，并在 [fulltext/postings.rs](crates/kernel/src/fulltext/postings.rs) 新增 `prepare_column`（复用统一旧行装载逻辑）与列存 `apply` 联动维护 `fulltext_postings_v1`、`ENTRIES`、`LOCATIONS` 与 `CENTROIDS`；同步修复列存 `TRUNCATE` 保留 `IVFFLAT` 质心、无主键列存表 `ALTER TABLE` 索引键同步与 `CLONE` 下 `IVFFLAT` 索引回填；
+  - **显式事务 Savepoint 与重开一致性**：非单一规则索引/无主键/含外键列存写统一路由至原生 `WriteTransaction`，与主数据共享同一事务保存点（`SAVEPOINT`/`ROLLBACK TO`）和恢复边界。
+- Validation：
+  - 新增 `column_sql_foreign_keys_restrict_cascade_set_null_savepoint_and_reopen`、`column_sql_fulltext_default_ngram_json_value_postings_savepoint_and_reopen`、`column_sql_ivfflat_create_incremental_dml_savepoint_truncate_and_reopen`，并更新 `column_sql_alter_modify_column_cold_hot_indexes_and_reopen` 为无效父表外键测试；41/41 `column_sql` 单元测试通过（含冷块封存、Savepoint 回滚与重开恢复）；
+  - 完整 `make inventory` 与 `make check` 通过（见提交结果）。
+- Limitations：列存与 `CREATE TABLE ... AS SELECT` / `CLONE` 携带外键、显式事务内非常规列存建表/生命期 DDL 及历史保护列表的索引检索仍沿用既有限制；完整 Linux 容器内 Stage103 对照复跑与 MOI 空库联调留待后续 S3C 总验收。
+
 ### 2026-12-07 — S2B 通用向量物理算子、表达式扩展、LEFT JOIN / Spool CTE 与双轨退场
 
 - Added：大幅扩展通用 `PhysicalOp` 算子树与 `compile_select` 编译覆盖（[compile.rs](crates/kernel/src/execute/compile.rs)、[physical.rs](crates/kernel/src/execute/physical.rs)、[expression.rs](crates/kernel/src/execute/expression.rs)、[join.rs](crates/kernel/src/execute/join.rs)）：

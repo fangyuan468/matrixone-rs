@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**S1.2 默认列存外键、FULLTEXT 与 IVFFLAT 接线。** 默认列存表已接入表级/列级外键（`RESTRICT`/`NO ACTION`/`CASCADE`/`SET NULL` 及跨冷热行/混合表级联写）、`FULLTEXT` 索引（`default`/`ngram`/`json_value` 与实时 posting 维护）与 `IVFFLAT` 向量索引（有/无主键建表、`CREATE INDEX ... USING ivfflat`、增删改增量维护、`TRUNCATE` 保留质心、`ALTER`/`CLONE` 重建及 Savepoint/重开一致性），均经原生事务与主数据原子提交。`CREATE TABLE ... CLONE` 携带外键、显式事务内建表/生命期 DDL 及历史保护列表的 `ALTER`/`DROP`/历史索引查询仍保持受限。
+
 **W4 P2 S2B 通用物理算子扩展与双轨退场（按能力接入 `auto`/`vector`）。** 在既有 `PhysicalOp` 树基础上补充 `LimitOp`、`SpoolNode`（非递归 CTE/重复派生表一次物化与外排）、`LEFT JOIN`（内存与多级分片外排）、`AVG`/`COUNT(DISTINCT)`、`HAVING`、`SELECT DISTINCT`、聚合组合表达式、`ORDER BY` 隐藏列、`CASE`/`SUBSTRING`/`/`/`DATE +- INTERVAL`/`OR`/`NOT`/`BETWEEN`/`IN`/预编译常量 `LIKE`、`Text`/`Date`/`Decimal` 等值连接及无关联标量/`IN` 子查询，并退场窄 `CteShape`/`ProfitShape` 双轨；单句预算 128 MiB（进程共享 256 MiB）并保留 256 MiB 共享外排上限。仍不包含相关子查询去关联/`HashSemi`/`HashAnti`、`RIGHT`/`FULL OUTER JOIN`、窗口函数，默认 `legacy` 及不支持形态回落既有路径（不扩展既定公开 SQL 兼容宣称）。
 
 **W4 P1-F Q15 并行关联（定向验证中）。** 默认关闭的 CTE 与扫描诊断可关联受支持的冷并行尝试、worker 退出与实际同快照顺序接手；不扩展 SQL 兼容性。消费者真实字节及 legacy 独占 CPU 仍不完整，Linux wire 与冻结 SF1 由调用方验收。

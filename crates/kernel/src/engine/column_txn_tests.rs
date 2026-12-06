@@ -4624,7 +4624,7 @@ fn column_round12_pk_update_cold_spill_and_ddl_guards() {
     round12_seal_int_rows(&engine, &[1, 2, 3]);
     let fk_statement = "ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (v) REFERENCES t(id)";
     let fk_error = s.execute(fk_statement, &[], false).unwrap_err();
-    assert_eq!(fk_error.code, 1235, "{fk_statement}: {fk_error:?}");
+    assert_eq!(fk_error.code, 1452, "{fk_statement}: {fk_error:?}");
     sql(&mut s, "BEGIN");
     for statement in [
         "ALTER TABLE t ADD COLUMN z INT",
@@ -7422,11 +7422,18 @@ fn r18_hidden_row_id_duplicate_and_transaction() {
         assert_eq!(columns.len(), 2);
         assert!(!format!("{columns:?}").to_lowercase().contains("row_id"));
     }
-    assert!(s.execute("CREATE INDEX i ON no_pk(a)", &[], false).is_err());
     assert!(
-        s.execute("CREATE TABLE bad(a INT, UNIQUE INDEX u(a))", &[], false)
+        s.execute("CREATE FULLTEXT INDEX ft_no_pk ON no_pk(a)", &[], false)
             .is_err()
     );
+    sql(&mut s, "CREATE TABLE bad(a INT, UNIQUE INDEX u(a))");
+    assert_eq!(
+        s.execute("INSERT INTO bad VALUES(1),(1)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "DROP TABLE bad");
     sql(&mut s, "INSERT INTO no_pk VALUES (1,2),(1,2),(3,4)");
     let rows = sql(&mut s, "SELECT * FROM no_pk").rows;
     assert_eq!(rows.len(), 3);
@@ -8771,7 +8778,7 @@ fn column_sql_alter_modify_column_cold_hot_indexes_and_reopen() {
         assert!(
             session
                 .execute(
-                    "ALTER TABLE items ADD CONSTRAINT fk_bad FOREIGN KEY (id) REFERENCES items(id)",
+                    "ALTER TABLE items ADD CONSTRAINT fk_bad FOREIGN KEY (id) REFERENCES missing_parent(id)",
                     &[],
                     false
                 )
@@ -8905,6 +8912,390 @@ fn column_sql_upsert_and_replace_into_cold_hot_savepoint_and_reopen() {
         assert_eq!(
             sql(&mut session, "SELECT id FROM t WHERE u=50").rows,
             vec![vec![Cell::Int(2)]]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_foreign_keys_restrict_cascade_set_null_savepoint_and_reopen() {
+    let path = std::env::temp_dir().join(format!("mors-col-fk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE parents(id INT PRIMARY KEY, code INT UNIQUE, name VARCHAR(32))",
+        );
+        sql(
+            &mut session,
+            "CREATE TABLE children(
+                cid INT PRIMARY KEY,
+                pid INT,
+                pcode INT,
+                label VARCHAR(32),
+                INDEX idx_label (label),
+                CONSTRAINT fk_pid FOREIGN KEY (pid) REFERENCES parents(id) ON DELETE CASCADE ON UPDATE CASCADE,
+                CONSTRAINT fk_pcode FOREIGN KEY (pcode) REFERENCES parents(code) ON DELETE SET NULL ON UPDATE CASCADE
+            )",
+        );
+        sql(
+            &mut session,
+            "CREATE TABLE strict_children(
+                sid INT PRIMARY KEY,
+                pid INT NOT NULL,
+                CONSTRAINT fk_strict FOREIGN KEY (pid) REFERENCES parents(id) ON DELETE RESTRICT ON UPDATE RESTRICT
+            )",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO parents VALUES(1, 100, 'alpha'),(2, 200, 'beta'),(3, 300, 'gamma')",
+        );
+        seal_int_rows(&engine, "default.parents", &[1, 2]);
+        sql(
+            &mut session,
+            "INSERT INTO children VALUES(10, 1, 200, 'c10'),(11, 1, 200, 'c11'),(12, 3, NULL, 'c12')",
+        );
+        seal_int_rows(&engine, "default.children", &[10]);
+        sql(&mut session, "INSERT INTO strict_children VALUES(1, 2)");
+
+        // Duplicate PK + missing parent rejections match row semantics.
+        assert_eq!(
+            session
+                .execute("INSERT INTO children VALUES(10, 1, 200, 'dup')", &[], false)
+                .unwrap_err()
+                .code,
+            1062
+        );
+        assert_eq!(
+            session
+                .execute(
+                    "INSERT INTO children VALUES(13, 999, 200, 'bad')",
+                    &[],
+                    false
+                )
+                .unwrap_err()
+                .code,
+            1452
+        );
+        assert_eq!(
+            session
+                .execute("DELETE FROM parents WHERE id = 2", &[], false)
+                .unwrap_err()
+                .code,
+            1451
+        );
+        assert!(session.execute("DROP TABLE parents", &[], false).is_err());
+
+        // Cascade delete and SET NULL across cold + hot column rows & indexes.
+        sql(&mut session, "DELETE FROM parents WHERE id = 1");
+        assert_eq!(
+            sql(&mut session, "SELECT cid FROM children ORDER BY cid").rows,
+            vec![vec![Cell::Int(12)]]
+        );
+        sql(&mut session, "DELETE FROM strict_children WHERE sid = 1");
+        sql(&mut session, "DELETE FROM parents WHERE id = 2");
+        assert_eq!(
+            sql(&mut session, "SELECT cid, pid, pcode FROM children").rows,
+            vec![vec![Cell::Int(12), Cell::Int(3), Cell::Null]]
+        );
+
+        // Self-FK via ALTER TABLE + ON UPDATE CASCADE + savepoint rollback.
+        sql(
+            &mut session,
+            "ALTER TABLE parents ADD CONSTRAINT fk_self FOREIGN KEY (id) REFERENCES parents(id)",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO children VALUES(20, 3, 300, 'tag')",
+        );
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "SAVEPOINT sp1");
+        sql(&mut session, "UPDATE parents SET code = 333 WHERE id = 3");
+        assert_eq!(
+            sql(&mut session, "SELECT pcode FROM children WHERE cid = 20").rows,
+            vec![vec![Cell::Int(333)]]
+        );
+        sql(&mut session, "ROLLBACK TO sp1");
+        sql(
+            &mut session,
+            "INSERT INTO children VALUES(21, 3, 300, 'kept')",
+        );
+        sql(&mut session, "COMMIT");
+
+        sql(&mut session, "ALTER TABLE parents DROP FOREIGN KEY fk_self");
+        sql(
+            &mut session,
+            "UPDATE parents SET id = 30, code = 330 WHERE id = 3",
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT cid, pid, pcode, label FROM children WHERE label IN ('tag','kept') ORDER BY cid",
+            )
+            .rows,
+            vec![
+                vec![Cell::Int(20), Cell::Int(30), Cell::Int(330), Cell::Text("tag".into())],
+                vec![Cell::Int(21), Cell::Int(30), Cell::Int(330), Cell::Text("kept".into())],
+            ]
+        );
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            sql(&mut session, "SELECT id, code FROM parents ORDER BY id").rows,
+            vec![vec![Cell::Int(30), Cell::Int(330)]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT cid, pid, pcode FROM children ORDER BY cid",
+            )
+            .rows,
+            vec![
+                vec![Cell::Int(12), Cell::Int(30), Cell::Null],
+                vec![Cell::Int(20), Cell::Int(30), Cell::Int(330)],
+                vec![Cell::Int(21), Cell::Int(30), Cell::Int(330)],
+            ]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_fulltext_default_ngram_json_value_postings_savepoint_and_reopen() {
+    let path = std::env::temp_dir().join(format!("mors-col-ft-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE docs(id INT PRIMARY KEY, title VARCHAR(64), body TEXT, payload JSON, FULLTEXT(title) WITH PARSER ngram)",
+        );
+        sql(
+            &mut session,
+            r#"INSERT INTO docs VALUES
+                (1, 'vector engine', 'columnar storage with postings', '{"tag":"alphatag"}'),
+                (2, 'foreign key', 'referential integrity and cascade', '{"tag":"betatag"}'),
+                (3, 'plain row', 'nothing relevant here', '{"tag":"gammatag"}')"#,
+        );
+        seal_int_rows(&engine, "default.docs", &[1, 2]);
+        sql(&mut session, "CREATE FULLTEXT INDEX ft_body ON docs(body)");
+        sql(
+            &mut session,
+            "CREATE FULLTEXT INDEX ft_json ON docs(payload) WITH PARSER json_value",
+        );
+
+        let rows = session
+            .execute(
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST(? IN BOOLEAN MODE) ORDER BY id",
+                &[Cell::Text("+columnar +postings".into())],
+                false,
+            )
+            .unwrap()
+            .rows;
+        assert_eq!(rows, vec![vec![Cell::Int(1)]]);
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM docs WHERE MATCH(title) AGAINST('vect*' IN BOOLEAN MODE) ORDER BY id",
+            )
+            .rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM docs WHERE MATCH(payload) AGAINST('+alphatag' IN BOOLEAN MODE)",
+            )
+            .rows,
+            vec![vec![Cell::Int(1)]]
+        );
+
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "SAVEPOINT sp1");
+        sql(
+            &mut session,
+            r#"UPDATE docs SET body = 'updated cascade index' WHERE id = 2"#,
+        );
+        sql(&mut session, "DELETE FROM docs WHERE id = 1");
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST('cascade' IN BOOLEAN MODE) ORDER BY id",
+            )
+            .rows,
+            vec![vec![Cell::Int(2)]]
+        );
+        sql(&mut session, "ROLLBACK TO sp1");
+        sql(
+            &mut session,
+            r#"INSERT INTO docs VALUES(4, 'hybrid', 'postings fulltext live', '{"tag":"delta"}')"#,
+        );
+        sql(
+            &mut session,
+            r#"UPDATE docs SET body = 'postings updated entry' WHERE id = 2"#,
+        );
+        sql(&mut session, "DELETE FROM docs WHERE id = 3");
+        sql(&mut session, "COMMIT");
+
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST('postings' IN BOOLEAN MODE) ORDER BY id",
+            )
+            .rows,
+            vec![
+                vec![Cell::Int(1)],
+                vec![Cell::Int(2)],
+                vec![Cell::Int(4)],
+            ]
+        );
+        assert!(
+            sql(
+                &mut session,
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST('cascade' IN BOOLEAN MODE)",
+            )
+            .rows
+            .is_empty()
+        );
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST('postings' IN BOOLEAN MODE) ORDER BY id",
+            )
+            .rows,
+            vec![
+                vec![Cell::Int(1)],
+                vec![Cell::Int(2)],
+                vec![Cell::Int(4)],
+            ]
+        );
+        sql(&mut session, "DROP INDEX ft_json ON docs");
+        sql(&mut session, "TRUNCATE TABLE docs");
+        assert!(
+            sql(
+                &mut session,
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST('postings' IN BOOLEAN MODE)",
+            )
+            .rows
+            .is_empty()
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_ivfflat_create_incremental_dml_savepoint_truncate_and_reopen() {
+    let path = std::env::temp_dir().join(format!("mors-col-ivf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE vecs(id INT PRIMARY KEY, v VECF32(3))",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO vecs VALUES(1, '[0,0,0]'),(2, '[10,10,10]'),(3, '[0.2,0,0]')",
+        );
+        seal_int_rows(&engine, "default.vecs", &[1, 2]);
+        sql(
+            &mut session,
+            "CREATE INDEX idx_vec USING ivfflat ON vecs(v) LISTS = 2 OP_TYPE 'vector_l2_ops'",
+        );
+
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM vecs ORDER BY l2_distance(v, '[0.05,0,0]') LIMIT 2",
+            )
+            .rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(3)]]
+        );
+
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "SAVEPOINT sp1");
+        sql(&mut session, "INSERT INTO vecs VALUES(4, '[0.05,0,0]')");
+        sql(&mut session, "ROLLBACK TO sp1");
+        sql(&mut session, "INSERT INTO vecs VALUES(5, '[9.9,0,0]')");
+        sql(
+            &mut session,
+            "UPDATE vecs SET id = 30, v = '[0.01,0,0]' WHERE id = 3",
+        );
+        sql(&mut session, "DELETE FROM vecs WHERE id = 2");
+        sql(&mut session, "COMMIT");
+
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM vecs ORDER BY l2_distance(v, '[0.02,0,0]') LIMIT 2",
+            )
+            .rows,
+            vec![vec![Cell::Int(30)], vec![Cell::Int(1)]]
+        );
+
+        // Verify keyless IVFFLAT column table too.
+        sql(
+            &mut session,
+            "CREATE TABLE vecs_nopk(label VARCHAR(16), v VECF32(2), INDEX idx_np USING ivfflat (v) lists = 1 op_type 'vector_l2_ops')",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO vecs_nopk VALUES('far', '[10,10]'),('near', '[0,1]')",
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT label FROM vecs_nopk ORDER BY l2_distance(v, '[0,0]') LIMIT 1",
+            )
+            .rows,
+            vec![vec![Cell::Text("near".into())]]
+        );
+        sql(
+            &mut session,
+            "ALTER TABLE vecs_nopk ADD COLUMN tag INT DEFAULT 1",
+        );
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM vecs ORDER BY l2_distance(v, '[10,0,0]') LIMIT 1",
+            )
+            .rows,
+            vec![vec![Cell::Int(5)]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT label FROM vecs_nopk ORDER BY l2_distance(v, '[0,0]') LIMIT 1",
+            )
+            .rows,
+            vec![vec![Cell::Text("near".into())]]
+        );
+        sql(&mut session, "TRUNCATE TABLE vecs");
+        sql(&mut session, "INSERT INTO vecs VALUES(9, '[1,2,3]')");
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id FROM vecs ORDER BY l2_distance(v, '[1,2,3]') LIMIT 1",
+            )
+            .rows,
+            vec![vec![Cell::Int(9)]]
         );
     }
     std::fs::remove_dir_all(path).unwrap();

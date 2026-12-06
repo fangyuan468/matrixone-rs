@@ -10,7 +10,7 @@
 | [api/native/mors.h](../api/native/mors.h) | 68 |
 | [cmd/mors-compare/main.go](../cmd/mors-compare/main.go) | 83 |
 | [cmd/mors/main.go](../cmd/mors/main.go) | 127 |
-| [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 337 |
+| [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 343 |
 | [cmd/mors/paired_wal_test.go](../cmd/mors/paired_wal_test.go) | 140 |
 | [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 994 |
 | [crates/bridge/src/experiments.rs](../crates/bridge/src/experiments.rs) | 115 |
@@ -49,7 +49,7 @@
 | [crates/kernel/src/engine/cancellation_tests.rs](../crates/kernel/src/engine/cancellation_tests.rs) | 187 |
 | [crates/kernel/src/engine/column_concurrency_tests.rs](../crates/kernel/src/engine/column_concurrency_tests.rs) | 1550 |
 | [crates/kernel/src/engine/column_maintenance.rs](../crates/kernel/src/engine/column_maintenance.rs) | 596 |
-| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 8911 |
+| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 9302 |
 | [crates/kernel/src/engine/data_branch_tests.rs](../crates/kernel/src/engine/data_branch_tests.rs) | 450 |
 | [crates/kernel/src/engine/derived_query.rs](../crates/kernel/src/engine/derived_query.rs) | 2352 |
 | [crates/kernel/src/engine/insert_select.rs](../crates/kernel/src/engine/insert_select.rs) | 367 |
@@ -114,8 +114,8 @@
 | [crates/kernel/src/foreign_keys.rs](../crates/kernel/src/foreign_keys.rs) | 428 |
 | [crates/kernel/src/fulltext.rs](../crates/kernel/src/fulltext.rs) | 1303 |
 | [crates/kernel/src/fulltext/json.rs](../crates/kernel/src/fulltext/json.rs) | 135 |
-| [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 657 |
-| [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 913 |
+| [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 688 |
+| [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 953 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1978 |
 | [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 9130 |
 | [crates/kernel/src/join/budget.rs](../crates/kernel/src/join/budget.rs) | 75 |
@@ -206,7 +206,7 @@
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 222 |
 | [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 1363 |
 | [crates/kernel/src/window.rs](../crates/kernel/src/window.rs) | 386 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 6171 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 6121 |
 | [crates/kernel/src/write_phase.rs](../crates/kernel/src/write_phase.rs) | 114 |
 | [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2522 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 250 |
@@ -236,7 +236,7 @@
 | [crates/kernel/tests/char_columns.rs](../crates/kernel/tests/char_columns.rs) | 164 |
 | [crates/kernel/tests/charset_collation.rs](../crates/kernel/tests/charset_collation.rs) | 89 |
 | [crates/kernel/tests/column_defaults.rs](../crates/kernel/tests/column_defaults.rs) | 371 |
-| [crates/kernel/tests/column_parity.rs](../crates/kernel/tests/column_parity.rs) | 184 |
+| [crates/kernel/tests/column_parity.rs](../crates/kernel/tests/column_parity.rs) | 181 |
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 48 |
 | [crates/kernel/tests/common/physical.rs](../crates/kernel/tests/common/physical.rs) | 120 |
 | [crates/kernel/tests/composite_primary_key.rs](../crates/kernel/tests/composite_primary_key.rs) | 526 |
@@ -644,6 +644,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 637 个代码文件，346254 行。
+合计 637 个代码文件，346669 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

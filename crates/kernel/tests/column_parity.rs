@@ -157,28 +157,25 @@ fn service_column_ddl_reports_the_actual_limitation() {
     .unwrap();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE parent(id INT PRIMARY KEY)");
+    for statement in [
+        "CREATE TABLE child(id INT PRIMARY KEY, p INT, FOREIGN KEY(p) REFERENCES parent(id))",
+        "CREATE TABLE indexed(id INT, KEY idx(id))",
+        "CREATE TABLE fulltext_test(id INT PRIMARY KEY, body TEXT, FULLTEXT INDEX ft(body))",
+        "CREATE TABLE vectors(id INT PRIMARY KEY, embedding VECF32(2), KEY embedding_ivf USING ivfflat(embedding) LISTS=1 OP_TYPE 'vector_l2_ops')",
+    ] {
+        sql(&mut session, statement);
+    }
     for (statement, reason) in [
         (
-            "CREATE TABLE child(id INT PRIMARY KEY, p INT, FOREIGN KEY(p) REFERENCES parent(id))",
-            "foreign keys",
+            "CREATE TABLE bad_ai(id INT PRIMARY KEY, a INT AUTO_INCREMENT)",
+            "auto increment outside the primary key",
         ),
         (
-            "CREATE TABLE indexed(id INT, KEY idx(id))",
-            "indexes without a primary key",
-        ),
-        (
-            "CREATE TABLE fulltext_test(id INT PRIMARY KEY, body TEXT, FULLTEXT INDEX ft(body))",
-            "FULLTEXT indexes",
-        ),
-        (
-            "CREATE TABLE vectors(id INT PRIMARY KEY, embedding VECF32(2), KEY embedding_ivf USING ivfflat(embedding) LISTS=1 OP_TYPE 'vector_l2_ops')",
-            "IVFFLAT indexes",
+            "CREATE TABLE ctas AS SELECT * FROM parent",
+            "CREATE TABLE AS SELECT",
         ),
     ] {
         let error = session.execute(statement, &[], false).unwrap_err();
         assert!(error.message.contains(reason), "{statement}: {error:?}");
-        if reason != "indexes without a primary key" {
-            assert!(!error.message.contains("indexes without a primary key"));
-        }
     }
 }

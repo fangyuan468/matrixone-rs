@@ -174,8 +174,40 @@ pub(crate) fn prepare(
     if !schema.indexes.iter().any(eligible) || version(tx)? < VERSION {
         return Ok(None);
     }
-    let entries = tx.open_table(POSTINGS).map_err(storage)?;
     let rows = tx.open_table(crate::storage::ROWS).map_err(storage)?;
+    prepare_with_old(tx, table, schema, changes, cancel, |key| {
+        rows.get(key)
+            .map_err(storage)?
+            .map(|old| serde_json::from_slice(old.value()).map_err(storage))
+            .transpose()
+    })
+}
+
+pub(crate) fn prepare_column(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    old_rows: &std::collections::HashMap<String, Row>,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+) -> Result<Option<Changes>> {
+    if !schema.indexes.iter().any(eligible) || changes.is_empty() || version(tx)? < VERSION {
+        return Ok(None);
+    }
+    prepare_with_old(tx, table, schema, changes, cancel, |key| {
+        Ok(old_rows.get(key).cloned())
+    })
+}
+
+fn prepare_with_old(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+    mut load_old: impl FnMut(&str) -> Result<Option<Row>>,
+) -> Result<Option<Changes>> {
+    let entries = tx.open_table(POSTINGS).map_err(storage)?;
     let mut remove = Vec::new();
     let mut insert = Vec::new();
     let mut size = 0usize;
@@ -193,8 +225,7 @@ pub(crate) fn prepare(
         }
         for (key, value) in changes {
             check_cancel(cancel)?;
-            if let Some(old) = rows.get(key.as_str()).map_err(storage)? {
-                let row: Row = serde_json::from_slice(old.value()).map_err(storage)?;
+            if let Some(row) = load_old(key.as_str())? {
                 for entry in keys(table, index, key, &row, cancel)? {
                     if entries.get(entry.as_str()).map_err(storage)?.is_none() {
                         return Err(storage("missing fulltext posting"));
