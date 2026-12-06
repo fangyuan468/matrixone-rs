@@ -20,7 +20,7 @@ mod codec;
 pub(crate) mod diagnostic;
 pub(crate) mod external;
 mod fulltext;
-mod planner;
+pub(crate) mod planner;
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;

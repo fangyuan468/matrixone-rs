@@ -1,12 +1,11 @@
 //! Fixed-domain vector expressions.
-use crate::batch::{BatchValue, DataChunk, SelectionVector, SlotId, lease::Budget};
+use crate::batch::{BatchValue, DataChunk, SelectionVector, SlotId, TypedScalar, lease::Budget};
 #[cfg(test)]
-use crate::batch::{ChunkVector, DataBatch, TypedScalar};
+use crate::batch::{ChunkVector, DataBatch};
 use crate::decimal::{ArithmeticInput, ArithmeticPlan};
 use crate::types::check_cancel;
 use crate::types::{Cell, Error, Kind, Result, bad};
 use sqlparser::ast::{BinaryOperator, Expr};
-#[cfg(test)]
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
 
@@ -64,8 +63,16 @@ pub(super) enum BoundExpr {
         slot: SlotId,
         kind: Kind,
     },
-    #[cfg(test)]
     Const(TypedScalar),
+    Add {
+        left: Box<Self>,
+        right: Box<Self>,
+        left_expr: Box<Expr>,
+        right_expr: Box<Expr>,
+        left_kind: Kind,
+        right_kind: Kind,
+        plan: ArithmeticPlan,
+    },
     Multiply {
         left: Box<Self>,
         right: Box<Self>,
@@ -75,7 +82,6 @@ pub(super) enum BoundExpr {
         right_kind: Kind,
         plan: ArithmeticPlan,
     },
-    #[cfg(test)]
     Subtract {
         left: Box<Self>,
         right: Box<Self>,
@@ -85,11 +91,9 @@ pub(super) enum BoundExpr {
         right_kind: Kind,
         plan: ArithmeticPlan,
     },
-    #[cfg(test)]
     Year(Box<Self>),
 }
 impl BoundExpr {
-    #[cfg(test)]
     fn depth(&self, depth: usize) -> Result<usize> {
         if depth > 16 {
             return Err(Error::unsupported(
@@ -97,10 +101,9 @@ impl BoundExpr {
             ));
         }
         match self {
-            Self::Multiply { left, right, .. } => {
-                Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
-            }
-            Self::Subtract { left, right, .. } => {
+            Self::Add { left, right, .. }
+            | Self::Multiply { left, right, .. }
+            | Self::Subtract { left, right, .. } => {
                 Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
             }
             Self::Year(value) => value.depth(depth + 1),
@@ -120,6 +123,7 @@ impl BoundExpr {
             (BatchValue::DateDays(_), Kind::Date) => true,
             (BatchValue::Int(_), kind) => kind.is_integer() && *kind != Kind::Uint64,
             (BatchValue::UInt(_), Kind::Uint64) => true,
+            (BatchValue::Text(_), kind) => kind.is_text(),
             _ => false,
         };
         if !valid {
@@ -127,19 +131,45 @@ impl BoundExpr {
         }
         Ok(value.into_cell())
     }
-    fn kind(&self) -> &Kind {
+    pub(super) fn kind(&self) -> &Kind {
         match self {
             Self::Slot { kind, .. } => kind,
-            #[cfg(test)]
             Self::Const(v) => v.kind(),
-            Self::Multiply { plan, .. } => plan.result(),
-            #[cfg(test)]
-            Self::Subtract { plan, .. } => plan.result(),
-            #[cfg(test)]
+            Self::Add { plan, .. } | Self::Multiply { plan, .. } | Self::Subtract { plan, .. } => {
+                plan.result()
+            }
             Self::Year(_) => &Kind::Uint32,
         }
     }
     pub(super) fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Cell> {
+        let decimal_op = |op: &BinaryOperator,
+                          left: &Self,
+                          right: &Self,
+                          left_expr: &Expr,
+                          right_expr: &Expr,
+                          left_kind: &Kind,
+                          right_kind: &Kind,
+                          plan: &ArithmeticPlan| {
+            let a = left.row(chunk, physical)?;
+            let b = right.row(chunk, physical)?;
+            crate::decimal::arithmetic(
+                op,
+                ArithmeticInput {
+                    expr: left_expr,
+                    kind: left_kind,
+                    value: a,
+                },
+                ArithmeticInput {
+                    expr: right_expr,
+                    kind: right_kind,
+                    value: b,
+                },
+                plan.result(),
+                true,
+                Some(plan),
+                |_, _, _| Err(Error::unsupported("floating arithmetic")),
+            )
+        };
         let value = match self {
             Self::Slot { slot, kind } => Self::bounded(
                 chunk
@@ -149,8 +179,25 @@ impl BoundExpr {
                     .value(physical)?,
                 kind,
             )?,
-            #[cfg(test)]
             Self::Const(v) => Self::bounded(v.batch_value(), v.kind())?,
+            Self::Add {
+                left,
+                right,
+                left_expr,
+                right_expr,
+                left_kind,
+                right_kind,
+                plan,
+            } => decimal_op(
+                &BinaryOperator::Plus,
+                left,
+                right,
+                left_expr,
+                right_expr,
+                left_kind,
+                right_kind,
+                plan,
+            )?,
             Self::Multiply {
                 left,
                 right,
@@ -159,28 +206,16 @@ impl BoundExpr {
                 left_kind,
                 right_kind,
                 plan,
-            } => {
-                let a = left.row(chunk, physical)?;
-                let b = right.row(chunk, physical)?;
-                crate::decimal::arithmetic(
-                    &BinaryOperator::Multiply,
-                    ArithmeticInput {
-                        expr: left_expr,
-                        kind: left_kind,
-                        value: a,
-                    },
-                    ArithmeticInput {
-                        expr: right_expr,
-                        kind: right_kind,
-                        value: b,
-                    },
-                    plan.result(),
-                    true,
-                    Some(plan),
-                    |_, _, _| Err(Error::unsupported("floating multiplication")),
-                )?
-            }
-            #[cfg(test)]
+            } => decimal_op(
+                &BinaryOperator::Multiply,
+                left,
+                right,
+                left_expr,
+                right_expr,
+                left_kind,
+                right_kind,
+                plan,
+            )?,
             Self::Subtract {
                 left,
                 right,
@@ -189,28 +224,16 @@ impl BoundExpr {
                 left_kind,
                 right_kind,
                 plan,
-            } => {
-                let a = left.row(chunk, physical)?;
-                let b = right.row(chunk, physical)?;
-                crate::decimal::arithmetic(
-                    &BinaryOperator::Minus,
-                    ArithmeticInput {
-                        expr: left_expr,
-                        kind: left_kind,
-                        value: a,
-                    },
-                    ArithmeticInput {
-                        expr: right_expr,
-                        kind: right_kind,
-                        value: b,
-                    },
-                    plan.result(),
-                    true,
-                    Some(plan),
-                    |_, _, _| Err(Error::unsupported("floating subtraction")),
-                )?
-            }
-            #[cfg(test)]
+            } => decimal_op(
+                &BinaryOperator::Minus,
+                left,
+                right,
+                left_expr,
+                right_expr,
+                left_kind,
+                right_kind,
+                plan,
+            )?,
             Self::Year(value) => crate::temporal_extract::evaluate(
                 &sqlparser::ast::DateTimeField::Year,
                 value.row(chunk, physical)?,
@@ -227,6 +250,7 @@ impl BoundExpr {
             Cell::Date(s) if *self.kind() == Kind::Date && s.len() <= 32 => {}
             Cell::Int(_) if self.kind().is_integer() && *self.kind() != Kind::Uint64 => {}
             Cell::UInt(_) if *self.kind() == Kind::Uint64 => {}
+            Cell::Text(_) if self.kind().is_text() => {}
             _ => return Err(Error::unsupported("expression value outside fixed domain")),
         }
         Ok(value)
@@ -270,16 +294,24 @@ impl BoundExpr {
     }
 }
 
-#[cfg(test)]
 pub(super) enum BoundPredicate {
     Compare {
         left: Box<BoundExpr>,
         op: BinaryOperator,
         right: Box<BoundExpr>,
     },
+    IsNull {
+        expr: Box<BoundExpr>,
+        negated: bool,
+    },
+    Like {
+        expr: Box<BoundExpr>,
+        pattern: String,
+        escape: char,
+        negated: bool,
+    },
     And(Box<Self>, Box<Self>),
 }
-#[cfg(test)]
 impl BoundPredicate {
     pub(super) fn depth(&self, depth: usize) -> Result<usize> {
         if depth > 16 {
@@ -289,14 +321,31 @@ impl BoundPredicate {
             Self::Compare { left, right, .. } => {
                 Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
             }
+            Self::IsNull { expr, .. } | Self::Like { expr, .. } => expr.depth(depth + 1),
             Self::And(left, right) => Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?)),
         }
     }
+    #[cfg(test)]
     pub(super) fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Option<bool>> {
+        self.row_with(
+            chunk,
+            physical,
+            &AtomicBool::new(false),
+            &crate::like::Patterns::default(),
+        )
+    }
+    pub(super) fn row_with(
+        &self,
+        chunk: &DataChunk,
+        physical: usize,
+        cancel: &AtomicBool,
+        patterns: &crate::like::Patterns,
+    ) -> Result<Option<bool>> {
         match self {
             Self::Compare { left, op, right } => {
                 let numeric = |kind: &Kind| kind.is_integer() || matches!(kind, Kind::Decimal(..));
                 if !((*left.kind() == Kind::Date && *right.kind() == Kind::Date)
+                    || (left.kind().is_text() && right.kind().is_text())
                     || (numeric(left.kind()) && numeric(right.kind())))
                 {
                     return Err(Error::unsupported("comparison outside fixed domain"));
@@ -317,10 +366,31 @@ impl BoundPredicate {
                     _ => return Err(Error::unsupported("comparison operator")),
                 }))
             }
+            Self::IsNull { expr, negated } => {
+                let is_null = expr.row(chunk, physical)? == Cell::Null;
+                Ok(Some(if *negated { !is_null } else { is_null }))
+            }
+            Self::Like {
+                expr,
+                pattern,
+                escape,
+                negated,
+            } => {
+                let value = expr.row(chunk, physical)?;
+                match value {
+                    Cell::Null => Ok(None),
+                    Cell::Text(text) => {
+                        let matched =
+                            crate::like::matches(&text, pattern, *escape, false, cancel, patterns)?;
+                        Ok(Some(if *negated { !matched } else { matched }))
+                    }
+                    _ => Err(bad("LIKE requires text")),
+                }
+            }
             Self::And(left, right) => {
                 // The scalar owner evaluates every AND operand, including after FALSE.
-                let a = left.row(chunk, physical)?;
-                let b = right.row(chunk, physical)?;
+                let a = left.row_with(chunk, physical, cancel, patterns)?;
+                let b = right.row_with(chunk, physical, cancel, patterns)?;
                 Ok(if a == Some(false) || b == Some(false) {
                     Some(false)
                 } else if a.is_none() || b.is_none() {
@@ -336,7 +406,9 @@ impl BoundPredicate {
         &self,
         chunk: &DataChunk,
         scratch: &mut ExprScratch,
+        cancel: &AtomicBool,
     ) -> Result<SelectionVector> {
+        check_cancel(cancel)?;
         scratch.check(chunk)?;
         let count = chunk.selected().len();
         let temporary = self
@@ -348,9 +420,13 @@ impl BoundPredicate {
             .and_then(|n| n.checked_add(temporary))
             .ok_or_else(|| Error::resource("predicate budget overflow"))?;
         let _scratch = scratch.budget.reserve(bytes)?;
+        let patterns = crate::like::Patterns::default();
         let mut rows = Vec::with_capacity(count);
         for i in 0..count {
-            if self.row(chunk, chunk.selected().get(i)? as usize)? == Some(true) {
+            check_cancel(cancel)?;
+            if self.row_with(chunk, chunk.selected().get(i)? as usize, cancel, &patterns)?
+                == Some(true)
+            {
                 rows.push(u32::try_from(i).map_err(|_| bad("selection too large"))?);
             }
         }
@@ -705,7 +781,7 @@ mod tests {
             )),
         );
         let selected = predicate
-            .select(&c, &mut ExprScratch::new(&budget))
+            .select(&c, &mut ExprScratch::new(&budget), &AtomicBool::new(false))
             .unwrap();
         assert_eq!(
             (0..selected.len())
@@ -739,7 +815,7 @@ mod tests {
         );
         assert!(
             BoundPredicate::And(Box::new(false_pred), Box::new(failing))
-                .select(&c, &mut ExprScratch::new(&budget))
+                .select(&c, &mut ExprScratch::new(&budget), &AtomicBool::new(false))
                 .is_err()
         );
     }
@@ -762,7 +838,9 @@ mod tests {
                 op.clone(),
                 constant(Kind::Int, Cell::Int(24)),
             );
-            let selected = pred.select(&c, &mut ExprScratch::new(&budget)).unwrap();
+            let selected = pred
+                .select(&c, &mut ExprScratch::new(&budget), &AtomicBool::new(false))
+                .unwrap();
             let expected: Vec<u32> = rows
                 .iter()
                 .enumerate()

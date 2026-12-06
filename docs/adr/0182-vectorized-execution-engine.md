@@ -76,7 +76,7 @@ J1 用过滤后的 part 探测 partsupp。J2 保留两个 partsupp 等值和原 
 
 流式 ABI 另作交付，在 kernel 的行 sink 之上建立元数据、逐批、终态/关闭协议；生产者生命周期属于语句，桥接负责有界缓冲和取消，Go 负责两种 wire 编码和客户端背压。P1 可用现有 `Reply` 交付三个小结果。流式切片先对旧执行器可运行，再将新执行器根 sink 接入同一合同。结果总量、单帧、单行/包及排序工作集分别处理。无界 ORDER BY 的工作集、spill 和 8 MiB 单帧见 [ADR 0183](0183-sort-workspace-and-result-frames.md)；按批从归并拉行仍属于这里的流式 ABI。
 
-P1 必须用三个真实 SQL 子图完成端到端，交付 Q6 CPU/字节与解码占比、Q9 每节点基数/Build 字节/HT 内存、Q15 producer 次数及 materialize/consumer 耗时，另过 Q21 关联回归、22Q SHA、四域差分、事务快照和运行资源门禁。P2 扩算子与统计，P3 迁移全部 22Q，P4 只投入复测仍占量级的热点。5–8 s 由 Linux arm64 2C4G 独占三轮、每轮 22/22 精确匹配及中位逐题合计 ≤8 s 验收。任何绝对提速与完成日期均待证据。
+P1 必须用三个真实 SQL 子图完成端到端，交付 Q6 CPU/字节与解码占比、Q9 每节点基数/Build 字节/HT 内存、Q15 producer 次数及 materialize/consumer 耗时，另过 Q21 关联回归、22Q SHA、四域差分、事务快照和运行资源门禁。P2 Slice 1 已落地通用 `PhysicalOp` 树（`ColumnScan` / `Filter` / `Project` / `HashJoin` / `HashAggregate` / `Sort`）与基于 `join::planner::order`、列裁剪及谓词下推的 `compile_select` 编译器，使常规内连接/单表聚合排序按能力接入而非继续增加按题型硬编码的形状结构；外连接、子查询、其余标量函数与流式结果在后续 P2/P3 切片补齐，P4 只投入复测仍占量级的热点。5–8 s 由 Linux arm64 2C4G 独占三轮、每轮 22/22 精确匹配及中位逐题合计 ≤8 s 验收。任何绝对提速与完成日期均待证据。
 
 ## 影响与待验证假设
 

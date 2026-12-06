@@ -16,12 +16,12 @@
 //! stats.go (Apache-2.0). Physical build/probe choices remain with JOIN.
 
 #[derive(Clone, Copy)]
-pub(super) struct Estimate {
+pub(crate) struct Estimate {
     pub rows: u64,
     pub selectivity: f64,
 }
 
-pub(super) fn and_selectivity(left: f64, right: f64) -> f64 {
+pub(crate) fn and_selectivity(left: f64, right: f64) -> f64 {
     let low = left.min(right);
     let high = left.max(right);
     if low > 0.02 {
@@ -32,7 +32,7 @@ pub(super) fn and_selectivity(left: f64, right: f64) -> f64 {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Edge {
+pub(crate) struct Edge {
     pub left: usize,
     pub right: usize,
     /// Estimated join rows divided by the unfiltered Cartesian product.
@@ -41,7 +41,7 @@ pub(super) struct Edge {
 
 /// Compare connected left-deep plans by their cumulative output, as in DuckDB's
 /// join cost model. Keep the existing source ceiling (eight) for the bitsets.
-pub(super) fn order(estimates: &[Estimate], edges: &[Edge]) -> Vec<usize> {
+pub(crate) fn order(estimates: &[Estimate], edges: &[Edge]) -> Vec<usize> {
     #[derive(Clone)]
     struct Prefix {
         leaves: Vec<usize>,

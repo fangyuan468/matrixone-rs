@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-06 — W4 P2 Slice 1 通用向量物理算子树
+
+- Added：在 `crates/kernel/src/execute/` 新增通用物理算子树（[physical.rs](crates/kernel/src/execute/physical.rs)）与通用 SQL 编译器（[compile.rs](crates/kernel/src/execute/compile.rs)），覆盖 `ColumnScan`（单表/多表早晚双阶段列裁剪与 `ParallelPredicate` 下推）、`Filter`、`HashJoin`（复用意图整数 `CompactHashTable` 与复合连接键、`NULL` 拒配及残余谓词）、`HashAggregate`（通用哈希分组与 `COUNT(*)`/`COUNT(col)`/`SUM`/`MIN`/`MAX`，含空输入语义）、`Project` 与 `Sort`（`ORDER BY` 列别名/序号解析及 `LIMIT`/`OFFSET`）。复用 `join::planner::order` 选择多表连接顺序，经 `Route::select_general` 接入单表与多表查询的 `auto`/`vector` 路由（保留 B3/C3/D2 既定形状门禁与测试边界，不支持形态回落既有路径）。
+- Changed：`join::planner`（`Estimate`、`Edge`、`and_selectivity`、`order`）与 `batch::DataChunk::project_selected_from`、`TypedScalar` 暴露为 `pub(crate)` 供通用执行树复用；`execute::expression` 的 `BoundExpr`/`BoundPredicate`（含新增 `BoundExpr::Add` 与文本定长支持）开放给生产构建；同步更新 [compatibility.md](docs/compatibility.md) 与 [ADR 0182](docs/adr/0182-vectorized-execution-engine.md)。
+- Validation：完整 `make inventory`（625 个文件、`code_inventory.py` 通过；新增 `crates/kernel/src/execute/physical.rs` 801 行、`crates/kernel/src/execute/compile.rs` 1587 行）与 `make check`（Python 106/106 单元测试、`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo check -p mors-bridge --features restore-crash-test`、`cargo test --workspace --locked`、Go 全部包 `-race` 测试、`go vet` 与 `./bin/mors version` ABI 15.0）均通过；`w4_p2_general_physical_plan_multi_join_agg_sort_matches_legacy` 覆盖混合冷热扫描、多表内连接/逗号连接、空表聚合、分组与无分组极限、`ORDER BY` 别名/序号、不支持形态回落及 0 字节预算回收，且全部 103 项 `execute::` 单元测试通过。
+- Limitations：仅覆盖简单列存内连接/逗号连接的单块 `SELECT`（不含外连接、子查询、`HAVING`、`DISTINCT`、`AVG`、非整型等值连接、窗口函数、无 `ORDER BY` 的 `LIMIT`/`OFFSET` 以及单行结果外的扩展算术树）；`PhysicalPlan::run` 仍逐行汇总入 `Reply`，流式拉模式 ABI 与无界外排融合留在后续切片。
+
 ### 2026-12-06 — 审查细节修复与结果分帧去重复序列化
 
 - Fixed：`pin_autocommit_update` 为负数主键（含 `i64::MIN`）构造 `UnaryOp::Minus` 字面量，`row_lock_sql::bounds` 与 `simple_value` 同步识别带负号整型常量，避免负数主键回退到表级排他锁。

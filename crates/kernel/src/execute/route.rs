@@ -586,6 +586,58 @@ impl Route {
         result.map(Some)
     }
 
+    pub(crate) fn select_general(
+        &self,
+        query: &Query,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        prepare: impl FnOnce() -> Result<Reply>,
+    ) -> Result<Option<Reply>> {
+        let Self { mode, trace, cpu } = *self;
+        #[cfg(test)]
+        let mode = TEST_MODE.get().unwrap_or(mode);
+        if mode == Mode::Legacy || !view.is_committed_read() {
+            return Ok(None);
+        }
+        check_cancel(cancel)?;
+        let Some(plan) = super::compile::compile_select(query, view, context, cancel)? else {
+            return Ok(None);
+        };
+        let reply = prepare()?;
+        let (shared, _admission) = shared_budget(cancel)?;
+        let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
+        #[cfg(test)]
+        LAST_ROUTE.set(Some(Mode::Vector));
+        if trace {
+            let query_id = crate::batch::telemetry_query_id();
+            crate::cte_diagnostics::write_diagnostic(format_args!(
+                "mors_exec query_id={query_id} route=vector operator=physical_plan reason=general_compiled"
+            ));
+        }
+        let result = cpu.run_ready(
+            cancel,
+            false,
+            |()| Ok(()),
+            |coordinator, _| {
+                let coordinator = std::cell::RefCell::new(coordinator);
+                let io = |read: &mut dyn FnMut() -> Result<()>| {
+                    coordinator.borrow_mut().without_cpu(&mut || {
+                        #[cfg(test)]
+                        record_test_read(&budget);
+                        #[cfg(test)]
+                        if TEST_READ_ERROR.get() {
+                            return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
+                        }
+                        read()
+                    })
+                };
+                plan.run(reply, view, &budget, cancel, &io)
+            },
+        );
+        result.map(Some)
+    }
+
     pub(crate) fn select(
         &self,
         query: &Query,
@@ -600,7 +652,10 @@ impl Route {
             return Ok(None);
         }
         let Some((name, _, _)) = candidate(query) else {
-            return Ok(None);
+            return self.select_general(query, view, context, cancel, || {
+                crate::query::select_ordered(query, view, context, cancel, true, true, None)
+                    .map(|(reply, _)| reply)
+            });
         };
         if mode == Mode::Legacy {
             record(mode, "configured", trace);

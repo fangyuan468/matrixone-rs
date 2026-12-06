@@ -2273,13 +2273,11 @@ impl SelectionVector {
     }
 }
 pub(crate) struct TypedScalar {
-    #[cfg(test)]
     kind: Kind,
     value: Cell,
     _reservation: Option<lease::Reservation>,
 }
 impl TypedScalar {
-    #[cfg(test)]
     pub(crate) fn batch_value(&self) -> BatchValue<'_> {
         // Avoid repeatedly scanning an unbounded constant merely to recognise
         // its fixed representation; the B2 callers reject this text directly.
@@ -2311,13 +2309,11 @@ impl TypedScalar {
             return Err(bad("scalar type mismatch"));
         }
         Ok(Self {
-            #[cfg(test)]
             kind,
             value,
             _reservation: None,
         })
     }
-    #[cfg(test)]
     pub(crate) fn kind(&self) -> &Kind {
         &self.kind
     }
@@ -2523,6 +2519,55 @@ impl DataChunk {
             ticket,
         });
         Ok(())
+    }
+    pub(crate) fn project_selected_from(
+        &self,
+        other: Option<&Self>,
+        sources: &[(bool, usize)],
+    ) -> Result<Self> {
+        if let Some(other) = other
+            && (!self.budget.same_as(&other.budget) || self.physical_len != other.physical_len)
+        {
+            return Err(bad("projected chunk domain mismatch"));
+        }
+        let mut columns = Vec::with_capacity(sources.len());
+        let bytes = columns
+            .capacity()
+            .checked_mul(std::mem::size_of::<ChunkVector>())
+            .ok_or_else(|| Error::resource("batch column slots overflow"))?;
+        let ticket = self.budget.reserve(bytes)?;
+        for &(from_other, slot) in sources {
+            let source = if from_other {
+                other.ok_or_else(|| bad("missing secondary chunk"))?
+            } else {
+                self
+            };
+            let vector = match source
+                .columns
+                .get(slot)
+                .ok_or_else(|| bad("invalid projected slot"))?
+            {
+                ChunkVector::Flat(flat) => ChunkVector::Flat(flat.clone()),
+                #[cfg(test)]
+                ChunkVector::Const(scalar) => ChunkVector::Const(TypedScalar::new(
+                    scalar.kind().clone(),
+                    scalar.value().clone(),
+                )?),
+                #[cfg(test)]
+                ChunkVector::Dict { child, indices } => ChunkVector::Dict {
+                    child: child.clone(),
+                    indices: indices.copy_for(&self.budget)?,
+                },
+            };
+            columns.push(vector);
+        }
+        let mut chunk = Self::from_charged_columns(
+            lease::ChargedColumns { columns, ticket },
+            self.physical_len,
+            self.budget.clone(),
+        )?;
+        chunk.select(self.selected.copy_for(&self.budget)?)?;
+        Ok(chunk)
     }
     pub(crate) fn value(&self, column: SlotId, row: usize) -> Result<BatchValue<'_>> {
         let physical = self.selected.get(row)?;

@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**W4 P2 Slice 1 通用物理算子树（按能力接入 `auto`/`vector`）。** 新增通用 `PhysicalOp` 树（`ColumnScan` / `Filter` / `HashJoin` / `HashAggregate` / `Project` / `Sort`）及 `compile_select` 编译入口：支持单表或多表 `INNER JOIN`/逗号连接、复用 `join::planner::order` 选顺序、下推局部定长谓词并按需回落残余过滤、上层裁剪未使用列、多键分组聚合（`COUNT(*)`/`COUNT(col)`/`SUM`/`MIN`/`MAX`）及有界 `ORDER BY` 排序（含列别名与 1 基序号）；共用 64 MiB/语句与 128 MiB/进程预算并检查取消。不包含外连接、标量/关联子查询、非整型等值连接、`DISTINCT`、`HAVING`、`AVG` 与表达式内自由函数组合，默认 `legacy` 及不支持形态回落现有路径（不扩展既定公开 SQL 兼容宣称）。
+
 **W4 P1-F Q15 并行关联（定向验证中）。** 默认关闭的 CTE 与扫描诊断可关联受支持的冷并行尝试、worker 退出与实际同快照顺序接手；不扩展 SQL 兼容性。消费者真实字节及 legacy 独占 CPU 仍不完整，Linux wire 与冻结 SF1 由调用方验收。
 
 **W4 P1-F 合流（验收中）。** 有界 JOIN、CTE 消费者和扫描计数为默认关闭的内部诊断，不改变对外 SQL 能力。离线归约保留原始数据 SHA 与缺口；双冷块扫描、Q9 实际 allocator、Q15 重试账本、正式冻结 SF1 和完整验收仍待完成。

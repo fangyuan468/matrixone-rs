@@ -2867,6 +2867,33 @@ impl Session {
                                     &self.cancel,
                                 )
                             };
+                            if !prepare
+                                && !historical
+                                && cte_checks.is_empty()
+                                && !(self.remap_hint && self.principal.is_some())
+                                && let Some(reply) = self.engine.execution.select_general(
+                                    query,
+                                    &view,
+                                    context,
+                                    &self.cancel,
+                                    || {
+                                        crate::join::select(
+                                            query,
+                                            &view,
+                                            context,
+                                            &self.cancel,
+                                            true,
+                                            0,
+                                            Some(&execute_derived),
+                                            &execute_system,
+                                            None,
+                                        )
+                                        .map(|(reply, _)| reply)
+                                    },
+                                )?
+                            {
+                                return Ok(reply);
+                            }
                             return crate::join::select(
                                 query,
                                 &view,

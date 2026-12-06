@@ -7,6 +7,7 @@ use crate::types::Cell;
 use crate::types::{Field, Kind, Schema};
 
 mod aggregate;
+mod compile;
 #[cfg(test)]
 pub(crate) mod correlation;
 mod cte;
@@ -14,6 +15,7 @@ mod expression;
 mod group;
 mod grouped_join;
 mod join;
+mod physical;
 pub(crate) mod plan;
 pub(crate) mod route;
 mod scheduler;
@@ -603,7 +605,8 @@ fn w4_p1b3_scan_filter_late_sum_matches_sql() {
                     None,
                     &cancel,
                 )?;
-                let selected = predicate.select(early.chunk(), &mut scratch)?;
+                let selected =
+                    predicate.select(early.chunk(), &mut scratch, &AtomicBool::new(false))?;
                 early.chunk_mut().select(selected)?;
                 let late = source.decode(
                     morsel,
