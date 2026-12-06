@@ -385,7 +385,7 @@ func (s *Session) UseDatabase(name string) (Reply, error) {
 	}
 	err := call(map[string]any{"op": "use_database", "handle": s.handle, "name": name}, &reply)
 	if err == nil {
-		err = s.drain(&reply)
+		err = s.drain(context.Background(), &reply)
 	}
 	return reply, err
 }
@@ -429,7 +429,7 @@ func (s *Session) execute(ctx context.Context, sql string, args []any, prepare b
 	}()
 	err = call(map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare}, &result)
 	if err == nil {
-		err = s.drain(&result)
+		err = s.drain(ctx, &result)
 	}
 	close(stop)
 	<-done // an old cancel cannot race the next request's reset
@@ -437,8 +437,11 @@ func (s *Session) execute(ctx context.Context, sql string, args []any, prepare b
 	return result, err
 }
 
-func (s *Session) drain(reply *Reply) error {
+func (s *Session) drain(ctx context.Context, reply *Reply) error {
 	for reply.Cursor != 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var next Reply
 		if err := call(map[string]any{"op": "fetch", "handle": s.handle}, &next); err != nil {
 			return err

@@ -455,20 +455,35 @@ func TestVector64TextBinaryPrecisionAndOutputBudget(t *testing.T) {
 	if err := db.QueryRow("SELECT wide,vector_dims(wide),l2_distance(wide,?) FROM t WHERE id=?", "[0,0]", 2).Scan(&nullVector, &nullDims, &nullDistance); err != nil || nullVector.Valid || nullDims.Valid || nullDistance.Valid {
 		t.Fatalf("binary NULL: %+v %+v %+v %v", nullVector, nullDims, nullDistance, err)
 	}
-	// Fixed notation expands exponent-form JSON; the final wire result must
-	// respect the budget even when the native response is much smaller.
+	// Fixed notation expands exponent-form JSON beyond 8 MiB across rows;
+	// per ADR 0183 multi-row wire results are no longer capped at 8 MiB total.
 	execSQL(t, db, "CREATE TABLE large(v VECF64(4096))")
 	long := "[" + strings.Repeat("1e-300,", 4095) + "1e-300]"
 	for i := 0; i < 8; i++ {
 		execSQL(t, db, "INSERT INTO large VALUES(?)", long)
 	}
-	err := db.QueryRow("SELECT v FROM large").Scan(&vector)
-	var sqlError *driver.MySQLError
-	if !errors.As(err, &sqlError) || sqlError.Number != 1037 {
-		t.Fatalf("expanded wire budget: %v", err)
+	rows, err := db.Query("SELECT v FROM large")
+	if err != nil {
+		t.Fatalf("expanded multi-row wire result: %v", err)
 	}
-	if err := db.QueryRow("SELECT v FROM large LIMIT 1").Scan(&vector); err != nil || len(vector) < 1_000_000 {
-		t.Fatalf("bounded result after rejection: bytes=%d %v", len(vector), err)
+	defer rows.Close()
+	var count int
+	var totalBytes int
+	for rows.Next() {
+		if err := rows.Scan(&vector); err != nil {
+			t.Fatalf("scan expanded row %d: %v", count, err)
+		}
+		if len(vector) < 1_000_000 {
+			t.Fatalf("expected fixed-notation expanded row, got %d bytes", len(vector))
+		}
+		totalBytes += len(vector)
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows err: %v", err)
+	}
+	if count != 8 || totalBytes <= 8*1024*1024 {
+		t.Fatalf("expected 8 rows > 8 MiB total, got count=%d bytes=%d", count, totalBytes)
 	}
 }
 

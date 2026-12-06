@@ -506,24 +506,29 @@ impl Reply {
     /// One row that cannot fit a frame is still error 1037,
     /// `serialized result exceeds 8 MiB`.
     pub fn detach_continuation(&mut self) -> Result<Option<Reply>> {
-        let encoded = serde_json::to_vec(self).map_err(storage)?;
-        if encoded.len().saturating_add(RESPONSE_ENVELOPE) <= MAX_RESPONSE {
-            return Ok(None);
+        if self.rows.is_empty() {
+            let encoded = serde_json::to_vec(self).map_err(storage)?;
+            if encoded.len().saturating_add(RESPONSE_ENVELOPE) <= MAX_RESPONSE {
+                return Ok(None);
+            }
+            return Err(Error::resource("serialized result exceeds 8 MiB"));
         }
         let saved_cursor = self.cursor;
-        let rows = std::mem::take(&mut self.rows);
+        let mut rows = std::mem::take(&mut self.rows);
         self.cursor = 1;
-        let header = serde_json::to_vec(self).map_err(storage)?;
-        if header.len().saturating_add(RESPONSE_ENVELOPE) > MAX_RESPONSE || rows.is_empty() {
+        let header_len = serde_json::to_vec(self).map_err(storage)?.len();
+        if header_len.saturating_add(RESPONSE_ENVELOPE) > MAX_RESPONSE {
             self.rows = rows;
             self.cursor = saved_cursor;
             return Err(Error::resource("serialized result exceeds 8 MiB"));
         }
         let mut count = 0usize;
-        let mut used = header.len().saturating_add(RESPONSE_ENVELOPE);
+        let mut used = header_len.saturating_add(RESPONSE_ENVELOPE);
+        let mut scratch = Vec::new();
         for row in &rows {
-            let row_len = serde_json::to_vec(row).map_err(storage)?.len();
-            let cost = row_len.saturating_add(if count == 0 { 8 } else { 9 });
+            scratch.clear();
+            serde_json::to_writer(&mut scratch, row).map_err(storage)?;
+            let cost = scratch.len().saturating_add(usize::from(count > 0));
             if used.saturating_add(cost) > MAX_RESPONSE {
                 break;
             }
@@ -535,29 +540,29 @@ impl Reply {
             self.cursor = saved_cursor;
             return Err(Error::resource("serialized result exceeds 8 MiB"));
         }
-        loop {
-            self.cursor = if count < rows.len() { 1 } else { saved_cursor };
-            self.rows = rows[..count].to_vec();
-            let framed = serde_json::to_vec(self).map_err(storage)?;
-            if framed.len().saturating_add(RESPONSE_ENVELOPE) <= MAX_RESPONSE {
-                break;
-            }
-            if count == 1 {
-                self.rows = rows;
-                self.cursor = saved_cursor;
-                return Err(Error::resource("serialized result exceeds 8 MiB"));
-            }
-            count -= 1;
-        }
         if count == rows.len() {
             self.rows = rows;
             self.cursor = saved_cursor;
+            if saved_cursor > 1 {
+                let encoded = serde_json::to_vec(self).map_err(storage)?;
+                if encoded.len().saturating_add(RESPONSE_ENVELOPE) > MAX_RESPONSE {
+                    return Err(Error::resource("serialized result exceeds 8 MiB"));
+                }
+            }
             return Ok(None);
         }
+        let rest = rows.split_off(count);
         self.cursor = 1;
-        self.rows = rows[..count].to_vec();
+        self.rows = rows;
+        debug_assert!(
+            serde_json::to_vec(self)
+                .unwrap()
+                .len()
+                .saturating_add(RESPONSE_ENVELOPE)
+                <= MAX_RESPONSE
+        );
         Ok(Some(Reply {
-            rows: rows[count..].to_vec(),
+            rows: rest,
             ..Default::default()
         }))
     }
@@ -614,5 +619,27 @@ mod frame_tests {
             serde_json::to_vec(&serde_json::json!({"value": serde_json::to_value(&wide).unwrap()}))
                 .unwrap();
         assert!(framed.len() <= MAX_RESPONSE);
+
+        let mut remaining = Some(rest);
+        let mut seen = wide.rows.len();
+        while let Some(mut next) = remaining {
+            remaining = next.detach_continuation().unwrap();
+            let next_framed = serde_json::to_vec(
+                &serde_json::json!({"value": serde_json::to_value(&next).unwrap()}),
+            )
+            .unwrap();
+            assert!(next_framed.len() <= MAX_RESPONSE);
+            assert_eq!(next.cursor, u64::from(remaining.is_some()));
+            seen += next.rows.len();
+        }
+        assert_eq!(seen, 12);
+
+        let mut small = Reply {
+            rows: vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
+            ..Default::default()
+        };
+        assert!(small.detach_continuation().unwrap().is_none());
+        assert_eq!(small.cursor, 0);
+        assert_eq!(small.rows.len(), 2);
     }
 }

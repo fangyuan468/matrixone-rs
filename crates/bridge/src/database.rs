@@ -266,7 +266,118 @@ fn open_session(handle: u64, identity: SessionIdentity, no_database: bool) -> Re
     Ok(json!({"handle": id}))
 }
 
+#[cfg(test)]
 fn invoke(request: Request) -> Result<Value> {
+    let bytes = invoke_envelope(request)?;
+    let envelope: Value =
+        serde_json::from_slice(&bytes).map_err(|_| internal("JSON serialization failure"))?;
+    Ok(envelope["value"].clone())
+}
+
+fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
+    match request {
+        Request::LocalExecute {
+            handle,
+            stream,
+            sql,
+        } => {
+            let receiver = registry()?
+                .loads
+                .get_mut(&stream)
+                .and_then(|entry| entry.receiver.take())
+                .ok_or_else(invalid)?;
+            let connection = connection(handle)?;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut session = connection
+                    .state
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))?;
+                if connection.closed.load(Ordering::Acquire) {
+                    return Err(invalid());
+                }
+                *connection
+                    .pending
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))? = None;
+                let reader = LoadReader {
+                    receiver,
+                    current: io::Cursor::new(Vec::new()),
+                    finished: false,
+                    cancel: Arc::clone(&connection.cancel),
+                };
+                frame_reply(&connection, session.execute_local(&sql, Box::new(reader))?)
+            }));
+            match result {
+                Ok(value) => value,
+                Err(_) => {
+                    connection.engine.stop();
+                    Err(internal("native panic; engine stopped, restart required"))
+                }
+            }
+        }
+        Request::UseDatabase { handle, name } => invoke_envelope(Request::Execute {
+            handle,
+            sql: format!("USE `{}`", name.replace('`', "``")),
+            params: vec![],
+            prepare: false,
+        }),
+        Request::Execute {
+            handle,
+            sql,
+            params,
+            prepare,
+        } => {
+            let connection = connection(handle)?;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut session = connection
+                    .state
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))?;
+                if connection.closed.load(Ordering::Acquire) {
+                    return Err(invalid());
+                }
+                *connection
+                    .pending
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))? = None;
+                frame_reply(&connection, session.execute(&sql, &params, prepare)?)
+            }));
+            match result {
+                Ok(value) => value,
+                Err(_) => {
+                    connection.engine.stop();
+                    Err(internal("native panic; engine stopped, restart required"))
+                }
+            }
+        }
+        Request::Fetch { handle } => {
+            let connection = connection(handle)?;
+            let session = connection
+                .state
+                .lock()
+                .map_err(|_| internal("session poisoned"))?;
+            if connection.closed.load(Ordering::Acquire) {
+                return Err(invalid());
+            }
+            let stored = {
+                let mut pending = connection
+                    .pending
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))?;
+                pending
+                    .take()
+                    .ok_or_else(|| internal("no result continuation"))?
+            };
+            let value = frame_reply(&connection, stored);
+            drop(session);
+            value
+        }
+        other => serde_json::to_vec(&json!({"value": invoke_value(other)?}))
+            .map_err(|_| internal("JSON serialization failure")),
+    }
+}
+
+fn invoke_value(request: Request) -> Result<Value> {
     match request {
         Request::LocalInspect { handle, sql } => {
             let connection = connection(handle)?;
@@ -324,51 +435,10 @@ fn invoke(request: Request) -> Result<Value> {
             registry()?.loads.remove(&stream);
             Ok(json!({}))
         }
-        Request::LocalExecute {
-            handle,
-            stream,
-            sql,
-        } => {
-            let receiver = registry()?
-                .loads
-                .get_mut(&stream)
-                .and_then(|entry| entry.receiver.take())
-                .ok_or_else(invalid)?;
-            let connection = connection(handle)?;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut session = connection
-                    .state
-                    .lock()
-                    .map_err(|_| internal("session poisoned"))?;
-                if connection.closed.load(Ordering::Acquire) {
-                    return Err(invalid());
-                }
-                *connection
-                    .pending
-                    .lock()
-                    .map_err(|_| internal("session poisoned"))? = None;
-                let reader = LoadReader {
-                    receiver,
-                    current: io::Cursor::new(Vec::new()),
-                    finished: false,
-                    cancel: Arc::clone(&connection.cancel),
-                };
-                frame_reply(&connection, session.execute_local(&sql, Box::new(reader))?)
-            }));
-            match result {
-                Ok(value) => value,
-                Err(_) => {
-                    connection.engine.stop();
-                    Err(internal("native panic; engine stopped, restart required"))
-                }
-            }
-        }
-        Request::UseDatabase { handle, name } => invoke(Request::Execute {
-            handle,
-            sql: format!("USE `{}`", name.replace('`', "``")),
-            params: vec![],
-            prepare: false,
-        }),
+        Request::LocalExecute { .. }
+        | Request::UseDatabase { .. }
+        | Request::Execute { .. }
+        | Request::Fetch { .. } => unreachable!(),
         Request::ServiceEngineOpen {
             path,
             transaction_isolation,
@@ -529,64 +599,18 @@ fn invoke(request: Request) -> Result<Value> {
             Ok(json!({}))
         }
         Request::ResetCancel { handle } => {
-            connection(handle)?.cancel.store(false, Ordering::Release);
-            Ok(json!({}))
-        }
-        Request::Execute {
-            handle,
-            sql,
-            params,
-            prepare,
-        } => {
             let connection = connection(handle)?;
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut session = connection
-                    .state
-                    .lock()
-                    .map_err(|_| internal("session poisoned"))?;
-                if connection.closed.load(Ordering::Acquire) {
-                    return Err(invalid());
-                }
-                *connection
-                    .pending
-                    .lock()
-                    .map_err(|_| internal("session poisoned"))? = None;
-                frame_reply(&connection, session.execute(&sql, &params, prepare)?)
-            }));
-            match result {
-                Ok(value) => value,
-                Err(_) => {
-                    connection.engine.stop();
-                    Err(internal("native panic; engine stopped, restart required"))
-                }
-            }
-        }
-        Request::Fetch { handle } => {
-            let connection = connection(handle)?;
-            let session = connection
-                .state
+            connection.cancel.store(false, Ordering::Release);
+            *connection
+                .pending
                 .lock()
-                .map_err(|_| internal("session poisoned"))?;
-            if connection.closed.load(Ordering::Acquire) {
-                return Err(invalid());
-            }
-            let stored = {
-                let mut pending = connection
-                    .pending
-                    .lock()
-                    .map_err(|_| internal("session poisoned"))?;
-                pending
-                    .take()
-                    .ok_or_else(|| internal("no result continuation"))?
-            };
-            let value = frame_reply(&connection, stored);
-            drop(session);
-            value
+                .map_err(|_| internal("session poisoned"))? = None;
+            Ok(json!({}))
         }
     }
 }
 
-fn frame_reply(connection: &Connection, mut reply: Reply) -> Result<Value> {
+fn frame_reply(connection: &Connection, mut reply: Reply) -> Result<Vec<u8>> {
     if let Some(rest) = reply.detach_continuation()? {
         reply.cursor = 1;
         *connection
@@ -596,7 +620,12 @@ fn frame_reply(connection: &Connection, mut reply: Reply) -> Result<Value> {
     } else {
         reply.cursor = 0;
     }
-    serde_json::to_value(&reply).map_err(|_| internal("result serialization failed"))
+    let mut bytes = Vec::with_capacity(256);
+    bytes.extend_from_slice(b"{\"value\":");
+    serde_json::to_writer(&mut bytes, &reply)
+        .map_err(|_| internal("result serialization failed"))?;
+    bytes.push(b'}');
+    Ok(bytes)
 }
 
 #[repr(C)]
@@ -618,13 +647,12 @@ impl MorsBuffer {
         }
     }
 }
-fn response(result: Result<Value>) -> Result<MorsBuffer> {
-    let value = match result {
-        Ok(value) => json!({"value": value}),
-        Err(error) => json!({"error": error}),
+fn response(result: Result<Vec<u8>>) -> Result<MorsBuffer> {
+    let mut bytes = match result {
+        Ok(bytes) => bytes,
+        Err(error) => serde_json::to_vec(&json!({"error": error}))
+            .map_err(|_| internal("JSON serialization failure"))?,
     };
-    let mut bytes =
-        serde_json::to_vec(&value).map_err(|_| internal("JSON serialization failure"))?;
     if bytes.len() > MAX_RESPONSE {
         bytes = serde_json::to_vec(
             &json!({"error": Error::new(1037, "HY001", "serialized result exceeds 8 MiB")}),
@@ -666,7 +694,7 @@ pub unsafe extern "C" fn mors_call(input: *const u8, len: u64) -> MorsBuffer {
         let input = unsafe { std::slice::from_raw_parts(input, len as usize) };
         let request = serde_json::from_slice::<Request>(input)
             .map_err(|_| internal("invalid native request"));
-        response(request.and_then(invoke))
+        response(request.and_then(invoke_envelope))
     }));
     result
         .ok()

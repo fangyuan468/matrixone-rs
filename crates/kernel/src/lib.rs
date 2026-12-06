@@ -72,6 +72,7 @@ mod vector_ops;
 mod views;
 mod window;
 mod write;
+#[cfg(test)]
 mod write_phase;
 
 #[cfg(test)]

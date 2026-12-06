@@ -1702,6 +1702,7 @@ impl Session {
                 "engine stopped; reopen and reconcile after storage failure",
             ));
         }
+        #[cfg(test)]
         let _write_phase = crate::write_phase::statement();
         let query_id = self.begin_query_result()?;
         let save_decision = query_result::SaveDecision::new(sql);
@@ -2097,7 +2098,8 @@ impl Session {
                         if crate::batch::telemetry_enabled() {
                             eprintln!("paired_wal ready_candidate=1");
                         }
-                        let logical_started = Instant::now();
+                        #[cfg(test)]
+                        let logical_started = crate::write_phase::enabled().then(Instant::now);
                         ready_ticket = self.engine.ready_ingress.enter(
                             ready.key,
                             Some(ready.identity),
@@ -2106,7 +2108,10 @@ impl Session {
                             &self.engine.stopped,
                             self.statement_write_timeout(None),
                         )?;
-                        crate::write_phase::add_logical(logical_started.elapsed());
+                        #[cfg(test)]
+                        if let Some(started) = logical_started {
+                            crate::write_phase::add_logical(started.elapsed());
+                        }
                     }
                     if let Some(ticket) = &ready_ticket {
                         paired_write = self.ready_pair_write(&command, ticket)?;
@@ -2115,7 +2120,8 @@ impl Session {
                         statement_shared = true;
                     } else {
                         if self.autocommit && self.transaction.is_none() {
-                            let pin_started = Instant::now();
+                            #[cfg(test)]
+                            let pin_started = crate::write_phase::enabled().then(Instant::now);
                             match row_lock_sql::pin_autocommit_update(self, &mut command)? {
                                 row_lock_sql::UpdatePin::Empty => {
                                     return Ok(Reply {
@@ -2124,15 +2130,22 @@ impl Session {
                                     });
                                 }
                                 row_lock_sql::UpdatePin::Pinned => {
-                                    crate::write_phase::add_exec(pin_started.elapsed());
+                                    #[cfg(test)]
+                                    if let Some(started) = pin_started {
+                                        crate::write_phase::add_exec(started.elapsed());
+                                    }
                                 }
                                 row_lock_sql::UpdatePin::Skip => {}
                             }
                         }
-                        let logical_started = Instant::now();
+                        #[cfg(test)]
+                        let logical_started = crate::write_phase::enabled().then(Instant::now);
                         let (logical, shared) =
                             self.acquire_sql_lock(&command, true, ready_ticket.as_ref())?;
-                        crate::write_phase::add_logical(logical_started.elapsed());
+                        #[cfg(test)]
+                        if let Some(started) = logical_started {
+                            crate::write_phase::add_logical(started.elapsed());
+                        }
                         statement_shared = shared;
                         if self.transaction.is_some() {
                             self.logical = Some(logical);
@@ -3261,7 +3274,8 @@ impl Session {
                 } else {
                     // Drop the native transaction before releasing the write permit on error.
                     let is_pair_member = paired_write.is_some();
-                    let admit_started = Instant::now();
+                    #[cfg(test)]
+                    let admit_started = crate::write_phase::enabled().then(Instant::now);
                     let (_permit, tx, pair_seal) = {
                         let (tx, permit, seal) = if let Some(writer) = paired_write {
                             #[cfg(test)]
@@ -3291,10 +3305,13 @@ impl Session {
                         };
                         (permit, tx, seal)
                     };
-                    crate::write_phase::add_admit(
-                        admit_started.elapsed(),
-                        statement_shared || is_pair_member,
-                    );
+                    #[cfg(test)]
+                    if let Some(started) = admit_started {
+                        crate::write_phase::add_admit(
+                            started.elapsed(),
+                            statement_shared || is_pair_member,
+                        );
+                    }
                     self.invalidate_temporary()?;
                     let temporary = self
                         .temporary
@@ -3525,7 +3542,8 @@ impl Session {
                             Ok(())
                         })?;
                         let mut staged_restore = None;
-                        let exec_started = Instant::now();
+                        #[cfg(test)]
+                        let exec_started = crate::write_phase::enabled().then(Instant::now);
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
                             (&tx, &view),
@@ -3536,7 +3554,10 @@ impl Session {
                             initialize_format,
                             Some(&mut staged_restore),
                         )?;
-                        crate::write_phase::add_exec(exec_started.elapsed());
+                        #[cfg(test)]
+                        if let Some(started) = exec_started {
+                            crate::write_phase::add_exec(started.elapsed());
+                        }
                         drop(_column_access);
                         restored_databases = dropped;
                         #[cfg(test)]
@@ -3577,7 +3598,8 @@ impl Session {
                         if staged_restore.is_some() {
                             check_cancel(&self.cancel)?;
                         }
-                        let commit_started = Instant::now();
+                        #[cfg(test)]
+                        let commit_started = crate::write_phase::enabled().then(Instant::now);
                         let commit = if let Some(staged) = staged_restore {
                             commit_restore(tx, &self.engine, staged)
                         } else {
@@ -3593,7 +3615,10 @@ impl Session {
                                 }),
                             )
                         };
-                        crate::write_phase::add_commit(commit_started.elapsed());
+                        #[cfg(test)]
+                        if let Some(started) = commit_started {
+                            crate::write_phase::add_commit(started.elapsed());
+                        }
                         if let Err(error) = commit {
                             if error.fatal {
                                 self.engine.stop();

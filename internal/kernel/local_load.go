@@ -76,7 +76,7 @@ func (s *Session) ExecuteLocal(ctx context.Context, sql string, receive func(fun
 	go func() {
 		err := call(map[string]any{"op": "local_execute", "handle": s.handle, "stream": opened.Stream, "sql": sql}, &reply)
 		if err == nil {
-			err = s.drain(&reply)
+			err = s.drain(ctx, &reply)
 		}
 		done <- err
 	}()

@@ -96,10 +96,12 @@ fn memory_limit() -> usize {
 fn spill_limit() -> usize {
     #[cfg(test)]
     {
-        return MAX_SPILL_BYTES.min(TEST_SORT_SPILL_LIMIT.with(std::cell::Cell::get));
+        MAX_SPILL_BYTES.min(TEST_SORT_SPILL_LIMIT.with(std::cell::Cell::get))
     }
     #[cfg(not(test))]
-    MAX_SPILL_BYTES
+    {
+        MAX_SPILL_BYTES
+    }
 }
 
 fn temporary(error: impl std::fmt::Display) -> Error {

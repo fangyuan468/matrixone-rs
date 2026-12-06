@@ -304,3 +304,48 @@ func TestNativeRequestBudgetIsIndependentFromSQLText(t *testing.T) {
 		t.Fatalf("native request above 8 MiB was not rejected: %v", err)
 	}
 }
+
+func TestDrainStopsWhenContextCancelled(t *testing.T) {
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	ctx := context.Background()
+	if _, err := session.Execute(ctx, "CREATE TABLE t(id INT PRIMARY KEY, b VARCHAR)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Execute(ctx, "INSERT INTO t SELECT result, repeat('z', 60000) FROM generate_series(1, 200) g"); err != nil {
+		t.Fatal(err)
+	}
+
+	var first Reply
+	if err := call(map[string]any{
+		"op":     "execute",
+		"handle": session.handle,
+		"sql":    "SELECT id, b FROM t ORDER BY id",
+	}, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Cursor == 0 {
+		t.Fatalf("expected multi-frame cursor=1, got 0")
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := session.drain(cancelled, &first); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from drain, got %v", err)
+	}
+
+	// Resetting for a new request must clear the aborted continuation and remain usable.
+	got, err := session.Execute(ctx, "SELECT 1")
+	if err != nil || len(got.Rows) != 1 || string(got.Rows[0][0].Value) != "1" {
+		t.Fatalf("session broken after cancelled drain: %+v %v", got, err)
+	}
+}

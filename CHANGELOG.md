@@ -1,5 +1,14 @@
 # Changelog
 
+### 2026-12-06 — 审查细节修复与结果分帧去重复序列化
+
+- Fixed：`pin_autocommit_update` 为负数主键（含 `i64::MIN`）构造 `UnaryOp::Minus` 字面量，`row_lock_sql::bounds` 与 `simple_value` 同步识别带负号整型常量，避免负数主键回退到表级排他锁。
+- Fixed：Go `Session.drain` 在每次 `fetch` 前检查 `ctx.Err()`，取消时及时中止拉帧；`Request::ResetCancel` 清理残留续传状态。
+- Changed：`write_phase` 仅在 `#[cfg(test)]` 下编译并按 `enabled()` 门控采样时钟；`detach_continuation` 用单次扫描和 `split_off` 切分帧，消除按帧重复全量序列化；`bridge::frame_reply` 直接流式写 JSON 字节，避免中间 `serde_json::Value` 树；刷新 `README.md` 列存储概览并清理已合入的 `oltp-update-w4-generic` 工作树。
+- Fixed：按 ADR 0183 刷新 `TestVector64TextBinaryPrecisionAndOutputBudget`，验证跨行定长展开的 `VECF64(4096)` 结果不再被 8 MiB 合计拒绝，并修复 Rust 1.97 下的两处 Clippy 告警。
+- Validation：完整 `make check`（Python 3.12 下 `scripts/code_inventory.py` 与 106/106 脚本单元测试、`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo check -p mors-bridge --features restore-crash-test`、`cargo test --workspace --locked`、`make build`、`go test -race` 全部 Go 包、`go vet` 与 `./bin/mors version`）退出 0；新增 `pin_autocommit_update_handles_negative_and_min_primary_keys`、`non_point_autocommit_update_pins_negative_primary_keys`、`TestDrainStopsWhenContextCancelled` 及多帧 `detach_continuation` 断言均通过，`TestVector64TextBinaryPrecisionAndOutputBudget` 已对齐 ADR 0183 并通过。
+- Limitations：语句执行完成后的 `Reply` 仍整体在内存组装后再分帧，Go 端 `drain` 仍拼接完整 `reply.Rows`；真正流式减内存仍留待拉模式流式 ABI。本次分帧序列化去放大收益尚待 Linux 容器复测。
+
 ### 2026-12-06 — 排序工作集与结果单帧
 
 - Changed：8 MiB 只限制一次 native JSON 帧。无界 `ORDER BY` 用语句级 spill，内存 run 128 MiB，超出写排序 run，256 MiB 与聚合、JOIN 共用同一笔账。比较仍是 SQL 排序，不是等值键。结果按 `fetch` 续传，MySQL 编码不再按 8 MiB 合计拒绝。ABI 升到 15.0。见 [ADR 0183](docs/adr/0183-sort-workspace-and-result-frames.md)。

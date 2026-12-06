@@ -261,3 +261,69 @@ fn non_point_autocommit_update_locks_matched_row() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&path);
 }
+
+#[test]
+fn non_point_autocommit_update_pins_negative_primary_keys() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-oltp-update-neg-pk-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
+        .expect("open service");
+    let mut session = engine.session();
+    exec(&mut session, "SET lock_wait_timeout=2");
+    exec(
+        &mut session,
+        "CREATE TABLE sbtest (id BIGINT PRIMARY KEY, k INT, c INT, pad VARCHAR(16))",
+    );
+    exec(
+        &mut session,
+        &format!(
+            "INSERT INTO sbtest VALUES ({},0,-5,'p'),(-1,0,-1,'p')",
+            i64::MIN
+        ),
+    );
+    let barrier = Arc::new(Barrier::new(2));
+    let mut workers = Vec::new();
+    for (thread, c) in [(0, -5), (1, -1)] {
+        let engine = Arc::clone(&engine);
+        let barrier = Arc::clone(&barrier);
+        workers.push(std::thread::spawn(move || {
+            let mut session = engine.session();
+            exec(&mut session, "SET lock_wait_timeout=2");
+            barrier.wait();
+            exec(
+                &mut session,
+                &format!("UPDATE sbtest SET k = k + 1, pad = 't{thread}' WHERE c = {c}"),
+            );
+        }));
+    }
+    for worker in workers {
+        worker.join().expect("worker panicked");
+    }
+    let rows = session
+        .execute("SELECT id, k, pad FROM sbtest ORDER BY id", &[], false)
+        .expect("read updated rows");
+    assert_eq!(
+        rows.rows,
+        vec![
+            vec![
+                crate::types::Cell::Int(i64::MIN),
+                crate::types::Cell::Int(1),
+                crate::types::Cell::Text("t0".into()),
+            ],
+            vec![
+                crate::types::Cell::Int(-1),
+                crate::types::Cell::Int(1),
+                crate::types::Cell::Text("t1".into()),
+            ],
+        ]
+    );
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&path);
+}

@@ -2,7 +2,8 @@
 //! snapshots after conflict (lock_op.go and txn/client/operator.go, Apache-2.0).
 use super::*;
 use sqlparser::ast::{
-    AssignmentTarget, BinaryOperator, Expr, FromTable, Ident, SetExpr, Statement, Value,
+    AssignmentTarget, BinaryOperator, Expr, FromTable, Ident, SetExpr, Statement, UnaryOperator,
+    Value,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -519,6 +520,42 @@ fn simple_literal(expr: &Expr) -> bool {
     )
 }
 
+fn is_number_or_negated(expr: &Expr) -> bool {
+    match crate::bind::unparenthesized(expr) {
+        Expr::Value(Value::Number(_, _)) => true,
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => matches!(
+            crate::bind::unparenthesized(expr),
+            Expr::Value(Value::Number(_, _))
+        ),
+        _ => false,
+    }
+}
+
+fn signed_digits(expr: &Expr) -> Option<i64> {
+    match crate::bind::unparenthesized(expr) {
+        Expr::Value(Value::Number(number, _))
+            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            number.parse::<i64>().ok()
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => match crate::bind::unparenthesized(expr) {
+            Expr::Value(Value::Number(number, _))
+                if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                format!("-{number}").parse::<i64>().ok()
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 // Keep comparisons closed, including for < and >. This may serialize an
 // adjacent key but cannot omit a key affected by the SQL predicate.
 fn bounds(
@@ -546,16 +583,13 @@ fn bounds(
         crate::bind::unparenthesized(left),
         crate::bind::unparenthesized(right),
     ) {
-        (column @ Expr::Identifier(_), value @ Expr::Value(Value::Number(_, _))) => {
+        (column @ Expr::Identifier(_), value) if is_number_or_negated(value) => {
             (column, value, false)
         }
-        (value @ Expr::Value(Value::Number(_, _)), column @ Expr::Identifier(_)) => {
+        (value, column @ Expr::Identifier(_)) if is_number_or_negated(value) => {
             (column, value, true)
         }
         _ => return None,
-    };
-    let Expr::Value(Value::Number(number, _)) = value else {
-        unreachable!()
     };
     let equality = Expr::BinaryOp {
         left: Box::new(column.clone()),
@@ -568,12 +602,7 @@ fn bounds(
     if standalone && *op == BinaryOperator::Eq {
         return Some((id, id));
     }
-    if number.is_empty()
-        || !number.bytes().all(|b| b.is_ascii_digit())
-        || number.parse::<i64>().is_err()
-    {
-        return None;
-    }
+    signed_digits(value)?;
     match (op, reversed) {
         (BinaryOperator::Eq, _) => Some((id, id)),
         (BinaryOperator::Gt | BinaryOperator::GtEq, false)
@@ -613,6 +642,13 @@ fn simple_value(expr: &Expr) -> bool {
     match crate::bind::unparenthesized(expr) {
         Expr::Identifier(name) => !name.value.starts_with('@'),
         Expr::Value(Value::Number(..) | Value::SingleQuotedString(_) | Value::Null) => true,
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => matches!(
+            crate::bind::unparenthesized(expr),
+            Expr::Value(Value::Number(..))
+        ),
         _ => false,
     }
 }
@@ -808,14 +844,117 @@ pub(super) fn pin_autocommit_update(
     let Statement::Update { selection, .. } = statement.as_mut() else {
         return Ok(UpdatePin::Skip);
     };
+    let literal = if id < 0 {
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr: Box::new(Expr::Value(Value::Number(
+                id.unsigned_abs().to_string(),
+                false,
+            ))),
+        }
+    } else {
+        Expr::Value(Value::Number(id.to_string(), false))
+    };
     *selection = Some(Expr::BinaryOp {
         left: Box::new(Expr::BinaryOp {
             left: Box::new(Expr::Identifier(Ident::new(column))),
             op: BinaryOperator::Eq,
-            right: Box::new(Expr::Value(Value::Number(id.to_string(), false))),
+            right: Box::new(literal),
         }),
         op: BinaryOperator::And,
         right: Box::new(predicate),
     });
     Ok(UpdatePin::Pinned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_autocommit_update_handles_negative_and_min_primary_keys() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-row-lock-neg-pk-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
+            .expect("open service");
+        let mut session = engine.session();
+        session
+            .execute(
+                "CREATE TABLE t (id BIGINT PRIMARY KEY, k INT, c INT, pad VARCHAR(16))",
+                &[],
+                false,
+            )
+            .unwrap();
+        session
+            .execute(
+                &format!(
+                    "INSERT INTO t VALUES ({}, 0, -5, 'a'), (-1, 0, 7, 'b')",
+                    i64::MIN
+                ),
+                &[],
+                false,
+            )
+            .unwrap();
+
+        for (sql, expected_id) in [
+            ("UPDATE t SET pad = 'x' WHERE c = -5", i64::MIN),
+            ("UPDATE t SET pad = 'y' WHERE c = 7", -1),
+        ] {
+            let mut command = crate::sql::compile(sql, &[], false).unwrap();
+            assert_eq!(
+                pin_autocommit_update(&session, &mut command).unwrap(),
+                UpdatePin::Pinned
+            );
+            let crate::sql::Command::Update(statement, _, _, _) = &command else {
+                panic!("expected update");
+            };
+            let Statement::Update {
+                selection:
+                    Some(Expr::BinaryOp {
+                        left,
+                        op: BinaryOperator::And,
+                        ..
+                    }),
+                ..
+            } = statement.as_ref()
+            else {
+                panic!("expected pinned AND predicate");
+            };
+            let Expr::BinaryOp {
+                op: BinaryOperator::Eq,
+                right,
+                ..
+            } = left.as_ref()
+            else {
+                panic!("expected pk equality");
+            };
+            let Expr::UnaryOp {
+                op: UnaryOperator::Minus,
+                expr,
+            } = right.as_ref()
+            else {
+                panic!("expected UnaryOp::Minus for negative pk, got {right:?}");
+            };
+            assert!(matches!(
+                expr.as_ref(),
+                Expr::Value(Value::Number(digits, false)) if digits == &expected_id.unsigned_abs().to_string()
+            ));
+
+            let matched = candidate(&session, &command)
+                .unwrap()
+                .expect("pinned negative pk must classify as row candidate");
+            assert!(matched.shared_write);
+            assert!(matches!(matched.lock, row_locks::Lock::Row(_)));
+        }
+        drop(session);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&path);
+    }
 }
