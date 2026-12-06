@@ -1171,17 +1171,33 @@ impl<'a> ScanSource<'a> {
                         });
                     }
                     let values = &cached.as_ref().unwrap().values;
-                    for (row, &offset) in visible_offsets.iter().enumerate() {
-                        check_cancel(cancel)?;
-                        if selected.as_ref().is_some_and(|selection| !selection[row]) {
-                            batch.push_projected_value(col_idx, &crate::types::Cell::Null)?;
-                            continue;
-                        }
-                        let offset = offset as usize;
-                        match values {
-                            ColdValues::Fixed(col) => {
-                                let value = col.value(offset)?;
-                                if sel.is_some() {
+                    let trace_diag = self.diagnostic.is_some();
+                    match values {
+                        ColdValues::Fixed(col) => {
+                            let mut date_bytes = 0usize;
+                            if matches!(col, crate::batch::CompactFixedColumn::Date(..)) {
+                                for (row, &offset) in visible_offsets.iter().enumerate() {
+                                    if selected.as_ref().is_some_and(|s| !s[row]) {
+                                        continue;
+                                    }
+                                    if let crate::batch::BatchValue::Date(text) =
+                                        col.value(offset as usize)?
+                                    {
+                                        date_bytes = date_bytes.saturating_add(text.len());
+                                    }
+                                }
+                                if date_bytes > 0 {
+                                    reserve_payload(date_bytes)?;
+                                }
+                            }
+                            for (row, &offset) in visible_offsets.iter().enumerate() {
+                                if selected.as_ref().is_some_and(|selection| !selection[row]) {
+                                    batch
+                                        .push_projected_value(col_idx, &crate::types::Cell::Null)?;
+                                    continue;
+                                }
+                                let value = col.value(offset as usize)?;
+                                if trace_diag && sel.is_some() {
                                     self.diagnostic_update(|c| {
                                         c.logical_projection_bytes =
                                             c.logical_projection_bytes.saturating_add(
@@ -1210,14 +1226,30 @@ impl<'a> ScanSource<'a> {
                                             c.decoded_cache_value_bytes.saturating_add(bytes as u64)
                                     });
                                 }
-                                if let crate::batch::BatchValue::Date(text) = value {
-                                    reserve_payload(text.len())?;
-                                }
                                 batch.push_projected_fixed(col_idx, value)?;
                             }
-                            ColdValues::Text(col) => {
-                                let value = col.get(offset)?;
-                                if sel.is_some() {
+                        }
+                        ColdValues::Text(col) => {
+                            let mut col_bytes = 0usize;
+                            for (row, &offset) in visible_offsets.iter().enumerate() {
+                                if selected.as_ref().is_some_and(|selection| !selection[row]) {
+                                    continue;
+                                }
+                                if let Some(s) = col.get(offset as usize)? {
+                                    col_bytes = col_bytes.saturating_add(s.len());
+                                }
+                            }
+                            if col_bytes > 0 {
+                                reserve_payload(col_bytes)?;
+                            }
+                            for (row, &offset) in visible_offsets.iter().enumerate() {
+                                if selected.as_ref().is_some_and(|selection| !selection[row]) {
+                                    batch
+                                        .push_projected_value(col_idx, &crate::types::Cell::Null)?;
+                                    continue;
+                                }
+                                let value = col.get(offset as usize)?;
+                                if trace_diag && sel.is_some() {
                                     self.diagnostic_update(|c| {
                                         c.logical_projection_bytes = c
                                             .logical_projection_bytes
@@ -1231,14 +1263,33 @@ impl<'a> ScanSource<'a> {
                                             .saturating_add(value.map_or(0, str::len) as u64)
                                     });
                                 }
-                                reserve_payload(value.map_or(0, str::len))?;
                                 batch.push_projected_text(col_idx, value)?;
                             }
-                            ColdValues::Cells(col) => {
+                        }
+                        ColdValues::Cells(col) => {
+                            let mut col_bytes = 0usize;
+                            for (row, &offset) in visible_offsets.iter().enumerate() {
+                                if selected.as_ref().is_some_and(|selection| !selection[row]) {
+                                    continue;
+                                }
                                 let cell = col
-                                    .get(offset)
+                                    .get(offset as usize)
                                     .ok_or_else(|| corrupt("column offset out of bounds"))?;
-                                if sel.is_some() {
+                                col_bytes = col_bytes.saturating_add(cell_payload(cell)?);
+                            }
+                            if col_bytes > 0 {
+                                reserve_payload(col_bytes)?;
+                            }
+                            for (row, &offset) in visible_offsets.iter().enumerate() {
+                                if selected.as_ref().is_some_and(|selection| !selection[row]) {
+                                    batch
+                                        .push_projected_value(col_idx, &crate::types::Cell::Null)?;
+                                    continue;
+                                }
+                                let cell = col
+                                    .get(offset as usize)
+                                    .ok_or_else(|| corrupt("column offset out of bounds"))?;
+                                if trace_diag && sel.is_some() {
                                     self.diagnostic_update(|c| {
                                         c.logical_projection_bytes =
                                             c.logical_projection_bytes.saturating_add(
@@ -1275,8 +1326,6 @@ impl<'a> ScanSource<'a> {
                                             c.decoded_cache_value_bytes.saturating_add(bytes as u64)
                                     });
                                 }
-                                let size = cell_payload(cell)?;
-                                reserve_payload(size)?;
                                 batch.push_projected_value(col_idx, cell)?;
                             }
                         }

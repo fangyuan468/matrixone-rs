@@ -1,5 +1,20 @@
 # Changelog
 
+### 2026-12-07 — S2C 相关子查询去关联、`HashSemi`/`HashAnti`、`MORS_EXEC_ENGINE` 默认 `Auto` 与热路径批处理优化
+
+- Added / Changed：
+  - **相关子查询去关联与 `HashSemi` / `HashAnti` 物理算子**（[compile.rs](crates/kernel/src/execute/compile.rs)、[physical.rs](crates/kernel/src/execute/physical.rs)、[join.rs](crates/kernel/src/execute/join.rs)）：
+    - 在 `CompactHashTable` 新增无载荷去重构建与探测（`build_dedup`、`contains_probe_row`、`KeyLayout::probe_key_value`），并在 `HashJoinOp` 接入 `JoinType::Semi` 与 `JoinType::Anti`（含基于 `residual_schema` 的非等值残余条件与先探测侧 32 路分片外排，以及向子查询内表 `ScanOp` 下推 `probe_runtime_targets`）；
+    - 为 `SharedCompile` 增加全局递增 `scan_id`（防止外层、派生表与相关子查询之间探测目标编号冲突），支持相关 `EXISTS` / `NOT EXISTS`（含非等值残余谓词，覆盖 TPC-H Q4/Q21/Q22）与相关标量聚合子查询（`MIN`/`MAX`/`SUM`/`AVG` 及严格比例算术包装，拒绝 `COUNT`/`COUNT(*)`/`COALESCE`/`CASE` 以规避 COUNT 语义差异，覆盖 Q2/Q17/Q20）去关联为 `HashSemi` / `HashAnti` / `HashAggregate + HashLeftJoin`；
+  - **`MORS_EXEC_ENGINE` 默认切换为 `Auto` 与热路径批处理优化**（[route.rs](crates/kernel/src/execute/route.rs)、[physical.rs](crates/kernel/src/execute/physical.rs)、[expression.rs](crates/kernel/src/execute/expression.rs)、[aggregate.rs](crates/kernel/src/execute/aggregate.rs)、[read.rs](crates/kernel/src/storage/column_engine/read.rs)）：
+    - 未设置 `MORS_EXEC_ENGINE` 时默认启用 `Mode::Auto`（仍支持显式 `MORS_EXEC_ENGINE=legacy` 瞬时回退）；单句预算上调至 `640 MiB`（`JOIN_SPILL_THRESHOLD_BYTES = 224 MiB`、`AGG_SPILL_THRESHOLD_BYTES = 360 MiB`、共享上限 `CANDIDATE_BUDGET = 1280 MiB`）；
+    - 将 `AggTable` 扁平化为连续紧凑数组（`GroupEntry { hash, next }` + 扁平 `atoms` / `cells` / `states` 与单一 `rows_ticket`），移除每行堆分配（`HashJoinOp::emit_unmatched_row` / `probe_chunk_into` 改用零分配 `ChunkGather::push_row_with`）、将每行取消检查/载荷预留迁至每批每列边界、`DecimalSum` 与 `FastRowValue` 增加定长 38 位十进制快速路径，并将 `ScanOp::execute` 的双块步锁栅栏改为共享块池 + `sync_channel(16)` 连续流水线。
+- Validation：
+  - 新增 `s2c_correlated_subquery_semi_anti_agg_parity`（校验内存态与 `64 B` 强制外排与 `legacy` 一致性、`parent_budget.used() == 0` 零泄漏及 `COUNT(*)` 安全回落）；`cargo test -p mors-kernel --lib execute::` 93/93 通过；
+  - Linux ARM64 2C4G Docker（默认未设置 `MORS_EXEC_ENGINE` 即 `Auto`、`MORS_PARALLEL_WORKERS=2`）完整 TPC-H SF1 验证：**22/22 全部通过 golden 校验且无误差，总墙钟 `18.010 s`（全部 22 条均在物理执行树下完成；Q1 `1.552s`、Q18 `1.973s`（触发 32 路外排 `47,264,031 B`、`query_peak=660,903,602 B`）其余 20 条在 `0.123s–1.537s` 间），容器末态内存 `256.7 MiB / 4 GiB`**；
+  - 通过严格 Clippy、`make inventory` 与全量 `make check`（详见提交记录）。
+- Limitations：`RIGHT`/`FULL OUTER JOIN`、窗口函数与 `SELECT DISTINCT` 外部溢写留待后续 S3B/总验收切片处理；`plan` 内偶发持有的中间预留字节（如 Q10/单次 `380000 B`）随 `select_general` 返回释放，下一查询 `parent_used = 0`。
+
 ### 2026-12-07 — S3A OLTP 索引更新、60s 稳态点查抗衰减与 `MORS_PAIRED_WAL` 实证评估
 
 - Added / Changed：

@@ -6359,6 +6359,7 @@ mod semi_anti_tests {
 
     #[test]
     fn compact_semi_anti_cold_column_scan_and_scalar_equivalence() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
         use crate::kv::{Database, ReadableDatabase};
         use crate::storage::{

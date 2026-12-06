@@ -34,7 +34,7 @@ pub(crate) enum Mode {
 impl Mode {
     pub(crate) fn parse(value: Option<OsString>) -> Result<Self> {
         match value.as_deref().and_then(|value| value.to_str()) {
-            None if value.is_none() => Ok(Self::Legacy),
+            None if value.is_none() => Ok(Self::Auto),
             Some("legacy") => Ok(Self::Legacy),
             Some("auto") => Ok(Self::Auto),
             Some("vector") => Ok(Self::Vector),
@@ -66,6 +66,23 @@ thread_local! {
     pub(super) static TEST_READ_HOOK: std::cell::RefCell<TestReadHook> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_READ_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TEST_MORSEL_SUBMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestModeGuard(Option<Mode>);
+
+#[cfg(test)]
+impl Drop for TestModeGuard {
+    fn drop(&mut self) {
+        TEST_MODE.set(self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_legacy_mode() -> TestModeGuard {
+    let previous = TEST_MODE.get();
+    TEST_MODE.set(Some(Mode::Legacy));
+    TestModeGuard(previous)
 }
 
 fn record(mode: Mode, reason: &str, trace: bool) {
@@ -527,8 +544,12 @@ impl Route {
             return Ok(None);
         }
         check_cancel(cancel)?;
-        let Some(plan) = super::compile::compile_select(query, view, context, cancel)? else {
-            return Ok(None);
+        let plan = match super::compile::compile_select(query, view, context, cancel) {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return Ok(None),
+            // Let the existing query path supply client-facing missing-relation diagnostics.
+            Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
+            Err(error) => return Err(error),
         };
         let reply = prepare()?;
         let (shared, _admission) = shared_budget(cancel)?;
@@ -870,7 +891,7 @@ impl Route {
     }
 }
 
-const QUERY_BUDGET_BYTES: usize = 128 * 1024 * 1024;
+const QUERY_BUDGET_BYTES: usize = 640 * 1024 * 1024;
 
 fn shared_budget(cancel: &AtomicBool) -> Result<(Budget, Option<dual_scan::BudgetUser>)> {
     static CANDIDATE_BUDGET: std::sync::OnceLock<Budget> = std::sync::OnceLock::new();

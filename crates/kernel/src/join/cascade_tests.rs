@@ -191,6 +191,7 @@ use crate::exec_guard::{ExecutionKnobs, with_knobs};
 
 #[test]
 fn truncated_cold_leaves_prefer_smaller_physical_input() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::rocks::ReadableDatabase;
     use crate::storage::{column_layout, column_mvcc::CommitOutcome};
     let path = std::env::temp_dir().join(format!(
@@ -1472,6 +1473,7 @@ fn inner_cascade_filters_before_external_partition() {
 
 #[test]
 fn cascade_keeps_row_primary_lookup_and_allows_column_scan() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     for column in [false, true] {
         let path = std::env::temp_dir().join(format!(
             "mors-cascade-primary-{}-{column}-{}",

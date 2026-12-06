@@ -341,6 +341,7 @@ fn vectorized_scan_and_group_aggregate_guard() {
 // Layer 2: Column engine block pruning and column projection.
 #[test]
 fn column_engine_block_pruning_and_projection_guard() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     let dir = TempDirGuard::new("col-prune");
     let engine = Engine::open_column_candidate(&dir.path).unwrap();
     let mut session = engine.session();

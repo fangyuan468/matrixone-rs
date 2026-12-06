@@ -2043,6 +2043,7 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
 
 #[test]
 fn column_sql_reads_sealed_sql_rows_after_reopen() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2192,6 +2193,7 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
 
 #[test]
 fn column_batch_prunes_sealed_blocks_but_keeps_hot_and_private_rows() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2581,6 +2583,7 @@ fn column_sql_composite_primary_lookup_mutations_and_reopen() {
 
 #[test]
 fn column_sql_join_uses_batch_probe() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3203,6 +3206,7 @@ fn column_sql_unknown_commit_stops_and_identifies_transaction() {
 
 #[test]
 fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::storage::column_format::overlay_key;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target-r7/sql-test-dbs")
@@ -5177,6 +5181,7 @@ fn round14_trace() -> (Vec<u64>, usize) {
 
 #[test]
 fn column_round14_sql_pruning_and_error_semantics() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     let path = std::env::temp_dir().join(format!(
         "mors-r14-prune-{}-{:?}",
         std::process::id(),

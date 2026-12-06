@@ -111,6 +111,19 @@ impl DecimalSum {
         if value.is_null() {
             return Ok(());
         }
+        if self.scratch_checked
+            && self.value == Cell::Null
+            && let Some(target_scale) = self.fixed_scale
+            && let BatchValue::Decimal(d) = value
+            && d.scale == target_scale
+            && let Some(next) = self.fixed_acc.unwrap_or(0).checked_add(d.coefficient)
+            && next
+                .checked_abs()
+                .is_some_and(|abs| abs <= MAX_DECIMAL128_COEF)
+        {
+            self.fixed_acc = Some(next);
+            return Ok(());
+        }
         let text_len = |s: &str| -> Result<usize> {
             // Unbounded exponents can make the exact owner's temporary
             // allocation far larger than the text. Such inputs need a

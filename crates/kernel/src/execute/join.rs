@@ -65,6 +65,14 @@ impl KeyLayout {
     ) -> Result<Option<i128>> {
         self.int_value(chunk, row, &self.0[part_index], true)
     }
+    pub(super) fn probe_key_value(
+        &self,
+        chunk: &DataChunk,
+        row: usize,
+        part_index: usize,
+    ) -> Result<Option<i128>> {
+        self.int_value(chunk, row, &self.0[part_index], false)
+    }
     pub(super) fn bind(parts: &[(SlotId, Kind, SlotId, Kind)]) -> Result<Self> {
         if parts.is_empty() {
             return Err(bad("join needs at least one key"));
@@ -431,10 +439,30 @@ impl<'a> CompactHashTable<'a> {
         payload: &[u8],
         cancel: &AtomicBool,
     ) -> Result<()> {
+        self.insert_raw_row_mode(keys, payload, false, cancel)
+    }
+    pub(super) fn insert_raw_row_dedup(
+        &mut self,
+        keys: &[u8],
+        payload: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        self.insert_raw_row_mode(keys, payload, true, cancel)
+    }
+    fn insert_raw_row_mode(
+        &mut self,
+        keys: &[u8],
+        payload: &[u8],
+        dedup: bool,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         if self.state != BuildState::Building {
             return Err(bad("join build is not open"));
         }
         let hash = self.hash_encoded(keys);
+        if dedup && self.bucket_contains_encoded(hash, keys, cancel)? {
+            return Ok(());
+        }
 
         let prev_state = self.state;
         self.state = BuildState::Failed;
@@ -506,12 +534,18 @@ impl<'a> CompactHashTable<'a> {
         h.finish()
     }
     pub(super) fn build(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
+        self.build_mode(chunk, false, cancel)
+    }
+    pub(super) fn build_dedup(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
+        self.build_mode(chunk, true, cancel)
+    }
+    fn build_mode(&mut self, chunk: &DataChunk, dedup: bool, cancel: &AtomicBool) -> Result<()> {
         if self.state != BuildState::Building {
             return Err(bad("join build is not open"));
         }
         // A partially applied batch must not become probeable after an error.
         self.state = BuildState::Failed;
-        self.build_inner(chunk, cancel)?;
+        self.build_inner(chunk, dedup, cancel)?;
         self.state = BuildState::Building;
         Ok(())
     }
@@ -522,13 +556,13 @@ impl<'a> CompactHashTable<'a> {
         self.state = BuildState::Ready;
         Ok(())
     }
-    fn build_inner(&mut self, chunk: &DataChunk, cancel: &AtomicBool) -> Result<()> {
+    fn build_inner(&mut self, chunk: &DataChunk, dedup: bool, cancel: &AtomicBool) -> Result<()> {
         if !chunk.budget().same_as(&self.budget) {
             return Err(bad("join budget mismatch"));
         }
         let mut key_buf = Vec::new();
+        check_cancel(cancel)?;
         for row in 0..chunk.selected().len() {
-            check_cancel(cancel)?;
             if !self
                 .layout
                 .encode_row_into(chunk, row, true, &mut key_buf)?
@@ -536,6 +570,9 @@ impl<'a> CompactHashTable<'a> {
                 continue;
             }
             let hash = self.hash_encoded(&key_buf);
+            if dedup && self.bucket_contains_encoded(hash, &key_buf, cancel)? {
+                continue;
+            }
             let mut payload_size = 0usize;
             for slot in self.projected {
                 payload_size = payload_size
@@ -558,6 +595,42 @@ impl<'a> CompactHashTable<'a> {
             )?;
         }
         check_cancel(cancel)
+    }
+    fn bucket_contains_encoded(
+        &self,
+        hash: u64,
+        key_bytes: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        check_cancel(cancel)?;
+        if self.buckets.data.is_empty() {
+            return Ok(false);
+        }
+        let mut cursor = self.buckets.data[hash as usize % self.buckets.data.len()];
+        while cursor != NONE {
+            let index = cursor as usize;
+            let entry = self.entries.data[index];
+            let (key_start, key_end) = self.key_range(index);
+            if entry.hash == hash && &self.keys.data[key_start..key_end] == key_bytes {
+                return Ok(true);
+            }
+            cursor = entry.next;
+        }
+        Ok(false)
+    }
+    pub(super) fn contains_probe_row(
+        &self,
+        chunk: &DataChunk,
+        row: usize,
+        key_buf: &mut Vec<u8>,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        self.ready()?;
+        if !self.layout.encode_row_into(chunk, row, false, key_buf)? {
+            return Ok(false);
+        }
+        let hash = self.hash_encoded(key_buf);
+        self.bucket_contains_encoded(hash, key_buf, cancel)
     }
     fn insert_encoded_entry(
         &mut self,
@@ -685,7 +758,6 @@ impl<'a> CompactHashTable<'a> {
         let mut matched_any = false;
         let mut cursor = self.buckets.data[hash as usize % self.buckets.data.len()];
         while cursor != NONE {
-            check_cancel(cancel)?;
             let index = cursor as usize;
             let entry = self.entries.data[index];
             let (key_start, key_end) = self.key_range(index);
@@ -976,8 +1048,8 @@ impl Probe<'_> {
             return Err(bad("join budget mismatch"));
         }
         let mut probe_key = Vec::new();
+        check_cancel(cancel)?;
         for row in 0..self.input.selected().len() {
-            check_cancel(cancel)?;
             if !table
                 .layout
                 .encode_row_into(self.input, row, false, &mut probe_key)?

@@ -11,6 +11,7 @@ fn w4_p1f2_r2_group_retry_edge() {
         ])
         .env_remove("MORS_BATCH_TELEMETRY")
         .env("MORS_JOIN_EVENTS", "1")
+        .env("MORS_EXEC_ENGINE", "legacy")
         .join_test_output()
         .unwrap();
     assert!(
@@ -153,6 +154,7 @@ fn w4_p1f2_derived_batch_to_row_retry_edge() {
         .env_remove("MORS_BATCH_TELEMETRY")
         .env_remove("MORS_JOIN_DIAG")
         .env("MORS_JOIN_EVENTS", "1")
+        .env("MORS_EXEC_ENGINE", "legacy")
         .join_test_output()
         .unwrap();
     assert!(
@@ -233,6 +235,7 @@ fn w4_p1f2_sql_failure_events_keep_errors_and_cleanup() {
             .env_remove("MORS_BATCH_TELEMETRY")
             .env_remove("MORS_JOIN_DIAG")
             .env("MORS_JOIN_EVENTS", "1")
+            .env("MORS_EXEC_ENGINE", "legacy")
             .env("TMPDIR", &temp)
             .join_test_output()
             .unwrap();
@@ -282,6 +285,7 @@ fn w4_p1f2_column_probe_reports_scanner_deliveries() {
         .env_remove("MORS_BATCH_TELEMETRY")
         .env_remove("MORS_JOIN_DIAG")
         .env("MORS_JOIN_EVENTS", "1")
+        .env("MORS_EXEC_ENGINE", "legacy")
         .join_test_output()
         .unwrap();
     assert!(
@@ -471,6 +475,7 @@ fn text_probe_fixture() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
 
 #[test]
 fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
     let (engine, path) = text_probe_fixture();
     let mut session = engine.session();
@@ -713,6 +718,7 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
 
 #[test]
 fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
     let (engine, path) = text_probe_fixture();
     let mut session = engine.session();
@@ -778,6 +784,7 @@ fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
 
 #[test]
 fn authoritative_text_probe_cancel_after_batch_returns_1317() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     let (engine, path) = text_probe_fixture();
     let mut session = engine.session();
     TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
@@ -799,6 +806,7 @@ fn authoritative_text_probe_cancel_after_batch_returns_1317() {
 
 #[test]
 fn authoritative_single_hot_batch_cancel_and_limit() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     let path = std::env::temp_dir().join(format!(
         "mors-hot-cancel-{}-{}",
         std::process::id(),
@@ -894,6 +902,7 @@ fn authoritative_hot_limit_precedes_later_read_failure() {
 
 #[test]
 fn authoritative_wide_pair_respects_join_workspace() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
     let (engine, path) = text_probe_fixture();
     let mut session = engine.session();
@@ -2571,6 +2580,7 @@ fn w4_p1f2_r3_final_batch_callback_result() {
         ])
         .env("MORS_P1F2_R3_CALLBACK_CHILD", "1")
         .env("MORS_JOIN_EVENTS", "1")
+        .env("MORS_EXEC_ENGINE", "legacy")
         .join_test_output()
         .unwrap();
     assert!(

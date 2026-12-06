@@ -964,6 +964,7 @@ fn q15_parallel_attempt_and_fallback() {
 
 #[test]
 fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::engine::Engine;
     use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
     use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
@@ -2480,6 +2481,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
 
 #[test]
 fn sql_aggregate_pushes_safe_filter_into_cold_scan() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::engine::Engine;
     use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
     use crate::storage::View;
@@ -2695,6 +2697,7 @@ fn sql_aggregate_pushes_safe_filter_into_cold_scan() {
 
 #[test]
 fn sealed_sql_scan_and_composite_three_table_join() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::engine::Engine;
     use crate::kv::{Database, ReadableDatabase};
     use crate::storage::column_layout::{SealBudget, try_auto_seal_table};

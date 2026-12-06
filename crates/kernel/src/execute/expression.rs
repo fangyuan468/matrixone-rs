@@ -522,7 +522,10 @@ impl BoundExpr {
             }
             if let (Some(ld), Some(rd)) = (a.as_fixed_decimal(), b.as_fixed_decimal())
                 && let Some(out) = crate::decimal::fixed_compiled_arithmetic(op, ld, rd, plan)
-                && out.formatted_len().is_some_and(|n| n <= 128)
+                && ((out.scale <= 38
+                    && out.coefficient.unsigned_abs()
+                        <= 99_999_999_999_999_999_999_999_999_999_999_999_999u128)
+                    || out.formatted_len().is_some_and(|n| n <= 128))
             {
                 return Ok(FastRowValue::Decimal(out));
             }

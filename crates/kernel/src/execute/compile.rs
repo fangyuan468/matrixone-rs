@@ -32,16 +32,27 @@ use crate::{
 
 const SCALAR_PLACEHOLDER_PREFIX: &str = "__mors_scalar_";
 const INSUB_PLACEHOLDER_PREFIX: &str = "__mors_insub_";
+const CORR_PLACEHOLDER_PREFIX: &str = "__mors_corr_";
+const OUTER_SLOT_PREFIX: &str = "__mors_outer_";
 
 struct SharedCompile {
     derived_counts: Vec<(Query, usize)>,
     spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,
+    next_scan_id: usize,
 }
 
 impl SharedCompile {
+    fn alloc_scan_id(&mut self) -> usize {
+        let id = self.next_scan_id;
+        self.next_scan_id += 1;
+        id
+    }
+
     fn count_in_expr(&mut self, expr: &Expr) {
         match crate::bind::unparenthesized(expr) {
-            Expr::Subquery(q) | Expr::InSubquery { subquery: q, .. } => {
+            Expr::Subquery(q)
+            | Expr::InSubquery { subquery: q, .. }
+            | Expr::Exists { subquery: q, .. } => {
                 self.count_in_query(q);
             }
             Expr::UnaryOp { expr, .. }
@@ -172,6 +183,13 @@ fn slot_index(expr: &Expr) -> Option<usize> {
     id.value.strip_prefix("__mors_join_")?.parse().ok()
 }
 
+fn outer_slot_index(expr: &Expr) -> Option<usize> {
+    let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    id.value.strip_prefix(OUTER_SLOT_PREFIX)?.parse().ok()
+}
+
 fn placeholder_index(expr: &Expr, prefix: &str) -> Option<usize> {
     let Expr::Value(Value::Placeholder(tag)) = crate::bind::unparenthesized(expr) else {
         return None;
@@ -287,8 +305,11 @@ fn cell_to_ast(cell: &Cell) -> Option<Expr> {
                 Expr::Value(Value::Number(v.to_string(), false))
             }
         }
-        Cell::UInt(v) => Expr::Value(Value::Number(v.to_string(), false)),
+        Cell::UInt(_) | Cell::Float(_) => return None,
         Cell::Decimal(s) => {
+            if !s.contains('.') {
+                return None;
+            }
             if let Some(rest) = s.strip_prefix('-') {
                 Expr::UnaryOp {
                     op: UnaryOperator::Minus,
@@ -296,19 +317,6 @@ fn cell_to_ast(cell: &Cell) -> Option<Expr> {
                 }
             } else {
                 Expr::Value(Value::Number(s.clone(), false))
-            }
-        }
-        Cell::Float(v) => {
-            if !v.is_finite() {
-                return None;
-            }
-            if *v < 0.0 {
-                Expr::UnaryOp {
-                    op: UnaryOperator::Minus,
-                    expr: Box::new(Expr::Value(Value::Number(v.abs().to_string(), false))),
-                }
-            } else {
-                Expr::Value(Value::Number(v.to_string(), false))
             }
         }
         Cell::Text(s) => Expr::Value(Value::SingleQuotedString(s.clone())),
@@ -348,11 +356,14 @@ fn fold_constant_ast(expr: &mut Expr, context: EvalContext<'_>) {
     }
     if !expr_has_column_or_subquery(expr)
         && !contains_aggregate(expr)
-        && crate::bind::validate_expr_in(expr, None, context)
-            .ok()
-            .is_some_and(|k| supported_column_kind(&k))
+        && let Ok(kind) = crate::bind::validate_expr_in(expr, None, context)
+        && supported_column_kind(&kind)
         && let Ok(cell) = crate::expr::eval(expr, None, &[], context)
         && let Some(lit) = cell_to_ast(&cell)
+        && crate::bind::validate_expr_in(&lit, None, context)
+            .ok()
+            .as_ref()
+            == Some(&kind)
     {
         *expr = lit;
         return;
@@ -647,6 +658,14 @@ fn is_aggregate_name(name: &str) -> bool {
 }
 
 fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
+    collect_slots_with(expr, out, None)
+}
+
+fn collect_slots_with(
+    expr: &Expr,
+    out: &mut BTreeSet<usize>,
+    mut outer_out: Option<&mut BTreeSet<usize>>,
+) -> bool {
     if placeholder_index(expr, SCALAR_PLACEHOLDER_PREFIX).is_some()
         || placeholder_index(expr, INSUB_PLACEHOLDER_PREFIX).is_some()
     {
@@ -658,7 +677,9 @@ fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
         }
         return args.iter().all(|arg| match arg {
             FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => true,
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => collect_slots(e, out),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {
+                collect_slots_with(e, out, outer_out.as_deref_mut())
+            }
             _ => false,
         });
     }
@@ -671,29 +692,47 @@ fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
             {
                 out.insert(index);
                 true
+            } else if let Some(outer_set) = outer_out.as_deref_mut()
+                && let Some(index) = id
+                    .value
+                    .strip_prefix(OUTER_SLOT_PREFIX)
+                    .and_then(|s| s.parse::<usize>().ok())
+            {
+                outer_set.insert(index);
+                true
             } else {
                 false
             }
         }
         Expr::Value(_) | Expr::TypedString { .. } => true,
         Expr::Interval(interval) => !expr_has_column_or_subquery(&interval.value),
-        Expr::UnaryOp { expr, .. } => collect_slots(expr, out),
-        Expr::BinaryOp { left, right, .. } => collect_slots(left, out) && collect_slots(right, out),
+        Expr::UnaryOp { expr, .. } => collect_slots_with(expr, out, outer_out),
+        Expr::BinaryOp { left, right, .. } => {
+            collect_slots_with(left, out, outer_out.as_deref_mut())
+                && collect_slots_with(right, out, outer_out)
+        }
         Expr::Between {
             expr, low, high, ..
-        } => collect_slots(expr, out) && collect_slots(low, out) && collect_slots(high, out),
+        } => {
+            collect_slots_with(expr, out, outer_out.as_deref_mut())
+                && collect_slots_with(low, out, outer_out.as_deref_mut())
+                && collect_slots_with(high, out, outer_out)
+        }
         Expr::IsNull(expr) | Expr::IsNotNull(expr) | Expr::Extract { expr, .. } => {
-            collect_slots(expr, out)
+            collect_slots_with(expr, out, outer_out)
         }
         Expr::Like { expr, pattern, .. } => {
-            collect_slots(expr, out)
+            collect_slots_with(expr, out, outer_out)
                 && matches!(
                     crate::bind::unparenthesized(pattern),
                     Expr::Value(Value::SingleQuotedString(_))
                 )
         }
         Expr::InList { expr, list, .. } => {
-            collect_slots(expr, out) && list.iter().all(|e| collect_slots(e, out))
+            collect_slots_with(expr, out, outer_out.as_deref_mut())
+                && list
+                    .iter()
+                    .all(|e| collect_slots_with(e, out, outer_out.as_deref_mut()))
         }
         Expr::Substring {
             expr,
@@ -701,13 +740,13 @@ fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
             substring_for,
             ..
         } => {
-            collect_slots(expr, out)
+            collect_slots_with(expr, out, outer_out.as_deref_mut())
                 && substring_from
                     .as_deref()
-                    .is_some_and(|e| collect_slots(e, out))
+                    .is_some_and(|e| collect_slots_with(e, out, outer_out.as_deref_mut()))
                 && substring_for
                     .as_deref()
-                    .is_none_or(|e| collect_slots(e, out))
+                    .is_none_or(|e| collect_slots_with(e, out, outer_out))
         }
         Expr::Case {
             operand,
@@ -715,10 +754,18 @@ fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
             results,
             else_result,
         } => {
-            operand.as_deref().is_none_or(|e| collect_slots(e, out))
-                && conditions.iter().all(|c| collect_slots(c, out))
-                && results.iter().all(|r| collect_slots(r, out))
-                && else_result.as_deref().is_none_or(|e| collect_slots(e, out))
+            operand
+                .as_deref()
+                .is_none_or(|e| collect_slots_with(e, out, outer_out.as_deref_mut()))
+                && conditions
+                    .iter()
+                    .all(|c| collect_slots_with(c, out, outer_out.as_deref_mut()))
+                && results
+                    .iter()
+                    .all(|r| collect_slots_with(r, out, outer_out.as_deref_mut()))
+                && else_result
+                    .as_deref()
+                    .is_none_or(|e| collect_slots_with(e, out, outer_out))
         }
         _ => false,
     }
@@ -2536,6 +2583,28 @@ fn parse_select_inputs<'a>(
     }))
 }
 
+struct CorrelatedEdge {
+    inner_global: usize,
+    outer_global: usize,
+}
+
+struct CorrelatedJoinSpec {
+    join_type: JoinType,
+    build_op: PhysicalOp,
+    inner_globals: Vec<usize>,
+    inner_info: Vec<(usize, usize, Kind)>,
+    corr_edges: Vec<CorrelatedEdge>,
+    corr_residuals: Vec<Expr>,
+    req_outer_mask: u16,
+    req_outer_globals: BTreeSet<usize>,
+    syn_global: usize,
+}
+
+enum CorrelatedSubqueryMode {
+    Exists(bool),
+    ScalarAgg,
+}
+
 struct BoundClauses {
     all_exprs: Vec<Expr>,
     where_range: std::ops::Range<usize>,
@@ -2548,6 +2617,7 @@ struct BoundClauses {
     order_specs: Vec<(bool, Option<bool>)>,
     ranges: Vec<std::ops::Range<usize>>,
     global_info: Vec<(usize, usize, Kind)>,
+    corr_joins: Vec<CorrelatedJoinSpec>,
 }
 
 fn select_item_name(item: &SelectItem, index: usize) -> String {
@@ -2562,6 +2632,1098 @@ fn select_item_name(item: &SelectItem, index: usize) -> String {
             other => other.to_string(),
         },
         _ => format!("_c{index}"),
+    }
+}
+
+enum ScopeLookup {
+    Found(usize),
+    AmbiguousOrMissingInScope,
+    NotFound,
+}
+
+fn resolve_in_scope(
+    qual: Option<&Ident>,
+    col: &Ident,
+    inputs: &[ParsedSource],
+    ranges: &[std::ops::Range<usize>],
+) -> ScopeLookup {
+    if let Some(q) = qual {
+        let mut saw_alias = false;
+        let mut found = None;
+        for (idx, (src, range)) in inputs.iter().zip(ranges).enumerate() {
+            if !crate::schema::name_eq(&src.alias, &q.value) {
+                continue;
+            }
+            saw_alias = true;
+            if let Ok(col_idx) = crate::schema::field_index(&src.schema, &col.value) {
+                if found.is_some() {
+                    return ScopeLookup::AmbiguousOrMissingInScope;
+                }
+                found = Some((idx, range.start + col_idx));
+            }
+        }
+        return match (saw_alias, found) {
+            (_, Some((_, g))) => ScopeLookup::Found(g),
+            (true, None) => ScopeLookup::AmbiguousOrMissingInScope,
+            (false, None) => ScopeLookup::NotFound,
+        };
+    }
+
+    let mut found = None;
+    for (src, range) in inputs.iter().zip(ranges) {
+        if let Ok(col_idx) = crate::schema::field_index(&src.schema, &col.value) {
+            if found.is_some() {
+                return ScopeLookup::AmbiguousOrMissingInScope;
+            }
+            found = Some(range.start + col_idx);
+        }
+    }
+    found.map_or(ScopeLookup::NotFound, ScopeLookup::Found)
+}
+
+fn bind_correlated_expr(
+    expr: &mut Expr,
+    inner_inputs: &[ParsedSource],
+    inner_ranges: &[std::ops::Range<usize>],
+    outer_inputs: &[ParsedSource],
+    outer_ranges: &[std::ops::Range<usize>],
+    used_outer: &mut bool,
+) -> bool {
+    match expr {
+        Expr::Nested(inner) => bind_correlated_expr(
+            inner,
+            inner_inputs,
+            inner_ranges,
+            outer_inputs,
+            outer_ranges,
+            used_outer,
+        ),
+        Expr::Identifier(id) => {
+            if crate::bind::is_unquoted_variable(id) {
+                return false;
+            }
+            match resolve_in_scope(None, id, inner_inputs, inner_ranges) {
+                ScopeLookup::Found(ig) => {
+                    *expr = Expr::Identifier(Ident::new(format!("__mors_join_{ig}")));
+                    true
+                }
+                ScopeLookup::AmbiguousOrMissingInScope => false,
+                ScopeLookup::NotFound => {
+                    match resolve_in_scope(None, id, outer_inputs, outer_ranges) {
+                        ScopeLookup::Found(og) => {
+                            *used_outer = true;
+                            *expr =
+                                Expr::Identifier(Ident::new(format!("{OUTER_SLOT_PREFIX}{og}")));
+                            true
+                        }
+                        ScopeLookup::AmbiguousOrMissingInScope | ScopeLookup::NotFound => false,
+                    }
+                }
+            }
+        }
+        Expr::CompoundIdentifier(parts) => {
+            if parts.len() != 2 || crate::bind::is_unquoted_variable(&parts[0]) {
+                return false;
+            }
+            let (qual, col) = (&parts[0], &parts[1]);
+            match resolve_in_scope(Some(qual), col, inner_inputs, inner_ranges) {
+                ScopeLookup::Found(ig) => {
+                    *expr = Expr::Identifier(Ident::new(format!("__mors_join_{ig}")));
+                    true
+                }
+                ScopeLookup::AmbiguousOrMissingInScope => false,
+                ScopeLookup::NotFound => {
+                    match resolve_in_scope(Some(qual), col, outer_inputs, outer_ranges) {
+                        ScopeLookup::Found(og) => {
+                            *used_outer = true;
+                            *expr =
+                                Expr::Identifier(Ident::new(format!("{OUTER_SLOT_PREFIX}{og}")));
+                            true
+                        }
+                        ScopeLookup::AmbiguousOrMissingInScope | ScopeLookup::NotFound => false,
+                    }
+                }
+            }
+        }
+        Expr::Value(_) | Expr::TypedString { .. } | Expr::Interval(_) => true,
+        Expr::UnaryOp { expr: inner, .. }
+        | Expr::IsNull(inner)
+        | Expr::IsNotNull(inner)
+        | Expr::Extract { expr: inner, .. }
+        | Expr::Cast { expr: inner, .. } => bind_correlated_expr(
+            inner,
+            inner_inputs,
+            inner_ranges,
+            outer_inputs,
+            outer_ranges,
+            used_outer,
+        ),
+        Expr::BinaryOp { left, right, .. } => {
+            bind_correlated_expr(
+                left,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            ) && bind_correlated_expr(
+                right,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            )
+        }
+        Expr::Between {
+            expr: target,
+            low,
+            high,
+            ..
+        } => {
+            bind_correlated_expr(
+                target,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            ) && bind_correlated_expr(
+                low,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            ) && bind_correlated_expr(
+                high,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            )
+        }
+        Expr::InList {
+            expr: target, list, ..
+        } => {
+            bind_correlated_expr(
+                target,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            ) && list.iter_mut().all(|item| {
+                bind_correlated_expr(
+                    item,
+                    inner_inputs,
+                    inner_ranges,
+                    outer_inputs,
+                    outer_ranges,
+                    used_outer,
+                )
+            })
+        }
+        Expr::InSubquery { expr: target, .. } => {
+            let mut target_outer = false;
+            let ok = bind_correlated_expr(
+                target,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                &mut target_outer,
+            );
+            ok && !target_outer
+        }
+        Expr::Like {
+            expr: target,
+            pattern,
+            ..
+        } => {
+            bind_correlated_expr(
+                target,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            ) && bind_correlated_expr(
+                pattern,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            )
+        }
+        Expr::Substring {
+            expr: target,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            bind_correlated_expr(
+                target,
+                inner_inputs,
+                inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                used_outer,
+            ) && substring_from.as_deref_mut().is_none_or(|e| {
+                bind_correlated_expr(
+                    e,
+                    inner_inputs,
+                    inner_ranges,
+                    outer_inputs,
+                    outer_ranges,
+                    used_outer,
+                )
+            }) && substring_for.as_deref_mut().is_none_or(|e| {
+                bind_correlated_expr(
+                    e,
+                    inner_inputs,
+                    inner_ranges,
+                    outer_inputs,
+                    outer_ranges,
+                    used_outer,
+                )
+            })
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => {
+            operand.as_deref_mut().is_none_or(|e| {
+                bind_correlated_expr(
+                    e,
+                    inner_inputs,
+                    inner_ranges,
+                    outer_inputs,
+                    outer_ranges,
+                    used_outer,
+                )
+            }) && conditions.iter_mut().all(|c| {
+                bind_correlated_expr(
+                    c,
+                    inner_inputs,
+                    inner_ranges,
+                    outer_inputs,
+                    outer_ranges,
+                    used_outer,
+                )
+            }) && results.iter_mut().all(|r| {
+                bind_correlated_expr(
+                    r,
+                    inner_inputs,
+                    inner_ranges,
+                    outer_inputs,
+                    outer_ranges,
+                    used_outer,
+                )
+            }) && else_result.as_deref_mut().is_none_or(|e| {
+                bind_correlated_expr(
+                    e,
+                    inner_inputs,
+                    inner_ranges,
+                    outer_inputs,
+                    outer_ranges,
+                    used_outer,
+                )
+            })
+        }
+        Expr::Function(f) => match &mut f.args {
+            FunctionArguments::List(args) => args.args.iter_mut().all(|arg| match arg {
+                FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => true,
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => bind_correlated_expr(
+                    e,
+                    inner_inputs,
+                    inner_ranges,
+                    outer_inputs,
+                    outer_ranges,
+                    used_outer,
+                ),
+                _ => false,
+            }),
+            FunctionArguments::None => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn is_strict_corr_scalar_agg_expr(expr: &Expr) -> bool {
+    let norm = crate::bind::unparenthesized(expr);
+    if simple_function_args(norm).is_some_and(|(f, args)| {
+        let name = f.name.to_string().to_ascii_lowercase();
+        matches!(name.as_str(), "min" | "max" | "sum" | "avg")
+            && matches!(args, [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))] if !contains_aggregate(e))
+    }) {
+        return true;
+    }
+    match norm {
+        Expr::Value(_) | Expr::TypedString { .. } => true,
+        Expr::UnaryOp { expr: inner, .. } => is_strict_corr_scalar_agg_expr(inner),
+        Expr::BinaryOp {
+            left,
+            op:
+                BinaryOperator::Plus
+                | BinaryOperator::Minus
+                | BinaryOperator::Multiply
+                | BinaryOperator::Divide,
+            right,
+        } => is_strict_corr_scalar_agg_expr(left) && is_strict_corr_scalar_agg_expr(right),
+        _ => false,
+    }
+}
+
+fn safe_exists_projection_item(
+    item: &SelectItem,
+    inner_inputs: &[ParsedSource],
+    inner_ranges: &[std::ops::Range<usize>],
+    outer_inputs: &[ParsedSource],
+    outer_ranges: &[std::ops::Range<usize>],
+) -> bool {
+    match item {
+        SelectItem::Wildcard(_) => true,
+        SelectItem::QualifiedWildcard(name, _) => name.0.last().is_some_and(|id| {
+            inner_inputs
+                .iter()
+                .any(|src| crate::schema::name_eq(&src.alias, &id.value))
+        }),
+        SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
+            match crate::bind::unparenthesized(e) {
+                Expr::Value(_) | Expr::TypedString { .. } => true,
+                Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
+                    let mut cloned = e.clone();
+                    let mut used_outer = false;
+                    bind_correlated_expr(
+                        &mut cloned,
+                        inner_inputs,
+                        inner_ranges,
+                        outer_inputs,
+                        outer_ranges,
+                        &mut used_outer,
+                    )
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
+fn try_extract_exists(expr: &Expr) -> Option<(&Query, bool)> {
+    match crate::bind::unparenthesized(expr) {
+        Expr::Exists { subquery, negated } => Some((subquery, *negated)),
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr: inner,
+        } => {
+            let (q, neg) = try_extract_exists(inner)?;
+            Some((q, !neg))
+        }
+        _ => None,
+    }
+}
+
+type SourceRangesAndInfo = (Vec<std::ops::Range<usize>>, Vec<(usize, usize, Kind)>);
+
+fn compute_ranges_and_info(inputs: &[ParsedSource]) -> SourceRangesAndInfo {
+    let mut ranges = Vec::with_capacity(inputs.len());
+    let mut info = Vec::new();
+    let mut offset = 0usize;
+    for (t, src) in inputs.iter().enumerate() {
+        let end = offset + src.schema.fields.len();
+        ranges.push(offset..end);
+        for (col_idx, field) in src.schema.fields.iter().enumerate() {
+            info.push((t, col_idx, field.kind.clone()));
+        }
+        offset = end;
+    }
+    (ranges, info)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_correlated_subquery(
+    subquery: &Query,
+    mode: CorrelatedSubqueryMode,
+    outer_inputs: &[ParsedSource],
+    outer_ranges: &[std::ops::Range<usize>],
+    outer_info: &[(usize, usize, Kind)],
+    scope: &mut SubqueryScope<'_>,
+) -> Result<Option<CorrelatedJoinSpec>> {
+    let mut inner_scalars: Vec<(PhysicalPlan, Kind)> = Vec::new();
+    let mut inner_ins: Vec<(PhysicalPlan, Kind)> = Vec::new();
+    let Some(mut inner_parsed) = parse_select_inputs(
+        subquery,
+        scope.shared,
+        &mut inner_scalars,
+        &mut inner_ins,
+        scope.view,
+        scope.context,
+        scope.cancel,
+    )?
+    else {
+        return Ok(None);
+    };
+    if inner_parsed.inputs.is_empty()
+        || inner_parsed.has_left_join
+        || inner_parsed.distinct
+        || !inner_parsed.group_exprs.is_empty()
+        || inner_parsed.limit.is_some()
+        || inner_parsed.offset != 0
+        || inner_parsed.select.having.is_some()
+    {
+        return Ok(None);
+    }
+    let (inner_ranges, mut inner_global_info) = compute_ranges_and_info(&inner_parsed.inputs);
+
+    let mut proj_slots = BTreeSet::new();
+    let bound_proj_expr = match mode {
+        CorrelatedSubqueryMode::Exists(_) => {
+            if inner_parsed.select.projection.is_empty()
+                || !inner_parsed.select.projection.iter().all(|item| {
+                    safe_exists_projection_item(
+                        item,
+                        &inner_parsed.inputs,
+                        &inner_ranges,
+                        outer_inputs,
+                        outer_ranges,
+                    )
+                })
+            {
+                return Ok(None);
+            }
+            None
+        }
+        CorrelatedSubqueryMode::ScalarAgg => {
+            let [item] = inner_parsed.select.projection.as_slice() else {
+                return Ok(None);
+            };
+            let raw_proj = match item {
+                SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => e.clone(),
+                _ => return Ok(None),
+            };
+            if !contains_aggregate(&raw_proj) || !is_strict_corr_scalar_agg_expr(&raw_proj) {
+                return Ok(None);
+            }
+            let mut bound_proj = raw_proj;
+            let mut used_outer = false;
+            if !bind_correlated_expr(
+                &mut bound_proj,
+                &inner_parsed.inputs,
+                &inner_ranges,
+                outer_inputs,
+                outer_ranges,
+                &mut used_outer,
+            ) || used_outer
+            {
+                return Ok(None);
+            }
+            fold_constant_ast(&mut bound_proj, scope.context);
+            if !collect_slots(&bound_proj, &mut proj_slots) {
+                return Ok(None);
+            }
+            Some(bound_proj)
+        }
+    };
+
+    let mut raw_conjuncts = Vec::new();
+    for src in &inner_parsed.inputs {
+        raw_conjuncts.extend(src.on_exprs.iter().cloned());
+    }
+    if let Some(sel) = &inner_parsed.select.selection {
+        split_conjuncts(sel, &mut raw_conjuncts);
+    }
+
+    let mut pure_inner_preds = Vec::new();
+    let mut corr_edges = Vec::new();
+    let mut corr_residuals = Vec::new();
+    let mut req_outer_globals = BTreeSet::new();
+    let mut inner_all_needed = proj_slots;
+    for mut conjunct in raw_conjuncts {
+        let mut used_outer = false;
+        if !bind_correlated_expr(
+            &mut conjunct,
+            &inner_parsed.inputs,
+            &inner_ranges,
+            outer_inputs,
+            outer_ranges,
+            &mut used_outer,
+        ) {
+            return Ok(None);
+        }
+        if !used_outer {
+            let mut inner_scope = SubqueryScope {
+                shared: scope.shared,
+                view: scope.view,
+                context: scope.context,
+                cancel: scope.cancel,
+                scalars: inner_scalars,
+                ins: inner_ins,
+            };
+            let ok = detach_subqueries(&mut conjunct, &mut inner_scope)?.is_some();
+            inner_scalars = inner_scope.scalars;
+            inner_ins = inner_scope.ins;
+            if !ok {
+                return Ok(None);
+            }
+            fold_constant_ast(&mut conjunct, scope.context);
+            pure_inner_preds.push(conjunct);
+            continue;
+        }
+        if let Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } = crate::bind::unparenthesized(&conjunct)
+        {
+            let matched = match (
+                (slot_index(left), outer_slot_index(right)),
+                (outer_slot_index(left), slot_index(right)),
+            ) {
+                ((Some(ig), Some(og)), _) | (_, (Some(og), Some(ig))) => Some((ig, og)),
+                _ => None,
+            };
+            if let Some((ig, og)) = matched {
+                let ikind = &inner_global_info[ig].2;
+                let okind = &outer_info[og].2;
+                if supported_column_kind(ikind)
+                    && supported_column_kind(okind)
+                    && KeyLayout::bind(&[(SlotId(0), ikind.clone(), SlotId(0), okind.clone())])
+                        .is_ok()
+                {
+                    inner_all_needed.insert(ig);
+                    req_outer_globals.insert(og);
+                    corr_edges.push(CorrelatedEdge {
+                        inner_global: ig,
+                        outer_global: og,
+                    });
+                    continue;
+                }
+            }
+        }
+        if matches!(mode, CorrelatedSubqueryMode::ScalarAgg) {
+            return Ok(None);
+        }
+        let mut res_in = BTreeSet::new();
+        let mut res_out = BTreeSet::new();
+        if !collect_slots_with(&conjunct, &mut res_in, Some(&mut res_out)) {
+            return Ok(None);
+        }
+        inner_all_needed.extend(res_in);
+        req_outer_globals.extend(res_out);
+        fold_constant_ast(&mut conjunct, scope.context);
+        corr_residuals.push(conjunct);
+    }
+
+    if corr_edges.is_empty() {
+        return Ok(None);
+    }
+    let mut req_outer_mask = 0u16;
+    for &og in &req_outer_globals {
+        let (tbl, _, ref okind) = outer_info[og];
+        if !supported_column_kind(okind) || tbl >= outer_inputs.len() {
+            return Ok(None);
+        }
+        req_outer_mask |= 1u16 << tbl;
+    }
+
+    let inner_scalar_kinds: Vec<Kind> = inner_scalars.iter().map(|(_, k)| k.clone()).collect();
+    let inner_in_kinds: Vec<Kind> = inner_ins.iter().map(|(_, k)| k.clone()).collect();
+    let inner_cenv = CompileEnv {
+        context: scope.context,
+        scalar_kinds: &inner_scalar_kinds,
+        in_kinds: &inner_in_kinds,
+    };
+
+    let Some(inner_preds) = classify_inner_predicates(
+        &pure_inner_preds,
+        inner_parsed.inputs.len(),
+        &inner_global_info,
+        &[],
+    ) else {
+        return Ok(None);
+    };
+    let Some(inner_join_plan) = plan_join_order(&inner_parsed, &inner_preds) else {
+        return Ok(None);
+    };
+
+    let mut inner_join_key_globals = BTreeSet::new();
+    for edge in &inner_preds.join_edges {
+        inner_all_needed.insert(edge.left_global);
+        inner_all_needed.insert(edge.right_global);
+        inner_join_key_globals.insert(edge.left_global);
+        inner_join_key_globals.insert(edge.right_global);
+    }
+    for edge in &corr_edges {
+        inner_join_key_globals.insert(edge.inner_global);
+    }
+    for (_, _, slots) in &inner_preds.residuals {
+        inner_all_needed.extend(slots.iter().copied());
+    }
+    if inner_all_needed
+        .iter()
+        .any(|&g| !supported_column_kind(&inner_global_info[g].2))
+    {
+        return Ok(None);
+    }
+
+    let inner_clauses = BoundClauses {
+        all_exprs: Vec::new(),
+        where_range: 0..0,
+        on_ranges: Vec::new(),
+        select_range: 0..0,
+        select_names: Vec::new(),
+        group_range: 0..0,
+        having_index: None,
+        order_range: 0..0,
+        order_specs: Vec::new(),
+        ranges: inner_ranges,
+        global_info: inner_global_info.clone(),
+        corr_joins: Vec::new(),
+    };
+    let mut inner_leaf_nodes = Vec::with_capacity(inner_parsed.inputs.len());
+    for t in 0..inner_parsed.inputs.len() {
+        let filtered_rows =
+            (inner_join_plan.est_rows[t] as f64 * inner_join_plan.selectivities[t]).max(1.0);
+        let scan_id = scope.shared.alloc_scan_id();
+        let Some(leaf) = build_leaf_node(
+            &mut inner_parsed,
+            &inner_clauses,
+            &inner_preds.leaf_predicates[t],
+            &inner_all_needed,
+            &inner_join_key_globals,
+            t,
+            scan_id,
+            filtered_rows,
+            &inner_cenv,
+        )?
+        else {
+            return Ok(None);
+        };
+        inner_leaf_nodes.push(Some(leaf));
+    }
+    let Some((mut inner_op, mut inner_globals)) = assemble_join_pipeline(
+        &inner_parsed.inputs,
+        &inner_join_plan.est_rows,
+        &inner_join_plan.order,
+        &mut inner_leaf_nodes,
+        &inner_preds.join_edges,
+        &inner_preds.residuals,
+        None,
+        &inner_all_needed,
+        &inner_global_info,
+        Vec::new(),
+        scope.view,
+        &inner_cenv,
+    )?
+    else {
+        return Ok(None);
+    };
+
+    let join_type = match mode {
+        CorrelatedSubqueryMode::Exists(negated) => {
+            if negated {
+                JoinType::Anti
+            } else {
+                JoinType::Semi
+            }
+        }
+        CorrelatedSubqueryMode::ScalarAgg => {
+            let bound_proj = bound_proj_expr.unwrap();
+            let inner_base_slots = slot_lookup_map(&inner_globals, &inner_global_info);
+            let mut group_globals = Vec::new();
+            for edge in &corr_edges {
+                if !group_globals.contains(&edge.inner_global) {
+                    group_globals.push(edge.inner_global);
+                }
+            }
+            let mut bound_groups = Vec::with_capacity(group_globals.len());
+            let mut group_kinds = Vec::with_capacity(group_globals.len());
+            for &g in &group_globals {
+                let Some((slot, kind)) = inner_base_slots.get(&g).cloned() else {
+                    return Ok(None);
+                };
+                group_kinds.push(kind.clone());
+                bound_groups.push(BoundExpr::Slot { slot, kind });
+            }
+            let mut agg_specs = Vec::new();
+            let mut agg_kinds = Vec::new();
+            let mut agg_ast_keys = Vec::new();
+            let Some(rewritten_proj) = rewrite_post_agg_expr(
+                &bound_proj,
+                &[],
+                &group_kinds,
+                &inner_base_slots,
+                &inner_cenv,
+                &mut agg_specs,
+                &mut agg_kinds,
+                &mut agg_ast_keys,
+            ) else {
+                return Ok(None);
+            };
+            let mut post_agg_kinds = group_kinds.clone();
+            post_agg_kinds.extend(agg_kinds.iter().cloned());
+            let agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
+                input: Box::new(inner_op),
+                group_by: bound_groups,
+                aggregates: agg_specs,
+                output_schema: super::schema(post_agg_kinds.clone()),
+            });
+            let (final_op, agg_kind) = if agg_slot_index(&rewritten_proj)
+                == Some(group_globals.len())
+                && agg_kinds.len() == 1
+            {
+                (agg_op, agg_kinds[0].clone())
+            } else {
+                let post_agg_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
+                    let idx = agg_slot_index(idx_expr)?;
+                    Some((SlotId(idx as u16), post_agg_kinds.get(idx)?.clone()))
+                };
+                let Some(post_expr) = compile_bound_expr_with_custom(
+                    &rewritten_proj,
+                    &|_| None,
+                    None,
+                    &inner_cenv,
+                    Some(&post_agg_lookup),
+                ) else {
+                    return Ok(None);
+                };
+                let out_kind = post_expr.kind().clone();
+                let mut proj_exprs = Vec::with_capacity(group_kinds.len() + 1);
+                let mut proj_kinds = group_kinds.clone();
+                for (i, k) in group_kinds.iter().enumerate() {
+                    proj_exprs.push(BoundExpr::Slot {
+                        slot: SlotId(i as u16),
+                        kind: k.clone(),
+                    });
+                }
+                proj_kinds.push(out_kind.clone());
+                proj_exprs.push(post_expr);
+                (
+                    PhysicalOp::Project(ProjectOp {
+                        input: Box::new(agg_op),
+                        exprs: proj_exprs,
+                        output_schema: super::schema(proj_kinds),
+                    }),
+                    out_kind,
+                )
+            };
+            inner_op = final_op;
+            inner_globals = (0..=group_globals.len()).collect();
+            inner_global_info = group_globals
+                .iter()
+                .enumerate()
+                .map(|(pos, &g)| (0, pos, inner_global_info[g].2.clone()))
+                .collect();
+            inner_global_info.push((0, group_globals.len(), agg_kind));
+            for edge in &mut corr_edges {
+                edge.inner_global = group_globals
+                    .iter()
+                    .position(|&g| g == edge.inner_global)
+                    .unwrap();
+            }
+            JoinType::Left
+        }
+    };
+
+    let scalar_off = scope.scalars.len();
+    let in_off = scope.ins.len();
+    if scalar_off > 0 || in_off > 0 {
+        remap_op_subquery_indices(&mut inner_op, scalar_off, in_off);
+    }
+    scope.scalars.extend(inner_scalars);
+    scope.ins.extend(inner_ins);
+
+    Ok(Some(CorrelatedJoinSpec {
+        join_type,
+        build_op: inner_op,
+        inner_globals,
+        inner_info: inner_global_info,
+        corr_edges,
+        corr_residuals,
+        req_outer_mask,
+        req_outer_globals,
+        syn_global: usize::MAX,
+    }))
+}
+
+fn rewrite_corr_scalar_in_expr(
+    expr: &mut Expr,
+    outer_inputs: &[ParsedSource],
+    outer_ranges: &[std::ops::Range<usize>],
+    outer_info: &[(usize, usize, Kind)],
+    scope: &mut SubqueryScope<'_>,
+    corr_joins: &mut Vec<CorrelatedJoinSpec>,
+) -> Result<()> {
+    match expr {
+        Expr::Nested(inner) => rewrite_corr_scalar_in_expr(
+            inner,
+            outer_inputs,
+            outer_ranges,
+            outer_info,
+            scope,
+            corr_joins,
+        ),
+        Expr::Subquery(subquery) => {
+            if let Some(spec) = compile_correlated_subquery(
+                subquery,
+                CorrelatedSubqueryMode::ScalarAgg,
+                outer_inputs,
+                outer_ranges,
+                outer_info,
+                scope,
+            )? {
+                let idx = corr_joins.len();
+                corr_joins.push(spec);
+                *expr = Expr::Value(Value::Placeholder(format!(
+                    "{CORR_PLACEHOLDER_PREFIX}{idx}"
+                )));
+            }
+            Ok(())
+        }
+        Expr::UnaryOp { expr: inner, .. }
+        | Expr::IsNull(inner)
+        | Expr::IsNotNull(inner)
+        | Expr::Extract { expr: inner, .. }
+        | Expr::Cast { expr: inner, .. } => rewrite_corr_scalar_in_expr(
+            inner,
+            outer_inputs,
+            outer_ranges,
+            outer_info,
+            scope,
+            corr_joins,
+        ),
+        Expr::BinaryOp { left, right, .. } => {
+            rewrite_corr_scalar_in_expr(
+                left,
+                outer_inputs,
+                outer_ranges,
+                outer_info,
+                scope,
+                corr_joins,
+            )?;
+            rewrite_corr_scalar_in_expr(
+                right,
+                outer_inputs,
+                outer_ranges,
+                outer_info,
+                scope,
+                corr_joins,
+            )
+        }
+        Expr::Between {
+            expr: target,
+            low,
+            high,
+            ..
+        } => {
+            rewrite_corr_scalar_in_expr(
+                target,
+                outer_inputs,
+                outer_ranges,
+                outer_info,
+                scope,
+                corr_joins,
+            )?;
+            rewrite_corr_scalar_in_expr(
+                low,
+                outer_inputs,
+                outer_ranges,
+                outer_info,
+                scope,
+                corr_joins,
+            )?;
+            rewrite_corr_scalar_in_expr(
+                high,
+                outer_inputs,
+                outer_ranges,
+                outer_info,
+                scope,
+                corr_joins,
+            )
+        }
+        Expr::InList {
+            expr: target, list, ..
+        } => {
+            rewrite_corr_scalar_in_expr(
+                target,
+                outer_inputs,
+                outer_ranges,
+                outer_info,
+                scope,
+                corr_joins,
+            )?;
+            for item in list {
+                rewrite_corr_scalar_in_expr(
+                    item,
+                    outer_inputs,
+                    outer_ranges,
+                    outer_info,
+                    scope,
+                    corr_joins,
+                )?;
+            }
+            Ok(())
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => {
+            if let Some(op) = operand {
+                rewrite_corr_scalar_in_expr(
+                    op,
+                    outer_inputs,
+                    outer_ranges,
+                    outer_info,
+                    scope,
+                    corr_joins,
+                )?;
+            }
+            for (c, r) in conditions.iter_mut().zip(results.iter_mut()) {
+                rewrite_corr_scalar_in_expr(
+                    c,
+                    outer_inputs,
+                    outer_ranges,
+                    outer_info,
+                    scope,
+                    corr_joins,
+                )?;
+                rewrite_corr_scalar_in_expr(
+                    r,
+                    outer_inputs,
+                    outer_ranges,
+                    outer_info,
+                    scope,
+                    corr_joins,
+                )?;
+            }
+            if let Some(e) = else_result {
+                rewrite_corr_scalar_in_expr(
+                    e,
+                    outer_inputs,
+                    outer_ranges,
+                    outer_info,
+                    scope,
+                    corr_joins,
+                )?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn replace_corr_placeholders(expr: &mut Expr, corr_joins: &[CorrelatedJoinSpec]) {
+    if let Some(idx) = placeholder_index(expr, CORR_PLACEHOLDER_PREFIX) {
+        let syn_g = corr_joins[idx].syn_global;
+        *expr = Expr::Identifier(Ident::new(format!("__mors_join_{syn_g}")));
+        return;
+    }
+    match expr {
+        Expr::Nested(inner)
+        | Expr::UnaryOp { expr: inner, .. }
+        | Expr::IsNull(inner)
+        | Expr::IsNotNull(inner)
+        | Expr::Extract { expr: inner, .. }
+        | Expr::Cast { expr: inner, .. } => replace_corr_placeholders(inner, corr_joins),
+        Expr::BinaryOp { left, right, .. } => {
+            replace_corr_placeholders(left, corr_joins);
+            replace_corr_placeholders(right, corr_joins);
+        }
+        Expr::Between {
+            expr: target,
+            low,
+            high,
+            ..
+        } => {
+            replace_corr_placeholders(target, corr_joins);
+            replace_corr_placeholders(low, corr_joins);
+            replace_corr_placeholders(high, corr_joins);
+        }
+        Expr::InList {
+            expr: target, list, ..
+        } => {
+            replace_corr_placeholders(target, corr_joins);
+            for item in list {
+                replace_corr_placeholders(item, corr_joins);
+            }
+        }
+        Expr::Like {
+            expr: target,
+            pattern,
+            ..
+        } => {
+            replace_corr_placeholders(target, corr_joins);
+            replace_corr_placeholders(pattern, corr_joins);
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => {
+            if let Some(op) = operand {
+                replace_corr_placeholders(op, corr_joins);
+            }
+            for (c, r) in conditions.iter_mut().zip(results.iter_mut()) {
+                replace_corr_placeholders(c, corr_joins);
+                replace_corr_placeholders(r, corr_joins);
+            }
+            if let Some(e) = else_result {
+                replace_corr_placeholders(e, corr_joins);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn trace_output_runtime_target(
+    op: &PhysicalOp,
+    out_slot: usize,
+    view: &View<'_>,
+) -> Option<RuntimeTarget> {
+    match op {
+        PhysicalOp::ColumnScan(scan) => {
+            let &(_, col) = scan.output_sources.get(out_slot)?;
+            let (_, schema) = view.column_table(&scan.table).ok()??;
+            let kind = schema.fields.get(col)?.kind.clone();
+            kind.is_integer().then_some(RuntimeTarget {
+                scan_id: scan.scan_id,
+                column: col,
+                kind,
+            })
+        }
+        PhysicalOp::Filter(f) => trace_output_runtime_target(&f.input, out_slot, view),
+        PhysicalOp::Project(p) => match p.exprs.get(out_slot)? {
+            BoundExpr::Slot { slot, .. } => {
+                trace_output_runtime_target(&p.input, slot.0 as usize, view)
+            }
+            _ => None,
+        },
+        PhysicalOp::HashAggregate(a) => match a.group_by.get(out_slot)? {
+            BoundExpr::Slot { slot, .. } => {
+                trace_output_runtime_target(&a.input, slot.0 as usize, view)
+            }
+            _ => None,
+        },
+        PhysicalOp::HashJoin(j) => match *j.output_sources.get(out_slot)? {
+            JoinOutputSlot::Probe(slot) => trace_output_runtime_target(&j.probe, slot, view),
+            JoinOutputSlot::Build(col) if j.join_type == JoinType::Inner => {
+                let b_slot = j.build_projected.get(col)?;
+                trace_output_runtime_target(&j.build, b_slot.0 as usize, view)
+            }
+            JoinOutputSlot::Build(_) => None,
+        },
+        PhysicalOp::OneRow | PhysicalOp::Limit(_) | PhysicalOp::Spool(_) | PhysicalOp::Sort(_) => {
+            None
+        }
     }
 }
 
@@ -2719,6 +3881,35 @@ fn bind_select_clauses(
     }
     let order_end = all_exprs.len();
 
+    let (outer_ranges, outer_info) = compute_ranges_and_info(&parsed.inputs);
+    let mut corr_joins = Vec::new();
+    if !parsed.inputs.is_empty() {
+        for expr in &mut all_exprs[where_start..where_end] {
+            if let Some((subquery, negated)) = try_extract_exists(expr) {
+                if let Some(spec) = compile_correlated_subquery(
+                    subquery,
+                    CorrelatedSubqueryMode::Exists(negated),
+                    &parsed.inputs,
+                    &outer_ranges,
+                    &outer_info,
+                    scope,
+                )? {
+                    corr_joins.push(spec);
+                    *expr = Expr::Value(Value::Boolean(true));
+                }
+            } else {
+                rewrite_corr_scalar_in_expr(
+                    expr,
+                    &parsed.inputs,
+                    &outer_ranges,
+                    &outer_info,
+                    scope,
+                    &mut corr_joins,
+                )?;
+            }
+        }
+    }
+
     for expr in &mut all_exprs {
         if detach_subqueries(expr, scope)?.is_none() {
             return Ok(None);
@@ -2726,7 +3917,7 @@ fn bind_select_clauses(
         fold_constant_ast(expr, scope.context);
     }
 
-    let (ranges, global_info) = if parsed.inputs.is_empty() {
+    let (ranges, mut global_info) = if parsed.inputs.is_empty() {
         (Vec::new(), Vec::new())
     } else {
         let bind_inputs: Vec<(TableFactor, Schema)> = parsed
@@ -2747,6 +3938,20 @@ fn bind_select_clauses(
         (ranges, global_info)
     };
 
+    if !corr_joins.is_empty() {
+        for (corr_idx, spec) in corr_joins.iter_mut().enumerate() {
+            if spec.join_type == JoinType::Left {
+                let syn_g = global_info.len();
+                spec.syn_global = syn_g;
+                let agg_kind = spec.inner_info.last().unwrap().2.clone();
+                global_info.push((usize::MAX, corr_idx, agg_kind));
+            }
+        }
+        for expr in &mut all_exprs[where_start..where_end] {
+            replace_corr_placeholders(expr, &corr_joins);
+        }
+    }
+
     Ok(Some(BoundClauses {
         all_exprs,
         where_range: where_start..where_end,
@@ -2759,6 +3964,7 @@ fn bind_select_clauses(
         order_specs,
         ranges,
         global_info,
+        corr_joins,
     }))
 }
 
@@ -2863,10 +4069,34 @@ struct PredicatePlan {
     residuals: Vec<(u16, Expr, BTreeSet<usize>)>,
 }
 
+fn predicate_slot_mask(
+    slots: &BTreeSet<usize>,
+    table_count: usize,
+    global_info: &[(usize, usize, Kind)],
+    corr_joins: &[CorrelatedJoinSpec],
+) -> Option<(u16, bool)> {
+    let mut mask = 0u16;
+    let mut has_synthetic = false;
+    for &slot in slots {
+        let &(t, syn_col, ref kind) = global_info.get(slot)?;
+        if !supported_column_kind(kind) {
+            return None;
+        }
+        if t >= table_count {
+            has_synthetic = true;
+            mask |= corr_joins.get(syn_col)?.req_outer_mask;
+        } else {
+            mask |= 1u16 << t;
+        }
+    }
+    Some((mask, has_synthetic))
+}
+
 fn classify_inner_predicates(
     predicates: &[Expr],
     table_count: usize,
     global_info: &[(usize, usize, Kind)],
+    corr_joins: &[CorrelatedJoinSpec],
 ) -> Option<PredicatePlan> {
     let mut expanded = Vec::with_capacity(predicates.len());
     for p in predicates {
@@ -2878,20 +4108,20 @@ fn classify_inner_predicates(
     let mut residuals: Vec<(u16, Expr, BTreeSet<usize>)> = Vec::new();
 
     for expr in expanded {
+        if matches!(
+            crate::bind::unparenthesized(&expr),
+            Expr::Value(Value::Boolean(true))
+        ) {
+            continue;
+        }
         let mut slots = BTreeSet::new();
         if !collect_slots(&expr, &mut slots) {
             return None;
         }
-        let mut mask = 0u16;
-        for &slot in &slots {
-            let &(t, _, ref kind) = global_info.get(slot)?;
-            if !supported_column_kind(kind) {
-                return None;
-            }
-            mask |= 1u16 << t;
-        }
-        if mask.count_ones() == 0 {
-            residuals.push((1, expr, slots));
+        let (mask, has_synthetic) =
+            predicate_slot_mask(&slots, table_count, global_info, corr_joins)?;
+        if has_synthetic || mask.count_ones() == 0 {
+            residuals.push((mask.max(1), expr, slots));
         } else if mask.count_ones() == 1 {
             leaf_predicates[mask.trailing_zeros() as usize].push(expr);
         } else {
@@ -2904,7 +4134,9 @@ fn classify_inner_predicates(
             {
                 let (lt, lcol, lkind) = &global_info[lg];
                 let (rt, rcol, rkind) = &global_info[rg];
-                if lt != rt
+                if *lt < table_count
+                    && *rt < table_count
+                    && lt != rt
                     && KeyLayout::bind(&[(SlotId(0), lkind.clone(), SlotId(0), rkind.clone())])
                         .is_ok()
                 {
@@ -3025,6 +4257,7 @@ fn build_leaf_node(
     all_needed: &BTreeSet<usize>,
     join_key_globals: &BTreeSet<usize>,
     table_idx: usize,
+    scan_id: usize,
     filtered_rows: f64,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<LeafNode>> {
@@ -3132,7 +4365,7 @@ fn build_leaf_node(
         None
     };
     let mut node = PhysicalOp::ColumnScan(Box::new(ScanOp {
-        scan_id: table_idx,
+        scan_id,
         table: table.to_string(),
         early,
         late,
@@ -3159,6 +4392,229 @@ fn build_leaf_node(
     }))
 }
 
+fn apply_ready_residuals(
+    current_op: &mut PhysicalOp,
+    current_globals: &[usize],
+    current_mask: u16,
+    residuals: &[(u16, Expr, BTreeSet<usize>)],
+    residual_placed: &mut [bool],
+    global_info: &[(usize, usize, Kind)],
+    cenv: &CompileEnv<'_>,
+) -> Result<Option<()>> {
+    let mut ready = Vec::new();
+    for (idx, (mask, expr, slots)) in residuals.iter().enumerate() {
+        if !residual_placed[idx]
+            && (*mask & !current_mask) == 0
+            && slots.iter().all(|g| current_globals.contains(g))
+        {
+            ready.push(expr.clone());
+            residual_placed[idx] = true;
+        }
+    }
+    if let Some(combined) = combine_conjuncts(ready) {
+        let slot_map = slot_lookup_map(current_globals, global_info);
+        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+        else {
+            return Ok(None);
+        };
+        let prev = std::mem::replace(current_op, PhysicalOp::OneRow);
+        *current_op = PhysicalOp::Filter(FilterOp {
+            input: Box::new(prev),
+            predicate: pred,
+        });
+    }
+    Ok(Some(()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_correlated_joins(
+    mut current_op: PhysicalOp,
+    mut current_globals: Vec<usize>,
+    current_mask: u16,
+    corr_joins: Vec<CorrelatedJoinSpec>,
+    residuals: &[(u16, Expr, BTreeSet<usize>)],
+    residual_placed: &mut [bool],
+    top_slots: &BTreeSet<usize>,
+    global_info: &[(usize, usize, Kind)],
+    view: &View<'_>,
+    cenv: &CompileEnv<'_>,
+) -> Result<Option<(PhysicalOp, Vec<usize>)>> {
+    let (semi_anti, scalar_aggs): (Vec<_>, Vec<_>) = corr_joins
+        .into_iter()
+        .partition(|c| c.join_type != JoinType::Left);
+    let mut ordered = semi_anti;
+    ordered.extend(scalar_aggs);
+
+    for pos in 0..ordered.len() {
+        let corr = std::mem::replace(
+            &mut ordered[pos],
+            CorrelatedJoinSpec {
+                join_type: JoinType::Semi,
+                build_op: PhysicalOp::OneRow,
+                inner_globals: Vec::new(),
+                inner_info: Vec::new(),
+                corr_edges: Vec::new(),
+                corr_residuals: Vec::new(),
+                req_outer_mask: 0,
+                req_outer_globals: BTreeSet::new(),
+                syn_global: usize::MAX,
+            },
+        );
+        if (corr.req_outer_mask & !current_mask) != 0 {
+            return Ok(None);
+        }
+
+        let mut keep = top_slots.clone();
+        for (r_idx, (_, _, slots)) in residuals.iter().enumerate() {
+            if !residual_placed[r_idx] {
+                keep.extend(slots.iter().copied());
+            }
+        }
+        for rem in &ordered[pos + 1..] {
+            keep.extend(rem.req_outer_globals.iter().copied());
+        }
+
+        let mut key_parts = Vec::with_capacity(corr.corr_edges.len());
+        let mut probe_runtime_targets = Vec::with_capacity(corr.corr_edges.len());
+        for edge in &corr.corr_edges {
+            let Some(b_pos) = corr
+                .inner_globals
+                .iter()
+                .position(|&g| g == edge.inner_global)
+            else {
+                return Ok(None);
+            };
+            let Some(p_pos) = current_globals.iter().position(|&g| g == edge.outer_global) else {
+                return Ok(None);
+            };
+            probe_runtime_targets.push(trace_output_runtime_target(&corr.build_op, b_pos, view));
+            key_parts.push((
+                SlotId(b_pos as u16),
+                corr.inner_info[edge.inner_global].2.clone(),
+                SlotId(p_pos as u16),
+                global_info[edge.outer_global].2.clone(),
+            ));
+        }
+        let layout = KeyLayout::bind(&key_parts)?;
+
+        let mut new_globals = Vec::new();
+        let mut output_sources = Vec::new();
+        let mut output_kinds = Vec::new();
+        for (i, &g) in current_globals.iter().enumerate() {
+            if keep.contains(&g) {
+                new_globals.push(g);
+                output_sources.push(JoinOutputSlot::Probe(i));
+                output_kinds.push(global_info[g].2.clone());
+            }
+        }
+
+        let mut build_projected = Vec::new();
+        let mut residual = None;
+        let mut residual_sources = Vec::new();
+        let mut residual_schema = None;
+
+        if corr.join_type == JoinType::Left {
+            let agg_pos = corr.inner_globals.len() - 1;
+            build_projected.push(SlotId(agg_pos as u16));
+            new_globals.push(corr.syn_global);
+            output_sources.push(JoinOutputSlot::Build(0));
+            output_kinds.push(corr.inner_info[agg_pos].2.clone());
+        } else {
+            if new_globals.is_empty() && !current_globals.is_empty() {
+                new_globals.push(current_globals[0]);
+                output_sources.push(JoinOutputSlot::Probe(0));
+                output_kinds.push(global_info[current_globals[0]].2.clone());
+            }
+            if let Some(combined) = combine_conjuncts(corr.corr_residuals) {
+                let mut res_in = BTreeSet::new();
+                let mut res_out = BTreeSet::new();
+                if !collect_slots_with(&combined, &mut res_in, Some(&mut res_out)) {
+                    return Ok(None);
+                }
+                let mut residual_kinds = Vec::with_capacity(res_out.len() + res_in.len());
+                let mut outer_res_map = HashMap::new();
+                for og in res_out {
+                    let Some(p_pos) = current_globals.iter().position(|&g| g == og) else {
+                        return Ok(None);
+                    };
+                    let idx = residual_sources.len();
+                    let kind = global_info[og].2.clone();
+                    residual_sources.push(JoinOutputSlot::Probe(p_pos));
+                    residual_kinds.push(kind.clone());
+                    outer_res_map.insert(og, (SlotId(idx as u16), kind));
+                }
+                let mut inner_res_map = HashMap::new();
+                for ig in res_in {
+                    let Some(b_pos) = corr.inner_globals.iter().position(|&g| g == ig) else {
+                        return Ok(None);
+                    };
+                    let payload_idx = build_projected.len();
+                    build_projected.push(SlotId(b_pos as u16));
+                    let idx = residual_sources.len();
+                    let kind = corr.inner_info[ig].2.clone();
+                    residual_sources.push(JoinOutputSlot::Build(payload_idx));
+                    residual_kinds.push(kind.clone());
+                    inner_res_map.insert(ig, (SlotId(idx as u16), kind));
+                }
+                let custom = |expr: &Expr| -> Option<(SlotId, Kind)> {
+                    let og = outer_slot_index(expr)?;
+                    outer_res_map.get(&og).cloned()
+                };
+                let Some(pred) = compile_bound_predicate_with_custom(
+                    &combined,
+                    &|ig| inner_res_map.get(&ig).cloned(),
+                    cenv,
+                    Some(&custom),
+                ) else {
+                    return Ok(None);
+                };
+                residual = Some(pred);
+                residual_schema = Some(super::schema(residual_kinds));
+            }
+        }
+
+        let probe_schema = super::schema(
+            current_globals
+                .iter()
+                .map(|&g| global_info[g].2.clone())
+                .collect(),
+        );
+        let output_schema = super::schema(output_kinds);
+        let runtime_targets = vec![None; key_parts.len()];
+        current_op = PhysicalOp::HashJoin(Box::new(HashJoinOp {
+            join_type: corr.join_type,
+            build: Box::new(corr.build_op),
+            probe: Box::new(current_op),
+            layout,
+            build_projected,
+            probe_schema,
+            output_sources,
+            output_schema,
+            residual,
+            residual_sources,
+            residual_schema,
+            runtime_targets,
+            probe_runtime_targets,
+        }));
+        current_globals = new_globals;
+        if apply_ready_residuals(
+            &mut current_op,
+            &current_globals,
+            current_mask,
+            residuals,
+            residual_placed,
+            global_info,
+            cenv,
+        )?
+        .is_none()
+        {
+            return Ok(None);
+        }
+    }
+
+    Ok(Some((current_op, current_globals)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn assemble_join_pipeline(
     inputs: &[ParsedSource],
@@ -3170,6 +4626,8 @@ fn assemble_join_pipeline(
     step_residuals_by_table: Option<&[Vec<Expr>]>,
     top_slots: &BTreeSet<usize>,
     global_info: &[(usize, usize, Kind)],
+    corr_joins: Vec<CorrelatedJoinSpec>,
+    view: &View<'_>,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<(PhysicalOp, Vec<usize>)>> {
     if order.is_empty() {
@@ -3184,19 +4642,19 @@ fn assemble_join_pipeline(
     let mut current_mask = 1u16 << first;
     let mut residual_placed = vec![false; residuals.len()];
 
-    for (idx, (mask, expr, _)) in residuals.iter().enumerate() {
-        if (*mask & !current_mask) == 0 && step_residuals_by_table.is_none() {
-            let slot_map = slot_lookup_map(&current_globals, global_info);
-            let Some(pred) = compile_bound_predicate(expr, &|g| slot_map.get(&g).cloned(), cenv)
-            else {
-                return Ok(None);
-            };
-            current_op = PhysicalOp::Filter(FilterOp {
-                input: Box::new(current_op),
-                predicate: pred,
-            });
-            residual_placed[idx] = true;
-        }
+    if step_residuals_by_table.is_none()
+        && apply_ready_residuals(
+            &mut current_op,
+            &current_globals,
+            current_mask,
+            residuals,
+            &mut residual_placed,
+            global_info,
+            cenv,
+        )?
+        .is_none()
+    {
+        return Ok(None);
     }
 
     for (step, &next_table) in order.iter().enumerate().skip(1) {
@@ -3249,16 +4707,8 @@ fn assemble_join_pipeline(
             let Some(p_pos) = probe_globals.iter().position(|&g| g == probe_g) else {
                 return Ok(None);
             };
-            let (probe_table, probe_col, probe_kind) = &global_info[probe_g];
-            if join_type == JoinType::Inner
-                && inputs[*probe_table].base_table.is_some()
-                && probe_kind.is_integer()
-            {
-                runtime_targets.push(Some(RuntimeTarget {
-                    scan_id: *probe_table,
-                    column: *probe_col,
-                    kind: probe_kind.clone(),
-                }));
+            if join_type == JoinType::Inner {
+                runtime_targets.push(trace_output_runtime_target(&probe_op, p_pos, view));
             } else {
                 runtime_targets.push(None);
             }
@@ -3285,7 +4735,12 @@ fn assemble_join_pipeline(
             }
         } else {
             for (idx, (mask, expr, slots)) in residuals.iter().enumerate() {
-                if !residual_placed[idx] && (*mask & !combined_mask) == 0 {
+                if !residual_placed[idx]
+                    && (*mask & !combined_mask) == 0
+                    && slots
+                        .iter()
+                        .all(|g| probe_globals.contains(g) || build_globals.contains(g))
+                {
                     step_residuals.push(expr.clone());
                     step_residual_slots.extend(slots.iter().copied());
                     residual_placed[idx] = true;
@@ -3295,6 +4750,9 @@ fn assemble_join_pipeline(
 
         let mut keep = top_slots.clone();
         keep.extend(step_residual_slots);
+        for corr in &corr_joins {
+            keep.extend(corr.req_outer_globals.iter().copied());
+        }
         for &later_table in &order[step + 1..] {
             let later_mask = 1u16 << later_table;
             for edge in join_edges {
@@ -3371,7 +4829,10 @@ fn assemble_join_pipeline(
             output_sources,
             output_schema,
             residual,
+            residual_sources: Vec::new(),
+            residual_schema: None,
             runtime_targets,
+            probe_runtime_targets: Vec::new(),
         }));
         current_globals = new_globals;
         current_mask = combined_mask;
@@ -3396,25 +4857,42 @@ fn assemble_join_pipeline(
         };
     }
 
-    if step_residuals_by_table.is_some() {
-        let mut unplaced = Vec::new();
-        for (idx, (_, expr, _)) in residuals.iter().enumerate() {
-            if !residual_placed[idx] {
-                unplaced.push(expr.clone());
-            }
+    if !corr_joins.is_empty() {
+        let Some((next_op, next_globals)) = attach_correlated_joins(
+            current_op,
+            current_globals,
+            current_mask,
+            corr_joins,
+            residuals,
+            &mut residual_placed,
+            top_slots,
+            global_info,
+            view,
+            cenv,
+        )?
+        else {
+            return Ok(None);
+        };
+        current_op = next_op;
+        current_globals = next_globals;
+    }
+
+    let mut unplaced = Vec::new();
+    for (idx, (_, expr, _)) in residuals.iter().enumerate() {
+        if !residual_placed[idx] {
+            unplaced.push(expr.clone());
         }
-        if let Some(combined) = combine_conjuncts(unplaced) {
-            let slot_map = slot_lookup_map(&current_globals, global_info);
-            let Some(pred) =
-                compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
-            else {
-                return Ok(None);
-            };
-            current_op = PhysicalOp::Filter(FilterOp {
-                input: Box::new(current_op),
-                predicate: pred,
-            });
-        }
+    }
+    if let Some(combined) = combine_conjuncts(unplaced) {
+        let slot_map = slot_lookup_map(&current_globals, global_info);
+        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+        else {
+            return Ok(None);
+        };
+        current_op = PhysicalOp::Filter(FilterOp {
+            input: Box::new(current_op),
+            predicate: pred,
+        });
     }
 
     Ok(Some((current_op, current_globals)))
@@ -3699,7 +5177,7 @@ fn compile_select_with_state(
     else {
         return Ok(None);
     };
-    let Some(clauses) = ({
+    let Some(mut clauses) = ({
         let mut scope = SubqueryScope {
             shared,
             view,
@@ -3844,21 +5322,28 @@ fn compile_select_with_state(
             where_expanded.extend(expand_where_conjunct(e, table_count, &clauses.global_info));
         }
         for expr in where_expanded {
+            if matches!(
+                crate::bind::unparenthesized(&expr),
+                Expr::Value(Value::Boolean(true))
+            ) {
+                continue;
+            }
             let mut slots = BTreeSet::new();
             if !collect_slots(&expr, &mut slots) {
                 return Ok(None);
             }
-            let mut mask = 0u16;
-            for &slot in &slots {
-                let Some(&(tbl, _, ref kind)) = clauses.global_info.get(slot) else {
-                    return Ok(None);
-                };
-                if !supported_column_kind(kind) {
-                    return Ok(None);
-                }
-                mask |= 1u16 << tbl;
-            }
-            if mask.count_ones() == 1 && (mask.trailing_zeros() as usize) < first_nullable {
+            let Some((mask, has_synthetic)) = predicate_slot_mask(
+                &slots,
+                table_count,
+                &clauses.global_info,
+                &clauses.corr_joins,
+            ) else {
+                return Ok(None);
+            };
+            if !has_synthetic
+                && mask.count_ones() == 1
+                && (mask.trailing_zeros() as usize) < first_nullable
+            {
                 leaf_predicates[mask.trailing_zeros() as usize].push(expr);
             } else {
                 residuals.push((mask.max(1), expr, slots));
@@ -3877,9 +5362,12 @@ fn compile_select_with_state(
         for range in &clauses.on_ranges {
             all_preds.extend(clauses.all_exprs[range.clone()].iter().cloned());
         }
-        let Some(preds) =
-            classify_inner_predicates(&all_preds, parsed.inputs.len(), &clauses.global_info)
-        else {
+        let Some(preds) = classify_inner_predicates(
+            &all_preds,
+            parsed.inputs.len(),
+            &clauses.global_info,
+            &clauses.corr_joins,
+        ) else {
             return Ok(None);
         };
         (preds, None)
@@ -3896,6 +5384,12 @@ fn compile_select_with_state(
         all_needed.insert(edge.right_global);
         join_key_globals.insert(edge.left_global);
         join_key_globals.insert(edge.right_global);
+    }
+    for corr in &clauses.corr_joins {
+        all_needed.extend(corr.req_outer_globals.iter().copied());
+        for edge in &corr.corr_edges {
+            join_key_globals.insert(edge.outer_global);
+        }
     }
     for (_, _, slots) in &preds.residuals {
         all_needed.extend(slots.iter().copied());
@@ -3917,6 +5411,7 @@ fn compile_select_with_state(
     let mut leaf_nodes: Vec<Option<LeafNode>> = Vec::with_capacity(parsed.inputs.len());
     for t in 0..parsed.inputs.len() {
         let filtered_rows = (join_plan.est_rows[t] as f64 * join_plan.selectivities[t]).max(1.0);
+        let scan_id = shared.alloc_scan_id();
         let Some(leaf) = build_leaf_node(
             &mut parsed,
             &clauses,
@@ -3924,6 +5419,7 @@ fn compile_select_with_state(
             &all_needed,
             &join_key_globals,
             t,
+            scan_id,
             filtered_rows,
             &cenv,
         )?
@@ -3933,6 +5429,7 @@ fn compile_select_with_state(
         leaf_nodes.push(Some(leaf));
     }
 
+    let corr_joins = std::mem::take(&mut clauses.corr_joins);
     let Some((current_op, current_globals)) = assemble_join_pipeline(
         &parsed.inputs,
         &join_plan.est_rows,
@@ -3943,6 +5440,8 @@ fn compile_select_with_state(
         step_residuals_by_table.as_deref(),
         &top_slots,
         &clauses.global_info,
+        corr_joins,
+        view,
         &cenv,
     )?
     else {
@@ -3980,6 +5479,7 @@ pub(super) fn compile_select(
     let mut shared = SharedCompile {
         derived_counts: Vec::new(),
         spools: Vec::new(),
+        next_scan_id: 0,
     };
     shared.count_in_query(query);
     Ok(
@@ -4407,6 +5907,123 @@ mod tests {
         }
         assert_eq!(codes, vec![20101, 20101]);
         TEST_MODE.set(None);
+
+        assert_eq!(parent_budget.used(), 0);
+        drop(_guard);
+        drop(session);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn s2c_correlated_subquery_semi_anti_agg_parity() {
+        struct CleanupGuard;
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                TEST_MODE.set(None);
+                super::super::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+                super::super::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+                super::super::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+                super::super::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let parent_budget = crate::batch::lease::Budget::new(128 * 1024 * 1024);
+        super::super::route::TEST_PARENT_BUDGET
+            .with(|slot| *slot.borrow_mut() = Some(parent_budget.clone()));
+        let _guard = CleanupGuard;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-s2c-compile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+
+        for stmt in [
+            "CREATE TABLE c_cust (c_custkey INT, c_name VARCHAR(32), c_acctbal DECIMAL(12,2), c_phone VARCHAR(16))",
+            "CREATE TABLE c_orders (o_orderkey INT, o_custkey INT, o_status VARCHAR(8))",
+            "CREATE TABLE c_line (l_orderkey INT, l_partkey INT, l_suppkey INT, l_qty DECIMAL(12,2), l_commit DATE, l_receipt DATE)",
+            "CREATE TABLE c_part (p_partkey INT, p_brand VARCHAR(16))",
+            "CREATE TABLE c_ps (ps_partkey INT, ps_suppkey INT, ps_cost DECIMAL(12,2), ps_avail INT)",
+            "INSERT INTO c_cust VALUES \
+                (1,'A',100.00,'24-111'),(2,'B',200.00,'33-222'),(3,'C',50.00,'24-333'),(4,'D',300.00,'99-444'),(NULL,'N',10.00,'24-000')",
+            "INSERT INTO c_orders VALUES \
+                (10,1,'F'),(11,1,'O'),(12,3,'F'),(13,NULL,'F'),(14,2,'F')",
+            "INSERT INTO c_line VALUES \
+                (10,100,1,10.00,'1995-01-01','1995-01-05'),\
+                (10,100,2,20.00,'1995-01-05','1995-01-02'),\
+                (10,100,2,30.00,'1995-01-01','1995-01-10'),\
+                (11,101,1,40.00,'1995-01-01','1995-01-05'),\
+                (12,100,3,5.00,'1995-01-10','1995-01-05'),\
+                (14,101,1,50.00,'1995-01-01','1995-01-03'),\
+                (14,101,3,60.00,'1995-01-05','1995-01-02'),\
+                (NULL,100,1,99.00,'1995-01-01','1995-01-05')",
+            "INSERT INTO c_part VALUES (100,'B1'),(101,'B1'),(102,'B2'),(NULL,'B1')",
+            "INSERT INTO c_ps VALUES (100,1,10.00,10),(100,2,25.00,20),(100,3,10.00,5),(101,1,15.00,50),(102,1,5.00,10)",
+        ] {
+            exec(&mut session, stmt);
+        }
+
+        let vector_queries = [
+            // Correlated EXISTS & NOT EXISTS (including NULL keys and duplicate build keys)
+            "SELECT o.o_orderkey FROM c_orders o WHERE EXISTS (SELECT * FROM c_line l WHERE l.l_orderkey = o.o_orderkey AND l.l_commit < l.l_receipt) ORDER BY o.o_orderkey",
+            "SELECT c.c_name FROM c_cust c WHERE NOT EXISTS (SELECT * FROM c_orders o WHERE o.o_custkey = c.c_custkey) ORDER BY c.c_name",
+            // Q21-style Semi + Anti with <> residual and same-table correlation alias
+            "SELECT l1.l_orderkey, l1.l_suppkey FROM c_line l1 \
+             WHERE EXISTS (SELECT * FROM c_line l2 WHERE l2.l_orderkey = l1.l_orderkey AND l2.l_suppkey <> l1.l_suppkey) \
+               AND NOT EXISTS (SELECT * FROM c_line l3 WHERE l3.l_orderkey = l1.l_orderkey AND l3.l_suppkey <> l1.l_suppkey AND l3.l_receipt > l3.l_commit) \
+             ORDER BY l1.l_orderkey, l1.l_suppkey",
+            // Q17-style correlated AVG with multiplier and same-name table shadowing (unqualified l_partkey)
+            "SELECT p.p_partkey, SUM(l.l_qty) FROM c_part p, c_line l \
+             WHERE p.p_partkey = l.l_partkey AND p.p_brand = 'B1' \
+               AND l.l_qty < (SELECT 0.5 * AVG(l_qty) FROM c_line WHERE l_partkey = p.p_partkey) \
+             GROUP BY p.p_partkey ORDER BY p.p_partkey",
+            // Q2-style MIN over multi-table join
+            "SELECT p.p_partkey, ps.ps_suppkey, ps.ps_cost FROM c_part p, c_ps ps \
+             WHERE p.p_partkey = ps.ps_partkey \
+               AND ps.ps_cost = (SELECT MIN(ps_cost) FROM c_ps WHERE ps_partkey = p.p_partkey) \
+             ORDER BY p.p_partkey, ps.ps_suppkey",
+            // Q20-style multi-key correlated SUM nested inside IN subquery
+            "SELECT ps.ps_partkey, ps.ps_suppkey FROM c_ps ps \
+             WHERE ps.ps_partkey IN (SELECT p_partkey FROM c_part WHERE p_brand = 'B1') \
+               AND ps.ps_avail > (SELECT 0.5 * SUM(l_qty) FROM c_line WHERE l_partkey = ps_partkey AND l_suppkey = ps_suppkey) \
+             ORDER BY ps.ps_partkey, ps.ps_suppkey",
+            // Q22-style derived table with uncorrelated AVG + correlated NOT EXISTS
+            "SELECT cs.code, COUNT(*) AS cnt FROM ( \
+                SELECT SUBSTRING(c_phone FROM 1 FOR 2) AS code, c_acctbal \
+                FROM c_cust \
+                WHERE c_acctbal > (SELECT AVG(c_acctbal) FROM c_cust WHERE c_acctbal > 0) \
+                  AND NOT EXISTS (SELECT * FROM c_orders WHERE o_custkey = c_custkey) \
+             ) AS cs GROUP BY cs.code ORDER BY cs.code",
+            // Unmatched NULL & empty build check for Anti
+            "SELECT c.c_name FROM c_cust c WHERE NOT EXISTS (SELECT * FROM c_orders o WHERE o.o_custkey = c.c_custkey AND o.o_status = 'Z') ORDER BY c.c_name",
+        ];
+
+        for sql in &vector_queries {
+            assert_parity(&mut session, sql, true);
+        }
+
+        // Verify spill path works for Semi/Anti (with & without residual) and ScalarAgg
+        super::super::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(64));
+        super::super::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(64));
+        for sql in &vector_queries {
+            assert_parity(&mut session, sql, true);
+        }
+        super::super::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+        super::super::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+
+        // COUNT(*) correlated subquery must fall back safely (not hit COUNT bug)
+        assert_parity(
+            &mut session,
+            "SELECT c.c_custkey FROM c_cust c WHERE 0 = (SELECT COUNT(*) FROM c_orders o WHERE o.o_custkey = c.c_custkey) ORDER BY c.c_custkey",
+            false,
+        );
 
         assert_eq!(parent_budget.used(), 0);
         drop(_guard);

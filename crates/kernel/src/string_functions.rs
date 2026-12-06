@@ -2342,6 +2342,8 @@ fn oct_text(value: &str) -> Result<u64> {
 }
 
 pub(crate) fn slice_substring(value: Cell, from: Cell, len: Option<Cell>) -> Result<Cell> {
+    let start = slice_index(from)?;
+    let length = len.map(slice_index).transpose()?;
     let text = match value {
         Cell::Null => return Ok(Cell::Null),
         Cell::Text(s) => s,
@@ -2354,15 +2356,13 @@ pub(crate) fn slice_substring(value: Cell, from: Cell, len: Option<Cell>) -> Res
             String::from_utf8_lossy(&bytes).into_owned()
         }
     };
-    let Some(start) = slice_index(from)? else {
+    let Some(start) = start else {
         return Ok(Cell::Null);
     };
-    let length = match len {
+    let length = match length {
         None => None,
-        Some(len) => match slice_index(len)? {
-            None => return Ok(Cell::Null),
-            Some(n) => Some(n),
-        },
+        Some(None) => return Ok(Cell::Null),
+        Some(Some(n)) => Some(n),
     };
     let part = slice(&text, start, length);
     if part.len() > MAX_RESULT {

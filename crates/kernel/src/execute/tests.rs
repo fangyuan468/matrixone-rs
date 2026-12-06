@@ -1852,9 +1852,14 @@ fn w4_p1f1_sql_scan_diagnostic() {
                 {
                     assert!(used > 0);
                     entered.set(true);
-                    let bytes = parent.remaining();
-                    held_bytes.set(bytes);
-                    *held.borrow_mut() = Some(parent.reserve(bytes).unwrap());
+                    loop {
+                        let bytes = parent.remaining();
+                        if let Ok(ticket) = parent.reserve(bytes) {
+                            held_bytes.set(bytes);
+                            *held.borrow_mut() = Some(ticket);
+                            break;
+                        }
+                    }
                 }
             }));
         });

@@ -136,6 +136,7 @@ mod tests {
 
     #[test]
     fn global_count_avoids_repeated_key_fanout_with_an_incomplete_cold_input() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::rocks::ReadableDatabase;
         use crate::storage::{View, column_layout, column_mvcc::CommitOutcome};
 

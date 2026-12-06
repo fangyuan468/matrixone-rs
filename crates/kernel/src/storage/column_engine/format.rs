@@ -2083,6 +2083,7 @@ mod tests {
 
     #[test]
     fn sealed_decimal_60000_matches_scalar_queries() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::aggregate::FIXED_DECIMAL_BATCH_TRACE;
         use crate::engine::Engine;
         use crate::kv::{Database, ReadableDatabase};

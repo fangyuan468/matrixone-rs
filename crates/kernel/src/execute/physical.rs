@@ -4,7 +4,7 @@ use std::collections::{BinaryHeap, HashSet};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
-    mpsc::{SyncSender, sync_channel},
+    mpsc::{SyncSender, TryRecvError, sync_channel},
 };
 
 use super::{
@@ -33,9 +33,9 @@ use crate::{
 };
 
 const CHUNK_ROWS: usize = 1024;
-const JOIN_SPILL_THRESHOLD_BYTES: usize = 24 * 1024 * 1024;
+const JOIN_SPILL_THRESHOLD_BYTES: usize = 224 * 1024 * 1024;
 const JOIN_HEADROOM_BYTES: usize = 16 * 1024 * 1024;
-const AGG_SPILL_THRESHOLD_BYTES: usize = 20 * 1024 * 1024;
+const AGG_SPILL_THRESHOLD_BYTES: usize = 360 * 1024 * 1024;
 const AGG_HEADROOM_BYTES: usize = 16 * 1024 * 1024;
 const SORT_SPILL_THRESHOLD_BYTES: usize = 12 * 1024 * 1024;
 const SORT_HEADROOM_BYTES: usize = 10 * 1024 * 1024;
@@ -563,10 +563,10 @@ impl ScanOp {
         }
 
         if self.predicate.is_some() || !rf_checks.is_empty() {
+            check_cancel(ctx.cancel)?;
             let _ticket = ctx.budget.reserve(count * std::mem::size_of::<u32>())?;
             let mut rows = Vec::with_capacity(count);
             for row in 0..count {
-                check_cancel(ctx.cancel)?;
                 if let Some(predicate) = &self.predicate {
                     let ok = predicate.matches_values(true, |column| {
                         early.chunk().value(
@@ -668,6 +668,33 @@ impl ScanOp {
             exec.cancel,
             Some(&outer_io),
             |source| {
+                let limit_stop = exec.limit_stop;
+                let shared_pages = Mutex::new(source.cold_blocks());
+                let next_shared_block =
+                    |coord: &RefCell<&mut Coordinator<'_>>| -> Result<Option<ColdScanBlock>> {
+                        let fetch_io = |read: &mut dyn FnMut() -> Result<()>| {
+                            coord.borrow_mut().without_cpu(read)
+                        };
+                        loop {
+                            check_cancel(scan_ctx.cancel)?;
+                            if limit_stop.is_some_and(|s| s.load(AtomicOrdering::Relaxed)) {
+                                return Ok(None);
+                            }
+                            let block = {
+                                let mut pages = shared_pages.lock().unwrap();
+                                pages.next_scan_block(scan_ctx.budget, Some(&fetch_io))?
+                            };
+                            let Some(block) = block else {
+                                return Ok(None);
+                            };
+                            if !source.cold_block_may_match(&block.0) {
+                                source.record_pruned_block();
+                                continue;
+                            }
+                            return Ok(Some(block));
+                        }
+                    };
+
                 let scan_res = exec.coordinator.borrow_mut().with_worker(
                     |input: ColdScanInput, peer| {
                         let reader = source.cold_reader(scan_ctx.budget)?;
@@ -675,24 +702,32 @@ impl ScanOp {
                         let peer_io = |read: &mut dyn FnMut() -> Result<()>| {
                             peer.borrow_mut().without_cpu(read)
                         };
-                        reader.scan_cold_block(
-                            input.block,
-                            scan_ctx.cancel,
-                            Some(&peer_io),
-                            |morsel, io| {
-                                if input.stop.load(AtomicOrdering::Acquire) {
-                                    return Ok(false);
-                                }
-                                if let Some(chunk) =
-                                    self.scan_morsel(&reader, morsel, &rf_checks, scan_ctx, io)?
-                                {
-                                    return peer
-                                        .borrow_mut()
-                                        .pause(|| Ok(input.tx.send(chunk).is_ok()));
-                                }
-                                Ok(true)
-                            },
-                        )?;
+                        while let Some(block) = next_shared_block(&peer)? {
+                            if input.stop.load(AtomicOrdering::Acquire) {
+                                break;
+                            }
+                            reader.scan_cold_block(
+                                block,
+                                scan_ctx.cancel,
+                                Some(&peer_io),
+                                |morsel, io| {
+                                    if input.stop.load(AtomicOrdering::Acquire) {
+                                        return Ok(false);
+                                    }
+                                    if let Some(chunk) =
+                                        self.scan_morsel(&reader, morsel, &rf_checks, scan_ctx, io)?
+                                    {
+                                        return peer
+                                            .borrow_mut()
+                                            .pause(|| Ok(input.tx.send(chunk).is_ok()));
+                                    }
+                                    Ok(true)
+                                },
+                            )?;
+                            if input.stop.load(AtomicOrdering::Acquire) {
+                                break;
+                            }
+                        }
                         let metrics = reader.metrics();
                         scan_ctx
                             .stats
@@ -723,55 +758,10 @@ impl ScanOp {
                             );
                         };
 
-                        let mut pages = source.cold_blocks();
-                        let mut next_block =
-                            |prim: &RefCell<&mut Coordinator<'_>>| -> Result<Option<ColdScanBlock>> {
-                                let fetch_io = |read: &mut dyn FnMut() -> Result<()>| {
-                                    prim.borrow_mut().without_cpu(read)
-                                };
-                                loop {
-                                    check_cancel(scan_ctx.cancel)?;
-                                    if is_limit_stopped(exec) {
-                                        return Ok(None);
-                                    }
-                                    let Some(block) =
-                                        pages.next_scan_block(scan_ctx.budget, Some(&fetch_io))?
-                                    else {
-                                        return Ok(None);
-                                    };
-                                    if !source.cold_block_may_match(&block.0) {
-                                        source.record_pruned_block();
-                                        continue;
-                                    }
-                                    return Ok(Some(block));
-                                }
-                            };
-
-                        let mut current = next_block(&primary)?;
-                        while let Some(b0) = current {
-                            let b1 = next_block(&primary)?;
-                            let pending = if let Some(b1) = b1 {
-                                scan_ctx
-                                    .stats
-                                    .workers_used
-                                    .fetch_max(2, AtomicOrdering::Relaxed);
-                                let (tx, rx) = sync_channel(8);
-                                let stop = Arc::new(AtomicBool::new(false));
-                                worker.submit(
-                                    ColdScanInput {
-                                        block: b1,
-                                        tx,
-                                        stop: stop.clone(),
-                                    },
-                                    scan_ctx.cancel,
-                                )?;
-                                Some((rx, stop))
-                            } else {
-                                None
-                            };
-
-                            let front = source.scan_cold_block(
-                                b0,
+                        let (tx, rx) = sync_channel(16);
+                        let stop = Arc::new(AtomicBool::new(false));
+                        let Some(first_worker_block) = next_shared_block(&primary)? else {
+                            return source.scan_hot_rows(
                                 scan_ctx.cancel,
                                 Some(&prim_io),
                                 |morsel, io| {
@@ -786,38 +776,84 @@ impl ScanOp {
                                     Ok(!is_limit_stopped(exec))
                                 },
                             );
+                        };
+                        // Put the peeked block first by scanning it on primary while the worker
+                        // drains the continuous stream from shared_pages without pair barriers.
+                        scan_ctx
+                            .stats
+                            .workers_used
+                            .fetch_max(2, AtomicOrdering::Relaxed);
+                        worker.submit(
+                            ColdScanInput {
+                                tx,
+                                stop: stop.clone(),
+                            },
+                            scan_ctx.cancel,
+                        )?;
 
-                            if let Some((rx, stop)) = pending {
-                                let recv_res = front.and_then(|_| {
+                        let main_res: Result<()> = (|| {
+                            let mut next_b = Some(first_worker_block);
+                            while let Some(b0) = next_b {
+                                source.scan_cold_block(
+                                    b0,
+                                    scan_ctx.cancel,
+                                    Some(&prim_io),
+                                    |morsel, io| {
+                                        if is_limit_stopped(exec) {
+                                            return Ok(false);
+                                        }
+                                        if let Some(chunk) = self.scan_morsel(
+                                            &source, morsel, &rf_checks, scan_ctx, io,
+                                        )? {
+                                            sink(chunk)?;
+                                        }
+                                        Ok(!is_limit_stopped(exec))
+                                    },
+                                )?;
+                                if is_limit_stopped(exec) {
+                                    stop.store(true, AtomicOrdering::Release);
+                                    break;
+                                }
+                                let mut worker_done = false;
+                                loop {
+                                    match rx.try_recv() {
+                                        Ok(chunk) => {
+                                            sink(chunk)?;
+                                            if is_limit_stopped(exec) {
+                                                stop.store(true, AtomicOrdering::Release);
+                                                break;
+                                            }
+                                        }
+                                        Err(TryRecvError::Empty) => break,
+                                        Err(TryRecvError::Disconnected) => {
+                                            worker_done = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if is_limit_stopped(exec) || worker_done {
+                                    break;
+                                }
+                                next_b = next_shared_block(&primary)?;
+                                if next_b.is_none() {
                                     while let Some(chunk) = primary.borrow_mut().receive(&rx)? {
                                         if is_limit_stopped(exec) {
                                             stop.store(true, AtomicOrdering::Release);
                                             break;
                                         }
                                         sink(chunk)?;
-                                        if is_limit_stopped(exec) {
-                                            stop.store(true, AtomicOrdering::Release);
-                                            break;
-                                        }
                                     }
-                                    Ok(())
-                                });
-                                if recv_res.is_err() {
-                                    stop.store(true, AtomicOrdering::Release);
                                 }
-                                drop(rx);
-                                let drain_res = worker.drain(&mut primary.borrow_mut());
-                                recv_res?;
-                                drain_res?;
-                            } else {
-                                front?;
-                                break;
                             }
-                            if is_limit_stopped(exec) {
-                                break;
-                            }
-                            current = next_block(&primary)?;
+                            Ok(())
+                        })();
+                        if main_res.is_err() {
+                            stop.store(true, AtomicOrdering::Release);
                         }
+                        drop(rx);
+                        let drain_res = worker.drain(&mut primary.borrow_mut());
+                        main_res?;
+                        drain_res?;
 
                         if is_limit_stopped(exec) {
                             return Ok(());
@@ -847,7 +883,6 @@ impl ScanOp {
 }
 
 struct ColdScanInput {
-    block: ColdScanBlock,
     tx: SyncSender<DataChunk>,
     stop: Arc<AtomicBool>,
 }
@@ -1193,6 +1228,22 @@ pub(super) enum JoinOutputSlot {
 pub(super) enum JoinType {
     Inner,
     Left,
+    Semi,
+    Anti,
+}
+
+impl JoinType {
+    fn emits_unmatched(self) -> bool {
+        matches!(self, Self::Left | Self::Anti)
+    }
+
+    fn drops_empty_build(self) -> bool {
+        matches!(self, Self::Inner | Self::Semi)
+    }
+
+    fn is_semi_or_anti(self) -> bool {
+        matches!(self, Self::Semi | Self::Anti)
+    }
 }
 
 pub(super) struct HashJoinOp {
@@ -1205,7 +1256,10 @@ pub(super) struct HashJoinOp {
     pub(super) output_sources: Vec<JoinOutputSlot>,
     pub(super) output_schema: Schema,
     pub(super) residual: Option<BoundPredicate>,
+    pub(super) residual_sources: Vec<JoinOutputSlot>,
+    pub(super) residual_schema: Option<Schema>,
     pub(super) runtime_targets: Vec<Option<RuntimeTarget>>,
+    pub(super) probe_runtime_targets: Vec<Option<RuntimeTarget>>,
 }
 
 #[inline]
@@ -1241,15 +1295,12 @@ fn encode_join_partition_record(keys: &[u8], payload: &[u8], out: &mut Vec<u8>) 
 }
 
 impl HashJoinOp {
-    fn publish_runtime_filters(
-        &self,
+    fn publish_targets(
+        targets: &[Option<RuntimeTarget>],
         builders: Vec<RuntimeFilterBuilder>,
         rf_table: &RuntimeFilterTable,
     ) {
-        if self.join_type != JoinType::Inner {
-            return;
-        }
-        for (target, builder) in self.runtime_targets.iter().zip(builders) {
+        for (target, builder) in targets.iter().zip(builders) {
             if let Some(target) = target {
                 rf_table.publish(
                     target.scan_id,
@@ -1261,6 +1312,48 @@ impl HashJoinOp {
         }
     }
 
+    fn collect_rf_from_chunk(
+        &self,
+        chunk: &DataChunk,
+        build: bool,
+        targets: &[Option<RuntimeTarget>],
+        builders: &mut [RuntimeFilterBuilder],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let n = self.layout.key_count().min(8);
+        for row in 0..chunk.selected().len() {
+            check_cancel(cancel)?;
+            let mut all_valid = true;
+            let mut vals = [None; 8];
+            for (i, slot) in vals.iter_mut().enumerate().take(n) {
+                if !self.layout.is_int_part(i) {
+                    continue;
+                }
+                let val = if build {
+                    self.layout.build_key_value(chunk, row, i)?
+                } else {
+                    self.layout.probe_key_value(chunk, row, i)?
+                };
+                let Some(v) = val else {
+                    all_valid = false;
+                    break;
+                };
+                *slot = Some(v);
+            }
+            if all_valid {
+                for (i, v) in vals.iter().enumerate().take(n) {
+                    if let Some(v) = v
+                        && let Some(builder) = builders.get_mut(i)
+                        && targets.get(i).is_some_and(Option::is_some)
+                    {
+                        builder.insert(*v);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn emit_unmatched_row(
         &self,
         probe_chunk: &DataChunk,
@@ -1269,15 +1362,114 @@ impl HashJoinOp {
         gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut values = Vec::with_capacity(self.output_sources.len());
-        for source in &self.output_sources {
-            let value = match *source {
-                JoinOutputSlot::Probe(slot) => probe_chunk.value(SlotId(slot as u16), row)?,
-                JoinOutputSlot::Build(_) => BatchValue::Null,
-            };
-            values.push(value);
+        gather.push_row_with(cancel, sink, |batch, payload| {
+            for (col, source) in self.output_sources.iter().enumerate() {
+                let value = match *source {
+                    JoinOutputSlot::Probe(slot) => probe_chunk.value(SlotId(slot as u16), row)?,
+                    JoinOutputSlot::Build(_) => BatchValue::Null,
+                };
+                if let BatchValue::Text(s) | BatchValue::Date(s) | BatchValue::DecimalText(s) =
+                    value
+                {
+                    *payload = payload.saturating_add(s.len());
+                }
+                batch.push_projected_fixed(col, value)?;
+            }
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn partition_probe_chunk(
+        &self,
+        probe_chunk: &DataChunk,
+        key_helper: &CompactHashTable<'_>,
+        key_buf: &mut Vec<u8>,
+        rec_buf: &mut Vec<u8>,
+        seed: u64,
+        build_parts: Option<&HashPartitions>,
+        exec: &ExecContext<'_, '_, '_>,
+        probe_parts: &mut HashPartitions,
+        unmatched_gather: &mut ChunkGather<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<usize> {
+        let count = probe_chunk.selected().len();
+        let cols = self.probe_schema.fields.len();
+        let mut spilled = 0usize;
+        for row in 0..count {
+            check_cancel(exec.cancel)?;
+            if !key_helper.encode_probe_keys(probe_chunk, row, key_buf)? {
+                if self.join_type.emits_unmatched() {
+                    self.emit_unmatched_row(probe_chunk, row, exec.cancel, unmatched_gather, sink)?;
+                }
+                continue;
+            }
+            let p = partition_hash(key_buf, seed);
+            if build_parts.is_some_and(|bp| bp.partition_rows(p) == 0) {
+                if self.join_type.emits_unmatched() {
+                    self.emit_unmatched_row(probe_chunk, row, exec.cancel, unmatched_gather, sink)?;
+                }
+                continue;
+            }
+            rec_buf.clear();
+            spill::encode_chunk_row_cells(probe_chunk, row, cols, rec_buf)?;
+            probe_parts.write_record(p, rec_buf)?;
+            spilled += 1;
         }
-        gather.push_batch_values(&values, cancel, sink)
+        Ok(spilled)
+    }
+
+    fn emit_unmatched_partition(
+        &self,
+        mut probe_reader: std::io::BufReader<std::fs::File>,
+        exec: &ExecContext<'_, '_, '_>,
+        unmatched_gather: &mut ChunkGather<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let cols = self.probe_schema.fields.len();
+        let mut rec = Vec::new();
+        let mut batch_holder = Some((
+            DataBatch::new_empty(&self.probe_schema, None)?,
+            exec.budget.reserve(DataBatch::scan_allocation_bound(
+                &self.probe_schema,
+                cols,
+                CHUNK_ROWS,
+                0,
+            )?)?,
+        ));
+        while read_record(&mut probe_reader, &mut rec)? {
+            check_cancel(exec.cancel)?;
+            if batch_holder.is_none() {
+                let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
+                    &self.probe_schema,
+                    cols,
+                    CHUNK_ROWS,
+                    0,
+                )?)?;
+                batch_holder = Some((DataBatch::new_empty(&self.probe_schema, None)?, ticket));
+            }
+            let (batch, _) = batch_holder.as_mut().unwrap();
+            let mut cur = spill::Cursor::new(&rec);
+            cur.push_to_batch(batch, cols)?;
+            if batch.rows() == CHUNK_ROWS {
+                let (b, t) = batch_holder.take().unwrap();
+                let chunk = DataChunk::from_batch(b, t)?;
+                for row in 0..chunk.selected().len() {
+                    check_cancel(exec.cancel)?;
+                    self.emit_unmatched_row(&chunk, row, exec.cancel, unmatched_gather, sink)?;
+                }
+            }
+        }
+        if let Some((b, t)) = batch_holder.take()
+            && b.rows() > 0
+        {
+            let chunk = DataChunk::from_batch(b, t)?;
+            for row in 0..chunk.selected().len() {
+                check_cancel(exec.cancel)?;
+                self.emit_unmatched_row(&chunk, row, exec.cancel, unmatched_gather, sink)?;
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1291,13 +1483,32 @@ impl HashJoinOp {
         unmatched_gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        if self.join_type == JoinType::Left
+        if self.join_type.is_semi_or_anti() && self.residual.is_none() {
+            let mut key_buf = Vec::new();
+            let want = self.join_type == JoinType::Semi;
+            for row in 0..probe_chunk.selected().len() {
+                check_cancel(exec.cancel)?;
+                if table.contains_probe_row(probe_chunk, row, &mut key_buf, exec.cancel)? == want {
+                    self.emit_unmatched_row(probe_chunk, row, exec.cancel, gather, sink)?;
+                }
+            }
+            return Ok(());
+        }
+
+        if (self.join_type == JoinType::Left || self.join_type.is_semi_or_anti())
             && let Some(residual) = self.residual.as_ref()
         {
             let probe_count = probe_chunk.selected().len();
             let mut matched_flags = vec![false; probe_count];
-            let mut match_gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+            let match_schema = self.residual_schema.as_ref().unwrap_or(&self.output_schema);
+            let match_sources = if self.residual_schema.is_some() {
+                &self.residual_sources
+            } else {
+                &self.output_sources
+            };
+            let mut match_gather = ChunkGather::new(match_schema.clone(), exec.budget);
             let mut match_probe_rows = Vec::with_capacity(CHUNK_ROWS);
+            let emit_matched_pairs = self.join_type == JoinType::Left;
             let mut flush_matches = |chunk: DataChunk, rows: &mut Vec<usize>| -> Result<()> {
                 let selected =
                     residual.select_with_env(&chunk, scratch, &exec.eval_env, exec.cancel)?;
@@ -1306,7 +1517,7 @@ impl HashJoinOp {
                     matched_flags[rows[sel_row]] = true;
                 }
                 rows.clear();
-                if selected.len() == 0 {
+                if !emit_matched_pairs || selected.len() == 0 {
                     return Ok(());
                 }
                 let mut filtered = chunk;
@@ -1321,27 +1532,37 @@ impl HashJoinOp {
             };
             probe.run(exec.cancel, &mut |matched| {
                 let row = matched.probe_row;
-                let mut values = Vec::with_capacity(self.output_sources.len());
-                for source in &self.output_sources {
-                    let value = match *source {
-                        JoinOutputSlot::Probe(slot) => {
-                            probe_chunk.value(SlotId(slot as u16), row)?
-                        }
-                        JoinOutputSlot::Build(col) => matched.value(col)?,
-                    };
-                    values.push(value);
-                }
                 match_probe_rows.push(row);
-                match_gather.push_batch_values(&values, exec.cancel, &mut |chunk| {
-                    flush_matches(chunk, &mut match_probe_rows)
-                })?;
+                match_gather.push_row_with(
+                    exec.cancel,
+                    &mut |chunk| flush_matches(chunk, &mut match_probe_rows),
+                    |batch, payload| {
+                        for (col_idx, source) in match_sources.iter().enumerate() {
+                            let value = match *source {
+                                JoinOutputSlot::Probe(slot) => {
+                                    probe_chunk.value(SlotId(slot as u16), row)?
+                                }
+                                JoinOutputSlot::Build(col) => matched.value(col)?,
+                            };
+                            if let BatchValue::Text(s)
+                            | BatchValue::Date(s)
+                            | BatchValue::DecimalText(s) = value
+                            {
+                                *payload = payload.saturating_add(s.len());
+                            }
+                            batch.push_projected_fixed(col_idx, value)?;
+                        }
+                        Ok(())
+                    },
+                )?;
                 Ok(Flow::Continue)
             })?;
             match_gather.flush(exec.cancel, &mut |chunk| {
                 flush_matches(chunk, &mut match_probe_rows)
             })?;
+            let want_matched = self.join_type == JoinType::Semi;
             for (row, &matched) in matched_flags.iter().enumerate() {
-                if !matched {
+                if matched == want_matched {
                     self.emit_unmatched_row(probe_chunk, row, exec.cancel, unmatched_gather, sink)?;
                 }
             }
@@ -1355,39 +1576,311 @@ impl HashJoinOp {
         };
         if self.join_type == JoinType::Left {
             probe.run_left(exec.cancel, &mut |row, opt_match| {
-                let mut values = Vec::with_capacity(self.output_sources.len());
-                for source in &self.output_sources {
-                    let value = match (*source, &opt_match) {
-                        (JoinOutputSlot::Probe(slot), _) => {
-                            probe_chunk.value(SlotId(slot as u16), row)?
+                gather.push_row_with(exec.cancel, sink, |batch, payload| {
+                    for (col_idx, source) in self.output_sources.iter().enumerate() {
+                        let value = match (*source, &opt_match) {
+                            (JoinOutputSlot::Probe(slot), _) => {
+                                probe_chunk.value(SlotId(slot as u16), row)?
+                            }
+                            (JoinOutputSlot::Build(col), Some(matched)) => matched.value(col)?,
+                            (JoinOutputSlot::Build(_), None) => BatchValue::Null,
+                        };
+                        if let BatchValue::Text(s)
+                        | BatchValue::Date(s)
+                        | BatchValue::DecimalText(s) = value
+                        {
+                            *payload = payload.saturating_add(s.len());
                         }
-                        (JoinOutputSlot::Build(col), Some(matched)) => matched.value(col)?,
-                        (JoinOutputSlot::Build(_), None) => BatchValue::Null,
-                    };
-                    values.push(value);
-                }
-                gather.push_batch_values(&values, exec.cancel, sink)?;
+                        batch.push_projected_fixed(col_idx, value)?;
+                    }
+                    Ok(())
+                })?;
                 Ok(Flow::Continue)
             })?;
         } else {
             probe.run(exec.cancel, &mut |matched| {
                 let row = matched.probe_row;
-                let mut values = Vec::with_capacity(self.output_sources.len());
-                for source in &self.output_sources {
-                    let value = match *source {
-                        JoinOutputSlot::Probe(slot) => {
-                            probe_chunk.value(SlotId(slot as u16), row)?
+                gather.push_row_with(
+                    exec.cancel,
+                    &mut |chunk| {
+                        filter_join_chunk(self.residual.as_ref(), chunk, scratch, exec, sink)
+                    },
+                    |batch, payload| {
+                        for (col_idx, source) in self.output_sources.iter().enumerate() {
+                            let value = match *source {
+                                JoinOutputSlot::Probe(slot) => {
+                                    probe_chunk.value(SlotId(slot as u16), row)?
+                                }
+                                JoinOutputSlot::Build(col) => matched.value(col)?,
+                            };
+                            if let BatchValue::Text(s)
+                            | BatchValue::Date(s)
+                            | BatchValue::DecimalText(s) = value
+                            {
+                                *payload = payload.saturating_add(s.len());
+                            }
+                            batch.push_projected_fixed(col_idx, value)?;
                         }
-                        JoinOutputSlot::Build(col) => matched.value(col)?,
-                    };
-                    values.push(value);
-                }
-                gather.push_batch_values(&values, exec.cancel, &mut |chunk| {
-                    filter_join_chunk(self.residual.as_ref(), chunk, scratch, exec, sink)
-                })?;
+                        Ok(())
+                    },
+                )?;
                 Ok(Flow::Continue)
             })?;
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_join_with_probe(
+        &self,
+        table: Option<CompactHashTable<'_>>,
+        build_spiller: Option<HashPartitions>,
+        build_rows: usize,
+        buffered_probe: Vec<DataChunk>,
+        probe_spiller: Option<HashPartitions>,
+        seed: u64,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let mut scratch = ExprScratch::new(exec.budget)
+            .with_division_by_zero(exec.eval_env.division_by_zero_is_error);
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+        let mut unmatched_gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+
+        if build_rows == 0 && self.join_type.drops_empty_build() {
+            return Ok(());
+        }
+        if build_rows == 0 && self.join_type.emits_unmatched() {
+            for probe_chunk in buffered_probe {
+                for row in 0..probe_chunk.selected().len() {
+                    check_cancel(exec.cancel)?;
+                    self.emit_unmatched_row(
+                        &probe_chunk,
+                        row,
+                        exec.cancel,
+                        &mut unmatched_gather,
+                        sink,
+                    )?;
+                }
+            }
+            if let Some(mut pp) = probe_spiller {
+                pp.finish_writers()?;
+                for p in 0..PARTITIONS {
+                    if pp.partition_rows(p) > 0 {
+                        let reader = pp.open_partition(p)?.unwrap();
+                        self.emit_unmatched_partition(reader, exec, &mut unmatched_gather, sink)?;
+                    }
+                    pp.remove_partition(p);
+                }
+            }
+            return unmatched_gather.flush(exec.cancel, sink);
+        }
+
+        if probe_spiller.is_none()
+            && let Some(mut table) = table
+        {
+            table.finish()?;
+            for probe_chunk in buffered_probe {
+                if is_limit_stopped(exec) {
+                    break;
+                }
+                self.probe_chunk_into(
+                    &table,
+                    &probe_chunk,
+                    exec,
+                    &mut gather,
+                    &mut scratch,
+                    &mut unmatched_gather,
+                    sink,
+                )?;
+            }
+            drop(table);
+            gather.flush(exec.cancel, &mut |chunk| {
+                if self.join_type == JoinType::Inner {
+                    filter_join_chunk(self.residual.as_ref(), chunk, &mut scratch, exec, sink)
+                } else {
+                    sink(chunk)
+                }
+            })?;
+            return unmatched_gather.flush(exec.cancel, sink);
+        }
+
+        let mut build_parts = if let Some(spiller) = build_spiller {
+            spiller
+        } else {
+            let tbl = table.unwrap();
+            let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
+            let mut rec_buf = Vec::new();
+            tbl.for_each_raw_row(exec.cancel, |keys, payload| {
+                encode_join_partition_record(keys, payload, &mut rec_buf)?;
+                parts.write_record(partition_hash(keys, seed), &rec_buf)
+            })?;
+            parts
+        };
+        build_parts.finish_writers()?;
+
+        let mut probe_parts = if let Some(pp) = probe_spiller {
+            pp
+        } else {
+            let mut parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?;
+            let key_helper = CompactHashTable::new(
+                &self.layout,
+                &self.build_projected,
+                exec.budget,
+                ahash::RandomState::new(),
+            )?;
+            let mut key_buf = Vec::new();
+            let mut rec_buf = Vec::new();
+            for probe_chunk in buffered_probe {
+                if probe_chunk.selected().len() == 0 {
+                    continue;
+                }
+                self.partition_probe_chunk(
+                    &probe_chunk,
+                    &key_helper,
+                    &mut key_buf,
+                    &mut rec_buf,
+                    seed,
+                    Some(&build_parts),
+                    exec,
+                    &mut parts,
+                    &mut unmatched_gather,
+                    sink,
+                )?;
+            }
+            parts
+        };
+        probe_parts.finish_writers()?;
+
+        exec.stats.spill_partitions.fetch_add(
+            (build_parts.non_empty_partitions() + probe_parts.non_empty_partitions()) as u64,
+            AtomicOrdering::Relaxed,
+        );
+        exec.stats.spill_bytes.fetch_add(
+            (build_parts.total_bytes() + probe_parts.total_bytes()) as u64,
+            AtomicOrdering::Relaxed,
+        );
+
+        for p in 0..PARTITIONS {
+            check_cancel(exec.cancel)?;
+            if build_parts.partition_rows(p) > 0 && probe_parts.partition_rows(p) > 0 {
+                let build_reader = build_parts.open_partition(p)?.unwrap();
+                let probe_reader = probe_parts.open_partition(p)?.unwrap();
+                self.execute_spilled_partition(
+                    build_reader,
+                    probe_reader,
+                    &self.probe_schema,
+                    0,
+                    seed.wrapping_add(1),
+                    exec,
+                    &mut gather,
+                    &mut scratch,
+                    &mut unmatched_gather,
+                    sink,
+                )?;
+            } else if probe_parts.partition_rows(p) > 0 && self.join_type.emits_unmatched() {
+                let probe_reader = probe_parts.open_partition(p)?.unwrap();
+                self.emit_unmatched_partition(probe_reader, exec, &mut unmatched_gather, sink)?;
+            }
+            build_parts.remove_partition(p);
+            probe_parts.remove_partition(p);
+        }
+        gather.flush(exec.cancel, &mut |chunk| {
+            if self.join_type == JoinType::Inner {
+                filter_join_chunk(self.residual.as_ref(), chunk, &mut scratch, exec, sink)
+            } else {
+                sink(chunk)
+            }
+        })?;
+        unmatched_gather.flush(exec.cancel, sink)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ingest_build_chunk(
+        &self,
+        chunk: &DataChunk,
+        dedup_build: bool,
+        probe_spiller: Option<&HashPartitions>,
+        table: &mut Option<CompactHashTable<'_>>,
+        build_spiller: &mut Option<HashPartitions>,
+        build_rows: &mut usize,
+        key_buf: &mut Vec<u8>,
+        payload_buf: &mut Vec<u8>,
+        rec_buf: &mut Vec<u8>,
+        threshold: usize,
+        seed: u64,
+        exec: &ExecContext<'_, '_, '_>,
+    ) -> Result<()> {
+        let count = chunk.selected().len();
+        if let Some(spiller) = build_spiller {
+            let helper = CompactHashTable::new(
+                &self.layout,
+                &self.build_projected,
+                exec.budget,
+                ahash::RandomState::new(),
+            )?;
+            for row in 0..count {
+                check_cancel(exec.cancel)?;
+                if helper.encode_chunk_row(chunk, row, key_buf, payload_buf)? {
+                    let p = partition_hash(key_buf, seed);
+                    if probe_spiller.is_some_and(|pp| pp.partition_rows(p) == 0) {
+                        continue;
+                    }
+                    encode_join_partition_record(key_buf, payload_buf, rec_buf)?;
+                    spiller.write_record(p, rec_buf)?;
+                    *build_rows += 1;
+                }
+            }
+            return Ok(());
+        }
+
+        let tbl = table.as_mut().unwrap();
+        let needs_spill = join_needs_spill(tbl, threshold, exec.budget);
+        if !needs_spill {
+            let before_rows = tbl.rows();
+            if dedup_build {
+                tbl.build_dedup(chunk, exec.cancel)?;
+            } else {
+                tbl.build(chunk, exec.cancel)?;
+            }
+            *build_rows += tbl.rows() - before_rows;
+            if join_needs_spill(tbl, threshold, exec.budget) {
+                let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
+                tbl.for_each_raw_row(exec.cancel, |keys, payload| {
+                    encode_join_partition_record(keys, payload, rec_buf)?;
+                    parts.write_record(partition_hash(keys, seed), rec_buf)
+                })?;
+                table.take();
+                *build_spiller = Some(parts);
+            }
+            return Ok(());
+        }
+
+        let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
+        tbl.for_each_raw_row(exec.cancel, |keys, payload| {
+            encode_join_partition_record(keys, payload, rec_buf)?;
+            parts.write_record(partition_hash(keys, seed), rec_buf)
+        })?;
+        let helper = CompactHashTable::new(
+            &self.layout,
+            &self.build_projected,
+            exec.budget,
+            ahash::RandomState::new(),
+        )?;
+        for row in 0..count {
+            check_cancel(exec.cancel)?;
+            if helper.encode_chunk_row(chunk, row, key_buf, payload_buf)? {
+                let p = partition_hash(key_buf, seed);
+                if probe_spiller.is_some_and(|pp| pp.partition_rows(p) == 0) {
+                    continue;
+                }
+                encode_join_partition_record(key_buf, payload_buf, rec_buf)?;
+                parts.write_record(p, rec_buf)?;
+                *build_rows += 1;
+            }
+        }
+        table.take();
+        *build_spiller = Some(parts);
         Ok(())
     }
 
@@ -1404,6 +1897,7 @@ impl HashJoinOp {
             hash,
         )?);
         let mut build_spiller: Option<HashPartitions> = None;
+        let dedup_build = self.join_type.is_semi_or_anti() && self.residual.is_none();
         let collect_rf = self.join_type == JoinType::Inner && !self.runtime_targets.is_empty();
         let mut rf_builders: Vec<RuntimeFilterBuilder> = if collect_rf {
             self.runtime_targets
@@ -1419,104 +1913,150 @@ impl HashJoinOp {
         let threshold = join_spill_threshold();
         let seed = 0x517c_c1b7_2722_0a95u64;
 
+        let collect_probe_rf = self.probe_runtime_targets.iter().any(Option::is_some);
+        if collect_probe_rf {
+            let mut probe_rf_builders: Vec<RuntimeFilterBuilder> = self
+                .probe_runtime_targets
+                .iter()
+                .map(|_| RuntimeFilterBuilder::new())
+                .collect();
+            let mut buffered_probe: Vec<DataChunk> = Vec::new();
+            let mut probe_bytes = 0usize;
+            let mut buffered_rows = 0usize;
+            let mut spilled_probe_rows = 0usize;
+            let mut probe_spiller: Option<HashPartitions> = None;
+            let key_helper = CompactHashTable::new(
+                &self.layout,
+                &self.build_projected,
+                exec.budget,
+                ahash::RandomState::new(),
+            )?;
+            let mut pre_unmatched = ChunkGather::new(self.output_schema.clone(), exec.budget);
+            let probe_exec = exec.without_limit_stop();
+            self.probe.execute(&probe_exec, &mut |probe_chunk| {
+                let count = probe_chunk.selected().len();
+                if count == 0 {
+                    return Ok(());
+                }
+                self.collect_rf_from_chunk(
+                    &probe_chunk,
+                    false,
+                    &self.probe_runtime_targets,
+                    &mut probe_rf_builders,
+                    exec.cancel,
+                )?;
+                if let Some(spiller) = &mut probe_spiller {
+                    spilled_probe_rows += self.partition_probe_chunk(
+                        &probe_chunk,
+                        &key_helper,
+                        &mut key_buf,
+                        &mut rec_buf,
+                        seed,
+                        None,
+                        exec,
+                        spiller,
+                        &mut pre_unmatched,
+                        sink,
+                    )?;
+                    return Ok(());
+                }
+                probe_bytes += count * self.probe_schema.fields.len().max(1) * 32;
+                buffered_rows += count;
+                buffered_probe.push(probe_chunk);
+                if probe_bytes > threshold {
+                    let mut parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?;
+                    for chunk in buffered_probe.drain(..) {
+                        spilled_probe_rows += self.partition_probe_chunk(
+                            &chunk,
+                            &key_helper,
+                            &mut key_buf,
+                            &mut rec_buf,
+                            seed,
+                            None,
+                            exec,
+                            &mut parts,
+                            &mut pre_unmatched,
+                            sink,
+                        )?;
+                    }
+                    probe_spiller = Some(parts);
+                }
+                Ok(())
+            })?;
+
+            Self::publish_targets(
+                &self.probe_runtime_targets,
+                probe_rf_builders,
+                exec.runtime_filters,
+            );
+            if buffered_rows == 0 || (probe_spiller.is_some() && spilled_probe_rows == 0) {
+                return pre_unmatched.flush(exec.cancel, sink);
+            }
+            pre_unmatched.flush(exec.cancel, sink)?;
+
+            let build_exec = exec.without_limit_stop();
+            let mut build_rows = 0usize;
+            self.build.execute(&build_exec, &mut |chunk| {
+                self.ingest_build_chunk(
+                    &chunk,
+                    dedup_build,
+                    probe_spiller.as_ref(),
+                    &mut table,
+                    &mut build_spiller,
+                    &mut build_rows,
+                    &mut key_buf,
+                    &mut payload_buf,
+                    &mut rec_buf,
+                    threshold,
+                    seed,
+                    exec,
+                )
+            })?;
+
+            return self.finish_join_with_probe(
+                table,
+                build_spiller,
+                build_rows,
+                buffered_probe,
+                probe_spiller,
+                seed,
+                exec,
+                sink,
+            );
+        }
+
         let build_exec = exec.without_limit_stop();
         let mut build_rows = 0usize;
         self.build.execute(&build_exec, &mut |chunk| {
-            let count = chunk.selected().len();
             if collect_rf {
-                for row in 0..count {
-                    check_cancel(exec.cancel)?;
-                    let mut all_valid = true;
-                    let mut vals = [None; 8];
-                    let n = self.layout.key_count().min(8);
-                    for (i, slot) in vals.iter_mut().enumerate().take(n) {
-                        if !self.layout.is_int_part(i) {
-                            continue;
-                        }
-                        let Some(v) = self.layout.build_key_value(&chunk, row, i)? else {
-                            all_valid = false;
-                            break;
-                        };
-                        *slot = Some(v);
-                    }
-                    if all_valid {
-                        for (i, v) in vals.iter().enumerate().take(n) {
-                            if let Some(v) = v
-                                && let Some(builder) = rf_builders.get_mut(i)
-                                && self.runtime_targets[i].is_some()
-                            {
-                                builder.insert(*v);
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let Some(spiller) = &mut build_spiller {
-                let helper = CompactHashTable::new(
-                    &self.layout,
-                    &self.build_projected,
-                    exec.budget,
-                    ahash::RandomState::new(),
+                self.collect_rf_from_chunk(
+                    &chunk,
+                    true,
+                    &self.runtime_targets,
+                    &mut rf_builders,
+                    exec.cancel,
                 )?;
-                for row in 0..count {
-                    check_cancel(exec.cancel)?;
-                    if helper.encode_chunk_row(&chunk, row, &mut key_buf, &mut payload_buf)? {
-                        encode_join_partition_record(&key_buf, &payload_buf, &mut rec_buf)?;
-                        let p = partition_hash(&key_buf, seed);
-                        spiller.write_record(p, &rec_buf)?;
-                        build_rows += 1;
-                    }
-                }
-                return Ok(());
             }
-
-            let tbl = table.as_mut().unwrap();
-            let needs_spill = join_needs_spill(tbl, threshold, exec.budget);
-            if !needs_spill {
-                let before_rows = tbl.rows();
-                tbl.build(&chunk, exec.cancel)?;
-                build_rows += tbl.rows() - before_rows;
-                if join_needs_spill(tbl, threshold, exec.budget) {
-                    let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
-                    tbl.for_each_raw_row(exec.cancel, |keys, payload| {
-                        encode_join_partition_record(keys, payload, &mut rec_buf)?;
-                        let p = partition_hash(keys, seed);
-                        parts.write_record(p, &rec_buf)
-                    })?;
-                    table.take();
-                    build_spiller = Some(parts);
-                }
-            } else {
-                let mut parts = HashPartitions::new("mors-exec-join-b", PARTITIONS)?;
-                tbl.for_each_raw_row(exec.cancel, |keys, payload| {
-                    encode_join_partition_record(keys, payload, &mut rec_buf)?;
-                    let p = partition_hash(keys, seed);
-                    parts.write_record(p, &rec_buf)
-                })?;
-                let helper = CompactHashTable::new(
-                    &self.layout,
-                    &self.build_projected,
-                    exec.budget,
-                    ahash::RandomState::new(),
-                )?;
-                for row in 0..count {
-                    check_cancel(exec.cancel)?;
-                    if helper.encode_chunk_row(&chunk, row, &mut key_buf, &mut payload_buf)? {
-                        encode_join_partition_record(&key_buf, &payload_buf, &mut rec_buf)?;
-                        let p = partition_hash(&key_buf, seed);
-                        parts.write_record(p, &rec_buf)?;
-                        build_rows += 1;
-                    }
-                }
-                table.take();
-                build_spiller = Some(parts);
-            }
-            Ok(())
+            self.ingest_build_chunk(
+                &chunk,
+                dedup_build,
+                None,
+                &mut table,
+                &mut build_spiller,
+                &mut build_rows,
+                &mut key_buf,
+                &mut payload_buf,
+                &mut rec_buf,
+                threshold,
+                seed,
+                exec,
+            )
         })?;
 
-        self.publish_runtime_filters(rf_builders, exec.runtime_filters);
-        if build_rows == 0 && self.join_type == JoinType::Inner {
+        if collect_rf {
+            Self::publish_targets(&self.runtime_targets, rf_builders, exec.runtime_filters);
+        }
+        if build_rows == 0 && self.join_type.drops_empty_build() {
             return Ok(());
         }
 
@@ -1525,7 +2065,7 @@ impl HashJoinOp {
         let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         let mut unmatched_gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
 
-        if build_rows == 0 && self.join_type == JoinType::Left {
+        if build_rows == 0 && self.join_type.emits_unmatched() {
             self.probe.execute(exec, &mut |probe_chunk| {
                 for row in 0..probe_chunk.selected().len() {
                     check_cancel(exec.cancel)?;
@@ -1557,10 +2097,10 @@ impl HashJoinOp {
             })?;
             drop(table);
             gather.flush(exec.cancel, &mut |chunk| {
-                if self.join_type == JoinType::Left {
-                    sink(chunk)
-                } else {
+                if self.join_type == JoinType::Inner {
                     filter_join_chunk(self.residual.as_ref(), chunk, &mut scratch, exec, sink)
+                } else {
+                    sink(chunk)
                 }
             })?;
             return unmatched_gather.flush(exec.cancel, sink);
@@ -1570,7 +2110,6 @@ impl HashJoinOp {
         build_parts.finish_writers()?;
         let mut probe_parts = HashPartitions::new("mors-exec-join-p", PARTITIONS)?;
         let mut saw_probe_rows = false;
-        let cols = self.probe_schema.fields.len();
         let key_helper = CompactHashTable::new(
             &self.layout,
             &self.build_projected,
@@ -1583,37 +2122,18 @@ impl HashJoinOp {
                 return Ok(());
             }
             saw_probe_rows = true;
-            for row in 0..count {
-                check_cancel(exec.cancel)?;
-                if !key_helper.encode_probe_keys(&probe_chunk, row, &mut key_buf)? {
-                    if self.join_type == JoinType::Left {
-                        self.emit_unmatched_row(
-                            &probe_chunk,
-                            row,
-                            exec.cancel,
-                            &mut unmatched_gather,
-                            sink,
-                        )?;
-                    }
-                    continue;
-                }
-                let p = partition_hash(&key_buf, seed);
-                if build_parts.partition_rows(p) == 0 {
-                    if self.join_type == JoinType::Left {
-                        self.emit_unmatched_row(
-                            &probe_chunk,
-                            row,
-                            exec.cancel,
-                            &mut unmatched_gather,
-                            sink,
-                        )?;
-                    }
-                    continue;
-                }
-                rec_buf.clear();
-                spill::encode_chunk_row_cells(&probe_chunk, row, cols, &mut rec_buf)?;
-                probe_parts.write_record(p, &rec_buf)?;
-            }
+            self.partition_probe_chunk(
+                &probe_chunk,
+                &key_helper,
+                &mut key_buf,
+                &mut rec_buf,
+                seed,
+                Some(&build_parts),
+                exec,
+                &mut probe_parts,
+                &mut unmatched_gather,
+                sink,
+            )?;
             Ok(())
         })?;
         probe_parts.finish_writers()?;
@@ -1652,10 +2172,10 @@ impl HashJoinOp {
             probe_parts.remove_partition(p);
         }
         gather.flush(exec.cancel, &mut |chunk| {
-            if self.join_type == JoinType::Left {
-                sink(chunk)
-            } else {
+            if self.join_type == JoinType::Inner {
                 filter_join_chunk(self.residual.as_ref(), chunk, &mut scratch, exec, sink)
+            } else {
+                sink(chunk)
             }
         })?;
         unmatched_gather.flush(exec.cancel, sink)
@@ -1684,6 +2204,7 @@ impl HashJoinOp {
         let mut sub_build: Option<HashPartitions> = None;
         let mut rec = Vec::new();
         let threshold = join_spill_threshold();
+        let dedup_build = self.join_type.is_semi_or_anti() && self.residual.is_none();
 
         while read_record(&mut build_reader, &mut rec)? {
             check_cancel(exec.cancel)?;
@@ -1717,6 +2238,8 @@ impl HashJoinOp {
                 let p = partition_hash(keys, seed);
                 parts.write_record(p, &rec)?;
                 sub_build = Some(parts);
+            } else if dedup_build {
+                tbl.insert_raw_row_dedup(keys, payload, exec.cancel)?;
             } else {
                 tbl.insert_raw_row(keys, payload, exec.cancel)?;
             }
@@ -1751,7 +2274,7 @@ impl HashJoinOp {
                             let p = partition_hash(&key_buf, seed);
                             if sub_b.partition_rows(p) > 0 {
                                 sub_p.write_record(p, &raw)?;
-                            } else if self.join_type == JoinType::Left {
+                            } else if self.join_type.emits_unmatched() {
                                 self.emit_unmatched_row(
                                     &chunk,
                                     r,
@@ -1760,7 +2283,7 @@ impl HashJoinOp {
                                     sink,
                                 )?;
                             }
-                        } else if self.join_type == JoinType::Left {
+                        } else if self.join_type.emits_unmatched() {
                             self.emit_unmatched_row(
                                 &chunk,
                                 r,
@@ -1781,7 +2304,7 @@ impl HashJoinOp {
                         let p = partition_hash(&key_buf, seed);
                         if sub_b.partition_rows(p) > 0 {
                             sub_p.write_record(p, &raw)?;
-                        } else if self.join_type == JoinType::Left {
+                        } else if self.join_type.emits_unmatched() {
                             self.emit_unmatched_row(
                                 &chunk,
                                 r,
@@ -1790,7 +2313,7 @@ impl HashJoinOp {
                                 sink,
                             )?;
                         }
-                    } else if self.join_type == JoinType::Left {
+                    } else if self.join_type.emits_unmatched() {
                         self.emit_unmatched_row(&chunk, r, exec.cancel, unmatched_gather, sink)?;
                     }
                 }
@@ -1829,7 +2352,7 @@ impl HashJoinOp {
         }
 
         let mut table = table.unwrap();
-        if table.rows() == 0 && self.join_type == JoinType::Inner {
+        if table.rows() == 0 && self.join_type.drops_empty_build() {
             return Ok(());
         }
         table.finish()?;
@@ -2103,34 +2626,40 @@ fn key_hash_refs(hash: &ahash::RandomState, key: &[KeyRef<'_>]) -> u64 {
 
 struct GroupEntry {
     hash: u64,
-    atoms: Vec<KeyAtom>,
-    cells: Vec<Cell>,
-    states: Vec<AggState>,
     next: usize,
-    _ticket: Reservation,
 }
 
 struct AggTable<'a> {
     aggregates: &'a [AggregateSpec],
     budget: &'a Budget,
     hash_state: ahash::RandomState,
+    key_len: usize,
     entries: Vec<GroupEntry>,
+    atoms: Vec<KeyAtom>,
+    cells: Vec<Cell>,
+    states: Vec<AggState>,
     buckets: Vec<usize>,
     bucket_ticket: Reservation,
     entry_ticket: Reservation,
+    rows_ticket: Reservation,
     approx_bytes: usize,
 }
 
 impl<'a> AggTable<'a> {
-    fn new(aggregates: &'a [AggregateSpec], budget: &'a Budget) -> Result<Self> {
+    fn new(key_len: usize, aggregates: &'a [AggregateSpec], budget: &'a Budget) -> Result<Self> {
         Ok(Self {
             aggregates,
             budget,
             hash_state: ahash::RandomState::new(),
+            key_len,
             entries: Vec::new(),
+            atoms: Vec::new(),
+            cells: Vec::new(),
+            states: Vec::new(),
             buckets: Vec::new(),
             bucket_ticket: budget.reserve(0)?,
             entry_ticket: budget.reserve(0)?,
+            rows_ticket: budget.reserve(0)?,
             approx_bytes: 0,
         })
     }
@@ -2142,7 +2671,9 @@ impl<'a> AggTable<'a> {
         let mut cursor = self.buckets[hash as usize % self.buckets.len()];
         while cursor != usize::MAX {
             let entry = &self.entries[cursor];
-            if entry.hash == hash && entry.atoms == atoms {
+            if entry.hash == hash
+                && &self.atoms[cursor * self.key_len..(cursor + 1) * self.key_len] == atoms
+            {
                 return Ok(Some(cursor));
             }
             cursor = entry.next;
@@ -2157,29 +2688,34 @@ impl<'a> AggTable<'a> {
         let mut cursor = self.buckets[hash as usize % self.buckets.len()];
         while cursor != usize::MAX {
             let entry = &self.entries[cursor];
-            if entry.hash == hash
-                && entry.atoms.len() == keys.len()
-                && entry
-                    .atoms
+            if entry.hash == hash {
+                let entry_atoms = &self.atoms[cursor * self.key_len..(cursor + 1) * self.key_len];
+                if entry_atoms
                     .iter()
                     .zip(keys)
                     .all(|(atom, key)| key.matches(atom))
-            {
-                return Some(cursor);
+                {
+                    return Some(cursor);
+                }
             }
             cursor = entry.next;
         }
         None
     }
 
-    fn update_existing_fast(&mut self, idx: usize, inputs: &mut Vec<FastRowValue>) -> Result<()> {
-        let entry = &mut self.entries[idx];
-        for ((state, spec), val) in entry
-            .states
-            .iter_mut()
-            .zip(self.aggregates)
-            .zip(inputs.drain(..))
-        {
+    fn update_existing_direct(
+        &mut self,
+        idx: usize,
+        chunk: &DataChunk,
+        physical: usize,
+        env: &EvalEnv<'_>,
+        cancel: &AtomicBool,
+        patterns: &crate::like::Patterns,
+    ) -> Result<()> {
+        let agg_len = self.aggregates.len();
+        let entry_states = &mut self.states[idx * agg_len..(idx + 1) * agg_len];
+        for (state, spec) in entry_states.iter_mut().zip(self.aggregates) {
+            let val = AggState::input_fast(spec, chunk, physical, env, cancel, patterns)?;
             state.update_fast(spec, val)?;
         }
         Ok(())
@@ -2205,6 +2741,7 @@ impl<'a> AggTable<'a> {
         } else {
             0
         };
+        let next_approx = self.approx_bytes.saturating_add(row_bytes);
         let reserve_need = bucket_grow + entry_grow + row_bytes;
         if can_spill
             && (self.approx_bytes >= agg_spill_threshold()
@@ -2228,24 +2765,32 @@ impl<'a> AggTable<'a> {
         if entry_grow > 0 {
             self.entry_ticket = self.budget.reserve(entry_grow)?;
         }
-        let ticket = self.budget.reserve(row_bytes)?;
-        self.approx_bytes = self.approx_bytes.saturating_add(row_bytes);
+        self.rows_ticket.resize(next_approx)?;
+        self.approx_bytes = next_approx;
 
-        let mut states = Vec::with_capacity(self.aggregates.len());
+        let state_start = self.states.len();
+        self.states.reserve(self.aggregates.len());
         for (spec, val) in self.aggregates.iter().zip(inputs) {
-            let mut st = AggState::new(spec, self.budget)?;
-            st.update_fast(spec, val)?;
-            states.push(st);
+            let mut st = match AggState::new(spec, self.budget) {
+                Ok(st) => st,
+                Err(e) => {
+                    self.states.truncate(state_start);
+                    return Err(e);
+                }
+            };
+            if let Err(e) = st.update_fast(spec, val) {
+                self.states.truncate(state_start);
+                return Err(e);
+            }
+            self.states.push(st);
         }
         let b = hash as usize % self.buckets.len();
         let index = self.entries.len();
+        self.atoms.extend_from_slice(atoms);
+        self.cells.extend_from_slice(cells);
         self.entries.push(GroupEntry {
             hash,
-            atoms: atoms.to_vec(),
-            cells: cells.to_vec(),
-            states,
             next: self.buckets[b],
-            _ticket: ticket,
         });
         self.buckets[b] = index;
         Ok(Ok(()))
@@ -2259,8 +2804,7 @@ impl<'a> AggTable<'a> {
                 _ => 32,
             })
             .sum::<usize>()
-            + self.aggregates.len() * 576
-            + 96
+            + self.aggregates.len() * 96
     }
 
     fn insert_or_update(
@@ -2273,8 +2817,9 @@ impl<'a> AggTable<'a> {
         cancel: &AtomicBool,
     ) -> Result<std::result::Result<(), Vec<Cell>>> {
         if let Some(idx) = self.find(hash, atoms)? {
-            let entry = &mut self.entries[idx];
-            for ((state, spec), val) in entry.states.iter_mut().zip(self.aggregates).zip(inputs) {
+            let agg_len = self.aggregates.len();
+            let entry_states = &mut self.states[idx * agg_len..(idx + 1) * agg_len];
+            for ((state, spec), val) in entry_states.iter_mut().zip(self.aggregates).zip(inputs) {
                 state.update_value(spec, val)?;
             }
             return Ok(Ok(()));
@@ -2290,7 +2835,7 @@ impl<'a> AggTable<'a> {
     }
 
     fn drain_into_gather(
-        mut self,
+        self,
         group_empty_ok: bool,
         cancel: &AtomicBool,
         gather: &mut ChunkGather<'_>,
@@ -2298,18 +2843,27 @@ impl<'a> AggTable<'a> {
     ) -> Result<()> {
         drop(self.buckets);
         drop(self.bucket_ticket);
+        drop(self.atoms);
+        let agg_len = self.aggregates.len();
         if self.entries.is_empty() && group_empty_ok {
-            let mut row = Vec::with_capacity(self.aggregates.len());
+            let mut row = Vec::with_capacity(agg_len);
             for spec in self.aggregates {
                 row.push(AggState::new(spec, self.budget)?.finish()?);
             }
             gather.push_cells(&row, cancel, sink)?;
         } else {
-            for entry in self.entries.drain(..) {
+            let count = self.entries.len();
+            let mut cell_iter = self.cells.into_iter();
+            let mut state_iter = self.states.into_iter();
+            let mut row = Vec::with_capacity(self.key_len + agg_len);
+            for _ in 0..count {
                 check_cancel(cancel)?;
-                let mut row = entry.cells;
-                for state in entry.states {
-                    row.push(state.finish()?);
+                row.clear();
+                for _ in 0..self.key_len {
+                    row.push(cell_iter.next().unwrap());
+                }
+                for _ in 0..agg_len {
+                    row.push(state_iter.next().unwrap().finish()?);
                 }
                 gather.push_cells(&row, cancel, sink)?;
             }
@@ -2346,7 +2900,7 @@ impl HashAggregateOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut table = AggTable::new(&self.aggregates, exec.budget)?;
+        let mut table = AggTable::new(self.group_by.len(), &self.aggregates, exec.budget)?;
         let hash_state = table.hash_state.clone();
         let mut partitions: Option<HashPartitions> = None;
         let can_spill = !self.group_by.is_empty();
@@ -2355,17 +2909,56 @@ impl HashAggregateOp {
 
         let patterns = crate::like::Patterns::default();
         let agg_exec = exec.without_limit_stop();
+        let mut fallback_group: Vec<Option<(KeyAtom, Cell)>> =
+            (0..self.group_by.len()).map(|_| None).collect();
+        let mut cells = Vec::with_capacity(self.group_by.len());
+        let mut atoms = Vec::with_capacity(self.group_by.len());
+        let mut spill_cells = Vec::with_capacity(self.aggregates.len());
+        let mut agg_inputs = Vec::with_capacity(self.aggregates.len());
+        let empty_group = self.group_by.is_empty();
         self.input.execute(&agg_exec, &mut |chunk| {
+            check_cancel(exec.cancel)?;
             let count = chunk.selected().len();
-            let mut fallback_group: Vec<Option<(KeyAtom, Cell)>> =
-                (0..self.group_by.len()).map(|_| None).collect();
-            let mut cells = Vec::with_capacity(self.group_by.len());
-            let mut atoms = Vec::with_capacity(self.group_by.len());
-            let mut spill_cells = Vec::with_capacity(self.aggregates.len());
-            let mut agg_inputs = Vec::with_capacity(self.aggregates.len());
             for row in 0..count {
-                check_cancel(exec.cancel)?;
                 let physical = chunk.selected().get(row)? as usize;
+                if empty_group {
+                    if !table.entries.is_empty() {
+                        table.update_existing_direct(
+                            0,
+                            &chunk,
+                            physical,
+                            &exec.eval_env,
+                            exec.cancel,
+                            &patterns,
+                        )?;
+                    } else {
+                        agg_inputs.clear();
+                        for spec in &self.aggregates {
+                            agg_inputs.push(AggState::input_fast(
+                                spec,
+                                &chunk,
+                                physical,
+                                &exec.eval_env,
+                                exec.cancel,
+                                &patterns,
+                            )?);
+                        }
+                        let hash = key_hash_refs(&hash_state, &[]);
+                        let taken_inputs = std::mem::replace(
+                            &mut agg_inputs,
+                            Vec::with_capacity(self.aggregates.len()),
+                        );
+                        let _ = table.insert_new_fast(
+                            hash,
+                            &[],
+                            &[],
+                            taken_inputs,
+                            false,
+                            exec.cancel,
+                        )?;
+                    }
+                    continue;
+                }
                 fallback_group.fill(None);
                 for (i, expr) in self.group_by.iter().enumerate() {
                     if !matches!(expr, BoundExpr::Slot { .. }) {
@@ -2379,17 +2972,6 @@ impl HashAggregateOp {
                         let atom = canonical_atom(&cell)?;
                         fallback_group[i] = Some((atom, cell));
                     }
-                }
-                agg_inputs.clear();
-                for spec in &self.aggregates {
-                    agg_inputs.push(AggState::input_fast(
-                        spec,
-                        &chunk,
-                        physical,
-                        &exec.eval_env,
-                        exec.cancel,
-                        &patterns,
-                    )?);
                 }
                 let mut stack_refs: [KeyRef<'_>; 8] = std::array::from_fn(|_| KeyRef::Null);
                 let mut heap_refs = Vec::new();
@@ -2426,8 +3008,26 @@ impl HashAggregateOp {
                 };
                 let hash = key_hash_refs(&hash_state, key_refs);
                 if let Some(idx) = table.find_refs(hash, key_refs) {
-                    table.update_existing_fast(idx, &mut agg_inputs)?;
+                    table.update_existing_direct(
+                        idx,
+                        &chunk,
+                        physical,
+                        &exec.eval_env,
+                        exec.cancel,
+                        &patterns,
+                    )?;
                     continue;
+                }
+                agg_inputs.clear();
+                for spec in &self.aggregates {
+                    agg_inputs.push(AggState::input_fast(
+                        spec,
+                        &chunk,
+                        physical,
+                        &exec.eval_env,
+                        exec.cancel,
+                        &patterns,
+                    )?);
                 }
                 cells.clear();
                 atoms.clear();
@@ -2504,7 +3104,7 @@ impl HashAggregateOp {
         gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut table = AggTable::new(&self.aggregates, exec.budget)?;
+        let mut table = AggTable::new(self.group_by.len(), &self.aggregates, exec.budget)?;
         let hash_state = table.hash_state.clone();
         let mut sub_parts: Option<HashPartitions> = None;
         let mut rec = Vec::new();
@@ -2879,27 +3479,15 @@ impl<'a> ChunkGather<'a> {
         Ok(())
     }
 
-    fn push_batch_values(
+    fn push_row_with(
         &mut self,
-        values: &[BatchValue<'_>],
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+        fill: impl FnOnce(&mut DataBatch, &mut usize) -> Result<()>,
     ) -> Result<()> {
-        check_cancel(cancel)?;
         self.ensure_batch()?;
-        let added_payload: usize = values
-            .iter()
-            .map(|v| match v {
-                BatchValue::Text(s) | BatchValue::Date(s) | BatchValue::DecimalText(s) => s.len(),
-                BatchValue::Cell(Cell::Text(s) | Cell::Date(s) | Cell::Decimal(s)) => s.len(),
-                _ => 0,
-            })
-            .sum();
-        self.payload_bytes = self.payload_bytes.saturating_add(added_payload);
         let (batch, _) = self.batch.as_mut().unwrap();
-        for (slot, value) in values.iter().enumerate() {
-            batch.push_projected_fixed(slot, *value)?;
-        }
+        fill(batch, &mut self.payload_bytes)?;
         batch.finish_projected_row();
         if batch.rows() == CHUNK_ROWS || self.payload_bytes >= 1_048_576 {
             self.flush(cancel, sink)?;
@@ -2913,7 +3501,6 @@ impl<'a> ChunkGather<'a> {
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        check_cancel(cancel)?;
         self.ensure_batch()?;
         let added_payload: usize = values
             .iter()

@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**S2C 相关子查询去关联、`HashSemi`/`HashAnti` 与 `MORS_EXEC_ENGINE` 默认 `Auto`。** 在 `PhysicalOp` 执行树接入 `HashSemi`、`HashAnti` 与基于全局 `scan_id` 作用域的相关 `EXISTS`/`NOT EXISTS`（含残余谓词）及相关标量聚合（`MIN`/`MAX`/`SUM`/`AVG` 及严格比例算术，跳过 `COUNT`/`COALESCE`/`CASE`）去关联优化；`MORS_EXEC_ENGINE` 未显式设置时默认进入 `auto`（可随时通过 `MORS_EXEC_ENGINE=legacy` 回退），单句预算上限调至 `640 MiB`（共享上限 `1280 MiB`）并将 `AggTable`、扫描流水线及编码探测路径批处理化，实现 Linux ARM64 2C4G TPC-H SF1 22/22 全量物理树执行（`18.010 s`）。`RIGHT`/`FULL OUTER JOIN`、窗口函数 `ROW_NUMBER` 优化与 `SELECT DISTINCT` 外部溢写仍留待后续切片，不支持形态保持回落 `legacy`。
+
 **S3A OLTP 索引更新、`auto` 点查旁路与 `MORS_PAIRED_WAL` 实证收敛。** 规则二级索引等值查询与 DML 行级锁查找支持 `CHAR`/`VARCHAR`/`TEXT` 字面量等值谓词与优先唯一索引匹配，普通非唯一二级索引不阻塞自动提交主键共享行锁；`MORS_EXEC_ENGINE=auto` 下单表主键/主键前缀/二级索引等值查询回流索引路径执行（不再全表扫描）；只读不可变 `block_indexed` 代次启用有界目录缓存并透传块定位以消除重复目录扫描，同时将默认服务并发连接上限 `DefaultMaxConnections` 由 `32` 调整为 `64`（与 `MaxConnections = 64` 对齐）。Linux ARM64 2C4G 实测表明 `MORS_PAIRED_WAL=1` 目前仅对无二级索引且无外键的热行生效、在含二级索引的 `sbtest` 表上成对次数为 `0`，因此维持默认关闭（不扩大事务组提交兼容宣称）。
 
 **S1.2 默认列存外键、FULLTEXT 与 IVFFLAT 接线。** 默认列存表已接入表级/列级外键（`RESTRICT`/`NO ACTION`/`CASCADE`/`SET NULL` 及跨冷热行/混合表级联写）、`FULLTEXT` 索引（`default`/`ngram`/`json_value` 与实时 posting 维护）与 `IVFFLAT` 向量索引（有/无主键建表、`CREATE INDEX ... USING ivfflat`、增删改增量维护、`TRUNCATE` 保留质心、`ALTER`/`CLONE` 重建及 Savepoint/重开一致性），均经原生事务与主数据原子提交。`CREATE TABLE ... CLONE` 携带外键、显式事务内建表/生命期 DDL 及历史保护列表的 `ALTER`/`DROP`/历史索引查询仍保持受限。

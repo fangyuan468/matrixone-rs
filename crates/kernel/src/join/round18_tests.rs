@@ -180,6 +180,7 @@ fn large_three_way_join_matches_forced_binary_spill() {
 
 #[test]
 fn cold_multikey_runtime_filter_matches_disabled_scan() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
     use crate::rocks::ReadableDatabase;
     use crate::storage::{View, column_layout, column_mvcc::CommitOutcome};
