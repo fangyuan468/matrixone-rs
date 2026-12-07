@@ -1,5 +1,23 @@
 # Changelog
 
+### 2026-12-07 — S3B 分级启动校验、窗口优化、`SELECT DISTINCT` 外排与可靠性加固
+
+- Added / Changed：
+  - **分级冷数据启动校验与全检命令 `mors verify`**（[object.rs](crates/kernel/src/storage/column_engine/object.rs)、[catalog.rs](crates/kernel/src/storage/column_engine/catalog.rs)、[engine.rs](crates/kernel/src/engine.rs)、[database.rs](crates/bridge/src/database.rs)、[database.go](internal/kernel/database.go)、[main.go](cmd/mors/main.go)）：
+    - 在 `ColumnObjects` 新增 `verify_range_metadata` 与目录快检模式 `InspectMode::Fast`：启动路径 `inspect_sql_catalog` / `inspect_named_roots` 使用 `page_size=256` 校验 catalog 元数据、`.mobj` `MOBJ` 头、`MEND` 尾校验和与目录边界，不再在启动阶段逐列读取或 LZ4 解压冷块内容，将首次内容 CRC32/LZ4 校验延后至真实读列；
+    - 保留按表深度校验 `inspect_table` 与全量 `inspect_sql_catalog_full_read` / `inspect_named_roots_full` / `Engine::verify_storage`，并通过 bridge `verify` 与 Go CLI `mors verify --data DIR` 对外提供离线/按需全检入口。
+  - **`ROW_NUMBER()` 窗口执行优化与 `SELECT DISTINCT` 共享 `SpillBudget` 外排**（[window.rs](crates/kernel/src/window.rs)、[sort.rs](crates/kernel/src/sort.rs)、[query.rs](crates/kernel/src/query.rs)）：
+    - 重构 `window::charge` 使用基于 `aggregate::payload` 的零分配字节估算 `estimated_row_bytes` 替代每行 `serde_json::to_vec` 序列化开销；在 `Binder::window` 预绑定直连列槽位 `EvalSlot::Column(usize)`，并按无分区 `()` / 单列分区 `EqualityKey` / 多列分区 `Vec<EqualityKey>` 单态化 `assign_row_numbers`，消除每行分区键 `Vec` 分配与重新绑定并均摊每 1024 行取消检查，同时保留超过 `4 MiB` `window state exceeds 4 MiB` (`1037`) 的有界物化契约；
+    - 新增 32 路 `SpillBudget` 记账与 `0o600` 临时文件自动清理的 `ExternalRowDistinct`，在 `query::select_rows_without_window` 解除 `SELECT DISTINCT` 的 `4 MiB` 硬上限，内存阈值溢出后平滑接入外部去重并继续衔接 `ORDER BY` / `ExternalRowSort` / `LIMIT` / `OFFSET`（受共享 `256 MiB` spill 上限约束）。
+  - **慢写取消 / 断连清理与语句级逻辑锁回滚**（[engine.rs](crates/kernel/src/engine.rs)、[write.rs](crates/kernel/src/write.rs)）：
+    - 为 `Session` 增加 `statement_logical_checkpoint`，修复显式写事务 `Transaction::Write` 单条语句失败或被取消时未将 `self.logical` 回滚至语句前检查点而残留 `1205` 的问题；
+    - 在 `write.rs` 的 `alter`、`stage_column_table_write` 与 `apply_referential_writes` 密集行写循环补充 `check_cancel(cancel)?`，确保广域 DML/DDL 取消与客户端断开连接快速中止并释放锁与写出门控。
+- Validation：
+  - 新增 `tiered_startup_checks_mobj_headers_only_and_full_verify_catches_payload_damage`、`service_tiered_startup_and_verify_storage_detect_header_and_payload_damage`、`long_snapshot_survives_seal_compact_reopen_and_table_scoped_gc`、`external_distinct_spills_dedups_refunds_budget_and_handles_failures`、`sql_select_distinct_spills_ordered_and_unordered_when_memory_tight`、`row_number_fast_paths_multi_window_and_cancel_stride`、新测试文件 [s3b_fault_matrix.rs](crates/kernel/tests/s3b_fault_matrix.rs)（`Transaction::Write` 失败/取消锁释放、慢 `ALTER`/广域 DML 取消零残留 `1205`、`RESTORE DATABASE ... SIGKILL` 重开恢复）、`TestVerifySubcommandAcceptsHealthyAndRejectsMissingStore` 与 `TestSlowWriteDisconnectCancelsWithoutResidual1205`，并更新 `select_distinct::distinct_preserves_privileges_and_limits_state` 验证 75 × 60KB 宽行平滑外排通过；
+  - Linux ARM64 2C4G 容器基于 733 MiB TPC-H SF1 冷库副本（8 表、1,063 个 `.mobj` 对象、16,398 列）实测：`pre-s3b (a13e02f)` 冷启动 **`10.148 s`** → `s3b` **`0.488 s`**（↓ 20.8×）；`mors verify --data` 全量校验耗时 **`9.823 s`**；`150,000` 行 `customer` 宽串 `SELECT DISTINCT` `a13e02f` 报 `1037 (SELECT DISTINCT state exceeds 4 MiB)`、`s3b` 经外部去重 **`0.482 s`** 通过；`8,000` 行无分区 `ROW_NUMBER()` 查询 `a13e02f` 触发 `window state exceeds 4 MiB`、`s3b` 平均 **`0.124 s`**（最小 `0.025 s`）返回精确结果 `32004000`；
+  - 通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`make inventory` 与全量 `make check`（详见提交记录）。
+- Limitations：`ROW_NUMBER()` 仍沿用 `4 MiB` 内存物化上界（未外排，保证 `window state exceeds 4 MiB` 契约）；已由共享写升级为独占 `Transaction::Write` 并在事务内早期语句成功写入后再取消后续无锁键广域语句时，原生写事务仍按约定保持排他写门控直至显式 `COMMIT`/`ROLLBACK`；与 MO 4.2.9 的三轮 AB/BA 正式对照及 MOI 空库联调留待后续 S3C 终验收执行。
+
 ### 2026-12-07 — S2C 相关子查询去关联、`HashSemi`/`HashAnti`、`MORS_EXEC_ENGINE` 默认 `Auto` 与热路径批处理优化
 
 - Added / Changed：

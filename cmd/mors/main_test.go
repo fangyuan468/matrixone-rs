@@ -341,3 +341,37 @@ func TestBootstrapMismatchDoesNotAnnounceReadiness(t *testing.T) {
 		t.Fatal("server announced readiness before bootstrap initialization")
 	}
 }
+
+func TestVerifySubcommandAcceptsHealthyAndRejectsMissingStore(t *testing.T) {
+	path := t.TempDir()
+	engine, err := openService(path, "READ-COMMITTED", "fixture", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Execute(context.Background(), "CREATE TABLE t(id INT PRIMARY KEY, v TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Execute(context.Background(), "INSERT INTO t VALUES (1, 'ok')"); err != nil {
+		t.Fatal(err)
+	}
+	_ = session.Close()
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	oldArgs := os.Args
+	t.Cleanup(func() { os.Args = oldArgs })
+	os.Args = []string{"mors", "verify", "--data", path}
+	if err := run(); err != nil {
+		t.Fatalf("mors verify failed on healthy store: %v", err)
+	}
+
+	os.Args = []string{"mors", "verify", "--data", filepath.Join(t.TempDir(), "missing")}
+	if err := run(); err == nil {
+		t.Fatal("mors verify accepted missing store")
+	}
+}

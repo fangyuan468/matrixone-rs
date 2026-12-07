@@ -592,4 +592,234 @@ mod tests {
         ));
         assert!(stopped.load(Ordering::Acquire));
     }
+
+    #[test]
+    fn service_tiered_startup_and_verify_storage_detect_header_and_payload_damage() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-s3b-verify-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let object_path = {
+            let engine =
+                Engine::open_service(&path, TransactionIsolation::ReadCommitted, true).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let mut session = engine.session();
+            session
+                .execute("CREATE TABLE items(id INT PRIMARY KEY, v TEXT)", &[], false)
+                .unwrap();
+            session
+                .execute(
+                    "INSERT INTO items VALUES (1, REPEAT('a', 64)), (2, REPEAT('b', 64)), (3, REPEAT('c', 64))",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            let view = engine.db.begin_read().unwrap();
+            let sql_view = View::Read(&view, 0, None);
+            let access = sql_view.column_access();
+            let schema = sql_view.schema("default.items").unwrap();
+            drop(access);
+            drop(view);
+            assert!(matches!(
+                column_layout::try_auto_seal_table(
+                    &engine.db,
+                    0,
+                    schema.id.unwrap(),
+                    &schema.primary,
+                    1,
+                    65536,
+                    column_layout::SealBudget {
+                        max_rows: 10,
+                        max_bytes: 65536,
+                        max_blocks: 10,
+                    },
+                )
+                .unwrap(),
+                Some(CommitOutcome::Committed(_))
+            ));
+            let view = engine.db.begin_read().unwrap();
+            let cat = column_catalog::catalog_snapshot(&view, 0, schema.id.unwrap()).unwrap();
+            let block_id = cat.block_pages().next_page(10).unwrap()[0].block_id;
+            view.column_object_root()
+                .unwrap()
+                .join(format!("{block_id:016x}.mobj"))
+        };
+        let original = std::fs::read(&object_path).unwrap();
+        let report = Engine::verify_storage(&path).unwrap();
+        assert!(
+            report.tables_checked >= 1 && report.blocks_checked >= 1 && report.columns_checked >= 1
+        );
+
+        // Payload corruption: startup open_service still succeeds lazily, verify_storage and read fail.
+        let mut payload_damaged = original.clone();
+        payload_damaged[68] ^= 0xff;
+        std::fs::write(&object_path, &payload_damaged).unwrap();
+        assert!(Engine::verify_storage(&path).is_err());
+        {
+            let engine =
+                Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let mut session = engine.session();
+            assert!(
+                session
+                    .execute("SELECT v FROM items ORDER BY id", &[], false)
+                    .is_err()
+            );
+        }
+
+        // Missing .mobj file: open_service fails immediately during tiered startup.
+        std::fs::remove_file(&object_path).unwrap();
+        assert!(Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).is_err());
+        assert!(Engine::verify_storage(&path).is_err());
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn long_snapshot_survives_seal_compact_reopen_and_table_scoped_gc() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-s3b-long-snap-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let limits = || column_layout::SealBudget {
+            max_rows: 10,
+            max_bytes: 65536,
+            max_blocks: 10,
+        };
+        let (table_id, old_file) = {
+            let engine =
+                Engine::open_service(&path, TransactionIsolation::ReadCommitted, true).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let mut session = engine.session();
+            session
+                .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+                .unwrap();
+            session
+                .execute("INSERT INTO t VALUES (1, 10), (2, 20)", &[], false)
+                .unwrap();
+            let (table_id, primary) = {
+                let view = engine.db.begin_read().unwrap();
+                let sql_view = View::Read(&view, 0, None);
+                let access = sql_view.column_access();
+                let schema = sql_view.schema("default.t").unwrap();
+                drop(access);
+                (schema.id.unwrap(), schema.primary.clone())
+            };
+            assert!(matches!(
+                column_layout::try_auto_seal_table(
+                    &engine.db,
+                    0,
+                    table_id,
+                    &primary,
+                    1,
+                    65536,
+                    limits()
+                )
+                .unwrap(),
+                Some(CommitOutcome::Committed(_))
+            ));
+            let view = engine.db.begin_read().unwrap();
+            let cat = column_catalog::catalog_snapshot(&view, 0, table_id).unwrap();
+            let block1 = cat.block_pages().next_page(10).unwrap()[0].block_id;
+            let object_root = view.column_object_root().unwrap().to_owned();
+            drop(view);
+
+            // Real SQL named snapshot pinning the sealed generation across mutations, seals, compacts, and reopen.
+            session
+                .execute("CREATE SNAPSHOT snap1 FOR TABLE default t", &[], false)
+                .unwrap();
+            session
+                .execute("UPDATE t SET v = 200 WHERE id = 2", &[], false)
+                .unwrap();
+            session
+                .execute("INSERT INTO t VALUES (3, 30)", &[], false)
+                .unwrap();
+            assert!(matches!(
+                column_layout::try_auto_seal_table(
+                    &engine.db,
+                    0,
+                    table_id,
+                    &primary,
+                    1,
+                    65536,
+                    limits()
+                )
+                .unwrap(),
+                Some(CommitOutcome::Committed(_))
+            ));
+            assert!(matches!(
+                column_layout::try_compact_table(&engine.db, 0, table_id, 2, limits()).unwrap(),
+                Some(CommitOutcome::Committed(_))
+            ));
+            (table_id, object_root.join(format!("{block1:016x}.mobj")))
+        };
+
+        // Reopen, run maintenance while SQL snapshot holds block1, verify both snapshot & live reads.
+        {
+            let engine =
+                Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let maintenance =
+                Maintenance::start(engine.db.clone(), engine.stopped.clone()).unwrap();
+            maintenance.configure_test(4096, 4, Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                old_file.exists(),
+                "snapshot-protected object was reclaimed prematurely"
+            );
+
+            let mut session = engine.session();
+            let snap_reply = session
+                .execute(
+                    "SELECT id, v FROM t{snapshot=snap1} ORDER BY id",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            assert_eq!(
+                snap_reply.rows,
+                vec![
+                    vec![crate::types::Cell::Int(1), crate::types::Cell::Int(10)],
+                    vec![crate::types::Cell::Int(2), crate::types::Cell::Int(20)],
+                ]
+            );
+            let live_reply = session
+                .execute("SELECT id, v FROM t ORDER BY id", &[], false)
+                .unwrap();
+            assert_eq!(
+                live_reply.rows,
+                vec![
+                    vec![crate::types::Cell::Int(1), crate::types::Cell::Int(10)],
+                    vec![crate::types::Cell::Int(2), crate::types::Cell::Int(200)],
+                    vec![crate::types::Cell::Int(3), crate::types::Cell::Int(30)],
+                ]
+            );
+
+            // Drop the SQL snapshot; table-scoped GC should now reclaim the retired object.
+            session.execute("DROP SNAPSHOT snap1", &[], false).unwrap();
+            drop(session);
+            let view = engine.db.begin_read().unwrap();
+            assert!(
+                column_catalog::catalog_snapshot(&view, 0, table_id)
+                    .unwrap()
+                    .block_count
+                    >= 1
+            );
+            drop(view);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while old_file.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "table-scoped GC did not reclaim released object"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            maintenance.stop_for_test();
+        }
+        assert!(Engine::verify_storage(&path).is_ok());
+        let _ = std::fs::remove_dir_all(&path);
+    }
 }

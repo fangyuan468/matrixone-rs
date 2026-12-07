@@ -3,7 +3,10 @@ use crate::context::EvalContext;
 use crate::expr::{eval, row_count, truth};
 use crate::labels;
 use crate::schema::table_name;
-use crate::sort::{ExternalRowSort, SortDirection, SortKey, compare_sort_values};
+use crate::sort::{
+    ExternalRowDistinct, ExternalRowSort, SortDirection, SortKey, compare_sort_values,
+    distinct_memory_limit,
+};
 use crate::sql::relation;
 use crate::storage::View;
 use crate::types::*;
@@ -2371,8 +2374,10 @@ where
     );
     let comparison_error = Rc::new(RefCell::new(None));
     let mut top = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<Vec<crate::keys::EqualityKey>> = BTreeSet::new();
     let mut distinct_bytes = 0usize;
+    let mut distinct_spill: Option<ExternalRowDistinct> = None;
+    let mut distinct_seq = 0u64;
     let mut matched = 0u64;
     let mut returned = 0u64;
     let mut reply_rows = Vec::new();
@@ -2384,14 +2389,6 @@ where
             Rc::clone(&comparison_error),
         )
     });
-    let mut deliver = |row: Row| {
-        if let Some(sink) = sink.as_deref_mut() {
-            sink(row)
-        } else {
-            reply_rows.push(row);
-            Ok(true)
-        }
-    };
     input(
         scan_order,
         split_possible,
@@ -2421,11 +2418,20 @@ where
             }) {
                 return Ok(true);
             }
+            let keys = orders
+                .iter()
+                .map(|order| eval(&order.expression, schema.as_ref(), &input, context))
+                .collect::<Result<Row>>()?;
             if distinct {
                 let key = row
                     .iter()
                     .map(crate::keys::equality_key)
                     .collect::<Result<Vec<_>>>()?;
+                if let Some(spiller) = distinct_spill.as_mut() {
+                    distinct_seq = distinct_seq.saturating_add(1);
+                    spiller.push_candidate(&key, &row, &keys, distinct_seq, cancel)?;
+                    return Ok(true);
+                }
                 if seen.contains(&key) {
                     return Ok(true);
                 }
@@ -2436,49 +2442,62 @@ where
                     .saturating_add(128)
                     .saturating_add(row.len().saturating_mul(128))
                     .saturating_add(payload);
-                if distinct_bytes > MAX_RESULT {
-                    return Err(Error::resource("SELECT DISTINCT state exceeds 4 MiB"));
+                if distinct_bytes > distinct_memory_limit() {
+                    let mut spiller =
+                        ExternalRowDistinct::new(context.spill_budget.cloned().unwrap_or_default());
+                    for emitted in std::mem::take(&mut seen) {
+                        spiller.push_emitted_key(&emitted, cancel)?;
+                    }
+                    distinct_seq = matched.saturating_add(1);
+                    spiller.push_candidate(&key, &row, &keys, distinct_seq, cancel)?;
+                    distinct_spill = Some(spiller);
+                    return Ok(true);
                 }
                 seen.insert(key);
             }
-            let keys = orders
-                .iter()
-                .map(|order| eval(&order.expression, schema.as_ref(), &input, context))
-                .collect::<Result<Row>>()?;
-            if matched < offset && (orders.is_empty() || ordered) {
-                matched = matched.saturating_add(1);
-                return Ok(true);
-            }
-            matched = matched.saturating_add(1);
-            if orders.is_empty() || ordered {
-                let more = deliver(row)?;
-                returned = returned.saturating_add(1);
-                return Ok(more && returned < limit);
-            }
-            if let Some(sorter) = external.as_mut() {
-                sorter.push(row, keys, matched, cancel)?;
-                return Ok(true);
-            }
-            let candidate = RankedRow {
+            accept_post_distinct_row(
                 row,
                 keys,
-                sequence: matched,
-                directions: Rc::clone(&directions),
-                error: Rc::clone(&comparison_error),
-            };
-            if top.len() < take {
-                top.push(candidate);
-                if top.len() == take {
-                    top_heap_init(&mut top);
-                }
-            } else if candidate.compare_keys(&top[0]).is_lt() {
-                top[0] = candidate;
-                top_heap_fix(&mut top, 0);
-            }
-            Ok(true)
+                None,
+                orders.is_empty() || ordered,
+                offset,
+                limit,
+                take,
+                cancel,
+                &directions,
+                &comparison_error,
+                &mut matched,
+                &mut returned,
+                &mut reply_rows,
+                sink.as_deref_mut(),
+                external.as_mut(),
+                &mut top,
+            )
         },
         &precheck,
     )?;
+    if let Some(spiller) = distinct_spill {
+        spiller.for_each_deduped(cancel, |row, keys, sequence| {
+            accept_post_distinct_row(
+                row,
+                keys,
+                Some(sequence),
+                orders.is_empty() || ordered,
+                offset,
+                limit,
+                take,
+                cancel,
+                &directions,
+                &comparison_error,
+                &mut matched,
+                &mut returned,
+                &mut reply_rows,
+                sink.as_deref_mut(),
+                external.as_mut(),
+                &mut top,
+            )
+        })?;
+    }
     let ordered_rows = if let Some(sorter) = external {
         sorter.into_rows(cancel)?
     } else {
@@ -2495,6 +2514,14 @@ where
     if let Some(error) = comparison_error.borrow_mut().take() {
         return Err(error);
     }
+    let mut deliver = |row: Row| {
+        if let Some(sink) = sink.as_deref_mut() {
+            sink(row)
+        } else {
+            reply_rows.push(row);
+            Ok(true)
+        }
+    };
     for row in ordered_rows.into_iter().skip(offset_rows) {
         if !deliver(row)? {
             break;
@@ -2517,6 +2544,67 @@ struct RankedRow {
     sequence: u64,
     directions: Rc<Vec<SortDirection>>,
     error: Rc<RefCell<Option<Error>>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accept_post_distinct_row(
+    row: Row,
+    keys: Row,
+    override_sequence: Option<u64>,
+    stream_direct: bool,
+    offset: u64,
+    limit: u64,
+    take: usize,
+    cancel: &AtomicBool,
+    directions: &Rc<Vec<SortDirection>>,
+    comparison_error: &Rc<RefCell<Option<Error>>>,
+    matched: &mut u64,
+    returned: &mut u64,
+    reply_rows: &mut Vec<Row>,
+    sink: Option<&mut RowSink<'_>>,
+    external: Option<&mut ExternalRowSort>,
+    top: &mut Vec<RankedRow>,
+) -> Result<bool> {
+    if *matched < offset && stream_direct {
+        *matched = matched.saturating_add(1);
+        return Ok(true);
+    }
+    *matched = matched.saturating_add(1);
+    let sequence = override_sequence.unwrap_or(*matched);
+    if stream_direct {
+        if *returned >= limit {
+            return Ok(false);
+        }
+        let more = if let Some(sink) = sink {
+            sink(row)?
+        } else {
+            reply_rows.push(row);
+            true
+        };
+        *returned = returned.saturating_add(1);
+        return Ok(more && *returned < limit);
+    }
+    if let Some(sorter) = external {
+        sorter.push(row, keys, sequence, cancel)?;
+        return Ok(true);
+    }
+    let candidate = RankedRow {
+        row,
+        keys,
+        sequence,
+        directions: Rc::clone(directions),
+        error: Rc::clone(comparison_error),
+    };
+    if top.len() < take {
+        top.push(candidate);
+        if top.len() == take {
+            top_heap_init(top);
+        }
+    } else if candidate.compare_keys(&top[0]).is_lt() {
+        top[0] = candidate;
+        top_heap_fix(top, 0);
+    }
+    Ok(true)
 }
 impl PartialEq for RankedRow {
     fn eq(&self, other: &Self) -> bool {

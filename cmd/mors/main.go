@@ -36,8 +36,11 @@ func run() error {
 	if len(os.Args) >= 2 && os.Args[1] == "ping" {
 		return runPing(os.Args[2:])
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "verify" {
+		return runVerify(os.Args[2:])
+	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		return errors.New("usage: mors version | mors ping [--listen 127.0.0.1:16001] [--user local] | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--allow-non-loopback] [--max-connections 64] [--transaction-isolation REPEATABLE-READ|READ-COMMITTED]; set MORS_PASSWORD")
+		return errors.New("usage: mors version | mors ping [--listen 127.0.0.1:16001] [--user local] | mors verify --data DIR | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--allow-non-loopback] [--max-connections 64] [--transaction-isolation REPEATABLE-READ|READ-COMMITTED]; set MORS_PASSWORD")
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	data := flags.String("data", "", "required, independent data directory")
@@ -124,4 +127,20 @@ func runPing(args []string) error {
 	}
 	defer conn.Close()
 	return conn.Ping()
+}
+
+func runVerify(args []string) error {
+	flags := flag.NewFlagSet("verify", flag.ContinueOnError)
+	data := flags.String("data", "", "required data directory")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *data == "" {
+		return errors.New("verify requires --data DIR; positional arguments are not supported")
+	}
+	report, err := kernel.Verify(*data)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(report)
 }

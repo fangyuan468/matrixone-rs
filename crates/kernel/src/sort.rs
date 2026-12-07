@@ -80,6 +80,18 @@ thread_local! {
     pub(crate) static TEST_SORT_MEMORY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_SORT_SPILL_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     pub(crate) static TEST_SORT_SPILLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static TEST_DISTINCT_MEMORY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn distinct_memory_limit() -> usize {
+    #[cfg(test)]
+    {
+        let forced = TEST_DISTINCT_MEMORY.with(std::cell::Cell::get);
+        if forced != 0 {
+            return forced;
+        }
+    }
+    MAX_RESULT
 }
 
 fn memory_limit() -> usize {
@@ -445,6 +457,190 @@ impl RunReader {
     }
 }
 
+const DISTINCT_PARTITIONS: usize = 32;
+
+fn equality_key_to_cell(key: &crate::keys::EqualityKey) -> Cell {
+    match key {
+        crate::keys::EqualityKey::Null => Cell::Null,
+        crate::keys::EqualityKey::Int(v) => Cell::Int(*v),
+        crate::keys::EqualityKey::UInt(v) => Cell::UInt(*v),
+        crate::keys::EqualityKey::Float(bits) => Cell::Float(f64::from_bits(*bits)),
+        crate::keys::EqualityKey::Decimal(s) => Cell::Decimal(s.clone()),
+        crate::keys::EqualityKey::Date(s) => Cell::Date(s.clone()),
+        crate::keys::EqualityKey::DateTime(s) => Cell::DateTime(s.clone()),
+        crate::keys::EqualityKey::Timestamp(s) => Cell::Timestamp(s.clone()),
+        crate::keys::EqualityKey::Time(v) => Cell::Time(*v),
+        crate::keys::EqualityKey::Text(s) => Cell::Text(s.clone()),
+        crate::keys::EqualityKey::Binary(b) => Cell::Binary(b.clone()),
+        crate::keys::EqualityKey::DateDays(d) => Cell::Int(i64::from(*d)),
+    }
+}
+
+fn partition_for_key(key: &[crate::keys::EqualityKey]) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    (hasher.finish() as usize) % DISTINCT_PARTITIONS
+}
+
+struct DistinctFiles(Vec<Option<PathBuf>>);
+
+impl Drop for DistinctFiles {
+    fn drop(&mut self) {
+        for slot in &mut self.0 {
+            if let Some(path) = slot.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Spill-backed deduplication for SELECT DISTINCT once in-memory state exceeds 4 MiB.
+pub(crate) struct ExternalRowDistinct {
+    prefix: PathBuf,
+    files: DistinctFiles,
+    writers: Vec<Option<BufWriter<File>>>,
+    spilled: usize,
+    budget: SpillBudget,
+}
+
+impl Drop for ExternalRowDistinct {
+    fn drop(&mut self) {
+        self.writers.clear();
+        self.budget
+            .set(self.budget.get().saturating_sub(self.spilled));
+    }
+}
+
+impl ExternalRowDistinct {
+    pub(crate) fn new(budget: SpillBudget) -> Self {
+        let id = TEMP_SEQUENCE.fetch_add(1, AtomicOrdering::Relaxed);
+        Self {
+            prefix: std::env::temp_dir().join(format!("mors-distinct-{}-{id}", std::process::id())),
+            files: DistinctFiles(vec![None; DISTINCT_PARTITIONS]),
+            writers: (0..DISTINCT_PARTITIONS).map(|_| None).collect(),
+            spilled: 0,
+            budget,
+        }
+    }
+
+    fn write_record(
+        &mut self,
+        partition: usize,
+        encoded: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        check_cancel(cancel)?;
+        let charge = encoded.len().saturating_add(8);
+        self.spilled = self.spilled.saturating_add(charge);
+        self.budget.set(self.budget.get().saturating_add(charge));
+        if self.budget.get() > spill_limit() {
+            return Err(Error::resource(
+                "SELECT DISTINCT exceeds 256 MiB spill budget",
+            ));
+        }
+        if self.writers[partition].is_none() {
+            let path = self.prefix.with_extension(format!("p{partition}.tmp"));
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let file = options.open(&path).map_err(temporary)?;
+            self.files.0[partition] = Some(path);
+            self.writers[partition] = Some(BufWriter::new(file));
+        }
+        let writer = self.writers[partition].as_mut().unwrap();
+        writer
+            .write_all(&(encoded.len() as u64).to_be_bytes())
+            .map_err(temporary)?;
+        writer.write_all(encoded).map_err(temporary)?;
+        Ok(())
+    }
+
+    pub(crate) fn push_emitted_key(
+        &mut self,
+        key: &[crate::keys::EqualityKey],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let partition = partition_for_key(key);
+        let row: Row = key.iter().map(equality_key_to_cell).collect();
+        let empty = Row::new();
+        let encoded = encode_pair(&empty, &row, u64::MAX);
+        self.write_record(partition, &encoded, cancel)
+    }
+
+    pub(crate) fn push_candidate(
+        &mut self,
+        key: &[crate::keys::EqualityKey],
+        row: &Row,
+        order_keys: &Row,
+        sequence: u64,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        debug_assert!(sequence < u64::MAX);
+        let partition = partition_for_key(key);
+        let encoded = encode_pair(order_keys, row, sequence);
+        self.write_record(partition, &encoded, cancel)
+    }
+
+    pub(crate) fn for_each_deduped(
+        mut self,
+        cancel: &AtomicBool,
+        mut emit: impl FnMut(Row, Row, u64) -> Result<bool>,
+    ) -> Result<()> {
+        for slot in &mut self.writers {
+            if let Some(mut writer) = slot.take() {
+                writer.flush().map_err(temporary)?;
+            }
+        }
+        for partition in 0..DISTINCT_PARTITIONS {
+            let Some(path) = self.files.0[partition].take() else {
+                continue;
+            };
+            let result = (|| -> Result<bool> {
+                let mut reader = BufReader::new(File::open(&path).map_err(temporary)?);
+                let mut part_seen =
+                    std::collections::BTreeSet::<Vec<crate::keys::EqualityKey>>::new();
+                loop {
+                    check_cancel(cancel)?;
+                    let mut len_buf = [0u8; 8];
+                    let read = reader.read(&mut len_buf[..1]).map_err(temporary)?;
+                    if read == 0 {
+                        break;
+                    }
+                    reader.read_exact(&mut len_buf[1..]).map_err(temporary)?;
+                    let len = usize::try_from(u64::from_be_bytes(len_buf))
+                        .map_err(|_| bad("invalid external distinct record length"))?;
+                    if len > MAX_SPILL_BYTES {
+                        return Err(temporary("external distinct record exceeds spill budget"));
+                    }
+                    let mut encoded = vec![0; len];
+                    reader.read_exact(&mut encoded).map_err(temporary)?;
+                    let (order_keys, row, sequence) = decode_pair(&encoded)?;
+                    let key = row
+                        .iter()
+                        .map(crate::keys::equality_key)
+                        .collect::<Result<Vec<_>>>()?;
+                    if sequence == u64::MAX {
+                        part_seen.insert(key);
+                    } else if part_seen.insert(key) && !emit(row, order_keys, sequence)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })();
+            let _ = std::fs::remove_file(&path);
+            if !result? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +755,71 @@ mod tests {
         drop(sort);
         assert_eq!(budget.get(), 7);
         assert!(!prefix.with_extension("0.tmp").exists());
+    }
+
+    #[test]
+    fn external_distinct_spills_dedups_refunds_budget_and_handles_failures() {
+        let budget = SpillBudget::default();
+        budget.set(11);
+        let cancel = AtomicBool::new(false);
+        let mut distinct = ExternalRowDistinct::new(budget.clone());
+        let prefix = distinct.prefix.clone();
+        let emitted = vec![crate::keys::equality_key(&Cell::Int(1)).unwrap()];
+        distinct.push_emitted_key(&emitted, &cancel).unwrap();
+        let rows = [
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+            vec![Cell::Null],
+            vec![Cell::Int(2)],
+            vec![Cell::Null],
+            vec![Cell::Int(3)],
+        ];
+        for (seq, row) in rows.iter().enumerate() {
+            let key: Vec<_> = row
+                .iter()
+                .map(crate::keys::equality_key)
+                .collect::<Result<_>>()
+                .unwrap();
+            distinct
+                .push_candidate(&key, row, row, seq as u64, &cancel)
+                .unwrap();
+        }
+        let mut seen = Vec::new();
+        distinct
+            .for_each_deduped(&cancel, |row, _, _| {
+                seen.push(row);
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(budget.get(), 11);
+        seen.sort_by_key(|r| format!("{r:?}"));
+        assert_eq!(
+            seen,
+            vec![vec![Cell::Int(2)], vec![Cell::Int(3)], vec![Cell::Null],]
+        );
+        let stem = prefix.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            !std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .any(|entry| {
+                    entry
+                        .ok()
+                        .is_some_and(|e| e.file_name().to_string_lossy().contains(stem.as_str()))
+                })
+        );
+
+        // Enforce 256 MiB / TEST_SORT_SPILL_LIMIT error and Drop cleanup.
+        let _force = Force::new(1, 0);
+        let mut limited = ExternalRowDistinct::new(budget.clone());
+        let limited_prefix = limited.prefix.clone();
+        let failure = limited.push_emitted_key(&emitted, &cancel).unwrap_err();
+        assert_eq!(failure.code, 1037);
+        assert_eq!(
+            failure.message,
+            "SELECT DISTINCT exceeds 256 MiB spill budget"
+        );
+        drop(limited);
+        assert_eq!(budget.get(), 11);
+        assert!(!limited_prefix.with_extension("p0.tmp").exists());
     }
 }

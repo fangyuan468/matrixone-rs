@@ -2748,10 +2748,12 @@ fn alter(
         let mut table = tx.open_table(ROWS).map_err(storage)?;
         if primary_changed || dropped_column {
             for (key, _) in &old_rows {
+                check_cancel(cancel)?;
                 table.remove(key.as_str()).map_err(storage)?;
             }
         }
         for (key, bytes) in serialized_rows {
+            check_cancel(cancel)?;
             table
                 .insert(key.as_str(), bytes.as_slice())
                 .map_err(storage)?;
@@ -3398,6 +3400,7 @@ fn stage_column_table_write(
     crate::fulltext::postings::apply(tx, posting_changes.as_ref())?;
 
     for mutation in existing_mutations {
+        check_cancel(cancel)?;
         tx.stage_column_row(tenant, table, index, mutation)
             .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
     }
@@ -3414,6 +3417,7 @@ fn stage_column_table_write(
     .into_iter()
     .flatten();
     for (sort_key, row, reserved) in inserts {
+        check_cancel(cancel)?;
         let row_id = reserved
             .or_else(|| ids.next())
             .ok_or_else(|| storage("missing row identity"))?;
@@ -3509,6 +3513,7 @@ fn apply_referential_writes(
         let mut data = tx.open_table(ROWS).map_err(storage)?;
         for (_, changes, _, _) in &prepared {
             for (key, value) in changes {
+                check_cancel(cancel)?;
                 if let Some(bytes) = value {
                     data.insert(key.as_str(), bytes.as_slice())
                         .map_err(storage)?;

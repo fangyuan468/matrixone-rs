@@ -3183,3 +3183,88 @@ fn block_meta_v2_binary_roundtrip_and_damage_rejection() {
     trailing[6..10].copy_from_slice(&crc);
     assert!(decode_block(&trailing).is_err());
 }
+
+#[test]
+fn tiered_startup_checks_mobj_headers_only_and_full_verify_catches_payload_damage() {
+    let root = TestDir::new();
+    let (object_root, block_meta) = {
+        let db = root.open();
+        let object_root = db
+            .begin_read()
+            .unwrap()
+            .create_column_object_root()
+            .unwrap()
+            .to_owned();
+        let objects = super::super::column_objects::ColumnObjects::open(&object_root).unwrap();
+        let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        let tx = db.begin_write().unwrap();
+        create(&tx, 1, 2, &schema).unwrap();
+        let block = gc_object_block(&tx, &objects, 2, 9);
+        publish(&tx, 1, 2, 0, &schema, std::slice::from_ref(&block)).unwrap();
+        tx.commit().unwrap();
+        (object_root, block)
+    };
+    let object_path = object_root.join(format!("{:016x}.mobj", block_meta.block_id));
+    let original = std::fs::read(&object_path).unwrap();
+
+    // Healthy store passes both fast startup and full verification.
+    {
+        let db = root.open();
+        let view = db.begin_read().unwrap();
+        assert_eq!(
+            inspect_table_with_mode(&view, 1, 2, 256, crate::types::MAX_SCAN, InspectMode::Fast)
+                .unwrap()
+                .blocks,
+            1
+        );
+        assert_eq!(
+            inspect_table_with_mode(&view, 1, 2, 16, crate::types::MAX_SCAN, InspectMode::Full)
+                .unwrap()
+                .columns,
+            3
+        );
+        inspect_table(&view, 1, 2, 16, crate::types::MAX_SCAN).unwrap();
+    }
+
+    // Corrupt a payload byte past header(32)+entry(32) without touching MOBJ header or MEND footer.
+    let mut corrupt_payload = original.clone();
+    corrupt_payload[68] ^= 0xff;
+    std::fs::write(&object_path, &corrupt_payload).unwrap();
+    {
+        let db = root.open();
+        let view = db.begin_read().unwrap();
+        inspect_table_with_mode(&view, 1, 2, 256, crate::types::MAX_SCAN, InspectMode::Fast)
+            .unwrap();
+        assert!(
+            inspect_table_with_mode(&view, 1, 2, 16, crate::types::MAX_SCAN, InspectMode::Full)
+                .is_err()
+        );
+        assert!(inspect_table(&view, 1, 2, 16, crate::types::MAX_SCAN).is_err());
+        assert!(read_column(&view, 1, 2, block_meta.block_id, &block_meta.columns[0], 2).is_err());
+    }
+
+    // Corrupt MEND footer -> fast startup must fail immediately.
+    let mut corrupt_footer = original.clone();
+    let last = corrupt_footer.len() - 1;
+    corrupt_footer[last] ^= 0xff;
+    std::fs::write(&object_path, &corrupt_footer).unwrap();
+    {
+        let db = root.open();
+        let view = db.begin_read().unwrap();
+        assert!(
+            inspect_table_with_mode(&view, 1, 2, 256, crate::types::MAX_SCAN, InspectMode::Fast)
+                .is_err()
+        );
+    }
+
+    // Remove .mobj file -> fast startup must fail immediately.
+    std::fs::remove_file(&object_path).unwrap();
+    {
+        let db = root.open();
+        let view = db.begin_read().unwrap();
+        assert!(
+            inspect_table_with_mode(&view, 1, 2, 256, crate::types::MAX_SCAN, InspectMode::Fast)
+                .is_err()
+        );
+    }
+}

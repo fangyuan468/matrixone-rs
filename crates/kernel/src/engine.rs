@@ -134,6 +134,16 @@ mod cache_config_tests {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VerifyReport {
+    pub format_version: u64,
+    pub column_layout: bool,
+    pub tables_checked: u64,
+    pub blocks_checked: u64,
+    pub columns_checked: u64,
+    pub named_snapshots_checked: u64,
+}
+
 pub struct Engine {
     db: Arc<Database>,
     sequences: Sequences,
@@ -454,6 +464,7 @@ pub struct Session {
     dropped_databases: Vec<(u64, String)>,
     permit: Option<Permit>,
     logical: Option<Arc<row_locks::Transaction>>,
+    statement_logical_checkpoint: Option<usize>,
     autocommit: bool,
     isolation: TransactionIsolation,
     display_isolation: TransactionIsolation,
@@ -529,6 +540,81 @@ impl Engine {
         new: bool,
     ) -> Result<Arc<Self>> {
         Self::open_configured(path, isolation, new, true)
+    }
+
+    /// Run exhaustive cold-block CRC32, MCOL/LZ4 decode, row-count, and named-snapshot verification.
+    pub fn verify_storage(path: &Path) -> Result<VerifyReport> {
+        let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
+        if path
+            .join(crate::storage::LEGACY_DATABASE_FILE)
+            .try_exists()
+            .map_err(storage)?
+        {
+            return Err(storage("data directory belongs to another storage engine"));
+        }
+        let store = path.join(crate::storage::DATABASE_FILE);
+        let mut builder = Database::builder();
+        builder.set_cache_size(rocksdb_cache_bytes);
+        let db = builder.open(&store).map_err(storage)?;
+        let view = db.begin_read().map_err(storage)?;
+        let format = view.open_table(FORMAT).map_err(storage)?;
+        let version = format
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value());
+        let marker = format
+            .get("column_service")
+            .map_err(storage)?
+            .map(|v| v.value());
+        drop(format);
+        if marker.is_some_and(|v| v != 1) {
+            return Err(storage("invalid column service marker"));
+        }
+        let row_only_v88 = marker.is_none()
+            && version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+            && crate::storage::column_mvcc::gc_watermark(&view)
+                .map_err(storage)?
+                .is_none();
+        let column_layout = marker == Some(1)
+            || !row_only_v88
+                && matches!(
+                    version,
+                    crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
+                        | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+                        | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
+                        | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
+                        | crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+                );
+        let maximum = if column_layout || row_only_v88 {
+            crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+        } else {
+            crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+        };
+        if !(1..=maximum).contains(&version) {
+            return Err(Error::unsupported("unsupported storage format"));
+        }
+        let mut report = VerifyReport {
+            format_version: version,
+            column_layout,
+            tables_checked: 0,
+            blocks_checked: 0,
+            columns_checked: 0,
+            named_snapshots_checked: 0,
+        };
+        if column_layout {
+            let stats =
+                crate::storage::column_catalog::inspect_sql_catalog_full_read(&view, version)
+                    .map_err(storage)?;
+            report.tables_checked = stats.tables;
+            report.blocks_checked = stats.blocks;
+            report.columns_checked = stats.columns;
+            if version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION {
+                report.named_snapshots_checked =
+                    crate::storage::column_catalog::inspect_named_roots_full(&view)
+                        .map_err(storage)?;
+            }
+        }
+        Ok(report)
     }
 
     fn open_configured(
@@ -755,6 +841,7 @@ impl Engine {
             dropped_databases: Vec::new(),
             permit: None,
             logical: None,
+            statement_logical_checkpoint: None,
             autocommit: true,
             isolation: self.default_isolation,
             display_isolation: self.default_display_isolation,
@@ -1734,6 +1821,12 @@ impl Session {
             && let Err(error) = tx.end_statement(result.is_err())
         {
             result = Err(storage(format!("statement checkpoint failed: {error}")));
+        }
+        if let Some(checkpoint) = self.statement_logical_checkpoint.take()
+            && result.is_err()
+            && let Some(logical) = &self.logical
+        {
+            logical.rollback_to(checkpoint);
         }
         if let Some(Transaction::Staged(staged)) = &mut self.transaction
             && let Some(statement) = staged.statement.take()
@@ -4127,6 +4220,9 @@ impl Session {
             .map(|logical| logical.checkpoint())
             .transpose()?
             .unwrap_or(0);
+        if !matches!(self.transaction, Some(Transaction::Staged(_))) {
+            self.statement_logical_checkpoint.get_or_insert(checkpoint);
+        }
         let logical = self.acquire_logical_lock(
             row_locks::Lock::Exclusive,
             self.statement_write_timeout(None),
@@ -4149,6 +4245,7 @@ impl Session {
             self.transaction = Some(Transaction::Write(Box::new(tx)));
             self.permit = Some(permit);
             self.logical = Some(logical.clone());
+            self.statement_logical_checkpoint.get_or_insert(checkpoint);
             Ok(())
         })();
         if result.is_err() {
@@ -4184,6 +4281,9 @@ impl Session {
             .map(|logical| logical.checkpoint())
             .transpose()?
             .unwrap_or(0);
+        if self.transaction.is_some() && !matches!(self.transaction, Some(Transaction::Staged(_))) {
+            self.statement_logical_checkpoint.get_or_insert(checkpoint);
+        }
         let logical = self.acquire_logical_lock(lock, timeout)?;
         let result = (|| {
             // MO advances RC snapshots after lock handoff. Rebind on the latest
@@ -4481,6 +4581,7 @@ impl Session {
             })();
         self.dropped_databases.clear();
         self.logical_savepoints.clear();
+        self.statement_logical_checkpoint = None;
         if result.as_ref().is_err_and(|error| error.fatal) {
             self.engine.stop();
         }
@@ -4505,6 +4606,7 @@ impl Drop for Session {
         self.transaction.take();
         self.permit.take();
         self.logical.take();
+        self.statement_logical_checkpoint = None;
     }
 }
 
@@ -4554,3 +4656,80 @@ mod service_initialization_tests;
 mod w4_p1d1_tests;
 #[cfg(test)]
 mod write_checkpoint_failure_tests;
+
+#[cfg(test)]
+mod s3b_tests {
+    use super::*;
+    use crate::sort::{TEST_DISTINCT_MEMORY, TEST_SORT_SPILL_LIMIT};
+
+    #[test]
+    fn sql_select_distinct_spills_ordered_and_unordered_when_memory_tight() {
+        struct ForceDistinct;
+        impl ForceDistinct {
+            fn new(distinct_mem: usize, spill: usize) -> Self {
+                TEST_DISTINCT_MEMORY.with(|cell| cell.set(distinct_mem));
+                TEST_SORT_SPILL_LIMIT.with(|cell| cell.set(spill));
+                Self
+            }
+        }
+        impl Drop for ForceDistinct {
+            fn drop(&mut self) {
+                TEST_DISTINCT_MEMORY.with(|cell| cell.set(0));
+                TEST_SORT_SPILL_LIMIT.with(|cell| cell.set(usize::MAX));
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("mors-s3b-distinct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::open(&dir).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE items(id INT, v TEXT)", &[], false)
+            .unwrap();
+        session
+            .execute(
+                "INSERT INTO items VALUES (1,'a'),(2,'b'),(3,'a'),(4,NULL),(5,'c'),(6,NULL),(7,'d'),(8,'b')",
+                &[],
+                false,
+            )
+            .unwrap();
+        {
+            let _guard = ForceDistinct::new(1, usize::MAX);
+            let ordered = session
+                .execute(
+                    "SELECT DISTINCT v FROM items ORDER BY v DESC LIMIT 2 OFFSET 1",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            assert_eq!(
+                ordered.rows,
+                vec![vec![Cell::Text("c".into())], vec![Cell::Text("b".into())]]
+            );
+            let mut unordered = session
+                .execute("SELECT DISTINCT v FROM items", &[], false)
+                .unwrap()
+                .rows;
+            unordered.sort_by_key(|row| format!("{row:?}"));
+            assert_eq!(
+                unordered,
+                vec![
+                    vec![Cell::Null],
+                    vec![Cell::Text("a".into())],
+                    vec![Cell::Text("b".into())],
+                    vec![Cell::Text("c".into())],
+                    vec![Cell::Text("d".into())],
+                ]
+            );
+        }
+        {
+            let _guard = ForceDistinct::new(1, 1);
+            let err = session
+                .execute("SELECT DISTINCT v FROM items", &[], false)
+                .unwrap_err();
+            assert_eq!(err.code, 1037);
+        }
+        drop(session);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -654,3 +654,78 @@ func TestQuerySeparatesExecutionAndResponseDeadlines(t *testing.T) {
 		t.Fatalf("response write deadline is not bounded: %v", remaining)
 	}
 }
+
+func TestSlowWriteDisconnectCancelsWithoutResidual1205(t *testing.T) {
+	engine, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	sessionA, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sessionA.Close()
+	if _, err := sessionA.Execute(context.Background(), "CREATE TABLE dst(id INT PRIMARY KEY, v INT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessionA.Execute(context.Background(), "CREATE TABLE src(id INT PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessionA.Execute(context.Background(), "INSERT INTO src SELECT * FROM generate_series(1, 3000)"); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			accepted <- conn
+		}
+	}()
+	client, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := <-accepted
+	defer server.Close()
+	h := handler{
+		ctx:     context.Background(),
+		session: sessionA,
+		bounded: &boundedConn{Conn: server},
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, executeErr := h.query("INSERT INTO dst SELECT a.id * 10000 + b.id, a.id FROM src a CROSS JOIN src b", nil, false)
+		done <- executeErr
+	}()
+	time.Sleep(150 * time.Millisecond)
+	_ = client.Close()
+	select {
+	case executeErr := <-done:
+		if executeErr == nil {
+			t.Fatal("disconnected slow write completed unexpectedly")
+		}
+	case <-time.After(3 * time.Second):
+		_ = sessionA.Cancel()
+		<-done
+		t.Fatal("client disconnect did not cancel slow write")
+	}
+
+	sessionB, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sessionB.Close()
+	if _, err := sessionB.Execute(context.Background(), "SET lock_wait_timeout = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessionB.Execute(context.Background(), "INSERT INTO dst VALUES (1, 42)"); err != nil {
+		t.Fatalf("concurrent write hit error after disconnected slow write: %v", err)
+	}
+}

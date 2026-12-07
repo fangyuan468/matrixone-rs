@@ -204,12 +204,17 @@ fn distinct_preserves_privileges_and_limits_state() {
             .unwrap();
     }
     sql(&mut admin, "COMMIT");
-    assert_eq!(
-        admin
-            .execute("SELECT DISTINCT v FROM d.t", &[], false)
-            .unwrap_err()
-            .code,
-        1037
+    // Spills transparently past 4 MiB via ExternalRowDistinct + SpillBudget instead of failing.
+    assert_eq!(sql(&mut admin, "SELECT DISTINCT v FROM d.t").rows.len(), 75);
+    let ordered = sql(
+        &mut admin,
+        "SELECT DISTINCT v FROM d.t ORDER BY v DESC LIMIT 2 OFFSET 1",
+    );
+    assert_eq!(ordered.rows.len(), 2);
+    assert!(
+        matches!(&ordered.rows[0][0], Cell::Text(s) if s.starts_with("073")),
+        "{:?}",
+        ordered.rows[0]
     );
     assert_eq!(
         sql(&mut admin, "SELECT DISTINCT v FROM d.t LIMIT 1")

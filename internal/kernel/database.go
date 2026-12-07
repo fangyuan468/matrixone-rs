@@ -112,6 +112,31 @@ func OpenWithTransactionIsolation(path string, isolation string) (*Engine, error
 }
 
 // OpenService routes persisted layouts; newLayout asserts an empty database.
+type VerifyReport struct {
+	FormatVersion         uint64 `json:"format_version"`
+	ColumnLayout          bool   `json:"column_layout"`
+	TablesChecked         uint64 `json:"tables_checked"`
+	BlocksChecked         uint64 `json:"blocks_checked"`
+	ColumnsChecked        uint64 `json:"columns_checked"`
+	NamedSnapshotsChecked uint64 `json:"named_snapshots_checked"`
+}
+
+func Verify(path string) (VerifyReport, error) {
+	var report VerifyReport
+	info, err := Info()
+	if err != nil {
+		return report, err
+	}
+	if info.FeatureBits&31 != 31 {
+		return report, errors.New("local SQL/vector kernel is unavailable")
+	}
+	if path == "" {
+		return report, errors.New("--data is required")
+	}
+	err = call(map[string]any{"op": "verify", "path": path}, &report)
+	return report, err
+}
+
 func OpenService(path string, isolation string, newLayout bool) (*Engine, error) {
 	return open(path, isolation, true, newLayout)
 }

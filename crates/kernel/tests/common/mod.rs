@@ -13,6 +13,7 @@ pub struct Fixture {
     pub path: PathBuf,
 }
 impl Fixture {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::new_with_isolation(TransactionIsolation::Snapshot)
     }

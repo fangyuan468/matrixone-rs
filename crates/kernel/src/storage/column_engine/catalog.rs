@@ -2374,17 +2374,126 @@ fn read_object_column_accounted(
     Ok((check_payload(Some(payload), reference)?, used))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InspectMode {
+    Fast,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct InspectStats {
+    pub tables: u64,
+    pub blocks: u64,
+    pub columns: u64,
+    pub named_snapshots: u64,
+}
+
+fn verify_column_metadata(
+    view: &ReadTransaction,
+    objects: &mut Option<super::column_objects::ColumnObjects>,
+    key: &[u8],
+    block: u64,
+    marker: Option<&[u8]>,
+    reference: &ColumnRef,
+    column_budget: usize,
+) -> Result<()> {
+    let size = usize::try_from(reference.bytes)
+        .map_err(|_| invalid("column payload length exceeds address space"))?;
+    if size > column_budget {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "column payload exceeds budget",
+        ));
+    }
+    let bytes = view
+        .column_get_bounded_with_io(key, size.max(1024), None)?
+        .ok_or_else(|| invalid("missing published column location"))?;
+    match resolve_location(marker, &bytes, block, reference)? {
+        None => {
+            check_inline_payload(bytes, reference)?;
+        }
+        Some(location) => {
+            let objects = match objects {
+                Some(open) => open,
+                None => {
+                    let opened =
+                        super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
+                    objects.insert(opened)
+                }
+            };
+            let range = super::column_objects::ObjectRange {
+                object_id: location.object_id,
+                block_id: location.block_id,
+                column_id: location.column_id,
+                offset: location.offset,
+                len: location.len,
+                checksum: location.checksum,
+                directory_index: location.directory_index,
+            };
+            objects.verify_range_metadata(&range, column_budget)?;
+        }
+    }
+    Ok(())
+}
+
 /// Validate every persistent SQL relation against the same pre-start snapshot.
-/// One block and at most 16 MiB of column data are held at a time.
+/// Uses tiered fast checks (catalog headers + object MOBJ/MEND directories),
+/// deferring full column payload & LZ4 verification to first read or `mors verify`.
 pub(crate) fn inspect_sql_catalog(tx: &WriteTransaction, version: u64) -> Result<()> {
     let snapshot = tx.column_read_snapshot();
     let sql = tx.open_table(crate::storage::CATALOG)?;
-    for entry in sql.iter()? {
-        let (key, value) = entry?;
-        let schema: crate::types::Schema = serde_json::from_slice(value.value())
+    inspect_sql_catalog_impl(
+        snapshot,
+        || {
+            let mut entries = Vec::new();
+            for entry in sql.iter()? {
+                let (key, value) = entry?;
+                entries.push((key.value().to_owned(), value.value().to_vec()));
+            }
+            Ok(entries)
+        },
+        version,
+        InspectMode::Fast,
+    )?;
+    Ok(())
+}
+
+/// Exhaustively read and decode every column block across all SQL column tables.
+pub(crate) fn inspect_sql_catalog_full_read(
+    snapshot: &ReadTransaction,
+    version: u64,
+) -> Result<InspectStats> {
+    inspect_sql_catalog_impl(
+        snapshot,
+        || {
+            let sql = snapshot.open_table(crate::storage::CATALOG)?;
+            let mut entries = Vec::new();
+            for entry in sql.iter()? {
+                let (key, value) = entry?;
+                entries.push((key.value().to_owned(), value.value().to_vec()));
+            }
+            Ok(entries)
+        },
+        version,
+        InspectMode::Full,
+    )
+}
+
+fn inspect_sql_catalog_impl(
+    snapshot: &ReadTransaction,
+    load_sql_catalog: impl FnOnce() -> Result<Vec<(String, Vec<u8>)>>,
+    version: u64,
+    mode: InspectMode,
+) -> Result<InspectStats> {
+    let mut stats = InspectStats::default();
+    let page_size = match mode {
+        InspectMode::Fast => 256,
+        InspectMode::Full => 16,
+    };
+    for (name, raw) in load_sql_catalog()? {
+        let schema: crate::types::Schema = serde_json::from_slice(&raw)
             .map_err(|error| invalid(format!("invalid SQL catalog: {error}")))?;
         let Some(table) = schema.id else { continue };
-        let name = key.value();
         let tenant = if let Some(rest) = name.strip_prefix('\u{1}') {
             let (id, _) = rest
                 .split_once('/')
@@ -2409,12 +2518,22 @@ pub(crate) fn inspect_sql_catalog(tx: &WriteTransaction, version: u64) -> Result
                 ) {
                     return Err(invalid("column layout requires supported database format"));
                 }
-                inspect_table(snapshot, tenant, table, 1, crate::types::MAX_SCAN)?;
+                let table_stats = inspect_table_with_mode(
+                    snapshot,
+                    tenant,
+                    table,
+                    page_size,
+                    crate::types::MAX_SCAN,
+                    mode,
+                )?;
+                stats.tables += 1;
+                stats.blocks += table_stats.blocks;
+                stats.columns += table_stats.columns;
             }
             Some(_) => return Err(invalid("unknown or damaged table layout marker")),
         }
     }
-    Ok(())
+    Ok(stats)
 }
 
 /// Validate the published directory on one snapshot, with bounded pages and
@@ -2427,51 +2546,108 @@ pub(crate) fn inspect_table(
     page_size: usize,
     column_budget: usize,
 ) -> Result<()> {
+    inspect_table_with_mode(
+        view,
+        tenant,
+        table,
+        page_size,
+        column_budget,
+        InspectMode::Full,
+    )?;
+    Ok(())
+}
+
+fn inspect_table_with_mode(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    page_size: usize,
+    column_budget: usize,
+    mode: InspectMode,
+) -> Result<InspectStats> {
+    let mut stats = InspectStats::default();
     let catalog = catalog_snapshot(view, tenant, table)?;
     let mut pages = catalog.block_pages();
+    let mut schemas = BTreeMap::<u64, SchemaVersion>::new();
+    let mut objects = None;
     loop {
         let blocks = pages.next_page(page_size)?;
         if blocks.is_empty() {
             break;
         }
         for block in blocks {
-            let schema = block_schema(view, tenant, table, block.schema_version)?;
+            stats.blocks += 1;
+            let schema = if let Some(cached) = schemas.get(&block.schema_version) {
+                cached
+            } else {
+                let loaded = block_schema(view, tenant, table, block.schema_version)?;
+                schemas.insert(block.schema_version, loaded);
+                schemas.get(&block.schema_version).unwrap()
+            };
+            let marker = if mode == InspectMode::Fast {
+                Some(view.column_get_bounded_with_io(
+                    object_block_key(tenant, table, block.block_id),
+                    1,
+                    None,
+                )?)
+            } else {
+                None
+            };
             for reference in &block.columns {
-                let bytes = read_column(
-                    view,
-                    tenant,
-                    table,
-                    block.block_id,
-                    reference,
-                    column_budget,
-                )?;
-                if bytes.starts_with(b"MCOL") && bytes.get(9) == Some(&2) {
-                    let kind = if reference.column_id < super::column_format::FIRST_USER_COLUMN {
-                        &crate::types::Kind::Uint64
-                    } else {
-                        &schema
-                            .columns
-                            .iter()
-                            .find(|column| column.id == reference.column_id)
-                            .ok_or_else(|| invalid("unknown compressed column identity"))?
-                            .field
-                            .kind
-                    };
-                    let values = super::column_format::decode_column_bounded(
-                        kind,
-                        schema.version,
-                        &bytes,
-                        column_budget,
-                    )
-                    .map_err(|error| invalid(error.message))?;
-                    if values.len() != block.rows as usize {
-                        return Err(invalid("compressed column row count mismatch"));
+                stats.columns += 1;
+                match mode {
+                    InspectMode::Fast => {
+                        let key = column_key(tenant, table, block.block_id, reference.column_id);
+                        verify_column_metadata(
+                            view,
+                            &mut objects,
+                            &key,
+                            block.block_id,
+                            marker.as_ref().unwrap().as_deref(),
+                            reference,
+                            column_budget,
+                        )?;
+                    }
+                    InspectMode::Full => {
+                        let bytes = read_column(
+                            view,
+                            tenant,
+                            table,
+                            block.block_id,
+                            reference,
+                            column_budget,
+                        )?;
+                        if bytes.starts_with(b"MCOL") && bytes.get(9) == Some(&2) {
+                            let kind = if reference.column_id
+                                < super::column_format::FIRST_USER_COLUMN
+                            {
+                                &crate::types::Kind::Uint64
+                            } else {
+                                &schema
+                                    .columns
+                                    .iter()
+                                    .find(|column| column.id == reference.column_id)
+                                    .ok_or_else(|| invalid("unknown compressed column identity"))?
+                                    .field
+                                    .kind
+                            };
+                            let values = super::column_format::decode_column_bounded(
+                                kind,
+                                schema.version,
+                                &bytes,
+                                column_budget,
+                            )
+                            .map_err(|error| invalid(error.message))?;
+                            if values.len() != block.rows as usize {
+                                return Err(invalid("compressed column row count mismatch"));
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(stats)
 }
 
 // Root mutations acquire this same key. D must also synchronize active view
@@ -3693,6 +3869,17 @@ pub(crate) fn load_pinned_catalog_checked<'a>(
 
 /// Check committed roots before any maintenance is allowed to run.
 pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
+    inspect_named_roots_with_mode(view, InspectMode::Fast)?;
+    Ok(())
+}
+
+pub(crate) fn inspect_named_roots_full(view: &ReadTransaction) -> Result<u64> {
+    inspect_named_roots_with_mode(view, InspectMode::Full)
+}
+
+fn inspect_named_roots_with_mode(view: &ReadTransaction, mode: InspectMode) -> Result<u64> {
+    let mut checked = 0u64;
+    let mut objects = None;
     for (tenant, table) in gc_tables(view)? {
         let retention = retention_snapshot(view, tenant, table)?;
         let mut allowed = BTreeMap::new();
@@ -3705,6 +3892,7 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
             return Err(invalid("unmatched named snapshot root"));
         }
         for (snapshot, root) in &retention.named {
+            checked += 1;
             verify_frozen_summary(|key| view.column_get(key), tenant, table, *snapshot, root)?;
             let key = root_key(RootKind::NamedSnapshot, &snapshot.to_string());
             if *snapshot == 0
@@ -3740,15 +3928,41 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
                 }
                 for block in blocks {
                     block_rows.insert(block.block_id, block.rows);
+                    let marker = if mode == InspectMode::Fast {
+                        Some(view.column_get_bounded_with_io(
+                            object_block_key(tenant, table, block.block_id),
+                            1,
+                            None,
+                        )?)
+                    } else {
+                        None
+                    };
                     for reference in &block.columns {
-                        read_column(
-                            view,
-                            tenant,
-                            table,
-                            block.block_id,
-                            reference,
-                            crate::types::MAX_SCAN,
-                        )?;
+                        match mode {
+                            InspectMode::Fast => {
+                                let key =
+                                    column_key(tenant, table, block.block_id, reference.column_id);
+                                verify_column_metadata(
+                                    view,
+                                    &mut objects,
+                                    &key,
+                                    block.block_id,
+                                    marker.as_ref().unwrap().as_deref(),
+                                    reference,
+                                    crate::types::MAX_SCAN,
+                                )?;
+                            }
+                            InspectMode::Full => {
+                                read_column(
+                                    view,
+                                    tenant,
+                                    table,
+                                    block.block_id,
+                                    reference,
+                                    crate::types::MAX_SCAN,
+                                )?;
+                            }
+                        }
                     }
                 }
             }
@@ -3914,7 +4128,7 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(checked)
 }
 
 /// Enumerate named roots through the column catalog owner after its normal

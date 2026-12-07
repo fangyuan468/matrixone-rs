@@ -306,3 +306,35 @@ fn row_number_materialization_is_bounded() {
     assert_eq!(error.code, 1037);
     assert_eq!(error.message, "window state exceeds 4 MiB");
 }
+
+#[test]
+fn row_number_fast_paths_multi_window_and_cancel_stride() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE items(id INT, grp INT, v INT)");
+    let mut values = Vec::with_capacity(2500);
+    for id in 0..2500 {
+        let grp = (id % 5) - 2;
+        values.push(format!("({id},{grp},{})", 2500 - id));
+    }
+    sql(
+        &mut session,
+        &format!("INSERT INTO items VALUES {}", values.join(",")),
+    );
+
+    let reply = sql(
+        &mut session,
+        "SELECT id,
+                ROW_NUMBER() OVER (ORDER BY id) AS r_unpart,
+                ROW_NUMBER() OVER (PARTITION BY grp ORDER BY v ASC) AS r_single,
+                ROW_NUMBER() OVER (PARTITION BY ABS(grp) ORDER BY id DESC) AS r_expr
+         FROM items
+         ORDER BY id",
+    );
+    assert_eq!(reply.rows.len(), 2500);
+    assert_eq!(reply.rows[0][1], int(1));
+    assert_eq!(reply.rows[2499][1], int(2500));
+    // Row id=2495 has grp=-2 and lowest v (=5), so r_single == 1 and highest id for ABS(-2)==2 so r_expr == 1.
+    assert_eq!(reply.rows[2495][2], int(1));
+    assert_eq!(reply.rows[2498][3], int(1));
+}

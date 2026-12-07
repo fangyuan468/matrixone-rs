@@ -120,6 +120,9 @@ enum Request {
         #[serde(default)]
         transaction_isolation: Option<TransactionIsolation>,
     },
+    Verify {
+        path: String,
+    },
     ServiceEngineOpen {
         path: String,
         transaction_isolation: TransactionIsolation,
@@ -477,6 +480,13 @@ fn invoke_value(request: Request) -> Result<Value> {
             let id = registry.id()?;
             registry.engines.insert(id, engine);
             Ok(json!({"handle": id}))
+        }
+        Request::Verify { path } => {
+            if path.is_empty() || path.len() > 4096 {
+                return Err(internal("invalid data directory"));
+            }
+            let report = Engine::verify_storage(Path::new(&path))?;
+            serde_json::to_value(report).map_err(|_| internal("verify serialization failed"))
         }
         Request::EngineClose { handle } => {
             registry()?.engines.remove(&handle).ok_or_else(invalid)?;

@@ -595,6 +595,23 @@ impl ColumnObjects {
         self.read_impl(range, budget, true, None)
     }
 
+    /// Verify object header, tail `MEND` directory, and range metadata without reading payloads.
+    pub(crate) fn verify_range_metadata(
+        &self,
+        range: &ObjectRange,
+        budget: usize,
+    ) -> io::Result<()> {
+        let (len, _, end) = validate_range_bounds(range, budget)?;
+        let directory_budget = budget - len;
+        let (object, _) = cached_object_with_io(
+            &self.path(range.object_id),
+            range.object_id,
+            directory_budget,
+            None,
+        )?;
+        verify_cached_range_metadata(&object, range, end)
+    }
+
     fn read_impl(
         &self,
         range: &ObjectRange,
@@ -602,21 +619,7 @@ impl ColumnObjects {
         accounted: bool,
         io: Option<&super::column_engine_read::ScanIo<'_>>,
     ) -> io::Result<(Vec<u8>, usize)> {
-        let len = usize::try_from(range.len).map_err(|_| input("range length overflow"))?;
-        if len > budget {
-            return Err(input("column exceeds budget"));
-        }
-        let entry_offset = range
-            .offset
-            .checked_sub(ENTRY)
-            .ok_or_else(|| invalid("range before entry"))?;
-        let end = range
-            .offset
-            .checked_add(range.len)
-            .ok_or_else(|| invalid("range overflow"))?;
-        if entry_offset < HEADER {
-            return Err(invalid("range before object data"));
-        }
+        let (len, entry_offset, end) = validate_range_bounds(range, budget)?;
         let directory_budget = if accounted { budget - len } else { usize::MAX };
         let (object, directory_used) = cached_object_with_io(
             &self.path(range.object_id),
@@ -624,26 +627,12 @@ impl ColumnObjects {
             directory_budget,
             io,
         )?;
-        if end > object.identity.len {
-            return Err(invalid("invalid object range"));
-        }
+        verify_cached_range_metadata(&object, range, end)?;
         if object.version == OBJECT_VERSION {
-            let index = range
-                .directory_index
-                .ok_or_else(|| invalid("missing object directory index"))?;
-            if u64::from(index) >= object.count {
-                return Err(invalid("object directory index out of bounds"));
-            }
-            let slot = index as usize * DIRECTORY_ENTRY as usize;
             crate::scan_diagnostic::object_read(|c| {
                 c.directory_delivery_bytes =
                     c.directory_delivery_bytes.saturating_add(DIRECTORY_ENTRY)
             });
-            if object.directory[slot..slot + DIRECTORY_ENTRY as usize] != directory_entry(range)
-                || end > object.directory_offset
-            {
-                return Err(invalid("invalid object directory entry or checksum"));
-            }
             let mut entry = [0; 32];
             super::column_engine_read::scan_io(io, || {
                 object.file.read_exact_at(&mut entry, entry_offset)
@@ -655,9 +644,6 @@ impl ColumnObjects {
                 return Err(invalid("object range identity or checksum mismatch"));
             }
         } else {
-            if range.directory_index.is_some() {
-                return Err(invalid("unexpected v1 directory index"));
-            }
             let mut position = HEADER;
             let mut found = false;
             for _ in 0..object.count {
@@ -713,6 +699,52 @@ impl ColumnObjects {
         mcol(&bytes, budget, false)?;
         Ok((bytes, directory_used))
     }
+}
+
+fn validate_range_bounds(range: &ObjectRange, budget: usize) -> io::Result<(usize, u64, u64)> {
+    let len = usize::try_from(range.len).map_err(|_| input("range length overflow"))?;
+    if len > budget {
+        return Err(input("column exceeds budget"));
+    }
+    let entry_offset = range
+        .offset
+        .checked_sub(ENTRY)
+        .ok_or_else(|| invalid("range before entry"))?;
+    let end = range
+        .offset
+        .checked_add(range.len)
+        .ok_or_else(|| invalid("range overflow"))?;
+    if entry_offset < HEADER {
+        return Err(invalid("range before object data"));
+    }
+    Ok((len, entry_offset, end))
+}
+
+fn verify_cached_range_metadata(
+    object: &CachedObject,
+    range: &ObjectRange,
+    end: u64,
+) -> io::Result<()> {
+    if end > object.identity.len {
+        return Err(invalid("invalid object range"));
+    }
+    if object.version == OBJECT_VERSION {
+        let index = range
+            .directory_index
+            .ok_or_else(|| invalid("missing object directory index"))?;
+        if u64::from(index) >= object.count {
+            return Err(invalid("object directory index out of bounds"));
+        }
+        let slot = index as usize * DIRECTORY_ENTRY as usize;
+        if object.directory[slot..slot + DIRECTORY_ENTRY as usize] != directory_entry(range)
+            || end > object.directory_offset
+        {
+            return Err(invalid("invalid object directory entry or checksum"));
+        }
+    } else if range.directory_index.is_some() {
+        return Err(invalid("unexpected v1 directory index"));
+    }
+    Ok(())
 }
 
 fn compare(

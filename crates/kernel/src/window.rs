@@ -5,9 +5,63 @@ use crate::types::*;
 use sqlparser::ast::*;
 use std::{cmp::Ordering, ops::ControlFlow, sync::atomic::AtomicBool};
 
+#[derive(Clone)]
+enum EvalSlot {
+    Column(usize),
+    Expr(Box<Expr>),
+}
+
+impl EvalSlot {
+    fn resolve(source: &Schema, expr: &Expr) -> Self {
+        match crate::bind::unparenthesized(expr) {
+            Expr::Identifier(ident) => {
+                let mut found = None;
+                for (index, field) in source.fields.iter().enumerate() {
+                    if crate::schema::name_eq(&field.name, &ident.value) {
+                        if found.is_some() {
+                            return Self::Expr(Box::new(expr.clone()));
+                        }
+                        found = Some(index);
+                    }
+                }
+                found.map_or_else(|| Self::Expr(Box::new(expr.clone())), Self::Column)
+            }
+            _ => Self::Expr(Box::new(expr.clone())),
+        }
+    }
+
+    fn eval_borrowed<'a>(
+        &self,
+        source: &Schema,
+        row: &'a [Cell],
+        context: EvalContext<'_>,
+        scratch: &'a mut Cell,
+    ) -> Result<&'a Cell> {
+        match self {
+            Self::Column(index) => Ok(&row[*index]),
+            Self::Expr(expr) => {
+                *scratch = crate::expr::eval(expr, Some(source), row, context)?;
+                Ok(scratch)
+            }
+        }
+    }
+
+    fn eval_owned(&self, source: &Schema, row: &[Cell], context: EvalContext<'_>) -> Result<Cell> {
+        match self {
+            Self::Column(index) => Ok(row[*index].clone()),
+            Self::Expr(expr) => crate::expr::eval(expr, Some(source), row, context),
+        }
+    }
+}
+
+struct WindowOrder {
+    slot: EvalSlot,
+    direction: crate::sort::SortDirection,
+}
+
 struct Window {
-    partition: Vec<Expr>,
-    order: Vec<SortKey>,
+    partition: Vec<EvalSlot>,
+    order: Vec<WindowOrder>,
     output: usize,
 }
 
@@ -127,6 +181,11 @@ impl Binder<'_, '_> {
             let kind = crate::bind::validate_expr_in(expression, Some(self.source), self.context)?;
             crate::aggregate::scalar_key(&kind)?;
         }
+        let partition = spec
+            .partition_by
+            .iter()
+            .map(|expr| EvalSlot::resolve(self.source, expr))
+            .collect();
         let mut order = Vec::with_capacity(spec.order_by.len());
         for item in &spec.order_by {
             if item.with_fill.is_some() {
@@ -139,10 +198,14 @@ impl Binder<'_, '_> {
             {
                 return Err(Error::unsupported("JSON ordering is not implemented"));
             }
-            order.push(SortKey::new(item.expr.clone(), item.asc, item.nulls_first));
+            let key = SortKey::new(item.expr.clone(), item.asc, item.nulls_first);
+            order.push(WindowOrder {
+                slot: EvalSlot::resolve(self.source, &key.expression),
+                direction: key.direction,
+            });
         }
         Ok(Window {
-            partition: spec.partition_by.clone(),
+            partition,
             order,
             output: self.source.fields.len() + self.fields.len(),
         })
@@ -279,17 +342,104 @@ pub(crate) fn plan(
     ))
 }
 
+fn estimated_row_bytes(row: &[Cell]) -> usize {
+    let cells = row
+        .iter()
+        .map(|cell| crate::aggregate::payload(cell).saturating_add(16))
+        .fold(0usize, usize::saturating_add);
+    cells.saturating_add(128)
+}
+
 pub(crate) fn charge(bytes: &mut usize, row: &[Cell]) -> Result<()> {
-    *bytes = bytes.saturating_add(
-        serde_json::to_vec(row)
-            .map_err(storage)?
-            .len()
-            .saturating_add(128),
-    );
+    *bytes = bytes.saturating_add(estimated_row_bytes(row));
     if *bytes > MAX_RESULT {
         return Err(Error::resource("window state exceeds 4 MiB"));
     }
     Ok(())
+}
+
+struct RankedItem<P> {
+    index: usize,
+    partition: P,
+    order: Row,
+}
+
+fn assign_row_numbers<P: Ord>(
+    mut ranked: Vec<RankedItem<P>>,
+    rows: &mut [(String, Row)],
+    window: &Window,
+    bytes: &mut usize,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    check_cancel(cancel)?;
+    let mut comparison_error = None;
+    let mut checks = 0u32;
+    ranked.sort_by(|a, b| {
+        checks = checks.wrapping_add(1);
+        if checks & 1023 == 0
+            && let Err(error) = check_cancel(cancel)
+        {
+            comparison_error.get_or_insert(error);
+            return Ordering::Equal;
+        }
+        match a.partition.cmp(&b.partition) {
+            Ordering::Equal => {}
+            ordering => return ordering,
+        }
+        for (index, key) in window.order.iter().enumerate() {
+            match compare_sort_values(&a.order[index], &b.order[index], key.direction) {
+                Ok(Ordering::Equal) => {}
+                Ok(ordering) => return ordering,
+                Err(error) => {
+                    comparison_error.get_or_insert(error);
+                    return Ordering::Equal;
+                }
+            }
+        }
+        a.index.cmp(&b.index)
+    });
+    if let Some(error) = comparison_error {
+        return Err(error);
+    }
+    check_cancel(cancel)?;
+    let mut number = 0i64;
+    for pos in 0..ranked.len() {
+        if pos == 0 || ranked[pos].partition != ranked[pos - 1].partition {
+            number = 0;
+        }
+        number = number
+            .checked_add(1)
+            .ok_or_else(|| Error::resource("ROW_NUMBER exceeds int64"))?;
+        let row = &mut rows[ranked[pos].index].1;
+        debug_assert_eq!(row.len(), window.output);
+        row.push(Cell::Int(number));
+        *bytes = bytes.saturating_add(144);
+        if *bytes > MAX_RESULT {
+            return Err(Error::resource("window state exceeds 4 MiB"));
+        }
+    }
+    Ok(())
+}
+
+fn eval_order_keys(
+    source: &Schema,
+    row: &[Cell],
+    order: &[WindowOrder],
+    context: EvalContext<'_>,
+    bytes: &mut usize,
+) -> Result<Row> {
+    let mut keys = Vec::with_capacity(order.len());
+    let mut key_bytes = 128usize;
+    for item in order {
+        let val = item.slot.eval_owned(source, row, context)?;
+        key_bytes = key_bytes.saturating_add(crate::aggregate::payload(&val).saturating_add(16));
+        keys.push(val);
+    }
+    *bytes = bytes.saturating_add(key_bytes);
+    if *bytes > MAX_RESULT {
+        return Err(Error::resource("window state exceeds 4 MiB"));
+    }
+    Ok(keys)
 }
 
 impl Plan {
@@ -308,77 +458,87 @@ impl Plan {
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<Vec<(String, Row)>> {
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+        let eval_cache = crate::context::EvaluationCache::default();
+        let eval_context = EvalContext {
+            evaluation_cache: context.evaluation_cache.or(Some(&eval_cache)),
+            ..context
+        };
+        let mut scratch = Cell::Null;
         for window in &self.windows {
-            struct Ranked {
-                index: usize,
-                partition: Vec<crate::keys::EqualityKey>,
-                order: Row,
-            }
-            let mut ranked = Vec::with_capacity(rows.len());
-            for (index, (_, row)) in rows.iter().enumerate() {
-                check_cancel(cancel)?;
-                let partition_values = window
-                    .partition
-                    .iter()
-                    .map(|expr| crate::expr::eval(expr, Some(&self.source), row, context))
-                    .collect::<Result<Row>>()?;
-                charge(bytes, &partition_values)?;
-                let partition = partition_values
-                    .iter()
-                    .map(crate::keys::equality_key)
-                    .collect::<Result<Vec<_>>>()?;
-                let order = window
-                    .order
-                    .iter()
-                    .map(|key| crate::expr::eval(&key.expression, Some(&self.source), row, context))
-                    .collect::<Result<Row>>()?;
-                charge(bytes, &order)?;
-                ranked.push(Ranked {
-                    index,
-                    partition,
-                    order,
-                });
-            }
-            let mut comparison_error = None;
-            ranked.sort_by(|a, b| {
-                if let Err(error) = check_cancel(cancel) {
-                    comparison_error.get_or_insert(error);
-                    return Ordering::Equal;
-                }
-                match a.partition.cmp(&b.partition) {
-                    Ordering::Equal => {}
-                    ordering => return ordering,
-                }
-                for (index, key) in window.order.iter().enumerate() {
-                    match compare_sort_values(&a.order[index], &b.order[index], key.direction) {
-                        Ok(Ordering::Equal) => {}
-                        Ok(ordering) => return ordering,
-                        Err(error) => {
-                            comparison_error.get_or_insert(error);
-                            return Ordering::Equal;
+            match window.partition.as_slice() {
+                [] => {
+                    let mut ranked = Vec::with_capacity(rows.len());
+                    for (index, (_, row)) in rows.iter().enumerate() {
+                        if index & 1023 == 0 {
+                            check_cancel(cancel)?;
                         }
+                        let order =
+                            eval_order_keys(&self.source, row, &window.order, eval_context, bytes)?;
+                        ranked.push(RankedItem {
+                            index,
+                            partition: (),
+                            order,
+                        });
                     }
+                    assign_row_numbers(ranked, &mut rows, window, bytes, cancel)?;
                 }
-                a.index.cmp(&b.index)
-            });
-            if let Some(error) = comparison_error {
-                return Err(error);
-            }
-            check_cancel(cancel)?;
-            let mut number = 0i64;
-            let mut previous: Option<Vec<crate::keys::EqualityKey>> = None;
-            for item in ranked {
-                if previous.as_deref() != Some(item.partition.as_slice()) {
-                    number = 0;
+                [slot] => {
+                    let mut ranked = Vec::with_capacity(rows.len());
+                    for (index, (_, row)) in rows.iter().enumerate() {
+                        if index & 1023 == 0 {
+                            check_cancel(cancel)?;
+                        }
+                        let part_cell =
+                            slot.eval_borrowed(&self.source, row, eval_context, &mut scratch)?;
+                        *bytes = bytes.saturating_add(
+                            crate::aggregate::payload(part_cell).saturating_add(144),
+                        );
+                        if *bytes > MAX_RESULT {
+                            return Err(Error::resource("window state exceeds 4 MiB"));
+                        }
+                        let partition = crate::keys::equality_key(part_cell)?;
+                        let order =
+                            eval_order_keys(&self.source, row, &window.order, eval_context, bytes)?;
+                        ranked.push(RankedItem {
+                            index,
+                            partition,
+                            order,
+                        });
+                    }
+                    assign_row_numbers(ranked, &mut rows, window, bytes, cancel)?;
                 }
-                number = number
-                    .checked_add(1)
-                    .ok_or_else(|| Error::resource("ROW_NUMBER exceeds int64"))?;
-                let row = &mut rows[item.index].1;
-                debug_assert_eq!(row.len(), window.output);
-                row.push(Cell::Int(number));
-                charge(bytes, &[Cell::Int(number)])?;
-                previous = Some(item.partition);
+                slots => {
+                    let mut ranked = Vec::with_capacity(rows.len());
+                    for (index, (_, row)) in rows.iter().enumerate() {
+                        if index & 1023 == 0 {
+                            check_cancel(cancel)?;
+                        }
+                        let mut partition = Vec::with_capacity(slots.len());
+                        let mut part_bytes = 128usize;
+                        for slot in slots {
+                            let cell =
+                                slot.eval_borrowed(&self.source, row, eval_context, &mut scratch)?;
+                            part_bytes = part_bytes
+                                .saturating_add(crate::aggregate::payload(cell).saturating_add(16));
+                            partition.push(crate::keys::equality_key(cell)?);
+                        }
+                        *bytes = bytes.saturating_add(part_bytes);
+                        if *bytes > MAX_RESULT {
+                            return Err(Error::resource("window state exceeds 4 MiB"));
+                        }
+                        let order =
+                            eval_order_keys(&self.source, row, &window.order, eval_context, bytes)?;
+                        ranked.push(RankedItem {
+                            index,
+                            partition,
+                            order,
+                        });
+                    }
+                    assign_row_numbers(ranked, &mut rows, window, bytes, cancel)?;
+                }
             }
         }
         Ok(rows)
