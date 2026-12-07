@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-07 — 更新 README 性能对比
+
+- Changed：用 S2C 的 TPC-H SF1 和 S3A 的点查、索引更新实测替换 README 的旧版对照表。保留带版本和条件的历史参照，列出大规模分组聚合、高并发点查和混合写入的复测重点。
+- Validation：对照历史同机结果、S2C/S3A 的实测记录及 MO SF1 逐题计时核对文档。
+- Limitations：本次只更新文档。当前主线与 MO 4.2.9 的三轮交替对照、混合负载吞吐和请求级尾延迟仍待复测。
+
 ### 2026-12-07 — S3B 分级启动校验、窗口优化、`SELECT DISTINCT` 外排与可靠性加固
 
 - Added / Changed：
