@@ -119,6 +119,7 @@ MOI 开发试用建议连接独立空库，先走真实工作流、知识库和�
 | [MO 替代能力矩阵](docs/compatibility.md) | 能力范围、证据、状态、替代验收 |
 | [容器替换入口](docs/container-replacement.md) | Linux 镜像、独立非 6001 Compose、健康检查与 Matrixflow override |
 | [MO 原始用例回归](docs/mo-regression.md) | 固定官方测试器、实际通过/失败/未执行、复现与缺口 |
+| [开发门禁执行手册](docs/development-gates.md) | 按变更选测试、用固定 MO 原始文件验证、判读报告、分步整改 |
 | [实施阶段与质量门禁](docs/roadmap.md) | 阶段产物、测试、迁移与切换条件 |
 | [架构决策](docs/adr/0001-go-application-rust-kernel.md) | 已确定方向、候选实现及待验证选择 |
 | [本地与集群拓扑决策](docs/adr/0002-local-and-cluster-topology.md) | 本地合并部署、集群存储/日志职责与定案门禁 |
@@ -200,8 +201,7 @@ make inventory
 
 ```sh
 make mo-tester
-make mo-regression MO_SOURCE=/path/to/matrixone SCOPE=vector LABEL=vector-run-001
-make mo-regression-suite MO_SOURCE=/path/to/matrixone LABEL=all-run-001
+make mo-regression MO_SOURCE=/path/to/matrixone SCOPE=set/set_transaction.sql LABEL=set-run-001
 python3 scripts/autocommit_probe.py --output target/autocommit-probe-001
 python3 scripts/vector_metric_probe.py --output target/vector-probe-001
 python3 scripts/vector_ops_probe.py --output target/vector-ops-probe-001
@@ -210,7 +210,7 @@ python3 scripts/vector_slice_probe.py --output target/vector-slice-probe-001
 python3 scripts/vector_literal_probe.py --output target/vector-literal-probe-001
 ```
 
-每个 LABEL 唯一，证据保留在 `target/mo-regression/`。全套按领域使用独立引擎/JVM，默认 2 个并行任务；兼容缺口返回非零并保留报告。不会连接现有 MO 或修改上游用例。当前不支持的租户清理仍会阻塞整体通过；语句成功数不等于功能覆盖率，详见回归记录。
+每个 LABEL 唯一，证据保留在 `target/mo-regression/`；runner 使用独立临时服务和原始用例副本。验证多份用例请按[执行手册](docs/development-gates.md)固定同一二进制逐文件回放。`make mo-regression-suite` 按领域运行，分别记录 SQL 差异、上游忽略、阻塞和未执行；套件通过要求清单非空、报告完整并完成实际比对。编排验收证据与兼容性限制见手册第 5 节。
 JDBC 探针可额外传入 `--reference-image matrixorigin/matrixone:4.2.8 --mo-source /path/to/matrixone`；它只使用本机现有镜像创建独立临时容器、随机端口和合成数据，完成后移除。
 
 ## 开发约束

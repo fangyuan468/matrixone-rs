@@ -8,11 +8,42 @@ from pathlib import Path
 import re
 import shutil
 
-from mo_regression import ROOT, case_name, first_mismatches, run
+from mo_regression import (DEFAULT_ISOLATION, ROOT, assess, case_files, case_name, case_result_digest,
+                           first_mismatches, isolation_argument, local_run_options, run)
+
+COUNT_KEYS = ("total", "success", "failed", "ignored", "abnormal")
+
+
+def validate_run_report(report, options, case_root, paths, binary_hash):
+    if (report.get("scope") != options.scope or report.get("binary_sha256") != binary_hash
+            or report.get("transaction_isolation") != options.transaction_isolation
+            or report.get("case_files") != len(paths)
+            or report.get("case_result_sha256") != case_result_digest(case_root, paths)
+            or not report.get("metadata_compared")):
+        raise ValueError("report scope, binary, isolation or case/result inputs differ")
+    names = [case_name(entry["file"]) for entry in report["files"]]
+    expected = [str(path.relative_to(case_root)) for path in paths]
+    if len(set(names)) != len(names) or not set(names) <= set(expected):
+        raise ValueError("unexpected or duplicate file report")
+    if report["status"] not in {"passed", "failed", "blocked"}:
+        raise ValueError("unexpected report status")
+    entries = report["files"] + ([report["summary"]] if report.get("summary") is not None else [])
+    if any(type(entry.get(key)) is not int or entry[key] < 0 for entry in entries for key in COUNT_KEYS):
+        raise ValueError("invalid report counts")
+    if report["status"] == "passed":
+        entries = [{**(report["summary"] or {}), "file": "SUMMARY"}, *report["files"]]
+        checked = assess(entries, expected, report["timed_out"], report["tester_exit_code"],
+                         report.get("upstream_skipped_files", []))
+        if (checked["status"] != "passed" or report.get("unreported_files")
+                or report.get("unexecuted_files") or report.get("error")
+                or report.get("file_infrastructure_errors") or report.get("global_infrastructure_errors")
+                or report.get("infrastructure_errors") or report.get("result_parser_diagnostics")):
+            raise ValueError("passed report lacks a complete, successful comparison")
 
 
 def inventory(case_root):
-    files = sorted(p for p in case_root.rglob("*") if p.suffix in {".sql", ".test"})
+    case_root = case_root.resolve()
+    files = case_files(case_root, ".")
     return [{"file": str(p.relative_to(case_root)),
              "case_sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
              "result_sha256": (hashlib.sha256(p.with_suffix(".result").read_bytes()).hexdigest()
@@ -59,28 +90,31 @@ def suite(args):
     binary = output / "mors"
     shutil.copy2(ROOT / "bin/mors", binary)
     case_root = args.mo_source.resolve() / "test/distributed/cases"
-    cases = inventory(case_root)
+    cases = inventory(case_root) if case_root.is_dir() else []
     (output / "inventory.json").write_text(json.dumps(cases, indent=2) + "\n")
-    results = {p.with_suffix(".result") for p in case_root.rglob("*")
-               if p.suffix in {".sql", ".test"}}
+    results = {(case_root / case["file"]).with_suffix(".result") for case in cases}
     orphan_results = sorted(str(p.relative_to(case_root)) for p in case_root.rglob("*.result")
                             if p not in results)
-    scopes = sorted(p.name for p in case_root.iterdir()
-                    if (p.is_dir() and any(f.suffix in {".sql", ".test"} for f in p.rglob("*")))
-                    or p.suffix in {".sql", ".test"})
+    scopes = sorted({Path(case["file"]).parts[0] for case in cases})
+    missing_results = [case["file"] for case in cases if case["result_sha256"] is None]
+    binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     records = []
 
     def domain(index, scope):
         label = f"{args.label}-{index:03d}"
-        options = argparse.Namespace(mo_source=args.mo_source, tester_source=args.tester_source,
-                                     binary=binary, scope=scope, label=label,
-                                     timeout=args.timeout, quiet=True, fixture_user="fixture")
+        options = local_run_options(args, binary=binary, scope=scope, label=label)
         try:
-            run(options)
+            paths = case_files(case_root, scope)
+            rc = run(options)
             result = json.loads((ROOT / "target/mo-regression" / label / "summary.json").read_text())
+            validate_run_report(result, options, case_root, paths, binary_hash)
+            if (rc == 0) != (result["status"] == "passed"):
+                raise ValueError("runner exit code differs from report status")
             result["evidence"] = label
         except Exception as error:
-            result = {"scope": scope, "status": "blocked", "error": str(error), "evidence": label}
+            result = {"scope": scope, "status": "blocked", "error": str(error), "evidence": label,
+                      "unreported_files": [case["file"] for case in cases
+                                           if Path(case["file"]).parts[0] == scope]}
         return result
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -92,16 +126,33 @@ def suite(args):
                               "summary": result.get("summary")}), flush=True)
             # Incremental evidence survives interruption of the orchestration process.
             (output / "domains.json").write_text(json.dumps(sorted(records, key=lambda r: r["scope"]), indent=2) + "\n")
+    if not records:
+        (output / "domains.json").write_text("[]\n")
     counts = {key: sum((record.get("summary") or {}).get(key, 0) for record in records)
-              for key in ["total", "success", "failed", "ignored", "abnormal"]}
+              for key in COUNT_KEYS}
     outcomes = file_outcomes(cases, records)
     (output / "files.json").write_text(json.dumps(outcomes, indent=2) + "\n")
-    summary = {"status": "passed" if all(r["status"] == "passed" for r in records) else "failed",
+    errors = []
+    if not cases:
+        errors.append("official case inventory is empty or missing")
+    if missing_results:
+        errors.append("official expected results are missing")
+    if cases and inventory(case_root) != cases:
+        errors.append("official case/result inventory changed during the suite")
+    if sorted(record["scope"] for record in records) != scopes:
+        errors.append("domain reports differ from planned scopes")
+    if not counts["success"] + counts["failed"]:
+        errors.append("no SQL comparisons reported")
+    status = ("passed" if not errors and all(r["status"] == "passed" for r in records)
+              and all(f["status"] in {"passed", "upstream_ignored"} for f in outcomes)
+              else "failed")
+    summary = {"status": status, "validation_errors": errors,
                "isolation": "fresh engine and official tester per top-level domain; not cross-domain validation",
                "domains": len(scopes), "reported_domains": len(records),
-               "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+               "binary_sha256": binary_hash,
+               "transaction_isolation": getattr(args, "transaction_isolation", DEFAULT_ISOLATION),
                "selected_case_files": len(cases),
-               "missing_results": [c["file"] for c in cases if c["result_sha256"] is None],
+               "missing_results": missing_results,
                "orphan_results": orphan_results,
                "file_status_counts": {status: sum(f["status"] == status for f in outcomes)
                                       for status in ["passed", "failed", "upstream_ignored", "abnormal", "unexecuted"]},
@@ -131,6 +182,7 @@ if __name__ == "__main__":
     parser.add_argument("--label", required=True)
     parser.add_argument("--timeout", type=int, default=90, help="seconds per domain")
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
+    isolation_argument(parser)
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.label):
         parser.error("invalid label")

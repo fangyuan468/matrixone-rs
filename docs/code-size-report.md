@@ -208,7 +208,7 @@
 | [crates/kernel/src/window.rs](../crates/kernel/src/window.rs) | 546 |
 | [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 6125 |
 | [crates/kernel/src/write_phase.rs](../crates/kernel/src/write_phase.rs) | 114 |
-| [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2522 |
+| [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2524 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 250 |
 | [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 455 |
 | [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 218 |
@@ -581,10 +581,10 @@
 | [scripts/in_list_probe.py](../scripts/in_list_probe.py) | 73 |
 | [scripts/integer_32_probe.py](../scripts/integer_32_probe.py) | 59 |
 | [scripts/mo_compare.py](../scripts/mo_compare.py) | 420 |
-| [scripts/mo_regression.py](../scripts/mo_regression.py) | 407 |
-| [scripts/mo_regression_isolate.py](../scripts/mo_regression_isolate.py) | 121 |
-| [scripts/mo_regression_report.py](../scripts/mo_regression_report.py) | 194 |
-| [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 137 |
+| [scripts/mo_regression.py](../scripts/mo_regression.py) | 431 |
+| [scripts/mo_regression_isolate.py](../scripts/mo_regression_isolate.py) | 143 |
+| [scripts/mo_regression_report.py](../scripts/mo_regression_report.py) | 190 |
+| [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 189 |
 | [scripts/narrow_integer_probe.py](../scripts/narrow_integer_probe.py) | 73 |
 | [scripts/ownership_probe.py](../scripts/ownership_probe.py) | 62 |
 | [scripts/paired_wal_report.py](../scripts/paired_wal_report.py) | 38 |
@@ -594,7 +594,7 @@
 | [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 85 |
 | [scripts/test_code_inventory.py](../scripts/test_code_inventory.py) | 198 |
 | [scripts/test_mo_compare.py](../scripts/test_mo_compare.py) | 71 |
-| [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 299 |
+| [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 443 |
 | [scripts/test_w4_cte_evidence.py](../scripts/test_w4_cte_evidence.py) | 347 |
 | [scripts/test_w4_join_evidence.py](../scripts/test_w4_join_evidence.py) | 211 |
 | [scripts/test_w4_sf1.py](../scripts/test_w4_sf1.py) | 1120 |
@@ -645,6 +645,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 638 个代码文件，351105 行。
+合计 638 个代码文件，351345 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

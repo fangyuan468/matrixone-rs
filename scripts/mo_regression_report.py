@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from mo_regression import ROOT, case_name
+from mo_regression import DEFAULT_ISOLATION, ROOT, case_files, case_name, case_result_digest
 from mo_regression_suite import file_outcomes, inventory
 
 COUNT_KEYS = ("total", "success", "failed", "ignored", "abnormal")
@@ -25,17 +25,9 @@ def digest(path):
 
 
 def scope_digest(case_root, scope):
-    selection = (case_root / scope).resolve()
-    if not selection.is_relative_to(case_root.resolve()) or not selection.exists():
-        raise ValueError(f"invalid case scope: {scope}")
-    paths = [selection] if selection.is_file() else sorted(selection.rglob("*"))
-    cases = [path for path in paths if path.suffix in {".sql", ".test"}]
-    result = hashlib.sha256()
-    for case in cases:
-        for artifact in (case, case.with_suffix(".result")):
-            result.update(str(artifact.relative_to(case_root.resolve())).encode() + b"\0")
-            result.update(artifact.read_bytes() if artifact.exists() else b"<missing>")
-    return len(cases), result.hexdigest()
+    root = case_root.resolve()
+    cases = case_files(root, scope)
+    return len(cases), case_result_digest(root, cases)
 
 
 def merge(cases, domain_files, records):
@@ -78,7 +70,8 @@ def summarize(files):
 
 def slim(record, root):
     keys = ("scope", "case_result_sha256", "binary_sha256", "tester_classes_and_jars_sha256",
-            "tester_diff_sha256", "fixture_user", "fixture_password_source", "timed_out", "tester_exit_code", "seconds",
+            "tester_diff_sha256", "fixture_user", "fixture_password_source", "transaction_isolation",
+            "timed_out", "tester_exit_code", "seconds",
             "status", "error", "summary", "metadata_compared", "known_issue_blocks_ignored",
             "unreported_files", "unexecuted_files",
             "upstream_skipped_files", "file_infrastructure_errors", "global_infrastructure_errors",
@@ -137,12 +130,15 @@ def build_report(suite, isolated, case_root, root):
     if binary_hash != suite_summary["binary_sha256"] or any(
             record.get("binary_sha256", binary_hash) != binary_hash for record in domains + records):
         raise ValueError("suite and rerun binary hashes differ")
+    isolation = suite_summary.get("transaction_isolation", DEFAULT_ISOLATION)
     for record in domains + records:
         if "case_result_sha256" in record:
             count, recorded_hash = scope_digest(case_root, record["scope"])
             if (count != record.get("case_files") or recorded_hash != record["case_result_sha256"]
                     or not record.get("metadata_compared")):
                 raise ValueError(f"changed input or disabled metadata comparison: {record['scope']}")
+            if record.get("transaction_isolation", DEFAULT_ISOLATION) != isolation:
+                raise ValueError(f"transaction isolation differs from the suite: {record['scope']}")
     original, mixed, pending = merge(cases, domain_files, records)
     domain_summary = summarize(original.values())
     if domain_summary["statements"] != suite_summary["summary"]:
@@ -158,7 +154,7 @@ def build_report(suite, isolated, case_root, root):
         "description": ("Unchanged official cases/results with metadata comparison. Each domain has a "
                         "fresh engine/JVM. Mixed results substitute isolated abnormal-file reruns and "
                         "are not a single cross-domain run; infrastructure errors overlap file status."),
-        "revisions": revisions, "binary_sha256": binary_hash,
+        "revisions": revisions, "binary_sha256": binary_hash, "transaction_isolation": isolation,
         "suite_label": suite.name, "isolated_label": isolated.name,
         "orphan_results": suite_summary["orphan_results"],
         "pending_isolated_reruns": pending,

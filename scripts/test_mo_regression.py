@@ -6,12 +6,103 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from mo_regression import (assess, copy_fixture_tree, first_mismatches, infrastructure_errors, parse_report,
-                           run, session_fixture_password, tester_events, wait_for_server)
+from mo_regression import (assess, case_files, case_result_digest, copy_fixture_tree, first_mismatches,
+                           infrastructure_errors, parse_report, run, session_fixture_password, tester_events,
+                           wait_for_server)
 from mo_regression_suite import file_outcomes, inventory
-from mo_regression_report import ddl_clusters, merge, scope_digest, summarize
+from mo_regression_report import build_report, ddl_clusters, merge, scope_digest, summarize
 from mo_regression_isolate import selected_files, validate_records
 import mo_regression_isolate
+import mo_regression_suite
+
+
+def fixture_report(options, case_root, *, success=1, ignored=0, abnormal=0):
+    case_root = case_root.resolve()
+    files = case_files(case_root, options.scope)
+    counts = dict(total=success + ignored + abnormal, success=success, failed=0,
+                  ignored=ignored, abnormal=abnormal)
+    return dict(scope=options.scope, case_files=len(files), binary_sha256=hashlib.sha256(b"frozen").hexdigest(),
+                transaction_isolation=options.transaction_isolation, metadata_compared=True,
+                case_result_sha256=case_result_digest(case_root, files), status="passed",
+                summary=counts, files=[dict(counts, file=f"cases/{files[0].relative_to(case_root)}")],
+                timed_out=False, tester_exit_code=0)
+
+
+class SuiteTests(unittest.TestCase):
+    def test_suite_gates(self):
+        samples = [
+            ("valid", 0, None), ("empty", 1, "inventory is empty"),
+            ("missing_result", 1, "expected results are missing"),
+            ("missing_report", 1, "complete, successful"),
+            ("only_ignored", 1, "complete, successful"),
+            ("timeout", 1, "complete, successful"), ("error", 1, "fixture error"),
+            ("wrong_hash", 1, "inputs differ"), ("changed_inputs", 1, "inventory changed"),
+            ("duplicate_report", 1, "duplicate file"), ("exit_mismatch", 1, "exit code differs"),
+            ("invalid_counts", 1, "invalid report counts"), ("sql_failure", 1, None),
+        ]
+        for mode, expected_rc, error in samples:
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                cases = root / "mo/test/distributed/cases"
+                cases.mkdir(parents=True)
+                (root / "bin").mkdir()
+                (root / "bin/mors").write_bytes(b"frozen")
+                if mode != "empty":
+                    (cases / "query.sql").write_text("SELECT 1;")
+                if mode not in {"empty", "missing_result"}:
+                    (cases / "query.result").write_text("1")
+                args = argparse.Namespace(mo_source=root / "mo", tester_source=root / "tester",
+                                          label="suite", jobs=1, timeout=5,
+                                          transaction_isolation="READ-COMMITTED")
+                reports = root / "target/mo-regression"
+
+                def fake_run(options):
+                    self.assertEqual(options.transaction_isolation, "READ-COMMITTED")
+                    self.assertEqual(options.fixture_user, "fixture")
+                    self.assertEqual(options.binary, reports / "suite/mors")
+                    if mode == "error":
+                        raise RuntimeError("fixture error")
+                    skipped = mode == "only_ignored"
+                    report = fixture_report(options, cases, success=int(not skipped), ignored=int(skipped))
+                    if mode == "missing_report":
+                        report.update(files=[], unreported_files=["query.sql"])
+                    if mode == "timeout":
+                        report["timed_out"] = True
+                    if mode == "wrong_hash":
+                        report["case_result_sha256"] = "wrong"
+                    if mode == "changed_inputs":
+                        (cases / "unplanned.sql").write_text("SELECT 2;")
+                    if mode == "duplicate_report":
+                        report["files"] *= 2
+                    if mode == "invalid_counts":
+                        report.update(status="failed", summary={})
+                    if mode == "sql_failure":
+                        report["status"] = "failed"
+                        for counts in (report["summary"], report["files"][0]):
+                            counts.update(success=0, failed=1)
+                    out = reports / options.label
+                    out.mkdir()
+                    (out / "summary.json").write_text(json.dumps(report))
+                    return int(mode in {"exit_mismatch", "sql_failure"})
+
+                with patch.object(mo_regression_suite, "ROOT", root), \
+                     patch.object(mo_regression_suite, "run", side_effect=fake_run) as called, \
+                     patch("builtins.print"):
+                    self.assertEqual(mo_regression_suite.suite(args), expected_rc)
+                self.assertEqual(called.call_count, int(mode != "empty"))
+                out = reports / "suite"
+                summary = json.loads((out / "summary.json").read_text())
+                domains = json.loads((out / "domains.json").read_text())
+                files = json.loads((out / "files.json").read_text())
+                self.assertEqual(summary["status"], "failed" if expected_rc else "passed")
+                if error:
+                    self.assertIn(error, json.dumps([summary["validation_errors"], domains]))
+                if mode == "valid":
+                    self.assertEqual(files[0]["status"], "passed")
+                    self.assertEqual(summary["summary"]["success"], 1)
+                if mode == "sql_failure":
+                    self.assertEqual(files[0]["status"], "failed")
+                    self.assertEqual(summary["blocked_domains"], [])
 
 
 class ReportTests(unittest.TestCase):
@@ -215,17 +306,20 @@ class MixedReportTests(unittest.TestCase):
             (suite / "inventory.json").write_text(json.dumps(cases_inventory))
             (suite / "files.json").write_text(json.dumps([
                 dict(cases_inventory[0], counts=dict(abnormal=1))]))
-            (suite / "summary.json").write_text(json.dumps(
-                dict(binary_sha256=hashlib.sha256(b"frozen").hexdigest())))
+            (suite / "summary.json").write_text(json.dumps(dict(
+                binary_sha256=hashlib.sha256(b"frozen").hexdigest(), transaction_isolation="READ-COMMITTED")))
             args = argparse.Namespace(mo_source=root / "mo", tester_source=root / "tester",
                                       suite_label="suite", label="isolated", jobs=1, timeout=300)
 
             def fake_run(options):
+                self.assertEqual(options.transaction_isolation, "READ-COMMITTED")
+                self.assertEqual(options.binary, binary)
                 result = root / "target/mo-regression" / options.label
                 result.mkdir()
-                (result / "summary.json").write_text(json.dumps(dict(
-                    scope=options.scope, binary_sha256=hashlib.sha256(b"frozen").hexdigest(),
-                    status="failed", timed_out=True, files=[])))
+                report = fixture_report(options, cases, success=0, abnormal=1)
+                report.update(status="failed", timed_out=options.label.startswith("isolated-"))
+                (result / "summary.json").write_text(json.dumps(report))
+                return 1
 
             with patch.object(mo_regression_isolate, "ROOT", root), \
                  patch.object(mo_regression_isolate, "run", side_effect=fake_run) as run_mock, \
@@ -233,9 +327,59 @@ class MixedReportTests(unittest.TestCase):
                 self.assertEqual(mo_regression_isolate.isolate(args), 1)
                 self.assertEqual(mo_regression_isolate.isolate(args), 1)
                 self.assertEqual(run_mock.call_count, 1)
+                saved = root / "target/mo-regression/isolated/records.json"
+                original = saved.read_text()
+                forged = json.loads(original)
+                forged[0].update(status="passed", timed_out=False)
+                saved.write_text(json.dumps(forged))
+                with self.assertRaisesRegex(ValueError, "differs from its child report"):
+                    mo_regression_isolate.isolate(args)
+                saved.write_text(original)
+                args.label = "mismatch"
+
+                def mismatch(options):
+                    rc = fake_run(options)
+                    path = root / "target/mo-regression" / options.label / "summary.json"
+                    report = json.loads(path.read_text())
+                    for counts in (report["summary"], report["files"][0]):
+                        counts.update(abnormal=0, failed=1)
+                    path.write_text(json.dumps(report))
+                    return rc
+
+                run_mock.side_effect = mismatch
+                self.assertEqual(mo_regression_isolate.isolate(args), 0)
+                args.label = "empty"
+                (suite / "files.json").write_text(json.dumps(cases_inventory))
+                self.assertEqual(mo_regression_isolate.isolate(args), 1)
+                self.assertEqual(run_mock.call_count, 2)
                 (cases / "a.result").write_text("changed")
                 with self.assertRaisesRegex(ValueError, "inventory"):
                     mo_regression_isolate.isolate(args)
+
+    def test_mixed_report_rejects_different_transaction_isolation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            cases = root / "mo/test/distributed/cases"
+            cases.mkdir(parents=True)
+            (cases / "a.sql").write_text("SELECT 1;")
+            (cases / "a.result").write_text("1")
+            suite, isolated = root / "suite", root / "isolated"
+            suite.mkdir()
+            isolated.mkdir()
+            (suite / "mors").write_bytes(b"frozen")
+            options = argparse.Namespace(scope="a.sql", transaction_isolation="READ-COMMITTED")
+            report = dict(fixture_report(options, cases), evidence="domain")
+            files = inventory(cases)
+            for path, data in ((suite / "inventory.json", files), (suite / "domains.json", [report]),
+                               (suite / "files.json", file_outcomes(files, [report])),
+                               (suite / "summary.json", dict(report, orphan_results=[])),
+                               (isolated / "records.json", [])):
+                path.write_text(json.dumps(data))
+            self.assertEqual(build_report(suite, isolated, cases, root)["transaction_isolation"],
+                             "READ-COMMITTED")
+            (suite / "domains.json").write_text(json.dumps([dict(report, transaction_isolation="REPEATABLE-READ")]))
+            with self.assertRaisesRegex(ValueError, "transaction isolation differs"):
+                build_report(suite, isolated, cases, root)
 
     def test_scope_digest_detects_changed_results(self):
         with TemporaryDirectory() as directory:
