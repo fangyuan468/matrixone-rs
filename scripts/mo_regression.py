@@ -19,6 +19,38 @@ TESTER_REVISION = "309a0ca650e0c55e90292767fd61e4976818d66d"
 COUNTS = re.compile(r"TOTAL\s*:\s*(\d+).*?SUCCESS\s*:\s*(\d+).*?FAILED\s*:\s*(\d+).*?IGNORED\s*:\s*(\d+).*?ABNORAML\s*:\s*(\d+)")
 
 
+DEFAULT_ISOLATION = "REPEATABLE-READ"
+
+
+def isolation_argument(parser):
+    parser.add_argument("--transaction-isolation", choices=[DEFAULT_ISOLATION, "READ-COMMITTED"],
+                        default=DEFAULT_ISOLATION)
+
+
+def local_run_options(args, *, binary, scope, label, isolation=None):
+    return argparse.Namespace(mo_source=args.mo_source, tester_source=args.tester_source,
+                              binary=binary, scope=scope, label=label, timeout=args.timeout,
+                              quiet=True, fixture_user="fixture", transaction_isolation=(
+                                  isolation or getattr(args, "transaction_isolation", DEFAULT_ISOLATION)))
+
+
+def case_files(case_root, scope):
+    selection = (case_root / scope).resolve()
+    if not selection.is_relative_to(case_root) or not selection.exists():
+        raise ValueError(f"invalid case scope: {scope}")
+    paths = [selection] if selection.is_file() else sorted(selection.rglob("*"))
+    return [p for p in paths if p.is_file() and p.suffix in {".sql", ".test"}]
+
+
+def case_result_digest(case_root, files):
+    digest = hashlib.sha256()
+    for path in files:
+        for artifact in (path, path.with_suffix(".result")):
+            digest.update(str(artifact.relative_to(case_root)).encode() + b"\0")
+            digest.update(artifact.read_bytes() if artifact.exists() else b"<missing>")
+    return digest.hexdigest()
+
+
 def checked(args, cwd):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
@@ -220,11 +252,8 @@ def run(args):
     if any(not re.fullmatch(r"[a-zA-Z0-9_]+", name) for name in builtin_databases):
         raise ValueError("invalid tester built-in database name")
     case_root = source / "test/distributed/cases"
+    files = case_files(case_root, args.scope)
     selection = (case_root / args.scope).resolve()
-    if not selection.is_relative_to(case_root) or not selection.exists():
-        raise ValueError("scope must identify an existing path below MO cases")
-    selected = [selection] if selection.is_file() else sorted(selection.rglob("*"))
-    files = [p for p in selected if p.suffix in {".sql", ".test"}]
     if not files:
         raise ValueError("scope has no SQL/test cases")
     password_from_session = getattr(args, "fixture_password_from_session", False)
@@ -239,15 +268,11 @@ def run(args):
     for path in files:
         if re.search(r"^\s*--\s*@system\b", path.read_text(), re.M):
             raise ValueError(f"host command requires separate isolated execution: {path.relative_to(case_root)}")
-    digest = hashlib.sha256()
-    for path in files:
-        for artifact in [path, path.with_suffix(".result")]:
-            digest.update(str(artifact.relative_to(case_root)).encode() + b"\0")
-            digest.update(artifact.read_bytes() if artifact.exists() else b"<missing>")
+    case_digest = case_result_digest(case_root, files)
     output = ROOT / "target/mo-regression" / args.label
     output.mkdir(parents=True, exist_ok=False)
     manifest = {"mo_revision": expected, "tester_revision": TESTER_REVISION,
-                "scope": args.scope, "case_files": len(files), "case_result_sha256": digest.hexdigest(),
+                "scope": args.scope, "case_files": len(files), "case_result_sha256": case_digest,
                 "metadata_compared": True, "known_issue_blocks_ignored": True,
                 "binary_sha256": external_binary_sha256 if external else hashlib.sha256(binary.read_bytes()).hexdigest(),
                 "external_address": external_address if external else None,
@@ -398,8 +423,7 @@ if __name__ == "__main__":
                         help="bootstrap identity in the disposable server")
     parser.add_argument("--fixture-password-from-session", action="store_true",
                         help="for one case file, use its explicit root/dump session fixture password")
-    parser.add_argument("--transaction-isolation", choices=["REPEATABLE-READ", "READ-COMMITTED"],
-                        default="REPEATABLE-READ")
+    isolation_argument(parser)
     parser.add_argument("--allow-local-infile", action="store_true",
                         help="allow the isolated tester to upload its local fixture files")
     parser.add_argument("--label", required=True, type=lambda value: value if re.fullmatch(r"[a-zA-Z0-9_-]+", value) else parser.error("invalid label"))

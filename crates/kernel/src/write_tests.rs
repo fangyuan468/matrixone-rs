@@ -187,7 +187,9 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                         command.env("MORS_TEST_INDEX_TRANSACTION", transaction);
                     }
                     let mut child = command.spawn().unwrap();
-                    let deadline = Instant::now() + Duration::from_secs(15);
+                    // The debug build can need over 15 seconds for the 50,001-row update.
+                    let timeout = if operation == "batch_update" { 60 } else { 15 };
+                    let deadline = Instant::now() + Duration::from_secs(timeout);
                     loop {
                         if mode == "crash"
                             && fs::read_to_string(&log_path)

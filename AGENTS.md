@@ -26,6 +26,8 @@
 
 ## 变更记录与验证
 
+按[开发门禁执行手册](docs/development-gates.md)选择专项、回放固定 MO 原始用例并登记证据；手册第 5 节单列待实施的门禁整改。
+
 - 每次实际变更必须更新 `CHANGELOG.md`，说明 Added/Changed/Fixed、验证及限制。
 - 能力新增或兼容变化必须同步 `docs/compatibility.md`；验证不能只靠文档声明。
 - 运行 `make check`；包含真实 MySQL 客户端、SQL/事务/向量、原生生命周期与 SQL 服务进程强杀恢复。

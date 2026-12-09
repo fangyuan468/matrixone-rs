@@ -1,0 +1,177 @@
+# matrixone-rs 开发门禁执行手册
+
+**日常改动从第 1 节开始；要修门禁本身，从第 5 节第一项开始。** 改动对象是 `matrixone-rs`（服务程序为 `mors`）。SQL 对齐的依据是固定版本 MatrixOne（MO）的原始用例、预期结果与官方测试器；Rust/Go 测试用来定位实现问题、保护共同机制。
+
+| 要回答的问题 | 执行入口 | 结论范围 |
+| --- | --- | --- |
+| 改动能否集成？ | 第 1、2 节：定向测试 → `make check` → 风险专项 | 本候选的开发门禁 |
+| 具体 MO 行为是否对齐？ | 第 3 节：冻结 `mors`，逐文件回放，第 4 节判读 | 同一候选、配置、文件内实际比对的行为 |
+| 怎样补齐门禁？ | 第 5 节：修编排器、恢复 CI、补 RESTORE 触发、扩大架构检查 | 各项独立验收，进度见第 5 节 |
+| 能否替换现役 MO？ | 第 6 节：同机正式对照、隔离空库业务验收、迁移与回退 | 按[兼容矩阵的最终替代判定](compatibility.md#最终替代判定)单独放行 |
+
+## 1. 开工与预检
+
+在本次任务的独立工作树内运行以下命令。遵守 [AGENTS.md](../AGENTS.md) 的工作树与授权规则。以下代码块按 Bash 编写；在工作树根目录启动一次 `bash`，同一节的命令使用同一会话。macOS 如已通过 Homebrew 安装 Python 3.14，可先执行 `export PATH="$(brew --prefix python@3.14)/libexec/bin:$PATH"`。任何检查失败都先处理首个错误。
+
+```bash
+set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+cd "$(git rev-parse --show-toplevel)"
+git status --short --branch
+git worktree list
+go version
+rustc --version
+cargo --version
+python3 -c 'import sys,tomllib,hashlib; assert sys.version_info >= (3,11) and hasattr(hashlib,"file_digest"); print(sys.version)'
+cc --version
+c++ --version
+make --version
+df -h .
+```
+
+核对工作树与任务分支、附近已有改动、Go 1.25.7（CI 版本）、Rust [锁定工具链](../rust-toolchain.toml)、Python 3.11+ 及 RocksDB 构建所需的 libclang。`make` 调用 PATH 上的 `python3`；若 macOS 命中旧系统 Python，先将本机已安装的新版 `python3` 目录置于 PATH 首位并重跑预检。冷编译、测试与多个 feature 的中间产物可占数十 GiB；按同类工作树的实际占用预留空间，短缺时换有空间的隔离环境。保留在用产物和证据。
+
+开工前写清三件事：**对外行为**（客户端看到什么，权威依据在哪里）、**负责模块**（调用方与共享实现在哪里）、**完成证据**（哪条反例先失败，哪项集成和官方用例应通过）。职责、公开契约、事务或持久化规则有变化，先更新架构决策记录（ADR）。Go 管协议、会话、认证、权限和入口；唯一 cgo 边界是 `internal/kernel`。Rust 管 SQL、事务与存储；唯一 C ABI 导出是 `crates/bridge`。按[架构](architecture.md)、[代码布局](code-layout.md)和[原生接口契约](native-api.md)定位 owner，在共同机制修复；未实现行为给出明确错误。
+
+## 2. 选择本次开发门禁
+
+先用能触发现象的最小测试定位；修复后重跑反例、近邻正例和下表适用专项。实际变更更新 [CHANGELOG](../CHANGELOG.md) 的变化、验证与限制。新增能力执行 `make inventory` 并审阅 `docs/code-size-report.md`；兼容变化同步[能力矩阵](compatibility.md)。行数用来发现职责问题，拆分依据是依赖、状态与生命周期。
+
+| 变更面 | 先验什么 | 集成时要交的证据 |
+| --- | --- | --- |
+| SQL、类型、元数据、事务隔离 | Rust 对应测试；真实连接验证值、列类型、错误，涉及可见性时用双会话 | `make check`；第 3 节相关原始 MO 文件及边界补测 |
+| 网关、认证、权限、ABI | 真实 MySQL 客户端测允许和拒绝；ABI 改动核对 C 头、Rust 导出、Go 检查，测生命周期、并发和版本混用 | `make check` 的匹配产物、Go `-race` 和客户路径；变更契约附 ADR |
+| 存储、索引、快照、恢复 | 对应格式、故障注入、回滚、重开与进程强杀；承诺旧读者行为时准备真实旧版本二进制 | `make check`；影响 RESTORE 或共享提交/发布阶段时加下方 16 路专项；记录实际执行及跳过项 |
+| 组件实验或实验 feature | 按[实验说明](../experiments/README.md)确认假设、对照与资源界限 | `make check` 加 `make experiments`，保留 `target/experiments/results.json`；实验数据单列 |
+| 仅改文档 | 核对链接、命令帮助、目标展开及引用的代码事实 | 如实列出已跑项与尚未执行的集成项；文档检查只证明手册本身 |
+
+集成基线在[根 Makefile](../Makefile)：
+
+```bash
+make check
+```
+
+依次检查代码清单和 Python 测试、Rust 格式和 clippy（警告作为错误）、带 `restore-crash-test` 的 bridge 编译、workspace 测试、普通 release 构建、Go 客户端/原生/进程恢复测试（含 `-race`）、`go vet` 和 `mors version`。检查日志中定向测试名、运行条数与 skip；过滤器命中零条时补选正确目标。Go 链接依赖 Rust 静态库，保留 Makefile 的库与头文件摘要绑定，避免旧缓存造成假通过。
+
+涉及 RESTORE 时另运行：
+
+```bash
+make restore-wire-crash
+make build
+```
+
+检查 `TestRocksRestoreWireCrash` 的 table/database/account/cluster × `after_object_sync`/`after_stage_replace`/`before_commit`/`after_commit` 共 16 个子测试实际运行并通过。普通 `check` 会编译该 feature，且有其他真实强杀测试；这 16 项需要专用插桩库和 `MORS_RUN_RESTORE_CRASH=1`。[测试入口](../internal/gateway/rocks_restore_crash_test.go)由 Make 目标启用。普通、插桩和实验构建会使用同名 `target/release/libmors_bridge.a`；请用各自独立工作树和产物目录，或串行执行。无论专项成功或中途失败，在同一目录再次使用普通 bridge 或冻结候选前，都先成功执行普通 `make build`。
+
+## 3. 用 MO 原始文件验一个候选
+
+以下示例选择 `set/set_transaction.sql`，演示**一个文件**的完整过程。该文件验证 `SET TRANSACTION` 语法，事务隔离效果需另测。实际开发时替换为受影响的 `.sql` 或 `.test`，同时核对同名 `.result`。每次运行均使用新 label。
+
+**准备输入。** `MO_SOURCE` 指向已有的固定 MO checkout；示例默认取主工作树旁边的 `matrixone`，可提前设置绝对路径覆盖。只读使用 MO 源码；若版本或输入有变动，另备干净的固定 checkout。官方用例和资源保持原样。
+
+```bash
+set -euo pipefail
+PRIMARY=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+MO_SOURCE=${MO_SOURCE:-"$(dirname "$PRIMARY")/matrixone"}
+PIN=$(python3 -c 'import tomllib; print(tomllib.load(open("upstream/matrixone.toml","rb"))["commit"])')
+test "$(git -C "$MO_SOURCE" rev-parse HEAD)" = "$PIN"
+INPUT_STATUS=$(git -C "$MO_SOURCE" status --porcelain --untracked-files=all -- test/distributed/cases test/distributed/resources)
+test -z "$INPUT_STATUS"
+SCOPE=set/set_transaction.sql
+CASES="$MO_SOURCE/test/distributed/cases"
+test -f "$CASES/$SCOPE"
+test -f "$CASES/${SCOPE%.*}.result"
+test -d "$MO_SOURCE/test/distributed/resources"
+java -version
+mvn --version
+```
+
+**冻结一次。** 使用普通构建和独立的 `target/mo-tester`（Java 17+、Maven、Git，首次准备需要获取固定版本依赖）。`make mo-tester` 编译固定官方 tester、应用[严格元数据宽度补丁](../upstream/mo-tester-metadata.patch)并运行自检。保留这一口径；发现差异时保留原 `.result` 和比较器。
+
+```bash
+make mo-tester
+make build
+mkdir -p target/mo-regression
+RUN=$(mktemp -d "$PWD/target/mo-regression/candidate-XXXXXXXX")
+BIN="$RUN/mors"
+cp bin/mors "$BIN"
+chmod a-w "$BIN"
+git rev-parse HEAD > "$RUN/revision.txt"
+git status --porcelain > "$RUN/worktree-status.txt"
+python3 -c 'import sys,hashlib; print(hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest())' "$BIN" > "$RUN/binary.sha256"
+```
+
+**逐文件回放。** 在同一会话用同一份 `$BIN`；每新增或重跑一个文件，换 `SCOPE`、用新的 `LABEL` 后执行下块。代码把实际退出码写入证据目录，方便非零时继续判读。runner 将 case/resource 复制到临时目录，启动新的 `127.0.0.1:0` 服务、临时数据目录和 tester；无需现有 MO 服务或端口 6001。
+
+```bash
+LABEL="$(basename "$RUN")-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')"
+RC=0
+python3 scripts/mo_regression.py --mo-source "$MO_SOURCE" --binary "$BIN" \
+  --scope "$SCOPE" --label "$LABEL" --transaction-isolation REPEATABLE-READ \
+  --timeout 180 > "$RUN/$LABEL.log" 2>&1 || RC=$?
+printf '%s\n' "$RC" > "$RUN/$LABEL.exit"
+OUT="target/mo-regression/$LABEL"
+printf 'scope=%s exit=%s log=%s evidence=%s\n' "$SCOPE" "$RC" "$RUN/$LABEL.log" "$OUT"
+if test -f "$OUT/summary.json"; then python3 -m json.tool "$OUT/summary.json"; else cat "$RUN/$LABEL.log"; fi
+```
+
+默认 `fixture` 用户、`REPEATABLE-READ`。按原用例约定选择 `--transaction-isolation READ-COMMITTED`、`--fixture-user root` 或 `dump`；只有单文件确需其会话凭证时用 `--fixture-password-from-session`，确需本地资源上传时在临时服务用 `--allow-local-infile`。记录这些配置及改变理由；测试密码与业务凭证不进入报告。用 `python3 scripts/mo_regression.py --help` 查看参数。
+
+## 4. 判读证据与停点
+
+1. **先验身份和覆盖。** 检查退出码及 `summary.json`：`binary_sha256` 对上 `$RUN/binary.sha256`；`mo_revision` 对上基线；保留 `tester_revision`、`tester_diff_sha256`、`tester_classes_and_jars_sha256`、`case_result_sha256`、`scope`、用户、隔离级别与 label。逐文件核对 `files` 和计划文件，记录实际比较数 `success + failed`，分别列出 `ignored`、`abnormal`、`unreported_files`、`unexecuted_files`。不同二进制、配置或测试器口径分开报告。
+2. **通过。** 要求退出 0、`status=passed`，预定验证的文件和目标行为确实参加比较；无失败、异常、超时、漏报或基础设施错误。上游忽略块单列并扣除；若目标语句被忽略，它仍未验证。非空统计和一次文件通过仅覆盖记录中的语义与配置。
+3. **出现差异。** 对照 `first-mismatches.json`、`error.txt` 与原 `.result`，找到第一个偏差的 SQL、预期和实际值，再查 `tester.log`、`server.log`。区分产品语义（值、字段元数据、错误、可见性）和环境问题（服务启动、fixture、清理、超时、结果解析）。后续连锁错误从首差定位；混合失败保留两类证据。先在相同配置的隔离固定 MO 上确认不明确的边界，再给 `matrixone-rs` 的共同机制加最小反例和近邻正例。若 MO 原始库缺该边界，保留参考版本、实际结果及本地用例。
+4. **阻塞或未执行。** 没有摘要时读 `$RUN/$LABEL.log`；有摘要但无实质比较、缺 `.result`、漏文件、工具未启动、进程超时或连接失败时，记录首个阻塞和恢复条件。修正输入或环境后用新 label 重跑；只有代码或证据变化才重试。保留旧日志。产品修复后重建并冻结新候选，在新候选上重跑声明所依赖的文件。
+5. **登记结论。** 向[兼容矩阵](compatibility.md)按具体行为填写 Planned / Implemented / Verified / Gap / Unverified。附候选 SHA、二进制摘要、配置、计划文件/实跑文件、语句成功/失败/忽略/异常计数、阻塞/未执行文件、首差和证据目录。合入或回收工作树前，把需长期引用的脱敏摘要与日志保存在项目约定的证据位置。历史调查见 [MO 回归记录](mo-regression.md)。
+
+## 5. 门禁整改顺序
+
+第 1 项已修复；第 2–4 项待实施。缺口按 `b6469bd`（2026-12-08）记录，开始每项前复查现状。
+
+| 顺序 | 已观察到的缺口 | 实施与完成条件 |
+| --- | --- | --- |
+| 1. 修 MO 全套与隔离重跑编排（已修复） | [suite](../scripts/mo_regression_suite.py) 和 [isolate](../scripts/mo_regression_isolate.py) 构造的参数缺 `transaction_isolation`，非空领域在发 SQL 前阻塞；空目录因 `all([])` 返回 `passed` 和退出 0。 | 两个入口共用[单跑参数](../scripts/mo_regression.py)；suite 检查清单、输入摘要、完整报告和实际 SQL 比对数，逐文件保留差异、上游忽略、阻塞和未执行。isolate 继承冻结二进制及隔离级别，续跑核对已保存记录与子报告。验收命令和实测结果见下方。 |
+| 2. 让 CI 可运行且约束集成 | [现行工作流](../.github/workflows/ci.yml)在 push/PR 的 Ubuntu、macOS 各用 15 分钟串行跑 `make check`、`make experiments`；Go 缓存关闭，Python 版本未锁。审计时 `main` 未启用保护或必需检查；运行 `47801851373` 两个平台因账户计费限制未启动。 | 管理员先恢复 runner/计费；锁定 Python 3.11+，分别测两平台冷、热耗时和磁盘峰值，按实测定预算。按风险把实验分到独立任务（相关变更及定期执行），保留两平台基础门禁。检查实际集成 SHA 与状态名称，验证成功和故意失败的隔离样例。经仓库负责人明确授权，再启用适配现有合入方式的必需检查；验收失败状态确实阻止合入。恢复前保留本地日志，标记远端未验证。历史本机耗时不能用于判定托管任务超时。 |
+| 3. 自动触发 RESTORE 专项 | `make check` 只编译该插桩路径；CI 没有运行 `make restore-wire-crash` 的步骤。 | 为快照、RESTORE、共享提交/存储发布、bridge 及其构建/门禁改动增加隔离任务，并安排定期全跑。以相关路径、无关路径各验一次触发规则；保存 16 个子测试名与结果，检查无 skip，普通产物仍可独立构建。接入前按第 2 节手工执行。 |
+| 4. 扩大架构检查覆盖 | [清单脚本](../scripts/code_inventory.py)对内核依赖环及直接 ABI 依赖的检查按父路径精确匹配 `crates/kernel/src`，嵌套模块未纳入这两项。现有其他清单与跨语言检查继续有效。 | 在[清单测试](../scripts/test_code_inventory.py)先放嵌套合法引用、嵌套跨职责依赖环和直接 ABI 依赖反例；按实际 Rust 模块路径递归归属并解析依赖。合法结构通过，两种违规都报具体路径且退出非零。再对现有树运行清单检查，区分真实违规与解析误报，更新覆盖说明。接入前人工审阅变更涉及的嵌套调用链。 |
+
+**第 1 项的首个反例可以直接跑。** 以下检查只把 suite 的产物根目录指向临时目录，用空的 case 树调用真实 `suite()`；占位二进制不会被执行。修前会看到零文件的 `passed` 和断言失败。修后应拒绝空清单并给出可定位的原因。这个反例只检验空清单判定。
+
+```bash
+PYTHONPATH=scripts python3 - <<'PY'
+from argparse import Namespace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import mo_regression_suite as runner
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp).resolve()
+    runner.ROOT = root
+    (root / 'bin').mkdir()
+    (root / 'bin/mors').touch()
+    (root / 'mo/test/distributed/cases').mkdir(parents=True)
+    rc = runner.suite(Namespace(label='empty', mo_source=root / 'mo',
+                                tester_source=root / 'tester', jobs=1, timeout=5))
+    assert rc != 0, '空清单被判为通过'
+PY
+```
+
+**验证第 1 项。** 先执行 `python3 -m unittest discover -s scripts -p 'test_mo_regression*.py'`；再按第 3 节准备输入，在独立工作树执行 `make mo-regression-suite MO_SOURCE="$MO_SOURCE" LABEL="$LABEL"`（为全套另取新 label）。核对 `inventory.json`、`domains.json`、`files.json` 和 `summary.json`。套件非零时，分别追踪 SQL 差异、超时、漏报和工具错误。
+
+有 `abnormal` 文件时执行 `python3 scripts/mo_regression_isolate.py --mo-source "$MO_SOURCE" --suite-label "$LABEL" --label "${LABEL}-isolate"`，核对重跑清单、摘要与冻结二进制。隔离重跑退出 0 表示选中的文件都完成比较；SQL 差异保存在 `records.json`。空选择、超时、漏报、文件仍有异常或基础设施错误返回非零。旧版隔离目录若缺少隔离级别，用新 label 重跑并保留旧报告。套件中未获得报告的文件需另按第 3 节重跑；隔离入口只选择已有报告且 `abnormal > 0` 的文件。
+
+2026-12-09 本机证据（`target/mo-regression/`）：`gates-set-20261209103307` 的 `set/set_transaction.sql` 完成 4/4 比较。`gates-suite-20261209103323` 的 72 个领域均有编排记录，逐文件清单覆盖 1,009 份：实际比对 44,997 条，匹配 30,941 条、差异 14,056 条；套件退出 1。`dml` 和 `function` 达到 90 秒上限，`metadata` 在清理时被拒绝。结果证明编排实际执行并保留阻塞和差异；完整 MO 兼容仍未通过。`gates-isolate-20261209104144` 为 276 份有异常报告的文件全部留下重跑记录；28 份通过、248 份失败，无超时或漏报，74 份仍缺完整比对，10 份含基础设施错误（可与文件状态重叠）。同 label 续跑复用记录并维持退出 1。`mixed.json` 保留原来 280 份未执行文件。
+
+本机完整 `make check` 以 `RUST_TEST_THREADS=4 GOFLAGS=-p=1` 通过；默认并行 Go 测试曾在 `active-delayed-fin` 超过一秒，复验保留该断言。普通构建产物在 `gates-final-set-20261209120007` 以 `READ-COMMITTED` 回放同一原始文件，4/4 匹配。全套与隔离报告均指向其早先冻结的同一普通二进制。
+
+第 4 项可用 `python3 -m unittest discover -s scripts -p 'test_code_inventory.py'` 跑反例，用 `python3 scripts/code_inventory.py > /dev/null` 校验实际树。
+
+每项单独交付：保留修前反例、修后正反例、真实入口的一次运行和剩余限制。若外部账户权限阻塞第 2 项，记录负责人和恢复条件，继续做本地可独立验收的项目。以上步骤不授予修改共享设置、发布或切换现役服务的权限。
+
+## 6. 从开发通过到替换放行
+
+| 阶段 | 执行顺序与证据 | 停点 |
+| --- | --- | --- |
+| 正式对照 | 冻结同一候选镜像/二进制和 MO 4.2.9 镜像摘要。使用同机 Linux ARM64、各 2 vCPU / 4 GiB、独立空卷，固定隔离级别、持久性、索引、数据和并发。TPC-H SF1 先核验 22 条结果；OLTP 使用 10 表 × 100,000 行。宣称官方负载时分别走 mo-tpch 的 `run.sh`、mo-load 的 `start.sh` 并保留脚本版本及参数。三轮交替顺序（如 AB、BA、AB），逐轮给出耗时/吞吐、错误、延迟 p95/p99、资源及原始结果。 | 结果不一致、负载报错或配置不等价，先报告差异；性能结论限于相同且成功完成的负载。[既有比较](../README.md#与-matrixone-429-对比)供核对条件。 |
+| 空库业务验收 | 按[容器入口](container-replacement.md)和[空库达标线](plan/dev-replacement-roadmap.md)准备获授权的隔离环境，以真实应用安装、初始化系统和租户、跑驱动/权限/事务及核心业务流程，记录预期、结果和日志。 | 端口、卷和数据独立；保留现役 MO。缺任何关键业务路径，结论限于已验的试用范围。 |
+| 迁移与回退 | 先约定业务数据、服务目标和回退条件；获得单独授权后，在隔离副本演练迁移、核对数据与权限、并发与崩溃恢复、回退后读写及恢复时间。逐项对照[最终替代判定](compatibility.md#最终替代判定)。 | 必验项全部通过且负责人确认，才进入切换决策；未演练的能力保持未验证。 |

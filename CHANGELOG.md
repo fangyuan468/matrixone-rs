@@ -1,5 +1,20 @@
 # Changelog
 
+### 2026-12-09 — MO 全套与隔离重跑编排
+
+- Fixed：全套与隔离重跑共用官方单跑入口的参数，隔离重跑继承全套的隔离级别和冻结二进制。全套拒绝空清单、缺预期、缺报和无实际比对；报告分别保留 SQL 差异、上游忽略、阻塞与未执行文件。隔离续跑核对已有子报告，混合汇总拒绝不同隔离级别的结果。
+- Fixed：完整门禁首次在 50,001 行的二级索引恢复测试上超过 15 秒。仅给该批量更新分支 60 秒等待预算，保留故障注入、进程强杀及恢复断言。
+- Validation：108 项 Python 测试通过；固定官方 `set/set_transaction.sql` 4/4 通过。全套生成 72 个领域、1,009 份文件的清单和报告并如实退出 1；276 份异常文件完成隔离重跑并核对续跑，详见[执行手册](docs/development-gates.md#5-门禁整改顺序)。
+- Validation：本机完整 `make check` 以 `RUST_TEST_THREADS=4 GOFLAGS=-p=1` 通过。默认并行的 Go 包测试曾在 `active-delayed-fin` 超过一秒；保持原断言，单项复测 5/5 通过，串行 Go 包及整轮复验通过。普通构建产物以 `READ-COMMITTED` 回放 `set/set_transaction.sql`，同样 4/4 通过。
+- Limitations：全套仍有实际 SQL 差异、两个领域超时和清理错误；托管 CI、RESTORE 自动触发及嵌套模块检查仍待实施。上游用例、预期结果与比较口径保持原样。
+
+### 2026-12-08 — matrixone-rs 开发门禁执行手册
+
+- Added：新增[执行手册](docs/development-gates.md)，列出按风险选测、冻结候选回放 MO 原始用例、证据判读和四项门禁整改的实施顺序与验收条件。
+- Changed：README 和开发规范链接手册；README 标明全套编排的已知阻塞；[原生接口文档](docs/native-api.md)的当前 ABI 与实现统一为 15.0。
+- Validation：已检查新增链接、Shell 示例语法、脚本参数与 Make 目标展开；在独立工作树实跑环境和固定 MO 用例预检、代码清单检查及 106 项 Python 测试。手册中的临时空清单反例成功捕获 `0` 个文件却返回 `passed` 的现有问题。
+- Limitations：本次仅交付文档。全套编排、托管 CI、RESTORE 自动触发和嵌套模块检查的改进仍待实施；未在此候选运行完整 `make check` 或真实 MO 用例回放。
+
 ### 2026-12-07 — S3B 分级启动校验、窗口优化、`SELECT DISTINCT` 外排与可靠性加固
 
 - Added / Changed：
