@@ -386,6 +386,7 @@ MOI 开发试用建议连接独立空库，先走真实工作流、知识库和�
 | [向量运算](docs/adr/0009-vector-operators.md)与[向量函数](docs/adr/0010-vector-unary.md) | 算术、比较、abs/sqrt 与结果字段 |
 | [向量文本与错误](docs/adr/0012-vector-literal-errors.md) | 已验证的输入形式、错误契约和保留差异 |
 | [原生接口](docs/native-api.md) | 现有 ABI 与计划中的请求、授权、结果流、生命周期 |
+| [MO 全能力对齐执行文档](docs/plan/mo-capability-alignment.md) | 从首批阻塞开始，按领域修复、逐项验证并判定能否替换 |
 | [MO 替代能力矩阵](docs/compatibility.md) | 能力范围、证据、状态、替代验收 |
 | [容器替换入口](docs/container-replacement.md) | Linux 镜像、独立非 6001 Compose、健康检查与 Matrixflow override |
 | [MO 原始用例回归](docs/mo-regression.md) | 固定官方测试器、实际通过/失败/未执行、复现与缺口 |
