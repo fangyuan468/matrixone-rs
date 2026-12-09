@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-10 — SQL 主库默认使用 HyperClockCache
+
+- Changed：SQL 服务主库使用 RocksDB 自带的 `AutoHyperClockCache`；缓存容量仍由 `MORS_ROCKSDB_CACHE_MIB` 配置，其他内部库、持久格式和同步写前日志保持原样。
+- Validation：服务初始化回归从 RocksDB 日志确认缓存类型。50 万行、8 MiB 缓存的本机四窗混合对照共 860,619 次计量操作，零错误；点查、UPDATE、删插吞吐中位数分别提升 37.1%、52.2%、4.6%。
+- Limitations：性能数据来自本机合成负载。点查 p99 从 96.18 ms 降至 42.99 ms，p50 从 3.54 ms 升至 4.03 ms。
+
 ### 2026-12-09 — MO 全能力对齐执行文档
 
 - Added：新增[分阶段执行文档](docs/plan/mo-capability-alignment.md)，从固定 MO 源码枚举对外契约并映射到 Go/Rust，以 `ANY` 子查询示范如何借鉴共享机制并复验原文件，说明源码与镜像不一致时的取证规则；列出首批回归阻塞、全部原始用例领域及业务替换和回退验收。

@@ -637,6 +637,7 @@ impl Engine {
         builder.set_cache_size(rocksdb_cache_bytes);
         let store = path.join(crate::storage::DATABASE_FILE);
         let db = if service {
+            builder.use_hyper_clock_cache();
             builder.create_service(&store)
         } else {
             builder.create(&store)

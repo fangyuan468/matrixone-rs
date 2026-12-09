@@ -435,6 +435,12 @@ fn service_recovers_unformatted_rocks_database_as_column_layout() {
             .unwrap(),
     );
     let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let log =
+        std::fs::read_to_string(path.join(crate::storage::DATABASE_FILE).join("LOG")).unwrap();
+    assert!(log.lines().any(|line| {
+        line.split_once("block_cache_name:")
+            .is_some_and(|(_, name)| name.trim() == "AutoHyperClockCache")
+    }));
     assert!(engine.column_candidate);
     assert!(
         engine

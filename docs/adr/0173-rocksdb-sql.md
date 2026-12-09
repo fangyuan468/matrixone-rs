@@ -16,7 +16,7 @@ t310 的模型仅覆盖固定字段。动态列对象、对象发布、整理、
 批量提交需要在 SQL 路径另外实现并验收。首测以真实 MySQL、恢复和同资源容器
 工作负载判定功能和性能。
 
-构建入口为 `make build`。既有的显式 `STORAGE=rocks-sql` 参数可继续使用。Rust 静态库摘要参与 Go 最终链接。使用 `MORS_ROCKSDB_CACHE_MIB` 配置主库缓存。
+构建入口为 `make build`。既有的显式 `STORAGE=rocks-sql` 参数可继续使用。Rust 静态库摘要参与 Go 最终链接。SQL 服务主库使用 RocksDB 自带的 `AutoHyperClockCache`，使用 `MORS_ROCKSDB_CACHE_MIB` 配置块缓存容量。其他内部 RocksDB 库保持原缓存策略。
 主库、序列和保存的查询结果各自使用独立目录。已有主库目录缺失
 `CURRENT` 时打开失败，以保留恢复现场。临时表预算按逻辑键值字节计量，
 引擎索引、缓存和分配器开销另占内存。

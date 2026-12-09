@@ -380,6 +380,7 @@ impl TestClosedGroup<'_> {
 }
 pub(crate) struct Builder {
     cache: usize,
+    hyper_clock_cache: bool,
 }
 pub(crate) mod backends {
     pub(crate) struct InMemoryBackend;
@@ -413,6 +414,9 @@ impl Builder {
     pub(crate) fn set_cache_size(&mut self, bytes: usize) -> &mut Self {
         self.cache = bytes;
         self
+    }
+    pub(crate) fn use_hyper_clock_cache(&mut self) {
+        self.hyper_clock_cache = true;
     }
     pub(crate) fn open(&self, path: impl AsRef<Path>) -> Result<Database> {
         self.build(path.as_ref(), false, None)
@@ -482,7 +486,12 @@ impl Builder {
             opts.set_env(env);
         }
         let mut blocks = BlockBasedOptions::default();
-        blocks.set_block_cache(&Cache::new_lru_cache(self.cache));
+        let block_cache = if self.hyper_clock_cache {
+            Cache::new_hyper_clock_cache(self.cache, 0)
+        } else {
+            Cache::new_lru_cache(self.cache)
+        };
+        blocks.set_block_cache(&block_cache);
         opts.set_block_based_table_factory(&blocks);
         opts.set_write_buffer_size(self.cache.max(256 * 1024));
         opts.set_max_open_files(128);
@@ -678,7 +687,10 @@ impl Database {
         Ok(result)
     }
     pub(crate) fn builder() -> Builder {
-        Builder { cache: 8 << 20 }
+        Builder {
+            cache: 8 << 20,
+            hyper_clock_cache: false,
+        }
     }
 }
 
