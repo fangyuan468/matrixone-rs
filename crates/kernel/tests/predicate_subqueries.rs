@@ -4,6 +4,25 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn correlated_not_exists_preserves_parenthesized_outer_filter() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE jobs(id INT PRIMARY KEY, visible TINYINT)",
+        "CREATE TABLE claims(job_id INT PRIMARY KEY, expires_at TIMESTAMP(6))",
+        "INSERT INTO jobs VALUES (1,1),(2,NULL),(3,0),(4,1),(5,1)",
+        "INSERT INTO claims VALUES (4,'2025-01-01 00:00:00'),(5,'2023-01-01 00:00:00')",
+    ] {
+        sql(&mut session, statement);
+    }
+    let query = "SELECT id FROM jobs WHERE id >= 1 AND NOT EXISTS (SELECT 1 FROM claims WHERE job_id = jobs.id AND expires_at > '2024-01-01 00:00:00') AND (visible = true OR visible IS NULL) ORDER BY id";
+    assert_eq!(
+        sql(&mut session, query).rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(5)]]
+    );
+}
+
+#[test]
 fn w4_p1e_split_residuals_and_alias_shadowing() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

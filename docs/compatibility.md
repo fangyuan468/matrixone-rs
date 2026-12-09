@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**相关子查询的外层谓词分组。** 相关 `NOT EXISTS` 的外层条件含 `AND (… OR …)` 时，共享的预筛选保留分组，已覆盖真假值、NULL 及有效和过期的关联行。相关聚合 `HAVING` 的既有兼容差异仍保留。
+
 **S3B 分级启动校验、`ROW_NUMBER` 优化、`DISTINCT` 外排与单机可靠性加固。** 启动校验默认启用 `InspectMode::Fast`（检查 SQL 目录与 `.mobj` `MOBJ`/`MEND` 头尾校验和及目录边界，首读再校验列 payload 与 LZ4），将 733 MiB / 1,063 `.mobj` 块 TPC-H SF1 库冷启动就绪从 `10.148 s` 压至 `0.488 s`；同时提供 `mors verify --data DIR` 按需全量解码校验命令（同库 `9.823 s`）。`ROW_NUMBER()` 引入零分配 `estimated_row_bytes`、预绑定列槽位 `EvalSlot::Column` 与 0/1/多列单态化执行并保留 `4 MiB` 有界物化上限；`SELECT DISTINCT` 移除 `4 MiB` 硬上限，接入基于 `256 MiB` 共享 `SpillBudget` 的 32 路外部去重（支持衔接 `ORDER BY` / `LIMIT` / `OFFSET`）。显式写事务 `Transaction::Write` 语句失败/取消时同步回滚语句级 `self.logical` 锁，并在 `write.rs` 密集写循环检查取消以减少广域 DML/DDL 残留 `1205`，通过断连取消、长快照跨封存/压缩/重开与按表可达性 GC 及 `RESTORE` 强杀恢复验证。与 MO 4.2.9 的同机三轮 AB/BA 终验收与 MOI 空库联调留待 S3C 执行。
 
 **S2C 相关子查询去关联、`HashSemi`/`HashAnti` 与 `MORS_EXEC_ENGINE` 默认 `Auto`。** 在 `PhysicalOp` 执行树接入 `HashSemi`、`HashAnti` 与基于全局 `scan_id` 作用域的相关 `EXISTS`/`NOT EXISTS`（含残余谓词）及相关标量聚合（`MIN`/`MAX`/`SUM`/`AVG` 及严格比例算术，跳过 `COUNT`/`COALESCE`/`CASE`）去关联优化；`MORS_EXEC_ENGINE` 未显式设置时默认进入 `auto`（可随时通过 `MORS_EXEC_ENGINE=legacy` 回退），单句预算上限调至 `640 MiB`（共享上限 `1280 MiB`）并将 `AggTable`、扫描流水线及编码探测路径批处理化，实现 Linux ARM64 2C4G TPC-H SF1 22/22 全量物理树执行（`18.010 s`）。`RIGHT`/`FULL OUTER JOIN`、窗口函数 `ROW_NUMBER` 优化与 `SELECT DISTINCT` 外部溢写仍留待后续切片，不支持形态保持回落 `legacy`。
