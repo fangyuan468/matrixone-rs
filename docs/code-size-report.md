@@ -142,7 +142,7 @@
 | [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 565 |
 | [crates/kernel/src/password_policy.rs](../crates/kernel/src/password_policy.rs) | 163 |
 | [crates/kernel/src/publication_storage.rs](../crates/kernel/src/publication_storage.rs) | 292 |
-| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 2895 |
+| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 2896 |
 | [crates/kernel/src/random_go.rs](../crates/kernel/src/random_go.rs) | 1686 |
 | [crates/kernel/src/regexp.rs](../crates/kernel/src/regexp.rs) | 630 |
 | [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 428 |
@@ -296,7 +296,7 @@
 | [crates/kernel/tests/ownership.rs](../crates/kernel/tests/ownership.rs) | 192 |
 | [crates/kernel/tests/ownership_grants.rs](../crates/kernel/tests/ownership_grants.rs) | 198 |
 | [crates/kernel/tests/password_reuse.rs](../crates/kernel/tests/password_reuse.rs) | 249 |
-| [crates/kernel/tests/predicate_subqueries.rs](../crates/kernel/tests/predicate_subqueries.rs) | 2850 |
+| [crates/kernel/tests/predicate_subqueries.rs](../crates/kernel/tests/predicate_subqueries.rs) | 2869 |
 | [crates/kernel/tests/primary_key_update.rs](../crates/kernel/tests/primary_key_update.rs) | 250 |
 | [crates/kernel/tests/privilege_cache.rs](../crates/kernel/tests/privilege_cache.rs) | 124 |
 | [crates/kernel/tests/privilege_catalog.rs](../crates/kernel/tests/privilege_catalog.rs) | 583 |
@@ -645,6 +645,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 638 个代码文件，351345 行。
+合计 638 个代码文件，351365 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

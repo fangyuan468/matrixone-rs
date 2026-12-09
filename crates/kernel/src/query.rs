@@ -340,7 +340,8 @@ fn single_source_correlation_filter(
                 conjuncts(left, output);
                 conjuncts(right, output);
             }
-            expr => output.push(expr),
+            // Preserve grouping when the prefilter is rendered and parsed again.
+            _ => output.push(expr),
         }
     }
     let SetExpr::Select(select) = query.body.as_ref() else {
