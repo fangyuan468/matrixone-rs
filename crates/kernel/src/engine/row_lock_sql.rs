@@ -1,14 +1,16 @@
 //! Conservative SQL primary-key lock classification. MatrixOne lockop refreshes RC
 //! snapshots after conflict (lock_op.go and txn/client/operator.go, Apache-2.0).
 use super::*;
+use crate::types::{Row, Schema};
 use sqlparser::ast::{
-    AssignmentTarget, BinaryOperator, Expr, FromTable, Ident, SetExpr, Statement, UnaryOperator,
-    Value,
+    AssignmentTarget, BinaryOperator, Expr, FromTable, GroupByExpr, Ident, Query, SelectItem,
+    SetExpr, Statement, UnaryOperator, Value,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Candidate {
     pub(super) lock: row_locks::Lock,
+    pub(super) filtered_rows: Option<Vec<row_locks::Lock>>,
     pub(super) shared_write: bool,
     pub(super) index_locks: Vec<row_locks::Lock>,
     pub(super) ready_column: bool,
@@ -96,7 +98,28 @@ pub(super) fn candidate(
     session: &Session,
     command: &crate::sql::Command,
 ) -> Result<Option<Candidate>> {
-    let self_ = session;
+    classify(session, command, None)
+}
+
+pub(super) fn candidate_in_write_view(
+    session: &Session,
+    command: &crate::sql::Command,
+    view: &View<'_>,
+) -> Result<Option<Candidate>> {
+    classify(session, command, Some(view))
+}
+
+fn classify(
+    self_: &Session,
+    command: &crate::sql::Command,
+    write_view: Option<&View<'_>>,
+) -> Result<Option<Candidate>> {
+    with_lock_context(self_, |context| {
+        classify_in_context(self_, command, write_view, context)
+    })
+}
+
+pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'_>) -> T) -> T {
     let password_policy = crate::password_policy::Policy::default();
     let like_patterns = crate::like::Patterns::default();
     let regexp_patterns = crate::regexp::Patterns::default();
@@ -128,6 +151,8 @@ pub(super) fn candidate(
         sql_mode: &self_.sql_mode,
         character_set_results: &self_.character_set_results,
         auto_increment_offset: self_.auto_increment_offset,
+        wait_timeout: self_.wait_timeout,
+        interactive_timeout: self_.interactive_timeout,
         lock_wait_timeout: self_.lock_wait_timeout,
         privilege_cache_enabled: self_.privilege_cache_enabled,
         privilege_cache_global: self_.engine.privilege_cache_global(self_.tenant),
@@ -160,7 +185,18 @@ pub(super) fn candidate(
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
+        lock_trace: None,
     };
+    f(context)
+}
+
+fn classify_in_context(
+    self_: &Session,
+    command: &crate::sql::Command,
+    write_view: Option<&View<'_>>,
+    context: EvalContext<'_>,
+) -> Result<Option<Candidate>> {
+    let mut scan_filtered = false;
     let (relation, selection, assignments, insert, write) = match command {
         crate::sql::Command::Select(query, _) => {
             let SetExpr::Select(select) = query.body.as_ref() else {
@@ -172,6 +208,13 @@ pub(super) fn candidate(
             let Ok(relation) = crate::sql::relation(table) else {
                 return Ok(None);
             };
+            scan_filtered = matches!(&self_.transaction, Some(Transaction::Staged(_)))
+                && query.with.is_none()
+                && query.limit.is_none()
+                && query.offset.is_none()
+                && query.fetch.is_none()
+                && select.having.is_none()
+                && !self_.remap_hint;
             (relation, select.selection.as_ref(), None, None, false)
         }
         crate::sql::Command::Update(statement, limit, order, _)
@@ -229,10 +272,10 @@ pub(super) fn candidate(
         return Ok(None);
     }
     let name = crate::schema::table_name(relation, &self_.database)?;
-    self_.with_view(|view| {
+    let classify_view = |view: &View<'_>| {
         if let Some(principal) = &self_.principal
             && roles::authorize(
-                &view,
+                view,
                 principal,
                 command,
                 &self_.database,
@@ -268,12 +311,99 @@ pub(super) fn candidate(
         if schema.view {
             return Ok(None);
         }
+        let delete = matches!(command, crate::sql::Command::Delete(..));
+        if schema.primary.is_empty()
+            && column_metadata.as_ref().is_some_and(|(tenant, column)| {
+                *tenant == self_.tenant && column.id == Some(schema_id)
+            })
+        {
+            let has_unique = schema.indexes.iter().any(|index| index.unique);
+            let read_filter = selection
+                .filter(|predicate| scan_filtered && filtered_range(predicate, &schema, None));
+            let simple_write = (delete
+                || (has_unique && (assignments.is_some() || insert.is_some())))
+                && ((self_.autocommit && self_.transaction.is_none())
+                    || (delete && matches!(&self_.transaction, Some(Transaction::Staged(_)))))
+                && hidden_write_shape(&schema)
+                && schema.foreign_keys.is_empty()
+                && crate::foreign_keys::dependents(view, &name)?.is_empty();
+            let update_filter = selection
+                .zip(assignments)
+                .filter(|(predicate, assignments)| {
+                    simple_write
+                        && !self_.remap_hint
+                        && filtered_range(predicate, &schema, None)
+                        && assignments.iter().all(|assignment| {
+                            !crate::schema::is_default(&assignment.value)
+                                && ready_expression(&assignment.value)
+                        })
+                });
+            let delete_filter = selection.filter(|predicate| {
+                delete
+                    && simple_write
+                    && !self_.remap_hint
+                    && filtered_range(predicate, &schema, None)
+            });
+            let write_filter = update_filter
+                .map(|(predicate, assignments)| (predicate, FilteredWrite::Update(assignments)))
+                .or_else(|| delete_filter.map(|predicate| (predicate, FilteredWrite::Delete)));
+            if let Some(predicate) = read_filter.or(write_filter.map(|(predicate, _)| predicate)) {
+                let filtered_rows = matching_locks(
+                    view,
+                    &name,
+                    &schema,
+                    schema_id,
+                    predicate,
+                    context,
+                    write_filter.map(|(_, write)| write),
+                )?;
+                return Ok(Some(Candidate {
+                    lock: row_locks::Lock::Exclusive,
+                    filtered_rows,
+                    shared_write: false,
+                    index_locks: Vec::new(),
+                    ready_column: false,
+                    identity: Some((self_.tenant, schema_id, name)),
+                }));
+            }
+            if simple_write
+                && let Some(insert) =
+                    insert.filter(|insert| !insert.overwrite && insert.or.is_none())
+                && let Some(row) = insert_index_row(insert, &schema, context)
+            {
+                // The native writer reserves a fresh RowId. Only unique keys
+                // can overlap an existing row; Intent also excludes DDL for NULLs.
+                return Ok(Some(Candidate {
+                    lock: row_locks::Lock::Intent,
+                    filtered_rows: None,
+                    shared_write: false,
+                    index_locks: unique_locks(
+                        &view.key(&name),
+                        &schema,
+                        schema_id,
+                        [None, Some(&row)],
+                    )?,
+                    ready_column: false,
+                    identity: Some((self_.tenant, schema_id, name)),
+                }));
+            }
+        }
         let Some(primary) = schema.single_primary() else {
             return Ok(None);
         };
         if write {
+            // A generated unique key can differ from the INSERT literal used to plan locks.
+            if column
+                && schema
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .any(|(index, field)| field.auto_increment && index != primary)
+            {
+                return Ok(None);
+            }
             if !schema.foreign_keys.is_empty()
-                || !crate::foreign_keys::dependents(&view, &name)?.is_empty()
+                || !crate::foreign_keys::dependents(view, &name)?.is_empty()
                 || schema.fields[primary].on_update.is_some()
             {
                 return Ok(None);
@@ -289,6 +419,90 @@ pub(super) fn candidate(
                         return Ok(None);
                     }
                 }
+            }
+        }
+        if column_metadata
+            .as_ref()
+            .is_some_and(|(tenant, column)| *tenant == self_.tenant && column.id == Some(schema_id))
+            && schema.fields[primary].kind.is_integer()
+            && let Some(predicate) = selection
+        {
+            // Staged execution uses the revalidated snapshot. The selected
+            // row locks cover the write set when there are no unique indexes.
+            let staged_update = assignments.is_some_and(|assignments| {
+                assignments
+                    .iter()
+                    .all(|assignment| ready_expression(&assignment.value))
+            }) && matches!(&self_.transaction, Some(Transaction::Staged(_)))
+                && !self_.remap_hint
+                && schema
+                    .indexes
+                    .iter()
+                    .all(|index| index.is_regular() && !index.unique)
+                && schema.fields.iter().all(|field| {
+                    !field.auto_increment
+                        && field.on_update.is_none()
+                        && !matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
+                });
+            if scan_filtered
+                && let crate::sql::Command::Select(query, _) = command
+                && matches!(
+                    crate::bind::unparenthesized(predicate),
+                    Expr::Exists { negated: false, .. } | Expr::InSubquery { negated: false, .. }
+                )
+            {
+                let filtered_rows = subquery_locks(
+                    self_,
+                    view,
+                    query,
+                    (&name, &schema, schema_id),
+                    predicate,
+                    context,
+                )?;
+                return Ok(Some(Candidate {
+                    lock: row_locks::Lock::Exclusive,
+                    filtered_rows,
+                    shared_write: false,
+                    index_locks: Vec::new(),
+                    ready_column: false,
+                    identity: Some((self_.tenant, schema_id, name)),
+                }));
+            }
+            let delete_in = delete
+                && self_.autocommit
+                && self_.transaction.is_none()
+                && !self_.remap_hint
+                && integer_in(predicate, &schema, primary)
+                && narrow_indexes(&schema)
+                && schema.fields.iter().all(|field| {
+                    !field.auto_increment
+                        && field.on_update.is_none()
+                        && !matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
+                });
+            if (scan_filtered
+                && (integer_in(predicate, &schema, primary)
+                    || integer_between(predicate, &schema).is_some()
+                    || integer_arithmetic_comparison(predicate, &schema)))
+                || (staged_update && secondary_integer_range(predicate, &schema, primary))
+                || delete_in
+            {
+                let filtered_rows = matching_locks(
+                    view,
+                    &name,
+                    &schema,
+                    schema_id,
+                    predicate,
+                    context,
+                    delete_in.then_some(FilteredWrite::Delete),
+                )?;
+                return Ok(Some(Candidate {
+                    lock: row_locks::Lock::Exclusive,
+                    filtered_rows,
+                    shared_write: false,
+                    index_locks: Vec::new(),
+                    ready_column: false,
+                    identity: Some((self_.tenant, schema_id, name)),
+                }));
             }
         }
         let insert_predicate = if let Some(insert) = insert {
@@ -342,9 +556,19 @@ pub(super) fn candidate(
                 end: key(end),
             }
         };
+        let filtered_rows = if let Some(predicate) = selection.filter(|predicate| {
+            scan_filtered
+                && column
+                && start != end
+                && filtered_range(predicate, &schema, Some(primary))
+        }) {
+            matching_locks(view, &name, &schema, schema_id, predicate, context, None)?
+        } else {
+            None
+        };
         let index_locks = if write && !schema.indexes.is_empty() {
             let Some(locks) = index_locks(
-                &view,
+                view,
                 &name,
                 &schema,
                 schema_id,
@@ -378,13 +602,448 @@ pub(super) fn candidate(
         }
         Ok(Some(Candidate {
             lock,
+            filtered_rows,
             shared_write,
             index_locks,
             ready_column: column && schema.indexes.is_empty(),
             identity: column_metadata
                 .and_then(|(tenant, schema)| schema.id.map(|id| (tenant, id, name))),
         }))
+    };
+    match write_view {
+        Some(view) => classify_view(view),
+        None => self_.with_view(|view| classify_view(&view)),
+    }
+}
+
+fn integer_in(expr: &Expr, schema: &Schema, primary: usize) -> bool {
+    let Expr::InList {
+        expr,
+        list,
+        negated: false,
+    } = crate::bind::unparenthesized(expr)
+    else {
+        return false;
+    };
+    // Bound the extra scalar work during the lock scan and its revalidation.
+    (1..=16).contains(&list.len())
+        && list.iter().all(|value| signed_digits(value).is_some())
+        && integer_column(expr, schema).is_some_and(|column| column != primary)
+}
+
+fn integer_column(expr: &Expr, schema: &Schema) -> Option<usize> {
+    let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    if name.value.starts_with('@') {
+        return None;
+    }
+    schema.fields.iter().position(|field| {
+        field.kind.is_integer() && crate::schema::name_eq(&name.value, &field.name)
     })
+}
+
+fn integer_between(expr: &Expr, schema: &Schema) -> Option<usize> {
+    let Expr::Between {
+        expr,
+        negated: false,
+        low,
+        high,
+    } = crate::bind::unparenthesized(expr)
+    else {
+        return None;
+    };
+    signed_digits(low)?;
+    signed_digits(high)?;
+    integer_column(expr, schema)
+}
+
+fn integer_arithmetic_comparison(expr: &Expr, schema: &Schema) -> bool {
+    fn term(expr: &Expr, schema: &Schema, depth: u8) -> Option<bool> {
+        if signed_digits(expr).is_some() || integer_column(expr, schema).is_some() {
+            return Some(false);
+        }
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
+                right,
+            } if depth > 0 => {
+                term(left, schema, depth - 1)?;
+                term(right, schema, depth - 1)?;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+    let Expr::BinaryOp {
+        left,
+        op:
+            BinaryOperator::Eq
+            | BinaryOperator::NotEq
+            | BinaryOperator::Lt
+            | BinaryOperator::LtEq
+            | BinaryOperator::Gt
+            | BinaryOperator::GtEq,
+        right,
+    } = crate::bind::unparenthesized(expr)
+    else {
+        return false;
+    };
+    // The same scalar evaluator runs during pre-scan and execution. Bound
+    // the extra work per row and leave expressions with session state out.
+    matches!(
+        (term(left, schema, 4), term(right, schema, 4)),
+        (Some(true), Some(_)) | (Some(_), Some(true))
+    )
+}
+
+fn secondary_integer_range(expr: &Expr, schema: &Schema, primary: usize) -> bool {
+    let column = match crate::bind::unparenthesized(expr) {
+        Expr::BinaryOp {
+            left,
+            op:
+                BinaryOperator::Lt | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq,
+            right,
+        } => {
+            if signed_digits(right).is_some() {
+                integer_column(left, schema)
+            } else if signed_digits(left).is_some() {
+                integer_column(right, schema)
+            } else {
+                None
+            }
+        }
+        _ => integer_between(expr, schema),
+    };
+    column.is_some_and(|column| column != primary)
+}
+
+// Pre-scan only deterministic predicates. Explicit primary ranges retain
+// the narrower integer proof; hidden rows also admit bounded text predicates.
+fn filtered_range(expr: &Expr, schema: &crate::types::Schema, primary: Option<usize>) -> bool {
+    fn comparison(
+        expr: &Expr,
+        schema: &crate::types::Schema,
+        primary: Option<usize>,
+    ) -> Option<bool> {
+        let column = |name: &Ident, value: &Expr| {
+            if name.value.starts_with('@') {
+                return None;
+            }
+            let index = schema.fields.iter().position(|field| {
+                crate::schema::name_eq(&name.value, &field.name)
+                    && ((field.kind.is_integer() && signed_digits(value).is_some())
+                        || (primary.is_none()
+                            && matches!(field.kind, Kind::Char(_) | Kind::Varchar(_))
+                            && matches!(value, Expr::Value(Value::SingleQuotedString(_)))))
+            })?;
+            Some(Some(index) != primary)
+        };
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => Some(comparison(left, schema, primary)? | comparison(right, schema, primary)?),
+            Expr::BinaryOp { left, op, right }
+                if matches!(
+                    op,
+                    BinaryOperator::Eq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                ) || (primary.is_none() && *op == BinaryOperator::NotEq) =>
+            {
+                match (
+                    crate::bind::unparenthesized(left),
+                    crate::bind::unparenthesized(right),
+                ) {
+                    (Expr::Identifier(name), value) | (value, Expr::Identifier(name)) => {
+                        column(name, value)
+                    }
+                    _ => None,
+                }
+            }
+            Expr::Between { .. } if primary.is_none() => {
+                integer_between(expr, schema).map(|_| true)
+            }
+            Expr::Like {
+                expr,
+                pattern,
+                negated: false,
+                any: false,
+                escape_char: None,
+            } if primary.is_none() => {
+                let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
+                    return None;
+                };
+                let Expr::Value(Value::SingleQuotedString(pattern)) =
+                    crate::bind::unparenthesized(pattern)
+                else {
+                    return None;
+                };
+                let prefix = pattern.strip_suffix('%')?;
+                // Bound pre-scan work; evaluate through the scalar LIKE owner.
+                if name.value.starts_with('@')
+                    || prefix.is_empty()
+                    || pattern.len() > 64
+                    || prefix.contains(['%', '_', '\\'])
+                {
+                    return None;
+                }
+                schema
+                    .fields
+                    .iter()
+                    .any(|field| {
+                        crate::schema::name_eq(&name.value, &field.name)
+                            && matches!(field.kind, Kind::Char(n) | Kind::Varchar(n) if n <= 255)
+                    })
+                    .then_some(true)
+            }
+            _ => None,
+        }
+    }
+    comparison(expr, schema, primary).is_some_and(|has_nonprimary| {
+        has_nonprimary
+            || matches!(
+                crate::bind::unparenthesized(expr),
+                Expr::BinaryOp {
+                    op: BinaryOperator::And,
+                    ..
+                }
+            )
+    })
+}
+
+#[derive(Clone, Copy)]
+enum FilteredWrite<'a> {
+    Update(&'a [sqlparser::ast::Assignment]),
+    Delete,
+}
+
+// The extra pass is optional. Keep both inputs bounded and use the normal
+// subquery executor for correlation, comparison, privileges and private rows.
+fn subquery_locks(
+    session: &Session,
+    view: &View<'_>,
+    outer: &Query,
+    target: (&str, &Schema, u64),
+    predicate: &Expr,
+    context: EvalContext<'_>,
+) -> Result<Option<Vec<row_locks::Lock>>> {
+    let (name, schema, schema_id) = target;
+    let inner = match crate::bind::unparenthesized(predicate) {
+        Expr::Exists {
+            subquery,
+            negated: false,
+        }
+        | Expr::InSubquery {
+            subquery,
+            negated: false,
+            ..
+        } => subquery,
+        _ => return Ok(None),
+    };
+    let SetExpr::Select(select) = inner.body.as_ref() else {
+        return Ok(None);
+    };
+    let [from] = select.from.as_slice() else {
+        return Ok(None);
+    };
+    let Ok(relation) = crate::sql::relation(from) else {
+        return Ok(None);
+    };
+    if inner.with.is_some()
+        || inner.limit.is_some()
+        || inner.offset.is_some()
+        || inner.fetch.is_some()
+        || inner.order_by.is_some()
+        || !inner.limit_by.is_empty()
+        || !outer.limit_by.is_empty()
+        || select.distinct.is_some()
+        || select.having.is_some()
+        || !matches!(&select.group_by, GroupByExpr::Expressions(keys, modifiers)
+            if keys.is_empty() && modifiers.is_empty())
+    {
+        return Ok(None);
+    }
+    fn column(expr: &Expr) -> bool {
+        match crate::bind::unparenthesized(expr) {
+            Expr::Identifier(name) => name.quote_style.is_some() || !name.value.starts_with('@'),
+            Expr::CompoundIdentifier(parts) => (2..=3).contains(&parts.len()),
+            _ => false,
+        }
+    }
+    let simple = match (
+        crate::bind::unparenthesized(predicate),
+        &select.selection,
+        select.projection.as_slice(),
+    ) {
+        (Expr::Exists { .. }, Some(condition), [SelectItem::UnnamedExpr(output)]) => {
+            signed_digits(output).is_some()
+                && matches!(
+                    crate::bind::unparenthesized(condition),
+                    Expr::BinaryOp { left, op: BinaryOperator::Eq, right } if column(left) && column(right)
+                )
+        }
+        (Expr::InSubquery { expr, .. }, None, [SelectItem::UnnamedExpr(output)]) => {
+            column(expr) && column(output)
+        }
+        _ => false,
+    };
+    if !simple {
+        return Ok(None);
+    }
+    let reference = crate::schema::table_name(relation, context.database)?;
+    let result = (|| {
+        let execution = subquery::Execution::new(session, view, context);
+        let scope_columns = crate::relation_bind::scope_columns(outer, Some(schema))?;
+        let context = EvalContext {
+            subqueries: Some(&execution),
+            scope_columns: Some(&scope_columns),
+            ..context
+        };
+        crate::bind::validate_predicate_in(predicate, Some(schema), context)?;
+        if view.temporary(&reference)?.is_some()
+            || view.virtual_system_table(&reference)?.is_some()
+            || view.read_key(&reference)? != view.key(&reference)
+        {
+            return Ok(None);
+        }
+        let reference_schema = view.schema(&reference)?;
+        if reference_schema.view {
+            return Ok(None);
+        }
+        const MAX_INPUT_ROWS: usize = 256;
+        let mut seen = 0;
+        let project_none = vec![false; reference_schema.fields.len()];
+        view.for_each_row(
+            &reference,
+            context.cancel,
+            None,
+            None,
+            Some(&project_none),
+            &mut |_| {
+                seen += 1;
+                Ok(seen <= MAX_INPUT_ROWS)
+            },
+        )?;
+        if seen > MAX_INPUT_ROWS {
+            return Ok(None);
+        }
+        let filter = crate::expr::CompiledFilter::compile_where(predicate, Some(schema), context);
+        collect_matching_locks(
+            view,
+            (name, schema, schema_id),
+            context,
+            None,
+            MAX_INPUT_ROWS,
+            |row| Ok(crate::expr::truth(filter.eval(Some(schema), row, context)?)? == Some(true)),
+        )
+    })();
+    match result {
+        Err(error) if !error.fatal && error.code != 1317 => Ok(None),
+        result => result,
+    }
+}
+
+fn matching_locks(
+    view: &View<'_>,
+    name: &str,
+    schema: &crate::types::Schema,
+    schema_id: u64,
+    predicate: &Expr,
+    context: EvalContext<'_>,
+    write: Option<FilteredWrite<'_>>,
+) -> Result<Option<Vec<row_locks::Lock>>> {
+    collect_matching_locks(
+        view,
+        (name, schema, schema_id),
+        context,
+        write,
+        65_536,
+        |row| {
+            Ok(
+                crate::expr::truth(crate::expr::eval(predicate, Some(schema), row, context)?)?
+                    == Some(true),
+            )
+        },
+    )
+}
+
+fn collect_matching_locks(
+    view: &View<'_>,
+    target: (&str, &Schema, u64),
+    context: EvalContext<'_>,
+    write: Option<FilteredWrite<'_>>,
+    max_scanned: usize,
+    mut matches_row: impl FnMut(&Row) -> Result<bool>,
+) -> Result<Option<Vec<row_locks::Lock>>> {
+    let (name, schema, schema_id) = target;
+    const MAX_KEYS: usize = 1024;
+    let assignments = match write {
+        Some(FilteredWrite::Update(assignments)) => {
+            let Ok(bound) = crate::write::update_assignments(assignments, schema, context, false)
+            else {
+                return Ok(None);
+            };
+            Some(bound)
+        }
+        _ => None,
+    };
+    let table_key = write.map(|_| view.key(name));
+    let max_matches = if assignments.is_some() { 1 } else { MAX_KEYS };
+    let mut seen = 0;
+    let mut matches = 0;
+    let mut locks = Vec::new();
+    let mut bounded = true;
+    view.for_each_row(name, context.cancel, None, None, None, &mut |(key, row)| {
+        seen += 1;
+        if seen > max_scanned {
+            bounded = false;
+            return Ok(false);
+        }
+        if matches_row(&row)? {
+            if matches == max_matches {
+                bounded = false;
+                return Ok(false);
+            }
+            matches += 1;
+            locks.push(row_locks::Lock::Row(
+                format!("{schema_id}:{key}").into_bytes(),
+            ));
+            if let Some(table_key) = &table_key {
+                let updated = if let Some(assignments) = &assignments {
+                    let Ok(updated) = crate::write::updated_row(&row, assignments, schema, context)
+                    else {
+                        bounded = false;
+                        return Ok(false);
+                    };
+                    Some(updated)
+                } else {
+                    None
+                };
+                locks.extend(unique_locks(
+                    table_key,
+                    schema,
+                    schema_id,
+                    [Some(&row), updated.as_ref()],
+                )?);
+                if locks.len() > MAX_KEYS {
+                    bounded = false;
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    })?;
+    // Protect the relation from exclusive operations even when no rows match.
+    locks.push(row_locks::Lock::Intent);
+    locks.sort_unstable();
+    locks.dedup();
+    Ok(bounded.then_some(locks))
 }
 
 // Keep the admitted index shape and lock count bounded. Unique locks use the
@@ -401,19 +1060,7 @@ fn index_locks(
     ),
     context: EvalContext<'_>,
 ) -> Result<Option<Vec<row_locks::Lock>>> {
-    if start != end
-        || schema.indexes.len() > 16
-        || schema.indexes.iter().any(|index| {
-            !index.is_regular()
-                || (index.unique
-                    && (index.columns.len() != 1
-                        || index.prefix_lengths.iter().any(Option::is_some)
-                        || !schema.fields.get(index.columns[0]).is_some_and(|field| {
-                            field.kind.is_integer()
-                                || matches!(field.kind, Kind::Varchar(_) | Kind::Char(_))
-                        })))
-        })
-    {
+    if start != end || !narrow_indexes(schema) {
         return Ok(None);
     }
     // Plain INSERT never changes an existing row. Its old unique keys do not
@@ -429,39 +1076,9 @@ fn index_locks(
     };
     let mut new = old.clone();
     if let Some(insert) = insert {
-        let Some(source) = &insert.source else {
+        let Some(row) = insert_index_row(insert, schema, context) else {
             return Ok(None);
         };
-        let SetExpr::Values(values) = source.body.as_ref() else {
-            return Ok(None);
-        };
-        let [values] = values.rows.as_slice() else {
-            return Ok(None);
-        };
-        if !values.iter().all(simple_literal) {
-            return Ok(None);
-        }
-        let Ok(columns) = crate::write::insert_columns(insert, schema) else {
-            return Ok(None);
-        };
-        if columns.len() != values.len() {
-            return Ok(None);
-        }
-        let mut row = vec![Cell::Null; schema.fields.len()];
-        for index in schema.indexes.iter().filter(|index| index.unique) {
-            let column = index.columns[0];
-            let Some(position) = columns.iter().position(|value| *value == column) else {
-                return Ok(None);
-            };
-            let Some(value) = crate::write::index_lock_literal(
-                &values[position],
-                &schema.fields[column],
-                context,
-            ) else {
-                return Ok(None);
-            };
-            row[column] = value;
-        }
         new = Some(row);
     } else if let Some(assignments) = assignments {
         for assignment in assignments {
@@ -498,21 +1115,95 @@ fn index_locks(
     } else {
         new = None;
     }
-    let table = view.key(name);
+    unique_locks(
+        &view.key(name),
+        schema,
+        schema_id,
+        [old.as_ref(), new.as_ref()],
+    )
+    .map(Some)
+}
+
+pub(super) fn supports_staged_hidden_delete(
+    schema: &Schema,
+    delete: &sqlparser::ast::Delete,
+) -> bool {
+    delete.limit.is_none()
+        && delete.order_by.is_empty()
+        && delete
+            .selection
+            .as_ref()
+            .is_some_and(|predicate| filtered_range(predicate, schema, None))
+        && hidden_write_shape(schema)
+}
+
+fn hidden_write_shape(schema: &Schema) -> bool {
+    schema.fields.iter().all(|field| {
+        !field.auto_increment
+            && field.on_update.is_none()
+            && !matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
+    }) && narrow_indexes(schema)
+}
+
+fn narrow_indexes(schema: &Schema) -> bool {
+    schema.indexes.len() <= 16
+        && schema.indexes.iter().all(|index| {
+            index.is_regular()
+                && (!index.unique
+                    || (index.columns.len() == 1
+                        && !index.prefix_lengths.iter().any(Option::is_some)
+                        && schema.fields.get(index.columns[0]).is_some_and(|field| {
+                            field.kind.is_integer()
+                                || matches!(field.kind, Kind::Varchar(_) | Kind::Char(_))
+                        })))
+        })
+}
+
+fn insert_index_row(
+    insert: &sqlparser::ast::Insert,
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Option<Row> {
+    let SetExpr::Values(values) = insert.source.as_ref()?.body.as_ref() else {
+        return None;
+    };
+    let [values] = values.rows.as_slice() else {
+        return None;
+    };
+    let columns = crate::write::insert_columns(insert, schema).ok()?;
+    if columns.len() != values.len() || !values.iter().all(simple_literal) {
+        return None;
+    }
+    let mut row = vec![Cell::Null; schema.fields.len()];
+    for index in schema.indexes.iter().filter(|index| index.unique) {
+        let column = index.columns[0];
+        let position = columns.iter().position(|value| *value == column)?;
+        row[column] =
+            crate::write::index_lock_literal(&values[position], &schema.fields[column], context)?;
+    }
+    Some(row)
+}
+
+fn unique_locks(
+    table: &str,
+    schema: &Schema,
+    schema_id: u64,
+    rows: [Option<&Row>; 2],
+) -> Result<Vec<row_locks::Lock>> {
     let mut locks = Vec::new();
     for index in schema.indexes.iter().filter(|index| index.unique) {
-        for row in [old.as_ref(), new.as_ref()].into_iter().flatten() {
-            if let Some(unique) = crate::indexes::unique_key(&table, index, schema, row)? {
+        for row in rows.into_iter().flatten() {
+            if let Some(unique) = crate::indexes::unique_key(table, index, schema, row)? {
                 let lock = row_locks::Lock::Row(
                     format!("\0index/{schema_id}/{}", unique.prefix).into_bytes(),
                 );
                 if !locks.contains(&lock) {
-                    locks.push(lock)
+                    locks.push(lock);
                 }
             }
         }
     }
-    Ok(Some(locks))
+    Ok(locks)
 }
 
 fn simple_literal(expr: &Expr) -> bool {
@@ -734,6 +1425,8 @@ pub(super) fn pin_autocommit_update(
         sql_mode: &session.sql_mode,
         character_set_results: &session.character_set_results,
         auto_increment_offset: session.auto_increment_offset,
+        wait_timeout: session.wait_timeout,
+        interactive_timeout: session.interactive_timeout,
         lock_wait_timeout: session.lock_wait_timeout,
         privilege_cache_enabled: session.privilege_cache_enabled,
         privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
@@ -766,6 +1459,7 @@ pub(super) fn pin_autocommit_update(
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
+        lock_trace: None,
     };
     let found = session.with_view(|view| {
         if let Some(principal) = &session.principal
@@ -872,6 +1566,54 @@ pub(super) fn pin_autocommit_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_update_rechecks_native_snapshot_after_lock_handoff() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-hidden-update-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id(),
+        ));
+        let engine =
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+        let mut holder = engine.session();
+        let mut writer = engine.session();
+        let run = |session: &mut Session, sql| session.execute(sql, &[], false).unwrap();
+        run(
+            &mut holder,
+            "CREATE TABLE t(k INT, v INT, UNIQUE INDEX uk(k))",
+        );
+        run(&mut holder, "INSERT INTO t VALUES(20,1),(50,2)");
+        run(&mut writer, "SET lock_wait_timeout=1");
+        let command = crate::sql::compile("UPDATE t SET k=k+100 WHERE v=3", &[], false).unwrap();
+        let initial = candidate(&writer, &command).unwrap().unwrap();
+        assert_eq!(initial.filtered_rows, Some(vec![row_locks::Lock::Intent]));
+        run(&mut holder, "UPDATE t SET v=3 WHERE k=50");
+        run(&mut holder, "BEGIN");
+        run(&mut holder, "SELECT k FROM t WHERE k=50 FOR UPDATE");
+        writer.statement_deadline = Some(Instant::now() + Duration::from_secs(1));
+        let Err(error) = writer.open_filtered_write(&command, &initial) else {
+            panic!("write permit admitted an unlocked new match");
+        };
+        assert_eq!(error.code, 1205);
+        run(&mut holder, "ROLLBACK");
+        writer.statement_deadline = Some(Instant::now() + Duration::from_secs(5));
+        let (tx, permit) = writer.open_filtered_write(&command, &initial).unwrap();
+        drop(tx);
+        drop(permit);
+        assert_eq!(
+            run(&mut writer, "UPDATE t SET k=k+100 WHERE v=3").affected,
+            1
+        );
+        assert_eq!(
+            run(&mut writer, "SELECT k FROM t ORDER BY k").rows,
+            vec![vec![Cell::Int(20)], vec![Cell::Int(150)]]
+        );
+        drop(holder);
+        drop(writer);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn pin_autocommit_update_handles_negative_and_min_primary_keys() {

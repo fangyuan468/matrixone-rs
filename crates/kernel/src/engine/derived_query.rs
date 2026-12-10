@@ -486,7 +486,8 @@ fn execute_inner(
     consumer: Option<&crate::cte_diagnostics::Consumer>,
 ) -> Result<(Reply, Schema)> {
     check_cancel(&session.cancel)?;
-    let memo = if !prepare && depth >= 1 && context.outer.is_none() {
+    let memo = if !prepare && depth >= 1 && context.outer.is_none() && context.lock_trace.is_none()
+    {
         context.subqueries
     } else {
         None
@@ -1282,8 +1283,10 @@ fn execute_uncached(
                         let rows = reply
                             .rows
                             .into_iter()
-                            .map(|row| (String::new(), row))
-                            .collect::<Vec<_>>();
+                            .map(|row| {
+                                crate::row_identity::take_key(row, context.lock_trace.is_some())
+                            })
+                            .collect::<Result<Vec<_>>>()?;
                         precheck(&rows)?;
                         for row in rows {
                             if !emit(row)? {
@@ -1292,7 +1295,12 @@ fn execute_uncached(
                         }
                         return Ok(());
                     }
-                    let mut inner_sink = |row| emit((String::new(), row));
+                    let mut inner_sink = |row| {
+                        emit(crate::row_identity::take_key(
+                            row,
+                            context.lock_trace.is_some(),
+                        )?)
+                    };
                     let _reference = crate::cte_diagnostics::enter(reference);
                     execute(
                         session,

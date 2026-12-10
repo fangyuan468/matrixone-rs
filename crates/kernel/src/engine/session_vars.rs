@@ -1,8 +1,9 @@
 //! Implemented session and global settings; unrelated SETs use the SQL parser.
 use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, roles};
-use crate::types::Cell;
+use crate::types::{Cell, Column, Kind};
+use crate::variables::{DEFAULT_IDLE_TIMEOUT, idle_timeout_name};
 use sqlparser::{
-    ast::{Expr, Statement},
+    ast::{Expr, ShowStatementFilter, Statement, Value},
     dialect::MySqlDialect,
     tokenizer::{Token, Tokenizer, Whitespace},
 };
@@ -69,6 +70,142 @@ fn set_transaction(tokens: &[Token]) -> Result<()> {
     Ok(())
 }
 
+fn timeout_target(token: Option<&Token>) -> Option<&'static str> {
+    let Token::Word(name) = token? else {
+        return None;
+    };
+    if name.quote_style.is_some() {
+        return None;
+    }
+    idle_timeout_name(name.value.strip_prefix("@@").unwrap_or(&name.value))
+}
+
+fn assignment_scope(tokens: &[Token]) -> Option<(usize, bool)> {
+    if !word(tokens.first(), "set") {
+        return None;
+    }
+    let scope = tokens.get(1);
+    if word(scope, "global") || word(scope, "session") || word(scope, "local") {
+        Some((2, word(scope, "global")))
+    } else if word(scope, "@@global")
+        || word(scope, "@@session")
+        || (word(scope, "@@local") && timeout_target(tokens.get(3)).is_some())
+    {
+        (tokens.get(2) == Some(&Token::Period)).then(|| (3, word(scope, "@@global")))
+    } else {
+        Some((1, false))
+    }
+}
+
+pub(super) fn is_timeout_assignment(sql: &str) -> bool {
+    let Ok(mut tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+        return false;
+    };
+    tokens.retain(|t| !matches!(t, Token::Whitespace(_)));
+    assignment_scope(&tokens).is_some_and(|(index, _)| {
+        timeout_target(tokens.get(index)).is_some() && tokens.get(index + 1) == Some(&Token::Eq)
+    })
+}
+
+fn show_idle_timeout(session: &Session, sql: &str, prepare: bool) -> Result<Option<Reply>> {
+    let Ok(Statement::ShowVariables {
+        filter: Some(ShowStatementFilter::Like(pattern)),
+        global,
+        ..
+    }) = crate::sql::parse(sql)
+    else {
+        return Ok(None);
+    };
+    let Some(name) = idle_timeout_name(&pattern) else {
+        return Ok(None);
+    };
+    let value = if global {
+        DEFAULT_IDLE_TIMEOUT
+    } else if name == "wait_timeout" {
+        session.wait_timeout
+    } else {
+        session.interactive_timeout
+    };
+    let columns = ["Variable_name", "Value"]
+        .map(|name| {
+            let mut column = Column::new(name.into(), &Kind::Text);
+            column.kind = "show_variable".into();
+            column
+        })
+        .into();
+    Ok(Some(Reply {
+        columns,
+        rows: if prepare {
+            Vec::new()
+        } else {
+            vec![vec![Cell::Text(name.into()), Cell::Text(value.to_string())]]
+        },
+        in_transaction: session.transaction.is_some(),
+        ..Reply::default()
+    }))
+}
+
+fn set_idle_timeout(session: &mut Session, name: &str, sql: &str) -> Result<Reply> {
+    let Statement::SetVariable { value, .. } = crate::sql::parse(sql)? else {
+        return Err(Error::unsupported("invalid idle timeout assignment"));
+    };
+    let [expression] = value.as_slice() else {
+        return Err(Error::unsupported("idle timeout requires one assignment"));
+    };
+    let wait = name == "wait_timeout";
+    let max = if wait { 2_147_483 } else { 31_536_000 };
+    let value = if matches!(expression, Expr::Identifier(name) if name.quote_style.is_none() && name.value.eq_ignore_ascii_case("DEFAULT"))
+        || matches!(expression, Expr::Value(Value::Boolean(true)))
+    {
+        DEFAULT_IDLE_TIMEOUT
+    } else {
+        let conversion_error = || {
+            Error::new(
+                20101,
+                "HY000",
+                "internal error: convert to the system variable int type failed",
+            )
+        };
+        // SQL fixed-point literals arrive as DECIMAL in MO. The shared scalar
+        // evaluator represents untyped numeric literals with a decimal point as DOUBLE.
+        if matches!(crate::bind::unparenthesized(expression), Expr::Value(Value::Number(text, _)) if text.contains('.') && !text.contains(['e', 'E']))
+        {
+            return Err(conversion_error());
+        }
+        let value =
+            super::session_prepare::evaluate(session, expression, &session.user_variables)?.value;
+        let value = match value {
+            Cell::Int(value) => u64::try_from(value).ok(),
+            Cell::UInt(value) => Some(value),
+            Cell::Float(value) if (1.0..=max as f64).contains(&value) && value.fract() == 0.0 => {
+                Some(value as u64)
+            }
+            Cell::Text(value) => value.parse().ok(),
+            _ => None,
+        };
+        value
+            .filter(|value| (1..=max).contains(value))
+            .ok_or_else(conversion_error)?
+    };
+    if value > DEFAULT_IDLE_TIMEOUT {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!("invalid input: {name} must be <= {DEFAULT_IDLE_TIMEOUT}"),
+        ));
+    }
+    if wait {
+        session.wait_timeout = value;
+    } else {
+        session.interactive_timeout = value;
+    }
+    Ok(Reply {
+        wait_timeout: if wait { value } else { 0 },
+        in_transaction: session.transaction.is_some(),
+        ..Reply::default()
+    })
+}
+
 pub(super) fn execute(
     session: &mut Session,
     sql: &str,
@@ -76,6 +213,12 @@ pub(super) fn execute(
     prepare: bool,
 ) -> Result<Option<Reply>> {
     let leading = sql.trim_start();
+    if leading
+        .get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case("show"))
+    {
+        return show_idle_timeout(session, sql, prepare);
+    }
     if !leading
         .get(..3)
         .is_some_and(|s| s.eq_ignore_ascii_case("set"))
@@ -106,24 +249,23 @@ pub(super) fn execute(
     if tokens.last() == Some(&Token::SemiColon) {
         tokens.pop();
     }
-    if !word(tokens.first(), "set") {
+    let Some((index, global)) = assignment_scope(&tokens) else {
         return Ok(None);
-    }
-    let mut index = 1;
-    let mut global = false;
-    if word(tokens.get(index), "global")
-        || word(tokens.get(index), "session")
-        || word(tokens.get(index), "local")
-    {
-        global = word(tokens.get(index), "global");
-        index += 1;
-    } else if word(tokens.get(index), "@@global") || word(tokens.get(index), "@@session") {
-        global = word(tokens.get(index), "@@global");
-        index += 1;
-        if tokens.get(index) != Some(&Token::Period) {
-            return Ok(None);
+    };
+    if let Some(name) = timeout_target(tokens.get(index)) {
+        if prepare {
+            return Err(Error::new(
+                1064,
+                "HY000",
+                "SQL parser error: cannot prepare SET statement",
+            ));
         }
-        index += 1;
+        if global || !params.is_empty() || tokens.get(index + 1) != Some(&Token::Eq) {
+            return Err(Error::unsupported(
+                "idle timeout assignment options are not implemented",
+            ));
+        }
+        return set_idle_timeout(session, name, sql).map(Some);
     }
     if word(tokens.get(index), "names") {
         if !params.is_empty() {

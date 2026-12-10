@@ -189,6 +189,7 @@ fn resolve_flush(
                 View::Write(tx, _, _) => View::Write(tx, tenant, None),
             };
             target.check_tenant()?;
+            let _access = target.column_access();
             target.schema(&name).map(|_| ())
         }
     }

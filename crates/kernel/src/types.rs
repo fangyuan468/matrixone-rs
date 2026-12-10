@@ -493,6 +493,9 @@ pub struct Reply {
     pub in_transaction: bool,
     pub autocommit: bool,
     pub parameters: usize,
+    /// A successful SET changed the connection's idle deadline (in seconds).
+    #[serde(skip_serializing_if = "skip_zero")]
+    pub wait_timeout: u64,
     /// Nonzero means this native frame is not the end of the statement result.
     #[serde(skip_serializing_if = "skip_zero")]
     pub cursor: u64,

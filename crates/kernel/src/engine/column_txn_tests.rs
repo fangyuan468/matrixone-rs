@@ -8538,6 +8538,122 @@ fn snapshot_v2_column_scopes_freeze_and_reopen() {
 }
 
 #[test]
+fn snapshot_v2_preserves_sql_index_definitions_across_ddl() {
+    let path = std::env::temp_dir().join(format!("mors-snapshot-index-ddl-{}", std::process::id()));
+    let indexes = |session: &mut Session, snapshot| {
+        session
+            .with_view(|view| {
+                let member =
+                    crate::snapshots::v2::lookup_relation(&view, 0, snapshot, "default.t")?
+                        .expect("expected a V2 snapshot");
+                Ok(member
+                    .schema
+                    .indexes
+                    .into_iter()
+                    .map(|index| index.name)
+                    .collect::<Vec<_>>())
+            })
+            .unwrap()
+    };
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+        session
+            .execute_local(
+                "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','",
+                Box::new(std::io::Cursor::new(b"1,10\n2,20\n")),
+            )
+            .unwrap();
+        {
+            let tx = engine.db.begin_read().unwrap();
+            let view = View::Read(&tx, 0, None);
+            let _access = view.column_access();
+            let table = view.schema("default.t").unwrap();
+            let cat = crate::storage::column_catalog::catalog_snapshot(&tx, 0, table.id.unwrap())
+                .unwrap();
+            assert_eq!(cat.block_indexed_count, 1);
+        }
+        for statement in [
+            "INSERT INTO t VALUES(3,30)",
+            "CREATE INDEX original ON t(v)",
+            "CREATE SNAPSHOT original_snap FOR TABLE default t",
+            "ALTER TABLE t ADD UNIQUE KEY added(v)",
+            "CREATE SNAPSHOT added_snap FOR TABLE default t",
+            "BEGIN",
+            "DROP INDEX original ON t",
+            "UPDATE t SET v=21 WHERE id=2",
+            "DELETE FROM t WHERE id=1",
+            "CREATE SNAPSHOT staged FOR TABLE default t",
+        ] {
+            sql(&mut session, statement);
+        }
+        assert_eq!(indexes(&mut session, "staged"), ["added"]);
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT v FROM t{snapshot='staged'} ORDER BY id"
+            )
+            .rows,
+            vec![vec![Cell::Int(21)], vec![Cell::Int(30)]],
+        );
+        sql(&mut session, "DROP INDEX added ON t");
+        sql(&mut session, "CREATE SNAPSHOT rolled FOR TABLE default t");
+        assert!(indexes(&mut session, "rolled").is_empty());
+        sql(&mut session, "ROLLBACK");
+        assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 2);
+        assert_eq!(sql(&mut session, "SHOW INDEX FROM t").rows.len(), 3);
+        for statement in [
+            "BEGIN",
+            "DROP INDEX original ON t",
+            "UPDATE t SET v=22 WHERE id=2",
+            "CREATE SNAPSHOT updated FOR TABLE default t",
+            "DROP INDEX added ON t",
+            "CREATE SNAPSHOT dropped FOR TABLE default t",
+            "COMMIT",
+        ] {
+            sql(&mut session, statement);
+        }
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(indexes(&mut session, "original_snap"), ["original"]);
+        assert_eq!(indexes(&mut session, "added_snap"), ["added", "original"]);
+        assert_eq!(indexes(&mut session, "updated"), ["added"]);
+        assert!(indexes(&mut session, "dropped").is_empty());
+        for (snapshot, value) in [
+            ("original_snap", 20),
+            ("added_snap", 20),
+            ("updated", 22),
+            ("dropped", 22),
+        ] {
+            assert_eq!(
+                sql(
+                    &mut session,
+                    &format!("SELECT v FROM t{{snapshot='{snapshot}'}} WHERE id=2")
+                )
+                .rows,
+                vec![vec![Cell::Int(value)]],
+            );
+        }
+        sql(&mut session, "RESTORE TABLE default.t{snapshot='updated'}");
+        let indexes = sql(&mut session, "SHOW INDEX FROM t");
+        assert_eq!(indexes.rows.len(), 2);
+        assert_eq!(indexes.rows[0][2], Cell::Text("added".into()));
+        assert_eq!(
+            session
+                .execute("INSERT INTO t VALUES(4,22)", &[], false)
+                .unwrap_err()
+                .code,
+            1062,
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn snapshot_v2_private_new_table_and_rollback() {
     let path = std::env::temp_dir().join(format!("mors-snapshot-new-{}", std::process::id()));
     {

@@ -4321,7 +4321,7 @@ pub(crate) fn row_key(table: &str, key: i64) -> String {
     format!("{table}/{:016x}", (key as u64) ^ (1 << 63))
 }
 
-fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
+pub(crate) fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
     match value {
         Cell::Int(id) => Ok(*id),
         Cell::UInt(id) if field.kind == Kind::Uint64 => Ok((id ^ (1 << 63)) as i64),
@@ -4386,8 +4386,7 @@ fn encoded_primary_row_key<'a>(
     Ok(format!("{table}/{encoded}"))
 }
 
-// Index IDs are scoped to a table; no-key column tables reject secondary
-// indexes and reserve this identity solely for their synthetic RowId key.
+// Reserve this identity solely for the synthetic RowId key in tables without an explicit primary key.
 pub(crate) fn column_primary_index(schema: &Schema) -> Result<u64> {
     schema
         .primary_id

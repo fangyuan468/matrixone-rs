@@ -27,6 +27,9 @@ func Info() (BuildInfo, error) {
 	if v>>16 != 15 {
 		return BuildInfo{}, fmt.Errorf("unsupported kernel ABI major: %d", v>>16)
 	}
+	if v&0xffff < 1 {
+		return BuildInfo{}, fmt.Errorf("unsupported kernel ABI minor: %d (requires 15.1)", v&0xffff)
+	}
 	return BuildInfo{Version: C.GoString(C.mors_kernel_version()), ABIMajor: v >> 16,
 		ABIMinor: v & 0xffff, FeatureBits: uint64(C.mors_feature_bits()), Stage: "local-alpha"}, nil
 }

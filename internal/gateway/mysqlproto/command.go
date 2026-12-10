@@ -2,8 +2,10 @@ package server
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
@@ -45,6 +47,11 @@ type ReplicationHandler interface {
 // HandleCommand is handling commands received by the server
 // https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_command_phase.html
 func (c *Conn) HandleCommand() error {
+	return c.HandleCommandWithDeadlines(0)
+}
+
+// HandleCommandWithDeadlines separates the caller's packet deadline from SQL execution and response transfer.
+func (c *Conn) HandleCommandWithDeadlines(writeTimeout time.Duration) error {
 	if c.Conn == nil {
 		return fmt.Errorf("connection closed")
 	}
@@ -56,7 +63,17 @@ func (c *Conn) HandleCommand() error {
 		return err
 	}
 
+	if writeTimeout > 0 {
+		if err := c.SetDeadline(time.Time{}); err != nil {
+			return err
+		}
+	}
 	v := c.dispatch(data)
+	if c.Conn != nil && !c.Closed() && writeTimeout > 0 {
+		if err := c.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+			return err
+		}
+	}
 
 	err = c.WriteValue(v)
 
@@ -142,11 +159,11 @@ func (c *Conn) dispatch(data []byte) any {
 		}
 		return r
 	case mysql.COM_SET_OPTION:
-		if err := c.h.HandleOtherCommand(cmd, data); err != nil {
-			return err
+		// MatrixOne acknowledges every option and only changes the flag for OFF.
+		if len(data) >= 2 && binary.LittleEndian.Uint16(data) == 1 {
+			c.UnsetCapability(mysql.CLIENT_MULTI_STATEMENTS)
 		}
-
-		return eofResponse{}
+		return nil
 	case mysql.COM_REGISTER_SLAVE:
 		if h, ok := c.h.(ReplicationHandler); ok {
 			return h.HandleRegisterSlave(data)

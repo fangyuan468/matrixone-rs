@@ -682,7 +682,7 @@ fn alter_drop_foreign_key_name(operation: &AlterTableOperation) -> Option<&Ident
     }
 }
 
-fn with_update_ahead(parser: &mut Parser) -> bool {
+fn with_write_ahead(parser: &mut Parser) -> bool {
     if !matches!(parser.peek_token().token, Token::Word(ref word)
         if word.keyword == Keyword::WITH && word.quote_style.is_none())
     {
@@ -694,7 +694,9 @@ fn with_update_ahead(parser: &mut Parser) -> bool {
             Token::LParen => depth += 1,
             Token::RParen => depth = depth.saturating_sub(1),
             Token::Word(ref word)
-                if depth == 0 && word.keyword == Keyword::UPDATE && word.quote_style.is_none() =>
+                if depth == 0
+                    && matches!(word.keyword, Keyword::UPDATE | Keyword::DELETE)
+                    && word.quote_style.is_none() =>
             {
                 return true;
             }
@@ -715,12 +717,18 @@ fn with_update_ahead(parser: &mut Parser) -> bool {
     false
 }
 
-fn parse_mo_with_update(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
+fn parse_mo_with_write(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
     let with_token = parser.expect_keyword(Keyword::WITH)?;
     let recursive = parser.parse_keyword(Keyword::RECURSIVE);
     let cte_tables = parser.parse_comma_separated(Parser::parse_cte)?;
-    let update = parse_mo_update_statement(parser)?;
-    let mut query = bare_query(SetExpr::Update(update));
+    let write = if parser.parse_keyword(Keyword::DELETE) {
+        parser.parse_delete()?
+    } else {
+        parse_mo_update_statement(parser)?
+    };
+    // sqlparser uses this statement-valued body for WITH UPDATE; it is
+    // unwrapped before classification for both write statements.
+    let mut query = bare_query(SetExpr::Update(write));
     query.with = Some(With {
         with_token: with_token.into(),
         recursive,
@@ -941,6 +949,68 @@ impl VisitorMut for ExpandCtes<'_> {
     }
 }
 
+// MO detects a recursive member in the right SELECT of UNION ALL when
+// binding the CTE. An unused declaration is checked before FOR UPDATE is set.
+fn binds_direct_recursive_cte(body: &SetExpr, with: &With) -> bool {
+    fn references(select: &Select, name: &str) -> usize {
+        fn count(source: &TableFactor, name: &str) -> usize {
+            match source {
+                TableFactor::Table {
+                    name: source,
+                    args: None,
+                    ..
+                } if matches!(source.0.as_slice(), [source] if crate::schema::name_eq(&source.value, name)) => {
+                    1
+                }
+                TableFactor::NestedJoin {
+                    table_with_joins, ..
+                } => count_join(table_with_joins, name),
+                _ => 0,
+            }
+        }
+        fn count_join(source: &TableWithJoins, name: &str) -> usize {
+            count(&source.relation, name)
+                + source
+                    .joins
+                    .iter()
+                    .map(|join| count(&join.relation, name))
+                    .sum::<usize>()
+        }
+        select
+            .from
+            .iter()
+            .map(|source| count_join(source, name))
+            .sum()
+    }
+    let SetExpr::Select(root) = body else {
+        return false;
+    };
+    let [cte] = with.cte_tables.as_slice() else {
+        return false;
+    };
+    let name = &cte.alias.name.value;
+    if cte.query.with.is_some() || cte.query.order_by.is_some() || references(root, name) == 0 {
+        return false;
+    }
+    let SetExpr::SetOperation {
+        op: SetOperator::Union,
+        set_quantifier: SetQuantifier::All,
+        left,
+        right,
+    } = cte.query.body.as_ref()
+    else {
+        return false;
+    };
+    matches!(left.as_ref(), SetExpr::Select(anchor) if references(anchor, name) == 0)
+        && matches!(right.as_ref(), SetExpr::Select(member)
+            if matches!(member.from.as_slice(), [source]
+                if matches!(source.relation, TableFactor::Table { args: None, .. })
+                    && source.joins.iter().all(|join|
+                        matches!(join.join_operator, JoinOperator::Inner(_) | JoinOperator::CrossJoin)
+                            && matches!(join.relation, TableFactor::Table { args: None, .. })))
+                && references(member, name) == 1)
+}
+
 fn lower_nonrecursive_with(
     statement: &mut Statement,
     checks: Option<&mut Vec<(Query, TableAlias)>>,
@@ -971,17 +1041,19 @@ fn lower_nonrecursive_with_capture(
     let Statement::Query(query) = statement else {
         return Ok(());
     };
-    let update = matches!(query.body.as_ref(), SetExpr::Update(_));
+    let write = matches!(query.body.as_ref(), SetExpr::Update(_));
+    let delete = matches!(query.body.as_ref(), SetExpr::Update(Statement::Delete(_)));
+    let verb = if delete { "DELETE" } else { "UPDATE" };
     let Some(with) = query.with.clone() else {
-        return if update {
-            Err(Error::unsupported(
-                "UPDATE query wrapper is not implemented",
-            ))
+        return if write {
+            Err(Error::unsupported(format!(
+                "{verb} query wrapper is not implemented"
+            )))
         } else {
             Ok(())
         };
     };
-    if update
+    if write
         && (query.order_by.is_some()
             || query.limit.is_some()
             || !query.limit_by.is_empty()
@@ -992,18 +1064,29 @@ fn lower_nonrecursive_with_capture(
             || query.settings.is_some()
             || query.format_clause.is_some())
     {
-        return Err(Error::unsupported("WITH UPDATE clause is not implemented"));
+        return Err(Error::unsupported(format!(
+            "WITH {verb} clause is not implemented"
+        )));
     }
     if with.recursive {
-        return Err(Error::unsupported(if update {
-            "recursive CTE UPDATE is not implemented"
+        if !write
+            && matches!(select_for_update(query), Ok(true))
+            && binds_direct_recursive_cte(&query.body, &with)
+        {
+            return Err(Error::new(
+                20105,
+                "HY000",
+                "not supported: SELECT ... FOR UPDATE on a recursive CTE",
+            ));
+        }
+        return Err(Error::unsupported(if write {
+            format!("recursive CTE {verb} is not implemented")
         } else {
-            "recursive CTE is not implemented"
+            "recursive CTE is not implemented".into()
         }));
     }
 
-    let capture =
-        captured.is_some() && !update && matches!(query.body.as_ref(), SetExpr::Select(_));
+    let capture = captured.is_some() && !write && matches!(query.body.as_ref(), SetExpr::Select(_));
     let mut original_root = capture.then(|| query.as_ref().clone());
     if let Some(root) = &mut original_root {
         root.with = None;
@@ -1060,17 +1143,16 @@ fn lower_nonrecursive_with_capture(
         );
     }
 
-    if update {
-        let SetExpr::Update(update) = query.body.as_ref() else {
+    if write {
+        let SetExpr::Update(dml) = query.body.as_ref() else {
             unreachable!()
         };
-        let mut update = update.clone();
-        if let ControlFlow::Break(error) =
-            VisitMut::visit(&mut update, &mut ExpandCtes::new(&sources))
+        let mut dml = dml.clone();
+        if let ControlFlow::Break(error) = VisitMut::visit(&mut dml, &mut ExpandCtes::new(&sources))
         {
             return Err(error);
         }
-        *statement = update;
+        *statement = dml;
     } else {
         query.with = None;
         let mut expand = ExpandCtes::new(&sources);
@@ -1541,8 +1623,8 @@ impl Dialect for MoDialect {
         if mysql_insert_set_ahead(parser) {
             return Some(parse_mysql_insert_set(parser));
         }
-        if with_update_ahead(parser) {
-            return Some(parse_mo_with_update(parser));
+        if with_write_ahead(parser) {
+            return Some(parse_mo_with_write(parser));
         }
         if alter_table_custom_operation_ahead(parser) {
             return Some(parse_mo_alter_table(parser));
@@ -3897,6 +3979,15 @@ pub(crate) fn projected_update(command: &Command) -> bool {
     )
 }
 
+pub(crate) fn projected_delete(delete: &Delete) -> bool {
+    !delete.tables.is_empty() || delete.using.is_some()
+}
+
+pub(crate) fn projected_write(command: &Command) -> bool {
+    projected_update(command)
+        || matches!(command, Command::Delete(delete, _) if projected_delete(delete))
+}
+
 pub(crate) fn update_query_table(
     table: &TableWithJoins,
     from: Option<&TableWithJoins>,
@@ -4904,6 +4995,14 @@ fn compile_with_legacy_strings(
         return Err(Error::unsupported(
             "bare ORDER BY parameters in DISTINCT queries are not implemented",
         ));
+    }
+    if let Statement::Delete(delete) = &mut statement {
+        for order in &mut delete.order_by {
+            if matches!(order.expr, Expr::Value(Value::Placeholder(_))) {
+                // A bound integer parameter is a constant, not a column ordinal.
+                order.expr = Expr::Nested(Box::new(order.expr.clone()));
+            }
+        }
     }
     let mut shape = statement.clone();
     let mut shape_bind = Bind {
@@ -6210,16 +6309,51 @@ fn classify_with_index_options(
             let FromTable::WithFromKeyword(tables) = &delete.from else {
                 return Err(Error::unsupported("DELETE requires FROM"));
             };
-            if tables.len() != 1 {
-                return Err(Error::unsupported("multi-table DELETE is not implemented"));
+            if projected_delete(delete) {
+                if delete.returning.is_some()
+                    || !delete.order_by.is_empty()
+                    || delete.limit.is_some()
+                {
+                    return Err(Error::unsupported(
+                        "multi-table DELETE with RETURNING, ORDER BY or LIMIT is not implemented",
+                    ));
+                }
+                if let Some(sources) = &delete.using {
+                    if !delete.tables.is_empty() || tables.len() > MAX_JOIN_SOURCES {
+                        return Err(Error::unsupported("invalid DELETE USING target list"));
+                    }
+                    for table in tables {
+                        relation(table)?;
+                        if !matches!(&table.relation, TableFactor::Table { alias: None, with_hints, .. } if with_hints.is_empty())
+                        {
+                            return Err(Error::unsupported(
+                                "DELETE USING targets require plain table names",
+                            ));
+                        }
+                    }
+                    validate_from(sources, check_shape)?;
+                } else {
+                    validate_from(tables, check_shape)?;
+                }
+                return Ok(Command::Delete(delete.clone(), count));
             }
-            relation(&tables[0])?;
+            let [table] = tables.as_slice() else {
+                return Err(Error::unsupported(
+                    "multi-table DELETE requires explicit targets and sources",
+                ));
+            };
+            relation(table)?;
             supported(
                 &statement,
                 format!(
-                    "DELETE FROM {}{}{}",
-                    tables[0],
+                    "DELETE FROM {}{}{}{}",
+                    table,
                     where_clause(&delete.selection),
+                    if delete.order_by.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ORDER BY {}", join(&delete.order_by))
+                    },
                     delete
                         .limit
                         .as_ref()

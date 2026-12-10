@@ -2504,6 +2504,8 @@ pub(crate) fn eval(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
+    // Parentheses preserve the evaluation context and need no evaluator frame.
+    let expr = crate::bind::unparenthesized(expr);
     let cache = context
         .evaluation_cache
         .filter(|_| !matches!(expr, Expr::Value(_)) && crate::scalar_math::constant(expr));
@@ -2600,7 +2602,7 @@ fn eval_uncached(
 ) -> Result<Cell> {
     // MATCH in a boolean filter denotes membership, including zero scores.
     // Scalar operators must instead evaluate their operands as scores.
-    let boolean_position = matches!(expr, Expr::MatchAgainst { .. } | Expr::Nested(_))
+    let boolean_position = matches!(expr, Expr::MatchAgainst { .. })
         || matches!(
             expr,
             Expr::UnaryOp {
@@ -2711,7 +2713,6 @@ fn eval_uncached(
                 }
             }
         }
-        Expr::Nested(e) => recurse(e),
         Expr::Collate { expr, collation } => {
             crate::schema::validate_collation(collation)?;
             if !crate::bind::validate_expr_in(expr, schema, context)?.is_text() {
@@ -4100,6 +4101,8 @@ mod compact_filter_tests {
             sql_mode: "",
             character_set_results: "utf8mb4",
             auto_increment_offset: 1,
+            wait_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
+            interactive_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             lock_wait_timeout: 1,
             privilege_cache_enabled: false,
             privilege_cache_global: false,
@@ -4132,6 +4135,7 @@ mod compact_filter_tests {
             validate_in_range_constants,
             spill_budget: None,
             join_reorder_forbidden: false,
+            lock_trace: None,
         };
         for op in [
             BinaryOperator::Eq,

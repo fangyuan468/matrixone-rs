@@ -11,7 +11,11 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 15.0: one mors_call response stays at most 8 MiB. A statement result
+/* ABI 15.1: trusted session open accepts optional interactive and returns
+ * wait_timeout in seconds. A successful SET wait_timeout returns the new
+ * value in the execute reply. The show_variable column kind uses text cells.
+ * New gateways require ABI 15.1 or later; older gateways lack this kind.
+ * ABI 15.0: one mors_call response stays at most 8 MiB. A statement result
  * that does not fit returns cursor=1 and the unsent rows; fetch with the same
  * session handle reads the next frame. Old 14.x gateways ignore cursor and
  * would return a partial result, so they must not be mixed.

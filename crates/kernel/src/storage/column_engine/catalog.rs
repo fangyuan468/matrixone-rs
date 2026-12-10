@@ -696,20 +696,21 @@ impl SchemaVersion {
                 return Err(invalid("invalid or duplicate stable column identity"));
             }
         }
-        let mut index_ids = BTreeSet::new();
-        for index in &self.indexes {
-            let id = index
-                .id
-                .ok_or_else(|| invalid("index missing persistent ID"))?;
-            if id == 0
-                || !index_ids.insert(id)
-                || index.columns.iter().any(|&pos| pos >= self.columns.len())
-            {
-                return Err(invalid("invalid index definition"));
-            }
-        }
-        Ok(())
+        validate_index_definitions(&self.indexes, self.columns.len())
     }
+}
+
+fn validate_index_definitions(indexes: &[Index], columns: usize) -> Result<()> {
+    let mut ids = BTreeSet::new();
+    for index in indexes {
+        let id = index
+            .id
+            .ok_or_else(|| invalid("index missing persistent ID"))?;
+        if id == 0 || !ids.insert(id) || index.columns.iter().any(|&pos| pos >= columns) {
+            return Err(invalid("invalid index definition"));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2026,12 +2027,12 @@ pub(crate) fn validate_frozen_sql_schema(
     let fields: Vec<_> = schema.columns.iter().map(|column| &column.field).collect();
     if serde_json::to_vec(&fields).map_err(|e| invalid(e.to_string()))?
         != serde_json::to_vec(&sql.fields).map_err(|e| invalid(e.to_string()))?
-        || serde_json::to_vec(&schema.indexes).map_err(|e| invalid(e.to_string()))?
-            != serde_json::to_vec(&sql.indexes).map_err(|e| invalid(e.to_string()))?
     {
-        return Err(invalid("frozen SQL and column schemas differ"));
+        return Err(invalid("frozen SQL and column fields differ"));
     }
-    Ok(())
+    // The pinned generation describes row storage. The digested SQL member
+    // owns the index definitions that restore uses to rebuild index entries.
+    validate_index_definitions(&sql.indexes, fields.len())
 }
 
 fn catalog_snapshot_at_checked<'a>(

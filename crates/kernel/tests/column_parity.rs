@@ -165,17 +165,11 @@ fn service_column_ddl_reports_the_actual_limitation() {
     ] {
         sql(&mut session, statement);
     }
-    for (statement, reason) in [
-        (
-            "CREATE TABLE bad_ai(id INT PRIMARY KEY, a INT AUTO_INCREMENT)",
-            "auto increment outside the primary key",
-        ),
-        (
-            "CREATE TABLE ctas AS SELECT * FROM parent",
-            "CREATE TABLE AS SELECT",
-        ),
-    ] {
-        let error = session.execute(statement, &[], false).unwrap_err();
-        assert!(error.message.contains(reason), "{statement}: {error:?}");
-    }
+    let error = session
+        .execute("CREATE TABLE ctas AS SELECT * FROM parent", &[], false)
+        .unwrap_err();
+    assert!(
+        error.message.contains("CREATE TABLE AS SELECT"),
+        "{error:?}"
+    );
 }

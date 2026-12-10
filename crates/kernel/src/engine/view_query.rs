@@ -242,6 +242,9 @@ fn execute(
             let crate::sql::Command::Select(inner, 0) = command else {
                 return Err(storage("invalid stored view query"));
             };
+            if context.lock_trace.is_some() {
+                select_lock::check_query(&inner, false)?;
+            }
             if crate::query::has_subquery(&inner) || crate::sql::has_derived(&inner) {
                 crate::views::validate_dependencies(
                     &inner,
@@ -360,10 +363,15 @@ fn execute(
                 inner_reply
                     .rows
                     .into_iter()
-                    .map(|row| (String::new(), row))
-                    .collect(),
+                    .map(|row| {
+                        crate::row_identity::take_key(row, !prepare && context.lock_trace.is_some())
+                    })
+                    .collect::<Result<_>>()?,
             )
         } else if view.virtual_system_table(name)?.is_some() {
+            if context.lock_trace.is_some() {
+                return Err(crate::row_identity::unsupported());
+            }
             if prepare {
                 None
             } else {

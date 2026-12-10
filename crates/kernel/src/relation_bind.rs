@@ -377,7 +377,9 @@ pub(crate) fn validate_view_aliases(view: &Query) -> Result<()> {
 }
 
 pub(crate) fn write(mut command: Command) -> Result<Command> {
-    if matches!(&command, Command::Update(statement, ..) if crate::sql::multi_update(statement)) {
+    if matches!(&command, Command::Update(statement, ..) if crate::sql::multi_update(statement))
+        || matches!(&command, Command::Delete(delete, _) if crate::sql::projected_delete(delete))
+    {
         return Ok(command);
     }
     match &mut command {

@@ -85,7 +85,7 @@ java -version
 mvn --version
 ```
 
-**冻结一次。** 使用普通构建和独立的 `target/mo-tester`（Java 17+、Maven、Git，首次准备需要获取固定版本依赖）。`make mo-tester` 编译固定官方 tester、应用[严格元数据宽度补丁](../upstream/mo-tester-metadata.patch)并运行自检。保留这一口径；发现差异时保留原 `.result` 和比较器。
+**冻结一次。** 使用普通构建和独立的 `target/mo-tester`（Java 17+、Maven、Git，首次准备需要获取固定版本依赖）。`make mo-tester` 编译固定官方 tester，应用[严格元数据宽度补丁](../upstream/mo-tester-metadata.patch)和[内置库清理补丁](../upstream/mo-tester-builtin-cleanup.patch)，并运行两项自检。清理补丁保护测试器自动清理所用的内置库；原 SQL 脚本内的语句仍发给服务端。保留这一口径；发现差异时保留原 `.result` 和比较器。
 
 ```bash
 make mo-tester

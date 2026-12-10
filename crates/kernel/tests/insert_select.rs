@@ -128,6 +128,62 @@ fn insert_select_validates_empty_input_and_fails_atomically() {
 }
 
 #[test]
+fn insert_select_integer_key_dedup_preserves_prior_write() {
+    for fixture in [
+        Fixture::new(),
+        Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::ReadCommitted),
+    ] {
+        let mut writer = fixture.session();
+        sql(
+            &mut writer,
+            "CREATE TABLE source_ids(id BIGINT UNSIGNED, v VARCHAR(16))",
+        );
+        sql(
+            &mut writer,
+            "CREATE TABLE target_ids(id BIGINT UNSIGNED PRIMARY KEY, v VARCHAR(16))",
+        );
+        sql(
+            &mut writer,
+            "INSERT INTO source_ids VALUES(0,'zero'),(9223372036854775808,'high'),(18446744073709551615,'max'),(18446744073709551615,'duplicate')",
+        );
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, "INSERT INTO target_ids VALUES(7,'prior')");
+        let error = writer
+            .execute(
+                "INSERT INTO target_ids SELECT id,v FROM source_ids",
+                &[],
+                false,
+            )
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (1062, "23000"));
+        assert!(error.message.contains("18446744073709551615"));
+        assert_eq!(
+            sql(&mut writer, "SELECT v FROM target_ids ORDER BY id").rows,
+            [[Cell::Text("prior".into())]]
+        );
+        let reply = sql(
+            &mut writer,
+            "INSERT INTO target_ids(v,id) SELECT v,id FROM source_ids WHERE v<>'duplicate'",
+        );
+        assert_eq!(reply.affected, 3);
+        sql(&mut writer, "COMMIT");
+        assert_eq!(
+            sql(
+                &mut fixture.session(),
+                "SELECT v FROM target_ids ORDER BY id"
+            )
+            .rows,
+            [
+                [Cell::Text("zero".into())],
+                [Cell::Text("prior".into())],
+                [Cell::Text("high".into())],
+                [Cell::Text("max".into())]
+            ]
+        );
+    }
+}
+
+#[test]
 fn insert_select_rechecks_source_and_destination_privileges() {
     let fixture = Fixture::new();
     let mut admin = fixture.session();

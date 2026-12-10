@@ -1217,6 +1217,25 @@ impl<'a> BulkLoader<&'a WriteTransaction> {
         })
     }
 
+    /// A no-primary-key batch keeps input order even when it splits into blocks.
+    pub(crate) fn flush_restore_hidden_batch(
+        &mut self,
+        rows: Vec<Row>,
+        cancel: &AtomicBool,
+    ) -> Result<impl Iterator<Item = u64> + '_> {
+        if !self.primary_positions.is_empty() {
+            return Err(storage("expected a restore batch without a primary key"));
+        }
+        let first = self.staged.len();
+        self.flush_batch(rows, cancel)?;
+        Ok(self.staged[first..].iter().flat_map(|block| {
+            block
+                .cold_row_start
+                .into_iter()
+                .flat_map(|start| (0..u64::from(block.meta.rows)).map(move |offset| start + offset))
+        }))
+    }
+
     /// Stage directory updates into the SQL writer without committing it.
     /// Keep the returned guard until the single encompassing commit resolves.
     pub(crate) fn stage_restore(mut self, cancel: &AtomicBool) -> Result<StagedRestoreBlocks> {
@@ -1744,13 +1763,17 @@ mod tests {
             BulkLoader::begin_restore(&tx, 1, 2, u64::MAX, schema, BulkLoadLimits::default())
                 .unwrap();
         let row = vec![Cell::Int(10), Cell::Text("duplicate".into())];
-        assert!(
-            loader
-                .flush_batch(vec![row.clone(), row.clone()], &cancel)
-                .unwrap()
-                .is_none()
-        );
-        let first = loader.staged[0].cold_row_start.unwrap();
+        let first = loader
+            .flush_restore_hidden_batch(vec![row.clone()], &cancel)
+            .unwrap()
+            .collect::<Vec<_>>();
+        let second = loader
+            .flush_restore_hidden_batch(vec![row.clone()], &cancel)
+            .unwrap()
+            .collect::<Vec<_>>();
+        assert_eq!(first.len(), 1);
+        let first = first[0];
+        assert_eq!(second, vec![first + 1]);
         let staged = loader.stage_restore(&cancel).unwrap();
         let generation = staged.generation;
         let outcome = mvcc::Publisher::publish_restore_in(

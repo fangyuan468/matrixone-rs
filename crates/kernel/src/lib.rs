@@ -41,6 +41,7 @@ mod query;
 mod random_go;
 mod regexp;
 mod relation_bind;
+mod row_identity;
 mod scalar_math;
 mod scan_diagnostic;
 mod schema;

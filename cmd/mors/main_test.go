@@ -172,11 +172,11 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE fk_child(id INT PRIMARY KEY, v INT, FOREIGN KEY(v) REFERENCES supported(id))"); err != nil {
 		t.Fatalf("column table with foreign key: %v", err)
 	}
-	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v INT AUTO_INCREMENT)"); err == nil {
-		t.Fatal("empty symlink target opened with legacy layout")
-	}
 	_ = linkedSession.Close()
 	_ = linked.Close()
+	if report, err := kernel.Verify(actual); err != nil || !report.ColumnLayout {
+		t.Fatalf("empty symlink target layout: %+v, %v", report, err)
+	}
 	if legacy, err := kernel.Open(link); err == nil {
 		_ = legacy.Close()
 		t.Fatal("legacy engine accepted a newly initialized service store")
@@ -303,15 +303,15 @@ func TestServiceRetryWithReadOnlyParent(t *testing.T) {
 			if _, err := session.Execute(context.Background(), "CREATE TABLE fk_child(id INT PRIMARY KEY, v INT, FOREIGN KEY(v) REFERENCES t(id))"); err != nil {
 				t.Fatalf("column table with foreign key: %v", err)
 			}
-			if _, err := session.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v INT AUTO_INCREMENT)"); err == nil {
-				t.Fatal("retried new database selected legacy layout")
-			}
 		}
 		if err := session.Close(); err != nil {
 			t.Fatal(err)
 		}
 		if err := engine.Close(); err != nil {
 			t.Fatal(err)
+		}
+		if report, err := kernel.Verify(data); err != nil || !report.ColumnLayout {
+			t.Fatalf("retry %d database layout: %+v, %v", i, report, err)
 		}
 	}
 }

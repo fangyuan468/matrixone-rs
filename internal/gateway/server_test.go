@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"strings"
@@ -44,10 +45,11 @@ func startTestServerWithLimit(t *testing.T, path string, limit int, options ...d
 	config.Net, config.Addr, config.DBName = "tcp", listener.Addr().String(), "default"
 	config.Timeout = 2 * time.Second
 	config.ReadTimeout, config.WriteTimeout = 5*time.Second, 5*time.Second
-	db, err := sql.Open("mysql", config.FormatDSN())
+	connector, err := driver.NewConnector(config)
 	if err != nil {
 		t.Fatal(err)
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(4)
 	stop := func() {
 		_ = db.Close()
@@ -547,22 +549,6 @@ func TestGeneratedKeysPreparedVectorsAndSessionIsolation(t *testing.T) {
 	assertID(res, err, 102)
 }
 
-type queryDeadlineRecorder struct {
-	net.Conn
-	command []time.Time
-	write   []time.Time
-}
-
-func (c *queryDeadlineRecorder) SetDeadline(deadline time.Time) error {
-	c.command = append(c.command, deadline)
-	return nil
-}
-
-func (c *queryDeadlineRecorder) SetWriteDeadline(deadline time.Time) error {
-	c.write = append(c.write, deadline)
-	return nil
-}
-
 func TestQueryCancellationObservesClientDisconnect(t *testing.T) {
 	engine, err := kernel.Open(t.TempDir())
 	if err != nil {
@@ -623,35 +609,82 @@ func TestQueryCancellationObservesClientDisconnect(t *testing.T) {
 	}
 }
 
-func TestQuerySeparatesExecutionAndResponseDeadlines(t *testing.T) {
-	engine, err := kernel.Open(t.TempDir())
+func TestSessionIdleTimeoutClosesOnlyIdleConnection(t *testing.T) {
+	var raw net.Conn
+	db, stop := startTestServer(t, t.TempDir(), func(cfg *driver.Config) error {
+		cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+			if raw == nil {
+				raw = conn
+			}
+			return conn, err
+		}
+		return nil
+	})
+	defer stop()
+	ctx := context.Background()
+	idle, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer engine.Close()
-	session, err := engine.NewSession()
+	defer idle.Close()
+	peer, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer session.Close()
-	conn := &queryDeadlineRecorder{}
-	h := handler{
-		ctx:     context.Background(),
-		session: session,
-		bounded: &boundedConn{Conn: conn},
+	defer peer.Close()
+	for _, sql := range []string{"CREATE TABLE idle_txn (id INT)", "BEGIN", "INSERT INTO idle_txn VALUES (1)", "SET SESSION wait_timeout = 1"} {
+		if _, err := idle.ExecContext(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
 	}
-	if _, err := h.query("SELECT 1", nil, false); err != nil {
+	if raw == nil {
+		t.Fatal("expected the idle connection to use the test dialer")
+	}
+	if err := raw.SetReadDeadline(time.Now().Add(4 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if len(conn.command) != 1 || !conn.command[0].IsZero() {
-		t.Fatalf("command execution deadline was not cleared: %v", conn.command)
+	if _, err := raw.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("idle socket: want EOF, got %v", err)
 	}
-	if len(conn.write) != 1 {
-		t.Fatalf("response write deadlines: %v", conn.write)
+	var total, timeout int
+	if err := peer.QueryRowContext(ctx, "SELECT COUNT(*) FROM idle_txn").Scan(&total); err != nil || total != 0 {
+		t.Fatalf("peer: rows=%d err=%v", total, err)
 	}
-	remaining := time.Until(conn.write[0])
-	if remaining <= 25*time.Second || remaining > 30*time.Second {
-		t.Fatalf("response write deadline is not bounded: %v", remaining)
+	if err := peer.QueryRowContext(ctx, "SELECT @@wait_timeout").Scan(&timeout); err != nil || timeout != 86400 {
+		t.Fatalf("peer: timeout=%d err=%v", timeout, err)
+	}
+	if _, err := peer.ExecContext(ctx, "INSERT INTO idle_txn VALUES (2)"); err != nil {
+		t.Fatalf("expired transaction retained its writer: %v", err)
+	}
+}
+
+func TestCommandSeparatesIdleWaitFromPacketTransfer(t *testing.T) {
+	server, peer := net.Pipe()
+	defer server.Close()
+	defer peer.Close()
+	bounded := &boundedConn{Conn: server}
+	bounded.beginCommand()
+	bounded.waitingForCommand = true
+	if err := server.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		if _, err := peer.Write([]byte{1}); err != nil {
+			written <- err
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+		_, err := peer.Write([]byte{0, 0, 0, mysql.COM_PING})
+		written <- err
+	}()
+	var packet [5]byte
+	if _, err := io.ReadFull(bounded, packet[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-written; err != nil || packet != [5]byte{1, 0, 0, 0, mysql.COM_PING} {
+		t.Fatalf("packet=%v err=%v", packet, err)
 	}
 }
 

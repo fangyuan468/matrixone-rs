@@ -134,6 +134,12 @@ pub(super) fn materialize(
         )?;
         return Ok((Command::Insert(insert, 0), Some(WriteInput::Load(rows))));
     }
+    if let Command::Delete(delete, _) = &command
+        && crate::sql::projected_delete(delete)
+    {
+        let input = multi_update::materialize_delete(session, delete, view, context, prepare)?;
+        return Ok((command, Some(WriteInput::Delete(Box::new(input)))));
+    }
     if crate::sql::projected_update(&command) {
         let Command::Update(statement, limit, order_by, _) = &command else {
             unreachable!()
@@ -344,6 +350,7 @@ pub(super) fn materialize(
     }
     let mut rows = reply.rows;
     for row in &mut rows {
+        check_cancel(context.cancel)?;
         for (index, ((&column, source), value)) in
             columns.iter().zip(&schema.fields).zip(row).enumerate()
         {
@@ -354,7 +361,7 @@ pub(super) fn materialize(
                 *value = text.clone();
             } else if target.is_binary() || target.is_text() {
                 *value = crate::string_cast::convert_assignment(
-                    value.clone(),
+                    std::mem::replace(value, Cell::Null),
                     &source.kind,
                     target,
                     context.time_zone,

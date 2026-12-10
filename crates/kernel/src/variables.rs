@@ -5,6 +5,8 @@ use crate::user_variable::{UserVariable, UserVariables};
 use sqlparser::ast::{Expr, Ident, Statement, Visit, Visitor};
 use std::ops::ControlFlow;
 
+pub(crate) const DEFAULT_IDLE_TIMEOUT: u64 = 86_400;
+
 pub(crate) const DEFAULT_SQL_MODE: &str = "ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES";
 const SUPPORTED_SQL_MODES: [&str; 3] = [
     "ERROR_FOR_DIVISION_BY_ZERO",
@@ -132,7 +134,10 @@ fn variable(expr: &Expr) -> Option<(String, bool, bool)> {
         {
             let first = parts[0].value.as_str();
             let global = first.eq_ignore_ascii_case("@@global");
-            let session = first.eq_ignore_ascii_case("@@session");
+            let session = first.eq_ignore_ascii_case("@@session")
+                || (first.eq_ignore_ascii_case("@@local")
+                    && parts.len() == 2
+                    && idle_timeout_name(&parts[1].value).is_some());
             let start = if global || session { 1 } else { 0 };
             let mut names: Vec<_> = parts[start..]
                 .iter()
@@ -145,6 +150,21 @@ fn variable(expr: &Expr) -> Option<(String, bool, bool)> {
         }
         _ => return None,
     })
+}
+
+pub(crate) fn idle_timeout_name(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("wait_timeout") {
+        Some("wait_timeout")
+    } else if name.eq_ignore_ascii_case("interactive_timeout") {
+        Some("interactive_timeout")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn idle_timeout_label(expr: &Expr) -> Option<String> {
+    let (name, _, _) = variable(expr)?;
+    idle_timeout_name(&name).map(|name| format!("@@{name}"))
 }
 
 pub(crate) fn boolean_label(expr: &Expr) -> Option<String> {
@@ -265,7 +285,18 @@ pub(crate) fn read(
         }),
         "auto_increment_increment" | "lower_case_table_names" => Cell::Int(1),
         "max_allowed_packet" => Cell::Int(MAX_SQL_REQUEST as i64),
-        "interactive_timeout" | "wait_timeout" | "net_write_timeout" => Cell::Int(30),
+        "wait_timeout" | "interactive_timeout" => Cell::Int(if global {
+            DEFAULT_IDLE_TIMEOUT
+        } else {
+            context.map_or(DEFAULT_IDLE_TIMEOUT, |context| {
+                if name.eq_ignore_ascii_case("wait_timeout") {
+                    context.wait_timeout
+                } else {
+                    context.interactive_timeout
+                }
+            })
+        } as i64),
+        "net_write_timeout" => Cell::Int(30),
         "lock_wait_timeout" => Cell::Int(if global {
             DEFAULT_LOCK_WAIT_TIMEOUT as i64
         } else {

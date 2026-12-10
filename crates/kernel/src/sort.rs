@@ -136,20 +136,169 @@ fn compare_items(
     directions: &[SortDirection],
     error: &RefCell<Option<Error>>,
 ) -> Ordering {
+    compare_keys(left, right, directions, error).map_or(Ordering::Equal, |order| {
+        order.then_with(|| left.sequence.cmp(&right.sequence))
+    })
+}
+
+fn compare_keys(
+    left: &Item,
+    right: &Item,
+    directions: &[SortDirection],
+    error: &RefCell<Option<Error>>,
+) -> Option<Ordering> {
     for (index, direction) in directions.iter().enumerate() {
         match compare_sort_values(&left.keys[index], &right.keys[index], *direction) {
-            Ok(ordering) if !ordering.is_eq() => return ordering,
+            Ok(ordering) if !ordering.is_eq() => return Some(ordering),
             Err(found) => {
                 let mut slot = error.borrow_mut();
                 if slot.is_none() {
                     *slot = Some(found);
                 }
-                return Ordering::Equal;
+                return None;
             }
             _ => {}
         }
     }
-    left.sequence.cmp(&right.sequence)
+    Some(Ordering::Equal)
+}
+
+pub(crate) struct RowOrder {
+    take: usize,
+    directions: Rc<Vec<SortDirection>>,
+    error: Rc<RefCell<Option<Error>>>,
+    top: Vec<Item>,
+    external: Option<ExternalRowSort>,
+}
+
+impl RowOrder {
+    pub(crate) fn new(directions: Vec<SortDirection>, take: usize, budget: SpillBudget) -> Self {
+        let directions = Rc::new(directions);
+        let error = Rc::new(RefCell::new(None));
+        let external = (!directions.is_empty() && take == usize::MAX)
+            .then(|| ExternalRowSort::new(Rc::clone(&directions), budget, Rc::clone(&error)));
+        Self {
+            take,
+            directions,
+            error,
+            top: Vec::new(),
+            external,
+        }
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        row: Row,
+        keys: Row,
+        sequence: u64,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if let Some(sorter) = &mut self.external {
+            return sorter.push(row, keys, sequence, cancel);
+        }
+        if self.take == 0 {
+            return Ok(());
+        }
+        let cmp = |a: &Item, b: &Item| {
+            compare_keys(a, b, &self.directions, &self.error).unwrap_or(Ordering::Equal)
+        };
+        let item = Item {
+            row,
+            keys,
+            sequence,
+        };
+        if self.top.len() < self.take {
+            self.top.push(item);
+            if self.top.len() == self.take {
+                top_heap_init(&mut self.top, &cmp);
+            }
+        } else if cmp(&item, &self.top[0]).is_lt() {
+            self.top[0] = item;
+            top_heap_fix(&mut self.top, 0, &cmp);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn into_rows(mut self, cancel: &AtomicBool) -> Result<Vec<Row>> {
+        let rows = if let Some(sorter) = self.external.take() {
+            sorter.into_rows(cancel)?
+        } else {
+            let cmp = |a: &Item, b: &Item| {
+                compare_keys(a, b, &self.directions, &self.error).unwrap_or(Ordering::Equal)
+            };
+            if self.top.len() < self.take {
+                top_heap_init(&mut self.top, &cmp);
+            }
+            let mut rows = Vec::with_capacity(self.top.len());
+            while !self.top.is_empty() {
+                rows.push(top_heap_pop(&mut self.top, &cmp).row);
+            }
+            rows.reverse();
+            rows
+        };
+        if let Some(error) = self.error.borrow_mut().take() {
+            return Err(error);
+        }
+        Ok(rows)
+    }
+}
+
+// MO's bounded TOP operator uses container/heap directly. Equal sort keys do
+// not acquire a sequence-number tie-break: heap.Init/Fix/Pop determine which
+// duplicates remain and their output order. Unbounded sorting above retains
+// the existing sequence order instead of changing the full-sort contract.
+fn top_heap_init(rows: &mut [Item], cmp: &impl Fn(&Item, &Item) -> Ordering) {
+    for root in (0..rows.len() / 2).rev() {
+        top_heap_down(rows, root, rows.len(), cmp);
+    }
+}
+
+fn top_heap_fix(rows: &mut [Item], root: usize, cmp: &impl Fn(&Item, &Item) -> Ordering) {
+    if !top_heap_down(rows, root, rows.len(), cmp) {
+        let mut child = root;
+        while child > 0 {
+            let parent = (child - 1) / 2;
+            if !cmp(&rows[child], &rows[parent]).is_gt() {
+                break;
+            }
+            rows.swap(parent, child);
+            child = parent;
+        }
+    }
+}
+
+fn top_heap_pop(rows: &mut Vec<Item>, cmp: &impl Fn(&Item, &Item) -> Ordering) -> Item {
+    let remaining = rows.len() - 1;
+    rows.swap(0, remaining);
+    top_heap_down(rows, 0, remaining, cmp);
+    rows.pop().unwrap()
+}
+
+fn top_heap_down(
+    rows: &mut [Item],
+    mut root: usize,
+    len: usize,
+    cmp: &impl Fn(&Item, &Item) -> Ordering,
+) -> bool {
+    let original = root;
+    loop {
+        let left = root * 2 + 1;
+        if left >= len {
+            break;
+        }
+        let right = left + 1;
+        let child = if right < len && cmp(&rows[right], &rows[left]).is_gt() {
+            right
+        } else {
+            left
+        };
+        if !cmp(&rows[child], &rows[root]).is_gt() {
+            break;
+        }
+        rows.swap(root, child);
+        root = child;
+    }
+    root > original
 }
 
 struct Run {

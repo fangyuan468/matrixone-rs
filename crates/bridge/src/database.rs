@@ -135,12 +135,16 @@ enum Request {
         engine: u64,
         #[serde(default)]
         no_database: bool,
+        #[serde(default)]
+        interactive: bool,
     },
     TenantSessionOpen {
         engine: u64,
         tenant: u64,
         #[serde(default)]
         no_database: bool,
+        #[serde(default)]
+        interactive: bool,
     },
     AccountAdminLookup {
         engine: u64,
@@ -170,6 +174,8 @@ enum Request {
         identity: UserSessionIdentity,
         #[serde(default)]
         no_database: bool,
+        #[serde(default)]
+        interactive: bool,
     },
     SessionClose {
         handle: u64,
@@ -230,7 +236,12 @@ enum SessionIdentity {
     User(UserSessionIdentity),
 }
 
-fn open_session(handle: u64, identity: SessionIdentity, no_database: bool) -> Result<Value> {
+fn open_session(
+    handle: u64,
+    identity: SessionIdentity,
+    no_database: bool,
+    interactive: bool,
+) -> Result<Value> {
     let engine = registry()?
         .engines
         .get(&handle)
@@ -249,6 +260,7 @@ fn open_session(handle: u64, identity: SessionIdentity, no_database: bool) -> Re
     if no_database {
         session.clear_current_database();
     }
+    let wait_timeout = session.initialize_client_timeout(interactive);
     let mut registry = registry()?;
     // An engine may have closed while tenant metadata was being read.
     if !registry.engines.contains_key(&handle) {
@@ -266,7 +278,7 @@ fn open_session(handle: u64, identity: SessionIdentity, no_database: bool) -> Re
     });
     let id = registry.id()?;
     registry.sessions.insert(id, connection);
-    Ok(json!({"handle": id}))
+    Ok(json!({"handle": id, "wait_timeout": wait_timeout}))
 }
 
 #[cfg(test)]
@@ -495,17 +507,30 @@ fn invoke_value(request: Request) -> Result<Value> {
         Request::SessionOpen {
             engine,
             no_database,
-        } => open_session(engine, SessionIdentity::System, no_database),
+            interactive,
+        } => open_session(engine, SessionIdentity::System, no_database, interactive),
         Request::TenantSessionOpen {
             engine,
             tenant,
             no_database,
-        } => open_session(engine, SessionIdentity::Tenant(tenant), no_database),
+            interactive,
+        } => open_session(
+            engine,
+            SessionIdentity::Tenant(tenant),
+            no_database,
+            interactive,
+        ),
         Request::UserSessionOpen {
             engine,
             identity,
             no_database,
-        } => open_session(engine, SessionIdentity::User(identity), no_database),
+            interactive,
+        } => open_session(
+            engine,
+            SessionIdentity::User(identity),
+            no_database,
+            interactive,
+        ),
         Request::AccountAdminLookup {
             engine,
             account,
@@ -810,6 +835,7 @@ mod tests {
             invoke(Request::SessionOpen {
                 engine: u64::MAX,
                 no_database: false,
+                interactive: false,
             })
             .is_err()
         );
@@ -849,6 +875,7 @@ mod tests {
                 engine: handle,
                 tenant: 0,
                 no_database: false,
+                interactive: false,
             })
             .is_err()
         );
@@ -857,6 +884,7 @@ mod tests {
                 engine: handle,
                 tenant: 13,
                 no_database: false,
+                interactive: false,
             })
             .is_err()
         );
@@ -870,6 +898,7 @@ mod tests {
                     engine: handle,
                     tenant: 11,
                     no_database: false,
+                    interactive: false,
                 }) {
                     Ok(opened) => {
                         let session = opened["handle"].as_u64().unwrap();
@@ -912,6 +941,7 @@ mod tests {
                 engine: handle,
                 tenant: 11,
                 no_database: false,
+                interactive: false,
             })
             .is_err()
         );

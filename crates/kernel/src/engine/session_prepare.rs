@@ -71,6 +71,13 @@ pub(super) fn execute(
             // original SQL; formatting tokens would change escaped literals.
             _ => sql[offset(sql, source.span.start)?..].to_owned(),
         };
+        if super::session_vars::is_timeout_assignment(&source) {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                "invalid input: cannot prepare TCL and DCL statement",
+            ));
+        }
         let info = if let Some(info) = super::account_sql::execute(session, &source, &[], true)? {
             info
         } else {
@@ -250,6 +257,8 @@ pub(super) fn evaluate(
         sql_mode: &session.sql_mode,
         character_set_results: &session.character_set_results,
         auto_increment_offset: session.auto_increment_offset,
+        wait_timeout: session.wait_timeout,
+        interactive_timeout: session.interactive_timeout,
         lock_wait_timeout: session.lock_wait_timeout,
         privilege_cache_enabled: session.privilege_cache_enabled,
         privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
@@ -282,6 +291,7 @@ pub(super) fn evaluate(
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: None,
         join_reorder_forbidden: false,
+        lock_trace: None,
     };
     let bound = crate::bind::validate_expr_in(expression, None, context)?;
     let kind = if crate::conditional::boolean_expr(expression) {

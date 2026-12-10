@@ -991,7 +991,6 @@ fn preflight_hot_pair(
         )
         .map_err(|e| reject(invalid(e.to_string())))?
             != serde_json::to_vec(&schema.fields).map_err(|e| reject(invalid(e.to_string())))?
-        || !catalog.schema.indexes.is_empty()
     {
         return Err(reject(invalid("column and SQL schema differ")));
     }

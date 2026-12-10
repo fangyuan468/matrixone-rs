@@ -358,17 +358,12 @@ func (c *Conn) writeBinlogEvents(s *replication.BinlogStreamer) error {
 	}
 }
 
-type (
-	noResponse  struct{}
-	eofResponse struct{}
-)
+type noResponse struct{}
 
 func (c *Conn) WriteValue(value any) error {
 	switch v := value.(type) {
 	case noResponse:
 		return nil
-	case eofResponse:
-		return c.writeEOF()
 	case error:
 		return c.writeError(v)
 	case nil:

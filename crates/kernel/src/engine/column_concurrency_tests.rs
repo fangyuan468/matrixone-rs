@@ -1462,6 +1462,10 @@ fn admission_retains_unsafe_boundaries() {
         &mut s,
         "CREATE TABLE t(id INT PRIMARY KEY AUTO_INCREMENT, v INT, INDEX i(v))",
     );
+    sql(
+        &mut s,
+        "CREATE TABLE extra(id INT PRIMARY KEY, a INT AUTO_INCREMENT, UNIQUE KEY ua(a))",
+    );
     let admitted = |text: &str| {
         let command = crate::sql::compile(text, &[], false).unwrap();
         row_lock_sql::candidate(&s, &command)
@@ -1475,6 +1479,8 @@ fn admission_retains_unsafe_boundaries() {
     assert!(!admitted("UPDATE t SET id=2 WHERE id=1"));
     assert!(!admitted("UPDATE t SET v=2 WHERE id>1"));
     assert!(!admitted("DELETE FROM t WHERE v=1"));
+    assert!(!admitted("INSERT INTO extra VALUES(1,0)"));
+    assert!(!admitted("UPDATE extra SET a=10 WHERE id=1"));
     sql(
         &mut s,
         "CREATE TABLE point_update(id INT NOT NULL PRIMARY KEY, k INT DEFAULT 0, c CHAR(120), pad CHAR(60))",

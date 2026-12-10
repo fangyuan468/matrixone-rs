@@ -297,6 +297,7 @@ fn non_admin_writes_are_protected_but_reads_and_admin_probes_continue() {
         "UPDATE protected.t SET a = a WHERE 1 = 0",
         "DELETE FROM protected.t WHERE a = 1",
         "DELETE FROM protected.t WHERE 1 = 0",
+        "DELETE p FROM protected.t p JOIN ordinary.t o ON o.a=p.a WHERE 1 = 0",
         "CREATE VIEW protected.v AS SELECT a FROM protected.t",
         "DROP VIEW protected.v",
         "TRUNCATE TABLE protected.t",

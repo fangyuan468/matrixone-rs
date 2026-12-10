@@ -1801,6 +1801,8 @@ mod differential_tests {
             sql_mode: "",
             character_set_results: "utf8mb4",
             auto_increment_offset: 1,
+            wait_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
+            interactive_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             lock_wait_timeout: 1,
             privilege_cache_enabled: false,
             privilege_cache_global: false,
@@ -1833,6 +1835,7 @@ mod differential_tests {
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: None,
             join_reorder_forbidden: false,
+            lock_trace: None,
         };
         let budget = Budget::new(1_000_000);
         let kinds = vec![

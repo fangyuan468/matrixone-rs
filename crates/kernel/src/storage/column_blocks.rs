@@ -357,15 +357,22 @@ pub(crate) fn seal_generation<T: std::ops::DerefMut<Target = crate::rocks::Write
 }
 
 pub(crate) fn dense_prefixes(changes: &[(String, Option<Vec<u8>>)]) -> Option<BTreeSet<String>> {
-    if changes.len() < 64 {
+    dense_key_prefixes(changes.len(), changes.iter().map(|(key, _)| key))
+}
+
+pub(crate) fn dense_key_prefixes(
+    count: usize,
+    keys: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Option<BTreeSet<String>> {
+    if count < 64 {
         return None;
     }
     let mut prefixes = BTreeSet::new();
-    for (key, _) in changes {
-        let prefix = bucket(key)?;
+    for key in keys {
+        let prefix = bucket(key.as_ref())?;
         if !prefixes.contains(prefix) {
             prefixes.insert(prefix.to_owned());
-            if prefixes.len() > changes.len() / 16 {
+            if prefixes.len() > count / 16 {
                 return None;
             }
         }

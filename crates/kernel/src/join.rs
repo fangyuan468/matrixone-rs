@@ -1890,7 +1890,11 @@ fn scan_with(
     input: &Input<'_>,
     projection: Option<&[bool]>,
     cancel: &AtomicBool,
-    (depth, execute_derived): (usize, Option<&DerivedExecutor<'_>>),
+    (depth, execute_derived, lock_trace): (
+        usize,
+        Option<&DerivedExecutor<'_>>,
+        Option<&crate::row_identity::Trace>,
+    ),
     execute_system: &SystemExecutor<'_>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
@@ -1909,6 +1913,9 @@ fn scan_with(
     }
     match input {
         Input::Stored(name, include_key) => {
+            let lock_source = lock_trace
+                .map(|trace| crate::query::lock_source(trace, view, name))
+                .transpose()?;
             if let Some(rows) = execute_system(name)? {
                 for (key, mut row) in rows {
                     check_cancel(cancel)?;
@@ -1942,7 +1949,9 @@ fn scan_with(
                 key,
                 mut row,
             )| {
-                if *include_key {
+                if let (Some(trace), Some(id)) = (lock_trace, lock_source) {
+                    row.push(Cell::Text(trace.key(id, &key)?));
+                } else if *include_key {
                     row.push(Cell::Text(key));
                 }
                 if emit((String::new(), row))? {
@@ -2019,7 +2028,7 @@ fn scan(
         input,
         None,
         cancel,
-        (depth, execute_derived),
+        (depth, execute_derived, None),
         execute_system,
         &mut |(_, row)| {
             push(&mut result, row, &mut bytes)?;
@@ -4923,7 +4932,7 @@ fn execute_node_impl<const DIAG: bool>(
             &inputs[*index],
             storage_projection.as_deref(),
             cancel,
-            (depth, execute_derived),
+            (depth, execute_derived, context.lock_trace),
             execute_system,
             &mut filtered,
         );
@@ -8025,6 +8034,8 @@ fn select_impl(
     }
     let cache_candidate_scans = crate::query::has_subquery(query);
     let apply = crate::series::is_apply(query);
+    let tracing = context.lock_trace.is_some();
+    debug_assert!(!tracing || (!apply && !update_keys));
     let mut normalized = query.clone();
     let tables = crate::sql::sources(&normalized)?;
     let bound_apply = if apply {
@@ -8109,7 +8120,7 @@ fn select_impl(
         } else {
             original_table
         };
-        let (alias, source_schema, input) = if apply && index == 1 {
+        let (alias, mut source_schema, input) = if apply && index == 1 {
             let mut series = crate::series::source(table)?.unwrap();
             series.preserve_column(original_table);
             let left_schema = schema(&sources);
@@ -8179,7 +8190,11 @@ fn select_impl(
                 if update_keys {
                     source_schema.fields.push(row_key_field());
                 }
-                (alias, source_schema, Input::Stored(name, update_keys))
+                (
+                    alias,
+                    source_schema,
+                    Input::Stored(name, update_keys || tracing),
+                )
             }
         };
         if !alias.is_empty()
@@ -8193,7 +8208,10 @@ fn select_impl(
                 format!("invalid input: table '{alias}' specified more than once"),
             ));
         }
-        let row_key = matches!(input, Input::Stored(_, true));
+        if tracing {
+            source_schema.fields.push(row_key_field());
+        }
+        let row_key = tracing || matches!(input, Input::Stored(_, true));
         let primary = match &input {
             Input::Stored(name, false)
                 if !view.is_snapshot_relation(name)
@@ -9095,6 +9113,22 @@ fn select_impl(
             true,
             sink,
             |_, materialize, emit, precheck| {
+                let mut attach_keys = |(key, row): (String, Row)| {
+                    if !tracing {
+                        return emit((key, row));
+                    }
+                    let mut keys = String::new();
+                    let mut end = 0;
+                    for source in &sources {
+                        end += source.fields.len();
+                        match &row[end - 1] {
+                            Cell::Text(key) => keys.push_str(key),
+                            Cell::Null => (), // Null-extended side of an outer join.
+                            _ => unreachable!("internal join row identity"),
+                        }
+                    }
+                    emit((keys, row))
+                };
                 if materialize {
                     let mut collected = Vec::new();
                     let mut bytes = 0;
@@ -9108,13 +9142,13 @@ fn select_impl(
                         .collect::<Vec<_>>();
                     precheck(&rows)?;
                     for row in rows {
-                        if !emit(row)? {
+                        if !attach_keys(row)? {
                             break;
                         }
                     }
                     return Ok(());
                 }
-                input(None, emit)
+                input(None, &mut attach_keys)
             },
         ),
     )

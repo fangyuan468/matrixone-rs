@@ -16,7 +16,12 @@ use std::{
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Lock {
     Row(Vec<u8>),
-    Range { start: Vec<u8>, end: Vec<u8> },
+    Range {
+        start: Vec<u8>,
+        end: Vec<u8>,
+    },
+    /// Prevent exclusive operations when there is no row or unique key to lock.
+    Intent,
     Exclusive,
 }
 
@@ -30,6 +35,7 @@ impl Lock {
                 a <= d && c <= b
             }
             (Self::Exclusive, _) | (_, Self::Exclusive) => true,
+            (Self::Intent, _) | (_, Self::Intent) => false,
         }
     }
 }
@@ -208,7 +214,7 @@ impl Transaction {
                 let size = match lock {
                     Lock::Row(key) => key.len(),
                     Lock::Range { start, end } => start.len().checked_add(end.len())?,
-                    Lock::Exclusive => 0,
+                    Lock::Intent | Lock::Exclusive => 0,
                 };
                 total
                     .checked_add(size)?
@@ -273,7 +279,7 @@ impl Transaction {
                 .len()
                 .checked_add(end.len())
                 .ok_or_else(|| Error::resource("logical lock size overflow"))?,
-            Lock::Exclusive => 0,
+            Lock::Intent | Lock::Exclusive => 0,
         };
         let bytes = key_bytes
             .checked_mul(2)

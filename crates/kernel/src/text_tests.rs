@@ -231,7 +231,7 @@ fn delete_limit_filters_before_counting_and_rejects_unsupported_shapes() {
         "DELETE FROM t LIMIT 18446744073709551616",
         "DELETE FROM t LIMIT (SELECT 1)",
         "DELETE FROM t LIMIT a",
-        "DELETE FROM t ORDER BY a LIMIT 1",
+        "DELETE FROM t ORDER BY missing LIMIT 1",
         "DELETE t FROM t JOIN t AS u ON t.a=u.a LIMIT 1",
         "DELETE FROM t WHERE missing=1 LIMIT 0",
     ] {

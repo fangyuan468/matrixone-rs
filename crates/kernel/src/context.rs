@@ -613,6 +613,8 @@ pub(crate) struct EvalContext<'a> {
     pub sql_mode: &'a str,
     pub character_set_results: &'a str,
     pub auto_increment_offset: u64,
+    pub wait_timeout: u64,
+    pub interactive_timeout: u64,
     pub lock_wait_timeout: u64,
     pub privilege_cache_enabled: bool,
     pub privilege_cache_global: bool,
@@ -651,4 +653,5 @@ pub(crate) struct EvalContext<'a> {
     pub spill_budget: Option<&'a SpillBudget>,
     // An enclosing consumer requires the legacy JOIN input order.
     pub join_reorder_forbidden: bool,
+    pub lock_trace: Option<&'a crate::row_identity::Trace>,
 }

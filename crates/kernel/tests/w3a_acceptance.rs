@@ -69,6 +69,63 @@ fn staged_writes_read_indexes_and_rollback_to_savepoint() {
 }
 
 #[test]
+fn staged_primary_conflict_precedes_secondary_index_validation() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-staged-primary-conflict-{}",
+        std::process::id()
+    ));
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    let exec = |session: &mut mors_kernel::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+    };
+    for sql in [
+        "CREATE TABLE t(id BIGINT PRIMARY KEY AUTO_INCREMENT, k VARCHAR(50), v INT, UNIQUE KEY uv(v), KEY ik(k))",
+        "INSERT INTO t VALUES(1,'committed',10)",
+        "BEGIN",
+        "INSERT INTO t VALUES(2,'private',20)",
+    ] {
+        exec(&mut writer, sql);
+    }
+    for (sql, column) in [
+        ("INSERT INTO t VALUES(2,'private',21)", "id"),
+        ("INSERT INTO t VALUES(1,'committed',11)", "id"),
+        ("INSERT INTO t VALUES(3,'different',20)", "v"),
+    ] {
+        let error = writer.execute(sql, &[], false).unwrap_err();
+        assert_eq!(
+            (error.code, error.state),
+            (1062, "23000"),
+            "{sql}: {error:?}"
+        );
+        assert!(
+            error.message.ends_with(&format!("for key '{column}'")),
+            "{sql}: {error:?}"
+        );
+    }
+    let lookup = "SELECT v FROM t WHERE k='private'";
+    let private = exec(&mut writer, lookup);
+    assert!(private.in_transaction);
+    assert_eq!(private.rows, vec![vec![Cell::Int(20)]]);
+    assert!(exec(&mut reader, lookup).rows.is_empty());
+    exec(&mut writer, "DELETE FROM t WHERE id=2");
+    exec(&mut writer, "INSERT INTO t VALUES(2,'private',25)");
+    exec(&mut writer, "COMMIT");
+    let expected = vec![vec![Cell::Int(25)]];
+    assert_eq!(exec(&mut reader, lookup).rows, expected);
+    drop(writer);
+    drop(reader);
+    drop(engine);
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    assert_eq!(exec(&mut engine.session(), lookup).rows, expected);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn staged_workspace_limit_rolls_back_failing_statement() {
     let path = std::env::temp_dir().join(format!("mors-w3a-budget-{}", std::process::id()));
     let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();

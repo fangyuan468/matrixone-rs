@@ -171,6 +171,7 @@ scripts/AdminRoleProbe.java      JDBC 账号角色、错误身份与权限边界
 scripts/CheckConnect.java        临时参考容器 SQL 就绪探针
 scripts/TesterMetadataCheck.java 列数不同必须返回不相等，保留元数据比较
 upstream/mo-tester-metadata.patch 官方比较器列数越界修补，不修改 case/result
+upstream/mo-tester-builtin-cleanup.patch 官方测试器复用内置库保护清单
 experiments/run.py               组件实验；service_smoke.py 为独立 CLI 验收
 experiments/mysql-auth-probe/     不进入生产构建的摘要认证握手实验
 ```

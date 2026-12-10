@@ -363,6 +363,7 @@ fn subscription_is_read_only_and_supports_composition_and_clone() {
         "UPDATE shared.items SET code='changed' WHERE id=1",
         "UPDATE shared.items AS s JOIN local.copy AS l ON s.id=l.id SET s.code=l.code",
         "DELETE FROM shared.items WHERE id=1",
+        "DELETE s FROM shared.items AS s JOIN local.copy AS l ON s.id=l.id",
         "CREATE TABLE shared.bad(id INT)",
         "CREATE TABLE shared.bad_clone CLONE shared.items",
         "DROP TABLE shared.items",

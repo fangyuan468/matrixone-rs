@@ -2092,13 +2092,34 @@ fn stage_column_table_restore(
         if rows.is_empty() {
             return Ok(());
         }
+        let hidden_indexes = schema.primary.is_empty() && !schema.indexes.is_empty();
         if !schema.indexes.is_empty() {
-            let mut changes = Vec::with_capacity(rows.len());
-            for row in rows.iter() {
-                let key = crate::storage::primary_row_key(&table_key, &schema, row)?;
-                let value = serde_json::to_vec(row).map_err(storage)?;
-                changes.push((key, Some(value)));
-            }
+            let changes = if hidden_indexes {
+                let values = rows
+                    .iter()
+                    .map(|row| serde_json::to_vec(row).map_err(storage))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut ids = loader.flush_restore_hidden_batch(std::mem::take(rows), cancel)?;
+                let mut changes = Vec::with_capacity(values.len());
+                for value in values {
+                    let id = ids
+                        .next()
+                        .ok_or_else(|| storage("missing restored row identity"))?;
+                    changes.push((crate::storage::row_key(&table_key, id as i64), Some(value)));
+                }
+                if ids.next().is_some() {
+                    return Err(storage("unexpected restored row identity"));
+                }
+                changes
+            } else {
+                rows.iter()
+                    .map(|row| {
+                        let key = crate::storage::primary_row_key(&table_key, &schema, row)?;
+                        let value = serde_json::to_vec(row).map_err(storage)?;
+                        Ok((key, Some(value)))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
             let changes = crate::indexes::prepare_column(
                 tx,
                 &table_key,
@@ -2114,7 +2135,7 @@ fn stage_column_table_restore(
             )?;
             crate::indexes::apply(tx, changes)?;
         }
-        if loader.flush_batch(std::mem::take(rows), cancel)?.is_some() {
+        if !hidden_indexes && loader.flush_batch(std::mem::take(rows), cancel)?.is_some() {
             return Err(Error::new(
                 1062,
                 "23000",

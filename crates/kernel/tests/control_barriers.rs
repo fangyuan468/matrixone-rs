@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Fixture, sql};
-use mors_kernel::engine::{Cell, Engine, Reply};
+use mors_kernel::engine::{Cell, Engine, Reply, TransactionIsolation};
 
 fn only_text(reply: &Reply) -> &str {
     assert_eq!(reply.rows.len(), 1);
@@ -132,6 +132,76 @@ fn flush_and_checkpoint_preserve_transaction_and_prepare_boundaries() {
     ] {
         assert!(sys.execute(query, &[], false).is_err(), "{query}");
     }
+}
+
+#[test]
+fn column_flush_by_name_preserves_authorization_and_transaction() {
+    let fixture = Fixture::new();
+    let path = fixture.path.join("column");
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, true).unwrap();
+    let mut sys = engine.session();
+    let mut reader = engine.session();
+    sql(&mut sys, "USE default");
+    sql(&mut sys, "CREATE TABLE barrier_t(id INT PRIMARY KEY)");
+    sql(&mut sys, "INSERT INTO barrier_t VALUES (42)");
+    sql(
+        &mut sys,
+        "CREATE ACCOUNT barrier_account ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    );
+    let tenant = engine
+        .internal_account_admin("barrier_account", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut admin = engine.session_for_tenant(tenant).unwrap();
+    sql(&mut admin, "CREATE DATABASE barrier_db");
+    sql(
+        &mut admin,
+        "CREATE TABLE barrier_db.barrier_t(id INT PRIMARY KEY)",
+    );
+
+    let by_name = "SELECT mo_ctl('dn','flush','default.barrier_t') AS barrier";
+    let missing = "SELECT mo_ctl('dn','flush','default.missing') AS barrier";
+    let prepared = sys.execute(missing, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    assert_eq!(prepared.columns[0].name, "barrier");
+    assert_eq!(sys.execute(missing, &[], false).unwrap_err().code, 1146);
+    for prepare in [false, true] {
+        assert_eq!(
+            admin.execute(by_name, &[], prepare).unwrap_err().code,
+            20101
+        );
+    }
+
+    let relation_id = sql(
+        &mut sys,
+        "SELECT rel_id FROM mo_catalog.mo_tables WHERE reldatabase='default' AND relname='barrier_t'",
+    );
+    let id = match &relation_id.rows[0][0] {
+        Cell::UInt(id) => *id,
+        Cell::Int(id) => u64::try_from(*id).unwrap(),
+        other => panic!("unexpected relation id {other:?}"),
+    };
+    sql(&mut sys, "BEGIN");
+    sql(&mut sys, "INSERT INTO barrier_t VALUES (99)");
+    for query in [
+        by_name.to_owned(),
+        "SELECT mo_ctl('dn','flush','default.barrier_t.0')".to_owned(),
+        format!("SELECT mo_ctl('dn','flush','barrier_db.barrier_t.{tenant}')"),
+        format!("SELECT mo_ctl('dn','flush','{id}')"),
+    ] {
+        let reply = sql(&mut sys, &query);
+        assert_ok(&reply, "Flush");
+        assert!(reply.in_transaction);
+    }
+    let lookup = "SELECT id FROM default.barrier_t ORDER BY id";
+    assert_eq!(
+        sql(&mut sys, lookup).rows,
+        vec![vec![Cell::Int(42)], vec![Cell::Int(99)]]
+    );
+    assert_eq!(sql(&mut reader, lookup).rows, vec![vec![Cell::Int(42)]]);
+    sql(&mut sys, "ROLLBACK");
+    assert_eq!(sql(&mut reader, lookup).rows, vec![vec![Cell::Int(42)]]);
 }
 
 #[test]

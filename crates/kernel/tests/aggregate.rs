@@ -3,6 +3,26 @@ use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
 
 #[test]
+fn extrema_bind_untyped_null_as_unsigned_tinyint() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t(v INT)");
+    sql(&mut session, "INSERT INTO t VALUES (NULL)");
+    for text in [
+        "SELECT MIN(NULL), MAX((NULL)), MIN(v), MAX(v) FROM t",
+        "SELECT MIN(NULL), MAX((NULL)), MIN(v), MAX(v) FROM t WHERE v IS NOT NULL",
+    ] {
+        let prepared = session.execute(text, &[], true).unwrap();
+        let result = sql(&mut session, text);
+        assert_eq!(result.rows, vec![vec![Cell::Null; 4]]);
+        for columns in [&prepared.columns, &result.columns] {
+            let kinds: Vec<_> = columns.iter().map(|column| column.kind.as_str()).collect();
+            assert_eq!(kinds, ["uint8", "uint8", "int32", "int32"]);
+        }
+    }
+}
+
+#[test]
 fn groups_spill_and_preserve_first_seen_order() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

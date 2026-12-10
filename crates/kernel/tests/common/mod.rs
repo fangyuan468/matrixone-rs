@@ -19,6 +19,13 @@ impl Fixture {
     }
     #[allow(dead_code)]
     pub fn new_with_isolation(isolation: TransactionIsolation) -> Self {
+        Self::open(|path| Engine::open_with_isolation(path, isolation).unwrap())
+    }
+    #[allow(dead_code)]
+    pub fn new_column_service(isolation: TransactionIsolation) -> Self {
+        Self::open(|path| Engine::open_service(path, isolation, false).unwrap())
+    }
+    fn open(open: impl FnOnce(&std::path::Path) -> Arc<Engine>) -> Self {
         let path = std::env::temp_dir().join(format!(
             "mors-sql-{}-{}-{}",
             std::process::id(),
@@ -29,7 +36,7 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         Self {
-            engine: Some(Engine::open_with_isolation(&path, isolation).unwrap()),
+            engine: Some(open(&path)),
             path,
         }
     }

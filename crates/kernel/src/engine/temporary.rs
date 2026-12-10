@@ -184,11 +184,9 @@ fn reject_subscription_target(command: &Command, view: &View<'_>, database: &str
     if matches!(command, Command::DropDatabase(..)) {
         return Ok(());
     }
-    if let Command::Update(statement, ..) = command
-        && crate::sql::projected_update(command)
-    {
-        for target in super::multi_update::authorization_commands(statement, view, database)? {
-            if !matches!(target, Command::Update(..)) {
+    if crate::sql::projected_write(command) {
+        for target in super::multi_update::authorization_commands(command, view, database)? {
+            if !matches!(target, Command::Update(..) | Command::Delete(..)) {
                 continue;
             }
             let Some((name, _)) = crate::table_privileges::target(&target, database)? else {
@@ -235,10 +233,8 @@ fn reject_subscription_target(command: &Command, view: &View<'_>, database: &str
 /// Determine the write owner before acquiring a durable writer or mutating data.
 pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Result<bool> {
     reject_subscription_target(command, view, database)?;
-    if let Command::Update(statement, ..) = command
-        && crate::sql::projected_update(command)
-    {
-        super::multi_update::reject_temporary(statement, view, database)?;
+    if crate::sql::projected_write(command) {
+        super::multi_update::reject_temporary(command, view, database)?;
         return Ok(false);
     }
     if let Command::DropMany(names, _) = command {

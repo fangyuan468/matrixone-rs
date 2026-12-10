@@ -1,6 +1,6 @@
 # Go / Rust 原生接口契约
 
-当前 ABI **15.0**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
+当前 ABI **15.1**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
 Rust 内核不依赖 C 指针、Go 对象或 MySQL wire 类型。
 
 ## 已实现
@@ -21,6 +21,7 @@ mors_call 同步借用最多 8 MiB UTF-8 JSON，不保存 Go 指针；拒绝未�
 MorsBuffer 为 struct_size:u32 / status:i32 / data:pointer / len:u64 / token:u64，由 C 头文件和 repr(C) 保证布局。
 status=0 时 data/len 指向 Rust 持有的不可变响应，最多 8 MiB；响应为 value 或 error(code/state/message) 信封。
 15.0 起这 8 MiB 只是单帧。`execute` 和 `local_execute` 的 value 在还有后续行时带 `cursor: 1`；同一会话 `fetch` 取下一帧，`cursor` 缺省或 0 表示该语句结果已结束。单行本身放不进一帧仍返回 1037 `serialized result exceeds 8 MiB`。14.x 网关会忽略 `cursor` 并把第一帧当成完整结果，因此主版本升到 15，新旧网关与内核不能混用。C 布局、值标签、能力位和磁盘格式不变。见 [ADR 0183](adr/0183-sort-workspace-and-result-frames.md)。
+15.1 的 `session_open`、`tenant_session_open` 和 `user_session_open` 接收可选 `interactive`（默认 `false`），返回当前 `wait_timeout` 秒数。成功设置会话 `wait_timeout` 的 `execute` 回包携带新值，其他回包可省略。超时变量的 `SHOW` 返回 `show_variable` 列类型，值仍为 text；Go 用该类型生成 VARCHAR、charset 0、长度 0 的列定义。Go 要求同主版本且 minor 至少为 1；旧 15.0 网关缺少此列类型，也保留旧连接时限。见 [ADR 0184](adr/0184-mysql-session-idle-timeout.md)。
 非零 status 表示无法构造响应，不能解引用 data。Go 验证布局/长度，复制到 Go 后释放 token。
 整数保留 i64 或 u64，不经 JSON float64；值显式标记 null/int/uint/float/decimal/date/date_time/timestamp/time/json/text/binary/vector/vector64。
 1.2 的 vector64 保存 f64 元素；vector 仍为 f32。参数绑定保留两者类型，不先转换为默认 f32 文本；C 布局与释放协议不变。

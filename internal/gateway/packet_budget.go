@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"time"
 
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -19,22 +20,23 @@ const maxPreparedStatements = 32
 // declared body. The listener currently negotiates neither TLS nor compression.
 type boundedConn struct {
 	net.Conn
-	remaining int
-	reader    *bufio.Reader
-	ahead     []byte
-	header    [4]byte
-	headerPos int
-	bodyLeft  int
-	active    bool
-	command   bool
-	local     bool
-	prefix    [7]byte
-	prefixLen int
-	prefixPos int
-	commandID uint32
-	commandOp byte
-	hasID     bool
-	longData  map[uint32]int
+	waitingForCommand bool
+	remaining         int
+	reader            *bufio.Reader
+	ahead             []byte
+	header            [4]byte
+	headerPos         int
+	bodyLeft          int
+	active            bool
+	command           bool
+	local             bool
+	prefix            [7]byte
+	prefixLen         int
+	prefixPos         int
+	commandID         uint32
+	commandOp         byte
+	hasID             bool
+	longData          map[uint32]int
 }
 
 // boundedInput replays bytes observed while a query was running, after bytes
@@ -126,6 +128,16 @@ func (c *boundedConn) Read(p []byte) (int, error) {
 		c.reader = bufio.NewReader(boundedInput{c})
 	}
 	if !c.active {
+		if c.waitingForCommand {
+			if _, err := c.reader.Peek(1); err != nil {
+				return 0, err
+			}
+			c.waitingForCommand = false
+			// The idle wait ends at the first byte. Bound the rest of the command.
+			if err := c.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+				return 0, err
+			}
+		}
 		if c.remaining < len(c.header) {
 			return 0, c.budgetError()
 		}

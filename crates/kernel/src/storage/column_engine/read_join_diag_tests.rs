@@ -1,7 +1,30 @@
 use crate::engine::Engine;
 use crate::exec_guard::{ExecutionKnobs, with_knobs};
 use crate::join::BATCH_PROBE_TRACE;
+use std::path::PathBuf;
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("mors-join-diag-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn join_diag_subprocess() {
@@ -12,8 +35,8 @@ fn join_diag_subprocess() {
             disable_runtime_filter: true,
             ..ExecutionKnobs::default()
         });
-        let path = std::env::temp_dir().join(format!("mors-join-diag-{}", std::process::id()));
-        let engine = Engine::open(&path).unwrap();
+        let dir = TestDir::new();
+        let engine = Engine::open(&dir.0).unwrap();
         let mut session = engine.session();
         for sql in [
             "CREATE TABLE diag_a(k INT, v INT)",

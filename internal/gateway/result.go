@@ -177,6 +177,9 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Charset = 33
 			field.ColumnLength = 0
 			field.Flag = 0
+		case "show_variable":
+			field.Type = mysql.MYSQL_TYPE_VARCHAR
+			field.Charset, field.ColumnLength, field.Flag = 0, 0, 0
 		case "manual_text":
 			// MO's hand-built publication SHOW columns retain its private TEXT wire id.
 			field.Type = 241
@@ -359,7 +362,7 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 		}
 		text = strconv.AppendFloat(nil, n, 'f', -1, 64)
 	case "text":
-		if kind != "text" && kind != "manual_text" && kind != "char" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
+		if kind != "text" && kind != "manual_text" && kind != "show_variable" && kind != "char" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
 			return nil, fmt.Errorf("text/schema mismatch")
 		}
 		var value string

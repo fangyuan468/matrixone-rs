@@ -449,6 +449,12 @@ impl VisitorMut for Binder<'_, '_> {
                 .map(|a| validate_expr_in(a, self.source, self.context))
                 .transpose()?;
             let mut constant = None;
+            if matches!(operation, Operation::Min | Operation::Max)
+                && argument.as_ref().is_some_and(null_literal)
+            {
+                // MO binds an untyped NULL to the first supported extrema input type.
+                kind = Some(Kind::Uint8);
+            }
             if matches!(operation, Operation::Sum | Operation::Avg) {
                 let arg = argument
                     .as_ref()

@@ -3,17 +3,13 @@ use crate::context::EvalContext;
 use crate::expr::{eval, row_count, truth};
 use crate::labels;
 use crate::schema::table_name;
-use crate::sort::{
-    ExternalRowDistinct, ExternalRowSort, SortDirection, SortKey, compare_sort_values,
-    distinct_memory_limit,
-};
+use crate::sort::{ExternalRowDistinct, RowOrder, SortKey, distinct_memory_limit};
 use crate::sql::relation;
 use crate::storage::View;
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
-    cell::RefCell, cmp::Ordering, collections::BTreeSet, ops::ControlFlow, rc::Rc,
-    sync::atomic::AtomicBool,
+    cmp::Ordering, collections::BTreeSet, ops::ControlFlow, rc::Rc, sync::atomic::AtomicBool,
 };
 
 // Only exact integer and text literals are used here; other SQL coercions
@@ -235,6 +231,30 @@ pub(crate) fn explain_apply(query: &Query, database: &str, prepare: bool) -> Res
 
 pub(crate) use crate::types::{RowSink, RowVisitor};
 pub(crate) type RowPrecheck<'a> = dyn Fn(&[(String, Row)]) -> Result<()> + 'a;
+
+pub(crate) fn lock_source(
+    trace: &crate::row_identity::Trace,
+    view: &View<'_>,
+    name: &str,
+) -> Result<u64> {
+    use crate::row_identity::unsupported;
+    if view.is_snapshot_relation(name)
+        || view.temporary(name)?.is_some()
+        || view.virtual_system_table(name)?.is_some()
+        || view.read_key(name)? != view.key(name)
+    {
+        return Err(unsupported());
+    }
+    let Some((owner, schema)) = view.column_table(name)? else {
+        return Err(unsupported());
+    };
+    let id = schema
+        .id
+        .filter(|_| owner == view.tenant())
+        .ok_or_else(unsupported)?;
+    trace.add_source(name, id);
+    Ok(id)
+}
 
 // SELECT and aggregate consumers use row values only. Preserve the keyed scan
 // for write views, whose callers may depend on the existing identity contract.
@@ -1152,6 +1172,19 @@ where
             )
         }) {
             return Ok(());
+        }
+        if let (Some(trace), Some(name), Some(schema)) = (context.lock_trace, &name, &input_schema)
+            && !schema.view
+        {
+            let id = lock_source(trace, view, name)?;
+            return view.for_each_row(
+                name,
+                cancel,
+                crate::expr::primary_key(select.selection.as_ref(), schema, context),
+                order,
+                scan_projection.as_deref(),
+                &mut |(key, row)| emit((trace.key(id, &key)?, row)),
+            );
         }
         let mut batches = |rows: Vec<(String, Row)>| {
             precheck(&rows)?;
@@ -2099,14 +2132,16 @@ where
                     .clone()
                     .or_else(|| crate::variables::protected_databases_label(e));
                 let policy_variable = crate::variables::password_policy_label(e);
-                // MO's appendSelectList strips only the outer parentheses
+                // MO's appendSelectList strips the outer parentheses
                 // when generating an unnamed projection's heading.
                 let heading = crate::bind::unparenthesized(e);
+                let idle_timeout = crate::variables::idle_timeout_label(heading);
                 let name = match projection {
                     SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
                     _ => variable
                         .clone()
                         .or_else(|| policy_variable.clone())
+                        .or_else(|| idle_timeout.clone())
                         .unwrap_or_else(|| labels::expression(heading)),
                 };
                 let source_field = match heading {
@@ -2155,7 +2190,7 @@ where
                 };
                 if boolean_variable.is_some() {
                     column.kind = "system_bool".into();
-                } else if policy_variable.is_some() {
+                } else if policy_variable.is_some() || idle_timeout.is_some() {
                     column.kind = "system_variable".into();
                 } else if vector_predicate {
                     column.kind = "boolean".into();
@@ -2300,6 +2335,7 @@ where
         comment: String::new(),
         view: false,
     };
+    let lock_root = context.lock_trace.filter(|_| !query.locks.is_empty());
     if prepare || limit == 0 {
         return Ok((
             Reply {
@@ -2367,14 +2403,15 @@ where
     let ordered = scan_order.is_some();
     let take = usize::try_from(take).unwrap_or(usize::MAX);
     let offset_rows = usize::try_from(offset).unwrap_or(usize::MAX);
-    let directions = Rc::new(
-        orders
-            .iter()
-            .map(|order| order.direction)
-            .collect::<Vec<_>>(),
+    let mut sorter = RowOrder::new(
+        if ordered {
+            Vec::new()
+        } else {
+            orders.iter().map(|order| order.direction).collect()
+        },
+        take,
+        context.spill_budget.cloned().unwrap_or_default(),
     );
-    let comparison_error = Rc::new(RefCell::new(None));
-    let mut top = Vec::new();
     let mut seen: BTreeSet<Vec<crate::keys::EqualityKey>> = BTreeSet::new();
     let mut distinct_bytes = 0usize;
     let mut distinct_spill: Option<ExternalRowDistinct> = None;
@@ -2383,17 +2420,10 @@ where
     let mut returned = 0u64;
     let mut reply_rows = Vec::new();
     let mut sink = sink;
-    let mut external = (!orders.is_empty() && !ordered && take == usize::MAX).then(|| {
-        ExternalRowSort::new(
-            Rc::clone(&directions),
-            context.spill_budget.cloned().unwrap_or_default(),
-            Rc::clone(&comparison_error),
-        )
-    });
     input(
         scan_order,
         split_possible,
-        &mut |(_, input)| {
+        &mut |(key, input)| {
             check_cancel(cancel)?;
             if let Some(selection) = &compiled_selection {
                 let predicate = EvalContext {
@@ -2403,6 +2433,12 @@ where
                 if truth(selection.eval_with_prefilter(schema.as_ref(), &input, predicate)?)?
                     != Some(true)
                 {
+                    return Ok(true);
+                }
+            }
+            if let Some(trace) = lock_root {
+                trace.record(&key)?;
+                if (orders.is_empty() || ordered) && returned >= limit {
                     return Ok(true);
                 }
             }
@@ -2456,24 +2492,25 @@ where
                 }
                 seen.insert(key);
             }
-            accept_post_distinct_row(
+            let mut row = row;
+            if context.lock_trace.is_some() && lock_root.is_none() {
+                row.push(Cell::Text(key));
+            }
+            let more = accept_post_distinct_row(
                 row,
                 keys,
                 None,
                 orders.is_empty() || ordered,
                 offset,
                 limit,
-                take,
                 cancel,
-                &directions,
-                &comparison_error,
                 &mut matched,
                 &mut returned,
                 &mut reply_rows,
                 sink.as_deref_mut(),
-                external.as_mut(),
-                &mut top,
-            )
+                &mut sorter,
+            )?;
+            Ok(more || lock_root.is_some())
         },
         &precheck,
     )?;
@@ -2486,35 +2523,16 @@ where
                 orders.is_empty() || ordered,
                 offset,
                 limit,
-                take,
                 cancel,
-                &directions,
-                &comparison_error,
                 &mut matched,
                 &mut returned,
                 &mut reply_rows,
                 sink.as_deref_mut(),
-                external.as_mut(),
-                &mut top,
+                &mut sorter,
             )
         })?;
     }
-    let ordered_rows = if let Some(sorter) = external {
-        sorter.into_rows(cancel)?
-    } else {
-        if top.len() < take {
-            top_heap_init(&mut top);
-        }
-        let mut ordered = Vec::with_capacity(top.len());
-        while !top.is_empty() {
-            ordered.push(top_heap_pop(&mut top));
-        }
-        ordered.reverse();
-        ordered.into_iter().map(|candidate| candidate.row).collect()
-    };
-    if let Some(error) = comparison_error.borrow_mut().take() {
-        return Err(error);
-    }
+    let ordered_rows = sorter.into_rows(cancel)?;
     let mut deliver = |row: Row| {
         if let Some(sink) = sink.as_deref_mut() {
             sink(row)
@@ -2539,14 +2557,6 @@ where
     ))
 }
 
-struct RankedRow {
-    row: Row,
-    keys: Row,
-    sequence: u64,
-    directions: Rc<Vec<SortDirection>>,
-    error: Rc<RefCell<Option<Error>>>,
-}
-
 #[allow(clippy::too_many_arguments)]
 fn accept_post_distinct_row(
     row: Row,
@@ -2555,16 +2565,12 @@ fn accept_post_distinct_row(
     stream_direct: bool,
     offset: u64,
     limit: u64,
-    take: usize,
     cancel: &AtomicBool,
-    directions: &Rc<Vec<SortDirection>>,
-    comparison_error: &Rc<RefCell<Option<Error>>>,
     matched: &mut u64,
     returned: &mut u64,
     reply_rows: &mut Vec<Row>,
     sink: Option<&mut RowSink<'_>>,
-    external: Option<&mut ExternalRowSort>,
-    top: &mut Vec<RankedRow>,
+    sorter: &mut RowOrder,
 ) -> Result<bool> {
     if *matched < offset && stream_direct {
         *matched = matched.saturating_add(1);
@@ -2585,118 +2591,9 @@ fn accept_post_distinct_row(
         *returned = returned.saturating_add(1);
         return Ok(more && *returned < limit);
     }
-    if let Some(sorter) = external {
-        sorter.push(row, keys, sequence, cancel)?;
-        return Ok(true);
-    }
-    let candidate = RankedRow {
-        row,
-        keys,
-        sequence,
-        directions: Rc::clone(directions),
-        error: Rc::clone(comparison_error),
-    };
-    if top.len() < take {
-        top.push(candidate);
-        if top.len() == take {
-            top_heap_init(top);
-        }
-    } else if candidate.compare_keys(&top[0]).is_lt() {
-        top[0] = candidate;
-        top_heap_fix(top, 0);
-    }
+    sorter.push(row, keys, sequence, cancel)?;
     Ok(true)
 }
-impl PartialEq for RankedRow {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-impl Eq for RankedRow {}
-impl PartialOrd for RankedRow {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for RankedRow {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.compare_keys(other)
-            .then_with(|| self.sequence.cmp(&other.sequence))
-    }
-}
-
-impl RankedRow {
-    fn compare_keys(&self, other: &Self) -> Ordering {
-        for (index, direction) in self.directions.iter().enumerate() {
-            match compare_sort_values(&self.keys[index], &other.keys[index], *direction) {
-                Ok(ordering) if !ordering.is_eq() => return ordering,
-                Err(error) => {
-                    let mut slot = self.error.borrow_mut();
-                    if slot.is_none() {
-                        *slot = Some(error);
-                    }
-                    return Ordering::Equal;
-                }
-                _ => {}
-            }
-        }
-        Ordering::Equal
-    }
-}
-
-// MO's bounded TOP operator uses container/heap directly. Equal sort keys do
-// not acquire a sequence-number tie-break: heap.Init/Fix/Pop determine which
-// duplicates remain and their output order. Unbounded sorting above retains
-// the existing sequence order instead of changing the full-sort contract.
-fn top_heap_init(rows: &mut [RankedRow]) {
-    for root in (0..rows.len() / 2).rev() {
-        top_heap_down(rows, root, rows.len());
-    }
-}
-
-fn top_heap_fix(rows: &mut [RankedRow], root: usize) {
-    if !top_heap_down(rows, root, rows.len()) {
-        let mut child = root;
-        while child > 0 {
-            let parent = (child - 1) / 2;
-            if !rows[child].compare_keys(&rows[parent]).is_gt() {
-                break;
-            }
-            rows.swap(parent, child);
-            child = parent;
-        }
-    }
-}
-
-fn top_heap_pop(rows: &mut Vec<RankedRow>) -> RankedRow {
-    let remaining = rows.len() - 1;
-    rows.swap(0, remaining);
-    top_heap_down(rows, 0, remaining);
-    rows.pop().unwrap()
-}
-
-fn top_heap_down(rows: &mut [RankedRow], mut root: usize, len: usize) -> bool {
-    let original = root;
-    loop {
-        let left = root * 2 + 1;
-        if left >= len {
-            break;
-        }
-        let right = left + 1;
-        let child = if right < len && rows[right].compare_keys(&rows[left]).is_gt() {
-            right
-        } else {
-            left
-        };
-        if !rows[child].compare_keys(&rows[root]).is_gt() {
-            break;
-        }
-        rows.swap(root, child);
-        root = child;
-    }
-    root > original
-}
-
 // MO evaluates the implicit UINT32 cast over the input column before calling
 // SPLIT_PART. For direct text/column projections, range errors must therefore
 // precede a zero-count error in an earlier row. Keep this bounded to pure

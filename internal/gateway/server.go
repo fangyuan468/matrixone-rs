@@ -123,8 +123,11 @@ func ServeWithOptions(ctx context.Context, listener net.Listener, engine *kernel
 			wire.SetStatus(mysql.SERVER_STATUS_AUTOCOMMIT)
 			for ctx.Err() == nil {
 				bounded.beginCommand()
-				_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-				if err := wire.HandleCommand(); err != nil {
+				bounded.waitingForCommand = true
+				if err := conn.SetReadDeadline(time.Now().Add(h.idleTimeout)); err != nil {
+					return
+				}
+				if err := wire.HandleCommandWithDeadlines(30 * time.Second); err != nil {
 					return
 				}
 				bounded.finishCommand()
@@ -207,7 +210,7 @@ func (a *handshakeAuth) bootstrapCredential() (server.Credential, bool, error) {
 	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{verifier}}, true, nil
 }
 
-func (a *handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
+func (a *handshakeAuth) OnAuthSuccess(wire *server.Conn) error {
 	if a.attempt == nil {
 		return mysql.NewError(1045, "authentication identity unavailable")
 	}
@@ -216,10 +219,11 @@ func (a *handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
 		return protocolError(err)
 	}
 	var err error
-	a.h.session, err = a.engine.NewAuthenticatedSession(a.tenant, a.identity)
+	a.h.session, err = a.engine.NewAuthenticatedSession(a.tenant, a.identity, wire.HasCapability(mysql.CLIENT_INTERACTIVE))
 	if err != nil {
 		return err
 	}
+	a.h.idleTimeout = time.Duration(a.h.session.InitialWaitTimeout()) * time.Second
 	a.h.authenticated = true
 	if a.h.pendingDB != "" {
 		return a.h.UseDB(a.h.pendingDB)
@@ -245,6 +249,7 @@ type handler struct {
 	wire          *server.Conn
 	bounded       *boundedConn
 	prepared      int
+	idleTimeout   time.Duration
 	localInfile   bool
 }
 
@@ -277,6 +282,9 @@ func (h *handler) UseDB(name string) error {
 	return nil
 }
 func (h *handler) updateStatus(reply kernel.Reply) {
+	if reply.WaitTimeout != 0 {
+		h.idleTimeout = time.Duration(reply.WaitTimeout) * time.Second
+	}
 	if h.wire == nil {
 		return
 	}
@@ -368,10 +376,6 @@ func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Resul
 	if err != nil {
 		return nil, protocolError(err)
 	}
-	// The command read deadline must not expire while the native session runs.
-	// Keep response writes bounded and let Session.Execute observe cancellation.
-	_ = h.bounded.SetDeadline(time.Time{})
-	defer func() { _ = h.bounded.SetWriteDeadline(time.Now().Add(30 * time.Second)) }()
 	ctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
 	stop := watchQueryConnection(h.bounded, cancel)
@@ -416,8 +420,11 @@ func (h *handler) HandleQuery(query string) (*mysql.Result, error) {
 		if readErr != nil {
 			return readErr
 		}
-		// After the terminator, no upload read is active. Continue observing a
-		// disconnected client while native execution finishes and commits.
+		// The upload deadline ends at the terminator. Keep observing disconnects
+		// while native execution finishes and commits.
+		if err := h.bounded.SetReadDeadline(time.Time{}); err != nil {
+			return err
+		}
 		stopWatch = watchQueryConnection(h.bounded, cancel)
 		return inputErr
 	})
@@ -426,10 +433,8 @@ func (h *handler) HandleQuery(query string) (*mysql.Result, error) {
 		if !complete { // Unconsumed file bytes must never become another command.
 			h.wire.Close()
 		}
-		_ = h.bounded.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		return nil, protocolError(err)
 	}
-	_ = h.bounded.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	h.updateStatus(reply)
 	out, err := result(reply, false)
 	if err != nil {

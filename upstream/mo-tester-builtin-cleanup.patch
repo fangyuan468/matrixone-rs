@@ -1,0 +1,51 @@
+diff --git a/src/main/java/io/mo/db/Executor.java b/src/main/java/io/mo/db/Executor.java
+--- a/src/main/java/io/mo/db/Executor.java
++++ b/src/main/java/io/mo/db/Executor.java
+@@ -19,10 +19,8 @@
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.HashMap;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Map;
+-import java.util.Set;
+ import java.util.regex.Matcher;
+ import java.util.regex.Pattern;
+
+@@ -726,7 +724,7 @@
+     }
+
+     public void dropTestDB(Connection connection, String name) {
+-        if (connection == null)
++        if (connection == null || isBuiltinDatabase(name))
+             return;
+         executeSqlInternal(connection, "drop database IF EXISTS `" + name + "`;", null);
+     }
+@@ -899,6 +897,10 @@
+         }
+     }
+
++    private static boolean isBuiltinDatabase(String name) {
++        return Arrays.stream(RunConfUtil.getBuiltinDb()).anyMatch(name::equalsIgnoreCase);
++    }
++
+     /**
+      * 清理数据库：删除所有非内置数据库
+      */
+@@ -908,7 +910,6 @@
+             logger.error("Failed to clean databases,please check the error,the program will exit.");
+             System.exit(1);
+         }
+-        Set<String> builtinDbSet = new HashSet<>(Arrays.asList(RunConfUtil.getBuiltinDb()));
+         final String DROP_DB_TEMPLATE = "DROP DATABASE IF EXISTS `%s`";
+
+         try (Statement showStmt = connection.createStatement();
+@@ -917,7 +918,7 @@
+             try (ResultSet rs = showStmt.executeQuery("show databases;")) {
+                 while (rs.next()) {
+                     String db = rs.getString(1);
+-                    if (!builtinDbSet.contains(db)) {
++                    if (!isBuiltinDatabase(db)) {
+                         databasesToDrop.add(db);
+                     }
+                 }

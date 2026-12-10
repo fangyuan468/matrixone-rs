@@ -7,6 +7,142 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn cancelled_column_insert_during_publication_leaves_rows_and_index_unchanged() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-cancel-column-insert-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut writer = engine.session();
+    sql(&mut writer, "CREATE TABLE t(v INT, KEY by_v(v))");
+    sql(&mut writer, "INSERT INTO t VALUES (1),(2)");
+    let insert = "INSERT INTO t SELECT * FROM t";
+    TEST_CANCEL_AFTER_FIRST_SQL_COLUMN_ROW.with(|hook| hook.replace(Some(writer.cancel.clone())));
+    let error = writer.execute(insert, &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1317, "70100"));
+    assert!(TEST_CANCEL_AFTER_FIRST_SQL_COLUMN_ROW.with(|hook| hook.borrow().is_none()));
+    let mut reader = engine.session();
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        [[Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT v FROM t WHERE v=1").rows,
+        [[Cell::Int(1)]]
+    );
+    writer.cancel.store(false, Ordering::Release);
+    assert_eq!(sql(&mut writer, insert).affected, 2);
+    assert_eq!(
+        sql(&mut reader, "SELECT v FROM t WHERE v=1").rows,
+        [[Cell::Int(1)], [Cell::Int(1)]]
+    );
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert_eq!(
+        sql(&mut engine.session(), "SELECT COUNT(*) FROM t").rows,
+        [[Cell::Int(4)]]
+    );
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn compact_insert_select_preserves_error_order_and_statement_rollback() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-compact-insert-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE t(id BIGINT UNSIGNED PRIMARY KEY, v TINYINT, s VARCHAR(32))",
+    );
+    sql(
+        &mut writer,
+        "INSERT INTO t VALUES (18446744073709551615,0,'existing')",
+    );
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO t VALUES (0,0,'prior')");
+    let invalid = writer.execute(
+        "INSERT INTO t SELECT 18446744073709551615, result, 'x' FROM generate_series(127,128) g",
+        &[], false,
+    ).unwrap_err();
+    assert_eq!(
+        (invalid.code, invalid.state),
+        (1690, "22001"),
+        "later assignment precedes duplicate-key validation"
+    );
+    let duplicate = writer
+        .execute(
+            "INSERT INTO t SELECT 18446744073709551615, result, 'x' FROM generate_series(1,2) g",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((duplicate.code, duplicate.state), (1062, "23000"));
+    assert!(duplicate.message.contains("18446744073709551615"));
+    let repeated = writer
+        .execute(
+            "INSERT INTO t (id) SELECT (result % 1024)+1 FROM generate_series(1,1025) g",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((repeated.code, repeated.state), (1062, "23000"));
+    let insert = "INSERT INTO t (s,id) SELECT 'new', result FROM generate_series(1,1100) g";
+    crate::write::CANCEL_AFTER_ROWS.with(|armed| armed.set(true));
+    let cancelled = writer.execute(insert, &[], false).unwrap_err();
+    assert_eq!((cancelled.code, cancelled.state), (1317, "70100"));
+    assert!(!crate::write::CANCEL_AFTER_ROWS.with(|armed| armed.get()));
+    writer.cancel.store(false, Ordering::Release);
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM t").rows,
+        [[Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        [[Cell::Int(1)]]
+    );
+    assert_eq!(sql(&mut writer, insert).affected, 1100);
+    assert_eq!(
+        sql(&mut writer, "SELECT v,s FROM t WHERE id=1025").rows,
+        [[Cell::Null, Cell::Text("new".into())]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        [[Cell::Int(1)]]
+    );
+    sql(&mut writer, "COMMIT");
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        [[Cell::Int(1102)]]
+    );
+    drop(writer);
+    drop(reader);
+    drop(engine);
+    let engine = Engine::open(&path).unwrap();
+    assert_eq!(
+        sql(&mut engine.session(), "SELECT v,s FROM t WHERE id=1025").rows,
+        [[Cell::Null, Cell::Text("new".into())]]
+    );
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn cancelled_dense_update_restores_rows_columns_and_history() {
     let path = std::env::temp_dir().join(format!(
         "mors-cancel-{}-{}",

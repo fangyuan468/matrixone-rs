@@ -38,6 +38,47 @@ fn nonrecursive_select_ctes_are_shared_by_joins_and_scalar_subqueries() {
 }
 
 #[test]
+fn direct_recursive_cte_locking_read_reports_the_matrixone_diagnostic() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE tree(id INT PRIMARY KEY,parent INT)");
+    sql(&mut s, "INSERT INTO tree VALUES (1,0),(2,1),(3,2)");
+    let cte = "WITH RECURSIVE walk AS (SELECT id,parent FROM tree WHERE id=1 UNION ALL SELECT t.id,t.parent FROM tree t JOIN walk ON t.parent=walk.id)";
+    for prepare in [false, true] {
+        let error = s
+            .execute(
+                &format!("{cte} SELECT * FROM walk FOR UPDATE"),
+                &[],
+                prepare,
+            )
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.message.as_str()),
+            (
+                20105,
+                "HY000",
+                "not supported: SELECT ... FOR UPDATE on a recursive CTE"
+            )
+        );
+    }
+    for query in [
+        format!("{cte} SELECT * FROM walk"),
+        format!("{cte} SELECT id FROM tree FOR UPDATE"),
+        "WITH RECURSIVE walk AS (SELECT id FROM tree) SELECT * FROM walk FOR UPDATE".into(),
+        "WITH RECURSIVE walk AS (SELECT id FROM tree UNION ALL SELECT id FROM default.walk) SELECT * FROM walk FOR UPDATE".into(),
+        "WITH RECURSIVE walk AS (SELECT id FROM tree UNION ALL SELECT t.id FROM tree t LEFT JOIN walk ON t.id=walk.id) SELECT * FROM walk FOR UPDATE".into(),
+        "WITH RECURSIVE walk AS (SELECT id FROM walk UNION ALL SELECT id FROM walk) SELECT * FROM walk FOR UPDATE".into(),
+    ] {
+        let error = s.execute(&query, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"), "{query}");
+    }
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM tree").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+}
+
+#[test]
 fn ordinary_cte_preparation_and_execution_keep_parameters() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

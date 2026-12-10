@@ -1,5 +1,124 @@
 # Changelog
 
+### 2026-12-10 — 大批 `INSERT SELECT` 断连清理
+
+- Fixed：无二级索引、外键或自增列的普通单整数主键行存 `INSERT SELECT`，将转换后的行和主键集中存入分块临时缓冲。保留赋值与重复键校验顺序，并复用原生写入、列块维护和语句回滚。源查询仍可物化，持久格式和断连门槛保持原样。
+- Fixed：JOIN 诊断测试为每个子进程创建并回收独立临时库，避免复用进程号时读到上轮的表。
+- Validation：七种断连各五轮通过原 1 秒断言，同一冻结件通过完整 `make check`；两份固定 MO 官方 INSERT 用例与上一候选的成功和差异逐条一致。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#延迟断连的写锁释放)。
+
+### 2026-12-10 — MySQL 客户端选项命令
+
+- Fixed：`COM_SET_OPTION` 返回 OK。完整的关闭选项清除当前连接的多语句标志，其他选项保持标志原值。文本和预处理查询继续限制为单语句。[ADR 0185](docs/adr/0185-mysql-set-option.md)。
+- Validation：真实 MySQL C 客户端通过 12 种选项包和 6 次 API 调用；14 项定向协议回归通过，预处理事务原文件的成功和差异逐条不变。完整 `make check` 遇到既有的断连释放长尾；同冻结件的 Go race、vet 和版本复验通过。[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#com_set_option-命令)。
+
+### 2026-12-10 — LIMIT 视图、派生表和 CTE 的锁定读
+
+- Fixed：有界列存锁定读保留物理行身份，视图、派生表和非递归 CTE 中被内层 `LIMIT/OFFSET`、外层 `WHERE` 或 JOIN 排除的行可以并发更新。同值行按各自物理键加锁；等待后重验排名、表身份和行键。外层正数 `LIMIT` 裁剪返回值，`LIMIT 0` 不取行锁。
+
+- Validation：64 项定向 Rust 测试通过，34 项真实 MySQL 客户端断言与固定 MO 一致；原版锁定读新增 4 条匹配，消除 2 条超时，两个守护文件的结果保持一致。同一冻结件完整 `make check` 通过。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#limit-视图派生表和-cte-的锁定读)。
+
+### 2026-12-10 — 列存锁定读按实际命中行加锁
+
+- Fixed：读已提交暂存事务对有界、可预扫的整数谓词按实际命中的行键加锁，等待后重验同一事务读视图。带唯一索引且无显式主键的列存表支持隐藏行锁；受限的普通单行自提交 INSERT 继续使用独立唯一键约束。
+- Validation：真实 MySQL 客户端覆盖无冲突插入、重复唯一键、事务锁等待和读回；57 项定向 Rust 测试通过，重开验证表数据和唯一索引。原锁定读文件的无冲突 INSERT 与读回匹配，首个 JDBC 超时从第 204 行移到第 271 行。复杂谓词、无主键的精确更新锁和纯主键空范围仍有差异。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#锁定读的首个独立阻塞)。
+
+### 2026-12-10 — 隐藏行过滤锁与自提交点 UPDATE
+
+- Fixed：带普通唯一索引的无显式主键列存表支持有界 `BETWEEN` 和字符比较锁定读。可证明至多命中一行的普通自提交 UPDATE 按隐藏行和旧、新唯一键加锁，取得原生写许可后重验执行视图。原生同步提交保持原样。
+- Validation：修前反例在未命中行的 UPDATE 上返回 1205；修后 51 项行锁、锁定读、隔离集成测试与两项重验单测通过。完整门禁和原文件回放单列记录。显式无主键事务、DELETE、超过预算或多命中写入仍沿用既有路径。[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#隐藏行锁与普通自提交-insert)。
+
+### 2026-12-10 — 隐藏行前缀 LIKE 与标量求值
+
+- Fixed：短字面前缀 `LIKE 'prefix%'` 复用隐藏行选锁、旧新唯一键和原生视图重验；其他模式继续走原分类。标量求值迭代剥离括号，避免平衡表达式因通用求值器栈帧累积而中止。
+- Validation：默认 Rust 栈下 97 项定向测试通过，覆盖原栈溢出反例、全文布尔语义、锁等待和唯一索引读回。[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#隐藏行过滤锁的前缀-like-与表达式栈)。
+
+### 2026-12-10 — 整数 IN 锁定读与空结果 DDL 保护
+
+- Fixed：读已提交暂存事务按单整数主键锁住有界整数 `IN` 的结果行。过滤锁在零行命中时仍保留意向锁，防止表结构在事务结束前被排他变更。
+- Validation：55 项定向 Rust 测试、真实 MySQL 双连接、重开、原版第 357–358 行及同冻结完整 `make check` 通过。[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#有界整数-in-与空结果-ddl)。
+
+### 2026-12-10 — 整数 BETWEEN 锁定读与暂存范围 UPDATE
+
+- Fixed：单整数主键列存表的字面量 `BETWEEN` 锁定读按实际命中行加锁。符合条件的显式非主键范围 UPDATE 复用过滤行锁和锁后快照重验；现有暂存写入、索引和提交路径保持原样。
+- Validation：50 项定向 Rust 测试、真实 MySQL 对照、索引重开及原版第 451、461 行通过。空二级范围的加列与 TRUNCATE、纯主键比较合取的间隙锁继续跟踪。[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#后续二级索引-between-的对照)。
+
+### 2026-12-10 — 无显式主键列存 DELETE 与延迟断连
+
+- Fixed：普通单表自提交 DELETE 按隐藏行键和旧唯一键选锁，并在实际写入视图重验。`INSERT SELECT` 提前检查取消，复用输入行存储并减少单整数主键批内查重分配。
+- Validation：原版第 503、504、507 行匹配，真实客户端及重开验证隐藏行删除和唯一键一致。断连候选在原 1 秒门槛下通过八次延迟 FIN；累积候选通过完整 `make check`，并与重建产物逐字节一致。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#无显式主键-delete-的独立对照)。
+
+### 2026-12-10 — 预处理 IN 删除与整数算术锁定读
+
+- Fixed：普通单表自提交 DELETE 绑定整数 `IN` 参数后按实际命中行及旧唯一键加锁。暂存事务的有界整数算术比较锁定读复用结果行锁和锁后重验。
+- Validation：70 项定向 Rust 测试、真实 MySQL 三连接、重开及原版第 698、722 行通过；官例新增五条匹配，既有成功全部保留；同一冻结候选完整 `make check` 通过。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#有界整数-in-删除与算术谓词锁定读)。
+
+### 2026-12-10 — 有界子查询谓词锁定读
+
+- Fixed：读已提交暂存事务对受限的正向 `EXISTS` 和 `IN (SELECT ...)` 用正常子查询执行器计算外表命中行，并在等锁后重验。引用表和外表各最多预扫 256 行；其他形状继续使用排他分类。
+- Validation：64 项定向 Rust 测试通过；真实 MySQL 三连接与固定 MO 的锁等待矩阵一致，重开读回通过。原版 `select_for_update.sql` 新增 9 条匹配，包括第 906、920 行，既有成功全部保留。同一冻结版本的 `make inventory` 和 `make check` 通过。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#有界子查询谓词锁定读)。
+
+### 2026-12-10 — 递归 CTE 锁定读诊断
+
+- Fixed：直接递归 CTE 在顶层 `SELECT ... FOR UPDATE` 时返回固定 MO 的 `20105/HY000` 诊断；保留普通递归读和其他未覆盖形状的原有未实现错误。
+- Validation：相关 Rust 测试、真实 MySQL 探针、固定原版锁定读回放及同冻结完整 `make check` 通过，原版成功数从 574 增至 575，既有成功项全部保留。派生表、视图和 JOIN 的实际基表行锁身份仍有差异。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#递归-cte-锁定读诊断)。
+
+### 2026-12-10 — 纯主键比较合取的锁定读
+
+- Fixed：暂存列存事务对有界的纯整数主键范围合取按实际命中行加锁，保留表级意向锁和锁后视图重验。其他形状沿用既有分类。
+- Validation：55 项定向 Rust 测试及同冻结完整 `make check` 通过。真实 MySQL 双连接验证空范围、严格端点和间隙可并发写入，实际命中行仍等待。三份官方原版回放保留既有匹配；独立 `DROP INDEX … ON` 仍有差异。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#有界纯主键比较合取)。
+
+### 2026-12-10 — 无显式主键列存表的暂存 DELETE
+
+- Fixed：符合列存暂存准入的有界单表 DELETE 按已存隐藏行键和旧唯一键加锁，复用读已提交视图重验、保存点与原子提交。持久格式保持原样。
+- Validation：83 项定向 Rust 测试及真实 MySQL 三连接对照通过；提交前后进程强杀、重开和普通索引一致性通过。原版锁定读及两份索引守护完整保留既有成功项。 完整门禁仍有一项延迟 FIN 释放超时。[冻结证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#无显式主键列存表的暂存-delete)。
+
+### 2026-12-10 — MySQL 会话空闲时限
+
+- Fixed：已认证连接按会话 `wait_timeout` 等候下一条命令，默认 86400 秒。支持单变量会话设置、读取及交互握手初始化。收到首字节后继续限制收包时间；完整命令的执行和响应使用各自的截止时间与断连取消边界。
+- Changed：原生接口升至 ABI 15.1，传递交互位、会话时限以及超时变量 `SHOW` 的列定义。持久化格式保持原样；全局持久变量、通用 SHOW 过滤及部署自定义上限另行验收。见 [ADR 0184](docs/adr/0184-mysql-session-idle-timeout.md)。
+
+### 2026-12-10 — 按名称对列存表执行 `mo_ctl FLUSH`
+
+- Fixed：系统管理员按库名、表名和可选账号解析列存目标时，复用既有的列目录访问许可。保留权限检查和单机已提交读屏障。
+- Validation：完整 `make check` 通过；真实客户端和 Rust 定向回归覆盖名称、账号、表 ID、预处理、授权、事务可见性和回滚，既有控制命令进程强杀回归通过。官方 `pessimistic_transaction/flush.test` 35/35。列元数据、物理封块和跨节点 FLUSH 仍有缺口。[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#列存-flush-按名解析)。
+
+### 2026-12-10 — 暂存列写的重复主键处理
+
+- Fixed：暂存列写先确认主键身份，再校验普通二级索引完整性。重复主键作为语句级 1062/23000 拒绝，保留事务内已有写入和连接。二级索引唯一性和损坏检查继续执行。
+- Validation：W3A 18 项及完整 `make check` 通过。真实 MySQL 客户端确认同连接可提交、继续查询并重开读回；官方 `atomicity_1.sql` 恢复提交和清理，增加 8 条匹配。固定 MO 的 Optimistic/SI 允许特定重复主键写入，另记兼容差异。[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#暂存事务中的重复主键)。
+
+### 2026-12-10 — 索引 DDL 后的列存命名快照
+
+- Fixed：快照使用 SQL 成员中冻结的二级索引定义，把冷块和历史行绑定到原物理代次。索引 DDL 后可创建快照，恢复按该快照的定义重建索引。格式保持 v88。
+- Validation：定向用例覆盖事务内删索引及修改冷块、回滚、重开、恢复后的唯一约束，以及字段和索引身份校验。完整 `make check`、真实客户端对照和 16 项恢复强杀通过；三份原文件均通过原阻塞断言，仍保留历史系统目录与集群表等差异。[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#索引-ddl-后的命名快照)。
+
+### 2026-12-10 — 列存新隐藏行号的写入路径
+
+- Changed：普通列存 INSERT 使用该语句的持久行号预留范围，省去新隐藏行号的重复探测。显式主键和现存行继续查重，二级索引、外键、提交校验和取消边界保持原样。
+- Validation：隐藏行号的事务和进程强杀回归、发布取消及自增索引定向回归共 7 项通过，1 项旧格式读取按原条件忽略。
+
+### 2026-12-10 — 列存多个自增列
+
+- Added：列存表支持非主键及多个 `AUTO_INCREMENT` 列，复用现有独立序列。无显式主键的快照恢复按实际隐藏行号重建二级索引。
+- Validation：48 项定向 Rust 测试通过，1 项既有忽略。真实 MySQL 客户端的建表、写删、回滚、索引和 TRUNCATE 对照逐行一致。官方 `auto_increment.sql` 321/321、`update.test` 168/168；其他差异见[验证记录](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#多个自增列固定-mo-对照)。
+
+### 2026-12-10 — 单表有序 DELETE
+
+- Added：单表 `DELETE … ORDER BY … LIMIT` 复用查询排序器，按排序后的实际行键原子删除；支持空值顺序、可见列序号和预处理参数。索引和外键继续由现有写入路径更新。
+- Validation：37 项定向 Rust 测试通过，1 项既有忽略；真实 MySQL 客户端的基本用例与固定 MO 输出一致。DELETE 原文件新增第 99–100 行通过，首差移至第 125 行。两份原排序文件的成功和失败报告逐字节不变。
+- Limitations：隐藏行标识排序、删除原文件其余差异及批量性能继续跟踪；见[证据](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#单表有序-delete)。
+
+### 2026-12-10 — MO 多表删除、聚合类型与列存发布取消
+
+- Added：`DELETE … FROM … JOIN` 和 `DELETE FROM … USING` 复用 JOIN 的行键投影，按物理表去重，再原子应用删除、索引和外键变更。支持受限非递归 CTE，并在列存写视图绑定来源。
+- Fixed：`MIN(NULL)`、`MAX(NULL)` 的未定型 NULL 绑定为无符号 `TINYINT`。单条自动提交的列存 SQL 在逐行准备原生提交时响应取消，丢弃该语句的未发布写入。
+- Validation：固定 MO 原多表删除文件 89 匹配、2 官方忽略；真实 MySQL 客户端对照覆盖两种 DELETE 写法、CTE、预处理回滚、外键级联影响行数及极值类型。取消故障测试覆盖数据、索引、重试及重开；真实客户端中断后保持 262,144 行，重试写至 524,288 行。组合候选的[全套回放和协议差分](compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md)与其他候选分开记录。各候选及限制见[账本](docs/full-capability-gaps.md#2026-12-10-全能力对齐第一批)。
+
+### 2026-12-10 — MO 官方测试器保护内置库清理
+
+- Fixed：测试器的按文件和全局清理共用内置库清单。原用例中的显式 SQL、系统库权限和严格列元数据比较保持原样。
+- Validation：Java 自检复现修前误发 DROP，并验证修后保护按大小写匹配、普通测试库仍清理。固定 MO 和冻结 `mors` 在目录原文件均为 34/34，原权限文件中主动发出的系统库 DROP 仍被拒绝。证据及其余兼容缺口见[账本](docs/full-capability-gaps.md#2026-12-10-全能力对齐第一批)。
+
 ### 2026-12-10 — SQL 主库默认使用 HyperClockCache
 
 - Changed：SQL 服务主库使用 RocksDB 自带的 `AutoHyperClockCache`；缓存容量仍由 `MORS_ROCKSDB_CACHE_MIB` 配置，其他内部库、持久格式和同步写前日志保持原样。

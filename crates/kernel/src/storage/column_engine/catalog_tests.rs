@@ -23,6 +23,26 @@ fn field(name: &str) -> Field {
     serde_json::from_value(serde_json::json!({"name": name, "kind": "Int", "nullable": false}))
         .unwrap()
 }
+#[test]
+fn frozen_schema_checks_fields_and_sql_index_identity() {
+    let column = SchemaVersion::new(1, vec![field("v")], vec![]).unwrap();
+    let mut sql: crate::types::Schema = serde_json::from_value(serde_json::json!({
+        "fields": [field("v")],
+        "indexes": [{"id": 7, "name": "idx", "columns": [0], "unique": true}]
+    }))
+    .unwrap();
+    validate_frozen_sql_schema(&column, &sql).unwrap();
+    let index = sql.indexes[0].clone();
+    sql.indexes.push(index.clone());
+    assert!(validate_frozen_sql_schema(&column, &sql).is_err());
+    sql.indexes.pop();
+    sql.indexes[0].columns[0] = 1;
+    assert!(validate_frozen_sql_schema(&column, &sql).is_err());
+    sql.indexes[0] = index;
+    sql.fields[0].name = "other".into();
+    assert!(validate_frozen_sql_schema(&column, &sql).is_err());
+}
+
 fn gc_object_block(
     tx: &WriteTransaction,
     objects: &super::super::column_objects::ColumnObjects,
