@@ -58,6 +58,8 @@ SELECT * FROM quickstart;
 
 ## 与 MatrixOne 对比
 
+**结论：本地 Alpha 适合在隔离空库试用，距离全面替换 MO 仍有差距。** 12 月 7–8 日的同机基线里，matrixone-rs 跑完 TPC-H 用时为 MO 的 **2.62 倍**，单独点查吞吐约为 MO 的 **18%**。差距最大的是混合负载中的更新，吞吐约为 MO 的 **1.5%**。这组结果指向优先改善混合写入；当前版本的差距需在同条件下复测。
+
 ### SQL 兼容性：回放 MO 官方用例
 
 使用 MatrixOne 固定源码提交 [`f964de9b`](https://github.com/matrixorigin/matrixone/tree/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/test/distributed/cases) 的原始 SQL 和预期结果，使用固定测试器 `309a0ca6` 比对输出和结果元数据。以下是 2026-12-10 冻结候选的独立回放样例：
@@ -84,17 +86,24 @@ SELECT * FROM quickstart;
 
 **历史性能基线 · 2026-12-07 至 12-08。** 使用 MO 官方 `mo-tpch` 和 `mo-load`，对比 matrixone-rs `b6469bde` 与 `matrixorigin/matrixone:4.2.9`。两侧在 Apple M5 上同一 Colima 虚拟机内逐个运行（Linux ARM64，各 2 vCPU / 4 GiB，独立空卷），交替顺序跑三轮。
 
-| 官方负载 · 三轮中位数 | matrixone-rs | MO 4.2.9 |
-| --- | ---: | ---: |
-| TPC-H SF1 · 22 条查询总耗时 ↓ | 27.398 s | 10.456 s |
-| 单独点查 ↑ | 952 TPS | 5,229 TPS |
-| 混合点查 ↑ | 497 TPS | 1,275 TPS |
-| 混合删除插入 ↑ | 52 TPS | 230 TPS |
-| 混合更新（按主键定位） ↑ | 4 TPS | 273 TPS |
+| 负载（三轮中位数） | matrixone-rs | MO 4.2.9 | 对 MO |
+| --- | ---: | ---: | ---: |
+| TPC-H SF1（22 条） | 27.398 s | 10.456 s | 2.62× |
+| 单独点查 | 952 TPS | 5,229 TPS | 18% |
+| 混合点查 | 497 TPS | 1,275 TPS | 39% |
+| 混合删除插入 | 52 TPS | 230 TPS | 23% |
+| 混合更新 | 4 TPS | 273 TPS | 1.5% |
 
-两侧三轮均通过 22 条 TPC-H 查询的结果校验；matrixone-rs 耗时约为 MO 的 **2.62 倍**。`mo-load` 用 10 表 × 100,000 行，单独点查 50 并发，混合负载三组各 20 并发，每种约 10 分钟。TPS 为每秒事务数；混合更新只改非键列，matrixone-rs 第二轮有 15 次读超时。
+最后一列为 matrixone-rs 相对 MO 的耗时或吞吐。TPC-H 比较 22 条查询总耗时，两侧三轮均通过结果校验。`mo-load` 用 10 表 × 100,000 行，单独点查 50 并发，混合负载三组各 20 并发，每种约 10 分钟。TPS 为每秒事务数；混合更新按主键定位、更新非键列，matrixone-rs 第二轮有 15 次读超时。
 
 该版 matrixone-rs 会话显示可重复读，内核按读已提交执行；双方的执行隔离等价性尚未验证。当前版本性能仍需复测。见[完整性能报告：版本、镜像摘要、逐轮数据与限制](compatibility/results/2026-12-08-mo-performance-baseline-linux-arm64.md)。
+
+#### 对照覆盖范围
+
+- **事务（TP）｜已测。** 官方 `mo-load` 的 Sysbench 用例覆盖单独点查和混合读写。[独立 60 秒探针](compatibility/results/2026-12-08-mo-performance-baseline-linux-arm64.md#oltp独立请求延迟探针)补充成功请求的 P95/P99 延迟；TPC-C 和冲突重试率暂无同条件对照。
+- **分析（AP）｜已测。** 官方 `mo-tpch` 覆盖单机 TPC-H SF1，报告保留逐条和总耗时；星型基准（SSB）和多计算节点并行暂无对照。
+- **事务与分析混跑（HTAP）｜待测。** `mo-load` 混合负载只包含点查、删除插入和更新。同库并跑事务与分析查询（如 CH-benCHmark），以及两类负载对彼此的影响，尚无同条件结果。
+- **业务回放和检索｜部分验证。** 有[隔离空库的应用启动与租户链路验收](docs/mo-regression.md#2026-11-21-fresh-moi-启动租户链路与第-82100-块汇集回放)和[向量、全文的功能验证](docs/plan/dev-replacement-roadmap.md#32-普通全文和向量索引)；完整业务回放和高过滤比下的向量、全文混合检索召回率及 P99 延迟，暂无同条件对照。
 
 ## 开发与文档
 

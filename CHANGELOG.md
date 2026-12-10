@@ -3,6 +3,7 @@
 ### 2026-12-10 — README 导览与 MatrixOne 对比
 
 - Changed：README 首页聚焦隔离试用、当前能力和 MatrixOne 官方用例，分开呈现 SQL 兼容性与历史性能基线。逐轮性能数据与配置移至[完整报告](compatibility/results/2026-12-08-mo-performance-baseline-linux-arm64.md)。
+- Changed：README 对比区补充性能差距摘要和覆盖范围，标明事务、分析、同库混跑、业务和检索各自的证据边界；数字沿用原同机基线。
 - Validation：以固定测试器重跑两份官方 INSERT 原例，匹配、差异和忽略项与原报告一致。性能沿用已标明版本和条件的历史实测。
 
 ### 2026-12-10 — 大批 `INSERT SELECT` 断连清理
