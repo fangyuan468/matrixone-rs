@@ -4,7 +4,7 @@
 
 ## 从哪里开始
 
-[同机 P0 全量基线](../../README.md#与-matrixone-429-对比)：Linux ARM64，2 vCPU / 4 GiB，10 张仅主键表各 100,000 行。`update_pk` 是 **按主键定位，更新非键列 `k`**。Rust 的混合更新三轮 5 / 1 / 4 TPS，MO 371 / 273 / 259 TPS。Rust 第二轮 713 次成功、15 次客户端约 100 秒读超时。分析侧的耗时中位数为 27.398 / 10.456 秒（Rust / MO）。优先处理每轮都复现的混合写差距。
+[同机 P0 全量基线](../../compatibility/results/2026-12-08-mo-performance-baseline-linux-arm64.md)：Linux ARM64，2 vCPU / 4 GiB，10 张仅主键表各 100,000 行。`update_pk` 是 **按主键定位，更新非键列 `k`**。Rust 的混合更新三轮 5 / 1 / 4 TPS，MO 371 / 273 / 259 TPS。Rust 第二轮 713 次成功、15 次客户端约 100 秒读超时。分析侧的耗时中位数为 27.398 / 10.456 秒（Rust / MO）。优先处理每轮都复现的混合写差距。
 
 **隔离边界。** Rust 的 `Engine::open_service` 调用 `open_configured(..., service=true)`；[`engine.rs`](../../crates/kernel/src/engine.rs) 将 `default_isolation` 固定为 `ReadCommitted`，显示值保留启动配置。`new_session` 各自复制；[`session_vars.rs`](../../crates/kernel/src/engine/session_vars.rs) 在服务模式只更新显示值。因此两端报告 RR 只证明配置表象；正式数据保留，用于评估当前产品。做跨引擎同语义对照前加两连接行为探针：A 开事务读取，B 更新提交，A 重读；同时测读己之写和回滚。另开两端均声明 RC 的批次，保存实际读值。若要实现真正 RR，先定公开语义、更新 ADR 并另行验收，不混入性能改动。
 
