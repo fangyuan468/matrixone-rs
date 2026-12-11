@@ -102,11 +102,18 @@ pub(super) fn execute(
             raw
         }
     };
+    let statement_end = raw
+        .iter()
+        .rposition(|token| !matches!(token, Token::Whitespace(_) | Token::SemiColon));
     let mut statement_started = false;
-    let comments = raw.iter().any(|token| match token {
-        Token::Whitespace(
-            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
-        ) => statement_started,
+    let comments = raw.iter().enumerate().any(|(index, token)| match token {
+        Token::Whitespace(Whitespace::SingleLineComment { .. }) => {
+            statement_started && statement_end.is_some_and(|end| index < end)
+        }
+        Token::Whitespace(Whitespace::MultiLineComment(comment)) => {
+            statement_started
+                && (comment.starts_with('!') || statement_end.is_some_and(|end| index < end))
+        }
         Token::Whitespace(_) => false,
         _ => {
             statement_started = true;
