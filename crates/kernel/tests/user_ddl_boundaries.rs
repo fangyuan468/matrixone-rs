@@ -127,3 +127,43 @@ fn leading_comments_preserve_user_role_and_grant_dispatch() {
             .is_none()
     );
 }
+
+#[test]
+fn ordinary_suffix_comments_preserve_single_role_statement() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = fixture.session();
+    for statement in [
+        "CREATE ROLE suffix_role # comment",
+        "CREATE ROLE suffix_extra; -- comment",
+        "CREATE USER suffix_user IDENTIFIED BY 'synthetic-fixture' DEFAULT ROLE suffix_role; -- comment",
+        "GRANT suffix_extra TO suffix_user /* comment */;",
+        "ALTER USER suffix_user IDENTIFIED BY 'synthetic-next'; /* comment */",
+    ] {
+        assert!(
+            admin.execute(statement, &[], false).is_ok(),
+            "ordinary suffix comment rejected"
+        );
+    }
+    let identity = engine
+        .internal_account_user("sys", "suffix_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    assert_eq!(identity.role, "suffix_role");
+    let mut restricted = engine.session_for_user(identity).unwrap();
+    sql(&mut restricted, "SET ROLE suffix_extra");
+    let error = restricted
+        .execute("CREATE ROLE denied_suffix; -- comment", &[], false)
+        .err()
+        .unwrap();
+    assert_eq!(error.code, 20101);
+
+    for statement in [
+        "CREATE ROLE rejected_suffix; /*! SELECT 217 */",
+        "CREATE ROLE rejected_suffix; -- separator\nCREATE ROLE rejected_second",
+    ] {
+        assert!(admin.execute(statement, &[], false).is_err());
+    }
+    assert!(sql(&mut admin, "SELECT role_name FROM mo_catalog.mo_role WHERE role_name IN ('denied_suffix','rejected_suffix','rejected_second')").rows.is_empty());
+}

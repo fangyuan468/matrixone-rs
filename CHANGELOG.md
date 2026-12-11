@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-11 — JSON 构造字段和角色语句末尾注释
+
+- Fixed：`JSON_ARRAY` 和 `JSON_OBJECT` 的 MySQL 结果字段使用二进制字符集编号 63，保留 JSON 类型、最大字段宽度和原有值。
+- Fixed：已支持的用户、角色和授权语句接受尾随普通注释，继续检查权限并限制为单语句。
+- Changed：macOS 开发时，在独立 Linux Docker 容器中运行会启动 Rust 测试程序的验证，避免触发系统验证弹窗。
+- Validation：验证范围见[独立回放记录](compatibility/results/2026-12-11-json-role-compat-macos-arm64.md)。
+
 ### 2026-12-11 — 暂存事务提交的工作区占用
 
 - Fixed：暂存事务借用写集完成原生重放，避免为提交或提升原生事务复制一份完整写集。原生重放缓冲继续计入原工作区上限，保留锁、取消和同步提交契约。

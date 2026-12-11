@@ -31,6 +31,7 @@
 - 每次实际变更必须更新 `CHANGELOG.md`，说明 Added/Changed/Fixed、验证及限制。
 - 能力新增或兼容变化必须同步 `docs/compatibility.md`；验证不能只靠文档声明。
 - 运行 `make check`；包含真实 MySQL 客户端、SQL/事务/向量、原生生命周期与 SQL 服务进程强杀恢复。
+- macOS 开发时，`make check`、`cargo test` 等会启动 Rust 测试二进制的验证统一在独立 Linux Docker 容器中运行，避免触发 macOS 系统验证弹窗。使用项目锁定的工具链、独立构建目录和临时测试数据，保留日志与退出码；容器不可用时报告阻塞，保留 macOS 安全设置。
 - 修改组件实验时另运行 `make experiments`；实验 feature/build tag 默认关闭，不能据此提升 MO 兼容声明。
 - Rust unsafe 必须给出安全条件；FFI 改动补 ABI、生命周期与并发测试。
 - 存储改动必须通过崩溃恢复、故障注入和格式测试后才声明可持久化。
