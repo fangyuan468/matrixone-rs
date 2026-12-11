@@ -12,7 +12,7 @@ macOS ARM64，基于 `main` 的 `36af55c0bb1504a5043765ad9bea36bb5b1f012d`。修
 
 原 32 MiB 单事务及 128 MiB 实例工作区上限保留。Rust 回归覆盖重放刚好有足额预算和缺一字节时的提交状态、锁持有与释放，另验工作区耗尽时仍能借用写集读取。固定 MO tester `309a0ca6…`、严格元数据、6 秒 JDBC、原用例及预期下，`dml/update/update_index.test` 148/148、`dml/update/update_workspace.sql` 45/45、`metadata` 34/34，修前和修后匹配项逐条一致；本独立候选的官方结论限于上述原文件。
 
-`make restore-wire-crash` 退出 0，16 个 RESTORE 进程恢复子测试通过。完整 `make check` 及其中两项 Rust 回归的结果待核对。合入前须完成工程门禁与独立复审。
+`make restore-wire-crash` 退出 0，16 个 RESTORE 进程恢复子测试通过。`make check` 退出 0（Python 108，Rust 1,998 通过、60 条件忽略；Go race 与 vet 通过）。门禁后重建普通制品及有效代码补丁与冻结件逐字节一致。
 
 原始日志、退出码和制品身份保存在 `target/staged-commit-release/`，官方前后原始报告位于 `target/mo-regression/staged-commit-release-{before,after}-*/`。
 
@@ -22,3 +22,6 @@ macOS ARM64，基于 `main` 的 `36af55c0bb1504a5043765ad9bea36bb5b1f012d`。修
 | `wire-after-1.log` | `47ab6515d318742dc6a9de429834414c4b682221179f2a988423a3ddf17b4358` |
 | `wire-after-2.log` | `17e45e115bb0d3050ae5d7a9c0d1598707394d8ccae0c4022bfb70cd40a66c1e` |
 | `restore-wire.log` | `1bd497f40d66b1579a70bb00b2380aaa395483465e746ce6079eef5b8d5d96c2` |
+| `check.log` | `25156b9b283d909f23b37760150b2ec6be53215ce7276fc8334a42c770657561` |
+
+GitHub Actions 的 macOS 与 Linux 作业因账户计费限制未启动（运行 `48740790158`）；托管检查未验证。独立复审无记录。
