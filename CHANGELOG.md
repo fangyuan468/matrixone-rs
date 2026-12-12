@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-10 — 固定 MO 全部对外能力的执行与签收
+
+- Changed：更新[全能力对齐执行文档](docs/plan/mo-capability-alignment.md)，从普通服务 `11adf666…` 的[全套摘要](compatibility/results/2026-12-10-mo-suite-11adf666-summary.json)列出首批任务，规定能力清单、非 SQL 专项及发布签收条件。
+- Validation：核对基线计数、固定源码与原文件、回放入口及文档链接；仅更新实施指导与证据，产品能力状态保持原样。
+
 ### 2026-12-10 — 大批 `INSERT SELECT` 断连清理
 
 - Fixed：无二级索引、外键或自增列的普通单整数主键行存 `INSERT SELECT`，将转换后的行和主键集中存入分块临时缓冲。保留赋值与重复键校验顺序，并复用原生写入、列块维护和语句回滚。源查询仍可物化，持久格式和断连门槛保持原样。

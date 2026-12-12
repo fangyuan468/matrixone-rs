@@ -1,0 +1,42 @@
+{
+  "status": "failed",
+  "validation_errors": [],
+  "isolation": "fresh engine and official tester per top-level domain; not cross-domain validation",
+  "domains": 72,
+  "reported_domains": 72,
+  "binary_sha256": "11adf666aed47f95b42e10ca414eec8cc0d283c9d252eb63f24f3d2f62fba57c",
+  "transaction_isolation": "REPEATABLE-READ",
+  "selected_case_files": 1009,
+  "missing_results": [],
+  "orphan_results": [
+    "function/func_args_length.result"
+  ],
+  "file_status_counts": {
+    "passed": 192,
+    "failed": 511,
+    "upstream_ignored": 7,
+    "abnormal": 228,
+    "unexecuted": 71
+  },
+  "infrastructure_blocked_files": 70,
+  "summary": {
+    "total": 90692,
+    "success": 42915,
+    "failed": 17242,
+    "ignored": 1078,
+    "abnormal": 29457
+  },
+  "blocked_domains": [
+    "dml",
+    "optimizer"
+  ],
+  "domains_without_summary": [
+    "dml",
+    "optimizer"
+  ],
+  "timed_out_domains": [
+    "dml",
+    "optimizer"
+  ],
+  "files_without_comparison": 304
+}
