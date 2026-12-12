@@ -326,18 +326,19 @@ impl StagedWriteTxn {
             let read =
                 crate::storage::column_mvcc::ReadView::borrow_snapshot(tx.column_read_snapshot())
                     .map_err(storage)?;
+            let mut primary = crate::storage::column_layout::PrimaryLookup::new(&read);
             for (key, delta) in writes.columns() {
                 check_cancel(cancel)?;
-                let found = crate::storage::column_layout::lookup(
-                    &read,
-                    key.tenant,
-                    key.table,
-                    key.primary_index,
-                    &key.sort_key,
-                    100_000,
-                    crate::types::MAX_SCAN,
-                )
-                .map_err(storage)?;
+                let found = primary
+                    .lookup(
+                        key.tenant,
+                        key.table,
+                        key.primary_index,
+                        &key.sort_key,
+                        100_000,
+                        crate::types::MAX_SCAN,
+                    )
+                    .map_err(storage)?;
                 if found != delta.origin.map(|origin| (origin.row_id, origin.begin_seq)) {
                     return Err(Error::new(
                         20619,
@@ -475,6 +476,7 @@ pub struct Session {
     auto_increment_offset: u64,
     wait_timeout: u64,
     interactive_timeout: u64,
+    password_policy_at_connect: Result<crate::password_policy::Policy>,
     lock_wait_timeout: u64,
     statement_deadline: Option<Instant>,
     pub cancel: Arc<AtomicBool>,
@@ -812,13 +814,17 @@ impl Engine {
         Ok(engine)
     }
     pub fn session(self: &Arc<Self>) -> Session {
-        self.new_session(0)
+        self.new_session(0, password_policy::current(self, 0))
     }
     #[cfg(test)]
     pub(crate) fn test_db(&self) -> &Database {
         &self.db
     }
-    fn new_session(self: &Arc<Self>, tenant: u64) -> Session {
+    fn new_session(
+        self: &Arc<Self>,
+        tenant: u64,
+        password_policy_at_connect: Result<crate::password_policy::Policy>,
+    ) -> Session {
         Session {
             engine: self.clone(),
             tenant,
@@ -855,6 +861,7 @@ impl Engine {
             auto_increment_offset: 1,
             wait_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             interactive_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
+            password_policy_at_connect,
             lock_wait_timeout: crate::variables::DEFAULT_LOCK_WAIT_TIMEOUT,
             statement_deadline: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -935,7 +942,7 @@ impl Engine {
             return Err(storage("engine stopped; reopen after storage failure"));
         }
         if tenant == 0 {
-            return Ok(self.new_session(0));
+            return Ok(self.new_session(0, Ok(password_policy::current(self, 0)?)));
         }
         let tx = self.db.begin_read().map_err(storage)?;
         let format = tx.open_table(FORMAT).map_err(storage)?;
@@ -954,7 +961,8 @@ impl Engine {
             Some(_) => return Err(storage("invalid tenant namespace marker")),
             None => return Err(Error::new(1045, "28000", "unknown tenant namespace")),
         }
-        Ok(self.new_session(tenant))
+        let policy = password_policy::read(&View::Read(&tx, tenant, None))?;
+        Ok(self.new_session(tenant, Ok(policy)))
     }
     fn write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
         self.write_with_policy(
@@ -1227,6 +1235,14 @@ pub(crate) fn virtual_system_rows(
                 relation_catalog::rows(
                     view,
                     relation_catalog::Relation::InformationReferentialConstraints,
+                    sequences,
+                    cancel,
+                )?
+            }
+            crate::system_relations::RowSource::InformationTableConstraints => {
+                relation_catalog::rows(
+                    view,
+                    relation_catalog::Relation::InformationTableConstraints,
                     sequences,
                     cancel,
                 )?
@@ -1528,11 +1544,13 @@ thread_local! {
 }
 
 fn apply_sql_column_rows(tx: &WriteTransaction, seq: u64) -> std::io::Result<()> {
-    apply_cancellable_sql_column_rows(tx, seq, None)
+    let plan = tx.plan_sql_column_rows()?;
+    apply_cancellable_sql_column_rows(tx, &plan, seq, None)
 }
 
 fn apply_cancellable_sql_column_rows(
     tx: &WriteTransaction,
+    plan: &crate::rocks::SqlColumnRowPlan,
     seq: u64,
     cancel: Option<&AtomicBool>,
 ) -> std::io::Result<()> {
@@ -1543,18 +1561,21 @@ fn apply_cancellable_sql_column_rows(
             Ok(())
         }
     };
-    tx.for_each_column_row(|tenant, table, index, row| {
+    let mut publish = crate::storage::column_layout::RowPublisher::new(tx, seq);
+    tx.visit_sql_column_rows(plan, |tenant, table, index, row| {
         check()?;
         if row.expected.is_none() && row.row.is_none() {
             return Ok(());
         }
-        crate::storage::column_layout::commit_row(tx, tenant, table, Some(index), seq, row)?;
+        publish.apply(tenant, table, Some(index), row)?;
         #[cfg(test)]
         if let Some(cancel) = TEST_CANCEL_AFTER_FIRST_SQL_COLUMN_ROW.with(|hook| hook.take()) {
             cancel.store(true, Ordering::Release);
         }
         Ok(())
     })?;
+    check()?;
+    publish.finish()?;
     #[cfg(test)]
     if FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.replace(false)) {
         return Err(std::io::Error::other(
@@ -1677,13 +1698,12 @@ fn commit_sql_write(
         Arc<Mutex<crate::rocks::pair_admission::SealedPair>>,
     )>,
 ) -> Result<()> {
-    let mut has_rows = false;
-    tx.for_each_column_row(|_, _, _, row| {
-        has_rows |= row.expected.is_some() || row.row.is_some();
-        Ok(())
-    })
-    .map_err(|error| Error::new(1105, "HY000", format!("commit rejected: {error}")))?;
-    if !has_rows {
+    let preflight_error = |error| Error::new(1105, "HY000", format!("commit rejected: {error}"));
+    let plan = tx.plan_sql_column_rows().map_err(preflight_error)?;
+    if !plan.has_mutations() {
+        // A net-empty write set must still pass row decoding before native commit.
+        tx.visit_sql_column_rows(&plan, |_, _, _, _| Ok(()))
+            .map_err(preflight_error)?;
         if let Some((ticket, _, _)) = pair {
             ticket.decline_pair();
         }
@@ -1739,7 +1759,8 @@ fn commit_sql_write(
     } else {
         (tx, id)
     };
-    let apply = |tx: &WriteTransaction, seq| apply_cancellable_sql_column_rows(tx, seq, cancel);
+    let apply =
+        |tx: &WriteTransaction, seq| apply_cancellable_sql_column_rows(tx, &plan, seq, cancel);
     #[cfg(test)]
     let outcome = if let Some(sender) = TEST_SQL_GROUP.with(|slot| slot.borrow_mut().take()) {
         let staged = tx.test_sql_staging().map_err(storage)?;
@@ -1796,10 +1817,13 @@ impl Session {
 
     /// Inspect and validate a LOCAL statement before requesting client data.
     pub fn local_infile(&mut self, sql: &str) -> Result<Option<String>> {
-        if !crate::load::has_statement_prefix(sql) {
+        let Some(sql) = crate::sql::executable_comment_sql(sql, false)? else {
+            return Ok(None);
+        };
+        if !crate::load::has_statement_prefix(&sql) {
             return Ok(None);
         }
-        let command = crate::sql::compile(sql, &[], false)?;
+        let command = crate::sql::compile(&sql, &[], false)?;
         let crate::sql::Command::Load(load) = command else {
             return Ok(None);
         };
@@ -1815,7 +1839,7 @@ impl Session {
                 "native transaction promotion with active savepoints",
             ));
         }
-        self.execute(sql, &[], true)?;
+        self.execute(&sql, &[], true)?;
         Ok(Some(source.path))
     }
 
@@ -1835,6 +1859,11 @@ impl Session {
         self.database.clear();
     }
 
+    /// Read the current database selection without executing a SQL statement.
+    pub fn has_current_database(&self) -> bool {
+        !self.database.is_empty()
+    }
+
     /// Initialize the authenticated client's idle deadline and return it in seconds.
     pub fn initialize_client_timeout(&mut self, interactive: bool) -> u64 {
         if interactive {
@@ -1852,7 +1881,6 @@ impl Session {
         #[cfg(test)]
         let _write_phase = crate::write_phase::statement();
         let query_id = self.begin_query_result()?;
-        let save_decision = query_result::SaveDecision::new(sql);
         self.statement_deadline =
             Instant::now().checked_add(Duration::from_secs(self.lock_wait_timeout));
         let _query_telemetry = crate::batch::QueryTelemetry::start(&query_id);
@@ -1861,22 +1889,39 @@ impl Session {
             crate::scan_diagnostic::StatementGuard::start_with_cte(&query_id, cte_enabled);
         let join_diagnostic = crate::join::diagnostic::Statement::start(&query_id);
         let cte_diagnostics = crate::cte_diagnostics::Statement::start(&query_id, cte_enabled);
-        let mut result = self
-            .execute_inner(sql, params, prepare, &save_decision)
-            .and_then(|mut reply| {
-                if !prepare {
-                    self.save_query_result(&query_id, sql, &save_decision, &mut reply)?;
+        let mut result = crate::sql::executable_comment_sql(sql, prepare).and_then(|normalized| {
+            let Some(normalized) = normalized else {
+                check_cancel(&self.cancel)?;
+                if self.tenant != 0 || self.principal.is_some() {
+                    self.check_session_identity()?;
                 }
-                for row in &mut reply.rows {
-                    for cell in row {
-                        if let Cell::Timestamp(value) = cell {
-                            *value = crate::timestamp::display(value, &self.time_zone)?;
-                        }
+                if !params.is_empty() {
+                    return Err(crate::types::bad("parameter count mismatch"));
+                }
+                return Ok(Reply {
+                    in_transaction: self.transaction.is_some(),
+                    autocommit: self.autocommit,
+                    ..Reply::default()
+                });
+            };
+            let save_decision = query_result::SaveDecision::new(&normalized);
+            let mut reply = self.execute_inner(&normalized, params, prepare, &save_decision)?;
+            if !prepare {
+                if !reply.columns.is_empty() && matches!(normalized, std::borrow::Cow::Owned(_)) {
+                    self.reject_executable_comment_result_save(&save_decision)?;
+                }
+                self.save_query_result(&query_id, sql, &save_decision, &mut reply)?;
+            }
+            for row in &mut reply.rows {
+                for cell in row {
+                    if let Cell::Timestamp(value) = cell {
+                        *value = crate::timestamp::display(value, &self.time_zone)?;
                     }
                 }
-                reply.autocommit = self.autocommit;
-                Ok(reply)
-            });
+            }
+            reply.autocommit = self.autocommit;
+            Ok(reply)
+        });
         if let Some(Transaction::Write(tx)) = &self.transaction
             && let Err(error) = tx.end_statement(result.is_err())
         {
@@ -1973,12 +2018,9 @@ impl Session {
         let (mut command, read_ctes) = if self.remap_hint && self.principal.is_some() {
             (
                 self.with_view(|view| {
-                    let rules = role_rules::active(
-                        &view,
-                        self.principal.as_ref().expect("checked principal"),
-                        self.secondary_roles,
-                        &self.cancel,
-                    )?;
+                    let rules = self
+                        .active_relation_rules(&view)?
+                        .expect("checked remap setup");
                     crate::sql::compile_remapped(sql, params, prepare, &self.database, &rules)
                 })?,
                 None,
@@ -2030,6 +2072,17 @@ impl Session {
             ));
         }
         if !prepare
+            && self.engine.column_candidate
+            && self.transaction.is_some()
+            && matches!(command, crate::sql::Command::DiffDataBranch { .. })
+        {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "internal error: unclassified statement appears in uncommitted transaction",
+            ));
+        }
+        if !prepare
             && !self.autocommit
             && !matches!(
                 command,
@@ -2071,6 +2124,30 @@ impl Session {
                 temporary.begin()?;
             }
             self.temporary = Some(temporary);
+        }
+        if !prepare
+            && self.transaction.is_none()
+            && let crate::sql::Command::CreateDatabase(name, false) = &command
+        {
+            // A committed duplicate needs no write admission. A missing name
+            // still goes through authorization and a catalog recheck under the writer.
+            self.with_view(|view| {
+                if let Some(principal) = &self.principal {
+                    roles::check(&view, principal, true, self.secondary_roles, &self.cancel)?;
+                    roles::authorize(
+                        &view,
+                        principal,
+                        &command,
+                        &self.database,
+                        self.secondary_roles,
+                        &self.cancel,
+                    )?;
+                }
+                if view.contains_database(name)? {
+                    return Err(crate::write::duplicate_database(name));
+                }
+                Ok(())
+            })?;
         }
         // This guard covers the entire normal SQL execution, including commit.
         let mut ready_ticket = None;
@@ -2644,6 +2721,22 @@ impl Session {
                     ));
                 }
                 self.with_view(|view| {
+                    let current_tables = source.snapshot.is_none() && target.snapshot.is_none();
+                    if current_tables && let Some(principal) = &self.principal {
+                        for relation in [&source, &target] {
+                            let name = relation.qualified_name(&self.database)?;
+                            view.check_system_table_visibility(&name)?;
+                            roles::authorize_branch_read(
+                                &view,
+                                principal,
+                                &name,
+                                self.secondary_roles,
+                                &self.cancel,
+                            )?;
+                        }
+                    }
+                    // Historical branch bindings keep their existing provenance and authorization.
+                    let _access = current_tables.then(|| view.column_access());
                     crate::snapshots::diff_branch(
                         &view,
                         context,
@@ -3431,6 +3524,11 @@ impl Session {
                         )
                         .then(|| view.column_access())
                         .flatten();
+                        if let Some(reply) = insert_select::stage_independent_series(
+                            self, &command, tx, &view, context,
+                        )? {
+                            break 'transactional_write Ok(reply);
+                        }
                         let (command, selected_rows) = insert_select::materialize(
                             self,
                             command,
@@ -3930,6 +4028,19 @@ impl Session {
         }
         result
     }
+    fn active_relation_rules(
+        &self,
+        view: &View<'_>,
+    ) -> Result<Option<BTreeMap<String, sqlparser::ast::Query>>> {
+        self.principal
+            .as_ref()
+            .filter(|_| self.remap_hint)
+            .map(|principal| {
+                role_rules::active(view, principal, self.secondary_roles, &self.cancel)
+            })
+            .transpose()
+    }
+
     fn rewrite_cte_checks(
         &self,
         checks: &[sqlparser::ast::Query],
@@ -3937,10 +4048,8 @@ impl Session {
     ) -> Result<Vec<sqlparser::ast::Query>> {
         let mut checks = checks.to_vec();
         if !checks.is_empty()
-            && self.remap_hint
-            && let Some(principal) = &self.principal
+            && let Some(rules) = self.active_relation_rules(view)?
         {
-            let rules = role_rules::active(view, principal, self.secondary_roles, &self.cancel)?;
             for query in &mut checks {
                 let mut statement = sqlparser::ast::Statement::Query(Box::new(query.clone()));
                 crate::sql::apply_rewrites(&mut statement, &self.database, &rules)?;

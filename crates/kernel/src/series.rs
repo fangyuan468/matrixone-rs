@@ -706,6 +706,13 @@ impl Source<'_> {
 }
 
 impl Plan {
+    pub(crate) fn integer_len(&self) -> Option<usize> {
+        match self {
+            Self::Integer(range) => Some(range.len),
+            _ => None,
+        }
+    }
+
     pub(crate) fn integer_fits_i32(&self) -> bool {
         self.integer_fits(i128::from(i32::MIN), i128::from(i32::MAX))
     }

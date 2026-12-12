@@ -326,7 +326,7 @@ pub(crate) fn select_ordered(
     )
 }
 
-pub(crate) fn has_subquery(query: &Query) -> bool {
+pub(crate) fn has_subquery(node: &impl Visit) -> bool {
     struct Find;
     impl Visitor for Find {
         type Break = ();
@@ -342,7 +342,7 @@ pub(crate) fn has_subquery(query: &Query) -> bool {
             }
         }
     }
-    query.visit(&mut Find).is_break()
+    node.visit(&mut Find).is_break()
 }
 
 fn single_source_correlation_filter(

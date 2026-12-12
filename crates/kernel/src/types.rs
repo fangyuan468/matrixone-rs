@@ -13,7 +13,7 @@ pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 pub(crate) const RESPONSE_ENVELOPE: usize = 10;
 pub(crate) const MAX_SCAN: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Error {
     pub code: u16,
     pub state: &'static str,
@@ -395,6 +395,13 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ResultColumnMetadata {
+    Direct,
+    DirectText,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Column {
     pub name: String,
     pub kind: String,
@@ -404,6 +411,8 @@ pub struct Column {
     pub length: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) metadata: Option<ResultColumnMetadata>,
 }
 impl Field {
     pub(crate) fn requires_automatic_timestamp_v68(&self) -> bool {
@@ -477,6 +486,7 @@ impl Column {
                 | Kind::Time(scale) => Some(*scale),
                 _ => None,
             },
+            metadata: None,
         }
     }
 }

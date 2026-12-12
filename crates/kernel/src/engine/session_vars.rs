@@ -107,7 +107,56 @@ pub(super) fn is_timeout_assignment(sql: &str) -> bool {
     })
 }
 
-fn show_idle_timeout(session: &Session, sql: &str, prepare: bool) -> Result<Option<Reply>> {
+fn variable_name_matches(name: &str, pattern: &str) -> bool {
+    let pattern = pattern.as_bytes();
+    let mut rest = name.as_bytes();
+    let mut at = 0;
+    let mut retry = None;
+    while let Some((&first, tail)) = rest.split_first() {
+        match pattern.get(at) {
+            Some(b'%') => {
+                at += 1;
+                retry = Some((at, rest));
+            }
+            Some(&part) if part == b'_' || part == first => {
+                at += 1;
+                rest = tail;
+            }
+            _ => {
+                let Some((after_percent, suffix)) = retry else {
+                    return false;
+                };
+                let Some((_, tail)) = suffix.split_first() else {
+                    return false;
+                };
+                retry = Some((after_percent, tail));
+                at = after_percent;
+                rest = tail;
+            }
+        }
+    }
+    pattern[at..].iter().all(|&byte| byte == b'%')
+}
+
+fn policy_pattern(pattern: &str) -> bool {
+    let name = pattern.trim_start_matches('%');
+    let name = name.replace(r"\_", "_");
+    // Wider patterns may include unimplemented variables outside these families.
+    [
+        "validate_password",
+        "connection_control_",
+        "password_history",
+        "password_reuse_interval",
+    ]
+    .iter()
+    .any(|stem| {
+        name.strip_prefix(stem).is_some_and(|suffix| {
+            stem.ends_with('_') || suffix.is_empty() || suffix.starts_with(['.', '%'])
+        })
+    })
+}
+
+fn show_variables(session: &Session, sql: &str, prepare: bool) -> Result<Option<Reply>> {
     let Ok(Statement::ShowVariables {
         filter: Some(ShowStatementFilter::Like(pattern)),
         global,
@@ -116,16 +165,48 @@ fn show_idle_timeout(session: &Session, sql: &str, prepare: bool) -> Result<Opti
     else {
         return Ok(None);
     };
-    let Some(name) = idle_timeout_name(&pattern) else {
-        return Ok(None);
-    };
-    let value = if global {
-        DEFAULT_IDLE_TIMEOUT
-    } else if name == "wait_timeout" {
-        session.wait_timeout
+    let mut rows = Vec::new();
+    if let Some(name) = idle_timeout_name(&pattern) {
+        let value = if global {
+            DEFAULT_IDLE_TIMEOUT
+        } else if name == "wait_timeout" {
+            session.wait_timeout
+        } else {
+            session.interactive_timeout
+        };
+        if !prepare {
+            rows.push(vec![Cell::Text(name.into()), Cell::Text(value.to_string())]);
+        }
     } else {
-        session.interactive_timeout
-    };
+        let pattern = pattern.to_ascii_lowercase();
+        if !policy_pattern(&pattern) {
+            return Ok(None);
+        }
+        if !prepare {
+            let policy = if global {
+                super::password_policy::current(&session.engine, session.tenant)?
+            } else {
+                *session
+                    .password_policy_at_connect
+                    .as_ref()
+                    .map_err(Clone::clone)?
+            };
+            let mut values: Vec<_> = crate::password_policy::SPECS
+                .iter()
+                .zip(policy.0)
+                .filter(|(spec, _)| variable_name_matches(spec.name, &pattern))
+                .collect();
+            values.sort_unstable_by_key(|(spec, _)| spec.name);
+            rows.extend(values.into_iter().map(|(spec, value)| {
+                let value = if spec.boolean {
+                    if value == 0 { "off" } else { "on" }.to_owned()
+                } else {
+                    value.to_string()
+                };
+                vec![Cell::Text(spec.name.into()), Cell::Text(value)]
+            }));
+        }
+    }
     let columns = ["Variable_name", "Value"]
         .map(|name| {
             let mut column = Column::new(name.into(), &Kind::Text);
@@ -135,11 +216,7 @@ fn show_idle_timeout(session: &Session, sql: &str, prepare: bool) -> Result<Opti
         .into();
     Ok(Some(Reply {
         columns,
-        rows: if prepare {
-            Vec::new()
-        } else {
-            vec![vec![Cell::Text(name.into()), Cell::Text(value.to_string())]]
-        },
+        rows,
         in_transaction: session.transaction.is_some(),
         ..Reply::default()
     }))
@@ -217,7 +294,7 @@ pub(super) fn execute(
         .get(..4)
         .is_some_and(|s| s.eq_ignore_ascii_case("show"))
     {
-        return show_idle_timeout(session, sql, prepare);
+        return show_variables(session, sql, prepare);
     }
     if !leading
         .get(..3)

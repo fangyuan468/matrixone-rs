@@ -407,3 +407,77 @@ fn nonunique_indexes_batch_when_encoded_deltas_exceed_inline_bytes() {
     let keys = physical::table_keys::<u8>(&fixture.path, "secondary_indexes_v1");
     assert_eq!(keys.len(), 3000);
 }
+
+#[test]
+fn large_secondary_index_writes_are_visible_and_atomic() {
+    use mors_kernel::engine::TransactionIsolation;
+
+    let fixture = Fixture::new_column_service(TransactionIsolation::Snapshot);
+    let mut writer = fixture.session();
+    let mut reader = fixture.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE plain (id INT PRIMARY KEY, lookup_id INT, KEY ik(lookup_id))",
+    );
+    sql(
+        &mut writer,
+        "CREATE TABLE mixed (id INT PRIMARY KEY, lookup_id INT, u INT, KEY ik(lookup_id), UNIQUE KEY uk(u))",
+    );
+    sql(
+        &mut writer,
+        "INSERT INTO mixed VALUES(-1,1,-1),(-2,1,NULL),(-3,1,NULL)",
+    );
+    assert_eq!(
+        sql(
+            &mut writer,
+            "INSERT INTO plain SELECT *,* FROM generate_series(1,100000) g",
+        )
+        .affected,
+        100_000
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT id FROM plain WHERE lookup_id=99000").rows,
+        vec![vec![Cell::Int(99000)]]
+    );
+
+    let populate = "INSERT INTO mixed SELECT *,*,* FROM generate_series(1,60000) g";
+    let by_index = "SELECT id FROM mixed WHERE lookup_id=1 ORDER BY id";
+    let old = vec![
+        vec![Cell::Int(-3)],
+        vec![Cell::Int(-2)],
+        vec![Cell::Int(-1)],
+    ];
+    let after = [old.clone(), vec![vec![Cell::Int(1)]]].concat();
+    sql(&mut writer, "BEGIN");
+    assert_eq!(sql(&mut writer, populate).affected, 60_000);
+    assert_eq!(sql(&mut writer, by_index).rows, after);
+    assert_eq!(sql(&mut reader, by_index).rows, old);
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(sql(&mut writer, by_index).rows, old);
+
+    let duplicate = "INSERT INTO mixed SELECT n,n,IF(n=60000,-1,n) FROM (SELECT * FROM generate_series(1,60000) g) AS src(n)";
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO mixed VALUES(-4,1,-4)");
+    let error = writer.execute(duplicate, &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1062, "23000"));
+    assert_eq!(
+        sql(&mut writer, "SELECT id FROM mixed WHERE u=59999").rows,
+        Vec::<Vec<Cell>>::new()
+    );
+    assert_eq!(sql(&mut reader, by_index).rows, old);
+    assert_eq!(sql(&mut writer, populate).affected, 60_000);
+    sql(&mut writer, "COMMIT");
+    let committed = [vec![vec![Cell::Int(-4)]], after].concat();
+    assert_eq!(sql(&mut reader, by_index).rows, committed);
+    assert_eq!(
+        sql(&mut reader, "SELECT id FROM mixed WHERE u=59999").rows,
+        vec![vec![Cell::Int(59999)]]
+    );
+    drop(reader);
+    drop(writer);
+    let mut fixture = fixture;
+    fixture.engine.take();
+    let reopened =
+        Engine::open_service(&fixture.path, TransactionIsolation::Snapshot, false).unwrap();
+    assert_eq!(sql(&mut reopened.session(), by_index).rows, committed);
+}

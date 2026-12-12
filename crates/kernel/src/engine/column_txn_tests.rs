@@ -1196,6 +1196,44 @@ fn column_sql_spilled_load_composite_keys_and_rollback() {
 }
 
 #[test]
+fn column_sql_spilled_insert_then_delete_preserves_watermark() {
+    let path = r17b_test_path("spill-empty-commit");
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    let watermark = || {
+        crate::storage::column_mvcc::ReadView::from_snapshot(engine.db.begin_read().unwrap())
+            .unwrap()
+            .read_seq
+    };
+    let before = watermark();
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40)",
+    );
+    sql(&mut session, "DELETE FROM t WHERE id BETWEEN 1 AND 4");
+    let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+        panic!("missing SQL writer")
+    };
+    assert!(tx.sql_private_fragment_count_for_test() > 0);
+    sql(&mut session, "COMMIT");
+    assert_eq!(watermark(), before);
+    assert!(sql(&mut session, "SELECT * FROM t").rows.is_empty());
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert!(
+        sql(&mut engine.session(), "SELECT * FROM t")
+            .rows
+            .is_empty()
+    );
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_spill_corruption_rejects_commit_and_cleans_up() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target-r11-spill-sql/sql-test-dbs")
@@ -5441,7 +5479,372 @@ fn column_round14_temporal_and_narrow_integer_pruning() {
 }
 
 #[test]
-fn column_large_composite_private_merge_reads_each_fragment_twice() {
+fn column_append_scan_reads_only_needed_fragments() {
+    let path = r17b_test_path("private-append-scan");
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE t(a INT,b INT,c VARCHAR(20))");
+    sql(&mut writer, "INSERT INTO t VALUES(0,0,'committed')");
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO t VALUES(-1,-1,'previous')");
+    sql(&mut writer, "SAVEPOINT s");
+    assert_eq!(
+        sql(
+            &mut writer,
+            "INSERT INTO t SELECT *,*,'valid' FROM generate_series(1,48) g",
+        )
+        .affected,
+        48,
+    );
+    let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {
+        panic!("expected native writer")
+    };
+    let fragments = tx.sql_private_fragment_count_for_test();
+    assert!(fragments >= 4);
+    WriteTransaction::take_sql_merge_reads_for_test();
+    let limit = sql(&mut writer, "SELECT a FROM t WHERE a > 0 LIMIT 1").rows;
+    assert!(matches!(&limit[..], [r] if matches!(r[..], [Cell::Int(1..=48)])));
+    let limited_reads = WriteTransaction::take_sql_merge_reads_for_test();
+    let count = "SELECT COUNT(*) FROM t";
+    assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(50)]]);
+    let count_reads = WriteTransaction::take_sql_merge_reads_for_test();
+    assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(1)]]);
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT s");
+    assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(2)]]);
+    assert_eq!(
+        sql(
+            &mut writer,
+            "INSERT INTO t SELECT *,*,'valid' FROM generate_series(1,48) g",
+        )
+        .affected,
+        48,
+    );
+    assert_eq!(
+        sql(&mut writer, "DELETE FROM t WHERE a = 1 LIMIT 1").affected,
+        1
+    );
+    assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(49)]]);
+    assert!(
+        sql(&mut writer, "SELECT a FROM t WHERE a = 1")
+            .rows
+            .is_empty()
+    );
+    assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(1)]]);
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(1)]]);
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert_eq!(
+        limited_reads, 1,
+        "LIMIT should end within the first fragment"
+    );
+    assert_eq!(
+        count_reads, fragments,
+        "one read per fragment for a full scan"
+    );
+}
+
+#[test]
+fn staged_column_update_resolves_one_lineage_per_target() {
+    let path = r17b_test_path("staged-update-lineage");
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE t(id INT PRIMARY KEY, b INT NOT NULL, UNIQUE KEY kb(b))",
+    );
+    sql(
+        &mut writer,
+        "INSERT INTO t SELECT *,* FROM generate_series(1,128) g",
+    );
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO t VALUES(129,129)");
+    assert!(matches!(
+        writer.transaction.as_ref(),
+        Some(Transaction::Staged(_))
+    ));
+    crate::write::take_staged_lineage_probes_for_test();
+    assert_eq!(sql(&mut writer, "UPDATE t SET b=b+1000").affected, 129);
+    let probes = crate::write::take_staged_lineage_probes_for_test();
+    let totals = "SELECT COUNT(*), SUM(id), MIN(b), MAX(b) FROM t";
+    let before = vec![vec![
+        Cell::Int(128),
+        Cell::Int(8256),
+        Cell::Int(1),
+        Cell::Int(128),
+    ]];
+    let changed = vec![vec![
+        Cell::Int(129),
+        Cell::Int(8385),
+        Cell::Int(1001),
+        Cell::Int(1129),
+    ]];
+    let scan = |session: &mut Session, statement| sql(session, statement).rows;
+    assert_eq!(scan(&mut writer, totals), changed);
+    assert_eq!(scan(&mut reader, totals), before);
+    assert_eq!(
+        scan(&mut writer, "SELECT id FROM t WHERE b=1129"),
+        vec![vec![Cell::Int(129)]]
+    );
+    sql(&mut writer, "SAVEPOINT moved");
+    assert_eq!(
+        sql(&mut writer, "UPDATE t SET id=id+1000 WHERE id IN (1,129)").affected,
+        2
+    );
+    assert_eq!(
+        scan(&mut writer, "SELECT id FROM t WHERE b=1129"),
+        vec![vec![Cell::Int(1129)]]
+    );
+    assert_eq!(
+        writer
+            .execute("UPDATE t SET b=1002 WHERE id=1129", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        scan(&mut writer, "SELECT id FROM t WHERE b=1129"),
+        vec![vec![Cell::Int(1129)]]
+    );
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT moved");
+    assert_eq!(scan(&mut writer, totals), changed);
+    assert_eq!(scan(&mut reader, totals), before);
+    sql(&mut writer, "COMMIT");
+    assert_eq!(scan(&mut reader, totals), changed);
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert_eq!(probes, 129, "one lineage probe per target");
+}
+
+#[test]
+fn column_private_scan_merges_only_sparse_overrides() {
+    let path = r17b_test_path("private-sparse-scan");
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE t(a INT,b INT,c VARCHAR(20))");
+    sql(&mut writer, "INSERT INTO t VALUES(0,0,'committed')");
+    sql(&mut writer, "BEGIN");
+    let insert = "INSERT INTO t SELECT *,*,'private' FROM generate_series(1,97) g";
+    assert_eq!(sql(&mut writer, insert).affected, 97);
+    sql(&mut writer, "SAVEPOINT prefix");
+    assert_eq!(
+        sql(&mut writer, "DELETE FROM t WHERE a = 1 LIMIT 1").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut writer, "UPDATE t SET b = -7 WHERE a = 2").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut writer, "UPDATE t SET b = -1 WHERE a = 0").affected,
+        1
+    );
+    sql(&mut writer, "INSERT INTO t VALUES(98,98,'suffix')");
+    let aggregate = "SELECT COUNT(*), SUM(b), MIN(b), MAX(b) FROM t";
+    let previous = WriteTransaction::set_sql_merge_bytes_for_test(1024);
+    let actual = writer.execute(aggregate, &[], false);
+    WriteTransaction::set_sql_merge_bytes_for_test(previous);
+    assert_eq!(
+        actual
+            .expect("small version budget covers sparse overrides")
+            .rows,
+        vec![vec![
+            Cell::Int(98),
+            Cell::Int(4840),
+            Cell::Int(-7),
+            Cell::Int(98)
+        ]],
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*), MIN(b), MAX(b) FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(0), Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(&mut writer, "SELECT a,b FROM t WHERE a <= 2 ORDER BY a").rows,
+        vec![
+            vec![Cell::Int(0), Cell::Int(-1)],
+            vec![Cell::Int(2), Cell::Int(-7)]
+        ]
+    );
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT prefix");
+    sql(&mut writer, "INSERT INTO t VALUES(99,99,'after rollback')");
+    assert_eq!(
+        sql(&mut writer, aggregate).rows,
+        vec![vec![
+            Cell::Int(99),
+            Cell::Int(4852),
+            Cell::Int(0),
+            Cell::Int(99)
+        ]]
+    );
+    sql(&mut writer, "COMMIT");
+    assert_eq!(
+        sql(&mut reader, aggregate).rows,
+        vec![vec![
+            Cell::Int(99),
+            Cell::Int(4852),
+            Cell::Int(0),
+            Cell::Int(99)
+        ]]
+    );
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_private_merge_budget_keeps_both_sessions_live() {
+    let path = r17b_test_path("private-merge-budget");
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE t(a INT)");
+    sql(&mut writer, "INSERT INTO t VALUES(0)");
+    sql(&mut writer, "BEGIN");
+    sql(
+        &mut writer,
+        "INSERT INTO t SELECT * FROM generate_series(1,48) g",
+    );
+    assert_eq!(
+        sql(&mut writer, "DELETE FROM t WHERE a BETWEEN 1 AND 8 LIMIT 8").affected,
+        8
+    );
+    let count = "SELECT COUNT(*) FROM t";
+    let previous = WriteTransaction::set_sql_merge_bytes_for_test(256);
+    let result = writer.execute(count, &[], false);
+    WriteTransaction::set_sql_merge_bytes_for_test(previous);
+    let error = result.unwrap_err();
+    let writer_count = writer.execute(count, &[], false);
+    let before = reader.execute(count, &[], false);
+    let rollback = writer.execute("ROLLBACK", &[], false);
+    let after = reader.execute(count, &[], false);
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert_eq!((error.code, error.state), (1037, "HY001"), "{error:?}");
+    assert_eq!(writer_count.unwrap().rows, vec![vec![Cell::Int(41)]]);
+    assert_eq!(before.unwrap().rows, vec![vec![Cell::Int(1)]]);
+    rollback.unwrap();
+    assert_eq!(after.unwrap().rows, vec![vec![Cell::Int(1)]]);
+}
+
+#[test]
+fn column_append_scan_rejects_corrupted_fragment() {
+    let path = r17b_test_path("private-append-corrupt");
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    let mut writer = engine.session();
+    sql(&mut writer, "CREATE TABLE t(a INT)");
+    sql(&mut writer, "BEGIN");
+    sql(
+        &mut writer,
+        "INSERT INTO t SELECT * FROM generate_series(1,48) g",
+    );
+    let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {
+        panic!("expected native writer")
+    };
+    assert!(tx.column_appends_only());
+    tx.corrupt_sql_private_for_test().unwrap();
+    let error = writer
+        .execute("SELECT COUNT(*) FROM t", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1105);
+    assert!(
+        error.fatal && error.message.contains("checksum"),
+        "{error:?}"
+    );
+    drop(writer);
+    drop(engine);
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    assert_eq!(
+        sql(&mut engine.session(), "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]],
+    );
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_composite_insert_reuses_statement_lookup_catalog() {
+    use crate::storage::column_layout::take_primary_lookup_catalog_reads;
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-column-chk-statement-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE t(a INT, b INT, v INT, PRIMARY KEY(a,b))",
+    );
+    sql(&mut writer, "INSERT INTO t VALUES(5,0,-1)");
+    sql(&mut writer, "BEGIN");
+    take_primary_lookup_catalog_reads();
+    let insert = "INSERT INTO t SELECT 5, result, result % 7 FROM generate_series(1,48) g";
+    let reply = sql(&mut writer, insert);
+    assert_eq!(reply.affected, 48);
+    assert_eq!(
+        take_primary_lookup_catalog_reads(),
+        1,
+        "one catalog per statement"
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut writer, "SAVEPOINT before_duplicate");
+    let err = writer
+        .execute("INSERT INTO t VALUES(5,49,1),(5,0,99)", &[], false)
+        .unwrap_err();
+    assert_eq!(err.code, 1062);
+    assert!(
+        sql(&mut writer, "SELECT v FROM t WHERE a=5 AND b=49")
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        sql(&mut writer, "SELECT v FROM t WHERE a=5 AND b=48").rows,
+        vec![vec![Cell::Int(6)]]
+    );
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT before_duplicate");
+    sql(&mut writer, "COMMIT");
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(49)]]
+    );
+    take_primary_lookup_catalog_reads();
+    sql(
+        &mut writer,
+        "INSERT INTO t SELECT 6, result, result FROM generate_series(1,48) g",
+    );
+    assert_eq!(
+        take_primary_lookup_catalog_reads(),
+        1,
+        "next statement uses its own catalog"
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(97)]]
+    );
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_large_composite_commit_reuses_private_merge_plan() {
     crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(4096);
     let path = std::env::temp_dir().join(format!(
         "mors-composite-merge-{}-{:?}",
@@ -5509,10 +5912,16 @@ fn column_large_composite_private_merge_reads_each_fragment_twice() {
         crate::rocks::WriteTransaction::take_sql_merge_reads_for_test(),
         2 * fragments
     );
+    crate::storage::column_layout::take_row_publish_metadata_ops();
     sql(&mut session, "COMMIT");
     assert_eq!(
+        crate::storage::column_layout::take_row_publish_metadata_ops(),
+        [1, 1, 1, 1, 1],
+        "one token lock, format read, marker read, marker write and token write per table run"
+    );
+    assert_eq!(
         crate::rocks::WriteTransaction::take_sql_merge_reads_for_test(),
-        4 * fragments
+        2 * fragments
     );
     let rows = sql(&mut session, "SELECT a,b,v FROM t ORDER BY b").rows;
     assert_eq!(rows.len(), 25_000);

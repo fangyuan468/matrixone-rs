@@ -374,11 +374,42 @@ pub(crate) fn prepare_column(
     }
     let regular = if schema.indexes.iter().any(|index| index.is_regular()) {
         let entries = tx.open_table(ENTRIES).map_err(storage)?;
-        prepare_regular(&entries, table, schema, old_rows, changes, cancel)?
+        match prepare_regular(&entries, table, schema, old_rows, changes, cancel)? {
+            RegularPlan::None => None,
+            RegularPlan::Inline(plan) => Some(plan),
+            RegularPlan::WriteSet => {
+                return Err(Error::resource(
+                    "secondary index write exceeds local-alpha budget",
+                ));
+            }
+        }
     } else {
         None
     };
-    let ivfflat = if schema.indexes.iter().any(Index::is_ivfflat) {
+    let ivfflat = prepare_column_ivfflat(tx, table, schema, old_rows, changes, cancel)?;
+    match (regular, ivfflat) {
+        (None, None) => Ok(None),
+        (Some(mut changes), ivfflat) => {
+            changes.ivfflat = ivfflat;
+            Ok(Some(changes))
+        }
+        (None, Some(ivfflat)) => Ok(Some(Changes {
+            remove: HashSet::new(),
+            insert: Vec::new(),
+            ivfflat: Some(ivfflat),
+        })),
+    }
+}
+
+fn prepare_column_ivfflat(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    old_rows: &std::collections::HashMap<String, Row>,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+) -> Result<Option<crate::ivfflat::Changes>> {
+    if schema.indexes.iter().any(Index::is_ivfflat) {
         let mut merged: std::collections::BTreeMap<String, (Option<Row>, Option<Row>)> = old_rows
             .iter()
             .map(|(key, row)| (key.clone(), (Some(row.clone()), None)))
@@ -395,22 +426,33 @@ pub(crate) fn prepare_column(
             .into_iter()
             .map(|(key, (old, new))| (key, old, new))
             .collect::<Vec<_>>();
-        crate::ivfflat::prepare_write(tx, table, schema, &rows, cancel)?
+        crate::ivfflat::prepare_write(tx, table, schema, &rows, cancel)
     } else {
-        None
-    };
-    match (regular, ivfflat) {
-        (None, None) => Ok(None),
-        (Some(mut changes), ivfflat) => {
-            changes.ivfflat = ivfflat;
-            Ok(Some(changes))
-        }
-        (None, Some(ivfflat)) => Ok(Some(Changes {
-            remove: HashSet::new(),
-            insert: Vec::new(),
-            ivfflat: Some(ivfflat),
-        })),
+        Ok(None)
     }
+}
+
+/// Apply DML inside the caller's isolated statement write set.
+pub(crate) fn write_column(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    old_rows: &std::collections::HashMap<String, Row>,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if !schema.indexes.iter().any(|index| !index.is_fulltext()) || changes.is_empty() {
+        return Ok(());
+    }
+    if version(tx)? < VERSION {
+        return Err(storage("index definition predates its storage format"));
+    }
+    let ivfflat = prepare_column_ivfflat(tx, table, schema, old_rows, changes, cancel)?;
+    if schema.indexes.iter().any(Index::is_regular) {
+        let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+        write_regular(&mut entries, table, schema, old_rows, changes, cancel)?;
+    }
+    crate::ivfflat::apply(tx, ivfflat.as_ref())
 }
 
 /// Account for all batches in a restored table, not just the current batch.
@@ -433,16 +475,22 @@ pub(crate) fn charge_restore(
     Ok(())
 }
 
-pub(crate) fn prepare_regular(
+enum RegularPlan {
+    None,
+    Inline(Changes),
+    WriteSet,
+}
+
+fn prepare_regular(
     entries: &impl ReadableTable<&'static str, u8>,
     table: &str,
     schema: &Schema,
     old_rows: &std::collections::HashMap<String, Row>,
     changes: &[(String, Option<Vec<u8>>)],
     cancel: &AtomicBool,
-) -> Result<Option<Changes>> {
+) -> Result<RegularPlan> {
     if !schema.indexes.iter().any(|index| index.is_regular()) || changes.is_empty() {
-        return Ok(None);
+        return Ok(RegularPlan::None);
     }
     let mut remove = HashSet::new();
     let mut add = Vec::new();
@@ -453,9 +501,7 @@ pub(crate) fn prepare_regular(
             check_cancel(cancel)?;
             count += 1;
             if count > MAX_WRITE_ENTRIES {
-                return Err(Error::resource(
-                    "secondary index write exceeds local-alpha budget",
-                ));
+                return Ok(RegularPlan::WriteSet);
             }
             let entry = entry(table, index, schema, key, row)?;
             size = size
@@ -464,9 +510,7 @@ pub(crate) fn prepare_regular(
                 .saturating_add(entry.duplicate.len())
                 .saturating_add(std::mem::size_of::<Entry>());
             if size > MAX_SCAN {
-                return Err(Error::resource(
-                    "secondary index write exceeds local-alpha budget",
-                ));
+                return Ok(RegularPlan::WriteSet);
             }
             if entries.get(entry.key.as_str()).map_err(storage)?.is_none()
                 || !remove.insert(entry.key)
@@ -482,9 +526,7 @@ pub(crate) fn prepare_regular(
             check_cancel(cancel)?;
             count += 1;
             if count > MAX_WRITE_ENTRIES {
-                return Err(Error::resource(
-                    "secondary index write exceeds local-alpha budget",
-                ));
+                return Ok(RegularPlan::WriteSet);
             }
             let entry = entry(table, index, schema, key, &row)?;
             size = size
@@ -493,9 +535,7 @@ pub(crate) fn prepare_regular(
                 .saturating_add(entry.duplicate.len())
                 .saturating_add(std::mem::size_of::<Entry>());
             if size > MAX_SCAN {
-                return Err(Error::resource(
-                    "secondary index write exceeds local-alpha budget",
-                ));
+                return Ok(RegularPlan::WriteSet);
             }
             add.push(entry);
         }
@@ -527,11 +567,103 @@ pub(crate) fn prepare_regular(
             return Err(storage("unexpected secondary index entry"));
         }
     }
-    Ok(Some(Changes {
+    Ok(RegularPlan::Inline(Changes {
         remove,
         insert: add.into_iter().map(|entry| entry.key).collect(),
         ivfflat: None,
     }))
+}
+
+/// Large statements use the same private table as the uniqueness workspace.
+/// The caller must roll back the statement if any delta fails.
+pub(crate) fn write_regular(
+    entries: &mut crate::kv::Table<'_, &'static str, u8>,
+    table: &str,
+    schema: &Schema,
+    old_rows: &std::collections::HashMap<String, Row>,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let indexes = schema
+        .indexes
+        .iter()
+        .filter(|index| index.is_regular())
+        .count();
+    if indexes == 0 || changes.is_empty() {
+        return Ok(());
+    }
+    let inserted = changes.iter().filter(|(_, value)| value.is_some()).count();
+    if old_rows
+        .len()
+        .saturating_add(inserted)
+        .saturating_mul(indexes)
+        <= MAX_WRITE_ENTRIES
+    {
+        match prepare_regular(entries, table, schema, old_rows, changes, cancel)? {
+            RegularPlan::Inline(plan) => return apply_regular(entries, &plan),
+            RegularPlan::None => return Ok(()),
+            RegularPlan::WriteSet => (),
+        }
+    }
+    // Bound retained transaction deltas separately from inline plan memory.
+    // The staged overlay also charges its entries and undo records.
+    let mut bytes = 0usize;
+    let mut charge = |key: &str| -> Result<()> {
+        bytes = bytes.saturating_add(key.len()).saturating_add(64);
+        if bytes > crate::rocks::sql_writes::LIMIT {
+            return Err(Error::resource(
+                "secondary index write set exceeds transaction budget",
+            ));
+        }
+        Ok(())
+    };
+    // All old index values leave before any replacement is checked. This
+    // permits unique-value exchanges and primary-key moves in one statement.
+    for (row_key, row) in old_rows {
+        for index in schema.indexes.iter().filter(|index| index.is_regular()) {
+            check_cancel(cancel)?;
+            let entry = entry(table, index, schema, row_key, row)?;
+            charge(&entry.key)?;
+            if entries
+                .remove(entry.key.as_str())
+                .map_err(storage)?
+                .is_none()
+            {
+                return Err(storage("missing or duplicate secondary index entry"));
+            }
+        }
+    }
+    for (row_key, value) in changes {
+        check_cancel(cancel)?;
+        let Some(value) = value else { continue };
+        let row: Row = serde_json::from_slice(value).map_err(storage)?;
+        for index in schema.indexes.iter().filter(|index| index.is_regular()) {
+            check_cancel(cancel)?;
+            let entry = entry(table, index, schema, row_key, &row)?;
+            charge(&entry.key)?;
+            if entry.unique {
+                let end = format!("{}\x7f", entry.prefix);
+                if entries
+                    .range(entry.prefix.as_str()..end.as_str())
+                    .map_err(storage)?
+                    .next()
+                    .transpose()
+                    .map_err(storage)?
+                    .is_some()
+                {
+                    return Err(Error::new(1062, "23000", &entry.duplicate));
+                }
+            }
+            if entries
+                .insert(entry.key.as_str(), 1)
+                .map_err(storage)?
+                .is_some()
+            {
+                return Err(storage("unexpected secondary index entry"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Validate the complete post-statement index set before mutating any table.

@@ -111,28 +111,84 @@ def tester_events(text):
     return skipped, per_file, global_errors
 
 
-def assess(entries, expected, timed_out, exit_code, skipped=()):
+def completed_files(log, selected):
+    """Extract complete, unambiguous per-file events from the pinned tester."""
+    start = re.compile(r"\bINFO\s+Executor:\d+ - Start to execute the script file\[([^\]]+)\] now\b")
+    complete = re.compile(r"\bINFO\s+Executor:\d+ - The script file\[([^\]]+)\] has been executed, "
+                          r"and cost: \d+(?:\.\d+)?s, total:(\d+), success:(\d+), failed:(\d+), "
+                          r"ignored:(\d+), abnoraml:(\d+)\r?\n\Z")
+    keys = ("total", "success", "failed", "ignored", "abnormal")
+    current = None
+    progress, seen, repeated = {}, set(), set()
+    for line in log.splitlines(keepends=True):
+        if match := start.search(line):
+            current = case_name(match[1])
+            if current in seen:
+                repeated.add(current)
+                progress.pop(current, None)
+            seen.add(current)
+        elif match := complete.search(line):
+            name = case_name(match[1])
+            total, *outcomes = map(int, match.groups()[1:])
+            if name in progress:
+                repeated.add(name)
+                progress.pop(name)
+            if name == current and name in selected and name not in repeated and total == sum(outcomes):
+                progress[name] = dict(zip(keys, (total, *outcomes)))
+            current = None
+    return progress
+
+
+def comment_only_files(case_root, paths):
+    """Recognize only blank lines and plain line comments, excluding tester tags."""
+    comment = re.compile(r"[ \t]*--(?![ \t]*@)(?:[ \t].*)?")
+    return {str(path.relative_to(case_root)) for path in paths
+            if all(not line.strip(" \t") or comment.fullmatch(line)
+                   for line in path.read_text().splitlines())}
+
+
+def assess(entries, expected, timed_out, exit_code, skipped=(), *, tester_log="", comment_only=()):
     summary = next((entry for entry in entries if entry["file"] == "SUMMARY"), None)
     files = [entry for entry in entries if entry["file"] != "SUMMARY"]
     names = {case_name(entry["file"]) for entry in files}
     missing = sorted(set(expected) - names)
+    count_keys = ("total", "success", "failed", "ignored", "abnormal")
+    complete_report = (summary is not None and len(entries) == len(expected) + 1
+                       and len(files) == len(expected) and names == set(expected)
+                       and all(summary[key] == sum(entry[key] for entry in files) for key in count_keys)
+                       and all(entry["total"] == sum(entry[key] for key in count_keys[1:])
+                               for entry in entries))
+    no_statements = set()
+    # The pinned tester also exits 1 after writing a complete mismatching report.
+    comparison_exit = (exit_code == 1 and complete_report and bool(summary["failed"] or summary["abnormal"])
+                       and re.search(r"\bINFO\s+Tester:\d+ - The test report has been generated "
+                                     r"in files\[report\.txt,report\.xml\]\.\r?\n"
+                                     r"[^\r\n]*\bERROR\s+Tester:\d+ - The execution success rate is "
+                                     r"\d+%, and less than config value \d+%,this test fail\.\r?\n\Z",
+                                     tester_log))
+    if comment_only and complete_report and not timed_out and (exit_code == 0 or comparison_exit):
+        completed = completed_files(tester_log, set(comment_only) & set(expected))
+        for entry in files:
+            name = case_name(entry["file"])
+            if name in completed and name not in skipped and all(
+                    value == entry[key] == 0 for key, value in completed[name].items()):
+                no_statements.add(name)
     unexecuted = sorted([*missing, *[entry["file"] for entry in files
                   if entry["success"] + entry["failed"] == 0
                   and (entry["abnormal"] or not entry["total"])
-                  and case_name(entry["file"]) not in skipped]])
+                  and case_name(entry["file"]) not in skipped
+                  and case_name(entry["file"]) not in no_statements]])
     status = "blocked"
     if summary and (summary["failed"] or summary["abnormal"]):
         status = "failed"
-    elif (summary and summary["success"] > 0 and not missing and not unexecuted
-          and not timed_out and exit_code == 0
-          and len(files) == len(expected) and names == set(expected)
-          and all(summary[key] == sum(entry[key] for entry in files)
-                  for key in ["total", "success", "failed", "ignored", "abnormal"])
-          and all(entry["total"] == sum(entry[key] for key in
-                      ["success", "failed", "ignored", "abnormal"]) for entry in entries)):
+    elif (complete_report and summary["success"] > 0 and not unexecuted
+          and not timed_out and exit_code == 0):
         status = "passed"
-    return {"summary": summary, "files": files, "unreported_files": missing,
-            "unexecuted_files": unexecuted, "status": status}
+    result = {"summary": summary, "files": files, "unreported_files": missing,
+              "unexecuted_files": unexecuted, "no_statement_files": sorted(no_statements), "status": status}
+    if timed_out:
+        result["completed_before_timeout"] = completed_files(tester_log, set(missing))
+    return result
 
 
 def stop(process):
@@ -184,24 +240,26 @@ def copy_fixture_tree(source, destination):
     shutil.copytree(source, destination)
 
 
-def session_fixture_password(selection, fixture_user):
-    """Use one explicit built-in session credential only for a single-file rerun."""
-    if not selection.is_file() or fixture_user not in {"root", "dump"}:
+def session_fixture_password(selection, fixture_user, *, domain=False):
+    """Use the explicit credential for the built-in user on a disposable server."""
+    if fixture_user not in {"root", "dump"} or not (selection.is_file() or (domain and selection.is_dir())):
         raise ValueError("session fixture requires one case file and root or dump")
     users = {fixture_user, f"sys:{fixture_user}", f"sys:{fixture_user}:moadmin"}
     passwords = set()
-    for line in selection.read_text().splitlines():
-        line = line.strip()
-        if not line.startswith("-- @session:"):
-            continue
-        content = line[len("-- @session:"):].removesuffix("{")
-        fields = {}
-        for part in content.split("&"):
-            if part.startswith(("user=", "password=")):
-                key, value = part.split("=", 1)
-                fields[key] = value
-        if fields.get("user") in users and fields.get("password"):
-            passwords.add(fields["password"])
+    paths = case_files(selection.resolve(), ".") if selection.is_dir() else [selection]
+    for path in paths:
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line.startswith("-- @session:"):
+                continue
+            content = line[len("-- @session:"):].removesuffix("{")
+            fields = {}
+            for part in content.split("&"):
+                if part.startswith(("user=", "password=")):
+                    key, value = part.split("=", 1)
+                    fields[key] = value
+            if fields.get("user") in users and fields.get("password"):
+                passwords.add(fields["password"])
     if len(passwords) != 1:
         raise ValueError("case must contain exactly one explicit password for the chosen system user")
     password = passwords.pop()
@@ -262,8 +320,9 @@ def run(args):
         if not fixture_password:
             raise ValueError("external password environment variable is missing or empty")
     else:
-        fixture_password = (session_fixture_password(selection, args.fixture_user) if password_from_session
-                            else "synthetic-regression-only")
+        fixture_password = (session_fixture_password(selection, args.fixture_user,
+                                                     domain=getattr(args, "domain_session_fixture", False))
+                            if password_from_session else "synthetic-regression-only")
     # The upstream runner can execute host shell tags. This suite has none; reject future additions.
     for path in files:
         if re.search(r"^\s*--\s*@system\b", path.read_text(), re.M):
@@ -376,16 +435,22 @@ debug:
             errors = output / "error.txt"
             (output / "first-mismatches.json").write_text(json.dumps(
                 first_mismatches(errors.read_text()) if errors.exists() else [], indent=2) + "\n")
-            entries = parse_report(report.read_text()) if report.exists() else []
+            report_text = report.read_text() if report.exists() else ""
+            entries = parse_report(report_text)
             log_text = (output / "tester.log").read_text()
             skipped, file_errors, global_errors = tester_events(log_text)
+            manifest["result_parser_diagnostics"] = [line for line in log_text.splitlines()
+                                                     if "ResultParser:" in line]
+            comment_only = (comment_only_files(case_root, files)
+                            if report_text.endswith("\n") and not (
+                                file_errors or global_errors or manifest["result_parser_diagnostics"])
+                            else ())
             manifest.update(assess(entries, [str(p.relative_to(case_root)) for p in files],
-                                   manifest["timed_out"], manifest["tester_exit_code"], skipped))
+                                   manifest["timed_out"], manifest["tester_exit_code"], skipped,
+                                   tester_log=log_text, comment_only=comment_only))
             manifest["upstream_skipped_files"] = skipped
             manifest["file_infrastructure_errors"] = file_errors
             manifest["global_infrastructure_errors"] = global_errors
-            manifest["result_parser_diagnostics"] = [line for line in log_text.splitlines()
-                                                     if "ResultParser:" in line]
             manifest["infrastructure_errors"] = infrastructure_errors(log_text)
             if manifest["status"] == "passed" and (manifest["result_parser_diagnostics"] or manifest["infrastructure_errors"]):
                 manifest["status"] = "blocked"

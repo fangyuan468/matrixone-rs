@@ -267,7 +267,7 @@ fn empty_foreign_key_join_and_catalog_inventory_have_full_shape() {
         ]
     );
 
-    for relation in ["processlist", "keywords", "table_constraints"] {
+    for relation in ["processlist", "keywords"] {
         let error = session
             .execute(
                 &format!("SELECT * FROM information_schema.{relation}"),
@@ -277,6 +277,108 @@ fn empty_foreign_key_join_and_catalog_inventory_have_full_shape() {
             .unwrap_err();
         assert_eq!(error.code, 1235, "{relation}");
     }
+}
+
+#[test]
+fn table_constraints_project_the_current_tenants_index_columns() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut owner = fixture.session();
+    for statement in [
+        "CREATE DATABASE tc",
+        "CREATE TABLE tc.t (a INT, b INT, payload INT, PRIMARY KEY(a,b), UNIQUE KEY uq(b,payload), KEY ix(payload))",
+        "CREATE TABLE tc.blank (a INT)",
+        "CREATE VIEW tc.v AS SELECT a FROM tc.t",
+        "CREATE ROLE tc_reader",
+        "CREATE USER tc_test IDENTIFIED BY 'synthetic' DEFAULT ROLE tc_reader",
+    ] {
+        sql(&mut owner, statement);
+    }
+    let query = "SELECT constraint_catalog,constraint_schema,constraint_name,table_schema,table_name,constraint_type,enforced FROM information_schema.table_constraints WHERE table_schema='tc' ORDER BY constraint_name";
+    let prepared = owner.execute(query, &[], true).unwrap();
+    assert_eq!(
+        prepared
+            .columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "constraint_catalog",
+            "constraint_schema",
+            "constraint_name",
+            "table_schema",
+            "table_name",
+            "constraint_type",
+            "enforced"
+        ]
+    );
+    let expected: Vec<_> = [("PRIMARY", "PRIMARY"), ("ix", "MULTIPLE"), ("uq", "UNIQUE")]
+        .into_iter()
+        .flat_map(|(name, kind)| {
+            let row = vec![
+                text("def"),
+                text("tc"),
+                text(name),
+                text("tc"),
+                text("t"),
+                text(kind),
+                text("YES"),
+            ];
+            [row.clone(), row]
+        })
+        .collect();
+    assert_eq!(sql(&mut owner, query).rows, expected);
+
+    engine.create_tenant_namespace(1).unwrap();
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    sql(&mut tenant, "CREATE DATABASE tc");
+    sql(&mut tenant, "CREATE TABLE tc.t (a INT PRIMARY KEY)");
+    assert_eq!(sql(&mut tenant, query).rows, expected[..1]);
+    assert_eq!(sql(&mut owner, query).rows, expected);
+
+    let identity = engine
+        .internal_account_user("sys", "tc_test", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    assert_eq!(sql(&mut reader, query).rows, expected);
+    for denied in [
+        "SELECT * FROM tc.t",
+        "SELECT COUNT(*) FROM mo_catalog.mo_indexes",
+    ] {
+        assert_eq!(reader.execute(denied, &[], false).unwrap_err().code, 20101);
+    }
+    sql(&mut owner, "GRANT SELECT ON TABLE tc.t TO tc_reader");
+    assert!(sql(&mut reader, "SELECT * FROM tc.t").rows.is_empty());
+    assert_eq!(sql(&mut reader, query).rows, expected);
+    sql(&mut owner, "REVOKE SELECT ON TABLE tc.t FROM tc_reader");
+    assert_eq!(
+        reader
+            .execute("SELECT * FROM tc.t", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+    assert_eq!(sql(&mut reader, query).rows, expected);
+
+    sql(&mut owner, "BEGIN");
+    sql(&mut owner, "CREATE INDEX ix_b ON tc.t(b)");
+    let mut private = expected.clone();
+    let mut new_row = expected[2].clone();
+    new_row[2] = text("ix_b");
+    private.splice(4..4, [new_row.clone(), new_row]);
+    assert_eq!(sql(&mut owner, query).rows, private);
+    assert_eq!(sql(&mut reader, query).rows, expected);
+    sql(&mut owner, "ROLLBACK");
+    assert_eq!(sql(&mut owner, query).rows, expected);
+
+    let empty = sql(
+        &mut reader,
+        "SELECT * FROM information_schema.table_constraints WHERE table_schema='system'",
+    );
+    assert!(empty.rows.is_empty());
+    assert_eq!(empty.columns.len(), 7);
 }
 
 #[test]

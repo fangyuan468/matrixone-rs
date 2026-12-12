@@ -19,6 +19,7 @@ pub(crate) enum RowSource {
     ForeignKeys,
     InformationKeyColumnUsage,
     InformationReferentialConstraints,
+    InformationTableConstraints,
     Unsupported,
 }
 
@@ -1019,7 +1020,7 @@ static RELATIONS: &[SystemRelation] = &[
         CONSTRAINT_CATALOG varchar(64), CONSTRAINT_SCHEMA varchar(64), CONSTRAINT_NAME varchar(64),
         TABLE_SCHEMA varchar(64), TABLE_NAME varchar(64), CONSTRAINT_TYPE varchar(64), ENFORCED varchar(3))"#,
         true,
-        UNSUPPORTED
+        RowSource::InformationTableConstraints
     ),
     relation!(
         INFORMATION_SCHEMA,

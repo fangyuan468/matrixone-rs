@@ -54,6 +54,10 @@ Rust 继续以 `Schema.indexes` 为唯一索引定义来源。`sql.rs` 的词法
 
 有序 DROP/ADD PRIMARY 和 DROP COLUMN 删除复合主键成员继续只改 `Schema.primary`；`visit_index_columns` 因同一来源自动把普通二级索引的隐藏 alias 在 `__mo_alias_<pk>`、`__mo_alias___mo_cpkey_col` 与伪主键形式间切换，无需目录迁移或第二份状态。最终 `96ed07b1…` 候选的 `secondary_index_alter.sql` 以 58/0 零忽略通过，直接覆盖替换及后续删列的 mo_indexes 行；完整系统目录和完整 ALTER 仍未验收。[逐行证据与审计](../mo-regression.md#2026-11-14-dropadd-primary-原子主键替换)。
 
+## 2026-12-11 后续扩展：TABLE_CONSTRAINTS
+
+固定 MO [`pkg/util/sysview/predefined.go:525–533`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/util/sysview/predefined.go#L525-L533) 按关系 ID 连接 `mo_indexes` 和 `mo_tables`。虚拟 `information_schema.table_constraints` 在当前事务视图复用索引列枚举：复合索引按列出行，普通索引包含目录中的主键别名，外键记录仍来自原有外键目录。该公共只读视图只扫描调用账号的关系，包括账号 0；保留底层目录和基表各自的授权。沿用扫描预算和取消检查，无持久格式或 ABI 变化。系统对象的覆盖度取决于底层目录；协议字段元数据及全系统目录纳入后续兼容验证。
+
 ## 2026-11-15 后续扩展：SCHEMATA、TABLES 与 VIEWS
 
 固定 MO [`pkg/util/sysview/predefined.go:240-247,281-305,366-376`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/util/sysview/predefined.go#L240) 分别定义 6、21、10 列视图，按 `current_account_id()` 隔离；TABLES 按 `relkind` 投影表类型、固定存储字段、下一自增值和创建时间，VIEWS 用 creator 用户 ID LEFT JOIN `mo_user` 得到 definer。Rust 继续从同一事务 View 中的真实数据库、`Schema`、视图定义和用户目录生成行，复用既有 16 MiB/100000 行扫描预算及取消，不维护第二份目录。

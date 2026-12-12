@@ -792,7 +792,7 @@ fn schema_inner(
     impl Visitor for NewExpressions {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Function(f) if crate::temporal_conversion::supports(&f.name.to_string().to_ascii_lowercase()) || f.name.to_string().eq_ignore_ascii_case("isnull"))
+            if matches!(expr, Expr::Function(f) if crate::temporal_conversion::supports(&f.name.to_string().to_ascii_lowercase()) || matches!(f.name.to_string().to_ascii_lowercase().as_str(), "isnull" | "sleep"))
                 || matches!(
                     expr,
                     Expr::TypedString { .. }

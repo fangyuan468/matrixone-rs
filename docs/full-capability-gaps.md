@@ -1,5 +1,509 @@
 # MO 全功能缺口账本
 
+## 2026-12-10 — 主干回放的领域超时与身份阻塞
+
+实施树基线为 `36af55c0bb1504a5043765ad9bea36bb5b1f012d`。**历史制品身份复核：** 最初报告引用的 `mors` SHA-256 `11adf666aed47f95b42e10ca414eec8cc0d283c9d252eb63f24f3d2f62fba57c`，经 `go version -m` 确认内嵌 `578cc73ba5ad256fc29afe32b12bf6fe4cd28594`；从该提交到实施基线有 69 份产品文件变更。它只用于两个 runner 版本在相同普通二进制上的受控前后对照。当前主干的证据须由本树普通构建后另立。
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`；`make mo-tester` 的严格元数据和系统库清理自检通过。编译类及 JAR SHA-256 `59dd596e085da34b264c4bcc6d10e1a5eafc3765d71624bdb72497c428108fc3`，补丁 SHA-256 `7de6d54e64cfcde1f8181bf1d054facbf5e8c3dfe1efdc9fe2d0a218edf87812`。领域 90 秒、JDBC 读超时 6 秒、`REPEATABLE-READ`、UTC、严格列元数据、两个并行域；回放使用独立空库。历史原始全套 72 域、1,009 文件、304 份无正式比较证据，`dml` 和 `optimizer` 超时。原始全套、各回放与真客户端证据独立保留。
+
+| 行为编号与状态 | 固定参考与修前反例 | 修复、证据位置与下一项 |
+| --- | --- | --- |
+| `RUN-TIMEOUT-PROGRESS` · Implemented | 固定 tester `Tester.java::executeRunMethod` 在整域结束后写 `report.txt`，`Executor.java::run` 先写逐文件完成日志。原 `suite-012` / `suite-031` 分别有 2 / 5 份完成日志，正式报告缺失，所有 49 / 21 份均登记为无记录。 | runner 将合法完整计数单列为 `completed_before_timeout`，保留正式比较、未报告文件和失败退出口径。`target/mo-regression/batch1-progress/` 为同一普通制品修后全套；`batch1-original-checkpoint-1/2` 均保持 30 匹配、2 差异、2 忽略。两次独立 `mors serve` 的 MySQL 客户端均读回 `COUNT=3, SUM=16, MIN=-2, MAX=11`。全套和完整门禁结果待核对。 |
+| `DML-DOMAIN-BUDGET` · Gap | `suite-012` 截止时仍在 `dml/delete/delete.test`，单文件 `base-dml-tail` 用原预算约 86 秒，302 匹配、16 差异、22 忽略、8 异常。 | Rust 写入和查询；先定位大批量自读取 INSERT、计数和清理各阶段。日志完成记录不能解除领域超时。 |
+| `OPT-DOMAIN-BUDGET` · Gap | `suite-031` 前五文件用约 47 秒，第六份 `optimizer/group.test` 未完成；`base-opt-tail` 单文件约 39 秒，26 匹配、20 差异、零异常。 | 查询、写入与 runner；先对照第六份中产生慢执行的实际 SQL，区分累积耗时和语义错误。 |
+| `RUN-PESSIMISTIC-FIXTURE` · Implemented | `restore_skip_experimental_index_flag_check.sql:30–31` 声明系统用户 `dump`，固定 MO `pkg/frontend/system_initialize.go` 初始化该管理员。`base-fixed-mo-fixture` 在固定 MO 制品上 83/83；`base-snapshot-default` 缺该身份时 13 匹配、70 异常。固定 tester `ConnectionManager.java::handleConnectionError` 在持续连接错误后关闭本 JVM 的连接通路；历史原域有 4,208 条异常。 | `batch2-combined-032` 保持原顺序；`fixture_user=dump`、`fixture_password_source=case-session`，快照完成日志 71 匹配、12 差异、零异常，且未出现该连接故障。域在 `ddl_atomicity.sql` 达到 90 秒，18 份完成日志仅为诊断，42 份缺正式报告。`batch3-snapshot-guard` 单文件正式 71/12/0/0（匹配/差异/忽略/异常）。两个真实 MySQL 实例均验证登录、写入、读回、错误密码 1045/28000 和未配置 `sys:root` 1449/HY000。原文件 HNSW 等差异、DDL 耗时和当前普通制品复验继续跟踪。 |
+| `RUN-COMMENT-ONLY` · Implemented | `fixed-mo-comment-only` 与 `batch3-comment-only-before` 在固定 MO 和历史普通 `mors` 均由 tester 读取 `function/udf.sql` 并输出零语句（tester 退出 0、runner 退出 1）；旧 runner 将其归为未执行。 | `batch3-empty-1/2` 独立复跑均单列 `no_statement_files=[function/udf.sql]`、`unexecuted_files=[]`，独跑仍严格退出 1。用有 SQL 的漏跑、tester 日志重复或截断、原报告截断和全零范围守门；正式 SQL 比较必须非空。`batch3-metadata-guard` 保持 34/34。`function/udf.sql`、同名结果和孤立 `function/func_args_length.result` 原样保留，UDF 行为另行取证。 |
+
+历史二进制的受控全套（均退出 1，证据位于 `target/mo-regression/`）：
+
+| 标签 | 超时域：正式缺失文件数 / 日志完成记录数 | 正式 SQL 匹配 / 差异 / 忽略 / 异常 | 零比较文件 |
+| --- | --- | --- | --- |
+| `batch1-progress` | `dml` 49/2，`optimizer` 21/11，`function` 231/225 | 32,122 / 13,357 / 853 / 29,462 | 533 |
+| `batch2-combined` | `dml` 49/2，`optimizer` 21/7，`function` 231/197，`pessimistic_transaction` 42/18 | 31,457 / 13,382 / 470 / 25,255 | 537 |
+| `batch3-zero-statement` | `dml` 49/2，`optimizer` 21/11，`function` 231/194，`pessimistic_transaction` 42/18 | 31,768 / 13,074 / 470 / 25,252 | 537 |
+
+第三轮 `function` 域没有完整原报告，`function/udf.sql` 在该轮继续为 `unexecuted`，独立复跑不填回全套。逐项核对前两个全套的 72 个子报告、1,009 对 case/result、严格元数据、tester、二进制及会话配置；清单 SHA-256 `1f8a0da8dcec5e0b0d7865d5257bcba8e9177e0e0fca7cb104c58c7f81a4a4ed`。固定 MO 的 case 与 resource Git 树分别为 `6b3e662f8ed275edbcc0bff18ea924510312e665`、`995af3b05f07e5c8d7d3c94a93ae94450178eec6`。同轮编译和回放负载会影响域到期位置，表中计数用于诊断，不作为性能变化。批次摘要及复核路径见[受控回放证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md)。
+
+### 当前主干的受控回放与下一个共享机制
+
+本树重新构建的普通制品 `abe85d383ad25ddc0a5a97c9b6f3b3f30fe9ab2b1b5718c4aed3c6875a0def2c` 的版本、源码边界、运行环境和原始路径见[当前主干证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#当前主干的普通制品)。两轮正式套件逐字节使用同一二进制、分别审计 72/72 域和 1,009 对原件，均退出 1。旧 runner 有 304 份无正式比较，`dml`、`optimizer` 超时；修后 308 份无正式比较，三域超时，其中悲观事务域已通过身份前置，停在 `ddl_atomicity.sql`。三域在到期前分别有 7、5、18 份逐文件完成记录，均保留原正式缺报告状态。两次真实 TCP 客户端均精确读回 `3,16,-2,11`；`metadata` 34/34，零语句单文件两次分类一致，快照身份对照由 70 条异常降为零，仍有 12 条产品差异。
+
+| 行为编号与状态 | 配置、固定参考与修前反例 | 证据、负责模块与下一项 |
+| --- | --- | --- |
+| `RUN-ZERO-FAILED-DOMAIN` · Implemented | `current-runner-after-019` 的 tester 退出 1，原报告和完成日志均为 `udf.sql` 记录零语句；固定 `Tester.java:183–192` 写报告后再按成功阈值退出。 | runner 在保留领域失败和计数的同时分类完整报告中的零语句，套件用原件验证。同普通制品 `b5d3ca6f…` 的 `hot-dedup-function-serial` 读完 231 份原件，单列 `udf.sql`，保留 4 份异常未执行；套件重验同一原报告通过且领域保持失败。定向 26 项及全 Python 门禁覆盖分类；UDF 的公开行为仍需独立取证。 |
+| `COL-SCAN-HOT-PAYLOAD` · Implemented | 固定 MO 原 `dml/delete/delete.test` 为 326 / 0 / 22 / 0，`optimizer/group.test` 为 46 / 0 / 0 / 0；当前候选分别在第 183、13 行首先触发 JDBC 6 秒。环回 MySQL 探针中 DML 第 183/184 行为 7.729/17.089 秒，optimizer 第 17 行 `COUNT(*)` 为 4.850 秒。样本和直接 Rust 反例证实旧列扫描先读并解码可见热行，再读位置和同一载荷；两个可见热行产生四次载荷读取。 | Rust 列存布局和共享 SQL 扫描；复用已经校验的载荷，保留同一读视图、页行数/字节限制、错误和提前停止。修后热路径 77 项通过；最终用例另验提前停止，退出 0。普通制品 `b5d3ca6f…` 的两次真实 MySQL 过滤读取和回滚通过，诊断从 `408/408/8` 变为 `408/0/8`。同制品 DML 第 183/184 行仍为 6.011/9.144 秒，下一项为可逆发布前两遍遍历暂存载荷及每行重复的表级元数据访问。同候选官方 `group.test` 完成 26/20/0/0，首差移至第 21 行；`delete.test` 完成 300/18/22/8，首差仍在第 183 行；两份文件及整套仍失败。串行 `make check` 退出 0、普通重建字节一致，Rust 1,995 通过和 60 忽略，最终 Python 113 项另验。外层源差异和初次两项失败见证据。[构建与真实客户端](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#共享热行读取的普通候选)。 |
+| `FK-CHECKS-SESSION` · Gap | 固定 MO `variables.go:1442` 默认启用、支持会话和全局；`build_dml_util.go::IsForeignKeyChecksEnabled` 由规划和 DML 消费。`fixed-mo-foreign-key-checks` 19/19，`current-foreign-key-checks` 15/19，首差第 2 行 SET 返回未实现。 | Rust 会话变量、DDL 和外键规划。固定 MO 的同驱动双会话已验证隔离；禁用时可删父表，父表缺失时 `SHOW CREATE` 隐藏关系，同名重建后恢复，新孤儿插入拒绝。建议先复用原外键定义，目录解析时区分父表缺失与重绑定，并将重绑定与 DDL 原子发布；保留旧定义可读，无历史回填。待批准后验证回滚、重开、同名不兼容重建和跨租户拒绝，再跑四份原文件。 |
+| `DDL-IN-WRITE-TRANSACTION` · Gap | `fixed-mo-prepare-transaction-original` 101/101；`current-prepare-transaction-original` 95/101，第 64 行执行预编译 CREATE 时明确拒绝该表形态。`current-optimistic-atomicity-original` 首差同一目录门禁，第 11 行普通 CREATE；固定 MO 单机回放自身有 7 项差异，需独立配置乐观模式再裁决第 124 行的提交契约。 | 固定 MO 双会话验证无主键建表的自身可见性、回滚和预编译建表的提交可见性；候选和参考逐步记录见热行普通候选目录。Rust 目录和事务共同追普通与预编译路径，同时区分默认悲观和显式乐观模式。 |
+
+`COL-PUBLISH-MERGE` · **Implemented**：固定 MO `pkg/sql/colexec/insert/insert.go:417–459` 将输入批次交给事务工作区；同驱动双连接对照提交前外部读零行，提交后 `8999,40504578,2,9001`，主键查得 `(10,99),(9001,1)`，回滚保持提交值。`column-publish-plan/{fixed-mo-wire,mors-before-wire}.jsonl` 保留同输入基线。真实 25,000 行 SQL `COMMIT` 修前六份碎片读 24 次，修后读 12 次；Rust 共享提交和暂存布局复用有界合并索引。保留保存点、净空提交水位、碎片损坏拒绝、取消、重开及同批次发布的原子性。冻结普通制品 `ecb8c8a7…` 两次真实 MySQL 复验包含重开，均退出 0；`delete.test` 多匹配 3 条，首超时从第 183 行移至第 184 行（同输入诊断 8.267 秒）；`group.test` 首差仍为聚簇键，`metadata` 34/34。正式套件退出 1，16,963 条差异、308 份无正式比较。相对热行候选，`function` 恢复 229 份文件的正式比较，其中 96 份重新达到文件级通过；无已比较或已通过的文件丢失。同普通件 `make check` 和 16 路 RESTORE 进程强杀均通过，普通制品还原后与冻结件逐字节一致。原件、正式套件和普通制品门禁见[批次证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#暂存写集合版本索引)。下一项并行取证第 184 行发布成本，以及 `insert_duplicate.sql:31` 的独立 SET 求值差异。
+
+`COL-PUBLISH-TABLE-TOKEN` · **Implemented**：固定 MO 的真实复合主键和悲观事务探针记录其他连接在提交前后的可见性；候选真实 25,000 行提交的精准反例分别观测到 25,000 次表变更序号和热索引标记写入，修正后各一次。保留逐行冲突检查、原提交字节、原生同步和故障分类。同件 `7d6bdf42…` 已通过双轮复合键客户端、近邻格式及 16 路 RESTORE 强杀；`make check` 退出 0，114 项 Python、2,013 项 Rust 通过、60 项忽略，Go race 和 vet 通过；门禁后补丁及普通件与冻结副本逐字节一致；仍未达成自读 INSERT、悲观 `BEGIN` 代提交和 optimizer 百万行的 6 秒要求。同件定向 `update_workspace.sql` 和 `metadata` 完整通过，`delete.test` 与 `optimistic/insert.test` 到达 90 秒且无正式报告。`blockfilter.test` 与 `index.test` 保留此前差异；正式 `security` 域异常保持为零。正式全套确认安全夹具消除 140 条异常，仍退出 1，239 份零比较、四个域缺正式报告；`subquery-with-in.sql:1124` 的正式新差异在两代候选均由第 1123 行更新超时复现，独立读者看到原值。同件诊断以独立 75 秒时限复现 30.019524 秒的百万行 `BEGIN`，独立客户端验证提交后首、中、尾行；采样区分逐行发布（约前 19.5 秒）与原生同步提交（约后 10 秒），两个阶段均跨越正式 6 秒上限。下一项核查保持原字节、逐行冲突、写集预算及同步性的批索引和原生点读合并机会。[批次证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#同表列存发布集中刷新目录)。
+
+`SET-SCALAR-QUERY` · **Implemented**：固定 MO `pkg/frontend/mysql_cmd_executor.go:871–878` → `pkg/frontend/util.go:195–245` 用会话内查询计算表达式；`set-scalar-subquery/{mo,mors}-boundary.jsonl` 记录单列、空集 NULL、多行 20101、变量旧值保留及读表权限要求。原普通 `ecb8c8a7…` 缺执行器报 1235；固定 MO 的 `insert_duplicate.sql` 为 570/570，旧件 427/570。`mo-read-contract-nocache.jsonl` 确认三个系统变量入口接受子查询，并在关闭角色改写和权限缓存后确认撤权使 `SELECT` 与 `SET` 都拒绝读表且保持变量旧值。新实现复用常规查询的 AST 校验、`DUAL`、关系规则、会话读视图和逐表授权；已落地正式 Cargo 定向测试，20 通过、1 个历史 v73 reader 专项忽略。普通 `1d21258f…` 六次独立真实客户端通过；同件原件 `insert_duplicate.sql` 新增 20 匹配，首差移到索引目录相关 PREPARE；序列新增 5 匹配，两份向量原件各新增 2 匹配。`metadata` 34/34、角色 136/136，八个对照范围无现有成功断言减少。同件 `make check` 退出 0（Python 113 项、Rust 2,000 通过和 60 忽略、Go race/vet），源码与普通制品复核一致；同件 `set-scalar-suite` 审计 72 域、1,009 对原件，正式退出 1；新增 50 条匹配，已比较与已通过文件集合不变，三个域仍超时、308 份无比较。角色过滤、锁和事务差异独立保留。[同件逐断言证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#set-与普通查询共用会话读取)。
+
+`SET-SCALAR-BOUNDARIES` · **Gap**：同一固定 MO 探针中，普通投影应用角色规则而同源赋值返回被过滤的行；还观察到嵌套 `FOR UPDATE`、嵌套 CTE、多列取首值等行为。保留候选的角色过滤和非锁定读边界。`SET` 隐式提交独立阻塞：固定 MO 的第二连接在赋值前读旧值、赋值后读已发布新值，回滚无法撤销该更新。此差异会改变既有写事务的数据结果，待确认事务方案，继续独立的只读求值。
+
+`INDEX-CATALOG-QUERYABLE-RELATION` · **Gap**：`index-catalog-contract/{fixed-mo,mors}.jsonl` 用两个真实连接和合成唯一索引验证：固定 MO 的 `mo_indexes.index_table_name` 返回可查询的名字，索引投影显示同行的键值；写事务读到更新，外部在提交前读旧值，回滚恢复，删基表后索引名不可读。候选 `1d21258f…` 的投影与 SET 都返回 NULL（`engine/relation_catalog.rs::index_rows`），使 `insert_duplicate.sql:32` 的 PREPARE 失败；`ddl/create_index.sql:143` 也触及同一契约。固定 MO `pkg/sql/plan/build_ddl.go:2019–2148` 建唯一索引关系，`pkg/catalog/types.go:351–364` 声明命名和字段。下一项先核对既有索引 ID、权限、快照和事务覆盖能否派生只读目录名与索引行，确保与基表同一读视图、删除后失效、拒绝越租户访问；沿用当前存储字节，不新增或迁移目录。原例中直接写内部索引表、需要新增持久目录或改变已有索引数据的范围单列，待批准后实施。
+
+`INDEX-CATALOG-INTERNAL-ACL` · **Gap，存在授权停点**：`index-catalog-contract/mo-acl-shape-typed.{jsonl,exit}` 在固定 MO 上用真实普通角色复验。基表有 4 行，普通索引保留 4 行（含 NULL），单列和复合唯一索引分别只保留 3、2 个非 NULL 键。复合键和普通索引键暴露 MO 序列化的字节；单列唯一索引直接暴露原值，三类索引均暴露基表主键。撤销该角色唯一的基表 SELECT 并禁用权限缓存后，基表查询返回 20101，三个已知名字的索引仍可查询，`COUNT(*)` 分别返回 4、3、2。固定 `pkg/frontend/authenticate.go:2229–2232,6609–6617` 的计划权限收集跳过内部索引前缀。建议将确定性的索引关系标识、类型和键编码、事务内可见性作为只读目录机制设计，访问和角色过滤沿用基表权限；该安全策略须单列为与固定 MO 的差异，直到决定是否允许更宽的数据暴露。内部索引直写、独立持久关系和权限例外均未实施；后续取证补无基表授权时目录发现、直接投影、预处理撤权和跨租户拒绝。
+
+`RECURSIVE-READ-FRONTIER` · **Gap**：固定 `f964de9b…` 的 `pkg/sql/plan/query_builder.go:2647–2760` 绑定起始和递归成员，`pkg/sql/colexec/mergecte/mergecte.go:118–135` 在工作集非空时执行下一轮。`target/mo-regression/recursive-cte-read-contract/{mo,mors}.jsonl` 用同一真实驱动验证单源递增、图连接、重复保留、多递归成员、前置声明依赖、空起始集、字符串递增及拒绝条件。固定 MO 的空起始集在深度 0 成功；产生 `1,2,3` 需深度 3（含最后一次空结果探测），超界 20819；另一连接的默认深度仍是 1000。普通 `1d21258f…` 在解析层拒绝递归读取，保留外层锁的 20105，且未实现深度变量。下一项：在现有查询绑定和同一读取视图中引入语句内递归工作集，共用 JOIN、聚合、授权、类型、取消及资源校验。用一份实现同时支持普通读取和准备；先固定作用域、元数据与零行分支的反例，再回放 `recursive_cte` 原件和现有 `cte` 守护。持久视图、写入、历史来源及百万行预算单独验收。补充固定 MO `recursive-cte-read-contract/mo-boundaries.{jsonl,exit}`：未引用声明仍绑定，坏锚点返回 20301，有效声明在深度 0 可跳过执行；`VARCHAR(2)` 的递归值长度 3 返回 20101，NULL 锚点递归值为文本；成员外连接和 DISTINCT 返回 1064，聚合返回 20101。`cte_max_recursion_depth` 支持 SESSION/GLOBAL（默认 1000），更改 GLOBAL 只改变新会话的初始值；字符串整数及 TRUE 成功，负数与小数拒绝。
+
+`DML-OPT-BUDGET-PHASES` · **Gap**：普通 `ecb8c8a7…` 在真实 MySQL 客户端执行两份固定原件的慢语句。`delete.test:184` 早窗落在 `insert_select::materialize` 和热行候选扫描，晚窗有 1,420 个 `apply_cancellable_sql_column_rows` 栈样本；`group.test:13` 命中同一列提交路径，`:17` 落在独立的聚合路径。同件第 184 行诊断 10.134 秒，真实聚合 `524288,2147745792,1,8192`，回滚后一致。两份原件的场景共用行版本发布，也有独立的扫描和聚合成本；采样用于归因。新普通 `194a3577…` 的真实 25,000 行 SQL 将表级 token、版本、热索引 marker 读取由每项 25,000 降为 1；双连接提交、回滚和重开两次通过；同一冻结源码的 `make check`、16 路 RESTORE 进程强杀及普通制品同字节重建通过。`delete.test:184` 仍超时，`group.test` 的首差仍在第 21 行。正式 `publish-metadata-suite` 退出 1、三个域超时、308 份无比较；前三处读取在同身份的逐文件对照中两件都匹配；克隆故障注入在两件均为独立语义缺口。全套超时的回归因果尚未证实。下一项对比同一冻结件的逐阶段时间，拆开只读扫描与大语句行发布；二级索引预算另行修复。[采样证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#dml-与-optimizer-的共同发布热点)。
+
+`DML-INDEX-LARGE-WRITE` · **Gap（已实现并验证部分写入边界）**：固定 MO 接受 100,000 行单索引和 60,000 行混合索引写入，写者可读自身，其他连接在提交前读旧值，回滚恢复，尾部唯一冲突为 1062。`target/mo-regression/large-index-write/{mo-v2,mors-red-v2}.jsonl` 同驱动对照记录旧普通件 `f3f36ec9…` 两条大写入均被 `indexes.rs::prepare_regular` 的内联物化预算拒绝。列存及暂存 DML 现共用语句私有索引写集；`22866ded…` 两次真客户端及 Rust 索引、事务和故障守护通过。同一源码通过 `make check`、16 路 RESTORE 以及普通制品重建同字节核对；同件进程在提交前强杀后基表和索引均为空，收到提交确认后强杀再开保留 60,000 行和普通、唯一索引，唯一约束仍报 1062。`optimizer/index.test:7,8,12`、范围过滤第 6/7 行和子查询第 1122 行恢复正式匹配；`delete.test` 定向缺正式报告，第 337 行待核。`optimizer/index.test:11,96,110,120` 触发 `write_regular` 按全语句累积键与开销的预算，子查询第 1123 行在大数据上触发 6 秒客户端超时。`target/mo-regression/subquery-update-phase/` 的显式事务隔离出独立根因：固定 MO 更新 100,000 行成功，普通发布件 `7d6bdf42…` 在写语句阶段耗尽 75 秒诊断限时，尚未进入提交。采样及 `write.rs::apply_target_writes` 源码同指逐目标遍历来源映射。普通 `4071ee13…` 已按目标键直接查找原来源，确定性回归的来源探测从 8,385 次降到 129 次，并守住原行身份、重定位、重复键和回滚。相同冻件的正式索引 UPDATE 148/148、metadata 34/34；`subquery-with-in.sql` 713 匹配 / 0 差异 / 21 忽略 / 1 异常，第 1123 行仍超时。`optimizer/index.test` 保持 92 / 36 / 1，`optimistic/insert.test` 90 秒内仍无正式报告。两轮 6 秒真实客户端均报 2013，显式事务隔离探针在 UPDATE 阶段报 1037 工作区上限。75 秒诊断的自动提交在 7.762 秒确认 100,000 行，独立读者读回 20、末行值为 0；早窗见同一目标目录逐行重读，晚窗见索引、行发布及原生提交。下一项对自动提交验证同视图目录只解析一次；显式事务单独定位写集的收费来源。原生发布时限及其他语句的资源界限继续单列。[同一普通制品和逐断言证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#暂存列存-update-的目标行血缘)。
+
+`target/mo-regression/index-budget-boundaries/{mo,mors}-rc-v1.{log,exit}` 以默认 RC 补齐固定参考。两个探针各退出 0：固定 MO 的复合主键加普通、唯一索引 INSERT 影响 100,000 行，唯一索引读回尾行；旧候选报 1037，基表和索引为空，首键可重用。整表 DELETE 前两批 INSERT 确认共 150,000 行，改键成功；固定 MO 删除后第二连接读到基表和旧索引键为空，该次 OK 包报告 100,001 行。需要用删前 COUNT、不同批次数据和未改键对照确定报告行数的契约。旧候选 DELETE 报 1037，保留 150,000 行和两端唯一索引值。上一轮显式 SI 的参考 1146 继续单列。复合键的语句索引记账、整表删的表身份/自增/历史契约分别取证，先设计方案；持久变更等待授权。
+
+`DML-STAGED-UPDATE-WORKSPACE` · **Gap**：同一主键范围匹配 100,000 行时，固定 MO 的原值和改值 UPDATE 均成功；普通 `4071ee13…` 仅改值触发 1037。`target/mo-regression/update-workspace-charge-reference/lldb-v3-instance/initial.server.log` 在普通件的实际拒绝分支记录事务工作区上限 33,554,432 字节。无索引：已用 33,554,373，`put_column` 申请 530 字节驻留条目失败。有普通索引：已用 33,554,292，`write_regular → remove → put_kv` 申请 501 字节索引撤销记录失败，尚未应用列增量。真实双连接断言整句回滚、外部读零、主动回滚；诊断无源码改动。同目录 `*-commit-accumulated-v2` 用分批 UPDATE 证实第二处缺口：无索引 45,000/50,000 行、有索引 25,000 行写入均确认，COMMIT 分别在重放预留及整份快照复制预留报 1037，固定 MO 全部提交。候选失败后私有数据保留，外部为零；回滚后清零。下一项先评估现有提交边界能否直接遍历稳定写集，去掉整份快照复制；再评估行增量与索引撤销能否共同复用有界片段。守住额度、保存点、退账、行锁、同步 WAL 和原子发布；如需改变持久编码，先交方案。
+
+**CLUSTER BY 持久定义停点（待批准）：** 普通候选 `b5d3ca6f…` 的 `optimizer/group.test:21,40`，以及固定 MO 和候选的 `*-cluster-wire.jsonl` 双会话对照。固定 MO `pkg/sql/plan/build_ddl.go:1563–1602` 绑定聚簇列；`SHOW CREATE` 保留顺序，重复值与 NULL 可写，候选在语法阶段返回 1064。建议只为新建列存表持久保存有序聚簇列标识，继续用独立隐藏行身份，按定义组织列块；已有普通表定义与物理布局保留。格式兼容策略、旧版拒绝边界、索引/ALTER/快照兼容及回退演练在获准后定，先用独立实例验单列和复合列、拒绝、NULL、重复行、回滚、重开和原文件。保留 `Gap`。
+
+**KEY 分区持久格式停点（待批准）：** 建议按已有格式保护机制新增一个版本，只为新建 `PARTITION BY KEY` 表记录逻辑表的算法、键列、分区标识和路由定义；现有无分区表原样读取，无迁移或历史回填。定义与建表提交原子发布，随快照和恢复保留。旧程序应拒绝打开已启用新格式的库；回退用实施前的副本，或先逻辑导出并验证可导入旧版本的范围。先在独立空库验证 `SHOW CREATE TABLE`、分区目录、路由、索引、双会话锁、回滚、重开和旧版本拒绝，再回放 `select_for_update.sql`。只加解析无法保留重开后的路由和目录语义；具体格式版本与编码设计待批准后再定。历史目录单独出方案。本轮编排未触及业务表、现役数据或持久格式。
+
+`COL-TXN-APPEND-READ` · **Implemented，普通候选本地门禁通过**：固定 MO 在真实连接中读出 4,300,001 及范围 0..4,300,000，第二连接提交前读 1。`27513bee…` 在私有 LIMIT 因全局版本合并额度返回致命 1105。`d20b5415…` 两轮真实客户端通过私有 LIMIT、精确聚合、外部隔离、拒绝提交后的活性和新事务回滚。Rust 回归从 48 次私有片段读降至 1 次；覆盖变更走原路径，额度错误继续事务，片段损坏拒绝并隔离重开。`COMMIT` 仍按原 256 MiB 合并预检拒绝，固定 MO 同数据能提交。同件官方 `delete_workspace.sql` 从 10/8/1 到 12/6/1（匹配/差异/异常），首差从第 7 行 INSERT 移至第 9 行 COUNT；真实客户端验证 8,192,000 行暂存和 1,000 行 DELETE 成功，覆盖后的 COUNT 报 1037，连接可用且回滚后零行。`update_workspace.sql` 45/45、`metadata` 34/34。REPLACE 工作区和 LIMIT 原件仍有独立的 INSERT 超时。下一项用现有私有片段序号验证追加前缀与稀疏覆盖，分开测读和大提交。[证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#单调追加的事务私有扫描)。
+
+`COL-TXN-SELF-INSERT-PUBLISH` · **Gap**：`optimistic/insert.test:219–225,232–236`、`dml/delete/delete.test:188–199` 使用同一个自读 `INSERT`。固定 MO 和 `d20b5415…` 的双连接探针 `target/mo-regression/self-read-insert/{mo,mors}-v2.log` 将读写暂存与提交分开：候选 524,289 行暂存在 3.70 秒确认，写者读回 `1,048,578 / 274,878,431,232 / 0 / 524,288`（计数、和、最小、最大），提交前独立读者仍见 524,288 行；`COMMIT` 超出 6 秒报 2013。固定 MO 的相同提交耗时 4.58 毫秒。262,144 行自动提交候选也超时，首次事后读取观察到种子行；另一轮诊断观察到全量发布，客户端超时后提交结果可能不确定。候选的 `commit-sample-instance/commit-{early,middle}.sample` 在该目录记录提交进入 `RowPublisher::apply`、`commit_row_with_head` 及 RocksDB 事务的读取与键追踪。它定位了写批组装的热点，尚未量出最终同步提交成本。主键目录普通件 `359e56fa…` 的严格复跑 `strict-before.exit=1`：同一客户端时限下 262,145 行显式提交耗时 5.62 秒，262,144 行自动提交仍报 2013，524,289 行显式提交仍报 2013。下一项以真实 SQL 回归量化同表变更令牌与热索引标记的重复写入，保留逐行冲突检查、原子提交与取消边界。optimizer 逐键目录和域登录分别跟踪。
+
+普通 `24e58e0b…` 的两次六秒隔离探针均确认暂存成功与双连接隔离，COMMIT 6.001 / 6.009 秒报 2013；第 4.85–5.85 秒附近的样本仍在组装逐行原生事务并做点锁检查。[同件采样与日志](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#同件自读-insert-的六秒提交采样)。加同事务标记的独立诊断变体在两轮 2013 后均观察到标记由空转为 `(1)`，新写者也成功；提交继续发布，最终全值聚合仍达六秒时限。RocksDB 11.8.1 的 `Transaction::MultiGet` 在当前绑定调用的重载内部逐键 `GetImpl`，`RebuildFromWriteBatch` 也逐项走 `Transaction::Put`。现有无主键 RESTORE 会逐行写行头、位置和隐藏主索引；有主键批量装载的块目录依赖主键排序、范围和重复检查。直接切换这些入口无法消除已定位的逐行成本。
+
+**持久布局停点（方案待批准）：** 先设计无用户主键、无二级/外键的批量纯追加列块，沿现有不可变列对象、保留行号分配和 `Publisher` 同步提交，评估用块描述符和行号连续范围定位初始行版本。若需要新持久目录编码，新增明确版本门禁；旧行和旧列块维持现有读写能力，无历史数据回填。提交锁内重验身份、表定义及世代，目录、水位及提交结果一次原子发布；并发 UPDATE/DELETE、重复值、保存点、断连、快照与重开必须保留各行身份和可见性。失败、未知提交和对象清理沿现有分类；用故障注入验证确认前后强杀及格式拒绝，再测原六秒负载和官方回放。批准前不修改持久布局或事务发布规则。
+
+`RUN-SYSTEM-SESSION-FIXTURES` · **Implemented，正式覆盖已核对**：五份固定原件与同一普通 `27513bee…` 的单文件对照确认，隔离引导 `root` / `dump` 消除系统登录的连锁异常。新普通 `d20b5415…` 的正式 `private-column-scan-suite` 核对六域实际身份、72 域和 1,009 对原件，正式恢复 70 份比较：DDL 29、克隆 9、JOIN 8、租户 24；20 份新增通过。乐观域启用身份后于 `insert.test:225` 自读取写入附近超时，22 份缺报告；先与 DML 自读插入共同取证。租户域剩 11 份零比较，`tenant/clustertable.sql:3` 拒绝 `CREATE ACCOUNT` 选项使真正的租户无法登录；快照和访问控制的账号创建/恢复前置单列。整套仍退出 1，239 份零比较，`formal-previous-delta.json` 保留增减和各类缺口。[固定参考、诊断和下一项](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#系统会话夹具与租户前置差异)。
+
+`RUN-SECURITY-SYSTEM-FIXTURE` · **Implemented，正式域入口与线协议已核对**：`security/password.sql:1` 独立声明 `dump`。正式域入口在同一 `359e56fa…` 从默认 `fixture` 的 10 匹配、140 异常变为 `dump` 的 87 匹配、63 差异、零异常；`security-formal-after-{1,2}` 两轮同结果，固定 MO `security-session-fixed-mo` 为 150/150。正式选项红转绿及 114 项 Python 检查通过；`security-fixture-isolation/` 保存两轮裸 `dump`、`sys:dump` 握手与读写、错密码和未配置身份拒绝及 `formal-identity-audit.txt`，严格比较和原件摘要保持。两轮正式域仍退出 1，首个产品差异为第 21 行 `SHOW VARIABLES`。下一冻结件在正式全套收录此映射；密码策略行为单列。
+
+`row-publication-suite/zero-comparison-trigger-audit.json` 将同表发布件的 239 份零比较对回原日志。134 份无正式执行记录，97 份连接异常，7 份上游忽略，1 份无语句；孤立 `function/func_args_length.result` 另计。固定 tester `ConnectionManager.java:58–106,109–119` 在任一会话首次建连失败后关闭整个领域的连接获取，切换文件仅复位连接槽。日志确认快照 68 份由删除账号后恢复失败、`restore_dropped_account_with_account_sp.sql:25` 无法登录触发；租户 11 份与访问控制 18 份分别由建号第 3 / 16 行的 `COMMENT` 拒绝导致，随后第 14 / 18 行的租户登录触发同一熔断。三域的系统夹具并非本轮首因；保留 tester 行为和正式记录。
+
+**账号注释与账号恢复停点（待批准，分两项）**：`tenant/clustertable.sql:3`、`zz_accesscontrol/account_restricted.sql:16` 的 `CREATE ACCOUNT … COMMENT` 需要保存一份可读回的账号注释；建议在明确的目录版本中为新写入保存可选注释，旧记录按固定 MO 的空注释语义读回，无回填。含该新字段的目录需在旧程序打开前被版本保护拒绝，降级先导出核对。账号恢复另做方案：先固定同账号恢复、删除后同名恢复、跨账号恢复与不授权场景的账号标识、对象、角色及权限归属；禁止靠忽略标识校验恢复。两项分别用合成账号验权限、事务失败、重开及旧版拒绝，获批准后才改持久目录与恢复写入。
+
+**账号恢复的审批方案。** 固定 MO `pkg/frontend/snapshot.go:758–826,829–875` 先校验恢复权限；系统账号从历史快照解析源 ID，缺现态同名目标时从快照一致点的账号记录重建目标，再解析目标 ID。当前 V2 成员只记录租户 ID 和账号名，`restore_scopes.rs:135–156` 会拒绝已不存在的源。建议先用四种合成隔离对照锁定同名重建、同名已被复用、显式跨账号和无权恢复的规则；对需要重建的账号，为新快照保存恢复所需的身份及授权材料，并和当前快照清单一起做完整性及旧读者版本保护。历史源 ID 和现态目标 ID 分别校验，目标新 ID 沿现有分配器建立；校验完成后把身份与对象在同一提交中发布，禁止覆盖活跃的无关账号或放宽授权。旧快照继续支持当前范围，缺恢复材料时明确拒绝，无历史回填。以两租户双连接、原角色与索引、拒绝后的旧状态、进程故障前后重开作为验收；再跑首因原件及完整快照域，逐文件核对覆盖。具体格式和任何恢复写入等批准。
+
+`OPT-COLUMN-PRIMARY-CATALOG` · **Gap**：`optimizer-budget-isolation/stage-samples/` 在原 `blockfilter.test:11,75` 的标准 6 秒窗口取四个进程栈。第 11 行早晚窗口各有 571 / 631 个 `stage_column_table_write` → `column_layout::lookup` 样本，其中 322 / 353 进入 `catalog_if_present`；第 75 行早窗同样落到逐键目录和 RocksDB 点查，晚窗还进入暂存和 `commit_sql_write`。两个原句再次报 2013，外部读零；参考件同句确认 100 万 / 525,601 行。已在普通 `359e56fa…` 复用固定快照的同表目录；48 行复合键插入从 48 次目录读取降为 1 次，逐键重验、冷块覆盖、事务冲突和原格式守护通过。同一制品的 16 路恢复和 `make check` 退出 0，普通重建与冻件逐字节一致。同一制品两轮客户端的第 11、75 行仍报 2013，原件首差仍是第 6 行 `CLUSTER BY`。`blockfilter-phase/{mo,mors}.{log,exit}` 对原第 11 / 75 行做显式事务诊断：固定 MO 暂存 0.705 / 0.347 秒、提交 0.004 / 0.011 秒；普通发布件 `7d6bdf42…` 暂存 3.742 / 3.411 秒、提交 24.573 / 12.495 秒；两端独立读者在提交前读零、提交后读 1,000,000 / 525,601 行。跨第 6 秒的采样仍在逐行发布，后续进入 RocksDB 原生提交。第 11 行独立 `COUNT(*)` 在并行构建负载下还耗费 8.861 秒，单列读路径。`blockfilter-phase/commit-stack-counts.json` 复核 21 份提交采样：两句分别命中逐行发布 1,283 / 689 次、点锁 443 / 210 次、事务批或底库读取 416 / 262 次、批写入 491 / 304 次、原生写 355 / 180 次。可见 `ReadOptions` 构造和销毁分别仅 2 / 1 次；这些是可重叠的栈帧计数，不能相加为耗时。现有证据优先指向减少事务批查找和原生锁/写的成本；尚无证据支持仅复用读配置会解决 6 秒缺口。下一项核实原生批量读取能否保留事务中已有行版本、孤儿键拒绝与逐键冲突。原 6 秒时限和聚簇语法缺口保持。[批次证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#批量主键查找的目录读取)。
+
+`DML-STAGED-COMMIT-REPLAY` · **Implemented（38,000 行反例）；更大工作区仍为 Gap**：冻结普通 `24e58e0b…` 直接借用暂存写集，保留重放收费、取消、锁和同步提交。在原 32 MiB 单事务、128 MiB 实例与六秒客户端限制内，两轮分批 UPDATE 38,000 行均提交（1.040 / 0.898 秒），双连接验提交前不可见、提交后 50,000 键逐值一致，进程强杀重开通过。45,000 行两轮均在 COMMIT 报 1037，拒绝后未半发布且完整回滚；固定 MO 三组均提交。`make check`、源码和普通件字节复核通过。正式两基线对照丢失 0 个通过、首次比较 0 个、可归因原件修复 0 个。大单语句工作区和自读 INSERT 发布时延独立跟踪。[临界反例及同件证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#暂存-commit-复用写集)。
+
+`SQL-PIPE-CONCAT-PREDICATE` · **Gap**：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y:343,12524–12534` 将 `||` 按 OR 优先级解析为 CONCAT；真实驱动证实结果为字符串，谓词按 `pkg/container/types/tools.go::ParseBool` 转换。固定 MO 的派生表、DML 子查询和 operator 原件分别 75/75、113/113、120/120；普通 `d1520fee…` 对应差异数为 2、3、22。共同目标是派生表及 DML 条件里的管道表达式、普通投影和预处理中的拼接结果。文本布尔转换、会话 `PIPES_AS_CONCAT` 和持久视图的旧版读取约束分别验收。[严格原件与真实客户端基线](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#管道拼接的严格原件基线)。六秒大写入及其他 operator 差异另计。
+
+`BRANCH-DIFF-ORDINARY-COLUMN-INPUTS` · **Gap**：固定 MO `pkg/frontend/data_branch_privilege.go:205–224,460–479` 逐表检查 SELECT；同驱动 `target/mo-regression/data-branch-read-reference/mo-v{2,3,4}.log` 验证限定名、跨库同名、零授权和单边授权拒绝、双边授权及撤销，以及已开始事务拒绝。冻件 `d462cbb3…` 的普通列存非限定 DIFF 报 1235，限定名报 1064。`git4data` 原报告有 30 份首差是列存访问拒绝：25 份首差为 CREATE、5 份首差为 DIFF；另 11 份先失败在 V2 历史绑定。仅推进普通表的只读 DIFF，按原件逐句确认变化；CREATE、历史绑定和 `OUTPUT AS` 分开计数。
+
+**列存 Data Branch CREATE 停点（待批准）：** 固定 MO 在同一事务创建目标和不可见保护快照并登记父子关系。现有 Rust 代码在同一主事务登记目标表、内部保护表和 `data_branches_v1` 边，复制路径仍使用旧行布局。建议先在合成空库验证同租户、普通有主键表，沿常规列存 CLONE 的数据复制 owner 复用同一源读视图；目标、内部保护副本及现有 ID 边用一个同步提交发布，保留源行、索引、权限与分支身份。优先沿用现有持久记录，不回填旧分支；如果旧 reader 无法安全校验有列存保护表的记录，先另交版本门与回退设计。先验证现有受保护对象拒绝、第二连接提交前后、目标独立修改、父表同名重建、失败三点与强杀重开，再跑原件。V2 快照绑定、历史账号恢复、无主键分支事件和写入导出各为独立授权边界。
+
+## 固定版本公开契约清单（首组，分母未闭合）
+
+以下清点以固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 为源。协议源锚点相对于 `pkg/frontend/mysql_cmd_executor.go`（`ExecRequest` 分派）或 `pkg/frontend/mysql_protocol.go`。候选源码边界为 `36af55c0…`；只有上节明确给出的冻结件实测可归属于 `abe85d38…`。表中引用 SQL 原文件的地方保留 SQL 文本命令和 MySQL 二进制命令的差别；缺 wire 原例的行为独立用真实客户端补测。
+
+| 行为编号与契约 | 固定 MO 入口 | 候选负责模块、状态、证据／补测 |
+| --- | --- | --- |
+| `WIRE-QUERY-TEXT` 单条文本请求的结果与错误返回 | 执行器 `3573–3614` | Go 网关 `HandleQuery` 与 Rust 执行。当前候选有双实例精确写读证据；完整类型、失败和事务状态 `Unverified`，需同驱动记录响应及下一条查询。 |
+| `WIRE-QUERY-MULTI` 多条 SQL 文本请求的结果顺序与中间错误 | 执行器 `mysql_cmd_executor.go:3376–3400,3421–3505,3573–3614` 先解析全请求，再逐语句鉴权、执行和响应；`session.go:1763–1773` 写下一结果位。 | Go `HandleQuery` 与 Rust SQL 入口，`Gap`。`target/mo-regression/wire-multi-contract/{mo,mors}.jsonl` 两端使用 PyMySQL：固定 MO 按序返回结果，第二句绑定错误只保留首句副作用，后续语法错误使整包未执行，显式事务每个结果带对应状态并可回滚；`f3f36ec9…` 对合法多句返回 1235，后续单句仍可用。固定 MO 在客户端未请求能力及 `COM_SET_OPTION(1)` 后仍执行文本多句；该边界另行确认。混合 USE、SET、SELECT 探针中参考第 4 句报 1105，保留为独立差异。`prepare/prepare_transaction.sql` 是单句预处理的守护；下一项用 Rust 解析整个请求、由 Go 按执行时的状态逐结果发送，保留二进制 PREPARE 的单句约束。 |
+| `WIRE-SELECT-DATABASE` 协议选择数据库并改变随后解析的默认库 | 执行器 `3615–3624` | Go `UseDB`，`Unverified`；`database` 域 SQL `USE` 作为近邻。补 `mysql_select_db()` 的有效/缺失/无权数据库及拒绝后当前库。 |
+| `WIRE-FIELD-LIST` 默认库前置与空列表响应 | `mysql_cmd_executor.go:732–805,813–824,3625–3634` 检查默认库，固定版本中表字段读取已停用；`authenticate.go:6368–6370` 无表级权限分派。 | `wire-field-list-probe/{mo,mors}.jsonl`：同驱动上固定 MO 无默认库返回 1046；选库后对现有表、通配符和缺表均返回空列表 EOF，自动提交/事务状态位分别为 2/3；`b5d3ca6f…` 均返回 1235。两边每个请求后均可继续查询。Go 网关 `Gap`；补普通租户、失败选库后状态及 `metadata` 域守护。 |
+| `WIRE-PING` 返回带当前事务状态的成功包 | 执行器 `3635–3638` | Go 协议 `COM_PING`，`Unverified`；补空闲、事务中、事务结束的客户端状态位。 |
+| `WIRE-QUIT` 关闭连接，回收事务和会话对象 | 执行器 `3571–3572` | Go 协议和会话退出，`Unverified`；用第二连接验主动关闭后的行锁及未提交行，再验重连和临时对象。 |
+| `WIRE-PREPARE-METADATA` 服务端准备返回参数和列定义 | 执行器 `3640–3664`、协议 `WriteColumnDefBytes:3550` | Go `HandleStmtPrepare` 和 Rust 绑定，`Unverified`；`prepare` 域 SQL PREPARE 补共享绑定，真实驱动逐列核对 prepare 元数据和未知对象拒绝。 |
+| `WIRE-PREPARED-EXECUTE` 绑定二进制参数并返回二进制结果 | 执行器 `3666–3682`、`parseStmtExecute:3749` | Go `HandleStmtExecute` 和 Rust，`Unverified`；真实驱动验证 NULL、类型变更、错误、执行前撤权与准备对象复用。 |
+| `WIRE-PREPARED-SEND-LONG-DATA` 追加长参数并约束错误 | 执行器 `3684–3691` | Go `handleStmtSendLongData`，`Unverified`；真实驱动追加多片、空值、错误参数下标和执行后状态。 |
+| `WIRE-PREPARED-RESET` 清除当前语句已积累的参数 | 执行器 `3715–3734` | Go `handleStmtReset`，`Unverified`；真实驱动追加长参后重置、重新绑定和未知语句编号。 |
+| `WIRE-PREPARED-CLOSE` 释放已准备的句柄 | 执行器 `3693–3713` | Go `handleStmtClose`，`Unverified`；测试合法句柄释放、未知句柄响应和后续查询。 |
+| `WIRE-SET-OPTION` 选项响应和连接能力位 | 执行器 `3736–3741`、`handleSetOption:4273` | Go 已实现；[既有 ADR](adr/0185-mysql-set-option.md)记录不同输入的真实探针。源中非法请求的分支与顶层回复分开核对；当前冻结件未复验，`Unverified`。 |
+| `WIRE-UNSUPPORTED-COMMAND` 未分派命令错误码与连接复用 | 执行器 `3744–3746` | Go `HandleOtherCommand` 走不支持回复，`Unverified`；补同连接返回错误后 `PING`、边界协议状态。 |
+| `WIRE-HANDSHAKE` 协议 4.1 协商、认证及 TLS 入口 | 协议 `HandleHandshake:1520`、`analyseHandshakeResponse41:1684` | Go 握手和授权。当前双实例覆盖隔离管理员登录和拒绝，`Unverified` 保留两租户、TLS 校验、交互位及插件降级分支；后续按每个分支另编号。 |
+
+固定提交的 `cmd/mo-tool/main.go:18–22,35–39` 将四个辅助目录作为包导入，并注册 `debug`、`inspect`、`dashboard`、`object`、`ckp`；`mo-service` 单独启动。下列编号用于追踪，子命令参数和边界还需逐项拆分。反向核对的候选入口为 `cmd/mors/main.go::run` 的 `serve`、`ping`、`verify`、`version` 及 `cmd/mors-compare/main.go::run` 的双目标对照。`mors-compare` 作为候选侧对照工具登记；现有源码扫描尚未找到固定 MO 的同契约入口。
+
+| 工具行为编号 | 固定 MO 源锚点与前提 | 候选关联与下一项 |
+| --- | --- | --- |
+| `TOOL-SERVE-LAUNCH` | `cmd/mo-service/main.go:65–70`：用 `cfg`/`launch` 选择配置，另有版本、后台、代理和处理器选项。 | 候选 `serve` 按 CLI 选择独立数据目录、端口、隔离和认证；`ping` 使用真实认证连接，`version` 返回内核身份。已有隔离启动证据；代理、待机、参数及退出差异待逐项取证，`Unverified`。 |
+| `TOOL-DEBUG-GOROUTINE` | `cmd/mo-debug/goroutine.go:39–90`：交互读取 goroutine 转储，支持解析、筛选、排行、输出、计数、重置及分组。 | 候选无同名入口。先取一份合成转储，固定文件和环回来源及错误行为，再核对现有进程诊断能覆盖的契约，`Unverified`。 |
+| `TOOL-INSPECT-CATALOG` | `cmd/mo-inspect/main.go:22–25` 委派至 `pkg/vm/engine/tae/rpc`；`inspect.go:71–122` 登记目录、对象和存储用量查询。 | 候选 CLI `verify --data` 是完整读取校验，和交互目录/用量输出分别验。先选同一合成表对照目录、对象和失败诊断，`Unverified`。 |
+| `TOOL-INSPECT-CONTROL` | `pkg/vm/engine/tae/rpc/inspect.go:71–122` 登记合并策略、检查点忽略、修剪、transfer、GC、数据导出/应用及 manifest。 | 每个会改变引擎状态的命令先确定授权、隔离范围和回滚；从只读策略状态与 manifest 取证起，`Unverified`。 |
+| `TOOL-DASHBOARD-LIFECYCLE` | `cmd/mo-dashboard/main.go:58,131,212,295,325,405–424`：Grafana 建立、列举、按目录或仪表板删除；依赖模式和数据源。 | 需要获准隔离 Grafana 与 Prometheus；先记录只读清单和失败诊断，`Unverified`。 |
+| `TOOL-OBJECT-OFFLINE` | `cmd/mo-object-tool/{object,info,view}.go`：本地 MO 对象文件摘要与数据读取。 | 候选 `verify` 可作为完整性对照入口；补固定 MO 生成的合成对象、正常和截断文件，记录格式差异和诊断，`Unverified`。 |
+| `TOOL-CHECKPOINT-OFFLINE` | `cmd/mo-object-tool/ckp/checkpoint.go:28–44,98–139`：从目录读检查点信息/内容。 | 区分检查点读取和真实恢复；需要固定 MO 生成的独立合成检查点及候选恢复对照，`Unverified`。 |
+
+固定 `README.md:66–108,246–276,282–337` 的公开文档另外引出以下行为。当前表登记可定位的入口和验证缺口；每组仍需按参数、失败与场景拆分，签收前清点全部文档和源码反向映射。
+
+| 行为编号 | 固定版本入口、场景与参考前提 | 候选状态与取证任务 |
+| --- | --- | --- |
+| `DEPLOY-PROXY-MULTI-CN` | `README.md:284–300`、`etc/DEV_README.md:258–320`、`etc/launch-with-proxy/`：代理接入多个计算节点并可单独重启节点。 | 候选架构第 9 节记录单实例边界，**Gap**；先冻结固定 MO 的代理与多节点模式，验证节点重启时会话、提交结果及旧节点隔离。候选多节点实现和目标环境均待补。 |
+| `DEPLOY-OBJECT-STORAGE-MODES` | `etc/DEV_README.md:96–244` 提供文件与 MinIO 两种部署，`etc/launch-hdfs/` 提供 HDFS 配置种子。 | **Unverified**；按实际启用配置分别对照启动、配置错误、外部存储断开与重连。候选本地 RocksDB 启动只提供本地模式证据。 |
+| `SDK-PY-SYNC-ASYNC` | `README.md:329–337`，`clients/python/pyproject.toml:5–8,32–40`：固定树含 `matrixone-python-sdk` 0.1.16 的同步/异步驱动。 | **Unverified**；冻结客户端包与实际依赖，在同一驱动测试事务、绑定及向量、全文、历史、账号，覆盖同步与异步生命周期。直接 PyMySQL 探针只覆盖驱动的独立子项。 |
+| `SDK-PY-ORM-DIAG` | `clients/python/pyproject.toml:81–85` 注册 `mo-diag` 和 SQLAlchemy `matrixone` 方言。 | **Unverified**；按子命令和方言入口对账，验证真实反射、参数、类型和诊断命令的输出及退出码。外部框架教程按实际版本另立探针。 |
+| `TOOL-MO-CTL-STANDALONE` | `README.md:302–306` 引用独立仓库的部署、升级、备份与健康检查入口。 | **Unverified**；先固定对应的工具版本并核对候选 `serve`、`ping` 或缺失入口，再在获准隔离环境演练生命周期。SQL `mo_ctl` 是另一条公开路径。 |
+| `OPS-BACKUP-RESTORE` | `pkg/frontend/backup.go:26–42` 经共享存储调用 `pkg/backup.Backup`。 | **Unverified**；核对原始 SQL、后端和恢复工具；在隔离目标验证并发写一致点、真实恢复和失败清理。命名快照恢复的现有证据保留在独立项。 |
+| `OPS-CDC-TASK-RESUME` | `pkg/frontend/cdc_handle.go:43–78` 分派创建、暂停、恢复、重启、删除与查看；`pkg/cdc` 负责读取与投递。 | **Unverified**；先拆分权限、状态转换与恢复位点，补获准的合成源/订阅端，验证断线重放、顺序与重复约束。Publication/subscription 原件不能单独签收 CDC。 |
+
+远程仪表板、闭源、云控制面和多节点仍待固定契约与获准独立环境。`target/mo-regression/public-contract-inventory/source-seeds.tsv` 从固定提交的 `gSysVarsDefs` 和四个函数列表导出 371 个变量注册位置和 469 个函数注册位置（SHA-256 `7c24a201e5ee1081392f1f04ab0a4d216db9f6c50d1cc1904303cc0dba4d186d`）。下一步逐项核对可达性、别名、重载、作用域及官方原文件；注册表包括内部和测试入口，也有辅助函数生成的重载。工具入口和源码登记数均为查漏进度，双向分母和未映射总数待定。
+
+`target/mo-regression/public-contract-inventory/case-to-ledger-first-pass/` 将 72 域的全部 1,009 对原件及摘要归到指南的八个负责组，正反两份 TSV 保留逐文件编号线索。机械提取在现有编号行中找到 8 份原件、9 个行为编号的 11 条显式关联；另有 1,001 份在这次提取中无显式关联。该数只描述提取范围，后续还须核对已有专题记录，以及每份原件实际覆盖的语句与行为。其中 `prepare/prepare_transaction.sql` 是文本多语句的独立近邻；索引引用需要人工确认后方可计入分母。
+
+`target/mo-regression/public-contract-inventory/merged-reviewed-links-v9/` 汇总 20 组人工关联。正反输入逐组相等，范围对齐正式 `inventory.json` 的 1,009 对原件；292 对已有人工关联的文件均用固定 MO Git 内容核对 SQL、预期的 SHA-256 和行号。合计 859 条文件行段到行为关联、626 个关联行为编号。`summary.json` 记录输入与输出摘要，`pending-files.tsv` 列 717 份尚无人工关联的原件。292 份仍须查漏；本次更新只补覆盖索引。
+
+`merged-reviewed-links-v10/` 补 `GROUP_CONCAT` 与 `COALESCE` 四份函数原件的 33 条关联，覆盖内部排序、DISTINCT、空输入、类型合并、视图和 JOIN。正反索引覆盖 296 份、892 条关联、655 个行为编号；当时余 713 份缺人工关联。此数描述原件映射进度，已关联条目还需查漏及同交付件验证。
+
+`merged-reviewed-links-v11/` 增补三份 `git4data/clone/` 原件的 17 条关联，区分快照时点与现态克隆行值、隐藏主键与自增键值、表/库克隆的提交和回滚、故障拒绝后保留源表。`clone_autoincrement_col.sql` 对比键值，目标表插入时的自增分配另需探针。固定 `pkg/frontend/clone.go:160,298,308` 提供表、故障点和库入口。`clone-transaction-file-review/` 保存原件及预期哈希、行号和正反索引；现共 299 份、909 条关联、669 个行为编号，710 份待关联。三份在 `24e58e0b…` 的正式回放仍有差异，这次盘点不提升能力验收状态。
+
+`merged-reviewed-links-v12/` 继续核对 `clone_privilege.sql`、`snapshot_mismatch.sql` 与 `clone_dup.sql`：系统库作为源或目标时区分系统账号与普通租户；按集群、账号、库、表校验快照出处；双连接验证源表并发 UPDATE 无重复主键与克隆事务提交。`clone_dup.sql` 未读回目标，所以目标克隆的行集仍需独立证据。固定实现锚点为 `pkg/sql/plan/build_table_clone.go:191–234,263–285` 和 `pkg/frontend/clone.go:203–217,252–279`。`clone-scope-concurrency-file-review/` 保存原件和预期哈希、14 条双向关联；累计 302 份原件、923 条关联、683 个行为编号，707 份待关联。三份正式匹配/差异分别为 15/14、20/5、11/1，能力分母仍待闭合。
+
+`view-file-review/` 新增 10 对原件的 87 条关联。分开跟踪 `ALTER VIEW` 的同库及跨库引用循环、替换失败后的原定义、多列元数据、视图作为读来源与写入目标、派生表、三种子查询和 `mo_sessions`／`mo_transactions` 等管理表函数。建、删、改定义的固定计划入口为 `pkg/sql/plan/build_ddl.go:377,4046,4372`。`view/view-from-subquery.sql:101–103,111–113` 单列持久视图里的管道谓词；普通查询复验只覆盖同语法的非持久路径。下一项追踪定义持久化与依赖联动、会话授权以及管理函数的实际入口，补原始回放与重开对照。
+
+`secondary-index-file-review/` 的 57 条关联覆盖七对 `ddl` 原件。区分普通和唯一索引的建表、回填、NULL 与重复键、删除和主键改写、`SHOW` 和两种目录投影，以及 `MASTER` 的类型限制和查询形状。`ddl/create_index.sql:142–146` 另关联通过目录名读内部索引的行为，仍受其授权停点约束。`ddl/secondary_index_insert.sql:68–80` 同时关联大索引写入及 FLUSH；下一项补同件原文件和适用的写入、目录、权限及故障证据。
+
+`subquery-file-review/` 的 64 条正反关联覆盖四对原件，区分派生表、ANY/ALL、EXISTS、IN 的输入形状、三值逻辑、相关层级、查询阶段及官方忽略。`subquery-with-in.sql:1117–1124` 分别关联大索引写入和更新后读回，第 1123 行的六秒异常归写入机制；第 1186 行的 FLUSH 也有单独关联。固定 `pkg/sql/plan/base_binder.go::baseBindSubquery` 与 `flatten_subquery.go::flattenSubquery` 分别提供绑定和重写入口。`update-statement-fixed-mo-{from,any,exists,in}/summary.json` 的严格原件均退出 0，分别是 75、271、235、714 匹配；上游对应忽略 0、3、14、21 条，均无差异或异常。同一普通 `4071ee13…` 的四份报告为派生表 73 匹配／2 差异、ANY 245／26（3 忽略）、EXISTS 233／2（14 忽略）、IN 713／0（21 忽略、1 异常）。派生表两处首差都在 `||` 的绑定；固定 grammar 把它解析为与 OR 同优先级的 CONCAT，真实客户端确认结果及文本条件转换。ANY 首差第 67 行行值宽度；EXISTS 首差第 210 行 HAVING 外层引用，另一处为 DECIMAL 乘 EXISTS。下一步按这些独立机制复验并补验官方忽略所涉行为；原件关联仅作覆盖索引。
+
+`auto-increment-file-review/` 新增 83 条关联，覆盖两个 `auto_increment/` 原件。固定 `pkg/incrservice/{service,table_cache,column_cache}.go` 及 `pkg/sql/colexec/preinsert/preinsert.go:395–457` 分开追踪分配、显式值推进、列与表隔离、初始化和 `LAST_INSERT_ID()`；临时表、类型边界、拒绝和装载单列。普通 `7d6bdf42…` 正式结果依次为 321/321 与 278 匹配、8 差异、0 异常。`row-publication-suite-002/error.txt` 的可见差异分为低于 `BIGINT` 最小值（两处）、CSV 第 4 行列数（两处）、`AUTO_INCREMENT` 与 `DEFAULT` 组合拒绝（四处）。`target/mo-regression/auto-increment-ddl-reference/{mo,mors}.{log,exit}` 的六秒客户端对照确认：固定 MO 对原第 367–370 行及可空自增列的 `DEFAULT NULL` 都拒绝 20301，旧件分别报 1235 和接受。两边都保留其他列的算术默认值、自增和准确读回 `(3,1)`。显式 NOT NULL、主键隐含 NOT NULL、无效转换的拒绝优先级须按原探针分开验证。下一项修共同 DDL 默认值绑定的显式声明识别，再分别处理整数转换和 CSV 行宽；已有序列、持久记录与业务数据保持。
+
+`system-tables-file-review/` 新增 44 条关联，覆盖 `database/system_table.sql`、`mo_cloud/information_schema.sql`、`log/show_table.sql` 和 `snapshot/snapshot_restore_system_table.sql`。区分 `information_schema` 与 `mysql` 的查询形状、系统/指标表的 `SHOW CREATE TABLE`，以及 UDF、阶段、存储过程、用户与角色授权、集群表的历史恢复；注释和已知缺陷块单列。固定 `pkg/util/sysview/predefined.go` 与 `pkg/frontend/system_initialize.go` 提供系统目录定义和初始化锚点。同一较早的 `7d6bdf42…` 正式报告依次记录 40 匹配/1 忽略、7 匹配/1 差异、3 差异、365 异常；恢复文件位于已证实发生连接熔断的 `snapshot` 域，单列该文件不构成产品恢复失败的独立证据。查询成功、列元数据、填充状态和租户/角色可见性应分别取证；恢复与认证字段继续遵守授权边界。下一批核对这些入口与现有目录投影的缺列、权限及客户端差异。
+
+`CATALOG-INFORMATION-TABLE-CONSTRAINTS` · **Implemented，完整契约仍有缺口**：`target/mo-regression/table-constraints-reference/{mo,mors}-v{2,3}.{log,exit}` 使用固定 MO 与普通 `4373b74f…`。固定 `pkg/util/sysview/predefined.go:525–533` 按 `mo_indexes` 的每条索引列记录输出约束；复合主键、复合唯一键和普通索引隐含的主键别名均保留行数。10 条合成表结果在普通角色授权前、授权后和撤权后一致；普通角色直读 `mo_indexes` 或基表数据仍报 20101。写者私有新增索引增加两行，外部连接和回滚后保持 10 行；第二租户同名表只显示自己的两行。旧件的公开投影执行报 1235，底层合成索引行数已一致。普通 `d462cbb3…` 从同一事务视图复用索引列枚举；两轮真实客户端结果一致，直接前件的十个 1235 场景恢复为与固定 MO 相同的行及已比较元数据。`mo_cloud/information_schema.sql:54` 严格通过（整份 8/8），`database/system_table.sql` 40 匹配、1 官方忽略，`metadata` 34/34。`table/system_table_cases.sql:89` 由 1235 变为可读的计数差异（0 对 134），原 52 条通过均保留。详见[批次证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#只读表约束目录)。固定 MO 正式 `table-constraints-fixed-mo-original` 8/8、`table-constraints-fixed-mo-metadata` 34/34，均退出 0。固定 MO 全库另有系统索引行（`mo_catalog` 97、`mo_debug` 4、`mo_task` 4、`mysql` 29），旧件底层仅 `mo_catalog` 10；`SHOW COLUMNS` 宽度与可空性、星号列名大小写也有差异。目录行批次单独评估；既有持久视图对源类型和列名的重绑保护保持。
+
+`partition-file-review/` 新增 63 条关联，覆盖 `ddl` 中 `alter_table_add_partition`、`hash_key_partition`、`partition`、`partition2`、`partition_metadata`、`partition_prune` 六份原件。全部第 1 行均为 `@skip:issue#16438`；建立索引后仍属正式套件上游忽略，专项待验。固定 MO `pkg/sql/plan/build_ddl.go` 的分区 DDL、`pkg/partitionservice` 的路由与目录、`pkg/partitionprune` 的谓词裁剪分别归账。映射拆出 KEY、HASH、LINEAR HASH、RANGE/LIST 表达式与列元组，分区命名和数量、唯一键与类型拒绝，以及 `ADD PARTITION`、目录、搬键、事务可见性和回滚。裁剪原件仅比较行集，另需计划或扫描证据证明实际读取了哪些分区。`%!%…` 内部分区名读回属于测试诊断入口，公开性和授权须另核。持久分区定义继续等批准。
+
+### 2026-12-11 普通现态 DIFF 后的优先级
+
+同一普通件 `7837c588…` 的[正式 72 域证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#普通现态-data-branch-diff)确认七条 DIFF 断言改善。正式仍有 239 份零比较。已识别的最大待批组为快照历史账号恢复 68 份；受阻的 DML 49、悲观事务 42、乐观事务 22、optimizer 21 不合并计算。正式日志中，DML 和乐观事务分别有多轮自读写入超过 6 秒，optimizer 含百万行写入和独立查询差异；悲观事务是前序 DDL 事务限制、后继 `BEGIN` 六秒和指定不存在的数据库重连连锁失败，留待同件隔离区分。批量列块发布和快照身份的既有审批停点继续有效。
+
+正式诊断 `function is not implemented` 涉及多种函数。按实际 SQL 提取可复核候选，`ST_GeomFromText` 出现在 22 份、SLEEP 出现在 13 份，记录于 `target/mo-regression/data-branch-direct-metadata/read-function-priority-candidates.json`。这些计数包括复合表达式和级联；按单因逐条核对后才计为产品改善。
+
+`SLEEP-CLIENT-TIMEOUT` · **Gate blocker**：固定 MO 同版隔离实例用原测试器和 6,000 ms JDBC 回放 `statement_query_type/statement_query_type_3.sql:87`，`SELECT sleep(15)` 已实测报读超时（`target/mo-regression/sleep-fixed-mo-query-type-3/{summary.json,error.txt,tester.log}`），专用的 `function/func_sleep.sql` 在同一参考通过 64/64。保留第 87 行及预期 `0`。`target/mo-regression/pessimistic-sleep-reference-v2/mo.jsonl` 用同一固定 MO、隔离实例和六秒 PyMySQL 读时限，单独执行悲观域的 `fulltext/fulltext_async.sql:23`、`vector/vector_hnsw_async.sql:27`、`vector/vector_ivf_async.sql:51` 原句，20、15、60 秒睡眠分别在 6.002、6.004、6.002 秒报 2013；每条异常后新连接均通过 `SELECT 1`，探针退出 0。此处是原语句隔离诊断，整文件由正式 JDBC 回放判定。在保留六秒读时限时，长睡眠的自然完成与零超时签收条件冲突；需要验收规则的明确处理决定。独立的向量写入及事务等待继续验证。
+
+`FUNCTION-DOMAIN-COVERAGE` · **Gate blocker**：普通件 `be979b34…` 的正式 72 域出现第五个超时域。`func_sleep.sql` 单件固定 MO 和 mors 均严格通过 64/64，分别耗时 29.858、29.639 秒；同件正式汇总在函数域后部达到 90 秒时限，交付报告缺 229 份原先有比较的文件，其中 96 份原先通过。同件保留顺序、原件与比较规则独占回放 87.558 秒，恢复全部 229 份原比较、96 份原通过；退出 1 保留既有差异和 1 异常。统计聚合候选 `0e12f918…` 在正式 72 域按现有 `--jobs 1` 串行复验，89.088 秒收齐函数域 231 份报告，恢复 229 份比较和 96 份历史通过。距 90 秒预算不足一秒，仍有大写入超时一处；独占结果独立保留。正式 72 域的 17 个新匹配源位置与这批缺失覆盖分开归因；见 [SLEEP 的固定 MO 对照](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#sleep-的固定-mo-对照)。
+
+`JSON-RESULT-WIRE` · **Gap**：统计候选的正式原件有 5 份、51 个仅 JDBC JSON 宽度不同的断言。固定 MO `pkg/defines/type.go::MysqlType.GetLength` 与 `target/mo-regression/json-width-expressions-reference/{mo,mors}-v2.jsonl` 的真实 MySQL 字段包均证实构造表达式及 JSON 列的宽度是 `4294967295`，固定 MO 使用同版 JDBC、原件和六秒时限通过 `func_json_array.sql` 46/46、`func_json_object.sql` 42/42，预期中的 `2147483647` 在参考上可满足。两个普通件的 JSON 构造值一致；固定 MO 对合成 JSON 字段用字符集 63，候选用 33。直接 JSON 列两端均为 63；JSON 提取和 `->>` 还有独立的类型、列名差异。普通冻件 `d1398148…` 已通过文本、预处理、二进制结果和五份原件的定向审计，确认 51 处只涉及构造字段宽度的断言恢复，线协议宽度、原预期和比较规则保持。正式与整仓证据另见[候选记录](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#json-构造字段字符集)。
+
+`SQL-EXECUTABLE-COMMENTS` · **Gap**：正式统计候选的四份首差为 `ddl/mysql_ddl_1.sql:5`、`ddl/mysql_ddl_3.sql:11`、`ddl/mysql_ddl_4.sql:8` 和 `table/create_pub_table.sql:5`；另外两份同报「只能有一条 SQL」的原件实际是文本多语句。`target/mo-regression/executable-comment-reference/` 的 16 项真实客户端对照证实，固定 MO 的 `scanner.go::readVersion` 消费恰好五位可选版本号，不按当前版本跳过；它执行注释正文并保留原有语法检查。旧 mors 对独立注释常报 1235，对 `SELECT 1 /*!40000 + 1 */ AS n` 则忽略正文返回 1，固定 MO 返回 2。普通字符串中的同样字符和报错后的连接均保持可用。真实 `COM_STMT_PREPARE` 的对照另见 `prepare-{mo,mors}.jsonl`：固定 MO 在正文中的 `?` 返回一参数、一结果列，空正文与两句正文分别报 1064、20105。正文起始的 `--` 会吞掉该行剩余 SQL；尾部缺 `*/` 时参考仍可接受正文，该边界须先核查安全拒绝与完整语句规则。同一统计冻件的普通服务红测 `gateway-red.log` 在内联正文断言得到 1、期望 2。四份隔离官方前件 `executable-comment-before-*` 分别为 26/17/3/0、15/19/0/0、8/14/3/0、15/5/0/0（匹配/差异/忽略/异常）；均用原件、严格元数据和六秒 JDBC，保留独立报告。下一步复用同一词法结果供普通执行、预处理和 LOAD LOCAL 协商，补权限、长度及空语句守护，再复跑四份原件；真正多语句的契约单列。
+
+普通 `c6a502c4…` 已通过真实网关、11 个固定原件位置及整仓检查；函数域串行 90 秒仍超时，已单列记录，稍宽域预算诊断确认 96 份原通过。随后 `09ee6a39…` 的活跃查询 `SQL_NO_CACHE` 通过四项真实网关回归、`tenxcloudtest.sql` 6/6 和 `NoReservedKeyword.sql` 55/55。持久定义、权限语句及嵌套词法边界保留 Gap。见[候选证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#可执行版本注释)。
+
+`public-contract-inventory/{select-options-file-review,merged-reviewed-links-v26}/` 将 `tenxcloudtest.sql:7` 和 `NoReservedKeyword.sql:65` 的实际修饰与引用行为分别关联到固定 Git 原件、同名预期和 MO 文法。v26 累计 **416/1,009 份、1,494 条关联、1,106 个行为编号**，593 份仍待关联；审计退出 0，登记本身不增加认证计数。
+
+`public-contract-inventory/{executable-comment-file-review,merged-reviewed-links-v23}/` 为这四份固定 Git 原件新增 17 条双向关联，拆开空正文、完整语句、内联修饰、会话设置、视图、分区和相邻注释。v23 累计 **407/1,009 份、1,441 条关联、1,072 个行为编号**，602 份原件仍待关联；审计退出 0，本轮仅识别覆盖。
+
+`JSON-PATH-MUTATION` · **Gap**：统计候选四份正式首差为 `function/func_json_{insert,replace,set}.sql:1` 与 `tenxcloud_xx/json_test.sql:30`。`target/mo-regression/json-mutator-reference/{mo,mors}.jsonl` 的 35 项六秒真实客户端对照中，候选对 34 项修改调用均报 1235，连接继续可用。固定 MO 经 `func_builtin_json.go::buildJsonFunction` 验证所有路径及转换值，再由 `bytejson.go::Modify` 按输入次序应用 INSERT、REPLACE、SET。参考实测区分已有项与缺失项、缺父或父为 NULL 时保持旧值、越界下标只追加一项、`last`、带引号的键、JSON 文档内的 NULL 与 SQL NULL，以及 JSON 外观的文本仍是字符串。保留参数个数及 wildcard 的 20203；`json-mutator-write-reference/mo.jsonl` 进一步核对：固定 MO 在真实双连接中，语句先保留正常的私有写入，再在第二行遇 wildcard 时返回 20203；失败语句的首行没有发布，既有私有写入可回读，回滚恢复旧值，自动提交后外部连接准确读到新值。另证实 `$[last-1]`、空数组 `last`、低于零的相对下标、对象 `[0]` 自身寻址，以及按路径顺序在 SQL NULL 与 wildcard 错误之间短路。固定 MO 允许数值文档隐式输入，DECIMAL 值保留小数末尾零；Rust 现有 `serde_json::Value` 默认经过浮点表示，精确数值需要另证。本证据仅校验参考，候选实现和持久视图仍待验证。
+
+`public-contract-inventory/{json-mutator-file-review,merged-reviewed-links-v24}/` 核对四份固定 Git 原件及预期，新增 19 条双向断言关联；v24 累计 **411/1,009 份、1,460 条关联、1,081 个行为编号**，598 份原件仍待关联；审计退出 0，认证计数保持。
+
+`WINDOW-RANKING` · **Gap**：固定 MO 的 `pkg/sql/colexec/window/window.go::processFunc` 提供分区及并列组边界，`pkg/sql/colexec/aggexec/window.go` 计算排名、比例与分桶。`target/mo-regression/window-ranking-reference/` 的六秒真实客户端结果区分并列、NULL、无排序、单行及空输入；排名和分桶返回可空标志的 BIGINT，两种比例返回可空标志的 DOUBLE。NTILE 的桶数均分后把余数放在开头；负数、零和非整数分别验证了 20101 诊断。固定 MO 接受显式帧的排名查询，也接受持久排名视图；分区动态桶数表现受执行批次内的参数索引影响。这三项单独保留。普通冻件的真实网关红测 `gateway-red.log` 在首条排名查询报 1235，未计产品改善。
+
+`public-contract-inventory/{window-ranking-file-review,merged-reviewed-links-v25}/` 新增 32 条双向关联，核对 `function/func_{cume_dist,ntile,percent_rank}.sql` 和 `window/window.sql` 四对原件与预期。v25 累计 **414/1,009 份、1,492 条关联、1,104 个行为编号**，595 份仍待关联。对应审计退出 0，产品认证计数保持。
+
+`AGG-STATS` · **Implemented（部分）**：普通件 `0e12f918…` 支持普通分组及全局总体/样本方差和标准差；固定 MO 真实对照 19/19，十份隔离原件确认 189 个源位置改善，`func_aggr_sample.sql` 严格 9/9。正式 72 域相对 07:32 保留 212 份原通过、首次正式比较 0，累计 216 份通过，239 份零比较与四个超时域保持。统计聚合正式确认 9 份原件的 146 个源位置改善，覆盖恢复与继承修复另计。窗口、持久视图、角色改写、BIT 和 DECIMAL256 单列。见[冻件记录](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#分组方差与标准差)。
+
+`AGG-STATS` / `AGG-BITWISE` · **原差异与剩余 Gap**：最新正式 `function-families-priority.json` 将统计聚合和位聚合分别关联至 10 份/158 个位置和 7 份/92 个位置。该排序包含达到域时限前的 tester 诊断，只说明同语句遇到未实现函数或修饰符。固定 MO 的独立 `statistical-aggregate-reference-v2` 验证总体和样本的空组、单值、去重、BIT、DECIMAL 返回精度、标量包装和窗口；两端数值表均建表插入成功，mors 在全局聚合报 1235、分组绑定报 20302。`BIT(8)` 建表拒绝单列为持久类型缺口。`bitwise-aggregate-reference` 验证 NULL、无符号位模式、二进制值、参数类型及诊断。固定参考 `bitwise-width-reference/mo-v2.jsonl` 补验等长 BINARY/VARBINARY 的原始字节、三种变长不等长操作均报 20101、BLOB 和十六进制字面量报 20203。三种 DISTINCT 的固定诊断存在分支：AND/OR 报 20101，XOR 报 1064；窗口仍为独立边界。`public-contract-inventory/aggregate-family-file-review/` 为 17 份原件补 73 条映射；v20 累计 **381/1,009 份、1,342 条关联、991 个行为编号**，628 份待关联；输入对固定 Git 的审计退出 0。
+
+**GEOMETRY / GEOMETRY32 持久方案（待批准，尚未实施）。** 固定 MO `pkg/container/types/types.go:79–82` 将两者定义为独立类型，以 float64 / float32 表示 WKB 坐标；`func_unary.go:984–1019` 解析 WKT 及 SRID。固定 `sleep-geometry-reference/mo.jsonl` 用六秒客户端验证直接字段为 MySQL 类型 255，文本显示 `POINT(1 2)`、SRID 4326、标准 WKB、空几何、NULL 与非法输入分别可区分。建议统一语句内几何表示、有限解码与 SRID 校验，然后单独定义列类型及版本化行/列编码；旧库和旧快照保持可读，旧读者遇到新格式明确拒绝，首个新编码与目录在现有同步事务中原子发布，不执行已有数据回填。实施前评估快照恢复、复制/导出及旧读者。验收需覆盖两种精度、大小和取消边界、非法 SRID/形态、写入回滚、重开、进程强杀、跨租户权限、旧库和旧快照读回，并回放原件。审批等待期间继续独立只读机制。
+
+### 连接与会话组原件首轮人工审阅
+
+下表编号用于定位可区分的对外行为，均待逐项验证；涉及日志落盘、全局变量持久设置或既有数据的实施仍遵守授权停点。首轮审阅覆盖该组 7 域全部 32 对原件，各自已有至少一条边，合计 22 个行为编号、27 条直接断言和 6 条生产端关系。完整行号及正反向关系见 `target/mo-regression/public-contract-inventory/session-file-review/`；`audit.py` 从固定提交复核原件与预期摘要。文件已有映射只表示找到首组行为，该组全部语句与其他公开入口仍待核查，这些关系不提升 `Verified` 数。日志生产端的文件只登记产生该行为的输入，读取 `statement_info` 的文件另登记断言。SQL PREPARE 与二进制协议各有独立入口和证据。
+
+| 行为编号 | 固定 MO 入口与可观察结果 | 候选负责模块和待验场景 |
+| --- | --- | --- |
+| `SQL-PREPARE-REBIND` | `pkg/frontend/mysql_cmd_executor.go:1274–1333`、`session.go:1142–1185`：命名 SQL 准备、重新绑定变量和释放句柄。 | Rust `engine/session_prepare.rs`；验证重绑不同值、撤权后重用、释放后再次执行。 |
+| `SQL-PREPARE-PARAM-TYPE` | `mysql_cmd_executor.go:1334–1384`、`util.go:896`：参数与准备计划合成执行请求。 | Rust 同一绑定入口；逐类型验有符号、无符号、时间及 NULL 的读回与元数据。 |
+| `SQL-PREPARE-INSERT-AUTOID` | `util.go:896` → `pkg/sql/plan/build_dml_util.go:148`：带参数及空值列表的预编译 INSERT 走写入计划。 | Rust SQL 准备与自增分配；验显式值、默认值、分配与回滚后的序号。 |
+| `SQL-PREPARE-PATTERN` | `mysql_cmd_executor.go:1309–1333` 解析字符串中的 LIKE 表达式。 | Rust SQL 解析与模式计算；验反斜杠、百分号与 SQL 模式。 |
+| `SQL-PREPARE-TXN-DML` | `util.go:896`、`mysql_cmd_executor.go:2867–2887,3468–3501`：准备语句和普通语句复用当前事务。 | Rust 会话；验自动提交开关、两连接可见性、提交与回滚。DDL 限制见 `DDL-IN-WRITE-TRANSACTION`。 |
+| `VAR-SELECT-LIMIT` | `pkg/frontend/variables.go:1377–1384`：无符号会话变量与 DEFAULT 恢复。 | Rust 查询默认行限与会话；验读值、实际截断及事务内重置。 |
+| `VAR-IDENTIFIER-CASE` | `variables.go:1297–1304`、`mysql_cmd_executor.go:2496–2505`：取 `lower_case_table_names` 参与解析。 | Rust 关系名称解析；验同租户和新连接、库表列的不同大小写规则。 |
+| `VAR-PACKET-LIMIT` | `mysql_cmd_executor.go:825–975,1024–1162`：表达式设置 `max_allowed_packet`，SHOW 读会话值。 | Go 包限制与 Rust 会话；分别验转换、拒绝、超过限制的真实包和连接状态。 |
+| `VAR-TRANSACTION-CHARACTERISTICS` | `mysql_cmd_executor.go:2867–2887` 的事务执行入口；`set/set_transaction.sql:2–5` 提供 GLOBAL、SESSION 与组合设置反例。 | Rust 会话隔离和读写模式；验作用域、多个特征的顺序及实际可见性。 |
+| `VAR-PREPARED-EVALUATION` | `variables.go:1240–1247`、`mysql_cmd_executor.go:277–285`：读取会话 SQL 模式并刷新准备执行进程设置。 | Rust 变量求值、远端或本地执行、准备重绑；分别验普通、聚合、锁定读和模式切换。 |
+| `VAR-TIMEOUT-DEFAULTS` | `variables.go:1289–1336`、`mysql_cmd_executor.go:825–975`：DEFAULT 与超时作用域。 | Go 连接期限和 Rust 会话；分别验空闲、读写超时与新连接默认值。 |
+| `VAR-TENANT-MAX-CONNECTIONS` | `variables.go:2331–2338`、`session.go:1680–1722`：账号全局值和会话读取。 | Go 接入、Rust 账号变量；先区分显示值、实际连接限额与跨租户隔离。 |
+| `VAR-TENANT-GLOBALS` | `session.go:275,1680–1722`：连接从账号范围初始化全局变量。 | Rust 会话及账号配置；验时区、SQL 模式、自动提交和权限缓存各自的生效点。 |
+| `VAR-SESSION-RAND-SEED` | `variables.go:2827–2834`：INT 种子声明；SET/SHOW 同会话。 | Rust 会话；先验同账号两连接隔离、作用域拒绝和 RAND 消费者。 |
+| `LOG-STATEMENT-SOURCE` | `pkg/frontend/util.go:1401–1443` → `mysql_cmd_executor.go:249`：SQL 注释来源进入语句记录。 | Go 会话和日志目录；逐类验来源、终态、租户及语句文本。 |
+| `LOG-STATEMENT-QUERY-TYPE` | `mysql_cmd_executor.go:183,249–252`：将 AST 查询类别写入语句记录。 | Go 会话和日志目录；验普通、带来源标记、准备语句和执行语句的分类。 |
+| `LOG-STATEMENT-ERROR-AGG` | `pkg/util/trace/impl/motrace/report_statement.go:122,522,684` 附近的聚合和导出路径。 | Go 日志目录；验相同错误汇总、不同错误分离及账号过滤。 |
+| `LOG-STATEMENT-STATUS` | `mysql_cmd_executor.go:183–252,3383–3393`：记录已解析与解析失败语句。 | Go 会话和日志目录；验成功、解析错误、运行错误及连接主机字段。 |
+| `LOG-STATEMENT-TCP-COUNT` | `pkg/frontend/session.go:517–529` → `report_statement.go:695–698`：发送包计数进入统计数组。 | Go 线包和日志目录；验配置开关及文本、INSERT、普通和本地文件路径。 |
+| `LOG-STATEMENT-DB-AGG` | `mysql_cmd_executor.go:183–252`、`report_statement.go:122,522` 附近的会话来源及聚合导出。 | Go 日志目录；验 USE 后的库、LIMIT 0 和聚合计数。 |
+| `LOG-STATEMENT-RESULT-COUNT` | `report_statement.go:522,684`：发送行数写入持久日志行。 | Go 结果和日志目录；验查询、LIMIT、修改和失败各自的记录数。 |
+
+系统变量清点已从注册名推进到固定源字段：`target/mo-regression/public-contract-inventory/variable-definition-audit.tsv`（SHA-256 `79d384ba17c94416216026e57c5436eda3d2e1afee09addab7849feee521199e`）逐个记录作用域、动态设置、`SET_VAR` 提示、类型、默认值及会话更新回调。371 条声明分为 174 条全局、165 条双作用域和 32 条会话。`system_variable`、`set`、`prepare` 三域的原件文本提供 27 个变量的候选锚点；344 条需扩大查找或补探针。此清点仍是入口证据：别名、内建测试变量、生效点、拒绝语义及端到端证据需逐项裁定。
+
+`security-system-variable-file-review/` 中新增编号先记 **Unverified**。下表的变量展示、值设置和实际消费者分别取证；源码位置相对于固定 MO。
+
+| 行为编号 | 原件断言与源码入口 | 下一项 |
+| --- | --- | --- |
+| `VAR-SERVER-ID-READ`、`VAR-INIT-CONNECT-SHOW`、`VAR-SYSTEM-TIME-ZONE-SHOW` | `system_variables.sql:14–17,33–34,73–74`；`pkg/frontend/variables.go:974,1086,1281,1313`。`server_id` 的 SHOW 被上游忽略，`@@server_id` 有比较。 | 用固定客户端补忽略处，核对当前服务标识、`init_connect` 的展示与连接执行、目录过滤及系统时区的真实值。 |
+| `VAR-AUTO-INCREMENT-INCREMENT`、`VAR-CHARSET-DEFAULTS`、`VAR-SQL-MODE-READ-WRITE` | 原件 `:22–30,190–196,207–214`；`variables.go:1158,1182,1240,1265`。 | 分别验表达式设置、会话 `DEFAULT` 和新连接继承；实际行号增长、字符转换和 SQL 模式消费者另验。 |
+| `VAR-LONG-QUERY-TIME-DEFAULT`、`VAR-PROFILING-VARIABLES`、`VAR-OPTIMIZER-SWITCH` | 原件 `:217–220,231–253`；`variables.go:1345,2291,3939,3947`。 | 验类型、作用域、重置及错误；长查询记录、历史容量和 optimizer 开关实际影响分别取证。 |
+| `CATALOG-PROFILING-READ`、`VAR-SQL-LOG-BIN-READ-WRITE` | `system_variables.sql:135–136` 的 `DESCRIBE` 与查询（`pkg/util/sysview/predefined.go:206`）；`system_variables_new.sql:93–94,114,131,146` 的会话设置和多连接读（`variables.go:3171`）。 | 验列元数据、可见性、实际产生记录的条件；`sql_log_bin` 先用同账号两连接核对，再判定日志消费者。 |
+
+以下两项由真实 PyMySQL 对照拆出。参考为固定 `f964de9b…` 的隔离二进制 `a7db832a…`，对照普通候选 `194a3577…`；输入、列元数据、逐句结果及退出码见 `target/mo-regression/public-contract-inventory/{variable-consumer-wire.py,mo-variable-consumer.jsonl,mors-variable-consumer.jsonl}` 和同名 `.exit`。探针被设计为记录错误，退出 0 只表示逐句采集结束。
+
+| 行为编号与状态 | 固定参考、原件锚点与修前反例 | 负责模块与下一项 |
+| --- | --- | --- |
+| `VAR-SELECT-LIMIT` · **Gap** | `pkg/frontend/variables.go:1377`，`system_variable/system_variables.sql:167–174` 和 `system_variables_new.sql:31–32,87–88`。会话默认字符串 `18446744073709551615`，设为 1 后读取字符串 `1`，第二连接保持默认。固定 MO 在合成表上仍返回 3 行，显式 `LIMIT 1` 返回 1 行。候选的变量读取报 1193，设置报 1235。 | Rust 会话变量；先补全全局继承、显式作用域、`DEFAULT`、负数后的读回和转换证据，再复用变量读取、赋值和 `SHOW` 的共同入口，保持显式 `LIMIT` 语义。 |
+| `VAR-GROUP-CONCAT-LENGTH` · **Gap** | `pkg/frontend/variables.go:1971`。会话默认字符串 `4`，设为 5 后读取 `5`，设为 3 返回 20101，第二连接保持默认；固定 MO 的排序聚合在默认值、会话赋值和 `SET_VAR(...=6)` 下都返回同一完整字符串 `abcdef,bcdefg,cdefgh`。候选变量读取报 1193，赋值报 1235；排序聚合独立报 1235。 | Rust 会话变量。变量定义的原件锚点仍待补；实际排序聚合另行签收。 |
+| `AGG-GROUP-CONCAT-ORDER` · **Gap** | 固定 `pkg/sql/plan/having_binder.go:234–288` 绑定内部排序项，`pkg/sql/plan/query_builder.go:3184–3211` 在聚合前按分组键与累计的顺序项排序。`function/function_group_concat.sql:42–49,59–60,98–99,129–130,167`。两端真实回放 `target/mo-regression/group-concat-order/{wire.py,mo.jsonl,mors.jsonl}` 记录：同一 SELECT 的两个相反排序聚合共享第一排序项，普通 `GROUP_CONCAT` 也消费排序后的输入；支持 NULL 位置、分隔符、位置参数，非法位置 1149、缺列 20301、直接子查询 20105。普通 `194a3577…` 在绑定层拒绝排序，报 1235。 | `group-concat-shared-sort/{mo,mors}-v{2,3}.log` 在固定 MO 与普通 `4373b74f…` 补证：HAVING 中的聚合排序键先于投影绑定；后续排序键可打破首键并列；JOIN、临时派生表、SQL PREPARE 和无别名列头有可复核反例。固定 MO 在探针中对正零、负零分组分别返回两行，现有候选共享等价键合并两者，保留独立缺口。下一批按语句绑定一次输入排序，复用 WHERE、组状态、取消、内存及溢写边界，执行定向红绿、两轮 MySQL 和不变原件；`7d6bdf42…` 的正式 `function_group_concat.sql` 为 123 匹配/20 差异/0 异常。 |
+
+**有序聚合视图停点（待批准）：** 固定 MO 在真实客户端接受 `CREATE VIEW` 并能从另一条 SQL 读回排序结果。候选对已有无序聚合视图使用绑定定义格式；若直接开放有序表达式，接受该既有格式的旧读者会在重绑时失败。建议沿用版本保护，只在新定义使用内部 `ORDER BY` 时启用阅读能力门槛；保留已有定义与业务数据，验证重开、定义者/调用者权限、旧读者拒绝和逻辑导入范围。普通 SELECT、JOIN、派生来源和预处理可独立推进。
+
+扩展对照 `target/mo-regression/public-contract-inventory/{variable-state-wire.py,mo-variable-state.jsonl,mors-variable-state.jsonl}` 证实 `sql_select_limit=-2` 按无符号值读回 `18446744073709551614`，字符串和 `26.0` 返回 20101；`group_concat_max_len` 接受数字字符串，拒绝 NULL 和小于 4 的值。固定 MO 的多项赋值按顺序执行，后项失败时前项仍生效；`DEFAULT` 恢复声明值，旧连接保留会话值，新连接继承全局值。`pkg/frontend/types.go:1328–1372` 在发布全局运行值前持久保存租户设置。全局实现停在持久化边界：先审查能否复用现有租户设置及事务发布，若需新键或格式则先确认方案；当前不实现全局持久写入，也不改变既有 SET 事务语义。
+
+`system-variable-catalog-file-review/` 补 26 条关联，六份 `system_variable` 原件均已有人工行段，状态仍按单项取证。新增条目为 **Unverified**：
+
+| 行为编号 | 固定入口及场景 | 下一项 |
+| --- | --- | --- |
+| `CATALOG-INFORMATION-TABLE-LIST`、`CATALOG-INFORMATION-COLUMNS-READ`、`CATALOG-INFORMATION-VIEWS-DEFINER` | `system_variables.sql:124–133` 显示目录、列投影与视图定义者；`pkg/util/sysview/predefined.go:173,366`。 | 固定系统/普通账号各自的列表、元数据和无权对象过滤。 |
+| `CATALOG-INFORMATION-USER-PRIVILEGES`、`CATALOG-INFORMATION-SCHEMATA`、`CATALOG-INFORMATION-CHARACTER-SETS`、`CATALOG-INFORMATION-TRIGGERS` | 原件 `:139–148,222–229`；`predefined.go:233,240,249,256`。同名库的两租户场景应保留作用域。 | 先分别核对空/非空、列类型和受限用户，再联动真实授权及定义生命周期。 |
+| `CATALOG-MYSQL-USER`、`CATALOG-MYSQL-DB`、`CATALOG-MYSQL-PROCS-PRIV`、`CATALOG-MYSQL-COLUMNS-PRIV`、`CATALOG-MYSQL-TABLES-PRIV` | 原件 `:150–165` 的查询和部分 DESCRIBE；`predefined.go:26,81,108,121,132`。 | 验目录可见性、类型和租户过滤；涉及持久权限定义时先提交方案。 |
+| `VAR-IDENTIFIER-CASE-SYSTEM-RELATIONS`、`VAR-IDENTIFIER-CASE-COLUMNS`、`VAR-IDENTIFIER-CASE-VIEW-REFERENCES` | `lower_case_table_names.sql:109–139,141–162,166–213` 分别测系统库名、列名和外键/视图中的表引用；`pkg/frontend/variables.go:1297–1304` 和 `mysql_cmd_executor.go:2496–2505`。 | 使用真实客户端拆解析和目录键语义；若实施影响持久标识或旧名称读取，先交方案。 |
+
+### 系统表逐项计数原件
+
+`target/mo-regression/public-contract-inventory/merged-reviewed-links-v13/` 增补 `table/system_table_cases.sql` 的 17 条正反关联，已核对固定用例与预期的 Git 内容和 SHA-256。累计 303 份原件、940 条关联、686 个行为编号、706 份待关联。第 89 行统计全部约束目录行，预期 134；`mo_cloud/information_schema.sql:45–54` 校验 `system` 过滤下的空结果及严格元数据，两处分别保留证据。第 65–67 行缺 `mo_task`，第 93–95 行分别保留 `mo_columns`、`mo_database`、`mo_tables` 定义差异。
+
+`CATALOG-SYSTEM-INDEX-ROWS` · **Gap**：固定 MO 的隔离目录计数为 134 条系统索引列；普通 `d462cbb3…` 的 `mo_indexes` 无系统索引列。分库明细和原件第 89 行见[对照证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#只读表约束目录)。下一步按固定初始化定义核对系统表的可见索引、列序、账号范围和元数据；保留用户目录枚举行及原比较规则。
+
+`CATALOG-RELATION-ID-UNIQUENESS` · **Gap**：同一探针确认持久用户表的 ID 103/104 与虚拟 `mo_ccpr_log/mo_ccpr_tables` 重叠，`mo_indexes.table_id = mo_tables.rel_id` 误联十行。`relation_catalog.rs::system_table_id` 生成的公开虚拟 ID 与 `object_ids.rs::FIRST_USER_ID` 开始的分配区间重叠。方案先核对虚拟 ID 的所有读写方、租户作用域、保留 ID 区间、旧读取器和当前公开查询的依赖。持久 ID、分配器和旧记录保持原样；若改动会改变既有公开 ID 或持久身份，先交方案并取得批准。验收用新旧实例、两账号、无重复的目录 JOIN 和系统/用户约束分别计数。
+
+`target/mo-regression/public-contract-inventory/merged-reviewed-links-v14/` 在 v13 基础上增加 Data Branch 的 `diff_2.sql`、`diff_7.sql`、`diff_12.sql` 和 `branch_privilege.sql`，区分普通表内容、输出模式、跨库和事务、双表授权、历史绑定及写入。`data-branch-diff-file-review/` 保存固定 Git 文件与预期摘要及 25 条双向关联；累计 307 份原件、965 条关联、706 个行为编号，702 份待关联。映射只记录覆盖，验收状态单独更新。
+
+`merged-reviewed-links-v16/` 加入 `git4data/branch/diff` 其余 10 份原件的 43 条逐段关联，区分历史输入、共同祖先、快照保护与 GC、无主键事件、投影及输出。`data-branch-remaining-diff-file-review/` 的输入与固定 Git 中 case/result 逐字节一致。累计 320 份原件、1,034 条关联、765 个行为编号，689 份原件待关联；覆盖范围与产品验收单独记账。
+
+`merged-reviewed-links-v17/` 和 `join-file-review/` 加入 JOIN 域全部 12 对原件的 78 条逐段关联，覆盖匹配与补 NULL、键比较和转换、复合来源、租户权限、相关子查询、APPLY、排序和溢写。原件摘要与固定 Git 逐字节核对，正反映射集合一致。累计 **332/1,009 份原件、1,112 条关联、838 个行为编号**，677 份原件待关联；本轮只增加已审阅覆盖。
+
+`merged-reviewed-links-v18/` 和 `geometry-file-review/` 增加 22 对几何原件的 103 条正反向关联，覆盖 WKT/WKB、GeoJSON、SRID、平面和测地计算、类型与持久列等场景。独立重算与归档逐字节一致（`geometry-inventory-recheck.exit=0`）。累计 **354/1,009 份原件、1,215 条关联、941 个行为编号**，655 份原件待关联；只计映射，产品验证数保持原值。持久类型与编码继续等待审批。
+
+`merged-reviewed-links-v19/` 和 `sleep-file-review/` 追加 16 份 SLEEP 相关原件的 54 条关联，其中 10 份首次获得映射；累计 **364/1,009 份原件、1,269 条关联、958 个行为编号**，645 份原件待关联。区分等待、逐行求值、参数诊断、与会话时钟及其他机制的交互，单列 `DO` 及连接时限。`sleep-file-review.audit.v2.exit=0`，逐份核对固定 Git 的输入及预期。此清单只登记行为关联。
+
+`merged-reviewed-links-v21/` 与 `concat-json-file-review/` 对 13 份原件增加 42 条关联，11 份首次获得映射。累计 **392/1,009 份原件、1,384 条关联、1,030 个行为编号**，617 份待关联。区分有序 `GROUP_CONCAT` 的排序、去重和作用域，以及标量 JSON 构造与 JSON 聚合；Git 原件和预期字节及双向索引审计退出 0。本组不增加产品验证数。
+
+`merged-reviewed-links-v22/` 与 `snapshot-read-file-review/` 为 11 份快照原件首次建立 40 条关联，累计 **403/1,009 份原件、1,424 条关联、1,063 个行为编号**，606 份待关联。区分历史读点、删表删库后的目录、恢复窗口、历史数据重载全文索引和跨账号目标。`snapshot-read-file-review.audit.exit=0`；本组仅登记契约，账号恢复和持久变化仍在原审批边界。
+
+`target/mo-regression/public-contract-inventory/merged-reviewed-links-v15/` 增加 `operator/in_range_operator.sql`、`between_and_operator.sql`、`bit_operator.sql`。26 条新关系分别记录区间端点和 NULL、主键与普通列、JOIN、位运算类型转换及写入使用。`IN_RANGE` 百万行断言按 INT、FLOAT、DECIMAL、VARCHAR 拆分；第 522 行写入超时与后四条 DECIMAL 谓词结果独立归因。`range-bit-operator-file-review/` 保存固定 Git 输入、预期摘要和双向索引；累计 310 份原件、991 条关联、732 个行为编号、699 份待关联。该轮只登记覆盖。
+
+### 元数据域原件首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/metadata-file-review/` 保存两对固定 Git 原件、源码入口与候选负责模块的六条正反映射。冻结普通件 `359e56fa…` 的 `primary-catalog-after-metadata` 严格单域 34/34、退出 0，其中 `information_schema.sql` 为 2/2，`information_schema_statistics.sql` 为 32/32。这里保留已通过的原文件范围，逐行为的真实客户端与其余边界继续跟踪。
+
+| 行为编号与状态 | 固定原件和入口 | 下一项 |
+| --- | --- | --- |
+| `CATALOG-FK-KEY-USAGE-EMPTY` · **Implemented** | `metadata/information_schema.sql:1–20` 对同一约束的两张目录连接并返回空结果；固定 `pkg/util/sysview/predefined.go:158,405`；候选 `Relation::InformationKeyColumnUsage`、`InformationReferentialConstraints`。 | 补合成外键非空连接、撤权及元数据，现有空结果保留为守护。 |
+| `CATALOG-INFORMATION-TABLE-TYPE` · **Implemented** | 同原件 `:22–25` 过滤 `mo_catalog` 的基表、投影目录名和引擎；固定 `predefined.go:281`，候选 `Relation::InformationTables`。 | 补普通库、视图及租户授权下的类型分类。 |
+| `CATALOG-STATISTICS-INDEX-SHAPE` · **Implemented** | `metadata/information_schema_statistics.sql:8–24` 比较主键、唯一及普通复合索引的列序与 `non_unique`；`:26` 同步关联 `DML-SHOW-INDEX-DIRECTORY`；固定 `predefined.go:380`，候选 `relation_catalog.rs::statistics_rows`。 | 补真实连接元数据、事务内增删索引和失败后可见性。 |
+| `CATALOG-STATISTICS-DATABASE-ISOLATION` · **Implemented** | 同原件 `:28–62` 比较两库同名表、同名索引的可空性和分组计数；同一只读目录入口。 | 补显式库限定、基表撤权和连接数据库切换。 |
+| `CATALOG-STATISTICS-TENANT-ISOLATION` · **Implemented** | 同原件 `:64–104` 对两个账号使用同名库、表和索引，另一租户删库后系统账号读数保持。 | 补普通角色、无权目录查询及跨租户拒绝。物理索引关系的权限例外在 `INDEX-CATALOG-INTERNAL-ACL` 独立跟踪。 |
+
+### 安全域原件首轮人工审阅
+
+固定版本的 `security` 域含 `password.sql` 和同名预期。原例要求 `dump`（第 1 行）；测试夹具与产品权限分别核对。下表保留固定源码及修前反例。普通 `4373b74f…` 已实现前三项展示子范围：两轮真实客户端覆盖强度、历史与登录变量，旧连接、重连、普通用户只读事务、双租户、文本类型和 LIKE；固定原件 22 条展示均匹配。同件 `make check` 退出 0，普通重建与冻件、源码与冻结差异逐字节相同。整域仍有 41 条差异，首差第 24 行。全能力签收须在最终候选复验。[当前普通件、红绿和原件证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#密码策略变量复用会话和全局读视图)。
+
+| 行为编号与状态 | 固定原件和源码 | 候选及下一项 |
+| --- | --- | --- |
+| `AUTH-POLICY-SHOW-STRENGTH` · **Implemented** | `security/password.sql:21,48`；`pkg/frontend/mysql_cmd_executor.go:1024–1093,1148–1155` 过滤、格式化、排序；`variables.go:3819–3881` 定义八个变量。 | 固定 MO 和普通 `4373b74f…` 均返回八个有序文本对，两列协议类型均为 15，空结果保留类型；修前返回 1235。通用变量过滤仍单列，最终候选须复验。 |
+| `AUTH-POLICY-SHOW-LIFECYCLE` · **Implemented** | `security/password.sql:147–150,165–168,199–202,239–242,267–270`；`variables.go:3891–3921` 声明历史、重用间隔和两项登录限制。 | 同一 `SHOW` 分派通过四项默认值和原件显示；历史、期限和登录限制的实际消费者继续独立验收。 |
+| `AUTH-POLICY-GLOBAL-SESSION-READ` · **Implemented** | `security/password.sql:7–21,34–48,153–168`；`pkg/frontend/types.go:1313–1325,1373–1411` 区分当前全局值与连接初始化的会话值。 | `password-policy-show/wire-{1,2}-{strict,tenants,transaction}.log` 与固定 MO 对照：已有会话读原值，新连接继承全局；租户一设 14 后租户二和系统仍为 8；普通用户只读事务中 SESSION 8、GLOBAL 13，重连后 SESSION 13。沿用已提交策略事实，连接快照只在内存。 |
+| `AUTH-POLICY-STRENGTH-WRITE` · **Gap** | `security/password.sql:24–27,51–54,78–81,105–107`；`pkg/frontend/password_management.go:146–308` 检查长度、用户名和 LOW/MEDIUM 字符规则。 | `password-strength-boundary/{mo,mors}.{log,exit}` 用四组官方原句和合成账号取证：固定 MO 15 条 CREATE USER 中 9 条拒绝为 20301，6 条创建成功；`4373b74f…` 的 15 条全报 1235，随后四组用户目录读回失配。该 1235 发生在角色语句尾随注释检查，修复后再逐条核对真实准入、错误码及安全文案；密码不回显和既有持久记录保持。 |
+| 补充：`AUTH-POLICY-STRENGTH-WRITE` 的已验子范围 | 尾注释修复后，同件 15 条 CREATE USER 的 9 条 20301、6 条成功及四组目录读回和固定 MO 一致。 | 原件第 24 行仍因错误文案严格比较有差异；继续审计不回显口令的安全边界和其他策略场景。见[原件与客户端证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#角色语句尾随普通注释)。 |
+| `AUTH-ROLE-DDL-SUFFIX-COMMENT` · **Implemented** | `security/password.sql:24–27,51–54,78–81,105–107`；固定 MO 接受语句末普通注释。原普通 `4373b74f…` 在 Rust 角色分派将尾注释识别为未支持的选项，返回 1235。 | `8a0a7d56…` 的精准红绿、两轮同驱动、无权用户、尾注释后第二语句拒绝、`metadata` 34/34 和 `make check` 通过。安全域 123 匹配、27 差异、零异常；内部注释与 `/*!…*/` 独立跟踪。见[同件证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#角色语句尾随普通注释)。 |
+| `AUTH-POLICY-WRONG-GLOBAL` · **Unverified** | `security/password.sql:118–125,293–296`；`types.go:1328–1378` 转换失败先于持久写入和运行值发布。 | 用同一真实连接验证拒绝、精确错误及新旧连接读回；暂不更改持久配置。 |
+| `AUTH-PASSWORD-REUSE-COUNT`、`AUTH-PASSWORD-REUSE-INTERVAL` · **Unverified** | `security/password.sql:190–221,259–285`；`password_management.go:396–485` 分别判定历史条数、时间间隔及组合。 | 候选历史策略子集独立于 SHOW；补两条规则各自触发、边界、拒绝后明确定义的目录及重开行为。 |
+| `AUTH-LOGIN-ATTEMPTS-LIMIT`、`AUTH-LOGIN-LOCK-RECOVERY` · **Unverified** | `security/password.sql:231–252` 设置限制并留注释要求客户端模拟；`pkg/frontend/session.go:2268–2327` 附近是会话侧读取与累计。 | 原件无真实失败握手断言。另用合成用户测阈值、期限、阈值 0、失败后成功和另一租户；保留同一制品的握手日志。 |
+| `AUTH-PASSWORD-EXPIRATION` · **Unverified** | `variables.go:3883–3890` 声明 `default_password_lifetime`；此原件无有效期断言。 | 核对固定源码的登录消费者和真实失效条件，若补实现需要持久字段，先交方案。 |
+
+### 优化器组原件首轮人工审阅
+
+以固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 21 对 `optimizer` 原件为输入。下面分别登记实际查询结果和计划输出；计划断言按原 tester 的严格预期或原文件的 `@regex` 保留。`DML-INDEX-LARGE-WRITE` 仍单独登记写入和恢复，`OPT-DOMAIN-BUDGET` 单独登记整域耗时。`target/mo-regression/public-contract-inventory/optimizer-file-review/` 保存正反索引和审计：逐对重核 21 组 SQL 与结果的固定摘要，22 条首批断言关系指向 18 个编号，`file-contracts.tsv` SHA-256 `97958c0f514ee3bd7493173a7385f97daf8309d4bd0fbe518b07201205ecfab6`。此表为参考契约；进一步拆分原件内的独立行为及候选逐项验证待完成。
+
+| 编号（均 Unverified） | 固定参考和可区分的行为 | 负责模块与下一项 |
+| --- | --- | --- |
+| `OPT-TABLE-STATS-PATCH` | `pkg/sql/colexec/table_function/table_stats.go:56,118,130,156`：读、刷新与 patch 共用同一目标表的统计状态，`associative.sql:34,103–173` 有注入统计读回及计划判断。 | Rust 表函数与查询规划；分别验目标解析、合法更新、坏输入、跨账号拒绝和计划消费，持久化变化先确认。 |
+| `OPT-SCAN-EXPLAIN-PRUNE` | `pkg/sql/plan/stats.go:1653–1674` → `pkg/sql/compile/compile.go:2936`：剪枝条件进入扫描；`blockfilter.test:20–26` 和 `explain_index.sql:13–27` 含计划及实际读取。 | Rust 优化器和扫描；合成热/冷对象分别验过滤结果及实际读取，观察计划文本；聚簇定义另行授权。 |
+| `OPT-DATE-FORMAT-PLAN` | `pkg/sql/plan/opt_misc.go:898–924`：支持的日期格式和值重写为范围，其他输入保留函数谓词；`datetime.test:7–19` 给出正反例。 | Rust 表达式与 EXPLAIN；验边界日期、NULL、精度、算法实际影响及计划输出。 |
+| `OPT-EXPLAIN-CHECK` | `explain_check.sql:24–54` 的 `CHECK` 匹配计划文本；ANALYZE 暴露实际行数与字节等字段，缺少指定文本时失败。 | Rust 计划、执行诊断和结果编码；对照 CHECK 失败、真实扫描统计、别名绑定及子查询 LIMIT。 |
+| `OPT-HOT-AGG-ROWS` | `pkg/sql/colexec/aggexec/count2.go:31–53` 和 `group.test:6–19`：多批写入、删除后聚合可见行数及分组总和。 | Rust 快照扫描与聚合；两连接分别验提交前后、旧视图、删除及 `FLUSH` 后的数据；耗时证据独立记录。 |
+| `OPT-IN-DOMAIN-PLAN` | `pkg/sql/plan/expr_opt.go:48,273,318–387`：常量 IN 与排除条件、等值或范围合并；`in_domain.test:9–36` 同时覆盖计划和值。 | Rust 谓词绑定和下推；验空域、含 NULL 和内外层 OR，防止 UNKNOWN 被当成真。 |
+| `OPT-REGULAR-INDEX-PLAN` | `pkg/sql/plan/apply_indices.go:899,1098,1152,1259,1833`：普通索引可参与过滤或连接；由 `index.test:19–23`、`like.test:11–24` 和 `secondary_index_range.sql:19–45` 固定计划和行集。 | Rust 索引、谓词与 EXPLAIN；分别验等值、LIKE 前缀、开闭范围、组合键、回表和快照。 |
+| `OPT-INDEX-CAST-PLAN` | `apply_indices.go:1098–1151` 识别可用索引条件；`index_cast_optimization.sql:20–35,48–60` 给出保值转换和不可等价转换的计划、结果。 | Rust 类型转换与索引谓词；比较原值计算、是否走索引和 EXPLAIN，补浮点、DECIMAL、非整数与 NULL。 |
+| `OPT-INLINE-FILTER-PLAN` | `inline_filter.sql:35–69`：支持的条件进入表扫描，实际读取仍受谓词约束；物理计划对 `tablescan` 和独立 `filter` 作断言。 | Rust 扫描与物理计划；验投影、算术、LIKE、全选、空集和聚合。 |
+| `OPT-INSERT-EXPLAIN` | `pkg/sql/plan/build_insert.go:33,364` 和 `insert.test:2–17`：普通 INSERT 计划及唯一键、缺省列和自增路径。 | Rust 写入与 EXPLAIN；真实执行验无副作用的 EXPLAIN、唯一键和顺序。 |
+| `OPT-JOIN-ORDER-PLAN` | `pkg/sql/plan/join_order.go:207,380,396`：关联条件及输入估计形成连接顺序；`joinorder.test:20–21` 观察计划和 COUNT。 | Rust 连接规划；验大小表交换、基数估算和真实连接结果。 |
+| `OPT-OUTER-JOIN-OR-ROWS` | `pkg/sql/plan/pushdown.go:228–249,382–407`：空值排除条件决定能否收窄外连接；`left_join_or_filter.test:26–72` 和 `rightjoin.test:16–23` 覆盖空扩展、OR 和 NULL。 | Rust JOIN 与谓词；分别证实缺匹配、有空键和混合过筛。 |
+| `OPT-LEFT-JOIN-LIMIT` | `pkg/sql/plan/pushdown.go:576,628`：Top 和 LIMIT 下推保留外层排序/限制；`pushdown.test:29–41` 含 OFFSET 和准备语句。 | Rust JOIN、排序与参数绑定；补内外层 LIMIT、重复匹配及重绑定。 |
+| `OPT-RUNTIME-FILTER-PLAN` | `pkg/sql/plan/runtime_filter.go:55–66`：连接路径决定运行时过滤；`runtimefilter.test:19–29` 覆盖子查询和不同连接键。 | Rust JOIN 与过滤发布；分别验无过滤时结果一致、构建时取消及原文件实验前置。 |
+| `OPT-SHUFFLE-PLAN` | `pkg/sql/plan/shuffle.go:469,631,707`：连接、聚合和扫描配置重分布；`shuffle.test:16–26` 同时断言计划和行数。 | Rust 查询与集群；先分别验结果和计划，再在隔离多节点验证实际分布。 |
+| `OPT-TOP-OFFSET-ROWS` | `pkg/sql/colexec/top/top.go:107,274,426`：有序 Top 维护边界；`top.test:20–26` 覆盖正反方向、偏移和 JOIN。 | Rust 有界排序与 JOIN；验重复键、偏移、NULL、取消及溢写边界。 |
+| `OPT-UNION-DISTINCT-PLAN` | `pkg/sql/plan/query_builder.go:2221` 和 `union.test:9–19`：比较同源/异源 UNION 及主键、非主键分组的计划。 | Rust 集合与聚合；对比保留去重与等价折叠、复合键前缀和实际重复行。 |
+
+热聚合的参考配置已分开取证：固定 MO `pkg/cnservice/types.go:365–375` 默认给悲观模式选择读已提交；`server.go:705–713` → `pkg/txn/client/client.go:524–528,819` 将计算节点设置用于真实事务。`target/mo-regression/hot-read-cursors/mo-reference-v2.log` 显示会话执行 `SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ` 后，默认参考实例的读事务仍在另一连接提交后看到新聚合值。独立配置 `[cn.txn] isolation = "SI"` 的 `mo-explicit-si.log` 通过同一探针：写者读到私有更新，回滚复原；读者在写者提交后保持 `[(0,4000,16004000),(1,4000,16000000)]`，本事务结束后读到 `[(0,4000,16011500),(1,3999,15999999)]`。两种配置分别用于参考。普通 `22866ded…` 的 `before-wire.exit=1` 记录独立隔离反例：即使启动参数和会话请求均为 `REPEATABLE-READ`，读者也在同一事务看到外部的新聚合值。`engine.rs` 创建服务引擎时将实际隔离设为读已提交，单独保留展示级别；`mo-rc-wire.exit` 与 `before-rc-wire.exit` 均为 0，正确配对的两组读已提交测试验证写者私有读取、回滚、其他连接提交后的读回。热读游标批次保留实际读已提交行为；显式快照隔离能力仍为 Gap，需另行核对公开服务配置和事务保证后决定方案。
+
+`COL-SCAN-HOT-CURSORS` · **Implemented**：`target/mo-regression/hot-read-cursors/red.exit=101` 在实际 RocksDB 热行读取中记录 8 行打开 24 个点读迭代器。共享 `ScanSource` 现在在同一 RocksDB 快照复用行位置、行头、载荷迭代器，保留精确键检查、预算和 CPU 许可交接。正式 Rust 回归 `green-v2.exit=0` 确认有热索引 marker 时为 3 个，位置扫描回退时为 2 个；删除精确载荷键后报告存储故障且释放预算。向量与布局定向测试分别 158、36 项通过。冻结普通候选 `2afd088b…` 的 `official-audit.txt`：`optimizer/group.test` 保持 26 匹配、20 差异、首差第 21 行；`dml/delete/delete.test` 仍超时且缺正式报告；`table_func_metadata_scan.sql` 保持 32 匹配、27 差异；`metadata` 34/34。`vector-mo-v2`、`vector-before-1-v3`、`vector-after-{1,2}-v3` 均退出 0：同一 PyMySQL 用例核对 DECIMAL 类型码 `0`、标度 `2`、空输入 NULL、私有更新、回滚和提交值；两轮候选还验证重开。`mors_scan` 按同一查询 ID 确认走向量入口、实际交付 4 热行/0 冷行并完成。`group.test:19` 的常规回放与该向量探针分开记；旧分页聚合另有入口，领域超时因果仍待证实。正式 `hot-cursor-suite` 退出 1，72 域、1,009 对原件的身份通过审计，42,610 匹配、16,907 差异、695 忽略、25,250 异常、308 份无正式比较。DML、optimizer、悲观域仍超时；已比较及通过文件集合与上件相同。`fulltext/fulltext.sql:414` 与 `fulltext/fulltext_bm25.sql:411` 新增 JDBC 6 秒超时，两条都是 `COUNT(*)` 加全文谓词及聚合后 `LIMIT 1`，固定原件要求 30,001；保留为 `FULLTEXT-AGGREGATE-MEMBERSHIP` 的独立诊断项。下一步在默认与 BM25 配置上先做同驱动有无 LIMIT 的对照，核对 `query.rs` 的全文候选读回和计数路径，避免把输出 LIMIT 推到聚合输入。`make check` 初次拒绝测试中手动释放无析构的 `Publisher`；改用局部作用域后，定向 `repro-final` 和整仓 `check-v2` 均退出 0，183 个 Rust 测试制品汇总 2,006 通过、0 失败、60 条件忽略，113 项 Python 与 Go race、vet、恢复特性编译通过。当前源码差异与 `source-v2.patch`、普通重建与冻件和正式全套制品逐字节一致。下一项验证普通重名建库锁前拒绝，并隔离全文计数超时；会扩大自动升格范围的百万列投影批写停在方案阶段。
+
+### CTE 与递归查询原件首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/cte-file-review/` 对账固定 MO 的 4 对原件，25 条关系指向 23 个行为编号。`file-contracts.tsv` 与 `contract-files.tsv` 互查，`identity.json` 保存固定文件摘要和 `aafc5cfb…` 的正式比较。此轮只登记原件覆盖；各行为仍需独立验收。
+
+| 行为范围 | 固定原件 | 当前证据与下一项 |
+| --- | --- | --- |
+| 普通 CTE 读取和行锁 | `cte/cte.sql:19–43`；`recursive_cte/recursive_cte1.sql:8–60,260–262` | 正式 `cte` 域 13/13。`cte-file-review/{mo,mors}-lock-v3.{log,exit}` 用原文件的两种 `FOR UPDATE` 查询验证同样的选行、冲突写等待、回滚释放及最终两行的值。固定 MO 允许不相交的写入在锁持有期间完成；候选即使先发不相交写，也等到回滚。普通查询和 CTE 均复现，登记为共享锁准入差异。继续单验角色拒绝、列别名数量错误与预处理。 |
+| 递归工作集、起始成员与终止 | `recursive_cte/recursive_cte.sql:10–30,41–49`、`recursive_cte/recursive_cte1.sql:84–159,249–259` | `RECURSIVE-READ-FRONTIER` 保留固定 MO 探针；候选第 10 行当前拒绝递归。分别验证前置声明、每轮多个成员、起始成员去重、类型与长度、会话深度和错误，以及服务端预处理的元数据。第 33 行百万行写入另有 JDBC 超时；第 34 行的读预算独立验。 |
+| CTE 参与 DML 和视图 | `recursive_cte/with_insert.sql:17–66`、`recursive_cte/recursive_cte1.sql:160–248,263–275` | `with_insert.sql:19` 当前返回 `only SELECT is implemented`。普通 CTE 写入、递归 SELECT 作为写入来源、递归子查询和非法写入目标分开验；持久递归视图继续保留授权停点。 |
+
+### DML 组原件首轮人工审阅
+
+下表拆分写入、读取、目录和运维契约。`target/mo-regression/public-contract-inventory/dml-file-review/` 保留逐文件行范围、正反索引和固定 Git 内容审核，`file-contracts.tsv` SHA-256 `ee554d05c8e733e1022bf7b67c65e6e5b5a28bba3f5251dd0541f45ee21c53b2`。此轮为契约识别；每份原件中的其他独立行为仍需拆分，候选验证按各条证据登记。`summary.json` 核对 49 对原件、53 条关系和 35 个编号；这三类计数均用于分母盘点。写集与执行预算沿用 `DML-INDEX-LARGE-WRITE`、`DML-OPT-BUDGET-PHASES`；SET 和 CDC 所涉文件分别关联 `SET-SCALAR-QUERY`、`OPS-CDC-TASK-RESUME`。
+
+| 编号 | 固定原件中的契约 | 候选负责模块及取证项 |
+| --- | --- | --- |
+| `DML-CHECKPOINT-SNAPSHOT` | `checkpoint.test:23–34`：检查点、写入删除、命名快照和现态读回。 | 存储和历史查询；单列控制命令返回、快照可见性、重开与当前值。 |
+| `DML-LOGTAIL-RECONNECT` | `connectlogtail.test:2–21`：固定故障点下接收/订阅异常，清除故障后数据库目录仍可写读。 | 分布式订阅与会话；需获准独立多节点环境，分别验恢复位点、数据与后续调用。 |
+| `DML-INDEXED-DELETE` | `delete_index.test:12–19`、`delete_index_table.sql:79–83`：等值、NULL、复合谓词及空表读回。 | 索引与 DML；补点查、范围、隐藏主键及回滚。 |
+| `DML-INDEXED-UPDATE` | `update_index.test:6–13`：修改已有索引值后可重用旧键。 | 索引与 DML；补更新后可见性、唯一冲突和按索引读取旧视图。 |
+| `DML-MULTI-TARGET-WRITE` | `delete_multiple_table.sql:33–42`、`update_multiple_table.sql:28–40`：JOIN 目标集、空扩展及多个目标原子更新。 | 写入规划、行身份和提交；两端验重复命中、别名、权限及失败回滚。 |
+| `DML-UPDATE-FROM-RELATION` | `update_pg_style_from.sql:28–41`：`UPDATE ... FROM` 使用关系值计算新列，目标按条件更新。 | 绑定与写入；分别验无匹配、多匹配、别名和向量赋值。 |
+| `DML-WORKSPACE-ROW-CHANGES` | `delete_workspace.sql:6–19`、`replace_workspace.sql:7–19`、`update_workspace.sql:8–44`：大事务内连续写入、读回、回滚或提交。固定 MO `pkg/vm/engine/disttae/txn.go:607–720` 在事务工作区达阈值时转储输入批次，保留语句回滚边界。 | **Gap**。`duplicate-database-admission/{mo,mors}-delete-workspace-wire.{log,exit}` 双连接验证 8,192 行近邻，两端事务内计数 9,184，外部读取与回滚后均为零；原件 8,192,000 行第 7 行固定 MO 约 0.65 秒确认，候选 `aafc5cfb…` 约 6 秒客户端报 2013，外部仍为零。`mors-delete-workspace-sampled-instance/timeout-*.sample` 早窗进入 `insert_select::materialize`，2/4 秒窗口进入 `execute_persistent_write` → `write::execute_with_columns` 的逐行 JSON 编码，尚未到提交发布。`transaction-series-staging/{red,green-v3}.{log,exit}` 证明独立整数序列投影在真实内核会话中由整组收集 48 行变为直接暂存；迟到 1690/22001 前确有私有碎片同步，失败语句撤销、前序写保留、保存点、双会话可见性及提交后的格式 85 检查均通过。普通 `27513bee…` 的双连接正反例、重开和两次强杀通过；原件第 7 行仍在 6 秒报 2013，完整 DELETE 文件保持 10 匹配 / 8 差异 / 1 异常。独立 4,300,000 行窗口内写入约 4.94 秒成功，外部仍读 1；随后私有 `LIMIT 1` 触发全局版本合并预算并使实例停止。固定 MO 同场景私有 LIMIT、计数及提交成功。下一项先修私有扫描；提交合并和原件写入时限独立验收。涉及持久布局时先提交方案。[本批证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#显式事务中的独立整数序列暂存)。 |
+| `DML-PRIVATE-SPARSE-OVERLAY` | **Implemented**。固定 MO 暂存 4,300,000 行并删除 1,000 行后读回 `4,299,001 / 0 / 4,300,000`。修前 `7d6bdf42…` 读时报 1037，`d1520fee…` 从首个覆盖开始建立版本索引，两轮六秒客户端复现上述读值、外部只见已提交的一行与完整回滚。精准红绿、格式和 16 路进程恢复通过。 | 同件 `update_workspace.sql` 45/45、`metadata` 34/34。`delete_workspace.sql` 的 8,192,000 行前置 INSERT 在第 7 行报 2013，大事务写入继续按原六秒预算分别查暂存与发布；提交预检、DELETE/REPLACE 余差和整域门禁保持开放。[冻结证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#私有列存读取的稀疏覆盖)。 |
+| `DML-STAGED-UPDATE-COMMIT-BUDGET` | **Implemented，真实连接和恢复专项通过。** 固定 MO 同一合成负载可提交 38,000 / 45,000 行；修前 `8a0a7d56…` 均在 COMMIT 返回 1037。 | 普通 `24e58e0b…` 消除重放前的第二份暂存写集，两轮 38,000 行都在六秒内提交并精确校验；45,000 行预算拒绝、回滚与强杀重开均验证。同件正式 72 域退出 1；212 份原通过无丢失、首次正式比较 0，仍有 239 份零比较和 4 个受阻域。安全域新增的 36 条匹配已存在于直接前件；本批可归因于 COMMIT 的修复由合成协议反例确认。同件 `make check` 退出 0、普通件和源码补丁逐字节一致；正式套件仍保留独立失败。原生百万行发布、自读 INSERT、事务内 DDL 和 100,000 行 UPDATE 工作区继续分别跟踪。[冻结证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#暂存-commit-复用写集)。 |
+| `DML-AUTO-EXPLICIT-KEY` | `insert_auto_pk.sql:22–36`：显式键、删除和多次生成键不得产生重复主键。 | 自增和写入；验提交、回滚、第二连接和重开。 |
+| `DML-TEMPORAL-ASSIGNMENT` | `insert_current_timestamp_precision.sql:13–35`、`insert_datetime_precision_edge_cases.sql:20–24`、`insert_timestamp_scale_0.sql:13–28`：源时间精度、列精度、舍入和跨类型赋值。 | 类型转换和写入；用固定时区和边界时间验值与字段元数据。 |
+| `DML-DUPLICATE-KEY-ASSIGNMENT` | `insert_duplicate.sql:35–59`、`on_duplicate_key.sql:3–9`、`on_duplicate_key_edge.sql:15–27`：已有行与候选输入求值、主键和唯一冲突、NULL。 | 共享写入规划；补冲突优先级、效果计数、失败和同语句可见性。 |
+| `DML-DUPLICATE-KEY-IGNORE` | `insert_ignore.sql:3–12`、`on_duplicate_ignore.sql:3–11`：两类忽略语法、批内重复和 NULL。 | 同一冲突规划；分别验键冲突和其他赋值错误的处理。 |
+| `DML-FUNCTION-ASSIGNMENT` | `insert_with_function.sql:13–21`：标量函数结果经 VALUES 或 SELECT 写入。 | 表达式和目标列赋值；核对相同表达式的函数结果、类型与失败时持有原值。 |
+| `DML-NOT-NULL-ASSIGNMENT` | `not_null_check.sql:7–13`：显式 NULL、跨表 SELECT 和 NOT NULL 结果。 | 写入赋值入口；验默认值、显式 NULL、SELECT 产生 NULL 和批量失败。 |
+| `DML-REPLACE-ROW` | `replace.test:8–15`：`REPLACE` 的 VALUES、SET 和省略列。 | 写入规划；补默认、唯一键、影响行数和事务失败。 |
+| `DML-SELECT-DUAL-RESOLUTION` | `dual.sql:4–8`：内建 DUAL、同名实表、引号与显式库限定。 | 关系名称绑定；补同名表优先级、权限和错误。 |
+| `DML-SELECT-LIMIT-VALUES` | `limit.sql:4–10`：零、负值、无符号上界的 LIMIT/OFFSET。 | SQL 绑定、截取及结果元数据；补两种次序、准备语句和大偏移。 |
+| `DML-SELECT-SET-OPERATORS` | `minus.sql:15–17`、`union_and_union_all.sql:32–56`：集合去重、左右操作数及内外排序。 | 集合执行和类型归并；验 NULL、分支类型、名称和 LIMIT。 |
+| `DML-SELECT-ORDER-BINDING` | `order_by_clause.sql:58–76`、`order_by_with_nulls.sql:24–30`、`union_order_by_field.sql:24–40`：投影名、序号、表达式、NULL 及集合排序。 | 排序绑定和执行；拆分唯一/冲突别名、表达式、位置和集合输出名。 |
+| `DML-SELECT-REMAP-HINT` | `remap_hint.sql:9–17`：按关系名重写来源，保留别名、投影绑定和 JOIN。 | 关系绑定和鉴权；核对重写授权、关停、无效输入及是否引用持久查询定义。 |
+| `DML-SELECT-SELF-JOIN` | `select_issue7858.sql:7–13`：重复表名及别名在自连接、多表连接中的绑定。 | JOIN 列位置；验歧义、重复来源和结果列。 |
+| `DML-SELECT-GROUP-PROJECTION` | `select.test:15`：分组键、聚合投影和排序。 | 聚合和绑定；验输入重复、空值、各组行数与列元数据。 |
+| `DML-SELECT-SUBQUERY-PREDICATE` | `subquery.sql:136–143`：相关 IN/NOT IN、外层引用及空值差异。 | 子查询和作用域；补两侧 NULL、空集和重复。 |
+| `DML-SELECT-VALUES-RELATION` | `values.sql:1–7`：裸 VALUES、派生 VALUES、列别名、排序和向量。 | VALUES 绑定和派生关系；验列数、类型合并、别名数量与顺序。 |
+| `DML-SYSTEM-TABLE-DIRECTORY` | `sp_table.sql:1–2`：目录关系种类、系统表名称与账号过滤。 | 目录投影和授权；分开核对列值、系统对象、租户权限与旧快照。 |
+| `DML-SHOW-DIRECTORY-COUNTS` | 固定 `pkg/sql/plan/build_show.go:369,414`；`database_statistics.sql:4–19`、`show4.sql:20–22`：表数和列数、限定库与错误。 | SHOW 规划、目录权限和元数据；补账号边界。 |
+| `DML-SHOW-INDEX-DIRECTORY` | 固定 `build_show.go:833`；`IndexMetadata.test:17–18`、`show6.sql:8`：索引顺序、类型与字段。 | 索引和 SHOW；与 `INDEX-CATALOG-QUERYABLE-RELATION` 的可读物理目录边界分开。 |
+| `DML-SHOW-CREATE-ROUNDTRIP` | 固定 `build_show.go:85`；`show_create_table.sql:15–31`：改表后展示默认等表定义。 | DDL 和渲染；验结果值、元数据、授权及语法重放。涉及持久定义变化先确认。 |
+| `DML-SHOW-COLUMN-DIRECTORY` | 固定 `build_show.go:278,521`；`show.test:17–30`、`show4.sql:24–29`、`show5.sql:19–28`：表/视图列、FULL、LIKE、WHERE 和库名。 | SHOW 和目录授权；多租户验证并分别审查结果字段。 |
+| `DML-SHOW-SESSION-GLOBAL` | 固定 `build_show.go:1037`；`show2.test:2–7`：局部和全局变量读回。 | 会话变量和目录；沿已有变量清点拆分作用域、过滤和权限。 |
+| `DML-CLUSTER-PARTITION-DDL` | `show3.sql:3–7`：聚簇和分区的合法及非法语法组合。 | 持久表定义停点；保持既有业务、数据和格式边界。 |
+| `DML-STATEMENT-INFO-DIRECTORY` | `show7.sql:8–14`：采集后的 `system.statement_info` 行与 SHOW TABLE STATUS。 | 查询采集、目录、权限；需验真实采集时序、过滤和失败。 |
+
+### 全文组原件首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/fulltext-file-review/` 双向索引覆盖固定的 9 对原件、35 条断言关系和 26 个行为编号；`file-contracts.tsv` SHA-256 `8a06a921d75037351c4aefaa8585eb3b6a00a10c3220c0a23158d8745990d224`。`identity.json` 将固定 Git 内容与 `hot-cursor-suite` 的逐文件摘要及比较计数对账。该轮只记盘点。整域严格比较为 685 匹配、273 差异、3 忽略、6 异常，9 份均有正式报告；`fulltext_membership.sql` 22/22、`fulltext_pushdown.sql` 14/14。两份原件的通过证据覆盖指定输入的结果，变量的真实生效、索引访问路径和授权仍分开验收。
+
+| 行为组 | 固定原件与下一项 |
+| --- | --- |
+| `FULLTEXT-AGGREGATE-MEMBERSHIP` | `fulltext.sql:406–414`、`fulltext_bm25.sql:403–411`。在两种评分模式及同一 JDBC 时间约束下比较有无输出 `LIMIT`；另验排除词和短语产生的候选超集仍精确过滤。 |
+| `SEARCH-FULLTEXT-FILTER-PUSHDOWN-SWITCH`、`SEARCH-FULLTEXT-MEMBERSHIP-*` | `fulltext_membership.sql:11,40–51,79–86,111–120`、`fulltext_pushdown.sql:4,50–81`。分别验不同主键、过滤组合、计数、排序、开关的会话隔离和作用。 |
+| `SEARCH-FULLTEXT-RELEVANCY-SESSION`、`SEARCH-FULLTEXT-SCORE-ROW-LIMIT` | `fulltext.sql:7`、`fulltext_bm25.sql:2,315–320`。分开核对会话变量、FLOAT 返回及单行检索的评分和排序。 |
+| `SEARCH-FULLTEXT-INDEX-*`、`SEARCH-FULLTEXT-PREPARE-INDEX`、`SEARCH-FULLTEXT-COMPOSITE-KEY-WRITES` | `fulltext1.sql:5–15,25–51`、`fulltext2.sql:62–95,124–152,157–186,197–201`、`fulltext.sql:163–175`。分开核对 DDL、事务可见性、失败与重开；涉及已有业务数据或持久格式的方案先确认。 |
+| `SEARCH-FULLTEXT-JSON-*`、`SEARCH-FULLTEXT-GOJIEBA-*`、`SEARCH-FULLTEXT-DATALINK-*` | `jsonvalue.sql:4–78`、`gojieba.sql:18–30,161–181,306–314`、`datalink.sql:1–24`。分别取证 JSON 值和短语、中文分词、阶段文件与 PDF、错误和写入原子性。资源和权限按各入口单列。 |
+
+### 向量和数组组原件首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/vector-array-file-review/` 的正反索引关联固定的 20 对原件、52 条断言关系和 38 个行为编号；`file-contracts.tsv` SHA-256 `634412864d23de2b3ec9149f200a16cdf3a20b3f99aa64e5534d030fdc92bbad`。`identity.json` 按固定 Git 原件核验每对输入和预期的摘要，对应 `hot-cursor-suite` 全部 20 份正式报告：1,997 匹配、247 差异、2 忽略、0 异常。该轮只记盘点。`vector_ivf_membership.sql` 20/20、`vector_ivf_mode_advanced.sql` 41/41、`vector_ivf_pre_bloomfilter.sql` 33/33 只证明该候选的指定输出；仍须证实命中对应检索路径、会话开关和预算边界。
+
+| 行为组 | 固定原件与下一项 |
+| --- | --- |
+| `VEC-*-DISTANCE-CONTEXTS`、`VEC-SCALAR-OVERLOADS`、`VEC-DIMENSIONS-NONFINITE-WIRE` | `vector_ivf.sql:15–142`、`vector_ivf_f64.sql:17–145`、`vector_func.sql:16–211`、`array.sql:61–99`。逐重载核对 F32/F64 的中间精度、SQL 类型、二进制交换、NULL 与非法输入；分开测投影、谓词、聚合和预处理。 |
+| `IVF-DDL-*`、`IVF-TRANSACTIONAL-DML`、`IVF-ROW-MUTATION-KEY-SHAPES` | `array_index.sql:18–286`、`array_index_1.sql:18–286`、`vector_index.sql:150–211`。覆盖索引创建、失败与重建，分别核对三类主键的写入、回滚和已确认提交后的搜索；涉及持久格式或已有数据的方案先确认。 |
+| `IVF-PREFILTER-*`、`IVF-RANK-*`、`IVF-REGULAR-INDEX-FILTER-COMBINATION` | `vector_ivf_membership.sql:20–104`、`vector_ivf_mode.sql:34–433`、`vector_ivf_retry.sql:10–255`。分开核对不同主键、过滤组合、会话默认与显式模式的优先级、重试，以及受限探测下的结果与计划。 |
+| `IVF-HOT-*-CHUNKING`、`IVF-ENTRIES-DIRECT-*` | `vector_ivfflat_committed_search.sql:9–54`、`vector_ivfflat_inmem_search.sql:14–26`、`vector_ivfflat_entries_panic_repro.sql:96–151`、`vector_ivfflat_null_entry_panic_minimal.sql:24–59`。区分普通客户端的跨批、混合冷热检索和直接访问隐藏表的目录、权限及写入契约；后者先查实际开放前提，保留独立缺口。 |
+
+`SNAPSHOT-READ-REVOKE` 与 `SNAPSHOT-READ-REPLACEMENT-GRANT`：`target/mo-regression/public-contract-inventory/snapshot-read-authorization/{mo,mors}.{log,exit}` 用普通 `sys:` 角色和独立管理员在固定 MO、普通 `7d6bdf42…` 上对照，两边退出 0。禁用权限缓存后，撤销表级 SELECT 在已开启的读事务内立即使历史 SELECT 返回 20101；回滚后当前和历史读取均拒绝。管理员将同名表重建为值 99，仅授予新表的 SELECT 时，两端都读到当前值 99；固定 MO 也能读历史值 10，候选依旧拒绝。显式授予 `archive.*` 后，两者历史读取均得到 INT 值 10。固定 `pkg/frontend/authenticate.go:6609–6624` 将查询计划的库名、表名和快照交给权限检查；候选 `engine/roles.rs::authorize_snapshot_select` 用冻结对象 ID 区分替换表。撤权行为已真实验证，仍待同件完整相关原件及协议预处理复验；同名授权为 `Gap`，扩大旧数据可见范围先确认。后续补普通角色服务端预处理、跨租户和库级授权撤销；保持当前保护。
+
+### 悲观事务组原件首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/pessimistic-file-review/` 保存正反索引及逐对固定 Git 内容审计：42 对原件、52 条断言关系和 2 条前置关系，关联 47 个编号。`file-contracts.tsv` SHA-256 为 `c0c1d8c7c59910e0596d4e29114a6cd617cdc95d5c05b29a0f607d8bf39bec77`。行范围以索引中的固定原件为准。该轮仅识别部分契约；正式全套缺该域的 42 份比较报告，日志诊断及历史冻件的子范围证据均独立保留。下一步把锁历史按配置和冲突类型拆开，补每份原件其余断言、运行前提和候选实测。
+
+`PESSIMISTIC-TXN-DROP-VISIBILITY` · **Gap，需先确认方案**：固定 tester 的 `ConnectionManager.java::reset` 关闭编号 1 起的连接，保留默认连接 0；`pessimistic_transaction/create_table.sql:14,63` 在默认连接设置 `autocommit=0` 并提交。`target/mo-regression/pessimistic-autocommit-chain/{mo,mors}-v2.log` 中，固定 MO `a7db832a…` 和候选 `359e56fa…` 均在 `COMMIT` 后保留 `@@session.autocommit='0'`，小事务的后续 `BEGIN` 均低于 1 ms。执行 `drop_table.sql:9` 时，固定 MO 在事务内接受删表，独立连接提交前仍读到旧表，提交后查询返回 1064；候选返回 1235，另一连接在提交后仍能读到旧表。两端独立连接均读到同一事务提交的另一张表的合成写入。拟让目录删除进入事务写集，覆盖提交、回滚、可见性、撤权、进程恢复和重开，沿用现有持久格式；实施等待授权。
+
+`PESSIMISTIC-BEGIN-PRIOR-PUBLISH` · **Gap**：将 `dedupjoin.test:11–15` 的原语句放回同一个手动提交会话后，两端都暂存 1,000,000 行，下一文件第 8 行的 `BEGIN` 在固定 MO 约 8.25 ms，`359e56fa…` 约 6 秒后返回 2013；`pessimistic-autocommit-chain/mors-million-strict-before.exit=1`。诊断客户端将该条的等待放至 45 秒，实际约 34.31 秒返回成功；原 6 秒测试规则保持。`mors-million-long-instance/begin.sample` 的 SQL 线程 1,456 样本进入 `Session::finish_transaction → commit_sql_write`，其中 1,451 个进入 `apply_cancellable_sql_column_rows`；RocksDB 锁追踪和事务写批组装在栈内。这复现了正式 `BEGIN` 超时的发布机制，也与自读 INSERT 的提交热点重合。第二轮长等待 `mors-million-long-eq.exit=0`，`BEGIN` 在 25.13 秒返回，独立连接在提交后分别点读到首、中、尾主键 `1 / 500,000 / 1,000,000`；提交前目录不可见。首轮百万行 `COUNT(*)` 和另轮组合 `IN` 查询各有独立的 6 秒超时，另行分类。下一候选用同一 6 秒驱动复验，并独立核对 `ddl_retry` 清理和 DDL 能力差异。
+
+`large-index-write-suite-032/tester.log` 把三种问题分开：`atomicity.sql:130` 的另一会话建库和 `ddl_atomicity.sql:135,142` 的外键增删各超过 JDBC 6 秒；`ddl_atomicity.sql` 自身耗时 36.376 秒。`dedupjoin.test` 到达后，第 2 行被显式事务建表限制拒绝，第 4、5、6、8 行 DEDUP JOIN 语法被拒绝；第 12–14 行无有效比较。90 秒是整域累计上限；目前证据未确定最后在执行哪条语句。同驱动隔离探针 `target/mo-regression/pessimistic-ddl-timing/{fixed-mo,indexed-candidate}.log` 复现三个等待：固定 MO `a7db832a…` 在 0.5 ms 内返回重名库 1007，外键增删分别约 11/6 ms 成功；普通 `22866ded…` 三条均在 6 秒后由客户端报 2013。写连接在两端仍能提交、表和父行均可读。候选静止时可成功增外键，无并发写即可推进；运行中 DDL 进入共用逻辑排他及写者准入。外键 DDL 与暂存父写的并行涉及持久约束和已在途写入，先交方案。DEDUP JOIN 的前置与逐步执行计时另验。
+
+`DML-COLUMN-DELETE-LIMIT` · **Implemented，原件阻塞**：固定 MO `pkg/sql/colexec/limit/limit.go:66–91` 在达到上限后停止请求下游批次。`column-delete-limit/red.log` 的真实 Rust 会话语句从 4,096 行选三行时扫描了全表；普通列存有限 DELETE 改用同一视图的逐行选取，停止点位于谓词之后。仍在选行完成后应用所有变更；保持嵌套读取、有序和二级索引入口的原校验。`green-v2` 确认只访问 33 行，四个近邻 Rust 目标合计 72 项通过。冻结普通件 `538c310c…` 两次双连接确认事务内私有写、影响 3 行、回滚和提交，提交后总行数为 19,997、谓词匹配 1,815。`official-audit.txt` 核对 `delete_multiple_table.sql`（89 匹配 / 2 忽略）和 `metadata`（34/34）保持通过；`delete.test` 修前修后都在 90 秒内无正式文件报告，最后记录第 254 行；`delete_workspace.sql` 保持 10 匹配 / 8 差异 / 1 异常，首差仍是第 7 行的 8,192,000 行 INSERT。`bounded-delete-suite` 同字节正式回放退出 1；72 域、1,009 对原件、42,613 匹配、16,906 差异、695 忽略、25,248 异常、308 份无比较；DML 域前缀本次记录 2 份，上一件 6 份。`formal-previous-delta.json` 确认正式有比较及通过文件集合相同，克隆原件一条从异常转差异。整仓 `make check` 退出 0，门禁后有效源码差异与普通制品逐字节核对通过。`delete-jdbc-timeout-lines.txt` 对账两代原件的七次 JDBC 6 秒超时，首个是第 184 行自引用 INSERT；`tail-{reference,candidate}.log` 隔离覆盖第 237–256 行，DROP 与后续连接复用均成功。该链路与第 7 行工作区分开。下一项把可独立求值的 INSERT 源投影接入原格式的有界私有暂存，再单独测私有读和发布限制。[结果与证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#无序列存-delete-的有界选行)。
+
+`OPT-COMPOSITE-INDEX-WORKSET` · **Gap**：`target/mo-regression/optimizer-budget-isolation/{mo,mors}-v2.{log,exit}` 在相同原件第 7–12 行及 6 秒驱动约束下，固定 MO 第 11 行接受 100,000 行，普通 `aafc5cfb…` 返回 `1037 secondary index write set exceeds transaction budget`，仅第 12 行的 50,000 行可见。去掉二级索引的同宽单主键与复合主键均可写 100,000；保留原复合及二级索引并拆成两个诊断语句也各写 50,000。第 20 行在修前原数据上快速返回空；补齐同一批键后约 1.75 秒读到固定 MO 的同一行。独立实例未复现正式域第 20 行的 6 秒超时，保留整域负载缺口；分批只用于归因。第 96 行另见显式事务 `SQL transaction workspace limit exceeded`；固定 MO 私有计数为零、外部保持 150,000、回滚保持外部值，客户端受影响行数为 100,002。候选拒绝后仍读到私有先前写入、外部未泄漏。`optimizer-budget-isolation/series-staging-formal-lines.txt` 对账最近两代正式前缀：`index.test:20` 都是返回零行的比较差异；实际记录 JDBC 6 秒超时的是 `blockfilter.test:11` 的百万行复合主键整数表达式 INSERT 及第 75 行的时间序列 → VARCHAR 主键 INSERT。第 96 行完整原文件为自动提交，独立显式事务是额外反例。`{mo,mors}-blockfilter-windows.log` 用固定原句和一致 6 秒驱动独立复现：固定 MO 第 11/75 行约 0.448/0.223 秒确认 1,000,000 / 525,601 行；`27513bee…` 两句均报 2013，外部在错误后读到 0，新连接仍可查询。下一项细分前两句的源物化、暂存和发布，再核对二级索引大语句去重、撤销和显式事务逻辑私有预算。
+
+`FULLTEXT-AGGREGATE-MEMBERSHIP` · **Gap**：`target/mo-regression/fulltext-aggregate-membership/wire-audit.json` 对账热读和重名冻件的两套共 16 个隔离日志。固定 MO 独立建索引两种算法都读到 30,001，输出 `LIMIT 0` 为空；候选同样读对，未独立复现超时。重名件独立建索引无限制约 0.77–0.81 秒，紧接的 `LIMIT 1` 约 5.41–5.65 秒；同期后台冷块和热行混合可见，同一查询诊断记录 30,002 路（含单键回表）。内联入口同规模约 0.21–0.32 秒，1,000 行约 0.014 秒。两轮的日志与正式 suite 分开。下一项对比同一查询和冷/热布局，减少有序候选路径重复的单键目录访问，验证短语、排除词和 `LIMIT` 继续由聚合后控制。
+
+`TXN-DDL-DUPLICATE-DATABASE-ADMISSION` 的默认 RC 真实客户端反例见 `target/mo-regression/duplicate-database-admission/{mo,mors}-reference-v2.{log,exit}`：两个探针均退出 0；固定 MO 的普通重名建库在约 0.45 ms 返回 1007/HY000 `database admission_probe already exists`，旧普通件设置 1 秒服务器锁等待后约 1.001 秒返回 1205。两端均拒绝未获 CREATE 权限的角色，写者提交后新表可读。固定 `pkg/sql/compile/ddl.go::CreateDatabase` 对已存在库在锁前返回，而成功的 `IF NOT EXISTS` 另走 `pkg/frontend/status_stmt.go` 的兼容模式与隐式授权，实测报告 1 行。该批先处理普通重名失败：鉴权后用当前可见目录拒绝，保留加锁后的创建检查。成功路径的影响行数、隐式权属和并发行为独立取证；其中持久权限行为先确认。`mo-reference-v4.log` 证明撤销显式 CREATE 权限后，固定 MO 同一连接仍返回 1007，新连接返回 20101；`mors-reference-v4.log` 两种连接均返回 20101。候选保留即时撤权。两个租户都能在自身目录创建同名库，并且第二租户读不到系统租户的私有表；固定 MO 返回缺表诊断 1064，候选返回 1146。参考 v4 的退出 1 来自探针当时把 1146 当作双方期望，原日志保留；独立的缺表错误码差异不影响普通重名修复。
+
+重名建库的实现与定向状态：`target/mo-regression/duplicate-database-admission/red.exit=101` 精确复现 `1205` 对预期 `1007`；`green.exit=0` 确认已有库返回 `1007/HY000`，新库仍等待写者，持锁事务提交后原表可读且新库可建。`explicit-ddl.exit=0` 覆盖事务内 DDL 授权与回滚。方案实现于 Rust 会话鉴权及目录读取边界；锁内重查、显式事务、`IF NOT EXISTS` 和持久格式保持原样。固定 MO 的独立 JDBC 原件 `duplicate-db-fixed-mo-atomicity`、`duplicate-db-fixed-mo-database_operator` 分别为 210 匹配/12 忽略和 156/156，均退出 0。修前 `duplicate-db-before-atomicity/error.txt` 第 130 行记录 6,000 ms 后未返回结果；后续提交、删库仍出现在 `success.txt`。冻结普通件 `aafc5cfb…` 两次 PyMySQL 均退出 0，在持锁事务中约 0.091/0.080 ms 返回 1007；未授权连接仍拒绝，新建表在提交后可读，租户同名目录独立。`duplicate-db-after-atomicity` 为 179 匹配、31 差异、12 忽略、0 异常，`atomicity-window.txt` 核对固定 MO 与候选的 `success.txt` 六句窗口（分别第 107、97 行）；修前该窗口缺一条且第 130 行记录 6 秒超时。对比修前只增加该条严格匹配。`duplicate-db-after-database_operator` 保持 117 匹配、39 差异；第 215 行仍属于事务内先删后重建语义缺口，错误详情新增库名。`metadata` 保持 34/34。见 `official-audit.txt`、`line-audit-v2.txt` 及[候选身份和日志索引](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#普通重名建库的写者准入)。同字节 `duplicate-db-suite` 退出 1：72 域、1,009 对原件，42,613 匹配、16,905 差异、695 忽略、25,249 异常，308 份无有效比较。相对前件，已比较文件和已通过文件的集合不变；`database/new_database.test:21` 新增严格匹配。DML、optimizer、悲观事务缺正式报告的文件为 49/21/42，超时前完成记录分别为 6/7/21；最后记录到 `delete_workspace.sql:7`、`index.test:20`、`drop_table.sql:7`。`formal-previous-delta.json` 保留逐文件变化。全文 COUNT 两条本轮严格匹配，不能解释前件的 6 秒超时，继续用两种算法在隔离实例检查；本轮克隆第 52 行新增 JDBC 异常，单列待查。 同件 `make check` 退出 0：183 个 Rust 测试制品汇总 2,007 通过、0 失败、60 条件忽略，另有 113 项 Python、Go race/vet、恢复特性编译和普通构建。`check-audit.txt`、`complete.txt` 及 `sha256.txt` 核对同一产品源码、普通重建和正式套件制品。**普通重名准入与第 130 行窗口复验通过**；两份事务原件和正式套件仍未通过。
+
+默认 RC 的 `{mo,mors}-rc-v1.{log,exit}` 均记录完整探针。`pessimistic-ddl-timing/` 再现普通重名 1007、外键增删成功和候选三处约 6 秒断连。`dedupjoin-phases/` 在隔离小输入上分别复现候选事务内无主键建表 1235 和 DEDUP JOIN 1064；自动提交创建同形表并装入 1,000 行正常。独立主键表的 `dedupjoin.test:12` 同形百万行 INSERT，固定 MO 约 0.22 秒确认 1,000,000 行，旧候选约 6 秒客户端报 2013，另一连接即时观察到零已提交行。参考第 13 行返回 1062（键 `1000000`），第 14 行计数 1,000,000。候选的 `independent_source` 仅接受通配符，原件直接投影 `result` 会错过既有列存批写入口。`dedupjoin-phases/{mo,mors}-projection-v1.{log,exit}` 用同一生成序列、独立空表对照：固定 MO 的通配符、列名和限定列别名均确认百万行；候选通配符约 1.42 秒确认百万行，两个直接投影均约 6 秒断连，另一连接即时读到零行。直接投影扩大既有块导入准入暂缓。`Engine::open_configured` 给新普通服务库选择格式 85；`column_catalog::publish` 首次写入块索引时升至 86，首次写入压缩 MCOL 时升至 87。将原走热行的 SQL 放进块导入会扩大自动升格范围，影响旧读者的版本兼容。拟先仅对已支持输出块格式的库复用既有批写，保留非空表、计算表达式、约束和旧格式的原路径；无迁移、无回填。默认格式 85 的百万行缺口须另验有界热行路径，或先获明确授权评估自动升格（原版本切回依赖旧数据目录或隔离逻辑导出导入）。草案尚未应用，正式整域超时继续独立核对。
+
+| 编号 | 固定原件识别的行为 | 负责机制和下一步 |
+| --- | --- | --- |
+| `TXN-DML-COMMIT-ROLLBACK`、`TXN-FAILED-DML-STATEMENT-ROLLBACK` | 显式事务的 INSERT、UPDATE、DELETE 随提交发布、随回滚撤销；重复键或未知列失败后，可提交此前成功的语句。 | Rust 写入事务；固定基表和二级索引的前后精确值，区分 autocommit 开关、隐式状态和显式 BEGIN。 |
+| `TXN-AUTOCOMMIT-WRITER-VISIBILITY`、`TXN-AUTOCOMMIT-READER-VISIBILITY`、`TXN-EXPLICIT-WRITER-VISIBILITY`、`TXN-EXPLICIT-READER-VISIBILITY` | 两个会话在 autocommit 关闭或显式 BEGIN 后读取未提交写入前后的行集合；另测读者自己持有事务。 | 固定 `pkg/frontend/txn.go::SetAutocommit` 与 `pkg/txn/client`，用固定 MO 悲观模式的实际隔离行为分开验 RC 和 SI。 |
+| `TXN-WRITE-CONFLICT-RECHECK`、`TXN-UNIQUE-SECONDARY-DML` | 同行写入等待并在持锁事务结束后重验；二级唯一键处理默认值、NULL、重复和更新。 | Rust 加锁、约束和发布；分别核对成功、拒绝、回滚、等锁时限和重开。 |
+| `TXN-TRUNCATE-CONCURRENT-VISIBILITY`、`TXN-TRUNCATE-CONCURRENT-WRITE`、`TXN-DROP-CANCELS-PENDING-DELETE` | TRUNCATE 在提交/回滚前后的双方可见性、并发 INSERT 恢复；同事务先删行再删表时提交和目录读取完成。 | 目录与事务发布；用双连接记录提交先后，并核对索引和自增。持久目录或格式变更须先确认。 |
+| `TXN-DDL-COLUMN-REWRITE`、`TXN-DDL-TABLE-LIFECYCLE`、`TXN-DDL-DATABASE-LIFECYCLE`、`TXN-DDL-VIEW-VISIBILITY` | 事务内增改列、创建/删除数据库和表、创建视图，核对数据、可见对象和提交/回滚结果。 | Rust 目录和 DDL；先实测各操作的状态机与权限，涉及持久定义的实现先确认。 |
+| `TXN-DDL-INDEX-IN-WORKSPACE`、`TXN-DDL-CONCURRENT-RENAME-REBIND`、`TXN-DDL-PREPARE-REBIND` | 同事务增列后建索引；并发改名时旧列更新失败、新列可用；预处理锁定读在改类型和等待后执行。 | Rust 目录版本、索引和绑定；核对取锁后重验、列元数据、执行时授权和索引重开。 |
+| `TXN-DDL-FAULT-ATOMICITY`、`TXN-DDL-RETRY-ATOMICITY`、`TXN-DDL-EXTERNAL-RELATION-VISIBILITY` | 故障下表和库的互斥操作、重试后目录/数据读回，以及事务内外部表的跨会话可见性。 | Rust DDL、故障注入与数据交换；固定参考的故障点和文件输入分别取证，持久定义待确认。 |
+| `QUERY-DEDUP-JOIN`、`QUERY-DEDUP-JOIN-LARGE-INPUT`、`TXN-BULK-INSERT-SERIES` | `dedupjoin.test:12–14` 的百万行写入是大输入连接的独立前置。固定 MO 悲观 RC 与 SI 的 `target/mo-regression/dedupjoin-phases/mo-semantics-{rc,si}.log` 一致：返回右边未冲突的行，左边补 NULL；右输入空集返回零行；左侧内部重复本身允许，右侧内部重复或两侧键重合报 1062。单侧过滤在重复检查前生效；复合条件可排除单列重合。 | 固定 `pkg/sql/colexec/dedupjoin` 与 `rightdedupjoin`，先补 NULL 与组合键元数据、错误顺序和乐观模式，按绑定、重复检查及受限内存执行分别复验。直接投影批写单列。 |
+| `TXN-INSERT-EXPRESSION-VALUES`、`TXN-FAILED-BULK-DUPLICATE` | VALUES 中表达式的目标列赋值；大批重复主键失败后原行数保持且可完成事务。 | 绑定与写入；固定小/大规模和事务内/外的错误、受影响行数与读回。 |
+| `TXN-EXPLICIT-TABLE-LOCK-LIFETIME`、`TXN-EXPLICIT-TABLE-LOCK-ROLLBACK`、`TXN-SAVEPOINT-ROLLBACK` | 显式事务中的读写表锁、UNLOCK、提交和回滚；保存点后的部分撤销。 | 固定 `pkg/sql/plan/build_ddl.go::buildLockTables` 与会话事务路径；补第二会话、失败后复用及回滚后的锁释放。 |
+| `TXN-ROW-LOCK-FILTERED-SET`、`TXN-KEY-PARTITION-LOCK-PREREQUISITE`、`TXN-ROW-LOCK-RELATION-PROVENANCE` | 过滤后的行集合、KEY 分区表构造前置，以及视图/派生表/CTE 的回溯行锁。 | 下文的历史子范围保留原冻件；分区目录和路由设计待确认。 |
+| `TXN-DIAGNOSTIC-VIEW-SCHEMA`、`TXN-DIAGNOSTIC-LOCK-OWNER`、`OPS-TXN-FLUSH-VISIBILITY` | 系统与普通租户的诊断视图字段；活跃锁与事务所有者关联；事务内外 FLUSH 后的行可见性。 | 目录、权限和运维；分开验证数据、元数据和实际锁状态。 |
+| `TXN-CLONE-SNAPSHOT-DEPENDENCIES`、`TXN-CLONE-COLUMN-REWRITE` | 快照克隆保留源定义中的依赖，改列后克隆读回对应版本的数据和列。 | 历史与目录；验各版本来源、权限与恢复，持久历史目录方案待确认。 |
+| `TXN-RESTORE-EXPERIMENTAL-SEARCH-OPTIONS`、`TXN-RESTORE-HNSW-CATALOG` | 恢复历史索引时的会话开关、账号身份与恢复后的索引定义。 | 历史与检索；分别验系统会话和原件显式身份、实际检索及重开。 |
+| `SEARCH-FULLTEXT-SYNC-BACKFILL-WRITES`、`SEARCH-FULLTEXT-ASYNC-CLONE` | 有数据表与空表上的全文索引创建、后续写入；异步全文索引改名及克隆后查询和定义读回。 | 检索与 DDL；分开验构建、发布、失败及重开。 |
+| `SEARCH-HNSW-ALTER-TABLE-CONSISTENCY`、`SEARCH-HNSW-F32-FLAG-DEFINITION`、`SEARCH-HNSW-F64-FLAG-DEFINITION` | HNSW 与增删列的组合；F32/F64 的开关和建索引参数、SHOW CREATE 结果。 | 检索与列目录；分别核对两种精度、合法及非法开关、结果和恢复。 |
+| `SEARCH-HNSW-F32-ASYNC-QUERY`、`SEARCH-HNSW-F64-ASYNC-QUERY`、`SEARCH-IVFFLAT-ASYNC-REINDEX` | F32/F64 异步索引的查询，IVFFLAT 异步索引及强制同步重建后的读回。 | 检索和异步任务；固定就绪条件、DDL 与状态，验证前后召回、并发和恢复。 |
+
+### 租户组原件首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/tenant-file-review/` 保存正反索引：36 对固定原件、36 条首批关系、29 个行为编号。`file-contracts.tsv` SHA-256 为 `d08610279401bebd7e56317a9f06dffd3b3cbc9dfb0a25b1fbb75544f4d21f1e`。下表是首轮映射；同一原件内其余断言、配置、可达分支和候选证据还需拆分。系统会话恢复比较只证明编排覆盖。账号注释、状态和级联删除的产品实现仍受持久目录、权限及恢复的授权停点约束。
+
+| 行为编号（首轮映射） | 固定 MO 源锚点 | 下一项 |
+| --- | --- | --- |
+| `TENANT-ACCOUNT-NAME-RESOLUTION`、`TENANT-ACCOUNT-NAME-VALIDATION`、`TENANT-ACCOUNT-ALTER`、`TENANT-DROP-DEPENDENT-OBJECTS`、`TENANT-PUBLIC-ACCOUNT-DIRECTORY` | `authenticate.go::InitGeneralTenant, doAlterAccount, doDropAccount`，`mysql_cmd_executor.go::handleShowAccounts`。 | 分开验账号名称解析和拒绝、状态及注释读回、删除带依赖对象的账号，以及目录结果的角色和行边界。 |
+| `TENANT-USER-NAME-RESOLUTION`、`TENANT-USER-CATALOG-LIFECYCLE`、`TENANT-USER-LOCK-LOGIN`、`TENANT-USER-ROLE-DEPENDENCY`、`TENANT-DEFAULT-ROLE-ACTIVE-PRIVILEGES` | `authenticate.go::InitUser, doAlterUser, doDropUser, doSwitchRole`，账户和数据库的语句授权路径。 | 对照重名、引用角色、用户删除、锁定/解锁与已连接或重连状态；继续固定默认角色的前置和授权范围。目录探针只记录可见性和列类型，不记录认证载荷。 |
+| `TENANT-CLUSTER-ROW-VISIBILITY`、`TENANT-CLUSTER-DDL-SCOPE`、`TENANT-RESERVED-SCHEMA-WRITE`、`TENANT-NAMESPACED-DDL-AND-READ` | `authenticate.go::isClusterTable, determinePrivilegeSetOfStatement, authenticateUserCanExecuteStatementWithObjectTypeDatabaseAndTable`。 | 以系统账号和两个合成普通账号分别验集群表定义、跨账号行过滤、保留 schema 写拒绝和同名普通库对象。 |
+| `TENANT-ROLE-NAME-RESOLUTION`、`TENANT-ROLE-CATALOG-LIFECYCLE`、`TENANT-ROLE-GRAPH-GRANT`、`TENANT-REVOKE-ROLE-IF-EXISTS`、`TENANT-REVOKE-PRIV-IF-EXISTS` | `authenticate.go::InitRole, doDropRole, doGrantRole, doRevokeRole, doGrantPrivilege, doRevokePrivilege`。 | 拆出引用缺失对象、原子性、继承环和重复边；验拒绝前后目录与实际访问分别保持。 |
+| `TENANT-SYSTEM-PREDEFINED-ROLE`、`TENANT-ACCOUNT-PREDEFINED-ROLE`、`TENANT-OBJECT-OWNERSHIP`、`TENANT-INHERITED-GRANT-OPTION`、`TENANT-INHERITED-RELATION-GRANT-OPTION` | `authenticate.go::GetAccountAdminRole, isPredefinedRole, checkRoleWhetherTableOwner, checkRoleWhetherDatabaseOwner, doGrantPrivilege`。 | 逐项验系统/普通管理员保护、活动角色与对象归属、表和视图的授权转授；覆盖撤权后的老会话与新会话。 |
+| `TENANT-PRIVILEGE-CACHE` | `variables.go:1426–1443`，`mysql_cmd_executor.go:900–920`。 | 分开验证缓存开关、显式清理，以及 GRANT/REVOKE 对既有连接和第二连接的可见性。 |
+| `TENANT-PUBLICATION-ACCOUNT-LIST`、`TENANT-CROSS-ACCOUNT-SUBSCRIPTION`、`TENANT-PUBLICATION-SUBSCRIPTION-DISCOVERY`、`TENANT-SUBSCRIPTION-LOCAL-AUTHZ` | `publication_subscription.go::doCreatePublication, doAlterPublication, doDropPublication, doCreateSubscription, doShowPublications, doShowSubscriptions`；授权沿 `authenticate.go`。 | 分开验发布账号集合、订阅发现和本地对象权限；对照列表调整、撤回发布后旧读与新连接读取。 |
+
+### 快照身份与历史读取首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/snapshot-identity-file-review/` 保存 4 对固定 Git 原件与 9 条正反索引，`audit-v3.exit=0`；`file-contracts.tsv` 摘要 `d8918e00d18826753814200ca58db32ba5bcc7cb2da0517abc04f1caa1189529`。以下是盘点锚点。正式 `primary-catalog-suite-050` 对 `cluster/restore_dropped_account_with_account_sp.sql` 为 10 匹配、3 差异、21 异常；其余三份分别有 556、242、244 异常且无比较。
+
+| 行为 | 固定原件和负责机制 | 下一项 |
+| --- | --- | --- |
+| `SNAPSHOT-ACCOUNT-IDENTITY-AT-CAPTURE`、`SNAPSHOT-DROPPED-OWNER-SYSTEM-READ` | `cluster/restore_dropped_account_with_account_sp.sql:7–20` 把写入身份、创建快照与删账号后的系统读取拆开。固定 `snapshot.go::doCreateSnapshot,doResolveSnapshotWithSnapshotName`；Rust `snapshots/v2.rs::create` 和 `engine/snapshot_query.rs::bind`。 | 两端独立确认账号名复用、快照 owner 稳定 ID 和系统读授权；在就绪候选上另验同名库与现态隔离。 |
+| `SNAPSHOT-DROPPED-ACCOUNT-RESTORE-IDENTITY`、`SNAPSHOT-CLUSTER-RESTORE-IDENTITY-SETS` | `cluster/restore_dropped_account_with_account_sp.sql:22–25` 与 `restore_dropped_account.sql:349–379` 分别观察单账号和集群拓扑恢复。固定 `snapshot.go::getFromAccountIdAndToAccountId` 与 `checkRestorePriv`；Rust `snapshots/restore_scopes.rs::execute`。 | 首份第 22 行返回 `V2 source account identity changed`，第 25 行真实租户登录失败并使后续域连接失效。补行为涉及历史身份、凭证与对象归属，保留方案确认停点。 |
+| `SNAPSHOT-IMPLICIT-OWNER-USER-ROWS`、`SNAPSHOT-OWNER-HISTORICAL-DIRECTORY`、`SNAPSHOT-OWNER-RESTORE-AND-RETAIN` | `nonsys_create_snapshot_without_account.sql:41–60` 分开历史基表、历史虚拟目录和恢复后仍可读快照。Rust 从 `engine/snapshot_query.rs` 解析历史数据；`engine/relation_catalog.rs` 的虚拟目录使用当前视图。 | 历史授权按 `snapshot_query.rs::bind → roles::authorize_snapshot_select` 复查当前角色和对象身份；补显式事务内撤权及同名对象重建，并将历史目录需求留在持久格式授权边界。 |
+| `SNAPSHOT-SYSTEM-RESTORE-TO-EXISTING-ACCOUNT`、`SNAPSHOT-NONSYSTEM-TO-SYSTEM-REJECT` | `sys_restore_to_newnonsys_account.sql:21–42,350–361` 分开系统发起的目标账号恢复和普通源覆盖系统的拒绝。固定 `snapshot.go:758–845`；Rust `restore_scopes.rs::execute`。 | `target/mo-regression/public-contract-inventory/snapshot-existing-account-restore/{mo,mors}.{log,exit}`：同驱动隔离双账号，两端系统管理员均恢复至既有目标，源库保留现态 `live`，目标旧/新连接都读到快照 `frozen`，目标独有库被移除（1049），恢复的唯一索引拒绝重复（1062）。双方均拒绝普通源覆写目标和普通快照覆写 `sys`，拒绝后目标和系统标记不变。两项拒绝固定 MO 均为 20101、普通件 `7d6bdf42…` 均为 1235；记录为错误契约差异。下一项用源账号自行创建的快照对照跨账号拒绝优先级，再验角色与定义范围。 |
+
+### 乐观事务组原件首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/optimistic-file-review/` 保存固定 Git 原件审计：22 对、23 条断言关系、19 个行为编号；`file-contracts.tsv` SHA-256 为 `134a40520ede95fb565c3a47b8dd450dec766844f35eeb48d4a177f5e898616e`。共用行为沿用上表编号，证据按乐观模式另验。固定 MO 的默认悲观 RC、显式快照隔离和乐观模式分别记录；上游注释和历史预期存在冲突时，以固定配置实测复核。首轮索引只计盘点。
+
+| 独立编号 | 固定原件识别的行为 | 后续验收 |
+| --- | --- | --- |
+| `TXN-OPTIMISTIC-PRIVATE-PRIMARY-DUPLICATES` | `atomicity_1.sql:122–126`、`rollback_stmt.sql:13–21`、`rollback_stmt2.sql:4–13`、`rollback_stmt4.sql:18–29`：同事务内两次写同主键，分别观察提交之前、之后和二级索引状态。 | `atomicity_1.sql` 同形固定 MO 实测见下方暂存主键条目；其余形状需逐一复核配置、可见值和提交结果。 |
+| `TXN-OPTIMISTIC-COMMITTED-KEY-CONFLICT`、`TXN-OPTIMISTIC-COMPOSITE-PRIMARY-CONFLICT` | `rollback_stmt4.sql:4–16` 访问既有键后出现提交诊断；`special.sql:6–14` 覆盖已有复合键、批内重复和前后读回。 | Rust 写入与提交校验；双连接区分事务启动时已存在、其他提交新增和本事务自写，保留错误及索引原子性。 |
+| `TXN-OPTIMISTIC-PRIMARY-UPDATE-FINISH`、`TXN-OPTIMISTIC-WRITE-CONFLICT` | `conflict_transation.sql:17–30` 两事务更新到同一主键；`ww_conflict.sql:6–15` 两事务更新同一行。 | 按固定模式实测诊断出现的语句和提交先后，核对最终数据、重试和可继续使用的会话状态。 |
+| `TXN-NESTED-BEGIN-RESTART`、`TXN-SESSION-AUTOCOMMIT-STATE`、`TXN-IMPLICIT-DML-COMMIT-ROLLBACK` | `autocommit.test:4–11`、`drop_table_truncate.sql:3–15` 连续 BEGIN 后读回；`autocommit_1.sql:8–29` 验变量状态及非法赋值；`autocommit_atomicity.sql:4–16` 验关闭自动提交后的提交和回滚。 | Go 会话状态与 Rust 事务边界；用两连接和实际重开区分读己之写、提交及回滚。涉及既有数据语义和持久变更先确认。 |
+
+### 外键组原件首轮人工审阅
+
+`target/mo-regression/public-contract-inventory/foreign-key-file-review/` 保存固定 Git 原件审计：17 对、29 条断言关系、25 个行为编号；映射 SHA-256 `d3b70d1d8c22bfe974cda7d21c425a5a8cbeb5e18901bce3ce2a6f2472ea4289`。首轮索引只计盘点。固定 MO 从 `build_ddl.go`、`build_dml_util.go::IsForeignKeyChecksEnabled` 追开关和约束计划；候选从 Rust `foreign_keys.rs` 追绑定、依赖、行检查及 DDL 保护。
+
+| 行为编号 | 固定原件要区分的结果 | 后续验收 |
+| --- | --- | --- |
+| `FK-CHECKS-SESSION`、`FK-CHECKS-REENABLE-NEW-WRITES`、`FK-CHECKS-DEFERRED-PARENT-RESOLUTION` | 关闭检查时导入子表定义或数据；重新开启后，对已存在的父表恢复新写校验。 | 参考两连接开关隔离；重开后核对历史行、新孤儿写和批内失败。 |
+| `FK-CHECKS-MISSING-PARENT-AFTER-REENABLE`、`FK-CHECKS-REPLACEMENT-PARENT-REBIND` | 被引用表缺失时的行为与同名父表重建后不同。跨库和双父表原件保留两种阶段。 | 分别验证 SHOW、父表形状不兼容、跨租户拒绝及原子重绑定；持久定义按前述方案待授权。 |
+| `FK-PARENT-DDL-DEPENDENCY`、`FK-PARENT-DEPENDENCY-LAST-CONSTRAINT`、`FK-PARENT-DROP-DATABASE-SCOPE` | 父表 DROP/TRUNCATE、删除最后一条引用前后、同库与跨库 DROP DATABASE。 | 保留多个引用和复合依赖，失败后读回父子表与索引；库内级别和租户级别分别核对。 |
+| `FK-DDL-RENAME-REFERENCE-UPDATE`、`FK-DDL-DUPLICATE-NAME-ATOMICITY`、`FK-TENANT-DDL-INDEPENDENCE` | 父子表与列重命名后仍检查引用；两项同名约束的 ALTER 失败；不同租户同名对象及重建各自独立。 | 同一真实驱动验证 DDL 前后、失败后重试、权限撤销与重开。 |
+| `FK-DELETE-REFERENTIAL-ACTIONS`、`FK-PARENT-KEY-NOOP-UPDATE`、`FK-TYPED-KEY-NULL-AND-MISSING-PARENT` | RESTRICT、SET NULL 与 CASCADE；父键未变的 UPDATE；字符键、NULL 及不存在的父值。 | 按类型、动作和写语句区分错误、受影响行数、旧值与回滚。 |
+| `FK-DELETE-PARALLEL-CASCADE`、`FK-UPDATE-MULTILEVEL-REFERENTIAL-ACTIONS`、`FK-DELETE-MULTILEVEL-REFERENTIAL-ACTIONS` | 三条并行级联删除均生效；多层约束覆盖更新与删除的动作传播。 | 加同一子行命中多边、传播中失败及回滚；数据语义变更先确认。 |
+| `FK-SELF-REFERENCE-RESTRICT`、`FK-SELF-REFERENCE-MULTIPLE-EDGES`、`FK-SELF-COMPOSITE-NULLABLE-KEYS`、`FK-SELF-REFERENCE-REPLACE` | 自引用限制、多边、复合 NULL 键和 REPLACE 冲突。 | 分别对照批内后置父行、循环、NULL 和唯一冲突，验证失败前后状态。 |
+| `FK-ALTER-ADD-VALIDATE-EXISTING-ROWS`、`FK-ALTER-DROP-DISABLES-CHECK` | 增约束校验表中已有行；移除约束后允许原先拒绝的新写。 | 先完成隔离参考对照，涉及持久定义或既有行的实现另获授权。 |
+| `FK-CATALOG-SCHEMA-BY-TENANT`、`CATALOG-SHOW-FIELDS-BY-TENANT` | `mo_foreign_keys` 及其他系统关系的 SHOW COLUMNS / DESC，在系统和普通租户中各自检查。 | 分开核对列元数据、可见行和基表授权；系统租户与普通租户结果分存。 |
+
 ## 2026-12-10 全能力对齐第一批
 
 冻结候选 `578cc73ba5ad256fc29afe32b12bf6fe4cd28594`；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。本机证据在 `target/mo-regression/`：套件 `alignment-9UgX0W3f-suite`，候选 SHA-256 `44a57c71ee140d6d5cbe55ab7d1ba30af39545b7de8b6f38ad69c06e487369c0`。每个领域使用独立空库，`REPEATABLE-READ`，严格列元数据比较，领域预算 90 秒，客户端读取超时 6 秒；定向复跑沿用同一二进制及客户端设置，单文件预算 180 秒。
@@ -40,7 +544,8 @@
 | KEY 分区表、目录和重开 | 原版 `pessimistic_transaction/select_for_update.sql:542`；固定 MO 支持建表、分区目录、普通字段更新、回滚与重开，主键改变诊断需独立确认。 | 冻结 `2603a33d…` 建表报 1064；`Gap`。涉及持久目录及格式，待确认后接入解析、分区身份与路由生命周期。[真实客户端](../compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#key-分区表的持久目录与回滚边界)。 |
 | `COM_SET_OPTION` | 固定 MO `pkg/frontend/mysql_cmd_executor.go:3736–3741,4273–4292`：选项 1 清除连接多语句标志，其他请求保留原值，所有请求返回 OK。 | Go 命令分派。`86ad0e95…` 的命令确认和标志行为 `Verified`。两种握手请求下 12 帧和 6 次 C 客户端选项调用成功，后续 PING 及单语句可用；OK 包扩展字段仍有差异。[对照](../compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#com_set_option-命令)。 |
 | 文本多语句 | 固定 MO 广告 `CLIENT_MULTI_STATEMENTS`；客户端请求位为 0 或 1、及发送关闭选项后，文本查询均返回两组结果。后句运行错误保留前序结果并截断；整包语法错误不执行首句写入；二进制预处理报 20105/HY000。候选对有效文本和预处理批次均报 1235/0A000。见[真实客户端对照](../compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#mysql-文本多语句参考契约)。 | Go 结果流和 Rust 会话，`Gap`。先做整包语法检查，再逐句执行并顺序发送结果；分别验证同连接授权、事务状态、运行错误截断和预处理拒绝。 |
-| `COM_FIELD_LIST` 与列目录 | 固定 MO `pkg/frontend/mysql_cmd_executor.go:3625–3634` 接收字段清单入口；标准 C 客户端在固定 MO 得到 2008/HY000，组合候选明确拒绝 1235/0A000。`mysqlshow` 在两端成功，MO 多出 Collation、Privileges 列。 | Go 协议和 Rust 目录。`COM_FIELD_LIST` 可正常返回字段定义的契约为 `Unverified`，诊断和列目录差异为 `Gap`；下一步分别核对包级证据和官方目录授权。 |
+| `WIRE-COM-QUERY-MULTI` · **Gap** | 固定 MO `pkg/frontend/mysql_cmd_executor.go:2475–2505,3421–3501` 先解析整个 `COM_QUERY` 请求，再逐条执行；`pkg/frontend/session.go:1762–1772` 为中间响应设置 `SERVER_MORE_RESULTS_EXISTS`。 | `target/mo-regression/wire-multi-contract/{mo,mors}.{jsonl,exit}`：两边探针退出 0。固定 MO 在两种握手下都发送中间结果，即使执行过选项 1；后段语法错在第一结果前报 1064，运行时缺列在第一条写入成功后报 20301，尾部写入不执行。同一连接成功处理后续请求。`f3f36ec9…` 对有效多语句包报 1235，对语法错报 1064。固定参考混合 `CREATE/USE/SET/SELECT @wm` 返回 1105，单列跟踪。下一步在 Rust SQL 入口共用词法和整包语法检查，在 Go 逐条沿用当前会话和结果输出；补取消、空包、预处理拒绝和两种驱动的状态位对照。文本批次有真实驱动探针，`prepare/prepare_transaction.sql` 是单语句预处理近邻。 |
+| `WIRE-FIELD-LIST-SESSION` · **Implemented** | 固定 MO `pkg/frontend/mysql_cmd_executor.go:3625–3634`。原普通 `194a3577…` 返回 1235；固定 MO 无库返回 1046/HY000，有库返回空 EOF，事务和自动提交位随连接状态，且表名、通配符和无 SELECT 的角色都沿用这一路径。C 客户端把空字段结果报告为 2008/HY000。 | Go 网关复用 Rust 会话当前库及现有状态位。普通 `f3f36ec9…` 六项 Go race、两次真实线包、15.1/15.2 双向混链通过；`metadata` 34/34，`database` 179/23/1（与上件一致）。同件 `make check` 已通过并完成源码和制品字节核对；正式 `field-list-suite` 退出 1，72 域和 1,009 对原件身份核对通过，三个领域超时、308 份无比较。`mysqlshow` 可通过 SQL 读到列表；Collation、Privileges 以及独立列目录授权仍为 `Gap`。见[证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#字段列表使用当前库状态)。 |
 | 停用的函数样例与孤立结果 | `function/udf.sql` 只有注释及空行，`function-empty` 零比对；同名历史结果文件仍在。套件另列只有结果文件的 `function/func_args_length.result`。 | 官方输入覆盖空白，`Unverified`。保留原文件，另用固定 MO 对照各 UDF 公开类型与执行权限；按实际函数签名补证据。 |
 
 71 份缺执行覆盖记录的文件均已单独回放（已有标签加 `missing-001` 至 `missing-064`）：10 通过、60 失败、1 阻塞（`function/udf.sql` 零比对）。`isolate/records.json` 记录全部 254 份异常文件的独立回放：27 通过、227 失败，0 超时及漏报；其中 59 份仍有不完整执行、9 份有基础设施错误、224 份有比较差异（分类可重叠）。这些补充结果和套件原报告独立保留。`fixture-dump` 用原文件要求的合成身份回放 `optimistic/transaction_enhance.sql`，异常从 202 降至 1，剩余 64 项失败，首差为事务内列生命周期 DDL 拒绝。`fixture-root` 回放 `tenant/privilege/alter_user_password.sql` 为 65 匹配、5 差异，首差为未实现的 `ALTER USER` 选项。协议、权限、并发事务、恢复、工具、运维、集群和官方 SQL 未覆盖的契约继续按[对齐计划](plan/mo-capability-alignment.md#3-能力清单谁负责什么算覆盖)逐项取证。云或闭源行为在能取得对应契约与可用环境前保持 `Unverified`。

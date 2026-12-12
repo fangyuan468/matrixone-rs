@@ -442,7 +442,17 @@ func (h *handler) HandleQuery(query string) (*mysql.Result, error) {
 	}
 	return out, nil
 }
-func (h *handler) HandleFieldList(string, string) ([]*mysql.Field, error) { return nil, unsupported() }
+func (h *handler) HandleFieldList(string, string) ([]*mysql.Field, error) {
+	selected, err := h.session.HasCurrentDatabase()
+	if err != nil {
+		return nil, protocolError(err)
+	}
+	if !selected {
+		return nil, &mysql.MyError{Code: 1046, State: "HY000", Message: "No database selected"}
+	}
+	// MatrixOne disables field enumeration after checking the selected database.
+	return nil, nil
+}
 func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
 	if h.prepared >= maxPreparedStatements {
 		return 0, 0, nil, mysql.NewError(1461, "maximum 32 prepared statements per connection")

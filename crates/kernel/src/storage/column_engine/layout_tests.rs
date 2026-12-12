@@ -98,6 +98,151 @@ fn w4_p1b1_hot_stream_reads_legacy_mlay_with_index_and_fallback() {
 }
 
 #[test]
+fn w4_hot_stream_reuses_exact_read_cursors() {
+    let dir = path("w4-hot-cursors");
+    {
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let (_, cat) = schema();
+        committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+        let first_seq = put(&db, 2, 1, None, 0, Some(2));
+        for n in 2..=8 {
+            put(&db, n + 1, n, None, 9 - n as i64, Some(2 * n as i64));
+        }
+        let budget = crate::batch::lease::Budget::new(1_000_000);
+        let cancel = AtomicBool::new(false);
+        let view = publisher.read_view().unwrap();
+        let marker = meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]);
+        assert!(
+            hot_index_enabled(
+                view.snapshot().column_get(&marker).unwrap(),
+                token(view.snapshot().column_get(token_key(1, 2)).unwrap()).unwrap(),
+            )
+            .unwrap()
+        );
+        for (indexed, cursors) in [(true, 3), (false, 2)] {
+            if !indexed {
+                let tx = db.begin_write().unwrap();
+                tx.column_delete(&marker).unwrap();
+                tx.commit().unwrap();
+            }
+            let view = publisher.read_view().unwrap();
+            crate::rocks::take_column_borrow_cursor_count();
+            let mut rows = Vec::new();
+            visit_hot_rows(&view, 1, 2, &budget, &cancel, |row, _| {
+                rows.push(row.clone());
+                Ok(true)
+            })
+            .unwrap();
+            assert_eq!(
+                rows,
+                (1..=8)
+                    .map(|n| vec![Cell::Int((9 - n) % 8), Cell::Int(2 * n)])
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(budget.used(), 0);
+            assert_eq!(crate::rocks::take_column_borrow_cursor_count(), cursors);
+        }
+        let first = hot_row(&view, 1, 2, 1, first_seq).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.column_delete(format::row_key(1, 2, &first.sort_key, 1, first_seq))
+            .unwrap();
+        tx.commit().unwrap();
+        let corrupt = publisher.read_view().unwrap();
+        let err = visit_hot_rows(&corrupt, 1, 2, &budget, &cancel, |_, _| {
+            panic!("a missing payload must not return another key in the same namespace")
+        })
+        .unwrap_err();
+        assert_eq!(err.code, 1105);
+        assert!(err.fatal);
+        assert_eq!(err.message, "storage failure: missing column engine value");
+        assert_eq!(budget.used(), 0);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn row_publisher_preserves_markers_across_layouts_and_aborts_on_corruption() {
+    let dir = path("row-publisher-layouts");
+    {
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let (_, cat) = schema();
+        let marker = |table| meta_key(1, table, format::TABLE_HOT_INDEX_MARKER, &[]);
+        committed(publisher.publish(1, None, None, |tx, _| {
+            for table in [2, 3, 4] {
+                catalog::create(tx, 1, table, &cat)?;
+            }
+            tx.column_delete(marker(3))?;
+            tx.column_put(marker(4), [0])?;
+            Ok(())
+        }));
+        let initial = publisher.read_view().unwrap();
+        let read_token = |view: &mvcc::ReadView<'_>, table| {
+            token(view.snapshot().column_get(token_key(1, table)).unwrap()).unwrap()
+        };
+        let t2 = read_token(&initial, 2);
+        let t3 = read_token(&initial, 3);
+        let row = |id| RowMutation {
+            row_id: id,
+            expected: None,
+            sort_key: key(id as i64),
+            row: Some(vec![Cell::Int(id as i64), Cell::Int(10)]),
+        };
+        let seq = committed(publisher.publish(2, None, None, |tx, seq| {
+            let mut rows = RowPublisher::new(tx, seq);
+            for (table, id) in [(2, 1), (2, 2), (3, 3), (3, 4), (2, 5)] {
+                rows.apply(1, table, Some(7), row(id))?;
+            }
+            rows.finish()
+        }));
+        let view = publisher.read_view().unwrap();
+        assert_eq!(read_token(&view, 2), t2 + 3);
+        assert_eq!(read_token(&view, 3), t3 + 2);
+        assert_eq!(read_token(&initial, 2), t2);
+        assert_eq!(
+            view.snapshot().column_get(marker(2)).unwrap(),
+            Some((t2 + 3).to_be_bytes().to_vec()),
+        );
+        assert!(view.snapshot().column_get(marker(3)).unwrap().is_none());
+        for id in [1, 2, 5] {
+            assert_eq!(
+                view.snapshot().column_get(hot_index_key(1, 2, id)).unwrap(),
+                Some(seq.to_be_bytes().to_vec()),
+            );
+        }
+        for id in [3, 4] {
+            assert!(
+                view.snapshot()
+                    .column_get(hot_index_key(1, 3, id))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(hot_row(&view, 1, 3, id, seq).is_ok());
+        }
+        assert!(matches!(
+            publisher.publish(3, None, None, |tx, seq| {
+                let mut rows = RowPublisher::new(tx, seq);
+                rows.apply(1, 2, Some(7), row(6))?;
+                rows.apply(1, 4, Some(7), row(7))
+            }),
+            mvcc::CommitOutcome::Rejected(e) if e.to_string().contains("invalid hot index marker")
+        ));
+        let unchanged = publisher.read_view().unwrap();
+        assert_eq!(unchanged.read_seq, seq);
+        assert_eq!(read_token(&unchanged, 2), t2 + 3);
+        assert!(
+            unchanged
+                .snapshot()
+                .column_get(head_key(1, 2, 6))
+                .unwrap()
+                .is_none()
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn rocks_seal_object_version_obeys_database_gate() {
     for version in [84, 85] {
         let dir = path("seal-format");
@@ -534,6 +679,88 @@ fn w4_p1f1_rocks_hot_candidate_pages_exclude_deleted_and_historical_versions() {
             }
             assert_eq!(found, vec![(1, updated), (3, last)]);
         }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn streamed_hot_scan_reads_each_live_payload_once() {
+    let dir = path("stream-hot-once");
+    {
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let (_, cat) = schema();
+        committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+        let seq = put(&db, 2, 1, None, 1, Some(10));
+        let other = put(&db, 3, 2, None, 2, Some(20));
+        let prior_view = publisher.read_view().unwrap();
+        let updated = put(&db, 4, 1, Some(seq), 1, Some(11));
+        put(&db, 5, 2, Some(other), 2, None);
+        let cancel = AtomicBool::new(false);
+        let scan = |view: &mvcc::ReadView<'_>, ids: &[(u64, u64)]| {
+            let candidate = std::cell::Cell::new(0u64);
+            let delivery = std::cell::Cell::new(0u64);
+            let expected = ids
+                .iter()
+                .map(|&(id, seq)| {
+                    let (hot, bytes) = hot_row_with_bytes(view, 1, 2, id, seq).unwrap();
+                    (id, seq, hot.row.unwrap(), bytes)
+                })
+                .collect::<Vec<_>>();
+            let mut actual = Vec::new();
+            TEST_HOT_PAYLOAD_READS.with(|reads| reads.set(0));
+            super::super::for_each_column_hot_observed(
+                view,
+                1,
+                2,
+                &cancel,
+                65_536,
+                Some((&candidate, &delivery)),
+                |id, seq, row, bytes| {
+                    actual.push((id, seq, row, bytes));
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(
+                candidate.get() as usize,
+                actual.iter().map(|row| row.3).sum::<usize>()
+            );
+            assert_eq!(
+                TEST_HOT_PAYLOAD_READS.with(|reads| reads.get()),
+                actual.len()
+            );
+            assert_eq!(
+                delivery.get(),
+                0,
+                "streamed delivery must reuse the payload already read"
+            );
+        };
+        scan(&prior_view, &[(1, seq), (2, other)]);
+        TEST_HOT_PAYLOAD_READS.with(|reads| reads.set(0));
+        let mut first = None;
+        super::super::for_each_column_hot_observed(
+            &prior_view,
+            1,
+            2,
+            &cancel,
+            65_536,
+            None,
+            |id, seq, _, _| {
+                first = Some((id, seq));
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(first, Some((1, seq)));
+        assert_eq!(TEST_HOT_PAYLOAD_READS.with(|reads| reads.get()), 1);
+        scan(&publisher.read_view().unwrap(), &[(1, updated)]);
+        let tx = db.begin_write().unwrap();
+        tx.column_delete(meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]))
+            .unwrap();
+        tx.commit().unwrap();
+        scan(&publisher.read_view().unwrap(), &[(1, updated)]);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

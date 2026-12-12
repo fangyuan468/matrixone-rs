@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from mo_regression import (assess, case_files, case_result_digest, copy_fixture_tree, first_mismatches,
+from mo_regression import (assess, case_files, case_result_digest, comment_only_files, copy_fixture_tree, first_mismatches,
                            infrastructure_errors, parse_report, run, session_fixture_password, tester_events,
                            wait_for_server)
 from mo_regression_suite import file_outcomes, inventory
@@ -29,6 +29,127 @@ def fixture_report(options, case_root, *, success=1, ignored=0, abnormal=0):
 
 
 class SuiteTests(unittest.TestCase):
+    def test_formal_pessimistic_domain_uses_only_its_declared_system_fixture(self):
+        opts = argparse.Namespace(mo_source=Path("mo"), tester_source=Path("tester"), timeout=90)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            domain = root / "pessimistic_transaction"
+            domain.mkdir()
+            (domain / "first.sql").write_text("-- @session:id=1&user=sys:dump&password=synthetic-domain\nSELECT 1;\n")
+            second = domain / "second.test"
+            second.write_text("-- @session:id=2&user=sys:dump&password=synthetic-domain\nSELECT 2;\n")
+            prepared = mo_regression_suite.domain_options(opts, case_root=root, binary=Path("mors"),
+                                                           scope=domain.name, label="suite-001")
+            self.assertEqual(prepared.fixture_user, "dump")
+            self.assertTrue(prepared.fixture_password_from_session)
+            self.assertEqual(session_fixture_password(domain, "dump", domain=True), "synthetic-domain")
+            other = mo_regression_suite.domain_options(opts, case_root=root, binary=Path("mors"),
+                                                        scope="optimizer", label="suite-002")
+            self.assertEqual(other.fixture_user, "fixture")
+            self.assertFalse(getattr(other, "fixture_password_from_session", False))
+            second.write_text("-- @session:id=2&user=sys:dump&password=conflict\nSELECT 2;\n")
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                mo_regression_suite.domain_options(opts, case_root=root, binary=Path("mors"),
+                                                   scope=domain.name, label="suite-001")
+
+    def test_fixed_system_sessions_use_domain_fixtures_without_enabling_tenant_users(self):
+        opts = argparse.Namespace(mo_source=Path("mo"), tester_source=Path("tester"), timeout=90)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixtures = {"ddl": "dump", "git4data": "root", "join": "dump",
+                        "optimistic": "dump", "security": "dump", "tenant": "root"}
+            for scope, identity in fixtures.items():
+                with self.subTest(scope=scope):
+                    domain = root / scope
+                    domain.mkdir()
+                    username = identity if scope == "security" else f"sys:{identity}"
+                    (domain / "case.sql").write_text(
+                        f"-- @session:id=1&user={username}&password=synthetic-domain{{\nSELECT 1;\n"
+                        "-- @session}\n"
+                        f"-- @session:id=2&user=tenant:{identity}&password=synthetic-other{{\nSELECT 2;\n"
+                    )
+                    run = mo_regression_suite.domain_options(opts, case_root=root, binary=Path("mors"),
+                                                             scope=scope, label="suite-001")
+                    self.assertEqual(run.fixture_user, identity)
+                    self.assertTrue(run.fixture_password_from_session)
+                    self.assertTrue(run.domain_session_fixture)
+                    self.assertEqual(session_fixture_password(domain, identity, domain=True), "synthetic-domain")
+                    self.assertFalse(hasattr(run, "external_address"))
+            domain = root / "snapshot"
+            domain.mkdir()
+            (domain / "case.sql").write_text(
+                "-- @session:id=1&user=tenant:root&password=synthetic-domain{\nSELECT 1;\n"
+            )
+            opts = mo_regression_suite.domain_options(opts, case_root=root, binary=Path("mors"),
+                                                      scope=domain.name, label="suite-002")
+            self.assertEqual(opts.fixture_user, "fixture")
+            self.assertFalse(getattr(opts, "domain_session_fixture", False))
+
+    def test_suite_validates_comment_only_file_against_original_inputs_and_logs(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            domain = root / "testcase"
+            domain.mkdir()
+            notes, query = domain / "notes.sql", domain / "query.sql"
+            notes.write_text("-- comment\n")
+            query.write_text("SELECT 1;\n")
+            options = argparse.Namespace(scope=domain.name, label="suite-000",
+                                         transaction_isolation="REPEATABLE-READ")
+            report = fixture_report(options, root)
+            report["files"] = [dict(report["files"][0], file="cases/testcase/query.sql"),
+                               dict.fromkeys(report["summary"], 0) | {"file": "cases/testcase/notes.sql"}]
+            report["no_statement_files"] = ["testcase/notes.sql"]
+            out = root / "target/mo-regression" / options.label
+            out.mkdir(parents=True)
+            log = ("INFO  Executor:85 - Start to execute the script file[cases/testcase/notes.sql] now\n"
+                   "INFO  Executor:363 - The script file[cases/testcase/notes.sql] has been executed, "
+                   "and cost: 0.007s, total:0, success:0, failed:0, ignored:0, abnoraml:0\n")
+            report_text = "\n".join(
+                f"[{entry['file']}] TOTAL : {entry['total']}, SUCCESS : {entry['success']}, "
+                "FAILED : 0, IGNORED : 0, ABNORAML : 0"
+                for entry in [dict(report["summary"], file="SUMMARY"), *report["files"]]) + "\n"
+            args = (report, options, root, [notes, query], report["binary_sha256"])
+            with patch.object(mo_regression_suite, "ROOT", root):
+                (out / "report.txt").write_text(report_text)
+                (out / "tester.log").write_text(log)
+                mo_regression_suite.validate_run_report(*args)
+                (out / "report.txt").write_text(report_text[:-1])
+                with self.assertRaisesRegex(ValueError, "complete tester report"):
+                    mo_regression_suite.validate_run_report(*args)
+                (out / "report.txt").write_text(report_text)
+                (out / "tester.log").write_text(log[:-1])
+                with self.assertRaisesRegex(ValueError, "complete, successful"):
+                    mo_regression_suite.validate_run_report(*args)
+                (out / "tester.log").write_text(log)
+                notes.write_text("SELECT 2;\n")
+                report["case_result_sha256"] = case_result_digest(root, [notes, query])
+                with self.assertRaisesRegex(ValueError, "complete, successful"):
+                    mo_regression_suite.validate_run_report(*args)
+                notes.write_text("-- comment\n")
+                report["case_result_sha256"] = case_result_digest(root, [notes, query])
+                report.update(status="failed", tester_exit_code=1)
+                report["summary"].update(success=0, failed=1)
+                report["files"][0].update(success=0, failed=1)
+                (out / "report.txt").write_text(report_text.replace("SUCCESS : 1, FAILED : 0",
+                                                                     "SUCCESS : 0, FAILED : 1"))
+                (out / "tester.log").write_text(log +
+                    "INFO  Tester:184 - The test report has been generated in files[report.txt,report.xml].\n"
+                    "ERROR Tester:189 - The execution success rate is 0%, and less than config value 100%,this test fail.\n")
+                mo_regression_suite.validate_run_report(*args)
+                report["summary"].update(failed=0, abnormal=1)
+                report["files"][0].update(failed=0, abnormal=1)
+                report["unexecuted_files"] = ["cases/testcase/query.sql"]
+                (out / "report.txt").write_text(report_text.replace("SUCCESS : 1, FAILED : 0, IGNORED : 0, ABNORAML : 0",
+                                                                     "SUCCESS : 0, FAILED : 0, IGNORED : 0, ABNORAML : 1"))
+                mo_regression_suite.validate_run_report(*args)
+                report["unexecuted_files"] = []
+                with self.assertRaisesRegex(ValueError, "complete zero-statement evidence"):
+                    mo_regression_suite.validate_run_report(*args)
+                report["unexecuted_files"] = ["cases/testcase/query.sql"]
+                (out / "tester.log").write_text(log)
+                with self.assertRaisesRegex(ValueError, "complete zero-statement evidence"):
+                    mo_regression_suite.validate_run_report(*args)
+
     def test_suite_gates(self):
         samples = [
             ("valid", 0, None), ("empty", 1, "inventory is empty"),
@@ -229,6 +350,100 @@ class ReportTests(unittest.TestCase):
         result = assess(parse_report(text), ["vector/a.sql"], False, 0)
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["unreported_files"], [])
+
+    def test_domain_timeout_preserves_diagnostic_progress_without_passing(self):
+        log = ("INFO Executor:85 - Start to execute the script file[cases/vector/a.sql] now\n"
+               "INFO Executor:363 - The script file[cases/vector/a.sql] has been executed, "
+               "and cost: 0.01s, total:3, success:2, failed:0, ignored:1, abnoraml:0\n"
+               "INFO Executor:85 - Start to execute the script file[cases/vector/b.sql] now\n"
+               "INFO Executor:363 - The script file[cases/vector/b.sql] has been executed, "
+               "and cost: 5.0s, total:3, success:1, failed:0, ignored:0, abnoraml:0\n"
+               "INFO Executor:85 - Start to execute the script file[cases/vector/c.sql] now\n"
+               "INFO Executor:363 - The script file[cases/vector/c.sql] has been executed, "
+               "and cost: 6.0s, total:1, success:1, failed:")
+        expected = ["vector/a.sql", "vector/b.sql", "vector/c.sql"]
+        result = assess([], expected, True, 143, tester_log=log)
+        self.assertEqual(result["status"], "blocked")
+        self.assertIsNone(result["summary"])
+        self.assertEqual(result["unreported_files"], expected)
+        self.assertEqual(result["files"], [])
+        self.assertEqual(result["completed_before_timeout"], {
+            "vector/a.sql": dict(total=3, success=2, failed=0, ignored=1, abnormal=0),
+        })
+        outcomes = file_outcomes([dict(file=name) for name in expected],
+                                 [dict(result, evidence="domain", timed_out=True)])
+        self.assertEqual(outcomes[0]["status"], "unexecuted")
+        self.assertEqual(outcomes[0]["completed_before_timeout"]["success"], 2)
+        self.assertNotIn("counts", outcomes[0])
+        self.assertNotIn("completed_before_timeout", outcomes[1])
+        self.assertNotIn("completed_before_timeout", outcomes[2])
+        result = assess([], expected, False, 1, tester_log=log)
+        self.assertNotIn("completed_before_timeout", result)
+
+    def test_only_completed_comment_files_are_classified_as_no_statements(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            notes, query, directive, active = [root / name for name in
+                                                ("notes.sql", "query.sql", "directive.sql", "active.sql")]
+            notes.write_text(" -- ordinary comment\n\n\t--\n-- SELECT 2;\n")
+            query.write_text("SELECT 1;\n")
+            directive.write_text("-- \t @skip:issue\n")
+            active.write_text("/*! SELECT 2 */;\n")
+            completion = ("INFO  Executor:85 - Start to execute the script file[cases/notes.sql] now\n"
+                          "INFO  Executor:363 - The script file[cases/notes.sql] has been executed, "
+                          "and cost: 0.007s, total:0, success:0, failed:0, ignored:0, abnoraml:0\n")
+            entries = parse_report("\n".join(
+                f"[{name}] TOTAL : {count}, SUCCESS : {count}, FAILED : 0, IGNORED : 0, ABNORAML : 0"
+                for name, count in [("SUMMARY", 1), ("cases/query.sql", 1), ("cases/notes.sql", 0)]))
+            expected = ["query.sql", "notes.sql"]
+            candidates = comment_only_files(root, [notes, query, directive, active])
+            self.assertEqual(candidates, {"notes.sql"})
+            outcome = assess(entries, expected, False, 0, tester_log=completion, comment_only=candidates)
+            self.assertEqual(outcome["no_statement_files"], ["notes.sql"])
+            self.assertEqual(outcome["status"], "passed")
+            self.assertEqual(outcome["summary"]["success"], 1)
+            self.assertEqual(file_outcomes([{"file": name} for name in expected],
+                                          [dict(outcome, evidence="fixture")])[1]["status"], "no_statements")
+            for bad_entries, bad_log, timed_out, rc, allowed in (
+                    (entries[:-1], completion, False, 0, candidates),
+                    (entries, completion[:-1], False, 0, candidates),
+                    (entries, completion * 2, False, 0, candidates),
+                    (entries, completion + completion.splitlines(keepends=True)[-1], False, 0, candidates),
+                    (entries, completion, True, -15, candidates),
+                    (entries, completion, False, 1, candidates),
+                    (entries, completion, False, 0, set())):
+                with self.subTest(log=bad_log, timed_out=timed_out, rc=rc, allowed=allowed):
+                    blocked = assess(bad_entries, expected, timed_out, rc,
+                                     tester_log=bad_log, comment_only=allowed)
+                    self.assertEqual(blocked["status"], "blocked")
+                    self.assertEqual(blocked["no_statement_files"], [])
+            all_empty = assess([dict(entries[-1], file="SUMMARY"), entries[-1]], ["notes.sql"],
+                               False, 0, tester_log=completion, comment_only=candidates)
+            self.assertEqual(all_empty["status"], "blocked")
+            self.assertEqual(all_empty["no_statement_files"], ["notes.sql"])
+
+    def test_failed_comparison_classifies_only_proven_empty_files(self):
+        expected = ["query.sql", "notes.sql"]
+        entries = parse_report(
+            "[SUMMARY] TOTAL : 1, SUCCESS : 0, FAILED : 1, IGNORED : 0, ABNORAML : 0\n"
+            "[cases/query.sql] TOTAL : 1, SUCCESS : 0, FAILED : 1, IGNORED : 0, ABNORAML : 0\n"
+            "[cases/notes.sql] TOTAL : 0, SUCCESS : 0, FAILED : 0, IGNORED : 0, ABNORAML : 0\n")
+        log = ("INFO  Executor:85 - Start to execute the script file[cases/notes.sql] now\n"
+               "INFO  Executor:363 - The script file[cases/notes.sql] has been executed, "
+               "and cost: 0.0s, total:0, success:0, failed:0, ignored:0, abnoraml:0\n"
+               "INFO  Tester:184 - The test report has been generated in files[report.txt,report.xml].\n"
+               "ERROR Tester:189 - The execution success rate is 0%, and less than config value 100%,this test fail.\n")
+        result = assess(entries, expected, False, 1, tester_log=log, comment_only={"notes.sql"})
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["no_statement_files"], ["notes.sql"])
+        self.assertEqual(result["unexecuted_files"], [])
+        self.assertEqual(result["summary"], entries[0])
+        for report, evidence in ((entries, log[:log.index("INFO  Tester")]),
+                                 (entries, log[:-1]), (entries, log + "Exception\n"),
+                                 ([entries[0], entries[-1]], log), (entries + entries[-1:], log)):
+            with self.subTest(report=report, evidence=evidence):
+                self.assertEqual(assess(report, expected, False, 1, tester_log=evidence,
+                                        comment_only={"notes.sql"})["no_statement_files"], [])
 
     def test_no_results_never_passes(self):
         result = assess([], ["vector/a.sql"], False, 0)

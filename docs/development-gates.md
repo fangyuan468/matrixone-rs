@@ -114,7 +114,7 @@ printf 'scope=%s exit=%s log=%s evidence=%s\n' "$SCOPE" "$RC" "$RUN/$LABEL.log" 
 if test -f "$OUT/summary.json"; then python3 -m json.tool "$OUT/summary.json"; else cat "$RUN/$LABEL.log"; fi
 ```
 
-默认 `fixture` 用户、`REPEATABLE-READ`。按原用例约定选择 `--transaction-isolation READ-COMMITTED`、`--fixture-user root` 或 `dump`；只有单文件确需其会话凭证时用 `--fixture-password-from-session`，确需本地资源上传时在临时服务用 `--allow-local-infile`。记录这些配置及改变理由；测试密码与业务凭证不进入报告。用 `python3 scripts/mo_regression.py --help` 查看参数。
+默认 `fixture` 用户、`REPEATABLE-READ`。按原用例约定选择 `--transaction-isolation READ-COMMITTED`、`--fixture-user root` 或 `dump`；单文件确需原例会话凭证时用 `--fixture-password-from-session`，确需本地资源上传时在临时服务用 `--allow-local-infile`。正式全套在 `SYSTEM_SESSION_FIXTURES` 明列需要合成系统身份的领域，要求每域选定身份有唯一的显式原例凭证并使用新隔离实例。该映射只用于测试器的系统会话；原例创建、恢复并登录的租户由实际 SQL 验证。记录配置、改变理由和脱敏报告。用 `python3 scripts/mo_regression.py --help` 查看参数。
 
 ## 4. 判读证据与停点
 

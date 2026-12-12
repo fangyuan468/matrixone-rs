@@ -2550,7 +2550,8 @@ impl Engine {
         // requested role. A revoked default may still establish a connection,
         // but every statement checks membership again.
         check_read(&tx, &identity, false, true, None)?;
-        let mut session = self.new_session(identity.tenant);
+        let policy = super::password_policy::read(&View::Read(&tx, identity.tenant, None))?;
+        let mut session = self.new_session(identity.tenant, Ok(policy));
         session.principal = Some(identity);
         Ok(session)
     }
@@ -2971,7 +2972,28 @@ pub(super) fn authorize_snapshot_select(
     let (database_id, table_id) = frozen_ids;
     let scope = view.snapshot_privilege_scope(relation, database_id, table_id)?;
     authorize_active_roles(view, identity, secondary_roles, cancel, |active| {
-        inheritance::authorize_snapshot_select(view, active, &scope, cancel)
+        inheritance::authorize_table_read(view, active, &scope, cancel)
+    })
+}
+
+pub(super) fn authorize_branch_read(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    relation: &str,
+    secondary_roles: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    authorize_active_roles(view, identity, secondary_roles, cancel, |active| {
+        if active.role
+            == (if active.tenant == 0 {
+                "moadmin"
+            } else {
+                "accountadmin"
+            })
+        {
+            return Ok(());
+        }
+        inheritance::authorize_table_read(view, active, relation, cancel)
     })
 }
 

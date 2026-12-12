@@ -19,6 +19,8 @@
 **当前已实现可连接的本地 alpha：MySQL 协议 → Go 会话 → Rust SQL、事务、存储和查询执行。RocksDB 是唯一内置存储后端。**
 已有精确向量、事务性 IVFFlat、有限的持久全文倒排、命名快照和本地发布订阅。RocksDB 候选还接入了空表分段文本导入、表级时间点恢复和同库直接父子分支合并。能力范围、验证证据和替换门禁见[兼容矩阵](docs/compatibility.md)。完整功能、性能和迁移验收仍待完成。
 
+本分支的 MO 能力对齐仍在验收。最新冻结候选的 72 域正式回放中，1,009 份原文件有 **213 份通过、239 份零比较，4 个域受阻**。SQL 和全部对外能力门禁仍未通过，见[固定版本回放](compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#普通现态-data-branch-diff)和[能力缺口账本](docs/full-capability-gaps.md)。
+
 本分支标准服务新建库默认启用列布局存储；现有旧库仍保留原行布局。列布局在同一 RocksDB 库中保存热行、权威列块、目录和索引，已承接常规 DDL/DML、显式事务、JOIN、聚合、命名快照和表级 PITR 等已测路径；冷热路径仍在迭代，完整功能、性能和持久化验收见[兼容矩阵](docs/compatibility.md)与 [ADR 0178](docs/adr/0178-rocksdb-column-engine.md#实现与验证状态)。
 
 ## Docker 快速开始

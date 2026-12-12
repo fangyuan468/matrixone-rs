@@ -221,6 +221,9 @@ enum Request {
         handle: u64,
         name: String,
     },
+    HasCurrentDatabase {
+        handle: u64,
+    },
 }
 fn connection(handle: u64) -> Result<Arc<Connection>> {
     registry()?
@@ -254,7 +257,7 @@ fn open_session(
             return Err(Error::new(1045, "28000", "invalid tenant namespace"));
         }
         SessionIdentity::Tenant(id) => engine.session_for_tenant(id)?,
-        SessionIdentity::System => engine.session(),
+        SessionIdentity::System => engine.session_for_tenant(0)?,
         SessionIdentity::User(identity) => engine.session_for_user(identity)?,
     };
     if no_database {
@@ -394,6 +397,17 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
 
 fn invoke_value(request: Request) -> Result<Value> {
     match request {
+        Request::HasCurrentDatabase { handle } => {
+            let connection = connection(handle)?;
+            let session = connection
+                .state
+                .lock()
+                .map_err(|_| internal("session poisoned"))?;
+            if connection.closed.load(Ordering::Acquire) {
+                return Err(invalid());
+            }
+            Ok(json!(session.has_current_database()))
+        }
         Request::LocalInspect { handle, sql } => {
             let connection = connection(handle)?;
             let mut session = connection

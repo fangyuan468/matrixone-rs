@@ -13,6 +13,10 @@ use std::{
     ops::ControlFlow,
 };
 
+mod executable_comment;
+
+pub(crate) use executable_comment::expand as executable_comment_sql;
+
 // sqlparser 0.53 parses DIV with parse_expr().unwrap(), which both changes
 // associativity and can panic on malformed input. Preserve the MySQL dialect's
 // other hooks while using its precedence-aware, fallible expression parser.
@@ -1750,8 +1754,19 @@ pub(crate) enum BranchOutput {
 }
 
 pub(crate) struct BranchRelation {
+    pub database: Option<String>,
     pub name: String,
     pub snapshot: Option<String>,
+}
+
+impl BranchRelation {
+    pub(crate) fn qualified_name(&self, current_database: &str) -> Result<String> {
+        let database = self.database.as_deref().unwrap_or(current_database);
+        if database.is_empty() {
+            return Err(Error::new(1046, "3D000", "No database selected"));
+        }
+        Ok(format!("{database}.{}", self.name))
+    }
 }
 
 pub(crate) enum Command {
@@ -2092,7 +2107,7 @@ pub(crate) fn validate_legacy_snapshot_query(query: &Query) -> Result<()> {
     Ok(())
 }
 
-fn reject_native_table_versions(statement: &Statement) -> Result<()> {
+fn reject_native_table_versions(ast: &impl Visit) -> Result<()> {
     struct Versions;
     impl Visitor for Versions {
         type Break = Error;
@@ -2112,7 +2127,7 @@ fn reject_native_table_versions(statement: &Statement) -> Result<()> {
             }
         }
     }
-    match statement.visit(&mut Versions) {
+    match ast.visit(&mut Versions) {
         ControlFlow::Continue(()) => Ok(()),
         ControlFlow::Break(error) => Err(error),
     }
@@ -2173,6 +2188,7 @@ fn parse_details_with_dialect(
     let mut snapshot_hints = BTreeMap::new();
     let mut rank = None;
     if !legacy {
+        normalize_select_no_cache(sql, &mut tokens)?;
         normalize_fulltext_columns(&mut tokens, canonical)?;
         rank = normalize_rank(&mut tokens)?;
         snapshot_hints = normalize_snapshot_tokens(&mut tokens)?;
@@ -2394,6 +2410,41 @@ fn syntax_error(
             }
         ),
     )
+}
+
+// The fixed MO planner carries no cache decision from SQL_NO_CACHE. Consume
+// it only among SELECT options and keep quoted identifiers on the usual path.
+fn normalize_select_no_cache(sql: &str, tokens: &mut [TokenWithSpan]) -> Result<()> {
+    let mut options = false;
+    let mut unexpected = None;
+    for token in &mut *tokens {
+        match &token.token {
+            Token::Whitespace(_) | Token::EOF => {}
+            Token::Word(word) if word.quote_style.is_none() => {
+                if word.value.eq_ignore_ascii_case("SQL_NO_CACHE") {
+                    if !options {
+                        unexpected = Some(token.clone());
+                        break;
+                    }
+                    token.token = Token::Whitespace(Whitespace::Space);
+                } else if word.keyword == Keyword::SELECT {
+                    options = true;
+                } else if !matches!(word.keyword, Keyword::ALL | Keyword::DISTINCT) {
+                    options = false;
+                }
+            }
+            _ => options = false,
+        }
+    }
+    if let Some(token) = unexpected {
+        return Err(syntax_error(
+            sql,
+            tokens,
+            &ParserError::ParserError("unexpected SQL_NO_CACHE".into()),
+            token,
+        ));
+    }
+    Ok(())
 }
 
 // sqlparser 0.53 has no ON DUPLICATE KEY IGNORE node. Remove that complete
@@ -4033,6 +4084,15 @@ fn contains_dual(table: &TableWithJoins) -> bool {
 // VALUE_SCAN. Normalize only validated live SQL, before source authorization
 // and routing. Qualified db.dual and legacy stored definitions stay relations.
 fn normalize_dual(statement: &mut Statement) -> Result<()> {
+    if normalize_dual_sources(statement)? && matches!(statement, Statement::CreateView { .. }) {
+        return Err(Error::unsupported(
+            "persistent DUAL views are not implemented",
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_dual_sources(ast: &mut impl VisitMut) -> Result<bool> {
     struct Dual(bool);
     impl VisitorMut for Dual {
         type Break = Error;
@@ -4067,15 +4127,10 @@ fn normalize_dual(statement: &mut Statement) -> Result<()> {
         }
     }
     let mut visitor = Dual(false);
-    if let ControlFlow::Break(error) = VisitMut::visit(statement, &mut visitor) {
-        return Err(error);
+    match ast.visit(&mut visitor) {
+        ControlFlow::Break(error) => Err(error),
+        ControlFlow::Continue(()) => Ok(visitor.0),
     }
-    if visitor.0 && matches!(statement, Statement::CreateView { .. }) {
-        return Err(Error::unsupported(
-            "persistent DUAL views are not implemented",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -4368,14 +4423,28 @@ fn parse_restore_snapshot_name(tokens: &[Token], index: &mut usize) -> Result<St
     Ok(snapshot)
 }
 
-fn parse_branch_relation(tokens: &[Token], index: &mut usize) -> Result<BranchRelation> {
-    let name = snapshot_identifier(tokens, index, false)?;
+fn parse_branch_relation(
+    tokens: &[Token],
+    index: &mut usize,
+    allow_qualified: bool,
+) -> Result<BranchRelation> {
+    let first = snapshot_identifier(tokens, index, false)?;
+    let (database, name) = if allow_qualified && tokens.get(*index) == Some(&Token::Period) {
+        *index += 1;
+        (Some(first), snapshot_identifier(tokens, index, false)?)
+    } else {
+        (None, first)
+    };
     let snapshot = if tokens.get(*index) == Some(&Token::LBrace) {
         Some(parse_restore_snapshot_name(tokens, index)?)
     } else {
         None
     };
-    Ok(BranchRelation { name, snapshot })
+    Ok(BranchRelation {
+        database,
+        name,
+        snapshot,
+    })
 }
 
 fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> {
@@ -4421,9 +4490,9 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         let mut index = 2;
         if snapshot_word(&tokens, index, "diff") {
             index += 1;
-            let source = parse_branch_relation(&tokens, &mut index)?;
+            let source = parse_branch_relation(&tokens, &mut index, true)?;
             snapshot_expect_word(&tokens, &mut index, "against")?;
-            let target = parse_branch_relation(&tokens, &mut index)?;
+            let target = parse_branch_relation(&tokens, &mut index, true)?;
             let columns = if snapshot_word(&tokens, index, "columns") {
                 index += 1;
                 snapshot_expect_token(&tokens, &mut index, Token::LParen)?;
@@ -4507,7 +4576,7 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         snapshot_expect_word(&tokens, &mut index, "table")?;
         let target = snapshot_identifier(&tokens, &mut index, false)?;
         snapshot_expect_word(&tokens, &mut index, "from")?;
-        let source = parse_branch_relation(&tokens, &mut index)?;
+        let source = parse_branch_relation(&tokens, &mut index, false)?;
         snapshot_finish(&tokens, index)?;
         return Ok(Some(Command::CreateDataBranch { target, source }));
     }
@@ -4690,6 +4759,14 @@ pub(crate) fn apply_rewrites(
     if rules.is_empty() || !matches!(statement, Statement::Query(_)) {
         return Ok(());
     }
+    rewrite_relations(statement, database, rules)
+}
+
+fn rewrite_relations(
+    ast: &mut impl VisitMut,
+    database: &str,
+    rules: &BTreeMap<String, Query>,
+) -> Result<()> {
     struct Apply<'a> {
         database: &'a str,
         rules: &'a BTreeMap<String, Query>,
@@ -4725,6 +4802,9 @@ pub(crate) fn apply_rewrites(
             let Some(rule) = self.rules.get(&qualified) else {
                 return ControlFlow::Continue(());
             };
+            if crate::expr::contains_sleep(rule) || crate::aggregate::contains_statistics(rule) {
+                return ControlFlow::Break(Error::unsupported("function is not implemented"));
+            }
             let alias = alias.clone().or_else(|| {
                 name.0.last().cloned().map(|name| TableAlias {
                     name,
@@ -4739,7 +4819,31 @@ pub(crate) fn apply_rewrites(
             ControlFlow::Continue(())
         }
     }
-    match statement.visit(&mut Apply { database, rules }) {
+    match ast.visit(&mut Apply { database, rules }) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(error) => Err(error),
+    }
+}
+
+pub(crate) fn prepare_session_expression(
+    expression: &mut Expr,
+    database: &str,
+    rules: Option<&BTreeMap<String, Query>>,
+) -> Result<()> {
+    reject_native_table_versions(expression)?;
+    validate_nested_select_locks(expression, None)?;
+    if let Some(rules) = rules.filter(|rules| !rules.is_empty()) {
+        rewrite_relations(expression, database, rules)?;
+    }
+    normalize_dual_sources(expression)?;
+    let mut bind = Bind {
+        params: &[],
+        count: 0,
+        prepare: false,
+        shape: false,
+        cte_check: false,
+    };
+    match VisitMut::visit(expression, &mut bind) {
         ControlFlow::Continue(()) => Ok(()),
         ControlFlow::Break(error) => Err(error),
     }
@@ -5337,10 +5441,18 @@ pub(crate) fn select_for_update(query: &Query) -> Result<bool> {
 }
 
 fn validate_select_locks(statement: &Statement) -> Result<()> {
-    struct NestedLocks {
-        root: Option<*const Query>,
+    let root = match statement {
+        Statement::Query(query) => Some(query.as_ref()),
+        _ => None,
+    };
+    validate_nested_select_locks(statement, root)
+}
+
+fn validate_nested_select_locks(ast: &impl Visit, root: Option<&Query>) -> Result<()> {
+    struct NestedLocks<'a> {
+        root: Option<&'a Query>,
     }
-    impl Visitor for NestedLocks {
+    impl Visitor for NestedLocks<'_> {
         type Break = Error;
 
         fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Error> {
@@ -5352,11 +5464,7 @@ fn validate_select_locks(statement: &Statement) -> Result<()> {
             ControlFlow::Continue(())
         }
     }
-    let root = match statement {
-        Statement::Query(query) => Some(query.as_ref() as *const Query),
-        _ => None,
-    };
-    match Visit::visit(statement, &mut NestedLocks { root }) {
+    match ast.visit(&mut NestedLocks { root }) {
         ControlFlow::Break(error) => Err(error),
         ControlFlow::Continue(()) => Ok(()),
     }
@@ -6067,6 +6175,11 @@ fn classify_with_index_options(
         }
         Statement::CreateView { name, query, .. } if count == 0 => {
             supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;
+            if crate::aggregate::contains_statistics(query) {
+                return Err(Error::unsupported(
+                    "stored views using statistical aggregates are not implemented",
+                ));
+            }
             match classify(Statement::Query(query.clone()), count, check_shape)? {
                 Command::Select(query, 0)
                     if !crate::series::uses(&query)

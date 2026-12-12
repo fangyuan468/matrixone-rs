@@ -5,7 +5,9 @@ use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::sequences::Sequences;
 use crate::sql::{Command, SnapshotTarget};
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
-use crate::types::{Cell, Column, Error, Kind, Reply, Result, check_cancel, storage};
+use crate::types::{
+    Cell, Column, Error, Kind, Reply, Result, ResultColumnMetadata, check_cancel, storage,
+};
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{Expr, Ident, ObjectName, Query, SetExpr, TableFactor, TableVersion, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -941,9 +943,16 @@ struct BranchComparison {
 // MO's frontend constructs these result columns directly without plan widths.
 fn branch_result_column(name: String, kind: &Kind) -> Column {
     let mut column = Column::new(name, kind);
+    column.metadata = Some(ResultColumnMetadata::Direct);
     if kind.is_integer() || matches!(kind, Kind::Varchar(_) | Kind::Char(_)) {
         column.length = Some(0);
     }
+    column
+}
+
+fn branch_result_text(name: String) -> Column {
+    let mut column = branch_result_column(name, &Kind::Varchar(65535));
+    column.metadata = Some(ResultColumnMetadata::DirectText);
     column
 }
 
@@ -966,11 +975,13 @@ fn branch_rows(
     view: &View<'_>,
     name: &str,
     schema: &crate::types::Schema,
+    column_bytes: &mut usize,
     cancel: &AtomicBool,
 ) -> Result<BranchRows> {
     let mut result = BTreeMap::new();
     let mut occurrences = BTreeMap::<String, usize>::new();
-    for (_, row) in view.rows(name, cancel, None)? {
+    let materializing_column_rows = view.column_table(name)?.is_some();
+    let mut collect = |row: crate::types::Row| -> Result<bool> {
         let key = if schema.primary.is_empty() {
             // An occurrence number preserves multiset cardinality. It is only
             // used for no-LCA read-only comparison, never as a row identity.
@@ -982,8 +993,35 @@ fn branch_rows(
         } else {
             crate::storage::primary_row_key("", schema, &row)?
         };
+        if materializing_column_rows {
+            *column_bytes = column_bytes
+                .saturating_add(crate::join::row_size(&row))
+                .saturating_add(64)
+                .saturating_add(key.len().saturating_mul(if schema.primary.is_empty() {
+                    2
+                } else {
+                    1
+                }));
+            if *column_bytes > crate::types::MAX_SCAN || result.len() >= 100_000 {
+                return Err(Error::resource("data branch scan budget exceeded"));
+            }
+        }
         if result.insert(key, row).is_some() {
             return Err(storage("duplicate branch primary key"));
+        }
+        Ok(true)
+    };
+    if materializing_column_rows {
+        view.scan_rows_values(
+            name,
+            cancel,
+            crate::storage::RowScan::default(),
+            None,
+            &mut collect,
+        )?;
+    } else {
+        for (_, row) in view.rows(name, cancel, None)? {
+            collect(row)?;
         }
     }
     Ok(result)
@@ -997,17 +1035,18 @@ fn compare_branches(
     allow_unrelated_no_pk: bool,
     cancel: &AtomicBool,
 ) -> Result<BranchComparison> {
-    let source_name = format!("{}.{}", context.database, source.name);
-    let target_name = format!("{}.{}", context.database, target.name);
-    if (source.snapshot.is_none() && view.temporary(&source_name)?.is_some())
-        || (target.snapshot.is_none() && view.temporary(&target_name)?.is_some())
-        || view
-            .subscription(context.tenant, context.database)?
-            .is_some()
-    {
-        return Err(Error::unsupported(
-            "data branch requires ordinary persistent tables",
-        ));
+    let source_name = source.qualified_name(context.database)?;
+    let target_name = target.qualified_name(context.database)?;
+    for (relation, name) in [(source, &source_name), (target, &target_name)] {
+        let (database, _) = name.split_once('.').expect("qualified branch relation");
+        if (relation.snapshot.is_none() && view.temporary(name)?.is_some())
+            || view.virtual_system_database(database)?
+            || view.subscription(context.tenant, database)?.is_some()
+        {
+            return Err(Error::unsupported(
+                "data branch requires ordinary persistent tables",
+            ));
+        }
     }
     let resolve = |relation: &crate::sql::BranchRelation, name: &str| -> Result<_> {
         if let Some(snapshot) = &relation.snapshot {
@@ -1105,6 +1144,7 @@ fn compare_branches(
             "data branch diff without a primary key requires unrelated tables",
         ));
     }
+    let mut column_bytes = 0usize;
     let base = if let Some(depth) = source_depth {
         source_edges.truncate(depth);
         let internal = view.with_tenant(INTERNAL_TENANT);
@@ -1123,7 +1163,7 @@ fn compare_branches(
             if !branch_compatible(&src, &schema)? {
                 return Err(Error::unsupported("data branch protection schema differs"));
             }
-            let rows = branch_rows(&internal, &name, &src, cancel)?;
+            let rows = branch_rows(&internal, &name, &src, &mut column_bytes, cancel)?;
             if side == 0 && Some(edge.child) == source_edges.last().map(|e| e.child) {
                 source_anchor = Some((edge.clone_order.unwrap_or(edge.child), rows));
             } else if side == 1 && Some(edge.child) == target_edges.last().map(|e| e.child) {
@@ -1140,7 +1180,7 @@ fn compare_branches(
         {
             anchors.push((
                 order,
-                branch_rows(&source_view, &source_name, &src, cancel)?,
+                branch_rows(&source_view, &source_name, &src, &mut column_bytes, cancel)?,
             ));
         }
         if target_edges.is_empty()
@@ -1148,7 +1188,7 @@ fn compare_branches(
         {
             anchors.push((
                 order,
-                branch_rows(&target_view, &target_name, &src, cancel)?,
+                branch_rows(&target_view, &target_name, &src, &mut column_bytes, cancel)?,
             ));
         }
         anchors
@@ -1159,8 +1199,8 @@ fn compare_branches(
         None
     };
     Ok(BranchComparison {
-        source: branch_rows(&source_view, &source_name, &src, cancel)?,
-        target: branch_rows(&target_view, &target_name, &src, cancel)?,
+        source: branch_rows(&source_view, &source_name, &src, &mut column_bytes, cancel)?,
+        target: branch_rows(&target_view, &target_name, &src, &mut column_bytes, cancel)?,
         schema: dst,
         base,
     })
@@ -1175,12 +1215,20 @@ pub(crate) fn diff_branch(
     output_mode: crate::sql::BranchOutput,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    authorize(context)?;
+    if source.snapshot.is_some() || target.snapshot.is_some() {
+        authorize(context)?;
+    }
     view.check_tenant()?;
     let comparison = compare_branches(view, context, source, target, true, cancel)?;
-    let display = |relation: &crate::sql::BranchRelation| match &relation.snapshot {
-        Some(snapshot) => format!("{}{{snapshot = '{}'}}", relation.name, snapshot),
-        None => relation.name.clone(),
+    let display = |relation: &crate::sql::BranchRelation| {
+        let name = relation.database.as_ref().map_or_else(
+            || relation.name.clone(),
+            |database| format!("{database}.{}", relation.name),
+        );
+        match &relation.snapshot {
+            Some(snapshot) => format!("{name}{{snapshot = '{snapshot}'}}"),
+            None => name,
+        }
     };
     let source_display = display(source);
     let target_display = display(target);
@@ -1217,14 +1265,19 @@ pub(crate) fn diff_branch(
         .keys()
         .chain(comparison.source.keys())
         .chain(comparison.target.keys())
-        .cloned()
         .collect::<BTreeSet<_>>();
+    check_cancel(cancel)?;
     let mut output = Vec::new();
+    let mut counts = [[0i64; 2]; 3];
+    let metrics_only = matches!(
+        output_mode,
+        crate::sql::BranchOutput::Count | crate::sql::BranchOutput::Summary
+    );
     for key in keys {
         check_cancel(cancel)?;
-        let old = base.get(&key);
-        let left = comparison.source.get(&key);
-        let right = comparison.target.get(&key);
+        let old = base.get(key);
+        let left = comparison.source.get(key);
+        let right = comparison.target.get(key);
         if left == right {
             continue;
         }
@@ -1232,38 +1285,31 @@ pub(crate) fn diff_branch(
             if row == old {
                 continue;
             }
-            let (flag, values) = match (old, row) {
-                (None, Some(values)) => ("INSERT", values),
-                (Some(_), Some(values)) => ("UPDATE", values),
-                (Some(values), None) => ("DELETE", values),
+            let (metric, flag, values) = match (old, row) {
+                (None, Some(values)) => (0, "INSERT", values),
+                (Some(_), Some(values)) => (2, "UPDATE", values),
+                (Some(values), None) => (1, "DELETE", values),
                 (None, None) => continue,
             };
-            let mut result = vec![Cell::Text(name.to_owned()), Cell::Text(flag.to_owned())];
-            result.extend(values.iter().cloned());
-            output.push((side, result));
+            if metrics_only {
+                counts[metric][side] += 1;
+                continue;
+            }
+            output.push((name, flag, values));
         }
     }
     match output_mode {
         crate::sql::BranchOutput::Count => {
             return Ok(Reply {
                 columns: vec![branch_result_column("COUNT(*)".into(), &Kind::Int)],
-                rows: vec![vec![Cell::Int(output.len() as i64)]],
+                rows: vec![vec![Cell::Int(counts.into_iter().flatten().sum())]],
                 ..Default::default()
             });
         }
         crate::sql::BranchOutput::Summary => {
-            let mut counts = [[0i64; 2]; 3];
-            for (side, row) in &output {
-                let metric = match &row[1] {
-                    Cell::Text(flag) if flag == "INSERT" => 0,
-                    Cell::Text(flag) if flag == "DELETE" => 1,
-                    _ => 2,
-                };
-                counts[metric][*side] += 1;
-            }
             return Ok(Reply {
                 columns: vec![
-                    branch_result_column("metric".into(), &Kind::Varchar(65535)),
+                    branch_result_text("metric".into()),
                     branch_result_column(source_display, &Kind::Int),
                     branch_result_column(target_display, &Kind::Int),
                 ],
@@ -1289,9 +1335,9 @@ pub(crate) fn diff_branch(
     } else {
         comparison.schema.primary.clone()
     };
-    output.sort_by(|(_, a), (_, b)| {
+    output.sort_by(|(_, _, a), (_, _, b)| {
         for &index in &sort_indices {
-            match crate::expr::compare(&a[index + 2], &b[index + 2]) {
+            match crate::expr::compare(&a[index], &b[index]) {
                 Ok(std::cmp::Ordering::Equal) => (),
                 Ok(order) => return order,
                 Err(error) => {
@@ -1309,31 +1355,25 @@ pub(crate) fn diff_branch(
         output.truncate(limit);
     }
     let mut columns = vec![
-        branch_result_column(
-            format!("diff {source} against {target}"),
-            &Kind::Varchar(65535),
-        ),
-        branch_result_column("flag".into(), &Kind::Varchar(65535)),
+        branch_result_text(format!("diff {source} against {target}")),
+        branch_result_text("flag".into()),
     ];
     let indices = projected.unwrap_or_else(|| (0..comparison.schema.fields.len()).collect());
     columns.extend(indices.iter().map(|&index| {
         let field = &comparison.schema.fields[index];
-        if field.kind.is_integer() || matches!(field.kind, Kind::Varchar(_) | Kind::Char(_)) {
-            branch_result_column(field.name.clone(), &field.kind)
-        } else {
-            field.result_column(field.name.clone())
-        }
+        branch_result_column(field.name.clone(), &field.kind)
     }));
     Ok(Reply {
         columns,
         rows: output
             .into_iter()
-            .map(|(_, row)| {
-                let mut result = vec![row[0].clone(), row[1].clone()];
-                result.extend(indices.iter().map(|&index| row[index + 2].clone()));
-                result
+            .map(|(name, flag, row)| {
+                check_cancel(cancel)?;
+                let mut result = vec![Cell::Text(name.to_owned()), Cell::Text(flag.to_owned())];
+                result.extend(indices.iter().map(|&index| row[index].clone()));
+                Ok(result)
             })
-            .collect(),
+            .collect::<Result<_>>()?,
         ..Default::default()
     })
 }
@@ -1358,10 +1398,12 @@ fn merge_branch(
         view,
         context,
         &crate::sql::BranchRelation {
+            database: None,
             name: source.clone(),
             snapshot: None,
         },
         &crate::sql::BranchRelation {
+            database: None,
             name: target.clone(),
             snapshot: None,
         },

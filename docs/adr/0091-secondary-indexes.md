@@ -23,3 +23,9 @@
 固定 MO `mysql_sql.y` 支持 SELECT 表源后的 `USE/IGNORE/FORCE INDEX|KEY`、可选 `FOR JOIN/ORDER BY/GROUP BY`、多个连续提示、空索引列表及 `PRIMARY`。sqlparser 0.53 原生 table hints 只覆盖 MSSQL 形状，因此 MO dialect 在 token 层把上述 MySQL 语法规范化为仅 canonical shape check 能解析的内部函数 marker；关系绑定严格校验 marker，普通 MSSQL `WITH(NOLOCK)`、DUAL、非 SELECT 和关系重写下的提示显式拒绝。
 
 有效 SELECT/JOIN 在表可见性和授权之后按当前 Schema 校验索引名；`PRIMARY` 对应主键，其余名称必须命中真实二级索引，未知名称返回 MySQL 1176。提示目前只表达并校验目录约束，执行器继续选择既有序扫描、主键或专用 FULLTEXT/IVFFLAT 行源，不据此宣称通用二级索引查询加速。普通执行和二进制/SQL PREPARE 共用同一校验，失败不改变原行；存储格式、ABI、16 MiB 扫描/写集和 64 列预算不变。
+
+## 列存和可暂存 DML 的大语句索引写集
+
+固定 MO 将普通及唯一二级索引加入语句写计划（`pkg/sql/plan/build_dml_util.go` 的 `buildPreInsertRegularIndex`），隔离实测接受 10 万行单索引和 6 万行混合索引写入。两连接的可见性遵循原事务边界，尾部唯一冲突撤销整条语句。
+
+列存和可暂存 DML 共用普通/唯一索引的增量写入。小语句沿用内联预检；达到内联计划预算时，在该语句已有的 RocksDB 保存点或事务私有工作区撤除全部旧键，再校验并写入新键，支持跨行交换唯一值。失败交给原语句回滚，索引和行仍随同一个事务提交。索引增量有独立的按键计费预算，暂存工作区继续计费其键和值及撤销记录。索引键编码、格式版本、DDL 回填和 RESTORE 有界准备维持原规则。

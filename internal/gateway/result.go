@@ -227,6 +227,24 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 		default:
 			return nil, fmt.Errorf("unknown native column kind %q", col.Kind)
 		}
+		if col.Metadata != "" {
+			switch col.Metadata {
+			case "direct_text":
+				field.Type = mysql.MYSQL_TYPE_VARCHAR
+			case "direct":
+				if col.Kind == "text" {
+					field.Type = 241 // MO's TEXT wire type for direct result columns.
+				}
+			default:
+				return nil, fmt.Errorf("unknown native column metadata %q", col.Metadata)
+			}
+			// Direct columns carry no plan display metadata. The wire format
+			// preserves unsigned and the protocol's special BOOL width/charset.
+			if col.Kind != "boolean" {
+				field.Charset, field.ColumnLength, field.Decimal = 0, 0, 0
+			}
+			field.Flag &= mysql.UNSIGNED_FLAG
+		}
 		rs.Fields[i] = field
 		rs.FieldNames[col.Name] = i
 	}

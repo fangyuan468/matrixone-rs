@@ -1087,6 +1087,18 @@ fn normalized_schema(reply: &mut Reply) -> Result<(Schema, String)> {
 }
 
 impl Session {
+    pub(super) fn reject_executable_comment_result_save(
+        &self,
+        decision: &SaveDecision<'_>,
+    ) -> Result<()> {
+        if self.query_results.settings.enabled && decision.requested() {
+            return Err(Error::unsupported(
+                "saving query results with executable comments is not implemented",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn capture_historical_result_sources(
         &self,
         decision: &SaveDecision<'_>,
