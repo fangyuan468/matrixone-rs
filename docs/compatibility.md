@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**默认框架的窗口函数与混合整数。** 有界窗口可执行 COUNT、SUM、MIN、MAX、FIRST_VALUE，覆盖分区、排序同值行与 NULL。显式框架仍受限。BIGINT 与 BIGINT UNSIGNED 的加、减、乘、取余按 DECIMAL(38,0) 返回，包含超过 i64 正上限的结果。验证范围见 [ADR 0161](adr/0161-row-number-window.md) 和 [ADR 0119](adr/0119-string-expansion.md)。
+
 **向量的二进制写入和读回。** 固定 MO `f964de9b` 与普通服务 `bea7daba…` 在两连接预处理 INSERT、事务回滚与提交、维数错 20301/HY000、BLOB 列转换、类型化 HEX、过滤后精确 Top-3 上一致。候选进程强杀重开后六行 f32/f64 字节逐位一致。原版 20 份 array/vector 文件逐语句重放的结果见[证据](../compatibility/results/2026-12-12-vector-blob.md)。常量 CAST 错误、维度上限、XC 距离和 HNSW 仍有差异。
 
 **官方 SQL 正式门禁（主干对齐中）。** 编排已能区分领域超时日志、悲观事务用例身份与已读取的无语句文件。历史 `578cc73b…` 普通制品的受控回放仍退出 1；当前 `36af55c0…` 构建及复验状态见[缺口账本](full-capability-gaps.md#2026-12-10--主干回放的领域超时与身份阻塞)。这些编排证据没有增加产品能力的 `Verified` 计数；UDF、HNSW、DML/optimizer 执行耗时和第 5 节两道门禁仍待关闭。

@@ -1,5 +1,9 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## 2026-12-12 的 64 位有符号与无符号混合运算
+
+固定 MO 的 `pkg/sql/plan/function/type_check.go` 中 `fixedTypeCastRule1` 将 INT64 与 UINT64 两侧提升到 DECIMAL128。普通表达式对这两类操作数的加、减、乘与取余返回 DECIMAL(38,0)。先按精确整数计算，超出十进制精度时拒绝；取余仍受既有除零设置约束。CHAR_LENGTH 返回的 UINT64 也走同一入口。
+
 ## 数值 TEXT/BINARY 默认值精确保留（2026-11-21）
 
 固定 MO `base_binder.go::bindNumVal` 在 `DefaultBinder` 已提供目标类型时，对 `P_decimal` 调用 `makePlan2StringConstExprWithType(astExpr.String())` 后追加目标 CAST；这条路径不经过未绑定字面量的 DECIMAL64/128 类型选择。独立空数据固定 MO 实例验证：39 位小数的 TEXT DEFAULT 插入后为原 41 字节文本，66 位整数保留全部 66 字节，`1e999` 在 parser 阶段拒绝。

@@ -19,7 +19,7 @@ use std::{
 };
 
 fn aggregate(expr: &Expr) -> bool {
-    matches!(expr, Expr::Function(f) if Operation::named(&f.name.to_string().to_ascii_lowercase()).is_some())
+    matches!(expr, Expr::Function(f) if f.over.is_none() && Operation::named(&f.name.to_string().to_ascii_lowercase()).is_some())
 }
 
 pub(crate) fn contains_statistics(ast: &impl Visit) -> bool {

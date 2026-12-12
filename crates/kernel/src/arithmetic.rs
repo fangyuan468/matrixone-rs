@@ -108,8 +108,8 @@ fn width(kind: &Kind) -> u8 {
 }
 
 // String length returns UINT64. MO fixedTypeCastRule1 keeps UINT64 with
-// unsigned integers or signed integers up to INT32. BIGINT mixing requires
-// DECIMAL128, which remains outside this arithmetic subset.
+// unsigned integers or signed integers up to INT32, and promotes BIGINT/UINT64
+// arithmetic to DECIMAL128.
 pub(crate) fn uint64_kind(
     op: &BinaryOperator,
     left: &Expr,
@@ -117,11 +117,15 @@ pub(crate) fn uint64_kind(
     right: &Expr,
     r: &Kind,
 ) -> Result<Kind> {
-    if *op == BinaryOperator::Modulo
-        && ((*l == Kind::Uint64 && *r == Kind::Int) || (*r == Kind::Uint64 && *l == Kind::Int))
+    if matches!(
+        op,
+        BinaryOperator::Plus
+            | BinaryOperator::Minus
+            | BinaryOperator::Multiply
+            | BinaryOperator::Modulo
+    ) && ((*l == Kind::Uint64 && *r == Kind::Int) || (*r == Kind::Uint64 && *l == Kind::Int))
     {
-        // fixedTypeCastRule1 promotes BIGINT/UINT64 to DECIMAL128. Both
-        // integer domains fit exactly in i128, including negative divisors.
+        // Both 64-bit integer domains fit exactly in i128.
         return Ok(Kind::Decimal(38, 0));
     }
     let supported = |expr: &Expr, kind: &Kind| {
@@ -155,7 +159,12 @@ pub(crate) fn uint64_kind(
     Ok(Kind::Uint64)
 }
 
-pub(crate) fn decimal_integer_modulo(left: Cell, right: Cell, zero_is_error: bool) -> Result<Cell> {
+pub(crate) fn decimal_integer_arithmetic(
+    op: &BinaryOperator,
+    left: Cell,
+    right: Cell,
+    zero_is_error: bool,
+) -> Result<Cell> {
     if left == Cell::Null || right == Cell::Null {
         return Ok(Cell::Null);
     }
@@ -163,20 +172,39 @@ pub(crate) fn decimal_integer_modulo(left: Cell, right: Cell, zero_is_error: boo
         Cell::Int(value) => Ok(i128::from(value)),
         Cell::UInt(value) => Ok(i128::from(value)),
         _ => Err(Error::unsupported(
-            "DECIMAL remainder requires integer sources",
+            "DECIMAL arithmetic requires integer sources",
         )),
     };
     let (left, right) = (integer(left)?, integer(right)?);
-    if right == 0 {
-        return if zero_is_error {
-            Err(Error::new(1365, "22001", "division by zero"))
-        } else {
-            Ok(Cell::Null)
-        };
-    }
-    // Inputs are at most 64 bits, so neither i128::MIN / -1 nor overflow
-    // is reachable. This is exact integer remainder, not decimal arithmetic.
-    Ok(Cell::Decimal((left % right).to_string()))
+    let value = match op {
+        BinaryOperator::Plus => left.checked_add(right),
+        BinaryOperator::Minus => left.checked_sub(right),
+        BinaryOperator::Multiply => left.checked_mul(right),
+        BinaryOperator::Modulo => {
+            if right == 0 {
+                return if zero_is_error {
+                    Err(Error::new(1365, "22001", "division by zero"))
+                } else {
+                    Ok(Cell::Null)
+                };
+            }
+            // Inputs are at most 64 bits, so neither i128::MIN / -1 nor overflow is reachable.
+            return Ok(Cell::Decimal((left % right).to_string()));
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "UINT64 arithmetic operator is not implemented",
+            ));
+        }
+    };
+    let Some(value) = value.filter(|v| v.unsigned_abs() < 10u128.pow(38)) else {
+        return Err(Error::new(
+            1690,
+            "22001",
+            "data out of range: DECIMAL128 arithmetic",
+        ));
+    };
+    Ok(Cell::Decimal(value.to_string()))
 }
 
 pub(crate) fn uint64_arithmetic(

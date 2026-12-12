@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-12 — 默认窗口聚合和 64 位混合整数算术
+
+- Added：在已有窗口排序上执行 COUNT、SUM、MIN、MAX 和 FIRST_VALUE，聚合的默认有序框架包含排序键相同的行。
+- Fixed：BIGINT 和 BIGINT UNSIGNED 混合加、减、乘及取余复用精确整数转换并检查十进制精度。
+- Validation：Linux 的 7 项窗口与 3 项数值转换回归通过，包含重复排序键、空值、分区、取消和超过 i64 上限的混合输入。显式窗口框架继续单独跟踪。
+
 ### 2026-12-12 — BLOB 与向量列的赋值、CAST 及 HEX
 
 - Fixed：按目标元素宽度解码 INSERT 中的 BLOB，类型化向量的 HEX 返回小写小端字节。

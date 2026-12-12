@@ -338,3 +338,30 @@ fn row_number_fast_paths_multi_window_and_cancel_stride() {
     assert_eq!(reply.rows[2495][2], int(1));
     assert_eq!(reply.rows[2498][3], int(1));
 }
+
+#[test]
+fn window_aggregates_include_order_peers_and_ignore_null_operands() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, g INT, v INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES(1,1,2),(2,1,NULL),(3,2,4),(4,2,4)",
+    );
+    let result = sql(
+        &mut session,
+        "SELECT id,COUNT(*) OVER (ORDER BY g),COUNT(v) OVER (ORDER BY g),SUM(v) OVER (ORDER BY g),MIN(v) OVER (PARTITION BY g),MAX(v) OVER (),FIRST_VALUE(id) OVER (PARTITION BY g ORDER BY id) FROM t ORDER BY id",
+    );
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![int(1), int(2), int(1), int(2), int(2), int(4), int(1)],
+            vec![int(2), int(2), int(1), int(2), int(2), int(4), int(1)],
+            vec![int(3), int(4), int(3), int(10), int(4), int(4), int(3)],
+            vec![int(4), int(4), int(3), int(10), int(4), int(4), int(3)],
+        ]
+    );
+}

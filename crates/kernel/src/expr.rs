@@ -3333,8 +3333,16 @@ fn eval_uncached(
                     },
                 );
             }
-            if *op == BinaryOperator::Modulo && result_kind == Some(Kind::Decimal(38, 0)) {
-                return crate::arithmetic::decimal_integer_modulo(
+            if matches!(
+                op,
+                BinaryOperator::Plus
+                    | BinaryOperator::Minus
+                    | BinaryOperator::Multiply
+                    | BinaryOperator::Modulo
+            ) && result_kind == Some(Kind::Decimal(38, 0))
+            {
+                return crate::arithmetic::decimal_integer_arithmetic(
+                    op,
                     a,
                     b,
                     context.division_by_zero_is_error,
@@ -3773,7 +3781,8 @@ fn eval_uncached(
                         );
                     }
                     if kind == Kind::Decimal(38, 0) {
-                        return crate::arithmetic::decimal_integer_modulo(
+                        return crate::arithmetic::decimal_integer_arithmetic(
+                            &BinaryOperator::Modulo,
                             left,
                             right,
                             context.division_by_zero_is_error,

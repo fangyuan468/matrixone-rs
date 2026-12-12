@@ -28,3 +28,7 @@
 集中测试覆盖多分区、NULL 分区/排序键、稳定同分编号、空输入、星号元数据、WHERE 后编号、多窗口、聚合输出、参数化派生表过滤、MOI 原形状、非法语法、取消和 4 MiB 拒绝。相邻回归覆盖聚合、派生表、JOIN、JSON、PREPARE、显式 NULLS FIRST/LAST 和视图权限。
 
 最终运行全目标 Clippy、release build、inventory 和静态检查；以第 91 块冻结程序采集 `window/window.sql` 基线，再用本块同一冻结候选串行回放并逐语句比较成功 SQL 与完整错误块。官方文件未覆盖的 Matrixflow 原形状由 Rust 参数化测试验收。
+
+## 2026-12-12 的默认窗口框架
+
+沿用有界窗口排序与物化预算处理 COUNT、MIN、MAX、SUM 与 FIRST_VALUE。无 ORDER BY 时使用整个分区；有 ORDER BY 时聚合纳入当前排序键相同的全部行。显式窗口框架需单独实现。

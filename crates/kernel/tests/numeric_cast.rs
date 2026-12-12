@@ -204,3 +204,29 @@ fn numeric_casts_work_with_rows_parameters_and_atomic_writes() {
         );
     }
 }
+
+#[test]
+fn mixed_bigint_and_length_use_exact_decimal_arithmetic() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t(n BIGINT, u BIGINT UNSIGNED)");
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES (-2,18446744073709551615)",
+    );
+    let row = sql(
+        &mut session,
+        "SELECT u+n,n-u,u*n,u%n,255-CHAR_LENGTH('abc') FROM t",
+    );
+    assert_eq!(
+        row.rows[0],
+        [
+            "18446744073709551613",
+            "-18446744073709551617",
+            "-36893488147419103230",
+            "1",
+            "252"
+        ]
+        .map(|v| Cell::Decimal(v.into()))
+    );
+}
