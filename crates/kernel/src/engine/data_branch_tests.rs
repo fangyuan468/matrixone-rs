@@ -54,10 +54,9 @@ fn local_hidden_keys_collide_after_clone_and_tail_reuse() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn failure_child() {
-    let Ok(path) = std::env::var("MORS_BRANCH_TEST_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_BRANCH_TEST_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     session
@@ -96,6 +95,7 @@ fn branch_failures_and_crashes_rollback_every_stage() {
             let output = fs::File::create(&log).unwrap();
             let mut child = Command::new(&executable)
                 .args([
+                    "--ignored",
                     "--exact",
                     "engine::data_branch_tests::failure_child",
                     "--nocapture",
@@ -152,10 +152,9 @@ fn branch_failures_and_crashes_rollback_every_stage() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn merge_failure_child() {
-    let Ok(path) = std::env::var("MORS_BRANCH_MERGE_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_BRANCH_MERGE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     assert!(
@@ -198,6 +197,7 @@ fn merge_fault_and_process_kill_preserve_rows_and_indexes() {
             let log = path.join("child.log");
             let mut child = Command::new(&executable)
                 .args([
+                    "--ignored",
                     "--exact",
                     "engine::data_branch_tests::merge_failure_child",
                     "--nocapture",

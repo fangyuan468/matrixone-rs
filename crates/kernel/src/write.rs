@@ -109,6 +109,23 @@ pub(crate) fn preflight_drop_database(
     })
 }
 
+// Verify the original SQL and column definitions before changing either one.
+fn private_index_table(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    table: &str,
+    tenant: u64,
+    schema: &Schema,
+) -> Result<Option<u64>> {
+    if let Some(id) = schema.id
+        && tx.is_new_column_table(tenant, id)
+        && view.private_new_column_table(table, tenant, schema)?
+    {
+        return Ok(Some(id));
+    }
+    Ok(None)
+}
+
 pub(crate) fn validate_column_schema(schema: &Schema, create_from_table: bool) -> Result<()> {
     let unsupported = if create_from_table {
         Some("CREATE TABLE AS SELECT or CLONE is not supported on column tables")
@@ -991,7 +1008,7 @@ impl DuplicateState {
                 conflicts.push(DuplicateConflict {
                     key,
                     row,
-                    duplicate: Error::new(1062, "23000", &unique.duplicate),
+                    duplicate: Error::duplicate_entry(&unique.duplicate),
                 });
             }
         }
@@ -1008,7 +1025,7 @@ impl DuplicateState {
                 && let Some(previous) = self.unique.insert(unique.prefix, key.clone())
                 && previous != key
             {
-                return Err(Error::new(1062, "23000", unique.duplicate));
+                return Err(Error::duplicate_entry(unique.duplicate));
             }
         }
         self.inserted.insert(key.clone());
@@ -1848,7 +1865,7 @@ fn generation_load_rows<T: std::ops::DerefMut<Target = WriteTransaction>>(
                         .is_some())
             {
                 if plan.schema.primary.is_empty() {
-                    return Err(Error::new(1062, "23000", "duplicate primary key"));
+                    return Err(Error::duplicate_entry("duplicate primary key"));
                 }
                 return Err(duplicate_primary(&plan.schema, &row)?);
             }
@@ -2054,11 +2071,9 @@ fn duplicate_primary(schema: &Schema, row: &[Cell]) -> Result<Error> {
             format!("({})", columns.join(",")),
         )
     };
-    Ok(Error::new(
-        1062,
-        "23000",
-        format!("Duplicate entry '{value}' for key '{columns}'"),
-    ))
+    Ok(Error::duplicate_entry(format!(
+        "Duplicate entry '{value}' for key '{columns}'"
+    )))
 }
 
 #[cfg(test)]
@@ -5158,15 +5173,13 @@ fn execute_with_columns(
                         "Multiple IVFFLAT indexes are not allowed to use the same column",
                     ));
                 }
-                let private_table = if index.is_ivfflat()
-                    && let Some(id) = schema.id
-                    && tx.is_new_column_table(context.tenant, id)
-                    && view.private_new_column_table(&table, context.tenant, &schema)?
-                {
-                    Some(id)
-                } else {
-                    None
-                };
+                let private_table =
+                    private_index_table(tx, &view, &table, context.tenant, &schema)?;
+                if private_table.is_some() && index.is_fulltext() {
+                    return Err(Error::unsupported(
+                        "fulltext index creation on a private table requires autocommit",
+                    ));
+                }
                 let index_name = index.name.clone();
                 schema.indexes.push(index);
                 schema.indexes.sort_by_key(|index| !index.unique);
@@ -5279,11 +5292,27 @@ fn execute_with_columns(
                         ))
                     };
                 };
+                let private_table =
+                    private_index_table(tx, &view, &table, context.tenant, &schema)?;
                 let index = schema.indexes.remove(position);
+                if private_table.is_some() && !index.is_regular() {
+                    return Err(Error::unsupported(
+                        "dropping a special index on a private table requires autocommit",
+                    ));
+                }
                 crate::foreign_keys::validate_dependencies(&view, &table, &schema)?;
                 let data = serde_json::to_vec(&schema).map_err(storage)?;
                 check_cancel(cancel)?;
                 // Once mutation starts, storage errors discard the complete transaction.
+                if let Some(id) = private_table {
+                    crate::storage::column_catalog::set_private_indexes(
+                        tx,
+                        context.tenant,
+                        id,
+                        &schema.indexes,
+                    )
+                    .map_err(storage)?;
+                }
                 crate::indexes::cleanup_index(tx, &view.key(&table), &index)?;
                 #[cfg(test)]
                 crate::ownership::checkpoint("index_drop_entries_written")?;
@@ -5965,7 +5994,7 @@ fn execute_with_columns(
                             }
                         {
                             if schema.primary.is_empty() {
-                                return Err(Error::new(1062, "23000", "duplicate primary key"));
+                                return Err(Error::duplicate_entry("duplicate primary key"));
                             }
                             return Err(duplicate_primary(&schema, &row)?);
                         }

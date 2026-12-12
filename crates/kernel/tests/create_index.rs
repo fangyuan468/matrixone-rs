@@ -32,7 +32,7 @@ fn populated_indexes_validate_atomically_and_follow_row_changes_and_restart() {
         (error.code, error.state, error.message.as_str()),
         (
             1062,
-            "23000",
+            "HY000",
             "Duplicate entry '1' for key '__mo_index_idx_col'"
         )
     );

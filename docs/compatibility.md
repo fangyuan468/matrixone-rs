@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**事务中新表的普通索引。** 在当前事务创建的表上可建立普通或唯一索引、删除普通或唯一索引，并随建表一起回滚或提交。重复键的写入和回填诊断按固定 MO 返回 1062/HY000。早期记录中的 23000 属于历史构件。显式事务加列、全量变量查询及等待后首次冲突仍有差异。[对照方法和范围](../compatibility/results/2026-12-12-moi-vector-transaction/test-quality.md)
+
 READ COMMITTED 下，整数主键列存表的无子查询单表文本等值锁读可锁定多个命中行。显式事务的单表 VALUES 重复键更新在有主键、普通索引、无外键依赖及无实际重映射等条件下使用表内范围。不同事务首次写入相同唯一键的冲突处理仍有差异。具体限制见 [ADR 0174](adr/0174-local-row-locks.md)。
 
 MOI 登记原生数据库 ID 时，用 READ COMMITTED 对当前账号的新库行执行 FOR UPDATE。当前批次按库名验证异表写、同名和异名并发、未命中以及删库重建后的 ID。[逐项结果与边界](../compatibility/results/2026-12-12-moi-vector-transaction/catalog-locking-read.md)

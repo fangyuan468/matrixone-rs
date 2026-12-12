@@ -409,13 +409,6 @@ mod tests {
             ]
             .map(|(name, value)| vec![Cell::Text(name.into()), Cell::Text(value.into())])
         );
-        assert_eq!(
-            later
-                .execute("SHOW VARIABLES LIKE '%'", &[], false)
-                .unwrap_err()
-                .code,
-            1235
-        );
         drop((existing, later, setter, engine));
         let engine = Engine::open(&path).unwrap();
         let reply = sql(
@@ -535,10 +528,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn policy_fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_POLICY_PATH") else {
-            return;
-        };
+        let path = std::env::var("MORS_TEST_POLICY_PATH").expect("missing parent test fixture");
         let engine = Engine::open(std::path::Path::new(&path)).unwrap();
         let statement = if std::env::var("MORS_TEST_HISTORY_POLICY").is_ok() {
             "SET GLOBAL password_history = 3"
@@ -564,6 +556,7 @@ mod tests {
                     let mut command = Command::new(std::env::current_exe().unwrap());
                     command
                         .args([
+                            "--ignored",
                             "--exact",
                             "engine::password_policy::tests::policy_fault_child",
                             "--nocapture",

@@ -42,6 +42,9 @@ impl Error {
             aggregate_spill_limit: false,
         }
     }
+    pub(crate) fn duplicate_entry(message: impl Into<String>) -> Self {
+        Self::new(1062, "HY000", message)
+    }
     pub fn unsupported(message: impl Into<String>) -> Self {
         Self::new(1235, "0A000", message)
     }

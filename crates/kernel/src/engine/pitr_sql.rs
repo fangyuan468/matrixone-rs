@@ -984,10 +984,9 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn dropped_lifecycle_fault_child() {
-        let Ok(root) = std::env::var("MORS_TEST_DROPPED_ROOT") else {
-            return;
-        };
+        let root = std::env::var("MORS_TEST_DROPPED_ROOT").expect("missing parent test fixture");
         let operation = std::env::var("MORS_TEST_DROPPED_OPERATION").unwrap();
         let engine = Engine::open(std::path::Path::new(&root)).unwrap();
         let mut s = engine.session();
@@ -1201,6 +1200,7 @@ mod tests {
                 let log = root.join("child.log");
                 let mut child = Command::new(std::env::current_exe().unwrap())
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::pitr_sql::tests::dropped_lifecycle_fault_child",
                         "--nocapture",
@@ -1763,20 +1763,19 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn drop_fault_child() {
-        let Ok(root) = std::env::var("MORS_TEST_PITR_DROP_ROOT") else {
-            return;
-        };
+        let root = std::env::var("MORS_TEST_PITR_DROP_ROOT").expect("missing parent test fixture");
         let engine = Engine::open(std::path::Path::new(&root)).unwrap();
         let mut s = engine.session();
         assert!(s.execute("DROP PITR p", &[], false).is_err());
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn directory_fault_child() {
-        let Ok(root) = std::env::var("MORS_TEST_PITR_DIRECTORY_ROOT") else {
-            return;
-        };
+        let root =
+            std::env::var("MORS_TEST_PITR_DIRECTORY_ROOT").expect("missing parent test fixture");
         let statement = std::env::var("MORS_TEST_PITR_DIRECTORY_SQL").unwrap();
         let engine = Engine::open(std::path::Path::new(&root)).unwrap();
         let mut session = engine.session();
@@ -1835,6 +1834,7 @@ mod tests {
                 let log = root.join("directory-child.log");
                 let mut child = Command::new(std::env::current_exe().unwrap())
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::pitr_sql::tests::directory_fault_child",
                         "--nocapture",
@@ -1931,6 +1931,7 @@ mod tests {
             let log = root.join("drop-child.log");
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args([
+                    "--ignored",
                     "--exact",
                     "engine::pitr_sql::tests::drop_fault_child",
                     "--nocapture",
@@ -2189,10 +2190,9 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn restore_fault_child() {
-        let Ok(root) = std::env::var("MORS_TEST_RESTORE_ROOT") else {
-            return;
-        };
+        let root = std::env::var("MORS_TEST_RESTORE_ROOT").expect("missing parent test fixture");
         let cut = std::env::var("MORS_TEST_RESTORE_CUT").unwrap();
         let engine = Engine::open(std::path::Path::new(&root)).unwrap();
         let mut s = engine.session();
@@ -2234,6 +2234,7 @@ mod tests {
             let log = root.join("restore-child.log");
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args([
+                    "--ignored",
                     "--exact",
                     "engine::pitr_sql::tests::restore_fault_child",
                     "--nocapture",

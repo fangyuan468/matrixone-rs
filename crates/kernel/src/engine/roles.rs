@@ -3454,10 +3454,9 @@ mod tests {
     };
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn crash_child() {
-        let Ok(path) = std::env::var("MORS_TEST_ROLE_PATH") else {
-            return;
-        };
+        let path = std::env::var("MORS_TEST_ROLE_PATH").expect("missing parent test fixture");
         let engine = Engine::open(Path::new(&path)).unwrap();
         let tenant = if std::env::var("MORS_TEST_ROLE_SYSTEM").as_deref() == Ok("1") {
             0
@@ -3515,6 +3514,7 @@ mod tests {
                 let log = fs::File::create(&log_path).unwrap();
                 let mut child = Command::new(&exe)
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::roles::tests::crash_child",
                         "--nocapture",

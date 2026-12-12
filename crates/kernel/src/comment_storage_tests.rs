@@ -14,10 +14,9 @@ fn sql(s: &mut Session, text: &str) {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn comment_storage_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_COMMENT_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_COMMENT_PATH").expect("missing parent test fixture");
     let engine = Engine::open(std::path::Path::new(&path)).unwrap();
     let mut s = engine.session();
     let transaction = std::env::var_os("MORS_TEST_COMMENT_TX").is_some();
@@ -111,6 +110,7 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                     let log = path.join("child.log");
                     let mut cmd = Command::new(std::env::current_exe().unwrap());
                     cmd.args([
+                        "--ignored",
                         "--exact",
                         "comment_storage_tests::comment_storage_fault_child",
                         "--nocapture",

@@ -14,10 +14,9 @@ fn sql(s: &mut Session, text: &str) {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn binary_storage_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_BINARY_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_BINARY_PATH").expect("missing parent test fixture");
     let engine = Engine::open(std::path::Path::new(&path)).unwrap();
     let mut s = engine.session();
     let transaction = std::env::var_os("MORS_TEST_BINARY_TRANSACTION").is_some();
@@ -104,6 +103,7 @@ fn binary_catalog_rows_and_indexes_recover_atomically_after_fault_or_kill() {
                     let log = path.join("child.log");
                     let mut cmd = Command::new(std::env::current_exe().unwrap());
                     cmd.args([
+                        "--ignored",
                         "--exact",
                         "binary_storage_tests::binary_storage_fault_child",
                         "--nocapture",

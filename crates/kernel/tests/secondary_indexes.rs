@@ -60,7 +60,7 @@ fn unique_indexes_enforce_complete_statements_and_follow_row_lifecycle() {
             false,
         )
         .unwrap_err();
-    assert_eq!((duplicate.code, duplicate.state), (1062, "23000"));
+    assert_eq!((duplicate.code, duplicate.state), (1062, "HY000"));
     assert_eq!(duplicate.message, "Duplicate entry '1' for key 'a'");
     assert_eq!(
         sql(&mut s, "SELECT id FROM t ORDER BY id").rows,
@@ -459,7 +459,7 @@ fn large_secondary_index_writes_are_visible_and_atomic() {
     sql(&mut writer, "BEGIN");
     sql(&mut writer, "INSERT INTO mixed VALUES(-4,1,-4)");
     let error = writer.execute(duplicate, &[], false).unwrap_err();
-    assert_eq!((error.code, error.state), (1062, "23000"));
+    assert_eq!((error.code, error.state), (1062, "HY000"));
     assert_eq!(
         sql(&mut writer, "SELECT id FROM mixed WHERE u=59999").rows,
         Vec::<Vec<Cell>>::new()

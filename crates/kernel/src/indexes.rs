@@ -279,7 +279,7 @@ pub(crate) fn prepare_reshape(
                 return Err(storage("duplicate secondary index entry"));
             }
             if entry.unique && !unique.insert(entry.prefix) {
-                return Err(Error::new(1062, "23000", entry.duplicate));
+                return Err(Error::duplicate_entry(entry.duplicate));
             }
             insert.push(entry.key);
             if size > MAX_SCAN || remove.len().saturating_add(insert.len()) >= 100_000 {
@@ -340,11 +340,9 @@ pub(crate) fn prepare_backfill(
                 .duplicate
                 .rsplit_once(" for key ")
                 .map_or(&entry.duplicate[..], |(v, _)| v);
-            return Err(Error::new(
-                1062,
-                "23000",
-                format!("{value} for key '__mo_index_idx_col'"),
-            ));
+            return Err(Error::duplicate_entry(format!(
+                "{value} for key '__mo_index_idx_col'"
+            )));
         }
         insert.push(entry.key);
     }
@@ -549,7 +547,7 @@ fn prepare_regular(
         }
         if entry.unique {
             if !unique.insert(entry.prefix.clone()) {
-                return Err(Error::new(1062, "23000", &entry.duplicate));
+                return Err(Error::duplicate_entry(&entry.duplicate));
             }
             let end = format!("{}\x7f", entry.prefix);
             for found in entries
@@ -558,7 +556,7 @@ fn prepare_regular(
             {
                 let (key, _) = found.map_err(storage)?;
                 if !remove.contains(key.value()) {
-                    return Err(Error::new(1062, "23000", &entry.duplicate));
+                    return Err(Error::duplicate_entry(&entry.duplicate));
                 }
             }
         } else if entries.get(entry.key.as_str()).map_err(storage)?.is_some()
@@ -651,7 +649,7 @@ pub(crate) fn write_regular(
                     .map_err(storage)?
                     .is_some()
                 {
-                    return Err(Error::new(1062, "23000", &entry.duplicate));
+                    return Err(Error::duplicate_entry(&entry.duplicate));
                 }
             }
             if entries
@@ -748,7 +746,7 @@ pub(crate) fn prepare(
         }
         if entry.unique {
             if !unique.insert(entry.prefix.clone()) {
-                return Err(Error::new(1062, "23000", &entry.duplicate));
+                return Err(Error::duplicate_entry(&entry.duplicate));
             }
             let end = format!("{}\x7f", entry.prefix);
             for found in entries
@@ -758,7 +756,7 @@ pub(crate) fn prepare(
                 check_cancel(cancel)?;
                 let (key, _) = found.map_err(storage)?;
                 if !remove.contains(key.value()) {
-                    return Err(Error::new(1062, "23000", &entry.duplicate));
+                    return Err(Error::duplicate_entry(&entry.duplicate));
                 }
             }
         } else if entries.get(entry.key.as_str()).map_err(storage)?.is_some()

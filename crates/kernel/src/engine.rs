@@ -2341,36 +2341,6 @@ impl Session {
                     "only persistent INSERT, UPDATE, DELETE and LOAD are supported while column savepoints are active",
                 ));
             }
-            if !prepare && !temporary && self.engine.column_candidate && self.transaction.is_some()
-            {
-                let object = match &command {
-                    crate::sql::Command::CreateIndex(object, _, _, _, options)
-                        if options.algorithm != "ivfflat" =>
-                    {
-                        Some(object)
-                    }
-                    crate::sql::Command::DropIndex(object, ..)
-                    | crate::sql::Command::Alter(object, ..) => Some(object),
-                    _ => None,
-                };
-                if let Some(object) = object {
-                    let name = crate::schema::table_name(object, &self.database)?;
-                    let private_new = self.with_view(|view| {
-                        let _access = view.column_access();
-                        match view.column_table(&name)? {
-                            Some((tenant, schema)) => {
-                                view.private_new_column_table(&name, tenant, &schema)
-                            }
-                            None => Ok(false),
-                        }
-                    })?;
-                    if private_new {
-                        return Err(Error::unsupported(
-                            "column lifecycle DDL requires autocommit",
-                        ));
-                    }
-                }
-            }
             if !prepare && temporary && matches!(self.transaction, Some(Transaction::Staged(_))) {
                 self.promote_staged_exclusive()?;
                 self.ensure_write_transaction(false)?;

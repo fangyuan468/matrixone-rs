@@ -1,0 +1,11 @@
+mode	conflict	fixed	before	after
+auto	pk	1062 (HY000)	1062 (23000)	1062 (HY000)
+auto	batch	1062 (HY000)	1062 (23000)	1062 (HY000)
+auto	unique	1062 (HY000)	1062 (23000)	1062 (HY000)
+auto	unique-batch	1062 (HY000)	1062 (23000)	1062 (HY000)
+auto	backfill	1062 (HY000)	1062 (23000)	1062 (HY000)
+txn	pk	1062 (HY000)	1062 (23000)	1062 (HY000)
+txn	batch	1062 (HY000)	1062 (23000)	1062 (HY000)
+txn	unique	1062 (HY000)	1062 (23000)	1062 (HY000)
+txn	unique-batch	1062 (HY000)	1062 (23000)	1062 (HY000)
+txn	backfill	1062 (HY000)	1062 (23000)	1062 (HY000)

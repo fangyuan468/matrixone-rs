@@ -98,7 +98,7 @@ fn staged_primary_conflict_precedes_secondary_index_validation() {
         let error = writer.execute(sql, &[], false).unwrap_err();
         assert_eq!(
             (error.code, error.state),
-            (1062, "23000"),
+            (1062, "HY000"),
             "{sql}: {error:?}"
         );
         assert!(
@@ -757,7 +757,7 @@ fn service_concurrent_unique_insert_waits_for_commit_or_rollback() {
                     let error = result.unwrap_err();
                     assert_eq!(
                         (error.code, error.state),
-                        (1062, "23000"),
+                        (1062, "HY000"),
                         "row_store={row_store} secondary={secondary} commit={commit}: {}",
                         error.message
                     );

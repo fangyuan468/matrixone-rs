@@ -50,10 +50,9 @@ fn sql(s: &mut Session, text: &str) {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn unicode_name_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_UNICODE_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_UNICODE_PATH").expect("missing parent test fixture");
     let case = std::env::var("MORS_TEST_UNICODE_CASE")
         .unwrap()
         .parse::<usize>()
@@ -102,6 +101,7 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                 let stderr = path.join("child.stderr.log");
                 let mut child = Command::new(std::env::current_exe().unwrap())
                     .args([
+                        "--ignored",
                         "--exact",
                         "unicode_name_storage_tests::unicode_name_fault_child",
                         "--nocapture",

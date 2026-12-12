@@ -1,9 +1,22 @@
 # MO 全功能缺口账本
 
+### 事务 DDL 和变量查询
+
+[固定 MO 与 Rust 同驱动验证](../compatibility/results/2026-12-12-moi-vector-transaction/test-quality.md)。独立核对错误后的可写性、回滚及重开。
+
+| 入口及条件 | 固定 MO | 本批范围 |
+| --- | --- | --- |
+| 先建表，再创建普通或唯一索引、删除索引 | 成功，事务内目录反映变化 | 仅限事务私有新表的普通和唯一索引，特殊索引另验 |
+| 显式事务给新建表加列 | 新列可写可读 | Rust 返回 1235。需解决初始列定义和已有私有行的共同变更 |
+| 显式事务给已有表加列，先前出现重复列 | 重复列 1060 后可加另一列 | Rust 保留早先写入，但对新列返回 1235。需要版本化列定义和历史行读取验证 |
+| SHOW VARIABLES LIKE '%' | 包含 validate_password.length | Rust 返回 1235。需从变量定义和作用域清单核对完整枚举 |
+
 ### MOI 知识检索与工作流
 
 | 能力 | 固定 MO 或现场对照 | Rust 实测与待验依赖 |
 | --- | --- | --- |
+| 单表 UPDATE 的 WHERE EXISTS 关联子查询 | 固定 MO 对可见已启动的目标行更新，可回滚。隐藏、缺失、未启动和已完成的 case 不变 | Rust 在写谓词绑定时返回 1235，工作流发起后不能完成。[业务与 SQL 对照](../compatibility/results/2026-12-12-moi-vector-transaction/moi-index-state.md) |
+| 带来源标记的用户变量和二进制 CAST | local-dev 的 MO 4.2.8 成功 | 当前普通候选返回 1064。与角色标记分开定位 |
 | MOI 当前用户、工作区列表和向量检索的指定负载性能 | 固定 MO 在相同资源、正确性、持久性和并发下作为达标基准 | 修前现场同版本 MOI 的 20 次串行热读中，4.2.8 与 Rust 的批量 L2 P95 为 21.110 和 40.882 ms，当前用户为 11.248 和 75.103 ms。固定 MO、吞吐与尾延迟另验。[分位数与条件](../compatibility/results/2026-12-12-moi-vector-transaction/lock-scope.md) |
 | 显式事务 INSERT VALUES ON DUPLICATE KEY UPDATE 与无关模型写 | 固定 MO 在写入无关表时允许显示映射 UPSERT 在外层释放前提交 | e9ae03ef 附加更新分支后等待。c4f79dc7 已在模型事务释放前完成登记提交，详见[逐步驱动](../compatibility/results/2026-12-12-moi-vector-transaction/catalog-staged-driver.log)。 |
 | 并发首次写入同一唯一键后执行 UPSERT | 对手提交，固定 MO 三次返回 1062。对手回滚则插入成功 | e9ae03ef 和 c4f79dc7 提交后执行了更新，回滚后插入。单列为并发冲突处理，需区分已存在的行和等待期间出现的行。 |

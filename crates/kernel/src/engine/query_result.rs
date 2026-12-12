@@ -1687,10 +1687,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn query_result_fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_QUERY_RESULT_PATH") else {
-            return;
-        };
+        let path =
+            std::env::var("MORS_TEST_QUERY_RESULT_PATH").expect("missing parent test fixture");
         let operation = std::env::var("MORS_TEST_QUERY_RESULT_OPERATION").unwrap();
         let engine = if operation == "historical_record" {
             Engine::open_column_candidate(Path::new(&path)).unwrap()
@@ -1749,6 +1749,7 @@ mod tests {
                     let log = path.join("child.log");
                     let mut child = Command::new(std::env::current_exe().unwrap())
                         .args([
+                            "--ignored",
                             "--exact",
                             "engine::query_result::tests::query_result_fault_child",
                             "--nocapture",

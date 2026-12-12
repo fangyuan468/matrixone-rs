@@ -1,0 +1,10 @@
+test	fixed	candidate
+wildcard	PASS	FAIL
+duplicate_column	PASS	PASS
+existing_add_column	PASS	FAIL
+duplicate_keys	PASS	PASS
+index_backfill	PASS	PASS
+unique	PASS	PASS
+secondary	PASS	PASS
+add_column	PASS	FAIL
+drop	PASS	PASS

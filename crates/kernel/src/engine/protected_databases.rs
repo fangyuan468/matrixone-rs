@@ -490,10 +490,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn setting_fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_PROTECTED_PATH") else {
-            return;
-        };
+        let path = std::env::var("MORS_TEST_PROTECTED_PATH").expect("missing parent test fixture");
         let engine = Engine::open(std::path::Path::new(&path)).unwrap();
         let mut session = engine.session();
         let _ = session.execute("SET GLOBAL protected_databases = 'new'", &[], false);
@@ -511,6 +510,7 @@ mod tests {
                 let log = path.join("child.log");
                 let mut child = Command::new(std::env::current_exe().unwrap())
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::protected_databases::tests::setting_fault_child",
                         "--nocapture",

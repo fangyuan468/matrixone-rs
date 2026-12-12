@@ -526,7 +526,8 @@ fn column_sql_transaction_create_duplicate_column_preserves_writes() {
     let denied = other
         .execute("ALTER TABLE t ADD COLUMN v INT", &[], false)
         .unwrap_err();
-    assert_ne!(denied.code, 1060);
+    assert_eq!(denied.code, 20101);
+    assert_eq!(denied.state, "HY000");
     sql(&mut other, "ROLLBACK");
     sql(&mut writer, "BEGIN");
     sql(&mut writer, "INSERT INTO t VALUES(1,2)");
@@ -539,12 +540,10 @@ fn column_sql_transaction_create_duplicate_column_preserves_writes() {
         sql(&mut writer, "SELECT v FROM t").rows,
         vec![vec![Cell::Int(2)]]
     );
+    sql(&mut writer, "INSERT INTO t VALUES(2,3)");
     assert_eq!(
-        writer
-            .execute("ALTER TABLE t ADD COLUMN new_col INT", &[], false)
-            .unwrap_err()
-            .code,
-        1235
+        sql(&mut writer, "SELECT v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
     );
     sql(&mut writer, "ROLLBACK");
     assert_eq!(
@@ -552,39 +551,6 @@ fn column_sql_transaction_create_duplicate_column_preserves_writes() {
         vec![vec![Cell::Int(0)]]
     );
     drop(other);
-    drop(writer);
-    drop(engine);
-    std::fs::remove_dir_all(path).unwrap();
-}
-
-#[test]
-fn column_sql_transaction_create_rejects_lifecycle_changes() {
-    let path = std::env::temp_dir().join(format!("mors-r20-lifecycle-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
-    let mut writer = engine.session();
-    sql(&mut writer, "BEGIN");
-    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
-    for statement in [
-        "CREATE UNIQUE INDEX ix ON t(v)",
-        "CREATE INDEX ix ON t(v)",
-        "ALTER TABLE t ADD COLUMN extra INT",
-        "DROP INDEX ix ON t",
-    ] {
-        assert_eq!(
-            writer.execute(statement, &[], false).unwrap_err().code,
-            1235,
-            "{statement}"
-        );
-        assert!(sql(&mut writer, "SELECT * FROM t").rows.is_empty());
-    }
-    sql(&mut writer, "INSERT INTO t VALUES(1,10)");
-    sql(&mut writer, "COMMIT");
-    let mut reader = engine.session();
-    assert_eq!(
-        sql(&mut reader, "SELECT id,v FROM t").rows,
-        vec![vec![Cell::Int(1), Cell::Int(10)]]
-    );
-    drop(reader);
     drop(writer);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -905,6 +871,68 @@ fn string_key_table_locks_allow_independent_writes() {
 }
 
 #[test]
+fn column_sql_transaction_create_regular_indexes_and_publish() {
+    let path = std::env::temp_dir().join(format!("mors-private-index-{}", std::process::id()));
+    let indexes = "SELECT COUNT(*) FROM information_schema.statistics WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='t' AND INDEX_NAME='ix' AND COLUMN_NAME='v'";
+    let lookup = "SELECT id FROM t WHERE v=10 ORDER BY id";
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        for finish in ["ROLLBACK", "COMMIT"] {
+            sql(&mut writer, "BEGIN");
+            sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+            sql(&mut writer, "INSERT INTO t VALUES(1,10)");
+            sql(&mut writer, "CREATE UNIQUE INDEX ix ON t(v)");
+            assert_eq!(
+                writer
+                    .execute("INSERT INTO t VALUES(2,10)", &[], false)
+                    .unwrap_err()
+                    .code,
+                1062
+            );
+            sql(&mut writer, "DROP INDEX ix ON t");
+            assert_eq!(sql(&mut writer, indexes).rows, vec![vec![Cell::Int(0)]]);
+            sql(&mut writer, "INSERT INTO t VALUES(2,10)");
+            assert_eq!(
+                writer
+                    .execute("CREATE UNIQUE INDEX ix ON t(v)", &[], false)
+                    .unwrap_err()
+                    .code,
+                1062
+            );
+            assert_eq!(sql(&mut writer, indexes).rows, vec![vec![Cell::Int(0)]]);
+            sql(&mut writer, "CREATE INDEX ix ON t(v)");
+            assert_eq!(sql(&mut writer, indexes).rows, vec![vec![Cell::Int(1)]]);
+            assert_eq!(
+                sql(&mut writer, lookup).rows,
+                vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+            );
+            assert_eq!(sql(&mut reader, indexes).rows, vec![vec![Cell::Int(0)]]);
+            sql(&mut writer, finish);
+            if finish == "ROLLBACK" {
+                assert_eq!(sql(&mut reader, indexes).rows, vec![vec![Cell::Int(0)]]);
+                assert_eq!(reader.execute(lookup, &[], false).unwrap_err().code, 1146);
+            }
+        }
+        assert_eq!(sql(&mut reader, indexes).rows, vec![vec![Cell::Int(1)]]);
+        assert_eq!(
+            sql(&mut reader, lookup).rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+        );
+    }
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut reader = engine.session();
+    assert_eq!(sql(&mut reader, indexes).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(
+        sql(&mut reader, lookup).rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    drop((reader, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_transaction_create_vector_index_and_publish() {
     let path = std::env::temp_dir().join(format!("mors-private-ivfflat-{}", std::process::id()));
     let index_count = "SELECT COUNT(*) FROM information_schema.statistics WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='vecs' AND COLUMN_NAME='v' AND LOWER(INDEX_TYPE)='ivfflat'";
@@ -1058,6 +1086,21 @@ fn column_sql_transaction_create_isolation_and_failures() {
 
 #[test]
 fn column_sql_transaction_create_indexed_table_visibility() {
+    fn check_indexes(session: &mut Session) {
+        let rows = sql(session, "SHOW INDEX FROM t").rows;
+        assert_eq!(rows.len(), 3);
+        for (name, seq, column) in [("PRIMARY", 1, "k"), ("ab", 1, "a"), ("ab", 2, "b")] {
+            assert!(
+                rows.iter().any(|row| {
+                    row[2] == Cell::Text(name.into())
+                        && row[3] == Cell::Int(seq)
+                        && row[4] == Cell::Text(column.into())
+                }),
+                "missing {name} part {seq} on {column}: {rows:?}"
+            );
+        }
+    }
+
     let path = std::env::temp_dir().join(format!("mors-txn-create-indexed-{}", std::process::id()));
     let lookup = "SELECT k FROM t WHERE a='one' AND b='two'";
     let expected = vec![vec![Cell::Text("key".into())]];
@@ -1088,7 +1131,7 @@ fn column_sql_transaction_create_indexed_table_visibility() {
                 1062
             );
             assert_eq!(sql(&mut writer, lookup).rows, expected);
-            assert_eq!(sql(&mut writer, "SHOW INDEX FROM t").rows.len(), 3);
+            check_indexes(&mut writer);
             assert_eq!(reader.execute(lookup, &[], false).unwrap_err().code, 1146);
             sql(&mut writer, finish);
             if finish == "ROLLBACK" {
@@ -1096,12 +1139,13 @@ fn column_sql_transaction_create_indexed_table_visibility() {
             }
         }
         assert_eq!(sql(&mut reader, lookup).rows, expected);
+        check_indexes(&mut reader);
     }
     {
         let engine = Engine::open_column_candidate(&path).unwrap();
         let mut reader = engine.session();
         assert_eq!(sql(&mut reader, lookup).rows, expected);
-        assert_eq!(sql(&mut reader, "SHOW INDEX FROM t").rows.len(), 3);
+        check_indexes(&mut reader);
     }
     std::fs::remove_dir_all(path).unwrap();
 }
@@ -1477,6 +1521,7 @@ fn column_sql_transaction_create_survives_process_kill() {
         if std::env::var(ROWS_ENV).unwrap() == "yes" {
             sql(&mut session, "INSERT INTO t VALUES(1,10)");
         }
+        sql(&mut session, "CREATE UNIQUE INDEX ix ON t(v)");
         sql(&mut session, "COMMIT");
         std::fs::write(path.join("ready"), b"committed").unwrap();
         loop {
@@ -1532,6 +1577,16 @@ fn column_sql_transaction_create_survives_process_kill() {
             assert_eq!(column_test_creator_exists(&engine, "t"), after);
             let mut session = engine.session();
             if after {
+                assert_eq!(sql(&mut session, "SHOW INDEX FROM t").rows.len(), 2);
+                if rows {
+                    assert_eq!(
+                        session
+                            .execute("INSERT INTO t VALUES(2,10)", &[], false)
+                            .unwrap_err()
+                            .code,
+                        1062
+                    );
+                }
                 assert_eq!(
                     sql(&mut session, "SELECT id,v FROM t").rows,
                     if rows {

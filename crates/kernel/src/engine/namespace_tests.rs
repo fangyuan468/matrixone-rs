@@ -7,10 +7,9 @@ use std::{
 };
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_NAMESPACE_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_NAMESPACE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let result = engine.create_tenant_namespace(5);
     if std::env::var("MORS_TEST_NAMESPACE_FAIL").is_ok() {
@@ -41,6 +40,7 @@ fn namespace_failure_and_crash_are_atomic() {
             let log = fs::File::create(&log_path).unwrap();
             let mut child = Command::new(&exe)
                 .args([
+                    "--ignored",
                     "--exact",
                     "engine::namespace_tests::fault_child",
                     "--nocapture",

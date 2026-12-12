@@ -475,10 +475,9 @@ mod tests {
     };
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_ACCOUNT_PATH") else {
-            return;
-        };
+        let path = std::env::var("MORS_TEST_ACCOUNT_PATH").expect("missing parent test fixture");
         let engine = Engine::open(Path::new(&path)).unwrap();
         let result = engine.create_internal_account("test", "admin", [7; 20]);
         if std::env::var("MORS_TEST_ACCOUNT_FAIL").is_ok() {
@@ -490,10 +489,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn delete_child() {
-        let Ok(path) = std::env::var("MORS_TEST_ACCOUNT_DELETE_PATH") else {
-            return;
-        };
+        let path =
+            std::env::var("MORS_TEST_ACCOUNT_DELETE_PATH").expect("missing parent test fixture");
         let engine = Engine::open(Path::new(&path)).unwrap();
         let result = engine.session().execute("DROP ACCOUNT test", &[], false);
         if std::env::var("MORS_TEST_ACCOUNT_FAIL").is_ok() {
@@ -554,6 +553,7 @@ mod tests {
                 let log = fs::File::create(&log_path).unwrap();
                 let mut child = Command::new(&exe)
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::accounts::tests::delete_child",
                         "--nocapture",
@@ -636,10 +636,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn validation_child() {
-        let Ok(path) = std::env::var("MORS_TEST_VALIDATION_PATH") else {
-            return;
-        };
+        let path = std::env::var("MORS_TEST_VALIDATION_PATH").expect("missing parent test fixture");
         let result = Engine::open(Path::new(&path));
         if std::env::var("MORS_TEST_ACCOUNT_FAIL").is_ok() {
             assert!(result.is_err());
@@ -667,6 +666,7 @@ mod tests {
                 let log = fs::File::create(&log_path).unwrap();
                 let mut child = Command::new(&exe)
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::accounts::tests::validation_child",
                         "--nocapture",
@@ -745,6 +745,7 @@ mod tests {
                 let log = fs::File::create(&log_path).unwrap();
                 let mut child = Command::new(&exe)
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::accounts::tests::fault_child",
                         "--nocapture",

@@ -12,10 +12,9 @@ fn sql(session: &mut crate::engine::Session, statement: &str) {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_OWNERSHIP_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_OWNERSHIP_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let identity = engine
         .internal_account_user("a", "u", None)
@@ -293,7 +292,12 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 let log_path = path.join("child.log");
                 let log = fs::File::create(&log_path).unwrap();
                 let mut child = Command::new(&exe)
-                    .args(["--exact", "ownership::tests::fault_child", "--nocapture"])
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        "ownership::tests::fault_child",
+                        "--nocapture",
+                    ])
                     .env("MORS_TEST_OWNERSHIP_PATH", &path)
                     .env("MORS_TEST_OWNERSHIP_OBJECT", object)
                     .env(

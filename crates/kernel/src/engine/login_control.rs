@@ -385,10 +385,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn retry_fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_RETRY_PATH") else {
-            return;
-        };
+        let path = std::env::var("MORS_TEST_RETRY_PATH").expect("missing parent test fixture");
         let engine = Engine::open(Path::new(&path)).unwrap();
         assert!(engine.record_auth_attempt(&attempt(&engine)).is_err());
     }
@@ -412,6 +411,7 @@ mod tests {
                 let log = path.join("child.log");
                 let mut child = Command::new(std::env::current_exe().unwrap())
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::login_control::tests::retry_fault_child",
                         "--nocapture",

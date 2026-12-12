@@ -176,7 +176,7 @@ func TestDuplicateKeyErrorThroughMySQL(t *testing.T) {
 	} {
 		_, err := db.Exec(tc.query)
 		var sqlError *driver.MySQLError
-		if !errors.As(err, &sqlError) || sqlError.Number != 1062 || string(sqlError.SQLState[:]) != "23000" || sqlError.Message != tc.message {
+		if !errors.As(err, &sqlError) || sqlError.Number != 1062 || string(sqlError.SQLState[:]) != "HY000" || sqlError.Message != tc.message {
 			t.Fatalf("%s: %v", tc.query, err)
 		}
 	}

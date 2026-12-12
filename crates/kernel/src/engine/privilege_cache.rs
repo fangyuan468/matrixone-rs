@@ -208,10 +208,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn cache_fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_CACHE_PATH") else {
-            return;
-        };
+        let path = std::env::var("MORS_TEST_CACHE_PATH").expect("missing parent test fixture");
         let engine = Engine::open(std::path::Path::new(&path)).unwrap();
         let mut session = engine.session();
         assert!(
@@ -231,6 +230,7 @@ mod tests {
                 let log = path.join("child.log");
                 let mut child = Command::new(std::env::current_exe().unwrap())
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::privilege_cache::tests::cache_fault_child",
                         "--nocapture",

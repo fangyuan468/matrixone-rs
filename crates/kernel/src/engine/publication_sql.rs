@@ -897,10 +897,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_PUBLICATION_PATH") else {
-            return;
-        };
+        let path =
+            std::env::var("MORS_TEST_PUBLICATION_PATH").expect("missing parent test fixture");
         let operation = std::env::var("MORS_TEST_PUBLICATION_OPERATION").unwrap();
         let engine = Engine::open(std::path::Path::new(&path)).unwrap();
         let (mut session, statement) = match operation.as_str() {
@@ -954,6 +954,7 @@ mod tests {
                     let errors = output.try_clone().unwrap();
                     let mut child = Command::new(std::env::current_exe().unwrap())
                         .args([
+                            "--ignored",
                             "--exact",
                             "engine::publication_sql::tests::fault_child",
                             "--nocapture",

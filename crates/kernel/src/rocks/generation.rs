@@ -1031,10 +1031,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn gc_crash_child() -> Result<()> {
-        let Some(path) = std::env::var_os("MORS_GENERATION_GC_DB") else {
-            return Ok(());
-        };
+        let path = std::env::var_os("MORS_GENERATION_GC_DB").expect("missing parent test fixture");
         let db = Database::builder().open(path)?;
         reclaim_unreferenced(&db)
     }
@@ -1075,6 +1074,7 @@ mod tests {
         drop(db);
         let mut child = Command::new(std::env::current_exe()?)
             .args([
+                "--ignored",
                 "--exact",
                 "rocks::generation::tests::gc_crash_child",
                 "--nocapture",
@@ -1115,6 +1115,7 @@ mod tests {
         drop(db);
         let status = Command::new(std::env::current_exe()?)
             .args([
+                "--ignored",
                 "--exact",
                 "rocks::generation::tests::gc_crash_child",
                 "--nocapture",
@@ -1625,11 +1626,11 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn crash_child() -> Result<()> {
         use std::io::Write;
-        let Some(path) = std::env::var_os("MORS_GENERATION_CRASH_DB") else {
-            return Ok(());
-        };
+        let path =
+            std::env::var_os("MORS_GENERATION_CRASH_DB").expect("missing parent test fixture");
         let db = Database::builder().open(path)?;
         let mut generation = crate::storage::begin_empty_generation(&db, "target")?;
         generation.seal(&[
@@ -1672,6 +1673,7 @@ mod tests {
             let mut command = Command::new(std::env::current_exe()?);
             command
                 .args([
+                    "--ignored",
                     "--exact",
                     "rocks::generation::tests::crash_child",
                     "--nocapture",

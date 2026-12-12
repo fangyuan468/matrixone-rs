@@ -15,6 +15,7 @@ fn run_injected(path: &Path, object: &str, stage: &str, mode: &str) {
     let log = fs::File::create(&log_path).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
+            "--ignored",
             "--exact",
             "engine::roles::lifecycle_tests::fault_child",
             "--nocapture",
@@ -134,10 +135,9 @@ fn membership_and_public_upgrade_are_atomic_across_failures_and_crashes() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_ROLE_LIFECYCLE_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_ROLE_LIFECYCLE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let object = std::env::var("MORS_TEST_ROLE_OBJECT");
     if object.as_deref() == Ok("bootstrap_init") {
@@ -2173,6 +2173,7 @@ fn batch_creation_failure_never_persists_only_one_role() {
         drop(Engine::open(&path).unwrap());
         let output = Command::new(&exe)
             .args([
+                "--ignored",
                 "--exact",
                 "engine::roles::lifecycle_tests::fault_child",
                 "--nocapture",
@@ -2253,6 +2254,7 @@ fn deletion_and_permissions_survive_failure_and_crash_atomically() {
                 let log = fs::File::create(&log_path).unwrap();
                 let mut child = Command::new(&exe)
                     .args([
+                        "--ignored",
                         "--exact",
                         "engine::roles::lifecycle_tests::fault_child",
                         "--nocapture",

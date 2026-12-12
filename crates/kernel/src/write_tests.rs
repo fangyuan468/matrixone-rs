@@ -8,10 +8,9 @@ use std::{
 };
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn secondary_index_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_INDEX_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_INDEX_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     match std::env::var("MORS_TEST_INDEX_TRANSACTION").as_deref() {
@@ -168,6 +167,7 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                     let mut command = Command::new(&executable);
                     command
                         .args([
+                            "--ignored",
                             "--exact",
                             "write::tests::secondary_index_fault_child",
                             "--nocapture",
@@ -439,10 +439,10 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn hidden_row_lane_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_HIDDEN_ROW_LANE_PATH") else {
-        return;
-    };
+    let path =
+        std::env::var("MORS_TEST_HIDDEN_ROW_LANE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     let statement = match std::env::var("MORS_TEST_HIDDEN_ROW_LANE_OPERATION")
@@ -492,6 +492,7 @@ fn hidden_row_lanes_and_indexes_recover_atomically_after_fault_or_kill() {
                 let mut command = Command::new(&executable);
                 command
                     .args([
+                        "--ignored",
                         "--exact",
                         "write::tests::hidden_row_lane_fault_child",
                         "--nocapture",
@@ -586,10 +587,10 @@ fn hidden_row_lanes_and_indexes_recover_atomically_after_fault_or_kill() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn uint64_sequence_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_UINT64_SEQUENCE_PATH") else {
-        return;
-    };
+    let path =
+        std::env::var("MORS_TEST_UINT64_SEQUENCE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     assert!(
@@ -628,6 +629,7 @@ fn uint64_sequence_exhaustion_survives_fault_and_kill() {
             let log_path = path.join("child.log");
             let mut child = Command::new(&executable)
                 .args([
+                    "--ignored",
                     "--exact",
                     "write::tests::uint64_sequence_fault_child",
                     "--nocapture",
@@ -691,10 +693,9 @@ fn uint64_sequence_exhaustion_survives_fault_and_kill() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn truncate_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_TRUNCATE_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_TRUNCATE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     if std::env::var_os("MORS_TEST_TRUNCATE_TRANSACTION").is_some() {
@@ -749,6 +750,7 @@ fn truncate_sequence_and_rows_recover_together_after_fault_or_kill() {
                 let mut command = Command::new(&executable);
                 command
                     .args([
+                        "--ignored",
                         "--exact",
                         "write::tests::truncate_fault_child",
                         "--nocapture",
@@ -830,10 +832,9 @@ fn truncate_sequence_and_rows_recover_together_after_fault_or_kill() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn alter_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_ALTER_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_ALTER_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     if std::env::var("MORS_TEST_ALTER_KIND").as_deref() == Ok("timestamp") {
@@ -944,7 +945,12 @@ fn alter_recovery(kinds: &[&str]) {
                     let log = fs::File::create(&log_path).unwrap();
                     let mut command = Command::new(&executable);
                     command
-                        .args(["--exact", "write::tests::alter_fault_child", "--nocapture"])
+                        .args([
+                            "--ignored",
+                            "--exact",
+                            "write::tests::alter_fault_child",
+                            "--nocapture",
+                        ])
                         .env("MORS_TEST_ALTER_PATH", &path)
                         .env(
                             if mode == "fail" {
@@ -1178,10 +1184,9 @@ fn alter_recovery(kinds: &[&str]) {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn alter_reshape_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_RESHAPE_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_RESHAPE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     match std::env::var("MORS_TEST_RESHAPE_TRANSACTION").as_deref() {
@@ -1287,6 +1292,7 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                     let mut command = Command::new(&executable);
                     command
                         .args([
+                            "--ignored",
                             "--exact",
                             "write::tests::alter_reshape_fault_child",
                             "--nocapture",
@@ -1443,10 +1449,10 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn ivfflat_layout_upgrade_child() {
-    let Some(path) = std::env::var_os("MORS_TEST_IVFFLAT_UPGRADE_PATH") else {
-        return;
-    };
+    let path =
+        std::env::var_os("MORS_TEST_IVFFLAT_UPGRADE_PATH").expect("missing parent test fixture");
     let engine = crate::engine::Engine::open(std::path::Path::new(&path));
     if std::env::var_os("MORS_TEST_OWNERSHIP_FAIL").is_some() {
         assert!(
@@ -1523,6 +1529,7 @@ fn ivfflat_layout_upgrade_is_atomic_at_failure_and_process_death() {
         let log = path.join("child.log");
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
+                "--ignored",
                 "--exact",
                 "write::tests::ivfflat_layout_upgrade_child",
                 "--nocapture",
@@ -1603,10 +1610,9 @@ fn ivfflat_layout_upgrade_is_atomic_at_failure_and_process_death() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn ivfflat_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_IVFFLAT_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_IVFFLAT_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     let statement = match std::env::var("MORS_TEST_IVFFLAT_OPERATION")
@@ -1683,6 +1689,7 @@ fn ivfflat_recovers_entries_centroids_and_catalog_after_faults() {
                 let mut command = Command::new(&executable);
                 command
                     .args([
+                        "--ignored",
                         "--exact",
                         "write::tests::ivfflat_fault_child",
                         "--nocapture",
@@ -1837,10 +1844,9 @@ fn ivfflat_recovers_entries_centroids_and_catalog_after_faults() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn clone_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_CLONE_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_CLONE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     if std::env::var_os("MORS_TEST_CLONE_TRANSACTION").is_some() {
@@ -1896,7 +1902,12 @@ fn clone_rows_and_indexes_recover_atomically_after_fault_or_kill() {
             let log_path = path.join("child.log");
             let mut command = Command::new(&executable);
             command
-                .args(["--exact", "write::tests::clone_fault_child", "--nocapture"])
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "write::tests::clone_fault_child",
+                    "--nocapture",
+                ])
                 .env("MORS_TEST_CLONE_PATH", &path)
                 .env(
                     if mode == "fail" {
@@ -2109,10 +2120,9 @@ fn write_path_sampling_profile() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn fulltext_posting_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_FULLTEXT_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_FULLTEXT_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     let json_value = std::env::var_os("MORS_TEST_FULLTEXT_JSON_VALUE").is_some();
@@ -2206,6 +2216,7 @@ fn fulltext_posting_fault_cases(json_value: bool) {
                 }
                 let mut child = command
                     .args([
+                        "--ignored",
                         "--exact",
                         "write::tests::fulltext_posting_fault_child",
                         "--nocapture",
@@ -2396,10 +2407,9 @@ fn fulltext_candidate_reads_committed_backend_postings() {
 }
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn branch_merge_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_BRANCH_MERGE_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_BRANCH_MERGE_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     let error = session
@@ -2445,6 +2455,7 @@ fn branch_merge_atomic_after_fault_and_process_kill() {
             let log = path.join("child.log");
             let mut child = Command::new(&executable)
                 .args([
+                    "--ignored",
                     "--exact",
                     "write::tests::branch_merge_fault_child",
                     "--nocapture",

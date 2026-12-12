@@ -155,7 +155,7 @@ fn insert_select_integer_key_dedup_preserves_prior_write() {
                 false,
             )
             .unwrap_err();
-        assert_eq!((error.code, error.state), (1062, "23000"));
+        assert_eq!((error.code, error.state), (1062, "HY000"));
         assert!(error.message.contains("18446744073709551615"));
         assert_eq!(
             sql(&mut writer, "SELECT v FROM target_ids ORDER BY id").rows,

@@ -53,6 +53,8 @@ make check
 
 依次检查代码清单和 Python 测试、Rust 格式和 clippy（警告作为错误）、带 `restore-crash-test` 的 bridge 编译、workspace 测试、普通 release 构建、Go 客户端/原生/进程恢复测试（含 `-race`）、`go vet` 和 `mors version`。检查日志中定向测试名、运行条数与 skip；过滤器命中零条时补选正确目标。Go 链接依赖 Rust 静态库，保留 Makefile 的库与头文件摘要绑定，避免旧缓存造成假通过。
 
+**核对测试的依据。** 计数以父测试和独立用例为准。用 libtest 的 --list --ignored 区分子进程夹具、手工正确性测试和性能采样。故障注入入口依赖父进程准备的临时目录，应运行父测试。不可把全部 ignored 直接当作可单独运行的测试集。SQL 兼容用例要在固定 MO 上先确认返回值、错误码、SQLSTATE 和失败后的事务状态，再在 Rust 上运行同一驱动。示例见[事务 DDL 对照](../compatibility/results/2026-12-12-moi-vector-transaction/test-quality.md)。
+
 涉及 RESTORE 时另运行：
 
 ```bash

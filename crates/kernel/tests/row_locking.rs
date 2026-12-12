@@ -1138,7 +1138,7 @@ fn hidden_row_filter_locks_only_matches_and_update_keeps_unique_index() {
     let error = b
         .execute("UPDATE t SET k=k+60 WHERE k=60", &[], false)
         .unwrap_err();
-    assert_eq!((error.code, error.state), (1062, "23000"));
+    assert_eq!((error.code, error.state), (1062, "HY000"));
     assert_eq!(
         b.execute("UPDATE t SET v='picked' WHERE k=50", &[], false)
             .unwrap_err()

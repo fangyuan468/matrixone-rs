@@ -9,10 +9,9 @@ use std::{
 };
 
 #[test]
+#[ignore = "subprocess fixture for the parent fault-injection test"]
 fn foreign_key_fault_child() {
-    let Ok(path) = std::env::var("MORS_TEST_FOREIGN_KEY_PATH") else {
-        return;
-    };
+    let path = std::env::var("MORS_TEST_FOREIGN_KEY_PATH").expect("missing parent test fixture");
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
     if std::env::var_os("MORS_TEST_FOREIGN_KEY_TRANSACTION").is_some() {
@@ -66,6 +65,7 @@ fn foreign_key_cascades_recover_atomically_after_fault_or_kill() {
                     let mut command = Command::new(&executable);
                     command
                         .args([
+                            "--ignored",
                             "--exact",
                             "write::foreign_key_tests::foreign_key_fault_child",
                             "--nocapture",

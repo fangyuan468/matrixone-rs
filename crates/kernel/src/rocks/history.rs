@@ -2381,10 +2381,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn upgrade_fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_PITR_UPGRADE_PATH") else {
-            return;
-        };
+        let path =
+            std::env::var("MORS_TEST_PITR_UPGRADE_PATH").expect("missing parent test fixture");
         let error = Engine::open(std::path::Path::new(&path))
             .err()
             .expect("upgrade must fail");
@@ -2392,10 +2392,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn upgrade_catalog_fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_PITR_UPGRADE_PATH") else {
-            return;
-        };
+        let path =
+            std::env::var("MORS_TEST_PITR_UPGRADE_PATH").expect("missing parent test fixture");
         let engine = Engine::open(std::path::Path::new(&path)).unwrap();
         let mut session = engine.session();
         let error = session
@@ -2450,6 +2450,7 @@ mod tests {
                 let log = root.join("child.log");
                 let mut child = Command::new(std::env::current_exe()?)
                     .args([
+                        "--ignored",
                         "--exact",
                         "rocks::history::tests::upgrade_fault_child",
                         "--nocapture",
@@ -2547,6 +2548,7 @@ mod tests {
                         let log = root.join(format!("catalog-{catalog_mode}.log"));
                         let mut child = Command::new(std::env::current_exe()?)
                             .args([
+                                "--ignored",
                                 "--exact",
                                 "rocks::history::tests::upgrade_catalog_fault_child",
                                 "--nocapture",
@@ -3023,10 +3025,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture for the parent fault-injection test"]
     fn history_fault_child() {
-        let Ok(path) = std::env::var("MORS_TEST_PITR_PATH") else {
-            return;
-        };
+        let path = std::env::var("MORS_TEST_PITR_PATH").expect("missing parent test fixture");
         let engine = Engine::open(std::path::Path::new(&path)).unwrap();
         let mut session = engine.session();
         let error = session
@@ -3082,6 +3083,7 @@ mod tests {
             };
             let mut child = Command::new(std::env::current_exe()?)
                 .args([
+                    "--ignored",
                     "--exact",
                     "rocks::history::tests::history_fault_child",
                     "--nocapture",

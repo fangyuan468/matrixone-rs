@@ -180,7 +180,7 @@ fn transactions_vectors_statement_atomicity_and_restart() {
         )
         .unwrap_err();
     assert_eq!(duplicate.code, 1062);
-    assert_eq!(duplicate.state, "23000");
+    assert_eq!(duplicate.state, "HY000");
     assert_eq!(duplicate.message, "Duplicate entry '2' for key 'id'");
     assert!(
         sql(&mut a, "SELECT id FROM items WHERE id=4")
@@ -226,7 +226,7 @@ fn duplicate_primary_keys_report_value_and_preserve_statement_atomicity() {
         ),
     ] {
         let error = s.execute(statement, &[], false).unwrap_err();
-        assert_eq!((error.code, error.state), (1062, "23000"));
+        assert_eq!((error.code, error.state), (1062, "HY000"));
         assert_eq!(
             error.message,
             format!("Duplicate entry '{value}' for key 'k'")

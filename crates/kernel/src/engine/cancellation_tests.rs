@@ -92,7 +92,7 @@ fn compact_insert_select_preserves_error_order_and_statement_rollback() {
             false,
         )
         .unwrap_err();
-    assert_eq!((duplicate.code, duplicate.state), (1062, "23000"));
+    assert_eq!((duplicate.code, duplicate.state), (1062, "HY000"));
     assert!(duplicate.message.contains("18446744073709551615"));
     let repeated = writer
         .execute(
@@ -101,7 +101,7 @@ fn compact_insert_select_preserves_error_order_and_statement_rollback() {
             false,
         )
         .unwrap_err();
-    assert_eq!((repeated.code, repeated.state), (1062, "23000"));
+    assert_eq!((repeated.code, repeated.state), (1062, "HY000"));
     let insert = "INSERT INTO t (s,id) SELECT 'new', result FROM generate_series(1,1100) g";
     crate::write::CANCEL_AFTER_ROWS.with(|armed| armed.set(true));
     let cancelled = writer.execute(insert, &[], false).unwrap_err();
