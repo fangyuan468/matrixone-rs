@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-12 — 并发性能与客户端契约的实测记录
+
+- Changed：汇入[混合读写实测](docs/plan/mixed-workload-optimization.md)和[文本多语句的参考契约](docs/adr/0190-mysql-text-multi-statements.md)。前者记录共享回放候选在满载时点查吞吐的退化，后者记录固定 MO 与普通服务的协议差异。
+- Validation：核对两组报告的制品范围、预期与实际结果。文档描述历史候选，产品验收沿用各自的证据。
+
 ### 2026-12-11 — JSON 构造字段和角色语句末尾注释
 
 - Fixed：`JSON_ARRAY` 和 `JSON_OBJECT` 的 MySQL 结果字段使用二进制字符集编号 63，保留 JSON 类型、最大字段宽度和原有值。

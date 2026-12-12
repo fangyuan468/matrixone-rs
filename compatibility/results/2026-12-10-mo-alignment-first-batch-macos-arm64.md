@@ -241,6 +241,14 @@
 
 最终候选的 `make restore-wire-crash` 通过表、库、账号与集群四种范围的 16 项 SQL 服务进程强杀测试（`final-restore-wire-crash.exit=0`）。普通构建恢复后，二进制与原生库再次匹配冻结摘要（`final-restore-ordinary-build.exit=0`）。
 
+### MySQL 文本多语句参考契约
+
+`reference-probe/text-multi-fixture.OTu5Q4Jb` 使用 MySQL C 客户端 9.7.1，对比固定 MO 与断连冻结候选。MO 广告 `CLIENT_MULTI_STATEMENTS`；请求位为 0 或 1 的客户端均能读取两份结果，`COM_SET_OPTION` 选项 0、1 之后均保持该行为。字符串和块注释内的分号保留；只有中间结果带 `SERVER_MORE_RESULTS_EXISTS`。这一结果与 `mysql_cmd_executor.go` 的文本查询分支整包解析并循环逐句执行一致，该分支不读取多语句选项位。
+
+合成临时表验证：后句语法非法时首句 INSERT 没有执行，读回 0 行；后句运行失败时可读取首句受影响行数，读回仅有 20，随后 INSERT 没有执行；同一请求的 `BEGIN; INSERT; ROLLBACK; SELECT` 正确切换事务状态且读回 0 行。带合法多语句的二进制 PREPARE 在 MO 返回 20105/HY000。冻结 mors 在两种握手下对有效文本批次和预处理批次都返回 1235/0A000；语法错误的 1064/HY000 及无前序写入保持。
+
+固定 MO 的 `mo.tsv` SHA-256 `a41089d30870859910c6b84d8c6907395a9bfa3fcb0fb23908c0f45843180554`，mors 的 `mors-red.tsv` SHA-256 `e60c3f34ed31acfce1c707a10fefa70ccc776039e486137be8b48491a1e0aa26`。首轮探针对不存在的表预期 1146，实际运行诊断为 1064；原退出值保留，独立复核 `mo-assertions.exit=0`，按线上结果保留诊断差异。当前记录为参考契约及修前证据。
+
 ### 无显式主键 DELETE 的独立对照
 
 `reference-probe/hidden-delete-isolated.eZrSAiiL` 用真实 MySQL 三连接复现原版第 503 行的锁等待：固定 MO 在字符谓词命中一行的锁定读期间，允许对不相交整数值的显式事务及自提交 DELETE，两个相同值的行都删除；显式事务内可读到删除结果，第三连接仍见原行，回滚后恢复两行。带唯一索引表上的不相交自提交 DELETE 同样先于放锁完成。冻结 `d426e9f4…` 的三项 DELETE 均等到放锁；字符 `IN` 命中同行的 DELETE 在两端均等待。`mo.tsv`、`mors.tsv` SHA-256 为 `c7dfd416eb5a8346ead68269aa6dc7c7dd591fa20be8d898d4eda63e41ae6310`、`eb4fd59e8cfde59c3cd6e29093375a33f46d7ee7de2f2be8f8535abf30f761e2`。该对照轮尚未更改无主键 DELETE 事务路由。
