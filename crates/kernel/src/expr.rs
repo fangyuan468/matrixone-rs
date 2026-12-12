@@ -2856,7 +2856,16 @@ fn eval_uncached(
                 };
                 crate::time::cast(value, crate::time::precision(*scale)?)
             } else {
-                crate::vector::cast(recurse(expr)?, &vector_kind(data_type)?)
+                let target = vector_kind(data_type)?;
+                let value = recurse(expr)?;
+                if let Cell::Binary(bytes) = &value
+                    && let Expr::Identifier(_) | Expr::CompoundIdentifier(_) =
+                        crate::bind::unparenthesized(expr)
+                    && crate::bind::validate_expr_in(expr, schema, context)? == Kind::Blob
+                {
+                    return crate::vector::from_blob(bytes, &target);
+                }
+                crate::vector::cast(value, &target)
             }
         }
         Expr::IsNull(e) | Expr::IsUnknown(e) => Ok(Cell::Int(i64::from(recurse(e)? == Cell::Null))),

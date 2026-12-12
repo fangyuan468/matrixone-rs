@@ -185,3 +185,58 @@ fn malformed_literals_and_dimension_errors_do_not_modify_rows() {
         ]
     );
 }
+
+#[test]
+fn binary_vector_insert_select_and_failed_batch() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE source_vectors(id INT PRIMARY KEY, b BLOB)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO source_vectors VALUES(1,UNHEX('0000803f000000c0'))",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE embeddings(id INT PRIMARY KEY, v VECF32(2), w VECF64(2))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO embeddings(id,v) SELECT id,b FROM source_vectors",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO embeddings VALUES(2,CAST(UNHEX('') AS BLOB),UNHEX('000000000000f03f00000000000000c0'))",
+    );
+    let error = session.execute("INSERT INTO embeddings(id,v) VALUES (3,UNHEX('0000803f000000c0')),(4,UNHEX('0000803f'))", &[], false).unwrap_err();
+    assert_eq!(error.code, 20301);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,HEX(v),HEX(w) FROM embeddings ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Text("0000803f000000c0".into()),
+                Cell::Null
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Null,
+                Cell::Text("000000000000f03f00000000000000c0".into())
+            ],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT CAST(b AS VECF32(2)) FROM source_vectors"
+        )
+        .rows,
+        vec![vec![Cell::Vector(vec![1., -2.])]]
+    );
+}

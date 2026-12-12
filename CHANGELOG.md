@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-12 — BLOB 与向量列的赋值、CAST 及 HEX
+
+- Fixed：按目标元素宽度解码 INSERT 中的 BLOB，类型化向量的 HEX 返回小写小端字节。
+- Validation：5 项 Rust 测试、真实双连接和强杀重开读回通过。20 份官方用例共新增 8 个匹配，原匹配全部复现。完整范围见[实测记录](compatibility/results/2026-12-12-vector-blob.md)。
+
 ### 2026-12-12 — 分布式提交时间线的前置设计
 
 - Changed：纳入 [ADR 0184](docs/adr/0184-distributed-readiness-prerequisites.md) 中的设计与原型实测。旧目录兼容性和混合负载尾延迟仍是 P1 重新实施的前提。

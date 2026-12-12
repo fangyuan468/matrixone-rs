@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**向量的二进制写入和读回。** 固定 MO `f964de9b` 与普通服务 `bea7daba…` 在两连接预处理 INSERT、事务回滚与提交、维数错 20301/HY000、BLOB 列转换、类型化 HEX、过滤后精确 Top-3 上一致。候选进程强杀重开后六行 f32/f64 字节逐位一致。原版 20 份 array/vector 文件逐语句重放的结果见[证据](../compatibility/results/2026-12-12-vector-blob.md)。常量 CAST 错误、维度上限、XC 距离和 HNSW 仍有差异。
+
 **MySQL 客户端选项命令。** `COM_SET_OPTION` 的成功响应与连接标志变更已验证：选项 1 清除多语句标志，其他请求保留原值。MySQL C 客户端在两种握手请求下均可执行选项命令并继续查询。文本多语句、预处理多语句错误码和 OK 包扩展字段仍有差异。见 [ADR 0185](adr/0185-mysql-set-option.md) 和[冻结证据](../compatibility/results/2026-12-10-mo-alignment-first-batch-macos-arm64.md#com_set_option-命令)。
 
 **全能力对齐第一批（2026-12-10）。** 固定 MO 的目录两份原文件 34/34；测试器复用内置库清单，显式 DROP 系统库仍返回 20101/HY000。`MIN(NULL)`、`MAX(NULL)` 的结果为 NULL、类型为无符号 `TINYINT`；真实客户端核对长度、标度和 `UNSIGNED`/`NUM`，`BINARY` 标志仍有差异。多表 DELETE 的原文件 89 匹配、2 官方忽略；已覆盖目标归属、逐表权限、非递归 CTE、外连接、回滚及外键级联。单目标无 `WHERE` 的默认 truncate 优化、外键拒绝诊断、大批量 INSERT 耗时和完整会话契约仍有缺口。列存自动提交的逐行发布准备已加入取消检查，已进入原生持久提交后的结果遵循现有提交分类。证据与逐项状态见[缺口账本](full-capability-gaps.md#2026-12-10-全能力对齐第一批)。

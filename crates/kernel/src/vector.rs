@@ -182,6 +182,61 @@ pub(crate) fn cast(cell: Cell, kind: &Kind) -> Result<Cell> {
     })
 }
 
+pub(crate) fn to_bytes(value: Cell) -> Option<Vec<u8>> {
+    match value {
+        Cell::Vector(v) => Some(v.into_iter().flat_map(f32::to_le_bytes).collect()),
+        Cell::Vector64(v) => Some(v.into_iter().flat_map(f64::to_le_bytes).collect()),
+        _ => None,
+    }
+}
+
+// Implicit BLOB conversion uses packed little-endian IEEE elements. SQL text
+// literals follow the vector parser even when their bytes look like floats.
+pub(crate) fn from_blob(bytes: &[u8], kind: &Kind) -> Result<Cell> {
+    if bytes.is_empty() {
+        return Ok(Cell::Null);
+    }
+    let (dimension, width) = match kind {
+        Kind::Vector(n) => (*n, 4),
+        Kind::Vector64(n) => (*n, 8),
+        _ => return Err(invalid("expected a vector type")),
+    };
+    let actual = bytes.len() / width;
+    if actual != dimension {
+        return Err(dimension_error(dimension, actual));
+    }
+    if !bytes.len().is_multiple_of(width) {
+        return Err(invalid("incomplete binary vector element"));
+    }
+    match kind {
+        Kind::Vector(_) => {
+            let values: Vec<_> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(f32::from_le_bytes)
+                .collect();
+            if values.iter().all(|v| v.is_finite()) {
+                return Ok(Cell::Vector(values));
+            }
+        }
+        _ => {
+            let values: Vec<_> = bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .copied()
+                .map(f64::from_le_bytes)
+                .collect();
+            if values.iter().all(|v| v.is_finite()) {
+                return Ok(Cell::Vector64(values));
+            }
+        }
+    }
+    Err(invalid("non-finite binary vector element"))
+}
+
 pub(crate) fn dimensions(cell: Cell) -> Result<i64> {
     let wide = matches!(cell, Cell::Vector64(_));
     Ok(decode(cell, wide)?.len() as i64)

@@ -596,7 +596,11 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         ));
     }
     if name == "hex" {
-        if kinds[0].is_number() || kinds[0].is_text() || kinds[0].is_binary() {
+        if kinds[0].is_number()
+            || kinds[0].is_text()
+            || kinds[0].is_binary()
+            || matches!(kinds[0], Kind::Vector(_) | Kind::Vector64(_))
+        {
             return Ok(Kind::Varchar(65535));
         }
         return Err(Error::unsupported(
@@ -786,7 +790,7 @@ fn digest(name: &str, value: &[u8], bits: i64) -> Result<Cell> {
     Ok(Cell::Text(result))
 }
 
-fn hex_bytes(value: &[u8]) -> Result<Cell> {
+fn hex_bytes(value: &[u8], lowercase: bool) -> Result<Cell> {
     use std::fmt::Write;
     let length = value
         .len()
@@ -795,7 +799,12 @@ fn hex_bytes(value: &[u8]) -> Result<Cell> {
         .ok_or_else(|| Error::resource("HEX result exceeds 4 MiB"))?;
     let mut result = String::with_capacity(length);
     for byte in value {
-        write!(&mut result, "{byte:02X}").expect("writing to String cannot fail");
+        if lowercase {
+            write!(&mut result, "{byte:02x}")
+        } else {
+            write!(&mut result, "{byte:02X}")
+        }
+        .expect("writing to String cannot fail");
     }
     Ok(Cell::Text(result))
 }
@@ -2016,8 +2025,12 @@ where
         let label = if name == "oct" { "OCT" } else { "HEX" };
         if name == "hex" {
             match &value {
-                Cell::Text(value) => return hex_bytes(value.as_bytes()),
-                Cell::Binary(value) => return hex_bytes(value),
+                Cell::Text(value) => return hex_bytes(value.as_bytes(), false),
+                Cell::Binary(value) => return hex_bytes(value, false),
+                Cell::Vector(_) | Cell::Vector64(_) => {
+                    let bytes = crate::vector::to_bytes(value).expect("vector cell");
+                    return hex_bytes(&bytes, true);
+                }
                 _ => {}
             }
         }

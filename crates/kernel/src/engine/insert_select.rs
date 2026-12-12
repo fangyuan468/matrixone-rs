@@ -359,6 +359,11 @@ pub(super) fn materialize(
                 *value = number.clone();
             } else if let Some(text) = &literal_text[index] {
                 *value = text.clone();
+            } else if source.kind == Kind::Blob
+                && matches!(target, Kind::Vector(_) | Kind::Vector64(_))
+                && let Cell::Binary(bytes) = value
+            {
+                *value = crate::vector::from_blob(bytes, target)?;
             } else if target.is_binary() || target.is_text() {
                 *value = crate::string_cast::convert_assignment(
                     std::mem::replace(value, Cell::Null),

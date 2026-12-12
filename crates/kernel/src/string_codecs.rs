@@ -115,14 +115,6 @@ fn internal(message: &str) -> Error {
     Error::new(20101, "HY000", format!("internal error: {message}"))
 }
 
-fn vector_bytes(value: Cell) -> Option<Vec<u8>> {
-    match value {
-        Cell::Vector(v) => Some(v.into_iter().flat_map(f32::to_le_bytes).collect()),
-        Cell::Vector64(v) => Some(v.into_iter().flat_map(f64::to_le_bytes).collect()),
-        _ => None,
-    }
-}
-
 fn encode(out: &mut Vec<u8>, value: Cell, kind: &Kind, context: EvalContext<'_>) -> Result<()> {
     if value == Cell::Null {
         out.push(0);
@@ -132,7 +124,7 @@ fn encode(out: &mut Vec<u8>, value: Cell, kind: &Kind, context: EvalContext<'_>)
         tag(kind).ok_or_else(|| Error::unsupported("SERIAL input type is not implemented"))?;
     if code == 0x46 {
         let data = if matches!(value, Cell::Vector(_) | Cell::Vector64(_)) {
-            vector_bytes(value).unwrap()
+            crate::vector::to_bytes(value).unwrap()
         } else {
             crate::string_functions::expansion_bytes(value, kind, context.time_zone)?
                 .ok_or_else(|| internal("invalid serial value"))?
@@ -357,7 +349,7 @@ where
             return Ok(Cell::Null);
         }
         let data = if matches!(value, Cell::Vector(_) | Cell::Vector64(_)) {
-            vector_bytes(value).unwrap()
+            crate::vector::to_bytes(value).unwrap()
         } else {
             crate::string_functions::expansion_bytes(value, &kinds[0], context.time_zone)?.unwrap()
         };

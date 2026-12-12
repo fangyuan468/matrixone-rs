@@ -487,7 +487,15 @@ fn assignment(
     {
         return Ok(Cell::Decimal(value));
     }
-    eval(expr, schema, row, context)
+    let value = eval(expr, schema, row, context)?;
+    if schema.is_none()
+        && matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
+        && let Cell::Binary(bytes) = &value
+        && crate::bind::validate_expr_in(expr, schema, context)? == Kind::Blob
+    {
+        return crate::vector::from_blob(bytes, &field.kind);
+    }
+    Ok(value)
 }
 
 // Index-lock admission uses precisely the same conversion as the DML owner.
