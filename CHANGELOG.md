@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-12 — 分布式提交时间线的前置设计
+
+- Changed：纳入 [ADR 0184](docs/adr/0184-distributed-readiness-prerequisites.md) 中的设计与原型实测。旧目录兼容性和混合负载尾延迟仍是 P1 重新实施的前提。
+- Validation：核对原型的格式准入、重开及性能预检结论。本次交付仅更新设计记录。
+
 ### 2026-12-12 — 并发性能与客户端契约的实测记录
 
 - Changed：汇入[混合读写实测](docs/plan/mixed-workload-optimization.md)和[文本多语句的参考契约](docs/adr/0190-mysql-text-multi-statements.md)。前者记录共享回放候选在满载时点查吞吐的退化，后者记录固定 MO 与普通服务的协议差异。
