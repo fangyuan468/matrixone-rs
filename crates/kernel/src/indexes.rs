@@ -154,14 +154,14 @@ fn entry(
 }
 
 pub(crate) fn find_unique(
-    tx: &WriteTransaction,
+    entries: &impl ReadableTable<&'static str, u8>,
+    format_version: u64,
     table: &str,
     key: &UniqueKey,
 ) -> Result<Vec<String>> {
-    if version(tx)? < VERSION {
+    if format_version < VERSION {
         return Err(storage("index definition predates its storage format"));
     }
-    let entries = tx.open_table(ENTRIES).map_err(storage)?;
     let end = format!("{}\x7f", key.prefix);
     let mut rows = Vec::new();
     for found in entries

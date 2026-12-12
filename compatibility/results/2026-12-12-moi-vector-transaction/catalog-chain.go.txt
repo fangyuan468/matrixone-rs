@@ -1,0 +1,167 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	}
+
+	run(a, `CREATE TABLE IF NOT EXISTS catalog (
+    catalog_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    catalog_name VARCHAR(255) NOT NULL,
+    comment TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by VARCHAR(255) NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    updated_by VARCHAR(255) NOT NULL,
+    UNIQUE INDEX idx_catalog_name (catalog_name)
+)`)
+	run(a, `CREATE TABLE IF NOT EXISTS catalog_database (
+    database_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    native_database_id BIGINT UNSIGNED DEFAULT NULL,
+    catalog_id BIGINT NOT NULL,
+    database_name VARCHAR(255) NOT NULL,
+    comment TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by VARCHAR(255) NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    updated_by VARCHAR(255) NOT NULL,
+    source VARCHAR(32) DEFAULT 'matrixone',
+    config_id BIGINT DEFAULT 0,
+    UNIQUE INDEX idx_catalog_database_unique (catalog_id, database_name),
+    INDEX idx_catalog_id (catalog_id),
+    INDEX idx_config_id (config_id)
+)`)
+	run(a, "INSERT INTO catalog(catalog_id,catalog_name,created_by,updated_by) VALUES(1,'demo','u','u')")
+	run(a, "CREATE TABLE models(id BIGINT AUTO_INCREMENT PRIMARY KEY,k VARCHAR(32) UNIQUE,stamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)")
+	run(a, `CREATE TABLE IF NOT EXISTS system_resource_display_mapping (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键',
+    resource_type VARCHAR(64) NOT NULL COMMENT '系统资源类型',
+    resource_id VARCHAR(128) NOT NULL COMMENT '资源稳定 ID',
+    field VARCHAR(64) NOT NULL COMMENT '展示字段',
+    display_owner VARCHAR(64) NOT NULL COMMENT '展示文案 owner',
+    display_key VARCHAR(255) NOT NULL COMMENT '稳定展示文案 key',
+    default_text TEXT NULL COMMENT 'source locale 默认展示文案',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    UNIQUE INDEX uk_system_resource_display (resource_type, resource_id, field),
+    INDEX idx_system_resource_display_key (display_owner, display_key)
+) COMMENT='系统内置资源展示文案映射表'`)
+	for _, c := range []*sql.Conn{a, b} {
+		run(c, "SET enable_remap_hint=1")
+	}
+	other := base + "_new"
+	defer run(b, "DROP DATABASE IF EXISTS "+other)
+	tx, e := a.BeginTx(ctx, nil)
+	must(e)
+	_, e = tx.ExecContext(ctx, "INSERT INTO models(k) VALUES('hold')")
+	must(e)
+	held := true
+	step := func(s string, f func()) {
+		done := make(chan bool, 1)
+		go func() { f(); done <- true }()
+		select {
+		case <-done:
+		case <-time.After(1500 * time.Millisecond):
+			if held {
+				must(tx.Rollback())
+				held = false
+			}
+			<-done
+		}
+		fmt.Printf("step=%s finished_while_held=%t\n", s, held)
+	}
+	step("create", func() { run(b, "CREATE DATABASE "+other) })
+	var expected, actual uint64
+	lookup := "SELECT dat_id FROM mo_catalog.mo_database WHERE account_id=current_account_id() AND datname=?"
+	step("read", func() {
+		must(b.QueryRowContext(ctx, lookup, other).Scan(&expected))
+		if expected == 0 {
+			panic("missing ID")
+		}
+	})
+	bx, e := b.BeginTx(ctx, nil)
+	must(e)
+	rows := func(q string, n int) {
+		r, e := bx.QueryContext(ctx, q)
+		must(e)
+		defer r.Close()
+		count := 0
+		for r.Next() {
+			count++
+		}
+		must(r.Err())
+		if count != n {
+			panic("row count mismatch")
+		}
+	}
+	step("parents", func() {
+		rows("SELECT catalog_id FROM catalog ORDER BY catalog_id", 1)
+		rows("SELECT catalog_id FROM catalog WHERE catalog_id=1 FOR UPDATE", 1)
+	})
+	step("projection", func() {
+		rows("SELECT * FROM catalog_database WHERE database_name='"+other+"' ORDER BY database_id FOR UPDATE", 0)
+	})
+	step("parent", func() { rows("SELECT * FROM catalog WHERE catalog_id=1 LIMIT 1 FOR UPDATE", 1) })
+	step("id", func() {
+		must(bx.QueryRowContext(ctx, lookup+" FOR UPDATE", other).Scan(&actual))
+		if actual != expected {
+			panic("changed ID")
+		}
+	})
+	step("sync", func() {
+		_, e := bx.ExecContext(ctx, "INSERT INTO catalog_database(native_database_id,catalog_id,database_name,created_by,updated_by) VALUES(?,1,?,'u','u')", actual, other)
+		must(e)
+	})
+	step("mapping", func() {
+		_, e := bx.ExecContext(ctx, "INSERT INTO system_resource_display_mapping(resource_type,resource_id,field,display_owner,display_key,default_text) VALUES('database','1','name','backend','literal','db') ON DUPLICATE KEY UPDATE display_owner=VALUES(display_owner),display_key=VALUES(display_key),default_text=VALUES(default_text),updated_at=VALUES(updated_at)")
+		must(e)
+	})
+	step("commit", func() { must(bx.Commit()) })
+	if held {
+		must(tx.Rollback())
+	}
+	var stored uint64
+	must(b.QueryRowContext(ctx, "SELECT native_database_id FROM catalog_database WHERE database_name=?", other).Scan(&stored))
+	if stored != expected {
+		panic("persisted ID mismatch")
+	}
+	fmt.Println("verified=true")
+}

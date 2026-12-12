@@ -1,0 +1,8 @@
+debug catalog-id locking=false finished_while_held=true before_release_ms=11 valid=true
+debug catalog-id locking=true finished_while_held=false before_release_ms=1100 valid=true
+before same-read-commit finished_while_held=false valid=true
+before same-read-rollback finished_while_held=false valid=true
+before other-read finished_while_held=false valid=true
+before same-drop finished_while_held=false valid=true
+before missing-create finished_while_held=false valid=true
+before other-create finished_while_held=false valid=true

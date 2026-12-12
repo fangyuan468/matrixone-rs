@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	}
+
+	q := "SELECT dat_id FROM mo_catalog.mo_database WHERE account_id=current_account_id() AND datname=? FOR UPDATE"
+	for i, t := range []struct {
+		name, action     string
+		existing, commit bool
+	}{
+		{"other-drop", "drop-other", true, false},
+	} {
+		name := fmt.Sprintf("%s_c%d", base, i)
+		other := name + "_other"
+		if t.existing {
+			run(b, "CREATE DATABASE "+name)
+		}
+		if t.action == "drop-other" {
+			run(b, "CREATE DATABASE "+other)
+		}
+		tx, err := a.BeginTx(ctx, nil)
+		must(err)
+		var first uint64
+		err = tx.QueryRowContext(ctx, q, name).Scan(&first)
+		if t.existing {
+			must(err)
+		} else if err != sql.ErrNoRows {
+			panic(fmt.Sprint("unexpected missing lookup ", err))
+		}
+		done := make(chan error, 1)
+		var second uint64
+		go func() {
+			switch t.action {
+			case "read-same":
+				done <- b.QueryRowContext(ctx, q, name).Scan(&second)
+			case "read-other":
+				done <- b.QueryRowContext(ctx, q, other).Scan(&second)
+			case "drop-other":
+				_, e := b.ExecContext(ctx, "DROP DATABASE "+other)
+				done <- e
+			case "drop":
+				_, e := b.ExecContext(ctx, "DROP DATABASE "+name)
+				done <- e
+			case "create":
+				_, e := b.ExecContext(ctx, "CREATE DATABASE "+name)
+				done <- e
+			case "create-other":
+				_, e := b.ExecContext(ctx, "CREATE DATABASE "+other)
+				done <- e
+			}
+		}()
+		early := false
+		select {
+		case err = <-done:
+			early = true
+		case <-time.After(900 * time.Millisecond):
+		}
+		if t.commit {
+			must(tx.Commit())
+		} else {
+			must(tx.Rollback())
+		}
+		if !early {
+			select {
+			case err = <-done:
+			case <-time.After(7 * time.Second):
+				panic("post-release wait")
+			}
+		}
+		must(err)
+		if t.action == "read-same" && (second != first || first == 0) {
+			panic("same name ID mismatch")
+		}
+		if t.action == "read-other" && (second == first || second == 0) {
+			panic("other name ID mismatch")
+		}
+		run(b, "DROP DATABASE IF EXISTS "+name)
+		run(b, "DROP DATABASE IF EXISTS "+other)
+		fmt.Printf("%s finished_while_held=%t valid=true\n", t.name, early)
+	}
+}

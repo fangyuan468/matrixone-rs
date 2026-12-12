@@ -4383,7 +4383,10 @@ impl Session {
         let relation = match command {
             crate::sql::Command::Insert(insert, _)
                 if !insert.ignore
-                    && insert.on.is_none()
+                    && (insert.on.is_none()
+                        || (self.isolation == TransactionIsolation::ReadCommitted
+                            && row_lock_sql::candidate(self, command)?
+                                .is_some_and(|scope| scope.filtered_rows.is_some())))
                     && !insert.replace_into
                     && insert
                         .source

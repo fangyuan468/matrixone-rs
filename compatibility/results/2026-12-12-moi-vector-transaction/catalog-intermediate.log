@@ -1,0 +1,64 @@
+fixed step=create finished_while_held=true
+fixed step=read finished_while_held=true
+fixed step=parents finished_while_held=true
+fixed step=projection finished_while_held=true
+fixed step=parent finished_while_held=true
+fixed step=id finished_while_held=true
+fixed step=sync finished_while_held=true
+fixed step=mapping finished_while_held=true
+fixed step=commit finished_while_held=true
+fixed verified=true
+a605c491 step=create finished_while_held=true
+a605c491 step=read finished_while_held=true
+a605c491 step=parents finished_while_held=true
+a605c491 step=projection finished_while_held=false
+a605c491 step=parent finished_while_held=false
+a605c491 step=id finished_while_held=false
+a605c491 step=sync finished_while_held=false
+a605c491 step=mapping finished_while_held=false
+a605c491 step=commit finished_while_held=false
+a605c491 verified=true
+e9ae03ef step=create finished_while_held=true
+e9ae03ef step=read finished_while_held=true
+e9ae03ef step=parents finished_while_held=true
+e9ae03ef step=projection finished_while_held=true
+e9ae03ef step=parent finished_while_held=true
+e9ae03ef step=id finished_while_held=true
+e9ae03ef step=sync finished_while_held=true
+e9ae03ef step=mapping finished_while_held=false
+e9ae03ef step=commit finished_while_held=false
+e9ae03ef verified=true
+e9ae03ef finished_while_held=true count=1 query=SELECT catalog_id FROM catalog WHERE catalog_id=1 FOR UPDATE
+e9ae03ef finished_while_held=true count=0 query=SELECT * FROM catalog_database WHERE database_name='test_new' ORDER BY database_id FOR UPDATE
+e9ae03ef finished_while_held=true count=1 query=SELECT * FROM catalog WHERE catalog_id=1 LIMIT 1 FOR UPDATE
+e9ae03ef finished_while_held=true count=0 query=SELECT database_id FROM catalog_database WHERE database_id=1 FOR UPDATE
+e9ae03ef finished_while_held=true count=0 query=SELECT * FROM catalog_database WHERE database_name='test_new' FOR UPDATE
+fixed plain finished_while_held=true errno=0
+fixed value=2
+fixed upsert finished_while_held=true errno=0
+fixed value=2
+fixed same-commit finished_while_held=false errno=1062
+fixed same-rollback finished_while_held=false errno=0
+fixed value=2
+fixed-r2 plain finished_while_held=true errno=0
+fixed-r2 value=2
+fixed-r2 upsert finished_while_held=true errno=0
+fixed-r2 value=2
+fixed-r2 same-commit finished_while_held=false errno=1062
+fixed-r2 same-rollback finished_while_held=false errno=0
+fixed-r2 value=2
+fixed-r3 plain finished_while_held=true errno=0
+fixed-r3 value=2
+fixed-r3 upsert finished_while_held=true errno=0
+fixed-r3 value=2
+fixed-r3 same-commit finished_while_held=false errno=1062
+fixed-r3 same-rollback finished_while_held=false errno=0
+fixed-r3 value=2
+e9ae03ef plain finished_while_held=true errno=0
+e9ae03ef value=2
+e9ae03ef upsert finished_while_held=false errno=0
+e9ae03ef value=2
+e9ae03ef same-commit finished_while_held=false errno=0
+e9ae03ef value=3
+e9ae03ef same-rollback finished_while_held=false errno=0
+e9ae03ef value=2

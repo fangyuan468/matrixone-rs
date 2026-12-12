@@ -1,0 +1,26 @@
+scope-catalog-read
+fixed catalog-id locking=false finished_while_held=true before_release_ms=6 valid=true
+fixed catalog-id locking=true finished_while_held=true before_release_ms=2 valid=true
+catalog-id-prepared
+fixed catalog-id locking=false finished_while_held=true before_release_ms=2 valid=true
+fixed catalog-id locking=true finished_while_held=true before_release_ms=2 valid=true
+catalog-id-controls
+fixed same-read-commit finished_while_held=false valid=true
+fixed same-read-rollback finished_while_held=false valid=true
+fixed other-read finished_while_held=true valid=true
+fixed same-drop finished_while_held=false valid=true
+fixed missing-create finished_while_held=true valid=true
+fixed other-create finished_while_held=true valid=true
+catalog-id-recreate
+fixed recreate commit=true finished_while_held=false same_id=false valid_id=true errno=0
+fixed recreate commit=false finished_while_held=false same_id=true valid_id=true errno=0
+catalog-id-remap
+fixed catalog-id locking=false finished_while_held=true before_release_ms=0 valid=true
+fixed catalog-id locking=true finished_while_held=true before_release_ms=1 valid=true
+catalog-id-reader-remap
+fixed catalog-id locking=false finished_while_held=true before_release_ms=1 valid=true
+fixed catalog-id locking=true finished_while_held=true before_release_ms=1 valid=true
+catalog-id-tenant
+fixed cross-account-same-name finished_while_held=true valid_ids=true
+catalog-id-other-drop
+fixed other-drop finished_while_held=true valid=true

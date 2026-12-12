@@ -878,7 +878,7 @@ enum DuplicateAction<'a, 'context> {
 
 struct DuplicateTarget<'a> {
     view: &'a View<'a>,
-    tx: &'a WriteTransaction,
+    tx: DmlTarget<'a>,
     name: &'a str,
     table: &'a str,
     schema: &'a Schema,
@@ -918,8 +918,7 @@ impl DuplicateState {
         }
         target
             .tx
-            .open_table(ROWS)
-            .map_err(storage)?
+            .rows()?
             .get(key)
             .map_err(storage)?
             .map(|value| serde_json::from_slice(value.value()).map_err(storage))
@@ -972,7 +971,12 @@ impl DuplicateState {
             if let Some(key) = self.unique.get(&unique.prefix) {
                 keys.push(key.clone());
             }
-            for key in crate::indexes::find_unique(target.tx, target.table, &unique)? {
+            for key in crate::indexes::find_unique(
+                &target.tx.entries()?,
+                target.view.format_version()?,
+                target.table,
+                &unique,
+            )? {
                 if !keys.contains(&key) {
                     keys.push(key);
                 }
@@ -5862,7 +5866,7 @@ fn execute_with_columns(
                     let table_key = view.key(&name);
                     let duplicate_target = DuplicateTarget {
                         view: &view,
-                        tx: target.native()?,
+                        tx: target,
                         name: &name,
                         table: &table_key,
                         schema: &schema,

@@ -1,0 +1,79 @@
+linux/arm64 debug c4f79dc7375bc3304d685fcbb94507bd0c70340b93c20f9510175952cfb0b041
+probe catalog-chain exit 0
+step=create finished_while_held=true
+step=read finished_while_held=true
+step=parents finished_while_held=true
+step=projection finished_while_held=true
+step=parent finished_while_held=true
+step=id finished_while_held=true
+step=sync finished_while_held=true
+step=mapping finished_while_held=true
+step=commit finished_while_held=true
+verified=true
+probe catalog-upsert exit 0
+plain finished_while_held=true errno=0
+value=2
+upsert finished_while_held=true errno=0
+value=2
+same-commit finished_while_held=false errno=0
+value=3
+same-rollback finished_while_held=false errno=0
+value=2
+probe catalog-dao-scope exit 0
+finished_while_held=true count=1 query=SELECT catalog_id FROM catalog WHERE catalog_id=1 FOR UPDATE
+finished_while_held=true count=0 query=SELECT * FROM catalog_database WHERE database_name='test_new' ORDER BY database_id FOR UPDATE
+finished_while_held=true count=1 query=SELECT * FROM catalog WHERE catalog_id=1 LIMIT 1 FOR UPDATE
+finished_while_held=true count=0 query=SELECT database_id FROM catalog_database WHERE database_id=1 FOR UPDATE
+finished_while_held=true count=0 query=SELECT * FROM catalog_database WHERE database_name='test_new' FOR UPDATE
+probe scope-catalog-read exit 0
+catalog-id locking=false finished_while_held=true before_release_ms=5 valid=true
+catalog-id locking=true finished_while_held=true before_release_ms=3 valid=true
+probe catalog-id-controls exit 0
+same-read-commit finished_while_held=false valid=true
+same-read-rollback finished_while_held=false valid=true
+other-read finished_while_held=true valid=true
+same-drop finished_while_held=false valid=true
+missing-create finished_while_held=true valid=true
+other-create finished_while_held=true valid=true
+probe catalog-id-recreate exit 0
+recreate commit=true finished_while_held=false same_id=false valid_id=true errno=0
+recreate commit=false finished_while_held=false same_id=true valid_id=true errno=0
+probe catalog-id-remap exit 0
+catalog-id locking=false finished_while_held=true before_release_ms=3 valid=true
+catalog-id locking=true finished_while_held=true before_release_ms=3 valid=true
+probe catalog-id-reader-remap exit 0
+catalog-id locking=false finished_while_held=true before_release_ms=2 valid=true
+catalog-id locking=true finished_while_held=true before_release_ms=2 valid=true
+probe catalog-id-writer-remap exit 0
+catalog-id locking=false finished_while_held=true before_release_ms=2 valid=true
+catalog-id locking=true finished_while_held=true before_release_ms=5 valid=true
+probe catalog-id-tenant exit 0
+cross-account-same-name finished_while_held=true valid_ids=true
+probe catalog-id-prepared exit 0
+catalog-id locking=false finished_while_held=true before_release_ms=8 valid=true
+catalog-id locking=true finished_while_held=true before_release_ms=7 valid=true
+probe model-ddl-controls exit 0
+plain-primary-audit finished_while_held=true observed_ms=22 release_to_completion_ms=1 independent_rows=1 model_rows=0
+generated-primary-audit finished_while_held=true observed_ms=7 release_to_completion_ms=0 independent_rows=1 model_rows=0
+specified-primary-audit finished_while_held=true observed_ms=9 release_to_completion_ms=1 independent_rows=1 model_rows=0
+model-explicit-audit finished_while_held=true observed_ms=10 release_to_completion_ms=0 independent_rows=1 model_rows=0
+read-only finished_while_held=true observed_ms=12 release_to_completion_ms=2 independent_rows=1 model_rows=0
+plain-primary finished_while_held=true observed_ms=5 release_to_completion_ms=1 independent_rows=1 model_rows=0
+model-generated finished_while_held=true observed_ms=8 release_to_completion_ms=2 independent_rows=1 model_rows=0
+model-explicit finished_while_held=true observed_ms=7 release_to_completion_ms=1 independent_rows=1 model_rows=0
+model-generated-audit finished_while_held=true observed_ms=34 release_to_completion_ms=0 independent_rows=1 model_rows=0
+model-generated-commit finished_while_held=true observed_ms=2 release_to_completion_ms=3 independent_rows=1 model_rows=1
+probe workflow-ownership exit 0
+small_single finished_while_held=true observed_ms=26 release_to_completion_ms=0 committed_rows=1
+small_composite finished_while_held=true observed_ms=4 release_to_completion_ms=0 committed_rows=1
+iam_resource_ownership finished_while_held=true observed_ms=7 release_to_completion_ms=0 committed_rows=1
+probe scope-conflict exit 0
+composite-same-commit finished_while_held=false errno=1062
+composite-same-rollback finished_while_held=false errno=0
+composite-different-key finished_while_held=false errno=0
+generated-unique-commit finished_while_held=false errno=1062
+generated-unique-rollback finished_while_held=false errno=0
+generated-different-key finished_while_held=false errno=0
+database-same-commit finished_while_held=false errno=1007
+database-same-rollback finished_while_held=false errno=0
+database-different finished_while_held=false errno=0

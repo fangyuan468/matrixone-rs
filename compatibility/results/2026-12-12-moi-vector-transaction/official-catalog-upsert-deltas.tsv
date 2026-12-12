@@ -1,0 +1,5 @@
+scope	record	file	line	sql_sha256	delta
+insert	success.txt	cases/pessimistic_transaction/insert.test		fde2843c1c5bd68bf074f536a87b4004a515ba913976f50429a9496114687f6b	1
+insert	success.txt	cases/pessimistic_transaction/insert.test		eec32b0db5e33d3fec0fa3d2059320a3af3ce0a2a22b5f7c0d934d3bfc367ec3	-1
+insert	error.txt	cases/pessimistic_transaction/insert.test	210	eec32b0db5e33d3fec0fa3d2059320a3af3ce0a2a22b5f7c0d934d3bfc367ec3	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	209	fde2843c1c5bd68bf074f536a87b4004a515ba913976f50429a9496114687f6b	-1

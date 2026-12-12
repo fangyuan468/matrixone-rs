@@ -1,0 +1,90 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+		run(conn, "SET enable_remap_hint=1")
+	}
+
+	run(a, "CREATE TABLE comp(w VARCHAR(32), rid VARCHAR(32), PRIMARY KEY(w,rid))")
+	run(a, "CREATE TABLE models(id BIGINT AUTO_INCREMENT PRIMARY KEY, k VARCHAR(32) UNIQUE, stamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)")
+
+	for i, q := range []string{
+		"SELECT dat_id FROM mo_catalog.mo_database WHERE account_id=current_account_id() AND datname=?",
+		"SELECT dat_id FROM mo_catalog.mo_database WHERE account_id=current_account_id() AND datname=? FOR UPDATE",
+	} {
+		tx, e := a.BeginTx(ctx, nil)
+		must(e)
+		_, e = tx.ExecContext(ctx, "INSERT INTO models(k) VALUES('hold')")
+		must(e)
+		inner := fmt.Sprintf("%s_catalog%d", base, i)
+		run(b, "CREATE DATABASE "+inner)
+		bx, e := b.BeginTx(ctx, nil)
+		must(e)
+		done := make(chan error, 1)
+		var id uint64
+		start := time.Now()
+		go func() { done <- bx.QueryRowContext(ctx, q, inner).Scan(&id) }()
+		early := false
+		select {
+		case e := <-done:
+			must(e)
+			early = true
+		case <-time.After(1100 * time.Millisecond):
+		}
+		before := time.Since(start).Milliseconds()
+		must(tx.Rollback())
+		if !early {
+			select {
+			case e := <-done:
+				must(e)
+			case <-time.After(6 * time.Second):
+				panic("catalog read stuck")
+			}
+		}
+		must(bx.Commit())
+		if id == 0 {
+			panic("invalid ID")
+		}
+		run(b, "DROP DATABASE "+inner)
+		fmt.Printf("catalog-id locking=%t finished_while_held=%t before_release_ms=%d valid=true\n", i == 1, early, before)
+	}
+}

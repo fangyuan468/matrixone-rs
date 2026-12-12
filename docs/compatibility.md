@@ -1,5 +1,9 @@
 # MO 替代能力矩阵
 
+READ COMMITTED 下，整数主键列存表的无子查询单表文本等值锁读可锁定多个命中行。显式事务的单表 VALUES 重复键更新在有主键、普通索引、无外键依赖及无实际重映射等条件下使用表内范围。不同事务首次写入相同唯一键的冲突处理仍有差异。具体限制见 [ADR 0174](adr/0174-local-row-locks.md)。
+
+MOI 登记原生数据库 ID 时，用 READ COMMITTED 对当前账号的新库行执行 FOR UPDATE。当前批次按库名验证异表写、同名和异名并发、未命中以及删库重建后的 ID。[逐项结果与边界](../compatibility/results/2026-12-12-moi-vector-transaction/catalog-locking-read.md)
+
 READ COMMITTED 下，自动提交建库按租户和库名锁定。复合主键、缺省自增主键和带自动更新时间列的单表写，正在按表范围复验跨表并发、同键等待及回滚。同表异键并发和显式事务 DDL 另行登记。[本批条件、对照与缺口](../compatibility/results/2026-12-12-moi-vector-transaction/lock-scope.md)
 
 ### MOI 通过创建标记确认数据库身份

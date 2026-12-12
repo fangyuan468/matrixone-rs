@@ -655,6 +655,159 @@ fn independent_database_and_composite_writes_outlive_outer_rollback() {
 }
 
 #[test]
+fn catalog_locking_read_tracks_only_the_existing_database() {
+    let path = std::env::temp_dir().join(format!("mors-catalog-lock-{}", std::process::id()));
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+                .unwrap();
+        let mut model = engine.session();
+        let mut reader = engine.session();
+        let mut peer = engine.session();
+        for session in [&mut model, &mut reader, &mut peer] {
+            sql(session, "SET lock_wait_timeout=1");
+        }
+        let lookup = |name: &str| {
+            format!(
+                "SELECT dat_id FROM mo_catalog.mo_database WHERE account_id=current_account_id() AND datname='{name}' FOR UPDATE"
+            )
+        };
+        sql(
+            &mut model,
+            "CREATE TABLE models(id BIGINT AUTO_INCREMENT PRIMARY KEY, k VARCHAR(20) UNIQUE)",
+        );
+        sql(&mut model, "SET enable_remap_hint=1");
+        sql(&mut model, "BEGIN");
+        sql(&mut model, "INSERT INTO models(k) VALUES('hold')");
+        sql(&mut reader, "CREATE DATABASE catalog_a");
+        sql(&mut reader, "SET enable_remap_hint=1");
+        sql(&mut reader, "BEGIN");
+        let first = sql(&mut reader, &lookup("catalog_a")).rows;
+        assert_eq!(first.len(), 1);
+        sql(&mut peer, "CREATE DATABASE catalog_b");
+        let second = sql(&mut peer, &lookup("catalog_b")).rows;
+        assert_eq!(second.len(), 1);
+        assert_ne!(first, second);
+        assert_eq!(
+            peer.execute(&lookup("catalog_a"), &[], false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        assert!(sql(&mut reader, &lookup("catalog_c")).rows.is_empty());
+        sql(&mut peer, "CREATE DATABASE catalog_c");
+        assert_eq!(sql(&mut reader, &lookup("catalog_c")).rows.len(), 1);
+        sql(&mut model, "ROLLBACK");
+        assert_eq!(
+            peer.execute("DROP DATABASE catalog_a", &[], false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        sql(&mut reader, "COMMIT");
+        sql(&mut peer, "DROP DATABASE catalog_a");
+        sql(&mut peer, "CREATE DATABASE catalog_a");
+        let recreated = sql(&mut reader, &lookup("catalog_a")).rows;
+        assert_eq!(recreated.len(), 1);
+        assert_ne!(first, recreated);
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn upsert_locks_both_branches_without_blocking_another_table() {
+    let path = std::env::temp_dir().join(format!("mors-upsert-lock-{}", std::process::id()));
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+                .unwrap();
+        let mut owner = engine.session();
+        let mut peer = engine.session();
+        for session in [&mut owner, &mut peer] {
+            sql(session, "SET lock_wait_timeout=1");
+        }
+        sql(&mut owner, "CREATE TABLE unrelated(id BIGINT PRIMARY KEY)");
+        sql(
+            &mut owner,
+            "CREATE TABLE mapping(id BIGINT PRIMARY KEY AUTO_INCREMENT, k VARCHAR(32) UNIQUE, v BIGINT)",
+        );
+        sql(&mut owner, "INSERT INTO mapping(k,v) VALUES('a',1)");
+        sql(&mut owner, "BEGIN");
+        sql(&mut owner, "INSERT INTO unrelated VALUES(7)");
+        sql(&mut peer, "BEGIN");
+        let statement =
+            "INSERT INTO mapping(k,v) VALUES('a',2) ON DUPLICATE KEY UPDATE v=VALUES(v)";
+        sql(&mut peer, statement);
+        sql(
+            &mut peer,
+            "INSERT INTO mapping(k,v) VALUES('b',3) ON DUPLICATE KEY UPDATE v=VALUES(v)",
+        );
+        sql(
+            &mut peer,
+            "INSERT INTO mapping(k,v) VALUES('b',4) ON DUPLICATE KEY UPDATE v=VALUES(v)",
+        );
+        assert_eq!(
+            sql(&mut peer, "SELECT v FROM mapping ORDER BY k").rows,
+            vec![vec![Cell::Int(2)], vec![Cell::Int(4)]]
+        );
+        assert_eq!(owner.execute(statement, &[], false).unwrap_err().code, 1205);
+        sql(&mut peer, "ROLLBACK");
+        assert_eq!(
+            sql(&mut owner, "SELECT v FROM mapping").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        sql(&mut owner, statement);
+        sql(&mut owner, "COMMIT");
+        assert_eq!(
+            sql(&mut peer, "SELECT v FROM mapping").rows,
+            vec![vec![Cell::Int(2)]]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn secondary_text_locking_read_protects_all_matches_and_releases_on_rollback() {
+    let path = std::env::temp_dir().join(format!("mors-text-lookup-{}", std::process::id()));
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+                .unwrap();
+        let mut reader = engine.session();
+        let mut writer = engine.session();
+        for session in [&mut reader, &mut writer] {
+            sql(session, "SET lock_wait_timeout=1");
+        }
+        sql(
+            &mut reader,
+            "CREATE TABLE entries(id BIGINT PRIMARY KEY, label VARCHAR(64), INDEX ix(label))",
+        );
+        sql(
+            &mut reader,
+            "INSERT INTO entries VALUES(1,'match'),(2,'other'),(3,'match')",
+        );
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, "UPDATE entries SET label='outside' WHERE id=2");
+        sql(&mut reader, "BEGIN");
+        let empty = "SELECT id FROM entries WHERE label='absent' ORDER BY id FOR UPDATE";
+        assert!(sql(&mut reader, empty).rows.is_empty());
+        let query = "SELECT id FROM entries WHERE 'match'=label ORDER BY id FOR UPDATE";
+        assert_eq!(
+            sql(&mut reader, query).rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(3)]]
+        );
+        sql(&mut writer, "ROLLBACK");
+        for id in [1, 3] {
+            let point = format!("SELECT id FROM entries WHERE id={id} FOR UPDATE");
+            assert_eq!(writer.execute(&point, &[], false).unwrap_err().code, 1205);
+        }
+        sql(&mut reader, "ROLLBACK");
+        assert_eq!(sql(&mut writer, query).rows.len(), 2);
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn string_key_table_locks_allow_independent_writes() {
     let path = std::env::temp_dir().join(format!("mors-text-table-lock-{}", std::process::id()));
     {

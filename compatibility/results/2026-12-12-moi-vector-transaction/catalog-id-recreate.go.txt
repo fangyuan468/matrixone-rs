@@ -1,0 +1,89 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	}
+
+	q := "SELECT dat_id FROM mo_catalog.mo_database WHERE account_id=current_account_id() AND datname=? FOR UPDATE"
+	for _, commit := range []bool{true, false} {
+		name := base + "_recreate"
+		run(b, "CREATE DATABASE "+name)
+		var old, next uint64
+		must(b.QueryRowContext(ctx, q, name).Scan(&old))
+		tx, e := a.BeginTx(ctx, nil)
+		must(e)
+		_, e = tx.ExecContext(ctx, "DROP DATABASE "+name)
+		must(e)
+		_, e = tx.ExecContext(ctx, "CREATE DATABASE "+name)
+		must(e)
+		done := make(chan error, 1)
+		go func() { done <- b.QueryRowContext(ctx, q, name).Scan(&next) }()
+		early := false
+		select {
+		case e = <-done:
+			early = true
+		case <-time.After(900 * time.Millisecond):
+		}
+		if commit {
+			must(tx.Commit())
+		} else {
+			must(tx.Rollback())
+		}
+		if !early {
+			select {
+			case e = <-done:
+			case <-time.After(7 * time.Second):
+				panic("post-release wait")
+			}
+		}
+		var code uint16
+		if e != nil {
+			me, ok := e.(*mysql.MySQLError)
+			if !ok {
+				panic(e)
+			}
+			code = me.Number
+		}
+		run(b, "DROP DATABASE "+name)
+		fmt.Printf("recreate commit=%t finished_while_held=%t same_id=%t valid_id=%t errno=%d\n", commit, early, old == next, next != 0, code)
+	}
+}

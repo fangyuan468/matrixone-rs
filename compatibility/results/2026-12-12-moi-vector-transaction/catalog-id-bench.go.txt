@@ -1,0 +1,85 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"strings"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = "127.0.0.1:" + os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	}
+
+	run(a, "CREATE TABLE models(id BIGINT AUTO_INCREMENT PRIMARY KEY, k VARCHAR(32) UNIQUE, stamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)")
+	target := base + "_id"
+	defer run(b, "DROP DATABASE IF EXISTS "+target)
+	tx, e := a.BeginTx(ctx, nil)
+	must(e)
+	defer tx.Rollback()
+	_, e = tx.ExecContext(ctx, "INSERT INTO models(k) VALUES('held')")
+	must(e)
+	run(b, "CREATE DATABASE "+target)
+	q := "SELECT dat_id FROM mo_catalog.mo_database WHERE account_id=current_account_id() AND datname=? FOR UPDATE"
+	var first uint64
+	var lookup, total []string
+	for i := 0; i < 35; i++ {
+		start := time.Now()
+		bx, e := b.BeginTx(ctx, nil)
+		must(e)
+		beginRead := time.Now()
+		var id uint64
+		e = bx.QueryRowContext(ctx, q, target).Scan(&id)
+		if e != nil {
+			bx.Rollback()
+			must(e)
+		}
+		readUs := time.Since(beginRead).Microseconds()
+		must(bx.Commit())
+		fullUs := time.Since(start).Microseconds()
+		if id == 0 || (i > 0 && id != first) {
+			panic("invalid catalog ID")
+		}
+		first = id
+		if i >= 5 {
+			lookup = append(lookup, fmt.Sprintf("%.3f", float64(readUs)/1000))
+			total = append(total, fmt.Sprintf("%.3f", float64(fullUs)/1000))
+		}
+	}
+	must(tx.Rollback())
+	fmt.Printf("dao_hot_ms catalog_id_lookup n %d samples %s\n", len(lookup), strings.Join(lookup, ","))
+	fmt.Printf("dao_hot_ms catalog_id_transaction n %d samples %s\n", len(total), strings.Join(total, ","))
+}

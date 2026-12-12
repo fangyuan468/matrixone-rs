@@ -1,0 +1,10 @@
+fixed finished_while_held=true count=1 query=SELECT catalog_id FROM catalog WHERE catalog_id=1 FOR UPDATE
+fixed finished_while_held=true count=0 query=SELECT * FROM catalog_database WHERE database_name='test_new' ORDER BY database_id FOR UPDATE
+fixed finished_while_held=true count=1 query=SELECT * FROM catalog WHERE catalog_id=1 LIMIT 1 FOR UPDATE
+fixed finished_while_held=true count=0 query=SELECT database_id FROM catalog_database WHERE database_id=1 FOR UPDATE
+fixed finished_while_held=true count=0 query=SELECT * FROM catalog_database WHERE database_name='test_new' FOR UPDATE
+candidate finished_while_held=true count=1 query=SELECT catalog_id FROM catalog WHERE catalog_id=1 FOR UPDATE
+candidate finished_while_held=false count=0 query=SELECT * FROM catalog_database WHERE database_name='test_new' ORDER BY database_id FOR UPDATE
+candidate finished_while_held=true count=1 query=SELECT * FROM catalog WHERE catalog_id=1 LIMIT 1 FOR UPDATE
+candidate finished_while_held=true count=0 query=SELECT database_id FROM catalog_database WHERE database_id=1 FOR UPDATE
+candidate finished_while_held=false count=0 query=SELECT * FROM catalog_database WHERE database_name='test_new' FOR UPDATE

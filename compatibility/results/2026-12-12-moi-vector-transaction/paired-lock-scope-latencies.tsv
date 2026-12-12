@@ -1,0 +1,15 @@
+database	endpoint	n	warm_p50_ms	warm_p95_ms
+reference	auth_me	20	9.097	9.988
+reference	list_workspaces	20	9.693	11.243
+reference	l2	20	1.343	1.526
+reference	lexical	20	2.933	3.556
+reference	visual_cosine	20	1.653	1.941
+reference	batch_l2	20	20.701	22.587
+reference	omit_embedding	20	17.655	19.189
+candidate	auth_me	20	49.472	57.892
+candidate	list_workspaces	20	12.804	14.234
+candidate	l2	20	1.448	1.944
+candidate	lexical	20	1.573	1.849
+candidate	visual_cosine	20	1.994	2.198
+candidate	batch_l2	20	38.726	42.178
+candidate	omit_embedding	20	36.418	37.677

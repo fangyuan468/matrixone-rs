@@ -1,0 +1,32 @@
+order ba
+database=candidate
+moi_ready_http=200 elapsed_ms=8839
+perf auth_me clients 1 success 12 errors_including_warmup 0 seconds 0.6141 throughput 19.541 p50 51.033 p95 52.772
+perf auth_me clients 4 success 48 errors_including_warmup 0 seconds 1.2167 throughput 39.45 p50 97.915 p95 109.501
+perf list_workspaces clients 1 success 12 errors_including_warmup 0 seconds 0.1558 throughput 77.003 p50 12.793 p95 14.473
+perf list_workspaces clients 4 success 48 errors_including_warmup 0 seconds 0.1732 throughput 277.202 p50 13.681 p95 18.359
+business_failures none
+database=reference
+moi_ready_http=200 elapsed_ms=1956
+perf auth_me clients 1 success 12 errors_including_warmup 0 seconds 0.1154 throughput 103.993 p50 9.433 p95 10.124
+perf auth_me clients 4 success 48 errors_including_warmup 0 seconds 0.3176 throughput 151.121 p50 25.919 p95 28.966
+perf list_workspaces clients 1 success 12 errors_including_warmup 0 seconds 0.1259 throughput 95.298 p50 10.26 p95 11.828
+perf list_workspaces clients 4 success 48 errors_including_warmup 0 seconds 0.1537 throughput 312.225 p50 11.644 p95 17.438
+business_failures none
+CLEANUP_OK stage=paired_vector_dao status=0 live_moi_health=200
+order ab
+database=reference
+moi_ready_http=200 elapsed_ms=1673
+perf auth_me clients 1 success 12 errors_including_warmup 0 seconds 0.114 throughput 105.277 p50 9.348 p95 10.998
+perf auth_me clients 4 success 48 errors_including_warmup 0 seconds 0.2998 throughput 160.125 p50 24.377 p95 27.797
+perf list_workspaces clients 1 success 12 errors_including_warmup 0 seconds 0.1087 throughput 110.395 p50 9.091 p95 10.113
+perf list_workspaces clients 4 success 48 errors_including_warmup 0 seconds 0.1358 throughput 353.343 p50 10.729 p95 14.376
+business_failures none
+database=candidate
+moi_ready_http=200 elapsed_ms=8823
+perf auth_me clients 1 success 12 errors_including_warmup 0 seconds 0.6144 throughput 19.532 p50 51.3 p95 54.417
+perf auth_me clients 4 success 48 errors_including_warmup 0 seconds 1.2451 throughput 38.551 p50 101.972 p95 106.623
+perf list_workspaces clients 1 success 12 errors_including_warmup 0 seconds 0.1627 throughput 73.767 p50 13.114 p95 16.126
+perf list_workspaces clients 4 success 48 errors_including_warmup 0 seconds 0.169 throughput 284.011 p50 13.766 p95 17.663
+business_failures none
+CLEANUP_OK stage=paired_vector_dao status=0 live_moi_health=200

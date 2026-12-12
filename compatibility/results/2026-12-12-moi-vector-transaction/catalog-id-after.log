@@ -1,0 +1,52 @@
+linux/arm64 debug a605c491b69916eae69cf0baa6d5a936b724a99e3b4758d74e795554b4678810
+scope-catalog-read
+candidate catalog-id locking=false finished_while_held=true before_release_ms=24 valid=true
+candidate catalog-id locking=true finished_while_held=true before_release_ms=5 valid=true
+catalog-id-prepared
+candidate catalog-id locking=false finished_while_held=true before_release_ms=17 valid=true
+candidate catalog-id locking=true finished_while_held=true before_release_ms=8 valid=true
+catalog-id-controls
+candidate same-read-commit finished_while_held=false valid=true
+candidate same-read-rollback finished_while_held=false valid=true
+candidate other-read finished_while_held=true valid=true
+candidate same-drop finished_while_held=false valid=true
+candidate missing-create finished_while_held=true valid=true
+candidate other-create finished_while_held=true valid=true
+catalog-id-recreate
+candidate recreate commit=true finished_while_held=false same_id=false valid_id=true errno=0
+candidate recreate commit=false finished_while_held=false same_id=true valid_id=true errno=0
+catalog-id-remap
+candidate catalog-id locking=false finished_while_held=true before_release_ms=4 valid=true
+candidate catalog-id locking=true finished_while_held=true before_release_ms=2 valid=true
+catalog-id-reader-remap
+candidate catalog-id locking=false finished_while_held=true before_release_ms=13 valid=true
+candidate catalog-id locking=true finished_while_held=true before_release_ms=2 valid=true
+catalog-id-tenant
+candidate cross-account-same-name finished_while_held=true valid_ids=true
+catalog-id-other-drop
+candidate other-drop finished_while_held=false valid=true
+model-ddl-controls
+candidate plain-primary-audit finished_while_held=true observed_ms=23 release_to_completion_ms=0 independent_rows=1 model_rows=0
+candidate generated-primary-audit finished_while_held=true observed_ms=18 release_to_completion_ms=2 independent_rows=1 model_rows=0
+candidate specified-primary-audit finished_while_held=true observed_ms=21 release_to_completion_ms=3 independent_rows=1 model_rows=0
+candidate model-explicit-audit finished_while_held=true observed_ms=21 release_to_completion_ms=1 independent_rows=1 model_rows=0
+candidate read-only finished_while_held=true observed_ms=10 release_to_completion_ms=2 independent_rows=1 model_rows=0
+candidate plain-primary finished_while_held=true observed_ms=6 release_to_completion_ms=1 independent_rows=1 model_rows=0
+candidate model-generated finished_while_held=true observed_ms=6 release_to_completion_ms=1 independent_rows=1 model_rows=0
+candidate model-explicit finished_while_held=true observed_ms=6 release_to_completion_ms=2 independent_rows=1 model_rows=0
+candidate model-generated-audit finished_while_held=true observed_ms=31 release_to_completion_ms=3 independent_rows=1 model_rows=0
+candidate model-generated-commit finished_while_held=true observed_ms=7 release_to_completion_ms=18 independent_rows=1 model_rows=1
+workflow-ownership
+candidate small_single finished_while_held=true observed_ms=17 release_to_completion_ms=1 committed_rows=1
+candidate small_composite finished_while_held=true observed_ms=20 release_to_completion_ms=1 committed_rows=1
+candidate iam_resource_ownership finished_while_held=true observed_ms=12 release_to_completion_ms=1 committed_rows=1
+scope-conflict
+candidate composite-same-commit finished_while_held=false errno=1062
+candidate composite-same-rollback finished_while_held=false errno=0
+candidate composite-different-key finished_while_held=false errno=0
+candidate generated-unique-commit finished_while_held=false errno=1062
+candidate generated-unique-rollback finished_while_held=false errno=0
+candidate generated-different-key finished_while_held=false errno=0
+candidate database-same-commit finished_while_held=false errno=1007
+candidate database-same-rollback finished_while_held=false errno=0
+candidate database-different finished_while_held=false errno=0

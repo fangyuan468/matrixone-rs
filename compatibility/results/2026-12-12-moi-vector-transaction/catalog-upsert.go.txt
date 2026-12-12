@@ -1,0 +1,111 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	}
+
+	run(a, "CREATE TABLE comp(w VARCHAR(32), rid VARCHAR(32), PRIMARY KEY(w,rid))")
+	run(a, "CREATE TABLE models(id BIGINT AUTO_INCREMENT PRIMARY KEY, k VARCHAR(32) UNIQUE, stamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)")
+	run(a, "CREATE TABLE mapping(id BIGINT AUTO_INCREMENT PRIMARY KEY, k VARCHAR(32) UNIQUE, v BIGINT)")
+	for i := 0; i < 4; i++ {
+		key := fmt.Sprint(i)
+		t := struct {
+			label, outer, inner string
+			commit              bool
+		}{[]string{"plain", "upsert", "same-commit", "same-rollback"}[i], "INSERT INTO models(k) VALUES('hold')", "INSERT INTO mapping(k,v) VALUES('" + key + "',2)", i == 2}
+		if i != 0 {
+			t.inner += " ON DUPLICATE KEY UPDATE v=values(v)+mapping.v"
+		}
+		if i >= 2 {
+			t.outer = "INSERT INTO mapping(k,v) VALUES('" + key + "',1)"
+		}
+		tx, e := a.BeginTx(ctx, nil)
+		must(e)
+		_, e = tx.ExecContext(ctx, t.outer)
+		must(e)
+		done := make(chan error, 1)
+		go func() {
+			bx, e := b.BeginTx(ctx, nil)
+			must(e)
+			_, e = bx.ExecContext(ctx, t.inner)
+			if e == nil {
+				e = bx.Commit()
+			} else {
+				bx.Rollback()
+			}
+			done <- e
+		}()
+		var outcome error
+		early := false
+		select {
+		case outcome = <-done:
+			early = true
+		case <-time.After(1100 * time.Millisecond):
+		}
+		if t.commit {
+			must(tx.Commit())
+		} else {
+			must(tx.Rollback())
+		}
+		if !early {
+			select {
+			case outcome = <-done:
+			case <-time.After(8 * time.Second):
+				panic("wait survived outer completion")
+			}
+		}
+		var errno uint16
+		if outcome != nil {
+			v, ok := outcome.(*mysql.MySQLError)
+			if !ok {
+				panic(outcome)
+			}
+			errno = v.Number
+		}
+		fmt.Printf("%s finished_while_held=%v errno=%d\n", t.label, early, errno)
+		if errno == 0 {
+			var v int
+			must(b.QueryRowContext(ctx, "SELECT v FROM mapping WHERE k=?", key).Scan(&v))
+			fmt.Printf("value=%d\n", v)
+		}
+	}
+}

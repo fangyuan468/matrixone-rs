@@ -190,6 +190,56 @@ pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'
     f(context)
 }
 
+fn database_lock(tenant: u64, name: &str) -> row_locks::Lock {
+    row_locks::Lock::Row(format!("\0database/{tenant}/{name}").into_bytes())
+}
+
+// Recognize both operand orders. Broader predicates keep the existing lock scope.
+fn catalog_lookup_name(predicate: &Expr) -> Option<&str> {
+    fn equality<'a>(expr: &'a Expr, column: &str) -> Option<&'a Expr> {
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } = crate::bind::unparenthesized(expr)
+        else {
+            return None;
+        };
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(key, value)| {
+                matches!(crate::bind::unparenthesized(key), Expr::Identifier(id)
+                if crate::schema::name_eq(&id.value, column))
+                .then(|| crate::bind::unparenthesized(value))
+            })
+    }
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::And,
+        right,
+    } = crate::bind::unparenthesized(predicate)
+    else {
+        return None;
+    };
+    [(left, right), (right, left)]
+        .into_iter()
+        .find_map(|(tenant, name)| {
+            let Expr::Function(f) = equality(tenant, "account_id")? else {
+                return None;
+            };
+            let Expr::Value(Value::SingleQuotedString(name)) = equality(name, "datname")? else {
+                return None;
+            };
+            (f.name
+                .to_string()
+                .eq_ignore_ascii_case("current_account_id")
+                && crate::bind::args(f).is_ok_and(|args| args.is_empty())
+                && crate::schema::ident(name).is_ok_and(|canonical| canonical == *name)
+                && !crate::system_relations::is_virtual_database(name))
+            .then_some(name.as_str())
+        })
+}
+
 fn classify_in_context(
     self_: &Session,
     command: &crate::sql::Command,
@@ -203,7 +253,7 @@ fn classify_in_context(
         // Name conflicts are resolved before opening the native writer, which
         // rechecks the catalog and owns the shared database ID allocator.
         return Ok(Some(Candidate {
-            lock: row_locks::Lock::Row(format!("\0database/{}/{name}", self_.tenant).into_bytes()),
+            lock: database_lock(self_.tenant, name),
             filtered_rows: None,
             shared_write: false,
             index_locks: Vec::new(),
@@ -211,7 +261,7 @@ fn classify_in_context(
             identity: None,
         }));
     }
-    let mut scan_filtered = false;
+    let mut staged_select = false;
     let (relation, selection, assignments, insert, write) = match command {
         crate::sql::Command::Select(query, _) => {
             let SetExpr::Select(select) = query.body.as_ref() else {
@@ -223,13 +273,12 @@ fn classify_in_context(
             let Ok(relation) = crate::sql::relation(table) else {
                 return Ok(None);
             };
-            scan_filtered = matches!(&self_.transaction, Some(Transaction::Staged(_)))
+            staged_select = matches!(&self_.transaction, Some(Transaction::Staged(_)))
                 && query.with.is_none()
                 && query.limit.is_none()
                 && query.offset.is_none()
                 && query.fetch.is_none()
-                && select.having.is_none()
-                && !self_.remap_hint;
+                && select.having.is_none();
             (relation, select.selection.as_ref(), None, None, false)
         }
         crate::sql::Command::Update(statement, limit, order, _)
@@ -276,9 +325,7 @@ fn classify_in_context(
             };
             (relation, delete.selection.as_ref(), None, None, true)
         }
-        crate::sql::Command::Insert(insert, _)
-            if !insert.ignore && insert.on.is_none() && !insert.replace_into =>
-        {
+        crate::sql::Command::Insert(insert, _) if !insert.ignore && !insert.replace_into => {
             (&insert.table_name, None, None, Some(insert), true)
         }
         _ => return Ok(None),
@@ -287,6 +334,16 @@ fn classify_in_context(
         return Ok(None);
     }
     let name = crate::schema::table_name(relation, &self_.database)?;
+    let upsert = match insert.and_then(|insert| insert.on.as_ref()) {
+        None => false,
+        Some(sqlparser::ast::OnInsert::DuplicateKeyUpdate(_))
+            if matches!(&self_.transaction, Some(Transaction::Staged(_))) =>
+        {
+            true
+        }
+        _ => return Ok(None),
+    };
+    let scan_filtered = staged_select && !self_.remap_hint;
     let classify_view = |view: &View<'_>| {
         if let Some(principal) = &self_.principal
             && roles::authorize(
@@ -301,10 +358,37 @@ fn classify_in_context(
         {
             return Ok(None);
         }
-        if view.temporary(&name)?.is_some()
-            || view.virtual_system_table(&name)?.is_some()
-            || view.read_key(&name)? != view.key(&name)
-        {
+        if view.temporary(&name)?.is_some() || view.read_key(&name)? != view.key(&name) {
+            return Ok(None);
+        }
+        let unremapped = || -> Result<bool> {
+            Ok(self_
+                .active_relation_rules(view)?
+                .is_none_or(|rules| !rules.contains_key(&name)))
+        };
+        if let Some(system) = view.virtual_system_table(&name)? {
+            if matches!(system, crate::storage::SystemTable::Database)
+                && staged_select
+                && single_table_lock_scope(command)
+                && let Some(database) = selection.and_then(catalog_lookup_name)
+                && unremapped()?
+            {
+                // No gap lock on a miss. Recheck the key set on the RC snapshot
+                // under the logical lock before evaluating the original SELECT.
+                let lock = if view.contains_database(database)? {
+                    database_lock(self_.tenant, database)
+                } else {
+                    row_locks::Lock::Intent
+                };
+                return Ok(Some(Candidate {
+                    lock: row_locks::Lock::Exclusive,
+                    filtered_rows: Some(vec![lock]),
+                    shared_write: false,
+                    index_locks: Vec::new(),
+                    ready_column: false,
+                    identity: None,
+                }));
+            }
             return Ok(None);
         }
         // Schema binding and unique-key estimation must see column rows.
@@ -324,6 +408,9 @@ fn classify_in_context(
             return Ok(None);
         };
         if schema.view {
+            return Ok(None);
+        }
+        if upsert && schema.primary.is_empty() {
             return Ok(None);
         }
         let delete = matches!(command, crate::sql::Command::Delete(..));
@@ -428,10 +515,11 @@ fn classify_in_context(
         let primary_field = primary.map(|i| &schema.fields[i]);
         let string_primary = primary_field
             .is_some_and(|field| matches!(field.kind, Kind::Varchar(_) | Kind::Char(_)));
+        let text_column = selection.and_then(quoted_equality_column);
         let text_lookup = !write
             && primary_field.is_some_and(|field| {
                 field.kind.is_integer()
-                    && selection.is_some_and(|expr| quoted_primary_equality(expr, &field.name))
+                    && text_column.is_some_and(|column| crate::schema::name_eq(column, &field.name))
             });
         let generated_primary = insert.is_some_and(|insert| {
             primary_field.is_some_and(|field| {
@@ -443,13 +531,14 @@ fn classify_in_context(
                         .any(|c| crate::schema::name_eq(&c.value, &field.name))
             })
         });
-        let requires_table_scope = schema.primary.len() > 1
+        let requires_table_scope = upsert
+            || schema.primary.len() > 1
             || string_primary
             || generated_primary
             || (write
                 && primary.is_some()
                 && schema.fields.iter().any(|field| field.on_update.is_some()));
-        if ((requires_table_scope && !self_.remap_hint)
+        if ((requires_table_scope && (!self_.remap_hint || (write && unremapped()?)))
             || (text_lookup && (!self_.remap_hint || self_.principal.is_none())))
             && column_metadata.as_ref().is_some_and(|(tenant, column)| {
                 *tenant == self_.tenant && column.id == Some(schema_id)
@@ -471,6 +560,11 @@ fn classify_in_context(
                 ready_column: false,
                 identity: Some((self_.tenant, schema_id, name)),
             }));
+        }
+        // A duplicate may target any existing row through a unique index.
+        // Never classify it as a primary-key point insert.
+        if upsert {
+            return Ok(None);
         }
         let Some(primary) = primary else {
             return Ok(None);
@@ -544,10 +638,20 @@ fn classify_in_context(
                         && field.on_update.is_none()
                         && !matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
                 });
-            if (scan_filtered
-                && (integer_in(predicate, &schema, primary)
-                    || integer_between(predicate, &schema).is_some()
-                    || integer_arithmetic_comparison(predicate, &schema)))
+            let secondary_text = staged_select
+                && text_column.is_some_and(|column| {
+                    schema.fields.iter().any(|field| {
+                        matches!(field.kind, Kind::Char(_) | Kind::Varchar(_))
+                            && crate::schema::name_eq(column, &field.name)
+                    })
+                })
+                && single_table_lock_scope(command)
+                && unremapped()?;
+            if secondary_text
+                || (scan_filtered
+                    && (integer_in(predicate, &schema, primary)
+                        || integer_between(predicate, &schema).is_some()
+                        || integer_arithmetic_comparison(predicate, &schema)))
                 || (staged_update && secondary_integer_range(predicate, &schema, primary))
                 || delete_in
             {
@@ -1289,7 +1393,7 @@ fn single_table_lock_scope(command: &crate::sql::Command) -> bool {
         Command::Insert(insert, _) => insert.source.as_ref().is_some_and(|query| {
             query.with.is_none()
                 && matches!(query.body.as_ref(), SetExpr::Values(_))
-                && !crate::query::has_subquery(query.as_ref())
+                && !crate::query::has_subquery(insert)
         }),
         Command::Update(statement, _, _, _) => !crate::query::has_subquery(statement.as_ref()),
         Command::Delete(delete, _) => !crate::query::has_subquery(delete),
@@ -1297,14 +1401,14 @@ fn single_table_lock_scope(command: &crate::sql::Command) -> bool {
     }
 }
 
-fn quoted_primary_equality(expr: &Expr, primary: &str) -> bool {
+fn quoted_equality_column(expr: &Expr) -> Option<&str> {
     let Expr::BinaryOp {
         left,
         op: BinaryOperator::Eq,
         right,
     } = crate::bind::unparenthesized(expr)
     else {
-        return false;
+        return None;
     };
     match (
         crate::bind::unparenthesized(left),
@@ -1312,9 +1416,9 @@ fn quoted_primary_equality(expr: &Expr, primary: &str) -> bool {
     ) {
         (Expr::Identifier(column), Expr::Value(Value::SingleQuotedString(_)))
         | (Expr::Value(Value::SingleQuotedString(_)), Expr::Identifier(column)) => {
-            crate::schema::name_eq(&column.value, primary)
+            (!column.value.starts_with('@')).then_some(column.value.as_str())
         }
-        _ => false,
+        _ => None,
     }
 }
 

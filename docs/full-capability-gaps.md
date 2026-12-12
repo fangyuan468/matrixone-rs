@@ -5,7 +5,10 @@
 | 能力 | 固定 MO 或现场对照 | Rust 实测与待验依赖 |
 | --- | --- | --- |
 | MOI 当前用户、工作区列表和向量检索的指定负载性能 | 固定 MO 在相同资源、正确性、持久性和并发下作为达标基准 | 修前现场同版本 MOI 的 20 次串行热读中，4.2.8 与 Rust 的批量 L2 P95 为 21.110 和 40.882 ms，当前用户为 11.248 和 75.103 ms。固定 MO、吞吐与尾延迟另验。[分位数与条件](../compatibility/results/2026-12-12-moi-vector-transaction/lock-scope.md) |
-| 无关模型写事务尚未结束，另一连接按库名锁读原生目录 ID | 固定 MO 普通读与 FOR UPDATE 都在释放前完成 | 本批调试构件普通读成功，加锁读要等模型事务释放。单列为虚拟目录锁范围，实际业务首差待普通构件核对。[驱动与锁行为](../compatibility/results/2026-12-12-moi-vector-transaction/lock-scope.md) |
+| 显式事务 INSERT VALUES ON DUPLICATE KEY UPDATE 与无关模型写 | 固定 MO 在写入无关表时允许显示映射 UPSERT 在外层释放前提交 | e9ae03ef 附加更新分支后等待。c4f79dc7 已在模型事务释放前完成登记提交，详见[逐步驱动](../compatibility/results/2026-12-12-moi-vector-transaction/catalog-staged-driver.log)。 |
+| 并发首次写入同一唯一键后执行 UPSERT | 对手提交，固定 MO 三次返回 1062。对手回滚则插入成功 | e9ae03ef 和 c4f79dc7 提交后执行了更新，回滚后插入。单列为并发冲突处理，需区分已存在的行和等待期间出现的行。 |
+| 锁读整数主键表的非主键文本列 | MOI 的 LockDatabasesByName 按 database_name 查询，固定 MO 在无关模型事务中立即返回空集合 | Rust a605c491 在有无 ORDER BY 两种情况下均等待。c4f79dc7 未命中立即返回。同名多行、行冲突和回滚由内核验证。[双端复现](../compatibility/results/2026-12-12-moi-vector-transaction/catalog-dao-before.log) |
+| 无关模型写事务尚未结束，另一连接按库名锁读原生目录 ID | 固定 MO 普通读与 FOR UPDATE 都在释放前完成，同库锁读和删库等待 | Rust 调试构件在插值、协议预处理及开启重映射但目标无规则时均可返回正确 ID。同库冲突、回滚与同名重建已验证。锁读 A 库时删除 B 库仍等待，需验证 DDL 对库内对象的保护范围。[驱动与锁行为](../compatibility/results/2026-12-12-moi-vector-transaction/catalog-locking-read.md) |
 | READ COMMITTED 下，外层写模型且未提交，另一连接独立建库和写审计 | 固定 MO 在产品原表、简化表的 10 个对照中均在外层提交或回滚前完成 | 普通 Rust 在 7 个对照中等待外层事务释放。local-dev 语义模型请求确实由模型 INSERT 持有全局排他锁，独立 CREATE DATABASE 在等它。需同时处理新库名的目录锁和写事务退化为全局排他锁的范围。[因果复现](../compatibility/results/2026-12-12-moi-vector-transaction/model-creation-lock.md) |
 | 业务事务进行期间，MOI 应能独立续进程租约并接受新请求 | 同流程现场 MO 4.2.8 完成模型和工作流调用 | 候选的租约锁读等待模型事务，MOI 记录进程租约丢失并停止接收 HTTP。此后发布工作流被拒，SQL 仍可达。[调用链与探活](../compatibility/results/2026-12-12-moi-vector-transaction/model-creation-lock.md) |
 | 工作流系统事务锁定工作区后，独立租户事务写入三列主键的资源归属表 | 固定 MO 在外层结束前完成，现场 MO 4.2.8 能发布、读回并执行工作流 | Rust 的复合主键写入请求全局排他锁，等待不相关的系统表。独立发布 45 秒超时，原表和无索引简化表均可复现，单主键对照通过。[等待链与驱动](../compatibility/results/2026-12-12-moi-vector-transaction/model-creation-lock.md) |
