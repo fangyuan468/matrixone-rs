@@ -1,0 +1,16 @@
+system ok
+setup_0 ok
+setup_1 ok
+setup_2 ok
+setup_3 ok
+setup_4 ok
+connector ok
+store error=20101/HY000
+diagnostic privilege
+diagnostic create upgrade framework table
+diagnostic internal error
+catalog ok
+tables 0
+cleanup ok
+cleanup ok
+cleanup ok

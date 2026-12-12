@@ -514,6 +514,50 @@ fn column_sql_transaction_create_first_table() {
 }
 
 #[test]
+fn column_sql_transaction_create_duplicate_column_preserves_writes() {
+    let path =
+        std::env::temp_dir().join(format!("mors-txn-duplicate-column-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    create_column_test_user(&engine);
+    let mut other = column_test_user(&engine);
+    sql(&mut other, "BEGIN");
+    let denied = other
+        .execute("ALTER TABLE t ADD COLUMN v INT", &[], false)
+        .unwrap_err();
+    assert_ne!(denied.code, 1060);
+    sql(&mut other, "ROLLBACK");
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO t VALUES(1,2)");
+    let error = writer
+        .execute("ALTER TABLE t ADD COLUMN V INT", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1060);
+    assert_eq!(error.state, "HY000");
+    assert_eq!(
+        sql(&mut writer, "SELECT v FROM t").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        writer
+            .execute("ALTER TABLE t ADD COLUMN new_col INT", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    drop(other);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_transaction_create_rejects_lifecycle_changes() {
     let path = std::env::temp_dir().join(format!("mors-r20-lifecycle-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
@@ -625,12 +669,7 @@ fn column_sql_transaction_create_isolation_and_failures() {
     sql(&mut writer, "SET autocommit=1");
     sql(&mut writer, "BEGIN");
     for statement in [
-        "CREATE TABLE no_pk(v INT)",
-        "CREATE TABLE composite(a INT,b INT,PRIMARY KEY(a,b))",
-        "CREATE TABLE unique_v(id INT PRIMARY KEY,v INT UNIQUE)",
-        "CREATE TABLE indexed(id INT PRIMARY KEY,v INT,KEY ix(v))",
-        "CREATE TABLE auto_t(id INT PRIMARY KEY AUTO_INCREMENT)",
-        "CREATE TABLE fk(id INT PRIMARY KEY, parent INT, FOREIGN KEY(parent) REFERENCES existing(id))",
+        "CREATE TABLE fk(id INT PRIMARY KEY, parent INT, FOREIGN KEY(parent) REFERENCES existing(id) ON DELETE CASCADE)",
         "CREATE TABLE copied LIKE existing",
         "CREATE TABLE selected AS SELECT * FROM existing",
     ] {
@@ -648,6 +687,263 @@ fn column_sql_transaction_create_isolation_and_failures() {
     drop(old);
     drop(fresh);
     drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_transaction_create_indexed_table_visibility() {
+    let path = std::env::temp_dir().join(format!("mors-txn-create-indexed-{}", std::process::id()));
+    let lookup = "SELECT k FROM t WHERE a='one' AND b='two'";
+    let expected = vec![vec![Cell::Text("key".into())]];
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        sql(
+            &mut writer,
+            "CREATE TABLE versions(a INT,b VARCHAR(20),PRIMARY KEY(a,b))",
+        );
+        for finish in ["ROLLBACK", "COMMIT"] {
+            sql(&mut writer, "BEGIN");
+            sql(
+                &mut writer,
+                "CREATE TABLE IF NOT EXISTS versions(a INT,b VARCHAR(20),PRIMARY KEY(a,b))",
+            );
+            sql(
+                &mut writer,
+                "CREATE TABLE t(k VARCHAR(64) PRIMARY KEY,a VARCHAR(64),b VARCHAR(64),INDEX ab(a,b))",
+            );
+            sql(&mut writer, "INSERT INTO t VALUES('key','one','two')");
+            assert_eq!(
+                writer
+                    .execute("INSERT INTO t VALUES('key','bad','bad')", &[], false)
+                    .unwrap_err()
+                    .code,
+                1062
+            );
+            assert_eq!(sql(&mut writer, lookup).rows, expected);
+            assert_eq!(sql(&mut writer, "SHOW INDEX FROM t").rows.len(), 3);
+            assert_eq!(reader.execute(lookup, &[], false).unwrap_err().code, 1146);
+            sql(&mut writer, finish);
+            if finish == "ROLLBACK" {
+                assert_eq!(reader.execute(lookup, &[], false).unwrap_err().code, 1146);
+            }
+        }
+        assert_eq!(sql(&mut reader, lookup).rows, expected);
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut reader = engine.session();
+        assert_eq!(sql(&mut reader, lookup).rows, expected);
+        assert_eq!(sql(&mut reader, "SHOW INDEX FROM t").rows.len(), 3);
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_transaction_create_unique_and_hidden_keys() {
+    let path = std::env::temp_dir().join(format!("mors-private-unique-{}", std::process::id()));
+    let lookup = "SELECT id FROM labels WHERE scope='w' AND label='x'";
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        for finish in ["ROLLBACK", "COMMIT"] {
+            sql(&mut writer, "BEGIN");
+            sql(
+                &mut writer,
+                "CREATE TABLE labels(id BIGINT PRIMARY KEY AUTO_INCREMENT, scope VARCHAR(20), label VARCHAR(20), UNIQUE KEY uk(scope,label))",
+            );
+            sql(&mut writer, "CREATE TABLE events(v INT, KEY ix(v))");
+            sql(&mut writer, "INSERT INTO events VALUES(3),(3)");
+            sql(
+                &mut writer,
+                "INSERT INTO labels(scope,label) VALUES('w','x')",
+            );
+            let error = writer
+                .execute(
+                    "INSERT INTO labels(id,scope,label) VALUES (20,'w','y'),(30,'w','x')",
+                    &[],
+                    false,
+                )
+                .unwrap_err();
+            assert_eq!(error.code, 1062);
+            crate::exec_guard::reset_stats();
+            assert_eq!(sql(&mut writer, lookup).rows, vec![vec![Cell::Int(1)]]);
+            assert!(crate::exec_guard::snapshot_stats().secondary_index_lookups > 0);
+            assert_eq!(
+                sql(&mut writer, "SELECT count(*) FROM labels").rows,
+                vec![vec![Cell::Int(1)]]
+            );
+            assert_eq!(
+                sql(&mut writer, "SELECT count(*) FROM events WHERE v=3").rows,
+                vec![vec![Cell::Int(2)]]
+            );
+            assert_eq!(reader.execute(lookup, &[], false).unwrap_err().code, 1146);
+            sql(&mut writer, finish);
+            if finish == "ROLLBACK" {
+                assert_eq!(reader.execute(lookup, &[], false).unwrap_err().code, 1146);
+            }
+        }
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut reader = engine.session();
+        assert_eq!(sql(&mut reader, lookup).rows, vec![vec![Cell::Int(1)]]);
+        assert_eq!(
+            sql(&mut reader, "SELECT count(*) FROM events WHERE v=3").rows,
+            vec![vec![Cell::Int(2)]]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_transaction_create_fulltext_visibility() {
+    let path = std::env::temp_dir().join(format!("mors-private-fulltext-{}", std::process::id()));
+    let query =
+        "SELECT id FROM articles WHERE MATCH(body) AGAINST ('quartz' IN BOOLEAN MODE) ORDER BY id";
+    let a = vec![Cell::Text("a".into())];
+    let b = vec![Cell::Text("b".into())];
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        for finish in ["ROLLBACK", "COMMIT"] {
+            sql(&mut writer, "BEGIN");
+            sql(
+                &mut writer,
+                "CREATE TABLE articles(id VARCHAR(32) PRIMARY KEY, body TEXT, FULLTEXT KEY ft(body))",
+            );
+            sql(
+                &mut writer,
+                "INSERT INTO articles VALUES ('a','quartz mineral'),('b','wet clay'),('c','flint')",
+            );
+            assert_eq!(sql(&mut writer, query).rows, vec![a.clone()]);
+            sql(
+                &mut writer,
+                "UPDATE articles SET body='green quartz' WHERE id='b'",
+            );
+            assert_eq!(sql(&mut writer, query).rows, vec![a.clone(), b.clone()]);
+            assert_eq!(reader.execute(query, &[], false).unwrap_err().code, 1146);
+            sql(&mut writer, finish);
+            if finish == "ROLLBACK" {
+                assert!(
+                    sql(&mut reader, "SHOW TABLES LIKE 'articles'")
+                        .rows
+                        .is_empty()
+                );
+            } else {
+                assert_eq!(sql(&mut reader, query).rows, vec![a.clone(), b.clone()]);
+            }
+        }
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        assert_eq!(sql(&mut engine.session(), query).rows, vec![a, b]);
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_transaction_create_ngram_reads_chinese_terms() {
+    let path = std::env::temp_dir().join(format!("mors-private-ngram-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    let query =
+        "SELECT id FROM pages WHERE MATCH(body) AGAINST('北京大学' IN BOOLEAN MODE) ORDER BY id";
+    let first = vec![Cell::Int(1)];
+    let both = vec![first.clone(), vec![Cell::Int(2)]];
+    for finish in ["ROLLBACK", "COMMIT"] {
+        sql(&mut writer, "BEGIN");
+        sql(
+            &mut writer,
+            "CREATE TABLE pages(id INT PRIMARY KEY, body TEXT, FULLTEXT(body) WITH PARSER ngram)",
+        );
+        sql(
+            &mut writer,
+            "INSERT INTO pages VALUES(1,'北京大学 quartz'),(2,'上海大学 clay')",
+        );
+        assert_eq!(sql(&mut writer, query).rows, vec![first.clone()]);
+        sql(
+            &mut writer,
+            "UPDATE pages SET body='北京大学 quartz' WHERE id=2",
+        );
+        assert_eq!(sql(&mut writer, query).rows, both);
+        assert!(sql(&mut reader, "SHOW TABLES LIKE 'pages'").rows.is_empty());
+        sql(&mut writer, finish);
+    }
+    assert_eq!(sql(&mut reader, query).rows, both);
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_transaction_create_foreign_key_and_char_primary() {
+    let path = std::env::temp_dir().join(format!("mors-private-fk-{}", std::process::id()));
+    let children = "SELECT h FROM children WHERE pid=1 ORDER BY h";
+    let expected = vec![
+        vec![Cell::Text("AB".into())],
+        vec![Cell::Text("ab".into())],
+        vec![Cell::Text("ab ".into())],
+    ];
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        for finish in ["ROLLBACK", "COMMIT"] {
+            sql(&mut writer, "BEGIN");
+            sql(&mut writer, "CREATE TABLE parents(id BIGINT PRIMARY KEY)");
+            sql(
+                &mut writer,
+                "CREATE TABLE children(ns VARCHAR(8), h CHAR(4), pid BIGINT, PRIMARY KEY(ns,h), KEY ix(pid), FOREIGN KEY(pid) REFERENCES parents(id))",
+            );
+            sql(&mut writer, "INSERT INTO parents VALUES(1)");
+            sql(
+                &mut writer,
+                "INSERT INTO children VALUES('w','ab',1),('w','ab ',1),('w','AB',1)",
+            );
+            assert_eq!(
+                writer
+                    .execute("INSERT INTO children VALUES('w','bad',2)", &[], false)
+                    .unwrap_err()
+                    .code,
+                1452
+            );
+            assert_eq!(
+                writer
+                    .execute("DELETE FROM parents WHERE id=1", &[], false)
+                    .unwrap_err()
+                    .code,
+                1451
+            );
+            assert_eq!(sql(&mut writer, children).rows, expected);
+            assert_eq!(reader.execute(children, &[], false).unwrap_err().code, 1146);
+            sql(&mut writer, finish);
+            if finish == "ROLLBACK" {
+                assert!(
+                    sql(&mut reader, "SHOW TABLES LIKE 'children'")
+                        .rows
+                        .is_empty()
+                );
+            }
+        }
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut reader = engine.session();
+        assert_eq!(sql(&mut reader, children).rows, expected);
+        assert_eq!(
+            reader
+                .execute("DELETE FROM parents WHERE id=1", &[], false)
+                .unwrap_err()
+                .code,
+            1451
+        );
+    }
     std::fs::remove_dir_all(path).unwrap();
 }
 

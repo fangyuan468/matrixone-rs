@@ -2093,7 +2093,8 @@ impl Session {
                 || create.constraints.iter().any(|constraint| {
                     matches!(
                         constraint,
-                        sqlparser::ast::TableConstraint::ForeignKey { .. }
+                        sqlparser::ast::TableConstraint::ForeignKey { on_delete, on_update, .. }
+                            if on_delete.is_some() || on_update.is_some()
                     )
                 })
             {
@@ -2102,12 +2103,14 @@ impl Session {
                 ));
             }
             let schema = crate::schema::schema(create, true, options)?;
-            if schema.primary.len() != 1
-                || !schema.fields[schema.primary[0]].kind.is_integer()
-                || !schema.indexes.is_empty()
-                || !schema.foreign_keys.is_empty()
-                || schema.fields.iter().any(|field| field.auto_increment)
-            {
+            if schema.primary.iter().any(|&column| {
+                let kind = &schema.fields[column].kind;
+                !kind.is_integer() && !matches!(kind, Kind::Varchar(_) | Kind::Char(_))
+            }) || schema.indexes.iter().any(|index| {
+                !(index.is_regular()
+                    || index.is_fulltext()
+                        && matches!(index.parser.as_str(), "" | "default" | "ngram"))
+            }) {
                 return Err(Error::unsupported(
                     "column table creation in an explicit transaction is not implemented for this schema",
                 ));
@@ -2134,9 +2137,38 @@ impl Session {
                 };
                 match &command {
                     crate::sql::Command::Drop(object, _)
-                    | crate::sql::Command::Truncate(object)
-                    | crate::sql::Command::Alter(object, _) => {
+                    | crate::sql::Command::Truncate(object) => {
                         is_column(&crate::schema::table_name(object, &self.database)?)
+                    }
+                    crate::sql::Command::Alter(object, operations) => {
+                        let name = crate::schema::table_name(object, &self.database)?;
+                        let schema = match view.column_table(&name) {
+                            Ok(Some((_, schema))) => schema,
+                            Ok(None) => return Ok(false),
+                            Err(error) if error.code == 1146 => return Ok(false),
+                            Err(error) => return Err(error),
+                        };
+                        if let [crate::sql::AlterOperation::AddColumn(field, _)] = &operations[..] {
+                            if let Some(principal) = &self.principal {
+                                roles::authorize(
+                                    &view,
+                                    principal,
+                                    &command,
+                                    &self.database,
+                                    self.secondary_roles,
+                                    &self.cancel,
+                                )?;
+                            }
+                            crate::write::protect_system_table(&view, &name)?;
+                            if schema.fields.iter().any(|old| old.name == field.name) {
+                                return Err(Error::new(
+                                    1060,
+                                    "HY000",
+                                    format!("Duplicate column name '{}'", field.name),
+                                ));
+                            }
+                        }
+                        Ok(true)
                     }
                     crate::sql::Command::DropMany(objects, _) => {
                         for object in objects {

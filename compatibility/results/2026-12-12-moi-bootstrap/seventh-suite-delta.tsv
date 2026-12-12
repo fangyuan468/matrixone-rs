@@ -1,0 +1,73 @@
+scope	prior_errors_cleared	new_error_rows	prior_matched_lines_lost	new_matched_lines
+analyze			0	0
+array			0	0
+auto_increment			0	0
+benchmark			0	0
+charset_collation			0	0
+comment			0	0
+cte			0	0
+dataXtest			0	0
+database			0	0
+ddl			0	0
+distinct			0	0
+disttae	cases/disttae/mo_table_stats/mo_table_stats3.sql:11		0	1
+dml	cases/dml/insert/insert_duplicate.sql:1392,cases/dml/insert/insert_ignore.sql:67	cases/dml/delete/delete.test:198	1	2
+dtype			0	0
+expression			0	0
+fake_pk			0	0
+feature_limit			0	0
+foreign_key			0	0
+fulltext	cases/fulltext/fulltext.sql:414,cases/fulltext/fulltext_bm25.sql:411		0	2
+function	cases/function/func_aggr_count.test:255		0	1
+geo			0	0
+git4data		cases/git4data/clone/clone_can_rollback.sql:9	1	0
+hint			0	0
+join			0	0
+keyword			0	0
+load_data			0	0
+log			0	0
+metadata			0	0
+mo_cloud			0	0
+operator	cases/operator/not_regexp_operator.test:1,cases/operator/not_regexp_operator.test:10,cases/operator/not_regexp_operator.test:106,cases/operator/not_regexp_operator.test:11,cases/operator/not_regexp_operator.test:12,cases/operator/not_regexp_operator.test:14,cases/operator/not_regexp_operator.test:15,cases/operator/not_regexp_operator.test:17,cases/operator/not_regexp_operator.test:18,cases/operator/not_regexp_operator.test:2,cases/operator/not_regexp_operator.test:20,cases/operator/not_regexp_operator.test:21,cases/operator/not_regexp_operator.test:22,cases/operator/not_regexp_operator.test:23,cases/operator/not_regexp_operator.test:25,cases/operator/not_regexp_operator.test:26,cases/operator/not_regexp_operator.test:27,cases/operator/not_regexp_operator.test:28,cases/operator/not_regexp_operator.test:3,cases/operator/not_regexp_operator.test:30,cases/operator/not_regexp_operator.test:31,cases/operator/not_regexp_operator.test:33,cases/operator/not_regexp_operator.test:34,cases/operator/not_regexp_operator.test:35,cases/operator/not_regexp_operator.test:36,cases/operator/not_regexp_operator.test:38,cases/operator/not_regexp_operator.test:39,cases/operator/not_regexp_operator.test:4,cases/operator/not_regexp_operator.test:40,cases/operator/not_regexp_operator.test:41,cases/operator/not_regexp_operator.test:42,cases/operator/not_regexp_operator.test:43,cases/operator/not_regexp_operator.test:44,cases/operator/not_regexp_operator.test:46,cases/operator/not_regexp_operator.test:47,cases/operator/not_regexp_operator.test:48,cases/operator/not_regexp_operator.test:50,cases/operator/not_regexp_operator.test:51,cases/operator/not_regexp_operator.test:52,cases/operator/not_regexp_operator.test:53,cases/operator/not_regexp_operator.test:55,cases/operator/not_regexp_operator.test:56,cases/operator/not_regexp_operator.test:57,cases/operator/not_regexp_operator.test:59,cases/operator/not_regexp_operator.test:6,cases/operator/not_regexp_operator.test:60,cases/operator/not_regexp_operator.test:61,cases/operator/not_regexp_operator.test:62,cases/operator/not_regexp_operator.test:64,cases/operator/not_regexp_operator.test:65,cases/operator/not_regexp_operator.test:67,cases/operator/not_regexp_operator.test:68,cases/operator/not_regexp_operator.test:7,cases/operator/not_regexp_operator.test:71,cases/operator/not_regexp_operator.test:72,cases/operator/not_regexp_operator.test:73,cases/operator/not_regexp_operator.test:75,cases/operator/not_regexp_operator.test:76,cases/operator/not_regexp_operator.test:77,cases/operator/not_regexp_operator.test:79,cases/operator/not_regexp_operator.test:8,cases/operator/not_regexp_operator.test:80,cases/operator/not_regexp_operator.test:81,cases/operator/regexp_operator.test:11,cases/operator/regexp_operator.test:111,cases/operator/regexp_operator.test:12,cases/operator/regexp_operator.test:13,cases/operator/regexp_operator.test:15,cases/operator/regexp_operator.test:16,cases/operator/regexp_operator.test:17,cases/operator/regexp_operator.test:19,cases/operator/regexp_operator.test:2,cases/operator/regexp_operator.test:20,cases/operator/regexp_operator.test:22,cases/operator/regexp_operator.test:23,cases/operator/regexp_operator.test:25,cases/operator/regexp_operator.test:26,cases/operator/regexp_operator.test:27,cases/operator/regexp_operator.test:28,cases/operator/regexp_operator.test:3,cases/operator/regexp_operator.test:30,cases/operator/regexp_operator.test:31,cases/operator/regexp_operator.test:32,cases/operator/regexp_operator.test:33,cases/operator/regexp_operator.test:35,cases/operator/regexp_operator.test:36,cases/operator/regexp_operator.test:37,cases/operator/regexp_operator.test:38,cases/operator/regexp_operator.test:39,cases/operator/regexp_operator.test:4,cases/operator/regexp_operator.test:40,cases/operator/regexp_operator.test:41,cases/operator/regexp_operator.test:43,cases/operator/regexp_operator.test:44,cases/operator/regexp_operator.test:45,cases/operator/regexp_operator.test:46,cases/operator/regexp_operator.test:47,cases/operator/regexp_operator.test:48,cases/operator/regexp_operator.test:49,cases/operator/regexp_operator.test:51,cases/operator/regexp_operator.test:52,cases/operator/regexp_operator.test:53,cases/operator/regexp_operator.test:55,cases/operator/regexp_operator.test:56,cases/operator/regexp_operator.test:57,cases/operator/regexp_operator.test:58,cases/operator/regexp_operator.test:6,cases/operator/regexp_operator.test:60,cases/operator/regexp_operator.test:61,cases/operator/regexp_operator.test:62,cases/operator/regexp_operator.test:64,cases/operator/regexp_operator.test:65,cases/operator/regexp_operator.test:66,cases/operator/regexp_operator.test:67,cases/operator/regexp_operator.test:69,cases/operator/regexp_operator.test:7,cases/operator/regexp_operator.test:70,cases/operator/regexp_operator.test:72,cases/operator/regexp_operator.test:73,cases/operator/regexp_operator.test:76,cases/operator/regexp_operator.test:77,cases/operator/regexp_operator.test:78,cases/operator/regexp_operator.test:8,cases/operator/regexp_operator.test:80,cases/operator/regexp_operator.test:81,cases/operator/regexp_operator.test:82,cases/operator/regexp_operator.test:84,cases/operator/regexp_operator.test:85,cases/operator/regexp_operator.test:86,cases/operator/regexp_operator.test:9		0	130
+optimistic			0	0
+optimizer	cases/optimizer/group.test:38		0	1
+pessimistic_transaction			0	0
+pg_cast			0	0
+pitr			0	0
+plan_cache			0	0
+plugin			0	0
+prepare			0	0
+procedure			0	0
+publication_subscription			0	0
+qexec			0	0
+query_result			0	0
+recursive_cte			0	0
+replace_statement			0	0
+result_count			0	0
+sample			0	0
+save_query_result			0	0
+security			0	0
+sequence			0	0
+set			0	0
+snapshot			0	0
+sql_inject			0	0
+sql_source_type			0	0
+stage			0	0
+statement_query_type			0	0
+subquery			0	0
+system			0	0
+system_variable			0	0
+table			0	0
+task			0	0
+temporary			0	0
+tenant			0	0
+tenxcloud_xx			0	0
+time_window			0	0
+udf			0	0
+union			0	0
+util			0	0
+vector			0	0
+view			0	0
+window			0	0
+zz_accesscontrol			0	0
+zz_statement_query_type			0	0

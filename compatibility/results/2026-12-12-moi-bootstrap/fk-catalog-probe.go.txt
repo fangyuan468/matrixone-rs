@@ -1,0 +1,95 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func main() {
+	cfg := mysql.NewConfig()
+	cfg.User = "root"
+	cfg.Passwd = os.Getenv("MORS_PASSWORD")
+	cfg.Net = "tcp"
+	cfg.Addr = "127.0.0.1:" + os.Args[1]
+	cfg.Timeout = 10 * time.Second
+	cfg.ReadTimeout = 20 * time.Second
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	a, err := db.Conn(ctx)
+	if err != nil {
+		panic(err)
+	}
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	if err != nil {
+		panic(err)
+	}
+	defer b.Close()
+	status := func(err error) string {
+		if err == nil {
+			return "ok"
+		}
+		var e *mysql.MySQLError
+		if errors.As(err, &e) {
+			return fmt.Sprintf("%d/%s", e.Number, e.SQLState)
+		}
+		return fmt.Sprintf("%T", err)
+	}
+	run := func(c *sql.Conn, label, stmt string) bool {
+		_, err := c.ExecContext(ctx, stmt)
+		fmt.Printf("%s\t%s\n", label, status(err))
+		return err == nil
+	}
+	count := func(c *sql.Conn, label, stmt string) {
+		var n int
+		err := c.QueryRowContext(ctx, stmt).Scan(&n)
+		if err == nil {
+			fmt.Printf("%s\t%d\n", label, n)
+		} else {
+			fmt.Printf("%s\t%s\n", label, status(err))
+		}
+	}
+	name := "fk_catalog_comparison"
+	if !run(a, "create_database", "CREATE DATABASE "+name) || !run(a, "writer_database", "USE "+name) || !run(b, "observer_database", "USE "+name) {
+		os.Exit(1)
+	}
+	run(a, "parent", "CREATE TABLE p(id INT PRIMARY KEY,k INT)")
+	run(a, "seed_parent", "INSERT INTO p VALUES(1,10),(2,20)")
+	run(a, "begin_private", "BEGIN")
+	cascade := "CREATE TABLE c(id INT PRIMARY KEY,pid INT,CONSTRAINT fkc FOREIGN KEY(pid) REFERENCES p(id) ON DELETE CASCADE ON UPDATE CASCADE)"
+	run(a, "create_private_child", cascade)
+	run(a, "write_private_child", "INSERT INTO c VALUES(10,1)")
+	count(a, "private_child_rows", "SELECT COUNT(*) FROM c")
+	count(b, "observer_child_before_rollback", "SELECT COUNT(*) FROM c")
+	run(a, "rollback_private", "ROLLBACK")
+	count(b, "observer_child_after_rollback", "SELECT COUNT(*) FROM c")
+	run(a, "create_committed_child", cascade)
+	run(a, "child_reference", "INSERT INTO c VALUES(10,1)")
+	run(a, "create_restrict_child", "CREATE TABLE r(id INT PRIMARY KEY,pid INT,CONSTRAINT fkr FOREIGN KEY(pid) REFERENCES p(id) ON DELETE RESTRICT)")
+	run(a, "restrict_reference", "INSERT INTO r VALUES(20,2)")
+	run(a, "reject_missing_parent", "INSERT INTO c VALUES(11,9)")
+	run(a, "reject_parent_delete", "DELETE FROM p WHERE id=2")
+	count(b, "rejected_parent_survives", "SELECT COUNT(*) FROM p WHERE id=2")
+	run(a, "begin_update", "BEGIN")
+	run(a, "update_parent_key", "UPDATE p SET id=3 WHERE id=1")
+	count(a, "writer_sees_cascade", "SELECT COUNT(*) FROM c WHERE pid=3")
+	count(b, "observer_sees_old_key", "SELECT COUNT(*) FROM c WHERE pid=1")
+	run(a, "rollback_update", "ROLLBACK")
+	count(b, "rollback_restored_child", "SELECT COUNT(*) FROM c WHERE pid=1")
+	run(a, "begin_delete", "BEGIN")
+	run(a, "delete_parent", "DELETE FROM p WHERE id=1")
+	count(a, "writer_sees_child_removed", "SELECT COUNT(*) FROM c")
+	count(b, "observer_sees_child", "SELECT COUNT(*) FROM c")
+	run(a, "commit_delete", "COMMIT")
+	count(b, "committed_children", "SELECT COUNT(*) FROM c")
+	count(b, "untouched_restrict_child", "SELECT COUNT(*) FROM r WHERE pid=2")
+}

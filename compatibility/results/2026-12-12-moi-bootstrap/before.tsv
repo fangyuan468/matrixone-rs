@@ -1,0 +1,58 @@
+CREATE DATABASE parity_ddl_exact	OK 
+USE parity_ddl_exact	OK 
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED	OK 
+SELECT @@transaction_isolation	OK READ-COMMITTED
+USE parity_ddl_exact	OK 
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED	OK 
+SELECT @@transaction_isolation	OK READ-COMMITTED
+BEGIN	OK 
+CREATE TABLE int_pk(k INT PRIMARY KEY)	OK 
+ROLLBACK	OK 
+BEGIN	OK 
+CREATE TABLE str_pk(k VARCHAR(64) PRIMARY KEY)	Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+ROLLBACK	OK 
+BEGIN	OK 
+CREATE TABLE one_ix(k INT PRIMARY KEY, v INT, KEY ix(v))	Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+ROLLBACK	OK 
+BEGIN	OK 
+CREATE TABLE IF NOT EXISTS workflow_cron_admission (
+    execution_id VARCHAR(64) NOT NULL PRIMARY KEY,
+    workspace_id VARCHAR(64) NOT NULL,
+    workflow_id VARCHAR(64) NOT NULL,
+    INDEX idx_workflow_cron_admission_workflow (workspace_id, workflow_id)
+);	Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+ROLLBACK	OK 
+SHOW TABLES LIKE 'workflow_cron_admission'	OK 
+SELECT execution_id FROM workflow_cron_admission	Error 1146 (42S02): SQL parser error: table "workflow_cron_admission" does not exist
+BEGIN	OK 
+CREATE TABLE IF NOT EXISTS workflow_cron_admission (
+    execution_id VARCHAR(64) NOT NULL PRIMARY KEY,
+    workspace_id VARCHAR(64) NOT NULL,
+    workflow_id VARCHAR(64) NOT NULL,
+    INDEX idx_workflow_cron_admission_workflow (workspace_id, workflow_id)
+);	Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+COMMIT	OK 
+SHOW TABLES LIKE 'workflow_cron_admission'	OK 
+SELECT execution_id FROM workflow_cron_admission	Error 1146 (42S02): SQL parser error: table "workflow_cron_admission" does not exist
+BEGIN	OK 
+INSERT INTO workflow_cron_admission VALUES ('e','w','f')	Error 1146 (42S02): no such table parity_ddl_exact.workflow_cron_admission
+SELECT execution_id FROM workflow_cron_admission	Error 1146 (42S02): SQL parser error: table "workflow_cron_admission" does not exist
+ROLLBACK	OK 
+CREATE TABLE IF NOT EXISTS moi_version (
+    version VARCHAR(50) NOT NULL,
+    version_offset INT UNSIGNED DEFAULT 0,
+    state INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (version, version_offset)
+);	OK 
+BEGIN	OK 
+CREATE TABLE IF NOT EXISTS moi_version (
+    version VARCHAR(50) NOT NULL,
+    version_offset INT UNSIGNED DEFAULT 0,
+    state INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (version, version_offset)
+);	Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+COMMIT	OK 

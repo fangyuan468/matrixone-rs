@@ -1,0 +1,5 @@
+binary=e096b555a19cc8e0dcd53da9372de8abd073c5187431dfd078d40368afb29c4a
+client=mysql CLI; normal standalone service; READ COMMITTED; disposable durable directory
+committed=(a,3),(b,2); private=(a,4),(c,5); writer sum=9; observer sum=5
+kill=SIGKILL; reopened primary rows=(a,3),(b,2); secondary v=3 returns a; v=4 or v=5 count=0
+PASS SIGKILL after private VARCHAR-key update, delete and insert; committed primary rows and secondary lookup recovered

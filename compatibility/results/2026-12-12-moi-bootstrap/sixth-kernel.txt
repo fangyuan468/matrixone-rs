@@ -1,0 +1,14 @@
+test engine::column_txn_tests::column_sql_transaction_create_cancel_and_rejected_publication ... ok
+test engine::column_txn_tests::column_sql_transaction_create_duplicate_column_preserves_writes ... ok
+test engine::column_txn_tests::column_sql_transaction_create_first_table ... ok
+test engine::column_txn_tests::column_sql_transaction_create_foreign_key_and_char_primary ... ok
+test engine::column_txn_tests::column_sql_transaction_create_fulltext_visibility ... ok
+test engine::column_txn_tests::column_sql_transaction_create_indexed_table_visibility ... ok
+test engine::column_txn_tests::column_sql_transaction_create_isolation_and_failures ... ok
+test engine::column_txn_tests::column_sql_transaction_create_ngram_reads_chinese_terms ... ok
+test engine::column_txn_tests::column_sql_transaction_create_published_missing_catalog_fails_closed ... ok
+test engine::column_txn_tests::column_sql_transaction_create_rejects_lifecycle_changes ... ok
+test engine::column_txn_tests::column_sql_transaction_create_rejects_orphan_committed_rows ... ok
+test engine::column_txn_tests::column_sql_transaction_create_survives_process_kill ... ok
+test engine::column_txn_tests::column_sql_transaction_create_unique_and_hidden_keys ... ok
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 924 filtered out; finished in 3.42s

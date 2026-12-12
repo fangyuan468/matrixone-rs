@@ -1,0 +1,50 @@
+--------------
+SELECT '19' REGEXP '^[1-9][0-9]{0,18}$' AS role_match
+--------------
+
+ERROR 1235 (0A000) at line 1: expression is not implemented
+--------------
+SELECT '019' REGEXP '^[1-9][0-9]{0,18}$' AS bad_role
+--------------
+
+ERROR 1235 (0A000) at line 2: expression is not implemented
+--------------
+SELECT 'Acorn' REGEXP 'Corn', 'Acorn' NOT REGEXP 'Corn', '中文' REGEXP '中', 'abc' REGEXP ''
+--------------
+
+ERROR 1235 (0A000) at line 3: expression is not implemented
+--------------
+SELECT NULL REGEXP '[', 'x' REGEXP NULL, '1' NOT REGEXP NULL
+--------------
+
+ERROR 1235 (0A000) at line 4: expression is not implemented
+--------------
+SELECT 'foo' RLIKE 'oo', 'foo' NOT RLIKE 'xx'
+--------------
+
+ERROR 1235 (0A000) at line 5: expression is not implemented
+--------------
+SELECT 12 REGEXP '^12$', TRUE REGEXP 'true', 'a' REGEXP '['
+--------------
+
+ERROR 1235 (0A000) at line 6: expression is not implemented
+--------------
+SELECT TRUE REGEXP 'true', 12 REGEXP '^12$'
+--------------
+
+ERROR 1235 (0A000) at line 7: expression is not implemented
+--------------
+SELECT REG_MATCH('abc','bc'), NOT_REG_MATCH('abc','bc')
+--------------
+
+ERROR 1235 (0A000) at line 8: function is not implemented
+--------------
+SELECT CAST(CASE WHEN '01' REGEXP '^[1-9][0-9]{0,18}$' AND (LENGTH('01') < 19 OR '01' <= '9223372036854775807') THEN '01' END AS SIGNED) AS rejected
+--------------
+
+ERROR 1235 (0A000) at line 9: expression is not implemented
+--------------
+SELECT CAST(CASE WHEN '12' REGEXP '^[1-9][0-9]{0,18}$' AND (LENGTH('12') < 19 OR '12' <= '9223372036854775807') THEN '12' END AS SIGNED) AS accepted
+--------------
+
+ERROR 1235 (0A000) at line 10: expression is not implemented

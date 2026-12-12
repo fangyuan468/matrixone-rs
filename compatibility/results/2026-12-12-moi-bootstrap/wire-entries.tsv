@@ -1,0 +1,12 @@
+public_command	fixed_dispatch	candidate_dispatch	normal_driver_observation	outstanding
+COM_QUIT	pkg/frontend/mysql_cmd_executor.go:3571	internal/gateway/mysqlproto/command.go:96	client close only	other flag combinations and lifecycles
+COM_QUERY	pkg/frontend/mysql_cmd_executor.go:3573	internal/gateway/mysqlproto/command.go:100	row readback firstsecond	other flag combinations and lifecycles
+COM_INIT_DB	pkg/frontend/mysql_cmd_executor.go:3615	internal/gateway/mysqlproto/command.go:108	C API succeeds on both sides	other flag combinations and lifecycles
+COM_FIELD_LIST	pkg/frontend/mysql_cmd_executor.go:3625	internal/gateway/mysqlproto/command.go:113	C API 2008/HY000 vs 1235/0A000	other flag combinations and lifecycles
+COM_PING	pkg/frontend/mysql_cmd_executor.go:3635	internal/gateway/mysqlproto/command.go:106	C API succeeds on both sides	other flag combinations and lifecycles
+COM_STMT_PREPARE	pkg/frontend/mysql_cmd_executor.go:3640	internal/gateway/mysqlproto/command.go:123	C API succeeds on both sides	other flag combinations and lifecycles
+COM_STMT_EXECUTE	pkg/frontend/mysql_cmd_executor.go:3666	internal/gateway/mysqlproto/command.go:139	C API succeeds on both sides	other flag combinations and lifecycles
+COM_STMT_SEND_LONG_DATA	pkg/frontend/mysql_cmd_executor.go:3684	internal/gateway/mysqlproto/command.go:150	two chunks, firstsecond persisted	other flag combinations and lifecycles
+COM_STMT_CLOSE	pkg/frontend/mysql_cmd_executor.go:3693	internal/gateway/mysqlproto/command.go:145	C API succeeds on both sides	other flag combinations and lifecycles
+COM_STMT_RESET	pkg/frontend/mysql_cmd_executor.go:3715	internal/gateway/mysqlproto/command.go:155	C API succeeds on both sides	other flag combinations and lifecycles
+COM_SET_OPTION	pkg/frontend/mysql_cmd_executor.go:3736	internal/gateway/mysqlproto/command.go:161	C API succeeds on both sides	other flag combinations and lifecycles

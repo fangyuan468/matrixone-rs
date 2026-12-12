@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"github.com/go-sql-driver/mysql"
+	"os"
+	"sort"
+	"strings"
+	"time"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func main() {
+	cfg := mysql.NewConfig()
+	cfg.Net = "tcp"
+	cfg.Addr = "127.0.0.1:" + os.Args[1]
+	cfg.User = "root"
+	cfg.Passwd = os.Getenv("MORS_PASSWORD")
+	cfg.InterpolateParams = true
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	check(err)
+	defer db.Close()
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	check(err)
+	defer conn.Close()
+	exec := func(q string, args ...any) { _, err := conn.ExecContext(ctx, q, args...); check(err) }
+	exec("CREATE DATABASE point_probe_total")
+	exec("USE point_probe_total")
+	schema, err := os.ReadFile("target/parity/pointperf/session.sql")
+	check(err)
+	exec(string(schema))
+	for _, n := range []int{1, 128, 1024} {
+		var previous int
+		check(conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM moi_uc_sessions").Scan(&previous))
+		for i := previous; i < n; {
+			end := min(i+64, n)
+			values := make([]string, 0, end-i)
+			args := []any{}
+			for ; i < end; i++ {
+				values = append(values, "(?, 'member', 'owner', 'local', 'dummy', 'test', 'display', 'old')")
+				args = append(args, fmt.Sprintf("session-%08d", i))
+			}
+			exec("INSERT INTO moi_uc_sessions(session_id_hash,uc_sub,local_principal_id,uc_session_handle,id_token,email,display_name,csrf_token_hash) VALUES "+strings.Join(values, ","), args...)
+		}
+		labels := []string{"begin_read", "select_pk", "commit_read", "begin_write", "update_pk", "commit_write", "read_transaction", "write_transaction"}
+		m := make(map[string][]int64)
+		record := func(i int, key string, t time.Time) {
+			if i >= 3 {
+				m[key] = append(m[key], time.Since(t).Microseconds())
+			}
+		}
+		for i := 0; i < 33; i++ {
+			key := fmt.Sprintf("session-%08d", (i*37)%n)
+			t := time.Now()
+			readStart := t
+			tx, err := conn.BeginTx(ctx, nil)
+			check(err)
+			record(i, labels[0], t)
+			t = time.Now()
+			var id string
+			check(tx.QueryRow("SELECT session_id_hash FROM moi_uc_sessions WHERE session_id_hash=? AND revoked_at IS NULL LIMIT 1", key).Scan(&id))
+			if id != key {
+				panic("wrong row")
+			}
+			record(i, labels[1], t)
+			t = time.Now()
+			check(tx.Commit())
+			record(i, labels[2], t)
+			record(i, labels[6], readStart)
+			t = time.Now()
+			writeStart := t
+			tx, err = conn.BeginTx(ctx, nil)
+			check(err)
+			record(i, labels[3], t)
+			t = time.Now()
+			r, err := tx.Exec("UPDATE moi_uc_sessions SET csrf_token_hash=?,updated_at=? WHERE session_id_hash=? AND revoked_at IS NULL", fmt.Sprintf("val-%d-%d", n, i), fmt.Sprintf("2026-01-01 10:22:%02d", i), key)
+			check(err)
+			k, err := r.RowsAffected()
+			check(err)
+			if k != 1 {
+				panic("wrong count")
+			}
+			record(i, labels[4], t)
+			t = time.Now()
+			check(tx.Commit())
+			record(i, labels[5], t)
+			record(i, labels[7], writeStart)
+		}
+		for _, label := range labels {
+			v := m[label]
+			sort.Slice(v, func(i, j int) bool { return v[i] < v[j] })
+			fmt.Printf("rows=%d op=%s n=%d p50_us=%d p95_us=%d\n", n, label, len(v), (v[14]+v[15])/2, v[28])
+		}
+	}
+}

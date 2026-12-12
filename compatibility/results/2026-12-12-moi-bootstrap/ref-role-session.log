@@ -1,0 +1,31 @@
+--------------
+SELECT CURRENT_ROLE()
+--------------
+
+moadmin
+--------------
+SET ROLE `moadmin`
+--------------
+
+--------------
+SELECT CURRENT_ROLE()
+--------------
+
+moadmin
+--------------
+SET enable_remap_hint = 1
+--------------
+
+--------------
+SELECT @@enable_remap_hint
+--------------
+
+1
+--------------
+SELECT role_id, rule_name, `rule` FROM mo_catalog.mo_role_rule LIMIT 0
+--------------
+
+--------------
+SET enable_remap_hint = 0
+--------------
+

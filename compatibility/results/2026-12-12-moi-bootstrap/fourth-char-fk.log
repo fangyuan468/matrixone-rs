@@ -1,0 +1,92 @@
+--------------
+CREATE TABLE char_keys(ns VARCHAR(8),h CHAR(4), PRIMARY KEY(ns,h))
+--------------
+
+--------------
+INSERT INTO char_keys VALUES ('w','ab')
+--------------
+
+--------------
+INSERT INTO char_keys VALUES ('w','ab ')
+--------------
+
+--------------
+INSERT INTO char_keys VALUES ('w','AB')
+--------------
+
+--------------
+SELECT HEX(h), LENGTH(h) FROM char_keys ORDER BY HEX(h)
+--------------
+
+HEX(h)	LENGTH(h)
+4142	2
+6162	2
+616220	3
+--------------
+SELECT COUNT(*) AS predicate_hits FROM char_keys WHERE ns='w' AND h='ab '
+--------------
+
+predicate_hits
+1
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE private_char(ns VARCHAR(8),h CHAR(4),PRIMARY KEY(ns,h))
+--------------
+
+--------------
+ROLLBACK
+--------------
+
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE p(id BIGINT PRIMARY KEY)
+--------------
+
+--------------
+CREATE TABLE c(id INT PRIMARY KEY, pid BIGINT, FOREIGN KEY(pid) REFERENCES p(id))
+--------------
+
+--------------
+INSERT INTO p VALUES(1)
+--------------
+
+--------------
+INSERT INTO c VALUES(1,1)
+--------------
+
+--------------
+INSERT INTO c VALUES(2,2)
+--------------
+
+ERROR 1452 (23000) at line 15: Cannot add or update a child row: a foreign key constraint fails (`fk_110_1`)
+--------------
+DELETE FROM p WHERE id=1
+--------------
+
+ERROR 1451 (23000) at line 16: Cannot delete or update a parent row: a foreign key constraint fails (`fk_110_1`)
+--------------
+SELECT COUNT(*) AS parent_rows FROM p
+--------------
+
+parent_rows
+1
+--------------
+SELECT COUNT(*) AS child_rows FROM c
+--------------
+
+child_rows
+1
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'c'
+--------------
+

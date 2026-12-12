@@ -1,0 +1,7 @@
+connect ok
+tenant table definitions 200
+provider ok
+create_account ok
+read_account ok
+init_tenant failed protect tenant database,unsupported 
+delete_fixture ok

@@ -1,0 +1,50 @@
+--------------
+SELECT '19' REGEXP '^[1-9][0-9]{0,18}$' AS role_match
+--------------
+
+1
+--------------
+SELECT '019' REGEXP '^[1-9][0-9]{0,18}$' AS bad_role
+--------------
+
+0
+--------------
+SELECT 'Acorn' REGEXP 'Corn', 'Acorn' NOT REGEXP 'Corn', '中文' REGEXP '中', 'abc' REGEXP ''
+--------------
+
+0	1	1	1
+--------------
+SELECT NULL REGEXP '[', 'x' REGEXP NULL, '1' NOT REGEXP NULL
+--------------
+
+NULL	NULL	NULL
+--------------
+SELECT 'foo' RLIKE 'oo', 'foo' NOT RLIKE 'xx'
+--------------
+
+1	1
+--------------
+SELECT 12 REGEXP '^12$', TRUE REGEXP 'true', 'a' REGEXP '['
+--------------
+
+ERROR 1105 (HY000) at line 6: error parsing regexp: missing closing ]: `[`
+--------------
+SELECT TRUE REGEXP 'true', 12 REGEXP '^12$'
+--------------
+
+0	1
+--------------
+SELECT REG_MATCH('abc','bc'), NOT_REG_MATCH('abc','bc')
+--------------
+
+1	0
+--------------
+SELECT CAST(CASE WHEN '01' REGEXP '^[1-9][0-9]{0,18}$' AND (LENGTH('01') < 19 OR '01' <= '9223372036854775807') THEN '01' END AS SIGNED) AS rejected
+--------------
+
+NULL
+--------------
+SELECT CAST(CASE WHEN '12' REGEXP '^[1-9][0-9]{0,18}$' AND (LENGTH('12') < 19 OR '12' <= '9223372036854775807') THEN '12' END AS SIGNED) AS accepted
+--------------
+
+12

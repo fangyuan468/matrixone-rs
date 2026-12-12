@@ -1,0 +1,17 @@
+mors: OK
+candidate=a01d9b86c3f55651320e0951370d785a0d8c2e5f5fd1a9023b4860819ab0fbd8 moi_sha256=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+{"kernel_version":"0.0.1","abi_major":15,"abi_minor":1,"feature_bits":31,"stage":"local-alpha"}
+1
+wire_ping_and_empty_databases=ok
+moi_probe_a moi_process_exit=1
+MOI error: bootstrap database schema: create system table workflow_cron_admission: Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+tables_after_exit=0
+moi_probe_b moi_process_exit=1
+MOI error: bootstrap database schema: create system table workflow_cron_admission: Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+tables_after_exit=0
+exact_ddl_transaction=ERROR 1235 (0A000) at line 1: column table creation in an explicit transaction is not implemented for this schema
+integer_pk_transaction=OK
+varchar_pk_transaction=ERROR 1235 (0A000) at line 1: column table creation in an explicit transaction is not implemented for this schema
+index_transaction=ERROR 1235 (0A000) at line 1: column table creation in an explicit transaction is not implemented for this schema
+exact_ddl_autocommit=OK
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200

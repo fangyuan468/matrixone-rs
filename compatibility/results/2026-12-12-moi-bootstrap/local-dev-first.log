@@ -1,0 +1,17 @@
+mors: OK
+candidate=843a1daf359782ee90cf0946fbbbe1097c59d2d01a97abaeb238d697a848550f moi_sha256=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+{"kernel_version":"0.0.1","abi_major":15,"abi_minor":1,"feature_bits":31,"stage":"local-alpha"}
+1
+wire_ping_and_empty_databases=ok
+moi_probe_a moi_process_exit=1
+MOI error: bootstrap database schema: create system table resource_tag: Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+tables_after_exit=0
+moi_probe_b moi_process_exit=1
+MOI error: bootstrap database schema: create system table resource_tag: Error 1235 (0A000): column table creation in an explicit transaction is not implemented for this schema
+tables_after_exit=0
+exact_ddl_transaction=OK
+integer_pk_transaction=OK
+varchar_pk_transaction=OK
+index_transaction=OK
+exact_ddl_autocommit=OK
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200

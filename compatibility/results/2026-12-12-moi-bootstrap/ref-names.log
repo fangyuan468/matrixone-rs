@@ -1,0 +1,36 @@
+--------------
+SELECT SYSTEM_USER()
+--------------
+
+SYSTEM_USER()
+root@localhost
+--------------
+SELECT SESSION_USER()
+--------------
+
+SESSION_USER()
+root@localhost
+--------------
+SELECT FOUND_ROWS()
+--------------
+
+FOUND_ROWS()
+0
+--------------
+SELECT ICU_VERSION()
+--------------
+
+ICU_VERSION()
+
+--------------
+SELECT CHARSET(NULL)
+--------------
+
+CHARSET(null)
+utf8mb4
+--------------
+SELECT INSTR(NULL,'x')
+--------------
+
+INSTR(null, x)
+NULL

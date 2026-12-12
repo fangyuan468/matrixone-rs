@@ -1,0 +1,4 @@
+candidate_darwin_sha256=52cb60e3dd199be722f9bc74155f801deaf3c36b07e28a466e2f515074208a58
+seed_exit=0
+show_tables_count=226
+moi_config_rows=290

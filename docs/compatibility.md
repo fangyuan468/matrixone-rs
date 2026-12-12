@@ -2676,3 +2676,27 @@ TEXT 列与空字符串和非空字符串分别形成 CHAR、VARCHAR 比较目�
 
 - **`s95_identity_relation_stats`（`mo_table_rows`）**：Rust 内核保持返回真实实时活行数（在 `s95_catalog.items` 插入两行后返回 `2`）；固定对照 MO 4.2.9 返回异步近似统计 `0`。`internal/compare/report.go` 保留原始 `status: "row_mismatch"` 与 `rows_match: false`，仅通过 `known_approximation: "mo_async_approximate_table_rows"` 标记该已知统计口径差异。
 - **列存 `CREATE TABLE ... LIKE` / `CLONE`、`ALTER TABLE` 与 Upsert/Replace**：autocommit 列存表支持 `LIKE` / `CLONE`（含冷热行、自增高水位及常规二级索引；不含外键与显式事务）、`ALTER TABLE`（含 `MODIFY COLUMN` / `ADD` / `DROP` / `RENAME` / `PRIMARY` / `DROP INDEX`，通过 `column_catalog::detach` 与新表身份重建列布局，不含外键与历史保护表）以及 `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` / `REPLACE INTO`（覆盖冷块、热行、唯一索引与 savepoint 回滚；不含无主键 `REPLACE INTO` 与 `CREATE TABLE ... AS SELECT`）。
+
+## 2026-12-12 显式事务创建列存表
+
+**Implemented**。直接列定义、整数及 VARCHAR 组成的主键、非唯一普通索引在现有私有目录和列发布路径执行。原始首表的双连接提交/回滚、同事务写读、提交后重开与已有 moi_version 重复建表有差分记录。缺表错误码、重复键 SQLSTATE 与隔离变量读回仍为 Gap。正式业务就绪、多节点及其余 schema 条件待验。[逐项条件和实测](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+**Implemented**。第二批在同一路径接受普通 UNIQUE、默认起点的整数 AUTO_INCREMENT 和隐式行标识。真实客户端对照验证复合唯一冲突时整条多值 INSERT 失败、原行保留，无显式主键表可保留重复值，首次生成的整数键为 1。SQLSTATE 仍有差异。显式事务内 ALTER 的准入属于独立 Gap。[两端与改前记录](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+**Implemented**。第三候选在新表事务中支持默认分词的内联 FULLTEXT，命中行随事务内更新而变化。正式 seed 和实际空库启动均越过 workflow_agent_search_index。第四候选继续验证 CHAR 复合键与默认动作的同库父子约束。乐观模式的并发同名建表和跨连接删库仍为 Gap。[固定 MO 的两种事务模式与 MOI 表定义清单](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+**Implemented**。第四批在新表显式事务内对 CHAR 复合主键和无显式动作的同库表级外键通过双端读写验证。父行删除和孤儿行插入都被拒绝，两端错误号和 SQLSTATE 有差异。固定 MO 和候选的正规 MOI 初始化器均通过，现役 MOI 随后的已存在库核对因重复列诊断未通过。11 项 Linux 内核专项通过。第五批针对单列 ADD COLUMN 的已存在列诊断验证事务状态及授权；实际增加列另行验收。[行为账本和原件差异](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+### 显式事务中的租户全文表
+
+| 前置条件与观察 | 状态 | 验证 |
+|---|---|---|
+| 私有新表内联 WITH PARSER ngram，中文/英文 MATCH、修改后查询、回滚和提交 | Implemented | 固定 MO 和第六候选同一套真实 SQL，输出逐行相同。[逐句结果](../compatibility/results/2026-12-12-moi-bootstrap/sixth-ngram.log) |
+| 空库按 MOI 租户表依赖顺序建表，使用租户身份重连并列出目录 | Implemented | 第六候选真实 AccountProvider 读到 200 表。固定 MO 在产品数据库保护入口结束。[产品差分](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md) |
+| 系统管理员切换 moadmin 后使用产品行列权限 | Gap | 产品探测在固定 MO 可用，第六候选返回 1235。授权和实际过滤仍需成对验证。[产品探测](../compatibility/results/2026-12-12-moi-bootstrap/sixth-iam.txt) |
+
+**业务入口 Implemented，角色查询待核实。** 独立 UC 和 Keycloak 通过正规 PKCE 登录合成用户，现役 MOI 连接第六候选，从空列表创建工作区并按同一 ID 读回。权限接口返回 503，租户目录与工作区资源的授权投影分别取证。UC 使用独立的 4.2.8 元数据库。[登录](../compatibility/results/2026-12-12-moi-bootstrap/local-dev-sixth-private-login.log) · [工作区](../compatibility/results/2026-12-12-moi-bootstrap/local-dev-sixth-workspace.log)
+
+**正则谓词与 MOI 业务替换。** 第七候选的 `REGEXP`、`RLIKE`、否定形式和命名函数复用有界正则执行器。固定 MO 的正向运算符原件 89/89，否定原件 85/86，负向第 32 行值一致、结果字段不同。非法模式的诊断仍有差异。MOI 的业务与性能以实测第六候选单列。[原例逐项变化](../compatibility/results/2026-12-12-moi-bootstrap/seventh-regexp-delta.tsv) · [业务与性能对照](../compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md)
+
+**VARCHAR 主键写入与故障校验。** 列存单列 VARCHAR 主键的字符串等值 UPDATE、DELETE 使用已有主键读取和剩余条件过滤。实测版本、读写事务延迟及并发可见性见[同驱动对照](../compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md)。列存对象的缓存命中补充现场头尾与所用目录项检查，数据完整性门禁单列。

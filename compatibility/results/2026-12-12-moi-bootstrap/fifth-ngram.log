@@ -1,0 +1,115 @@
+--------------
+CREATE DATABASE ngram_tenant_check
+--------------
+
+--------------
+USE ngram_tenant_check
+--------------
+
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE IF NOT EXISTS catalog_file_content_index (
+    id VARCHAR(191) PRIMARY KEY,
+    file_id VARCHAR(128) NOT NULL,
+    index_version VARCHAR(128) NOT NULL,
+    page_number INT NOT NULL,
+    chunk_index INT NOT NULL,
+    content TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FULLTEXT KEY idx_content (content) WITH PARSER ngram,
+    INDEX idx_file_version (file_id, index_version),
+    INDEX idx_file_page (file_id, page_number)
+) COMMENT='Persisted page-aware Catalog file content chunks'
+--------------
+
+ERROR 1235 (0A000) at line 4: column table creation in an explicit transaction is not implemented for this schema
+--------------
+INSERT INTO catalog_file_content_index(id,file_id,index_version,page_number,chunk_index,content) VALUES('a','f','v',1,1,'北京大学 quartz'),('b','f','v',2,1,'上海大学 clay')
+--------------
+
+ERROR 1146 (42S02) at line 16: no such table ngram_tenant_check.catalog_file_content_index
+--------------
+SELECT id FROM catalog_file_content_index WHERE MATCH(content) AGAINST('北京大学' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+ERROR 1146 (42S02) at line 17: SQL parser error: table "catalog_file_content_index" does not exist
+--------------
+SELECT id FROM catalog_file_content_index WHERE MATCH(content) AGAINST('quartz' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+ERROR 1146 (42S02) at line 18: SQL parser error: table "catalog_file_content_index" does not exist
+--------------
+UPDATE catalog_file_content_index SET content='北京大学 quartz' WHERE id='b'
+--------------
+
+ERROR 1146 (42S02) at line 19: no such table ngram_tenant_check.catalog_file_content_index
+--------------
+SELECT id FROM catalog_file_content_index WHERE MATCH(content) AGAINST('北京大学' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+ERROR 1146 (42S02) at line 20: SQL parser error: table "catalog_file_content_index" does not exist
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES
+--------------
+
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE IF NOT EXISTS catalog_file_content_index (
+    id VARCHAR(191) PRIMARY KEY,
+    file_id VARCHAR(128) NOT NULL,
+    index_version VARCHAR(128) NOT NULL,
+    page_number INT NOT NULL,
+    chunk_index INT NOT NULL,
+    content TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FULLTEXT KEY idx_content (content) WITH PARSER ngram,
+    INDEX idx_file_version (file_id, index_version),
+    INDEX idx_file_page (file_id, page_number)
+) COMMENT='Persisted page-aware Catalog file content chunks'
+--------------
+
+ERROR 1235 (0A000) at line 24: column table creation in an explicit transaction is not implemented for this schema
+--------------
+INSERT INTO catalog_file_content_index(id,file_id,index_version,page_number,chunk_index,content) VALUES('a','f','v',1,1,'北京大学 quartz'),('b','f','v',2,1,'上海大学 clay')
+--------------
+
+ERROR 1146 (42S02) at line 36: no such table ngram_tenant_check.catalog_file_content_index
+--------------
+SELECT id FROM catalog_file_content_index WHERE MATCH(content) AGAINST('北京大学' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+ERROR 1146 (42S02) at line 37: SQL parser error: table "catalog_file_content_index" does not exist
+--------------
+SELECT id FROM catalog_file_content_index WHERE MATCH(content) AGAINST('quartz' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+ERROR 1146 (42S02) at line 38: SQL parser error: table "catalog_file_content_index" does not exist
+--------------
+UPDATE catalog_file_content_index SET content='北京大学 quartz' WHERE id='b'
+--------------
+
+ERROR 1146 (42S02) at line 39: no such table ngram_tenant_check.catalog_file_content_index
+--------------
+SELECT id FROM catalog_file_content_index WHERE MATCH(content) AGAINST('北京大学' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+ERROR 1146 (42S02) at line 40: SQL parser error: table "catalog_file_content_index" does not exist
+--------------
+COMMIT
+--------------
+
+--------------
+SELECT id FROM catalog_file_content_index WHERE MATCH(content) AGAINST('quartz' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+ERROR 1146 (42S02) at line 42: no such table ngram_tenant_check.catalog_file_content_index

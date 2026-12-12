@@ -1,0 +1,14 @@
+域	前置条件与观察	固定 MO / 外部契约	第六候选	状态	调用链与依赖	证据	下一项
+全文	显式事务新建含内联 ngram 的租户第 46 表	定义成功	成功	Implemented	build_ddl.go → fulltext.go；engine.rs → column_catalog	ref-ngram.log,sixth-ngram.log	覆盖未测语言、运算符组合
+全文	事务中新插入中英文文本，布尔 MATCH 按主键排序	分别命中 a	分别命中 a	Implemented	pkg/fulltext/sql.go → fulltext.rs	ref-ngram.log,sixth-ngram.log	相关性分值
+全文	同事务更新第二行再 MATCH 中文词	命中 a 和 b	命中 a 和 b	Implemented	事务可见行与全文分词	ref-ngram.log,sixth-ngram.log	并发更新
+表、索引、读写、事务	显式事务内建 ngram 表后回滚	表消失	表消失	Implemented	私有目录与事务回滚	ref-ngram.log,sixth-ngram.log	同时操作多个表
+全文	提交后 MATCH 英文词	命中已提交两行	命中已提交两行	Implemented	目录提交及全文求值	ref-ngram.log,sixth-ngram.log	跨进程 MATCH
+全文	16 种不同查询词在自然语言和布尔模式下匹配行 ID	固定 MO 的逐项结果见测试表	32 项一致	Implemented	pkg/fulltext/sql.go、fulltext.go → fulltext.rs	sixth-ngram-terms.tsv	得分顺序及资源预算
+身份、授权和系统目录	普通角色只获 ALL ON DATABASE *.*，新连接运行 UC Store 初始化	建升级表返回 20101/HY000，目录为空	同诊断，目录为空	Implemented	UC store.NewSQLStore → upgrade.Service.Bootstrap → 权限检查	ref-uc-role.txt,sixth-uc-role.txt	显式激活角色和对象授权
+身份、授权和系统目录	另一个连接持无关库 SELECT 事务，系统身份删除测试租户	读事务释放前完成	读事务释放前完成	Implemented	account_sql.rs → accounts.rs → Engine::write	ref-drop-overlap.txt,sixth-drop-overlap.txt	存在读快照及真实数据
+身份、授权和系统目录	另一个连接持无关库 UPDATE 事务，系统身份删除测试租户	写事务释放前完成	等到写事务回滚才完成	Gap	accounts.rs → write_with_policy 的排他写锁	ref-drop-overlap.txt,sixth-drop-overlap.txt	同一租户和不同租户并发、取消和恢复
+身份、授权和系统目录	系统管理员走产品行列权限能力探测	行列能力可用	1235/0A000	Gap	ProbeReleasedIAMDataPrivilegeCapabilities → session_roles.rs	ref-iam.txt,sixth-iam.txt	角色允许/拒绝及实际过滤
+管理、生态和集群	现役 MOI 正规空库启动，强杀数据库后重新启动 MOI	现场对照版本 4.2.8；固定 MO 全程未核实	两次 200，系统表 226 和配置 290 均读回	Implemented	真实 seed → 现役 MOI → 私有数据库 → 重开	local-dev-sixth.log	工作区、工作流和知识库终态
+身份、授权和系统目录	MOI AccountProvider 完整初始化租户再重连	固定 MO 缺产品要求的 protected_databases	建成 200 表，强杀重开后再读到 200 表	Implemented	AccountProvider → InitializeTenantDatabase → OpenTenantDatabase	ref-tenant.txt,local-dev-sixth.log	现场原版同配置单独比对
+身份、授权和系统目录	重开后 MOI 运行中删除已初始化租户，15 秒后核对目录	同配置现场原版 4.2.8 未测	超时，账号仍在；停止隔离 MOI 后删除并读回不存在	Unverified	AccountProvider.DeleteAccount → DROP ACCOUNT	local-dev-sixth-drop.log,local-dev-sixth-drop-control.log	现场原版参考及持锁语句

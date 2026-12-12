@@ -1,0 +1,901 @@
+registry	name	source	function_id_or_var_scope	definition	original_files_with_token	example_token_location
+function	=	pkg/sql/plan/function/function_id.go:737	EQUAL	list_operator.go:26		
+function	<=>	pkg/sql/plan/function/function_id.go:738	NULL_SAFE_EQUAL	list_operator.go:77		
+function	>	pkg/sql/plan/function/function_id.go:739	GREAT_THAN	list_operator.go:128		
+function	>=	pkg/sql/plan/function/function_id.go:740	GREAT_EQUAL	list_operator.go:166		
+function	<	pkg/sql/plan/function/function_id.go:741	LESS_THAN	list_operator.go:204		
+function	<=	pkg/sql/plan/function/function_id.go:742	LESS_EQUAL	list_operator.go:242		
+function	<>	pkg/sql/plan/function/function_id.go:743	NOT_EQUAL	list_operator.go:333		
+function	!=	pkg/sql/plan/function/function_id.go:744	NOT_EQUAL	list_operator.go:333		
+function	not	pkg/sql/plan/function/function_id.go:745	NOT	list_operator.go:367	419	array/array_index.sql:622
+function	and	pkg/sql/plan/function/function_id.go:746	AND	list_operator.go:388	274	array/array_index.sql:266
+function	or	pkg/sql/plan/function/function_id.go:747	OR	list_operator.go:430	66	benchmark/tpcds/02_issue_24219.sql:37
+function	xor	pkg/sql/plan/function/function_id.go:748	XOR	list_operator.go:472	2	dtype/bool.test:19
+function	like	pkg/sql/plan/function/function_id.go:749	LIKE	list_operator.go:493	125	benchmark/tpch/03_QUERIES/q13.sql:13
+function	between	pkg/sql/plan/function/function_id.go:750	BETWEEN	list_operator.go:279	96	benchmark/tpch/03_QUERIES/q19.sql:13
+function	in	pkg/sql/plan/function/function_id.go:751	IN	list_operator.go:543	182	benchmark/tpch/03_QUERIES/q12.sql:21
+function	not_in	pkg/sql/plan/function/function_id.go:752	NOT_IN	list_operator.go:1094	0	
+function	in_range	pkg/sql/plan/function/function_id.go:753	IN_RANGE	list_builtIn.go:2896	1	operator/in_range_operator.sql:8
+function	+	pkg/sql/plan/function/function_id.go:754	PLUS	list_operator.go:1647		
+function	-	pkg/sql/plan/function/function_id.go:755	MINUS	list_operator.go:1724		
+function	*	pkg/sql/plan/function/function_id.go:756	MULTI	list_operator.go:1799		
+function	/	pkg/sql/plan/function/function_id.go:757	DIV	list_operator.go:1900		
+function	div	pkg/sql/plan/function/function_id.go:758	INTEGER_DIV	list_operator.go:1974	9	dml/select/select.test:35
+function	%	pkg/sql/plan/function/function_id.go:759	MOD	list_operator.go:2007		
+function	mod	pkg/sql/plan/function/function_id.go:760	MOD	list_operator.go:2007	25	dml/delete/delete_workspace.sql:8
+function	unary_plus	pkg/sql/plan/function/function_id.go:761	UNARY_PLUS	list_operator.go:2048	0	
+function	unary_minus	pkg/sql/plan/function/function_id.go:762	UNARY_MINUS	list_operator.go:2190	0	
+function	unary_tilde	pkg/sql/plan/function/function_id.go:763	UNARY_TILDE	list_operator.go:2291	0	
+function	unary_mark	pkg/sql/plan/function/function_id.go:764	NOT	list_operator.go:367	0	
+function	case	pkg/sql/plan/function/function_id.go:765	CASE	list_operator.go:2382	45	benchmark/tpcds/01_issue_24208.sql:22
+function	coalesce	pkg/sql/plan/function/function_id.go:766	COALESCE	list_operator.go:2402	35	charset_collation/charset_collation_errors.sql:306
+function	cast	pkg/sql/plan/function/function_id.go:767	CAST	list_operator.go:2675	144	array/array.sql:29
+function	bit_cast	pkg/sql/plan/function/function_id.go:768	BIT_CAST	list_operator.go:2703	2	function/mo_ctl/mo_ctl_merge.test:31
+function	is	pkg/sql/plan/function/function_id.go:769	IS	list_operator.go:2733	106	charset_collation/charset_collation_advanced.sql:187
+function	is_not	pkg/sql/plan/function/function_id.go:770	ISNOT	list_operator.go:2754	0	
+function	isnot	pkg/sql/plan/function/function_id.go:771	ISNOT	list_operator.go:2754	0	
+function	is_null	pkg/sql/plan/function/function_id.go:772	ISNULL	list_operator.go:2775	3	charset_collation/charset_collation_errors.sql:109
+function	isnull	pkg/sql/plan/function/function_id.go:773	ISNULL	list_operator.go:2775	1	function/func_locate.sql:138
+function	ifnull	pkg/sql/plan/function/function_id.go:774	ISNULL	list_operator.go:2775	6	benchmark/tpcds/01_issue_24208.sql:46
+function	ilike	pkg/sql/plan/function/function_id.go:775	ILIKE	list_builtIn.go:758	3	keyword/ReservedKeyword.sql:45
+function	is_not_null	pkg/sql/plan/function/function_id.go:776	ISNOTNULL	list_operator.go:2800	0	
+function	isnotnull	pkg/sql/plan/function/function_id.go:777	ISNOTNULL	list_operator.go:2800	1	dtype/bool.test:45
+function	isunknown	pkg/sql/plan/function/function_id.go:778	ISNULL	list_operator.go:2775	0	
+function	isnotunknown	pkg/sql/plan/function/function_id.go:779	ISNOTNULL	list_operator.go:2800	0	
+function	istrue	pkg/sql/plan/function/function_id.go:780	ISTRUE	list_operator.go:2825	0	
+function	isnottrue	pkg/sql/plan/function/function_id.go:781	ISNOTTRUE	list_operator.go:2846	0	
+function	isfalse	pkg/sql/plan/function/function_id.go:782	ISFALSE	list_operator.go:2867	0	
+function	isnotfalse	pkg/sql/plan/function/function_id.go:783	ISNOTFALSE	list_operator.go:2888	0	
+function	&	pkg/sql/plan/function/function_id.go:784	OP_BIT_AND	list_operator.go:2909		
+function	|	pkg/sql/plan/function/function_id.go:785	OP_BIT_OR	list_operator.go:2950		
+function	^	pkg/sql/plan/function/function_id.go:786	OP_BIT_XOR	list_operator.go:2991		
+function	<<	pkg/sql/plan/function/function_id.go:787	OP_BIT_SHIFT_LEFT	list_operator.go:3032		
+function	>>	pkg/sql/plan/function/function_id.go:788	OP_BIT_SHIFT_RIGHT	list_operator.go:3053		
+function	decode	pkg/sql/plan/function/function_id.go:789	DECODE	list_builtIn.go:3462	1	function/func_decode_encode.sql:1
+function	prefix_eq	pkg/sql/plan/function/function_id.go:791	PREFIX_EQ	list_builtIn.go:2823	1	disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql:64
+function	prefix_in	pkg/sql/plan/function/function_id.go:792	PREFIX_IN	list_builtIn.go:2844	0	
+function	prefix_between	pkg/sql/plan/function/function_id.go:793	PREFIX_BETWEEN	list_builtIn.go:2875	0	
+function	prefix_in_range	pkg/sql/plan/function/function_id.go:794	PREFIX_IN_RANGE	list_builtIn.go:2948	0	
+function	max	pkg/sql/plan/function/function_id.go:796	MAX	list_agg.go:108	90	benchmark/tpch/03_QUERIES/q15.sql:29
+function	min	pkg/sql/plan/function/function_id.go:797	MIN	list_agg.go:87	78	benchmark/tpch/03_QUERIES/q2.sql:27
+function	sum	pkg/sql/plan/function/function_id.go:798	SUM	list_agg.go:129	109	benchmark/tpch/03_QUERIES/q1.sql:5
+function	group_concat	pkg/sql/plan/function/function_id.go:799	GROUP_CONCAT	list_agg.go:213	12	ddl/delete.sql:68
+function	grouping	pkg/sql/plan/function/function_id.go:800	GROUPING	list_builtIn.go:13270	3	function/grouping_sets.test:70
+function	avg	pkg/sql/plan/function/function_id.go:801	AVG	list_agg.go:150	72	benchmark/tpch/03_QUERIES/q1.sql:9
+function	avg_tw_cache	pkg/sql/plan/function/function_id.go:802	AVG_TW_CACHE	list_agg.go:171	0	
+function	avg_tw_result	pkg/sql/plan/function/function_id.go:803	AVG_TW_RESULT	list_agg.go:192	0	
+function	count	pkg/sql/plan/function/function_id.go:804	COUNT	list_agg.go:29	326	array/array.sql:73
+function	starcount	pkg/sql/plan/function/function_id.go:805	STARCOUNT	list_agg.go:58	0	
+function	bit_or	pkg/sql/plan/function/function_id.go:806	BIT_OR	list_agg.go:424	8	ddl/create_table_as_select.sql:312
+function	bit_and	pkg/sql/plan/function/function_id.go:807	BIT_AND	list_agg.go:403	9	ddl/create_table_as_select.sql:312
+function	bit_xor	pkg/sql/plan/function/function_id.go:808	BIT_XOR	list_agg.go:445	8	ddl/create_table_as_select.sql:312
+function	bit_count	pkg/sql/plan/function/function_id.go:809	BIT_COUNT	list_builtIn.go:6633	1	function/func_bit_count.test:8
+function	cluster_centers	pkg/sql/plan/function/function_id.go:810	CLUSTER_CENTERS		0	
+function	subvector	pkg/sql/plan/function/function_id.go:811	SUB_VECTOR	list_builtIn.go:6132	2	array/array.sql:178
+function	std	pkg/sql/plan/function/function_id.go:812	STDDEV_POP	list_agg.go:487	6	distinct/distinct.sql:180
+function	stddev	pkg/sql/plan/function/function_id.go:813	STDDEV_POP	list_agg.go:487	1	function/func_aggr_std.test:4
+function	stddev_pop	pkg/sql/plan/function/function_id.go:814	STDDEV_POP	list_agg.go:487	5	ddl/create_table_as_select.sql:312
+function	stddev_samp	pkg/sql/plan/function/function_id.go:815	STDDEV_SAMPLE	list_agg.go:529	2	function/func_aggr_sample.sql:5
+function	variance	pkg/sql/plan/function/function_id.go:816	VAR_POP	list_agg.go:466	10	distinct/distinct.sql:71
+function	var_pop	pkg/sql/plan/function/function_id.go:817	VAR_POP	list_agg.go:466	3	dtype/bit.sql:53
+function	var_samp	pkg/sql/plan/function/function_id.go:818	VAR_SAMPLE	list_agg.go:508	2	function/func_aggr_sample.sql:5
+function	approx_count	pkg/sql/plan/function/function_id.go:819	APPROX_COUNT	list_agg.go:323	2	function/func_aggr_approx_count.test:12
+function	approx_count_distinct	pkg/sql/plan/function/function_id.go:820	APPROX_COUNT_DISTINCT	list_agg.go:353	1	function/func_aggr_approx_count.test:14
+function	hll_add_agg	pkg/sql/plan/function/function_id.go:821	HLL_ADD_AGG	list_agg.go:624	1	function/func_hll.sql:7
+function	hll_merge_agg	pkg/sql/plan/function/function_id.go:822	HLL_MERGE_AGG	list_agg.go:654	1	function/func_hll.sql:12
+function	any_value	pkg/sql/plan/function/function_id.go:823	ANY_VALUE	list_agg.go:382	12	dtype/binary.test:171
+function	median	pkg/sql/plan/function/function_id.go:824	MEDIAN	list_agg.go:550	3	dtype/bit.sql:52
+function	rank	pkg/sql/plan/function/function_id.go:826	RANK	list_window.go:25	26	ddl/create_table_as_select.sql:1009
+function	row_number	pkg/sql/plan/function/function_id.go:827	ROW_NUMBER	list_window.go:47	11	dtype/year.sql:637
+function	dense_rank	pkg/sql/plan/function/function_id.go:828	DENSE_RANK	list_window.go:69	7	ddl/create_table_as_select.sql:1012
+function	ntile	pkg/sql/plan/function/function_id.go:829	NTILE	list_window.go:115	2	function/func_ntile.sql:42
+function	cume_dist	pkg/sql/plan/function/function_id.go:830	CUME_DIST	list_window.go:137	3	dtype/enum.sql:321
+function	percent_rank	pkg/sql/plan/function/function_id.go:831	PERCENT_RANK	list_window.go:91	5	dtype/enum.sql:322
+function	lag	pkg/sql/plan/function/function_id.go:833	LAG	list_window.go:160	2	window/having_window_alias.sql:28
+function	lead	pkg/sql/plan/function/function_id.go:834	LEAD	list_window.go:190	2	tenant/privilege/role5_inherit.sql:4
+function	first_value	pkg/sql/plan/function/function_id.go:835	FIRST_VALUE	list_window.go:220	1	window/value_window_functions.sql:12
+function	last_value	pkg/sql/plan/function/function_id.go:836	LAST_VALUE	list_window.go:248	1	window/value_window_functions.sql:15
+function	nth_value	pkg/sql/plan/function/function_id.go:837	NTH_VALUE	list_window.go:276	1	window/value_window_functions.sql:18
+function	endswith	pkg/sql/plan/function/function_id.go:841	ENDSWITH	list_builtIn.go:404	13	ddl/create_table_as_select.sql:396
+function	findinset	pkg/sql/plan/function/function_id.go:842	FINDINSET	list_builtIn.go:679	0	
+function	find_in_set	pkg/sql/plan/function/function_id.go:843	FINDINSET	list_builtIn.go:679	13	ddl/create_table_as_select.sql:366
+function	pow	pkg/sql/plan/function/function_id.go:844	POW	list_builtIn.go:7587	1	function/func_math_power.test:5
+function	power	pkg/sql/plan/function/function_id.go:845	POW	list_builtIn.go:7587	7	ddl/create_table_as_select.sql:342
+function	startswith	pkg/sql/plan/function/function_id.go:846	STARTSWITH	list_builtIn.go:2802	15	ddl/create_table_as_select.sql:396
+function	to_date	pkg/sql/plan/function/function_id.go:847	STR_TO_DATE	list_builtIn.go:9411	10	ddl/alter_table_add_partition.sql:95
+function	str_to_date	pkg/sql/plan/function/function_id.go:848	STR_TO_DATE	list_builtIn.go:9411	3	dtype/datetime_precision_comprehensive.sql:240
+function	ts_to_time	pkg/sql/plan/function/function_id.go:849	TS_TO_TIME	list_builtIn.go:7971	1	function/table_func_metadata_scan.sql:28
+function	date_format	pkg/sql/plan/function/function_id.go:850	DATE_FORMAT	list_builtIn.go:8377	11	ddl/create_table_as_select.sql:445
+function	ceil	pkg/sql/plan/function/function_id.go:853	CEIL	list_builtIn.go:6807	12	ddl/create_table_as_select.sql:342
+function	ceiling	pkg/sql/plan/function/function_id.go:854	CEIL	list_builtIn.go:6807	3	function/func_anyvalue.test:42
+function	char	pkg/sql/plan/function/function_id.go:855	CHAR	list_builtIn.go:314	243	benchmark/tpcds/01_issue_24208.sql:46
+function	concat_ws	pkg/sql/plan/function/function_id.go:856	CONCAT_WS	list_builtIn.go:334	40	charset_collation/charset_collation_advanced.sql:360
+function	concat	pkg/sql/plan/function/function_id.go:857	CONCAT	list_builtIn.go:289	41	charset_collation/charset_collation_advanced.sql:548
+function	current_timestamp	pkg/sql/plan/function/function_id.go:858	CURRENT_TIMESTAMP	list_builtIn.go:8067	45	ddl/alter_table_change_column.sql:109
+function	now	pkg/sql/plan/function/function_id.go:859	CURRENT_TIMESTAMP	list_builtIn.go:8067	28	ddl/mysql_ddl_4.sql:195
+function	localtime	pkg/sql/plan/function/function_id.go:860	LOCALTIME	list_builtIn.go:8098	2	function/func_datetime_now.test:155
+function	localtimestamp	pkg/sql/plan/function/function_id.go:861	LOCALTIME	list_builtIn.go:8098	2	function/func_datetime_now.test:158
+function	current_time	pkg/sql/plan/function/function_id.go:862	CURRENT_TIME	list_builtIn.go:8161	6	ddl/alter.sql:330
+function	curtime	pkg/sql/plan/function/function_id.go:863	CURRENT_TIME	list_builtIn.go:8161	1	function/func_datetime_curtime.test:8
+function	sysdate	pkg/sql/plan/function/function_id.go:864	SYSDATE	list_builtIn.go:8129	2	dml/insert/insert_current_timestamp_precision.sql:34
+function	floor	pkg/sql/plan/function/function_id.go:865	FLOOR	list_builtIn.go:7037	14	ddl/create_table_as_select.sql:339
+function	lpad	pkg/sql/plan/function/function_id.go:866	LPAD	list_builtIn.go:2205	17	charset_collation/charset_collation_advanced.sql:87
+function	pi	pkg/sql/plan/function/function_id.go:867	PI	list_builtIn.go:7566	8	ddl/create_table_as_select.sql:342
+function	position	pkg/sql/plan/function/function_id.go:868	POSITION	list_builtIn.go:3780	3	charset_collation/charset_collation_advanced.sql:147
+function	quote	pkg/sql/plan/function/function_id.go:869	QUOTE	list_builtIn.go:3811	3	charset_collation/charset_collation_basic.sql:481
+function	round	pkg/sql/plan/function/function_id.go:870	ROUND	list_builtIn.go:7643	22	ddl/create_table_as_select.sql:336
+function	rpad	pkg/sql/plan/function/function_id.go:871	RPAD	list_builtIn.go:2599	17	charset_collation/charset_collation_advanced.sql:88
+function	soundex	pkg/sql/plan/function/function_id.go:872	SOUNDEX	list_builtIn.go:5696	1	function/func_string_soundex.test:2
+function	strcmp	pkg/sql/plan/function/function_id.go:873	STRCMP	list_builtIn.go:3298	2	charset_collation/charset_collation_errors.sql:400
+function	substr	pkg/sql/plan/function/function_id.go:874	SUBSTRING	list_builtIn.go:3319	10	distinct/distinct.sql:152
+function	substring	pkg/sql/plan/function/function_id.go:875	SUBSTRING	list_builtIn.go:3319	32	benchmark/tpch/03_QUERIES/q22.sql:9
+function	mid	pkg/sql/plan/function/function_id.go:876	SUBSTRING	list_builtIn.go:3319	6	function/func_string_substring.test:4
+function	encode	pkg/sql/plan/function/function_id.go:877	ENCODE	list_builtIn.go:3441	1	function/func_decode_encode.sql:1
+function	utc_timestamp	pkg/sql/plan/function/function_id.go:878	UTC_TIMESTAMP	list_builtIn.go:10032	4	function/func_datetime_timezone.test:113
+function	unix_timestamp	pkg/sql/plan/function/function_id.go:879	UNIX_TIMESTAMP	list_builtIn.go:9977	5	ddl/create_table_as_select.sql:469
+function	from_days	pkg/sql/plan/function/function_id.go:880	FROM_DAYS	list_builtIn.go:9884	1	function/func_datetime_from_days.test:2
+function	from_unixtime	pkg/sql/plan/function/function_id.go:881	FROM_UNIXTIME	list_builtIn.go:8704	5	dtype/timestamp_precision_comprehensive.sql:66
+function	get_format	pkg/sql/plan/function/function_id.go:882	GET_FORMAT	list_builtIn.go:9905	1	function/func_datetime_get_format.test:2
+function	interval	pkg/sql/plan/function/function_id.go:883	INTERVAL	list_builtIn.go:11271	59	benchmark/tpch/03_QUERIES/q1.sql:16
+function	left	pkg/sql/plan/function/function_id.go:884	LEFT	list_builtIn.go:2051	88	analyze/explain_phyplan.sql:57
+function	right	pkg/sql/plan/function/function_id.go:885	RIGHT	list_builtIn.go:2082	40	charset_collation/charset_collation_advanced.sql:169
+function	abs	pkg/sql/plan/function/function_id.go:888	ABS	list_builtIn.go:6185	33	array/array.sql:42
+function	acos	pkg/sql/plan/function/function_id.go:889	ACOS	list_builtIn.go:6385	5	function/builtin.sql:57
+function	aes_decrypt	pkg/sql/plan/function/function_id.go:890	AES_DECRYPT	list_builtIn.go:3574	1	function/func_string_aes.test:2
+function	aes_encrypt	pkg/sql/plan/function/function_id.go:891	AES_ENCRYPT	list_builtIn.go:3483	1	function/func_string_aes.test:2
+function	addtime	pkg/sql/plan/function/function_id.go:892	ADDTIME	list_builtIn.go:1362	1	function/func_datetime_addtime.test:2
+function	compress	pkg/sql/plan/function/function_id.go:893	COMPRESS	list_builtIn.go:3073	1	function/func_string_compress.test:2
+function	uncompress	pkg/sql/plan/function/function_id.go:894	UNCOMPRESS	list_builtIn.go:3124	1	function/func_string_compress.test:2
+function	uncompressed_length	pkg/sql/plan/function/function_id.go:895	UNCOMPRESSED_LENGTH	list_builtIn.go:3175	1	function/func_string_compress.test:56
+function	random_bytes	pkg/sql/plan/function/function_id.go:896	RANDOM_BYTES	list_builtIn.go:3226	1	function/func_string_compress.test:78
+function	validate_password_strength	pkg/sql/plan/function/function_id.go:897	VALIDATE_PASSWORD_STRENGTH	list_builtIn.go:3257	1	function/func_string_compress.test:105
+function	inet6_aton	pkg/sql/plan/function/function_id.go:898	INET6_ATON	list_builtIn.go:11071	2	function/func_misc_inet6.test:3
+function	inet6_ntoa	pkg/sql/plan/function/function_id.go:899	INET6_NTOA	list_builtIn.go:11118	1	function/func_misc_inet6.test:28
+function	inet_aton	pkg/sql/plan/function/function_id.go:900	INET_ATON	list_builtIn.go:11165	1	function/func_misc_inet.test:3
+function	inet_ntoa	pkg/sql/plan/function/function_id.go:901	INET_NTOA	list_builtIn.go:11212	2	function/func_misc_inet.test:25
+function	is_ipv4	pkg/sql/plan/function/function_id.go:902	IS_IPV4	list_builtIn.go:11290	2	function/func_misc_is_ipv4.test:3
+function	is_ipv6	pkg/sql/plan/function/function_id.go:903	IS_IPV6	list_builtIn.go:11337	1	function/func_misc_is_ipv6.test:3
+function	is_ipv4_compat	pkg/sql/plan/function/function_id.go:904	IS_IPV4_COMPAT	list_builtIn.go:11384	1	function/func_misc_is_ipv4_variants.test:11
+function	is_ipv4_mapped	pkg/sql/plan/function/function_id.go:905	IS_IPV4_MAPPED	list_builtIn.go:11431	1	function/func_misc_is_ipv4_variants.test:87
+function	asin	pkg/sql/plan/function/function_id.go:906	ASIN	list_builtIn.go:6406	1	function/func_math_asin.test:2
+function	assert	pkg/sql/plan/function/function_id.go:907	ASSERT	list_builtIn.go:12933	0	
+function	bit_length	pkg/sql/plan/function/function_id.go:908	BIT_LENGTH	list_builtIn.go:268	2	dtype/binary.test:352
+function	date	pkg/sql/plan/function/function_id.go:909	DATE	list_builtIn.go:8225	284	analyze/explain_phyplan.sql:27
+function	time	pkg/sql/plan/function/function_id.go:910	TIME	list_builtIn.go:9457	49	ddl/alter_table.sql:246
+function	time_format	pkg/sql/plan/function/function_id.go:911	TIME_FORMAT	list_builtIn.go:8408	2	function/func_datetime_time_format.test:2
+function	timestampadd	pkg/sql/plan/function/function_id.go:912	TIMESTAMPADD	list_builtIn.go:8439	6	function/func_datetime_edge_cases.test:108
+function	hour	pkg/sql/plan/function/function_id.go:913	HOUR	list_builtIn.go:8795	27	dtype/datetime.test:21
+function	microsecond	pkg/sql/plan/function/function_id.go:914	MICROSECOND	list_builtIn.go:9340	20	dml/insert/insert_current_timestamp_precision.sql:14
+function	minute	pkg/sql/plan/function/function_id.go:915	MINUTE	list_builtIn.go:8836	31	disttae/disttae_filters/reader_filters/block_reader/block_or_single_pk.sql:69
+function	quarter	pkg/sql/plan/function/function_id.go:916	QUARTER	list_builtIn.go:9145	13	expression/temporal_interval.sql:17
+function	second	pkg/sql/plan/function/function_id.go:917	SECOND	list_builtIn.go:9176	25	ddl/create_table_as_select.sql:993
+function	sqrt	pkg/sql/plan/function/function_id.go:918	SQRT	list_builtIn.go:6275	3	array/array.sql:38
+function	to_seconds	pkg/sql/plan/function/function_id.go:919	TO_SECONDS	list_builtIn.go:9956	2	ddl/hash_key_partition.sql:491
+function	day	pkg/sql/plan/function/function_id.go:920	DAY	list_builtIn.go:8652	45	benchmark/tpch/03_QUERIES/q1.sql:16
+function	to_days	pkg/sql/plan/function/function_id.go:921	TO_DAYS	list_builtIn.go:9863	6	ddl/alter_table_add_partition.sql:97
+function	dayofweek	pkg/sql/plan/function/function_id.go:922	DAYOFWEEK	list_builtIn.go:10195	1	function/func_datetime_dayofweek.test:2
+function	dayname	pkg/sql/plan/function/function_id.go:923	DAYNAME	list_builtIn.go:9217	1	function/func_datetime_dayname.test:2
+function	dayofmonth	pkg/sql/plan/function/function_id.go:924	DAYOFMONTH	list_builtIn.go:9299	1	function/func_datetime_dayofmonth.test:2
+function	monthname	pkg/sql/plan/function/function_id.go:925	MONTHNAME	list_builtIn.go:9258	1	function/func_datetime_monthname.test:2
+function	dayofyear	pkg/sql/plan/function/function_id.go:926	DAYOFYEAR	list_builtIn.go:8683	7	ddl/create_table_as_select.sql:454
+function	exp	pkg/sql/plan/function/function_id.go:927	EXP	list_builtIn.go:7016	9	ddl/create_table_as_select.sql:342
+function	empty	pkg/sql/plan/function/function_id.go:928	EMPTY	list_builtIn.go:383	11	ddl/create_table_as_select.sql:374
+function	length	pkg/sql/plan/function/function_id.go:929	LENGTH	list_builtIn.go:2113	55	charset_collation/charset_collation_advanced.sql:32
+function	octet_length	pkg/sql/plan/function/function_id.go:930	LENGTH	list_builtIn.go:2113	1	function/func_string_octet_length.test:2
+function	lengthutf8	pkg/sql/plan/function/function_id.go:931	LENGTH_UTF8	list_builtIn.go:2164	1	function/function_mid.sql:101
+function	char_length	pkg/sql/plan/function/function_id.go:932	LENGTH_UTF8	list_builtIn.go:2164	11	charset_collation/charset_collation_advanced.sql:433
+function	ln	pkg/sql/plan/function/function_id.go:933	LN	list_builtIn.go:7311	5	ddl/create_table_as_select.sql:342
+function	log	pkg/sql/plan/function/function_id.go:934	LOG	list_builtIn.go:7332	7	ddl/create_table_as_select.sql:342
+function	log2	pkg/sql/plan/function/function_id.go:935	LOG2	list_builtIn.go:7363	1	function/func_math_log2.test:2
+function	log10	pkg/sql/plan/function/function_id.go:936	LOG10	list_builtIn.go:7384	1	function/func_math_log10.test:2
+function	ltrim	pkg/sql/plan/function/function_id.go:937	LTRIM	list_builtIn.go:2246	17	charset_collation/charset_collation_advanced.sql:104
+function	month	pkg/sql/plan/function/function_id.go:938	MONTH	list_builtIn.go:9083	43	benchmark/tpch/03_QUERIES/q10.sql:20
+function	not_in_rows	pkg/sql/plan/function/function_id.go:939	NOT_IN_ROWS	list_builtIn.go:13078	0	
+function	oct	pkg/sql/plan/function/function_id.go:940	OCT	list_builtIn.go:7405	8	ddl/create_table_as_select.sql:374
+function	radians	pkg/sql/plan/function/function_id.go:941	RADIANS	list_builtIn.go:6501	2	function/func_math_degrees.test:25
+function	rand	pkg/sql/plan/function/function_id.go:942	RANDOM	list_builtIn.go:7608	2	ddl/generated_column.sql:287
+function	reverse	pkg/sql/plan/function/function_id.go:943	REVERSE	list_builtIn.go:2558	22	charset_collation/charset_collation_advanced.sql:128
+function	rtrim	pkg/sql/plan/function/function_id.go:944	RTRIM	list_builtIn.go:2640	17	charset_collation/charset_collation_advanced.sql:105
+function	sign	pkg/sql/plan/function/function_id.go:945	SIGN	list_builtIn.go:6315	2	dtype/decimal_256.test:36
+function	sin	pkg/sql/plan/function/function_id.go:946	SIN	list_builtIn.go:7905	16	ddl/create_table_as_select.sql:336
+function	sinh	pkg/sql/plan/function/function_id.go:947	SINH	list_builtIn.go:7926	6	ddl/create_table_as_select.sql:339
+function	space	pkg/sql/plan/function/function_id.go:948	SPACE	list_builtIn.go:2750	19	charset_collation/charset_collation_errors.sql:370
+function	tan	pkg/sql/plan/function/function_id.go:949	TAN	list_builtIn.go:7947	9	ddl/create_table_as_select.sql:336
+function	week	pkg/sql/plan/function/function_id.go:950	WEEK	list_builtIn.go:10072	18	dtype/datetime.test:23
+function	weekday	pkg/sql/plan/function/function_id.go:951	WEEKDAY	list_builtIn.go:10164	11	ddl/create_table_as_select.sql:454
+function	year	pkg/sql/plan/function/function_id.go:952	YEAR	list_builtIn.go:10367	72	benchmark/tpch/03_QUERIES/q12.sql:25
+function	extract	pkg/sql/plan/function/function_id.go:953	EXTRACT	list_builtIn.go:425	15	benchmark/tpch/03_QUERIES/q7.sql:12
+function	if	pkg/sql/plan/function/function_id.go:954	IFF	list_builtIn.go:11787	794	analyze/explain_phyplan.sql:1
+function	iff	pkg/sql/plan/function/function_id.go:955	IFF	list_builtIn.go:11787	1	expression/case_when.sql:195
+function	isempty	pkg/sql/plan/function/function_id.go:956	ISEMPTY	list_builtIn.go:13046	0	
+function	date_add	pkg/sql/plan/function/function_id.go:957	DATE_ADD	list_builtIn.go:8286	34	ddl/create_table_as_select.sql:463
+function	date_sub	pkg/sql/plan/function/function_id.go:958	DATE_SUB	list_builtIn.go:8539	23	ddl/create_table_as_select.sql:463
+function	degrees	pkg/sql/plan/function/function_id.go:959	DEGREES	list_builtIn.go:6480	2	function/func_math_degrees.test:2
+function	atan	pkg/sql/plan/function/function_id.go:960	ATAN	list_builtIn.go:6427	9	ddl/create_table_as_select.sql:339
+function	atan2	pkg/sql/plan/function/function_id.go:961	ATAN2	list_builtIn.go:6459	1	function/func_math_atan2.test:2
+function	cos	pkg/sql/plan/function/function_id.go:962	COS	list_builtIn.go:6948	12	ddl/create_table_as_select.sql:336
+function	cot	pkg/sql/plan/function/function_id.go:963	COT	list_builtIn.go:6969	6	ddl/create_table_as_select.sql:339
+function	crc32	pkg/sql/plan/function/function_id.go:964	CRC32	list_builtIn.go:6990	1	function/func_crc32.sql:1
+function	timestamp	pkg/sql/plan/function/function_id.go:965	TIMESTAMP	list_builtIn.go:9671	171	ddl/alter_table.sql:194
+function	database	pkg/sql/plan/function/function_id.go:966	DATABASE	list_builtIn.go:11648	499	analyze/explain_phyplan.sql:1
+function	schema	pkg/sql/plan/function/function_id.go:967	DATABASE	list_builtIn.go:11648	1	keyword/ReservedKeyword.sql:80
+function	user	pkg/sql/plan/function/function_id.go:968	USER	list_builtIn.go:12732	98	database/config_1.sql:6
+function	system_user	pkg/sql/plan/function/function_id.go:969	USER	list_builtIn.go:12732	0	
+function	session_user	pkg/sql/plan/function/function_id.go:970	USER	list_builtIn.go:12732	0	
+function	current_user	pkg/sql/plan/function/function_id.go:971	USER	list_builtIn.go:12732	2	keyword/ReservedKeyword.sql:20
+function	connection_id	pkg/sql/plan/function/function_id.go:972	CONNECTION_ID	list_builtIn.go:11478	1	mo_cloud/mo_cloud.sql:24
+function	charset	pkg/sql/plan/function/function_id.go:973	CHARSET	list_builtIn.go:11025	14	charset_collation/charset_collation_basic.sql:8
+function	convert	pkg/sql/plan/function/function_id.go:974	CONVERT	list_builtIn.go:360	3	charset_collation/charset_collation_advanced.sql:56
+function	convert_tz	pkg/sql/plan/function/function_id.go:975	CONVERT_TZ	list_builtIn.go:8002	1	function/func_convert_tz.sql:2
+function	conv	pkg/sql/plan/function/function_id.go:976	CONV	list_builtIn.go:1632	2	function/func_conv.sql:13
+function	current_account_id	pkg/sql/plan/function/function_id.go:977	CURRENT_ACCOUNT_ID	list_builtIn.go:11500	2	function/account_info_func.sql:2
+function	current_account_name	pkg/sql/plan/function/function_id.go:978	CURRENT_ACCOUNT_NAME	list_builtIn.go:11521	1	function/account_info_func.sql:1
+function	current_role	pkg/sql/plan/function/function_id.go:979	CURRENT_ROLE	list_builtIn.go:11542	4	keyword/ReservedKeyword.sql:20
+function	current_role_id	pkg/sql/plan/function/function_id.go:980	CURRENT_ROLE_ID	list_builtIn.go:11563	1	function/account_info_func.sql:6
+function	current_role_name	pkg/sql/plan/function/function_id.go:981	CURRENT_ROLE_NAME	list_builtIn.go:11605	1	function/account_info_func.sql:5
+function	current_user_id	pkg/sql/plan/function/function_id.go:982	CURRENT_USER_ID	list_builtIn.go:11584	1	function/account_info_func.sql:4
+function	current_user_name	pkg/sql/plan/function/function_id.go:983	CURRENT_USER_NAME	list_builtIn.go:11627	1	function/account_info_func.sql:3
+function	found_rows	pkg/sql/plan/function/function_id.go:984	FOUND_ROWS	list_builtIn.go:11671	0	
+function	greatest	pkg/sql/plan/function/function_id.go:985	GREATEST	list_builtIn.go:731	2	dtype/year.sql:825
+function	icu_version	pkg/sql/plan/function/function_id.go:986	ICULIBVERSION	list_builtIn.go:11766	0	
+function	last_insert_id	pkg/sql/plan/function/function_id.go:987	LAST_INSERT_ID	list_builtIn.go:11962	2	auto_increment/auto_increment.sql:11
+function	last_query_id	pkg/sql/plan/function/function_id.go:988	LAST_QUERY_ID	list_builtIn.go:11985	6	array/array.sql:15
+function	last_uuid	pkg/sql/plan/function/function_id.go:989	LAST_QUERY_ID	list_builtIn.go:11985	1	log/query_stmt.sql:12
+function	least	pkg/sql/plan/function/function_id.go:990	LEAST	list_builtIn.go:2024	2	dtype/year.sql:826
+function	roles_graphml	pkg/sql/plan/function/function_id.go:991	ROLES_GRAPHML	list_builtIn.go:12581	0	
+function	row_count	pkg/sql/plan/function/function_id.go:992	ROW_COUNT	list_builtIn.go:12602	2	function/func_geometry.test:834
+function	version	pkg/sql/plan/function/function_id.go:993	VERSION	list_builtIn.go:12911	10	ddl/mysql_ddl_2.sql:90
+function	collation	pkg/sql/plan/function/function_id.go:994	COLLATION	list_builtIn.go:11048	10	charset_collation/charset_collation_basic.sql:16
+function	json_array	pkg/sql/plan/function/function_id.go:995	JSON_ARRAY	list_builtIn.go:961	14	function/func_arrayagg.sql:67
+function	json_extract	pkg/sql/plan/function/function_id.go:996	JSON_EXTRACT	list_builtIn.go:806	20	charset_collation/charset_collation_errors.sql:455
+function	json_extract_string	pkg/sql/plan/function/function_id.go:997	JSON_EXTRACT_STRING	list_builtIn.go:826	1	function/func_json_extract.test:93
+function	json_extract_float64	pkg/sql/plan/function/function_id.go:998	JSON_EXTRACT_FLOAT64	list_builtIn.go:846	2	function/func_json_extract.test:117
+function	json_object	pkg/sql/plan/function/function_id.go:999	JSON_OBJECT	list_builtIn.go:989	12	function/func_arrayagg.sql:32
+function	json_arrayagg	pkg/sql/plan/function/function_id.go:1000	JSON_ARRAYAGG	list_agg.go:254	2	function/func_arrayagg.sql:20
+function	json_objectagg	pkg/sql/plan/function/function_id.go:1001	JSON_OBJECTAGG	list_agg.go:286	2	function/func_arrayagg.sql:104
+function	json_quote	pkg/sql/plan/function/function_id.go:1002	JSON_QUOTE	list_builtIn.go:866	1	function/func_json_quote.test:1
+function	json_unquote	pkg/sql/plan/function/function_id.go:1003	JSON_UNQUOTE	list_builtIn.go:887	10	ddl/delete.sql:60
+function	json_row	pkg/sql/plan/function/function_id.go:1004	JSON_ROW	list_builtIn.go:938	1	function/func_json_row.sql:39
+function	json_set	pkg/sql/plan/function/function_id.go:1005	JSON_SET	list_builtIn.go:1943	2	function/func_json_set.sql:1
+function	json_insert	pkg/sql/plan/function/function_id.go:1006	JSON_INSERT	list_builtIn.go:1963	2	function/func_json_insert.sql:1
+function	json_replace	pkg/sql/plan/function/function_id.go:1007	JSON_REPLACE	list_builtIn.go:1983	2	function/func_json_replace.sql:1
+function	hll_cardinality	pkg/sql/plan/function/function_id.go:1008	HLL_CARDINALITY	list_builtIn.go:13218	1	function/func_hll.sql:7
+function	json_type	pkg/sql/plan/function/function_id.go:1009	JSON_TYPE	list_builtIn.go:1019	1	function/func_json_type.sql:2
+function	json_valid	pkg/sql/plan/function/function_id.go:1010	JSON_VALID	list_builtIn.go:1046	1	function/func_json_valid.test:2
+function	json_length	pkg/sql/plan/function/function_id.go:1011	JSON_LENGTH	list_builtIn.go:1097,list_builtIn.go:2004	2	function/func_json_length.sql:2
+function	json_keys	pkg/sql/plan/function/function_id.go:1012	JSON_KEYS	list_builtIn.go:1148	1	function/func_json_keys.test:2
+function	json_pretty	pkg/sql/plan/function/function_id.go:1013	JSON_PRETTY	list_builtIn.go:1199	1	function/func_json_pretty.test:2
+function	json_schema_valid	pkg/sql/plan/function/function_id.go:1014	JSON_SCHEMA_VALID	list_builtIn.go:1230	1	function/func_json_schema.test:2
+function	json_schema_validation_report	pkg/sql/plan/function/function_id.go:1015	JSON_SCHEMA_VALID_REPORT	list_builtIn.go:1281	1	function/func_json_schema.test:66
+function	json_value	pkg/sql/plan/function/function_id.go:1016	JSON_VALUE	list_builtIn.go:1332	3	fulltext/jsonvalue.sql:10
+function	jq	pkg/sql/plan/function/function_id.go:1017	JQ	list_builtIn.go:1783	3	function/func_jq.sql:5
+function	try_jq	pkg/sql/plan/function/function_id.go:1018	TRY_JQ	list_builtIn.go:1803	1	function/func_jq.sql:6
+function	moplugin	pkg/sql/plan/function/function_id.go:1019	WASM	list_builtIn.go:1823	1	function/func_wasm.sql:7
+function	try_moplugin	pkg/sql/plan/function/function_id.go:1020	TRY_WASM	list_builtIn.go:1843	1	function/func_wasm.sql:16
+function	enable_fault_injection	pkg/sql/plan/function/function_id.go:1021	ENABLE_FAULT_INJECTION	list_builtIn.go:10453	22	ddl/drop_if_exists.sql:56
+function	disable_fault_injection	pkg/sql/plan/function/function_id.go:1022	DISABLE_FAULT_INJECTION	list_builtIn.go:10432	22	ddl/drop_if_exists.sql:61
+function	mo_win_divisor	pkg/sql/plan/function/function_id.go:1023	MO_WIN_DIVISOR	list_builtIn.go:10667	0	
+function	add_fault_point	pkg/sql/plan/function/function_id.go:1024	ADD_FAULT_POINT	list_builtIn.go:10410	22	ddl/drop_if_exists.sql:57
+function	remove_fault_point	pkg/sql/plan/function/function_id.go:1025	REMOVE_FAULT_POINT	list_builtIn.go:10564	2	dml/checkpoint/connectlogtail.test:8
+function	trigger_fault_point	pkg/sql/plan/function/function_id.go:1026	TRIGGER_FAULT_POINT	list_builtIn.go:10621	1	util/fault.sql:4
+function	mo_win_truncate	pkg/sql/plan/function/function_id.go:1027	MO_WIN_TRUNCATE	list_builtIn.go:10644	0	
+function	uuid	pkg/sql/plan/function/function_id.go:1028	UUID	list_builtIn.go:12754	20	ddl/comprimary_key.sql:133
+function	is_uuid	pkg/sql/plan/function/function_id.go:1029	IS_UUID	list_builtIn.go:12775	1	function/func_string_uuid2.test:1
+function	uuid_to_bin	pkg/sql/plan/function/function_id.go:1030	UUID_TO_BIN	list_builtIn.go:12806	1	function/func_string_uuid2.test:15
+function	bin_to_uuid	pkg/sql/plan/function/function_id.go:1031	BIN_TO_UUID	list_builtIn.go:12845	1	function/func_string_uuid2.test:34
+function	load_file	pkg/sql/plan/function/function_id.go:1032	LOAD_FILE	list_builtIn.go:12021	10	dtype/blob.test:39
+function	save_file	pkg/sql/plan/function/function_id.go:1033	SAVE_FILE	list_builtIn.go:12066	3	dtype/datalink.sql:89
+function	hex	pkg/sql/plan/function/function_id.go:1034	HEX	list_builtIn.go:7178	27	array/array.sql:97
+function	unhex	pkg/sql/plan/function/function_id.go:1035	UNHEX	list_builtIn.go:7269	9	array/array.sql:84
+function	md5	pkg/sql/plan/function/function_id.go:1036	MD5	list_builtIn.go:7290	1	function/func_md5.sql:1
+function	to_base64	pkg/sql/plan/function/function_id.go:1037	TO_BASE64	list_builtIn.go:2969	1	function/func_encode_decode.sql:6
+function	from_base64	pkg/sql/plan/function/function_id.go:1038	FROM_BASE64	list_builtIn.go:3010	1	function/func_encode_decode.sql:6
+function	vecf32_from_base64	pkg/sql/plan/function/function_id.go:1039	VECF32_FROM_BASE64	list_builtIn.go:3031	0	
+function	vecf64_from_base64	pkg/sql/plan/function/function_id.go:1040	VECF64_FROM_BASE64	list_builtIn.go:3052	0	
+function	serial	pkg/sql/plan/function/function_id.go:1041	SERIAL	list_builtIn.go:2671	1	function/func_encode_decode.sql:42
+function	serial_full	pkg/sql/plan/function/function_id.go:1042	SERIAL_FULL	list_builtIn.go:2697	1	function/func_encode_decode.sql:43
+function	serial_extract	pkg/sql/plan/function/function_id.go:1043	SERIAL_EXTRACT	list_builtIn.go:2723	1	function/func_encode_decode.sql:47
+function	hash_value	pkg/sql/plan/function/function_id.go:1044	HASH	list_builtIn.go:11716	0	
+function	hash_partition	pkg/sql/plan/function/function_id.go:1045	HASH_PARTITION	list_builtIn.go:11741	0	
+function	mo_tuple_expr	pkg/sql/plan/function/function_id.go:1046	MO_TUPLE_EXPR	list_builtIn.go:13314	1	function/func_mo_tuple_expr.sql:4
+function	bin	pkg/sql/plan/function/function_id.go:1047	BIN	list_builtIn.go:6522	12	ddl/create_table_as_select.sql:417
+function	datediff	pkg/sql/plan/function/function_id.go:1048	DATEDIFF	list_builtIn.go:8630	7	ddl/create_table_as_select.sql:475
+function	timestampdiff	pkg/sql/plan/function/function_id.go:1049	TIMESTAMPDIFF	list_builtIn.go:9732	7	dtype/timestamp_precision_comprehensive.sql:47
+function	timediff	pkg/sql/plan/function/function_id.go:1050	TIMEDIFF	list_builtIn.go:9568	5	ddl/create_table_as_select.sql:483
+function	last_day	pkg/sql/plan/function/function_id.go:1051	LAST_DAY	list_builtIn.go:10690	3	function/func_last_day.sql:1
+function	makedate	pkg/sql/plan/function/function_id.go:1052	MAKEDATE	list_builtIn.go:10721	2	function/func_last_day.sql:57
+function	maketime	pkg/sql/plan/function/function_id.go:1053	MAKETIME	list_builtIn.go:10741	1	function/func_datetime_maketime.test:2
+function	period_add	pkg/sql/plan/function/function_id.go:1054	PERIOD_ADD	list_builtIn.go:10801	1	function/func_datetime_period_add.test:2
+function	period_diff	pkg/sql/plan/function/function_id.go:1055	PERIOD_DIFF	list_builtIn.go:10881	1	function/func_datetime_period_diff.test:2
+function	sec_to_time	pkg/sql/plan/function/function_id.go:1056	SEC_TO_TIME	list_builtIn.go:10961	2	function/func_datetime_sec_to_time.test:2
+function	subtime	pkg/sql/plan/function/function_id.go:1057	SUBTIME	list_builtIn.go:1487	1	function/func_datetime_subtime.test:2
+function	time_to_sec	pkg/sql/plan/function/function_id.go:1058	TIME_TO_SEC	list_builtIn.go:9124	1	function/func_datetime_time_to_sec.test:2
+function	reg_match	pkg/sql/plan/function/function_id.go:1059	REG_MATCH	list_builtIn.go:2350	0	
+function	not_reg_match	pkg/sql/plan/function/function_id.go:1060	NOT_REG_MATCH	list_builtIn.go:2277	0	
+function	regexp_instr	pkg/sql/plan/function/function_id.go:1061	REGEXP_INSTR	list_builtIn.go:2371	1	function/func_regular_instr.test:1
+function	regexp_like	pkg/sql/plan/function/function_id.go:1062	REGEXP_LIKE	list_builtIn.go:2422	1	function/func_regular_like.test:2
+function	regexp_replace	pkg/sql/plan/function/function_id.go:1063	REGEXP_REPLACE	list_builtIn.go:2453	3	function/func_purge_log.sql:12
+function	regexp_substr	pkg/sql/plan/function/function_id.go:1064	REGEXP_SUBSTR	list_builtIn.go:2494	2	function/func_regular_instr.test:109
+function	repeat	pkg/sql/plan/function/function_id.go:1065	REPEAT	list_builtIn.go:2537	13	charset_collation/charset_collation_advanced.sql:422
+function	mo_memory_usage	pkg/sql/plan/function/function_id.go:1066	MO_MEMORY_USAGE	list_builtIn.go:12110	0	
+function	mo_enable_memory_usage_detail	pkg/sql/plan/function/function_id.go:1067	MO_ENABLE_MEMORY_USAGE_DETAIL	list_builtIn.go:10520	0	
+function	mo_disable_memory_usage_detail	pkg/sql/plan/function/function_id.go:1068	MO_DISABLE_MEMORY_USAGE_DETAIL	list_builtIn.go:10542	0	
+function	mo_ctl	pkg/sql/plan/function/function_id.go:1069	MO_CTL	list_builtIn.go:10497	46	array/array.sql:127
+function	mo_show_visible_bin	pkg/sql/plan/function/function_id.go:1070	MO_SHOW_VISIBLE_BIN	list_builtIn.go:12196	2	mo_cloud/mo_cloud.sql:36
+function	mo_show_visible_bin_enum	pkg/sql/plan/function/function_id.go:1071	MO_SHOW_VISIBLE_BIN_ENUM	list_builtIn.go:12218	0	
+function	mo_show_col_unique	pkg/sql/plan/function/function_id.go:1072	MO_SHOW_COL_UNIQUE	list_builtIn.go:12240	0	
+function	substring_index	pkg/sql/plan/function/function_id.go:1073	SUBSTRING_INDEX	list_builtIn.go:3400	3	function/func_string_substringindex.test:1
+function	field	pkg/sql/plan/function/function_id.go:1074	FIELD	list_builtIn.go:558	9	charset_collation/charset_collation_advanced.sql:367
+function	format	pkg/sql/plan/function/function_id.go:1075	FORMAT	list_builtIn.go:700	12	charset_collation/charset_collation_advanced.sql:385
+function	sleep	pkg/sql/plan/function/function_id.go:1076	SLEEP	list_builtIn.go:10586	32	ddl/alter.sql:499
+function	split_part	pkg/sql/plan/function/function_id.go:1077	SPLIT_PART	list_builtIn.go:2781	3	function/func_string_repeat.sql:69
+function	insert	pkg/sql/plan/function/function_id.go:1078	INSERT	list_builtIn.go:2319	789	analyze/explain_phyplan.sql:13
+function	instr	pkg/sql/plan/function/function_id.go:1079	INSTR	list_builtIn.go:785	5	charset_collation/charset_collation_advanced.sql:152
+function	ord	pkg/sql/plan/function/function_id.go:1080	ORD	list_builtIn.go:227	3	charset_collation/charset_collation_errors.sql:379
+function	locate	pkg/sql/plan/function/function_id.go:1081	LOCATE	list_builtIn.go:3728	4	charset_collation/charset_collation_advanced.sql:144
+function	curdate	pkg/sql/plan/function/function_id.go:1082	CURRENT_DATE	list_builtIn.go:8023	4	dml/insert/insert_datetime_precision_edge_cases.sql:21
+function	current_date	pkg/sql/plan/function/function_id.go:1083	CURRENT_DATE	list_builtIn.go:8023	2	keyword/ReservedKeyword.sql:19
+function	utc_date	pkg/sql/plan/function/function_id.go:1084	UTC_DATE	list_builtIn.go:8045	2	function/func_datetime_utc_date.test:3
+function	utc_time	pkg/sql/plan/function/function_id.go:1085	UTC_TIME	list_builtIn.go:8192	2	function/func_datetime_utc_time.test:3
+function	weekofyear	pkg/sql/plan/function/function_id.go:1086	WEEKOFYEAR	list_builtIn.go:10123	1	function/func_datetime_weekofyear.test:2
+function	yearweek	pkg/sql/plan/function/function_id.go:1087	YEARWEEK	list_builtIn.go:10236	1	function/func_datetime_yearweek.test:2
+function	elt	pkg/sql/plan/function/function_id.go:1088	ELT	list_builtIn.go:486	2	charset_collation/charset_collation_advanced.sql:378
+function	export_set	pkg/sql/plan/function/function_id.go:1089	EXPORT_SET	list_builtIn.go:538	1	function/func_string_export_set.test:2
+function	make_set	pkg/sql/plan/function/function_id.go:1090	MAKE_SET	list_builtIn.go:512	2	charset_collation/charset_collation_advanced.sql:373
+function	ascii	pkg/sql/plan/function/function_id.go:1091	ASCII	list_builtIn.go:81	4	charset_collation/charset_collation_errors.sql:377
+function	replace	pkg/sql/plan/function/function_id.go:1092	REPLACE	list_builtIn.go:2298	18	charset_collation/charset_collation_advanced.sql:121
+function	mo_table_rows	pkg/sql/plan/function/function_id.go:1093	MO_TABLE_ROWS	list_builtIn.go:12489	7	disttae/mo_table_stats/mo_table_stats1.sql:15
+function	mo_table_size	pkg/sql/plan/function/function_id.go:1094	MO_TABLE_SIZE	list_builtIn.go:12512	5	dml/show/database_statistics.sql:112
+function	mo_table_col_max	pkg/sql/plan/function/function_id.go:1095	MO_TABLE_COL_MAX	list_builtIn.go:12535	3	function/builtin.sql:469
+function	mo_table_col_min	pkg/sql/plan/function/function_id.go:1096	MO_TABLE_COL_MIN	list_builtIn.go:12558	3	function/builtin.sql:469
+function	truncate	pkg/sql/plan/function/function_id.go:1097	TRUNCATE	list_builtIn.go:7774	98	array/array_index.sql:232
+function	trim	pkg/sql/plan/function/function_id.go:1098	TRIM	list_builtIn.go:3665	9	charset_collation/charset_collation_advanced.sql:103
+function	sha2	pkg/sql/plan/function/function_id.go:1099	SHA2	list_builtIn.go:5737	1	function/function_sha2.sql:1
+function	mo_log_date	pkg/sql/plan/function/function_id.go:1100	MO_LOG_DATE	list_builtIn.go:8877	2	function/func_mo_log_date.sql:2
+function	purge_log	pkg/sql/plan/function/function_id.go:1101	PURGE_LOG	list_builtIn.go:8899	1	function/func_purge_log.sql:7
+function	mo_admin_name	pkg/sql/plan/function/function_id.go:1102	MO_ADMIN_NAME	list_builtIn.go:8921	0	
+function	mo_cu	pkg/sql/plan/function/function_id.go:1103	MO_CU	list_builtIn.go:8987	1	log/query_cu.sql:9
+function	mo_cu_v1	pkg/sql/plan/function/function_id.go:1104	MO_CU_V1	list_builtIn.go:9018	0	
+function	mo_explain_phy	pkg/sql/plan/function/function_id.go:1105	MO_EXPLAIN_PHY	list_builtIn.go:9051	0	
+function	git_version	pkg/sql/plan/function/function_id.go:1106	GIT_VERSION	list_builtIn.go:11693	0	
+function	build_version	pkg/sql/plan/function/function_id.go:1107	BUILD_VERSION	list_builtIn.go:11003	0	
+function	values	pkg/sql/plan/function/function_id.go:1108	VALUES	list_builtIn.go:12886	762	analyze/explain_phyplan.sql:13
+function	binary	pkg/sql/plan/function/function_id.go:1109	BINARY	list_builtIn.go:206	48	charset_collation/charset_collation_errors.sql:481
+function	internal_char_length	pkg/sql/plan/function/function_id.go:1110	INTERNAL_CHAR_LENGTH	list_builtIn.go:11830	0	
+function	internal_char_size	pkg/sql/plan/function/function_id.go:1111	INTERNAL_CHAR_SIZE	list_builtIn.go:11852	0	
+function	internal_numeric_precision	pkg/sql/plan/function/function_id.go:1112	INTERNAL_NUMERIC_PRECISION	list_builtIn.go:11918	0	
+function	internal_numeric_scale	pkg/sql/plan/function/function_id.go:1113	INTERNAL_NUMERIC_SCALE	list_builtIn.go:11940	0	
+function	internal_datetime_scale	pkg/sql/plan/function/function_id.go:1114	INTERNAL_DATETIME_SCALE	list_builtIn.go:11896	0	
+function	internal_column_character_set	pkg/sql/plan/function/function_id.go:1115	INTERNAL_COLUMN_CHARACTER_SET	list_builtIn.go:11874	0	
+function	internal_auto_increment	pkg/sql/plan/function/function_id.go:1116	INTERNAL_AUTO_INCREMENT	list_builtIn.go:11808	0	
+function	nextval	pkg/sql/plan/function/function_id.go:1117	NEXTVAL	list_builtIn.go:12624	8	optimistic/transaction_enhance.sql:230
+function	setval	pkg/sql/plan/function/function_id.go:1118	SETVAL	list_builtIn.go:12646	3	sequence/create_sequence.sql:79
+function	currval	pkg/sql/plan/function/function_id.go:1119	CURRVAL	list_builtIn.go:12687	5	sequence/alter_sequence_1.sql:5
+function	lastval	pkg/sql/plan/function/function_id.go:1120	LASTVAL	list_builtIn.go:12709	3	sequence/create_sequence.sql:80
+function	cast_index_to_value	pkg/sql/plan/function/function_id.go:1121	CAST_INDEX_TO_VALUE	list_builtIn.go:12262	0	
+function	cast_value_to_index	pkg/sql/plan/function/function_id.go:1122	CAST_VALUE_TO_INDEX	list_builtIn.go:12285	0	
+function	cast_index_value_to_index	pkg/sql/plan/function/function_id.go:1123	CAST_INDEX_VALUE_TO_INDEX	list_builtIn.go:12308	0	
+function	cast_index_to_set_value	pkg/sql/plan/function/function_id.go:1124	CAST_INDEX_TO_SET_VALUE	list_builtIn.go:12331	0	
+function	cast_set_value_to_index	pkg/sql/plan/function/function_id.go:1125	CAST_SET_VALUE_TO_INDEX	list_builtIn.go:12354	0	
+function	cast_set_index_value_to_index	pkg/sql/plan/function/function_id.go:1126	CAST_SET_INDEX_VALUE_TO_INDEX	list_builtIn.go:12377	0	
+function	cast_geometry_to_subtype	pkg/sql/plan/function/function_id.go:1127	CAST_GEOMETRY_TO_SUBTYPE	list_builtIn.go:12400	0	
+function	cast_json_to_array	pkg/sql/plan/function/function_id.go:1128	CAST_JSON_TO_ARRAY	list_builtIn.go:12423	0	
+function	st_astext	pkg/sql/plan/function/function_id.go:1129	ST_ASTEXT	list_builtIn.go:3852	15	function/func_geometry.test:16
+function	st_aswkt	pkg/sql/plan/function/function_id.go:1130	ST_ASTEXT	list_builtIn.go:3852	1	geo/geo_io.sql:25
+function	st_aswkb	pkg/sql/plan/function/function_id.go:1131	ST_ASWKB	list_builtIn.go:3883	2	geo/geo_constructors.sql:24
+function	st_asbinary	pkg/sql/plan/function/function_id.go:1132	ST_ASWKB	list_builtIn.go:3883	1	geo/geo_io.sql:35
+function	st_geomfromtext	pkg/sql/plan/function/function_id.go:1133	ST_GEOMFROMTEXT	list_builtIn.go:4516	22	function/func_geometry.test:3
+function	st_geometryfromtext	pkg/sql/plan/function/function_id.go:1134	ST_GEOMFROMTEXT	list_builtIn.go:4516	1	geo/geo_constructors.sql:15
+function	st_geomfromwkb	pkg/sql/plan/function/function_id.go:1135	ST_GEOMFROMWKB	list_builtIn.go:3914	3	geo/geo_constructors.sql:26
+function	st_geomfrombinary	pkg/sql/plan/function/function_id.go:1136	ST_GEOMFROMWKB	list_builtIn.go:3914	1	geo/geo_io.sql:35
+function	st_pointfromtext	pkg/sql/plan/function/function_id.go:1137	ST_POINTFROMTEXT	list_builtIn.go:3955	1	geo/geo_constructors.sql:4
+function	st_linefromtext	pkg/sql/plan/function/function_id.go:1138	ST_LINEFROMTEXT	list_builtIn.go:3966	1	geo/geo_constructors.sql:5
+function	st_linestringfromtext	pkg/sql/plan/function/function_id.go:1139	ST_LINEFROMTEXT	list_builtIn.go:3966	1	geo/geo_constructors.sql:13
+function	st_polyfromtext	pkg/sql/plan/function/function_id.go:1140	ST_POLYFROMTEXT	list_builtIn.go:3977	1	geo/geo_constructors.sql:6
+function	st_polygonfromtext	pkg/sql/plan/function/function_id.go:1141	ST_POLYFROMTEXT	list_builtIn.go:3977	1	geo/geo_constructors.sql:14
+function	st_mpointfromtext	pkg/sql/plan/function/function_id.go:1142	ST_MPOINTFROMTEXT	list_builtIn.go:3988	1	geo/geo_constructors.sql:7
+function	st_multipointfromtext	pkg/sql/plan/function/function_id.go:1143	ST_MPOINTFROMTEXT	list_builtIn.go:3988	0	
+function	st_mlinefromtext	pkg/sql/plan/function/function_id.go:1144	ST_MLINEFROMTEXT	list_builtIn.go:3999	1	geo/geo_constructors.sql:8
+function	st_multilinestringfromtext	pkg/sql/plan/function/function_id.go:1145	ST_MLINEFROMTEXT	list_builtIn.go:3999	0	
+function	st_mpolyfromtext	pkg/sql/plan/function/function_id.go:1146	ST_MPOLYFROMTEXT	list_builtIn.go:4010	1	geo/geo_constructors.sql:9
+function	st_multipolygonfromtext	pkg/sql/plan/function/function_id.go:1147	ST_MPOLYFROMTEXT	list_builtIn.go:4010	0	
+function	st_geomcollfromtext	pkg/sql/plan/function/function_id.go:1148	ST_GEOMCOLLFROMTEXT	list_builtIn.go:4021	1	geo/geo_constructors.sql:10
+function	st_geomcollfromtxt	pkg/sql/plan/function/function_id.go:1149	ST_GEOMCOLLFROMTEXT	list_builtIn.go:4021	0	
+function	st_geometrycollectionfromtext	pkg/sql/plan/function/function_id.go:1150	ST_GEOMCOLLFROMTEXT	list_builtIn.go:4021	0	
+function	st_geometryfromwkb	pkg/sql/plan/function/function_id.go:1151	ST_GEOMFROMWKB	list_builtIn.go:3914	0	
+function	st_pointfromwkb	pkg/sql/plan/function/function_id.go:1152	ST_POINTFROMWKB		1	geo/geo_constructors.sql:24
+function	st_linefromwkb	pkg/sql/plan/function/function_id.go:1153	ST_LINEFROMWKB		0	
+function	st_linestringfromwkb	pkg/sql/plan/function/function_id.go:1154	ST_LINEFROMWKB		0	
+function	st_polyfromwkb	pkg/sql/plan/function/function_id.go:1155	ST_POLYFROMWKB		1	geo/geo_constructors.sql:25
+function	st_polygonfromwkb	pkg/sql/plan/function/function_id.go:1156	ST_POLYFROMWKB		0	
+function	st_mpointfromwkb	pkg/sql/plan/function/function_id.go:1157	ST_MPOINTFROMWKB		0	
+function	st_multipointfromwkb	pkg/sql/plan/function/function_id.go:1158	ST_MPOINTFROMWKB		0	
+function	st_mlinefromwkb	pkg/sql/plan/function/function_id.go:1159	ST_MLINEFROMWKB		0	
+function	st_multilinestringfromwkb	pkg/sql/plan/function/function_id.go:1160	ST_MLINEFROMWKB		0	
+function	st_mpolyfromwkb	pkg/sql/plan/function/function_id.go:1161	ST_MPOLYFROMWKB		0	
+function	st_multipolygonfromwkb	pkg/sql/plan/function/function_id.go:1162	ST_MPOLYFROMWKB		0	
+function	st_geomcollfromwkb	pkg/sql/plan/function/function_id.go:1163	ST_GEOMCOLLFROMWKB		0	
+function	st_geometrycollectionfromwkb	pkg/sql/plan/function/function_id.go:1164	ST_GEOMCOLLFROMWKB		0	
+function	st_longitude	pkg/sql/plan/function/function_id.go:1165	ST_LONGITUDE	list_builtIn.go:4043	1	geo/geo_misc.sql:5
+function	st_latitude	pkg/sql/plan/function/function_id.go:1166	ST_LATITUDE	list_builtIn.go:4057	1	geo/geo_misc.sql:6
+function	st_swapxy	pkg/sql/plan/function/function_id.go:1167	ST_SWAPXY	list_builtIn.go:4071	2	geo/geo_geometry32.sql:56
+function	st_validate	pkg/sql/plan/function/function_id.go:1168	ST_VALIDATE	list_builtIn.go:4085	1	geo/geo_misc.sql:14
+function	st_makeenvelope	pkg/sql/plan/function/function_id.go:1169	ST_MAKEENVELOPE	list_builtIn.go:4099	1	geo/geo_misc.sql:18
+function	st_distance_sphere	pkg/sql/plan/function/function_id.go:1170	ST_DISTANCE_SPHERE	list_builtIn.go:4110	2	geo/geo_misc.sql:22
+function	st_geohash	pkg/sql/plan/function/function_id.go:1171	ST_GEOHASH	list_builtIn.go:4126	1	geo/geo_geohash.sql:4
+function	st_latfromgeohash	pkg/sql/plan/function/function_id.go:1172	ST_LATFROMGEOHASH	list_builtIn.go:4140	1	geo/geo_geohash.sql:9
+function	st_longfromgeohash	pkg/sql/plan/function/function_id.go:1173	ST_LONGFROMGEOHASH	list_builtIn.go:4151	1	geo/geo_geohash.sql:10
+function	st_pointfromgeohash	pkg/sql/plan/function/function_id.go:1174	ST_POINTFROMGEOHASH	list_builtIn.go:4162	1	geo/geo_geohash.sql:13
+function	mbrcontains	pkg/sql/plan/function/function_id.go:1175	MBRCONTAINS	list_builtIn.go:4175	1	geo/geo_mbr.sql:13
+function	mbrcoveredby	pkg/sql/plan/function/function_id.go:1176	MBRCOVEREDBY	list_builtIn.go:4186	1	geo/geo_mbr.sql:14
+function	mbrcovers	pkg/sql/plan/function/function_id.go:1177	MBRCOVERS	list_builtIn.go:4197	1	geo/geo_mbr.sql:14
+function	mbrdisjoint	pkg/sql/plan/function/function_id.go:1178	MBRDISJOINT	list_builtIn.go:4208	1	geo/geo_mbr.sql:22
+function	mbrequals	pkg/sql/plan/function/function_id.go:1179	MBREQUALS	list_builtIn.go:4219	1	geo/geo_mbr.sql:18
+function	mbrintersects	pkg/sql/plan/function/function_id.go:1180	MBRINTERSECTS	list_builtIn.go:4230	1	geo/geo_mbr.sql:22
+function	mbroverlaps	pkg/sql/plan/function/function_id.go:1181	MBROVERLAPS	list_builtIn.go:4241	1	geo/geo_mbr.sql:30
+function	mbrtouches	pkg/sql/plan/function/function_id.go:1182	MBRTOUCHES	list_builtIn.go:4252	1	geo/geo_mbr.sql:26
+function	mbrwithin	pkg/sql/plan/function/function_id.go:1183	MBRWITHIN	list_builtIn.go:4263	1	geo/geo_mbr.sql:13
+function	st_asgeojson	pkg/sql/plan/function/function_id.go:1184	ST_ASGEOJSON	list_builtIn.go:4276	2	geo/geo_geojson.sql:4
+function	st_geomfromgeojson	pkg/sql/plan/function/function_id.go:1185	ST_GEOMFROMGEOJSON	list_builtIn.go:4296	2	geo/geo_geojson.sql:15
+function	st_convexhull	pkg/sql/plan/function/function_id.go:1186	ST_CONVEXHULL	list_builtIn.go:4318	2	geo/geo_construct.sql:4
+function	st_simplify	pkg/sql/plan/function/function_id.go:1187	ST_SIMPLIFY	list_builtIn.go:4332	1	geo/geo_construct.sql:10
+function	st_collect	pkg/sql/plan/function/function_id.go:1188	ST_COLLECT	list_builtIn.go:4346	2	geo/geo_construct.sql:15
+function	st_lineinterpolatepoint	pkg/sql/plan/function/function_id.go:1189	ST_LINEINTERPOLATEPOINT	list_builtIn.go:4472	1	geo/geo_lineref.sql:5
+function	st_lineinterpolatepoints	pkg/sql/plan/function/function_id.go:1190	ST_LINEINTERPOLATEPOINTS	list_builtIn.go:4486	1	geo/geo_lineref.sql:11
+function	st_pointatdistance	pkg/sql/plan/function/function_id.go:1191	ST_POINTATDISTANCE	list_builtIn.go:4500	1	geo/geo_lineref.sql:15
+function	st_frechetdistance	pkg/sql/plan/function/function_id.go:1192	ST_FRECHETDISTANCE	list_builtIn.go:4442	1	geo/geo_discrete.sql:6
+function	st_hausdorffdistance	pkg/sql/plan/function/function_id.go:1193	ST_HAUSDORFFDISTANCE	list_builtIn.go:4456	1	geo/geo_discrete.sql:5
+function	st_union	pkg/sql/plan/function/function_id.go:1194	ST_UNION	list_builtIn.go:4384	1	geo/geo_overlay.sql:6
+function	st_intersection	pkg/sql/plan/function/function_id.go:1195	ST_INTERSECTION	list_builtIn.go:4398	2	geo/geo_overlay.sql:5
+function	st_difference	pkg/sql/plan/function/function_id.go:1196	ST_DIFFERENCE	list_builtIn.go:4412	1	geo/geo_overlay.sql:7
+function	st_symdifference	pkg/sql/plan/function/function_id.go:1197	ST_SYMDIFFERENCE	list_builtIn.go:4426	1	geo/geo_overlay.sql:8
+function	st_buffer	pkg/sql/plan/function/function_id.go:1198	ST_BUFFER	list_builtIn.go:4362	2	geo/geo_buffer.sql:6
+function	st_geometrytype	pkg/sql/plan/function/function_id.go:1199	ST_GEOMETRYTYPE	list_builtIn.go:4587	5	function/func_geometry.test:493
+function	st_x	pkg/sql/plan/function/function_id.go:1200	ST_X	list_builtIn.go:4620	3	function/func_geometry.test:1039
+function	st_y	pkg/sql/plan/function/function_id.go:1201	ST_Y	list_builtIn.go:4651	3	function/func_geometry.test:1040
+function	st_numgeometries	pkg/sql/plan/function/function_id.go:1202	ST_NUMGEOMETRIES	list_builtIn.go:4682	3	function/func_geometry.test:696
+function	st_geometryn	pkg/sql/plan/function/function_id.go:1203	ST_GEOMETRYN	list_builtIn.go:4713	3	function/func_geometry.test:484
+function	st_isempty	pkg/sql/plan/function/function_id.go:1204	ST_ISEMPTY	list_builtIn.go:4744	3	function/func_geometry.test:638
+function	st_distance	pkg/sql/plan/function/function_id.go:1205	ST_DISTANCE	list_builtIn.go:4775	7	function/func_geometry.test:374
+function	st_srid	pkg/sql/plan/function/function_id.go:1206	ST_SRID	list_builtIn.go:4826	7	function/func_geometry.test:49
+function	st_length	pkg/sql/plan/function/function_id.go:1207	ST_LENGTH	list_builtIn.go:4857	6	function/func_geometry.test:685
+function	st_area	pkg/sql/plan/function/function_id.go:1208	ST_AREA	list_builtIn.go:4908	8	function/func_geometry.test:3
+function	st_contains	pkg/sql/plan/function/function_id.go:1209	ST_CONTAINS	list_builtIn.go:4959	3	function/func_geometry.test:167
+function	st_within	pkg/sql/plan/function/function_id.go:1210	ST_WITHIN	list_builtIn.go:4980	2	function/func_geometry.test:996
+function	st_intersects	pkg/sql/plan/function/function_id.go:1211	ST_INTERSECTS	list_builtIn.go:5001	2	function/func_geometry.test:543
+function	st_disjoint	pkg/sql/plan/function/function_id.go:1212	ST_DISJOINT	list_builtIn.go:5022	2	function/func_geometry.test:344
+function	st_touches	pkg/sql/plan/function/function_id.go:1213	ST_TOUCHES	list_builtIn.go:5043	2	function/func_geometry.test:953
+function	st_crosses	pkg/sql/plan/function/function_id.go:1214	ST_CROSSES	list_builtIn.go:5064	2	function/func_geometry.test:295
+function	st_overlaps	pkg/sql/plan/function/function_id.go:1215	ST_OVERLAPS	list_builtIn.go:5085	2	function/func_geometry.test:729
+function	st_equals	pkg/sql/plan/function/function_id.go:1216	ST_EQUALS	list_builtIn.go:5106	2	function/func_geometry.test:438
+function	st_covers	pkg/sql/plan/function/function_id.go:1217	ST_COVERS	list_builtIn.go:5127	2	function/func_geometry.test:252
+function	st_coveredby	pkg/sql/plan/function/function_id.go:1218	ST_COVEREDBY	list_builtIn.go:5148	2	function/func_geometry.test:210
+function	st_startpoint	pkg/sql/plan/function/function_id.go:1219	ST_STARTPOINT	list_builtIn.go:5169	4	function/func_geometry.test:943
+function	st_endpoint	pkg/sql/plan/function/function_id.go:1220	ST_ENDPOINT	list_builtIn.go:5200	2	function/func_geometry.test:416
+function	st_pointn	pkg/sql/plan/function/function_id.go:1221	ST_POINTN	list_builtIn.go:5231	2	function/func_geometry.test:770
+function	st_exteriorring	pkg/sql/plan/function/function_id.go:1222	ST_EXTERIORRING	list_builtIn.go:5262	2	function/func_geometry.test:474
+function	st_numinteriorrings	pkg/sql/plan/function/function_id.go:1223	ST_NUMINTERIORRINGS	list_builtIn.go:5293	3	function/func_geometry.test:708
+function	st_numinteriorring	pkg/sql/plan/function/function_id.go:1224	ST_NUMINTERIORRINGS	list_builtIn.go:5293	1	geo/geo_constructors.sql:31
+function	st_interiorringn	pkg/sql/plan/function/function_id.go:1225	ST_INTERIORRINGN	list_builtIn.go:5324	2	function/func_geometry.test:573
+function	st_numpoints	pkg/sql/plan/function/function_id.go:1226	ST_NUMPOINTS	list_builtIn.go:5355	2	function/func_geometry.test:719
+function	st_isclosed	pkg/sql/plan/function/function_id.go:1227	ST_ISCLOSED	list_builtIn.go:5386	2	function/func_geometry.test:618
+function	st_iscollection	pkg/sql/plan/function/function_id.go:1228	ST_ISCOLLECTION	list_builtIn.go:5417	3	function/func_geometry.test:628
+function	st_dimension	pkg/sql/plan/function/function_id.go:1229	ST_DIMENSION	list_builtIn.go:5448	3	function/func_geometry.test:331
+function	st_issimple	pkg/sql/plan/function/function_id.go:1230	ST_ISSIMPLE	list_builtIn.go:5479	2	function/func_geometry.test:658
+function	st_isring	pkg/sql/plan/function/function_id.go:1231	ST_ISRING	list_builtIn.go:5510	2	function/func_geometry.test:647
+function	st_envelope	pkg/sql/plan/function/function_id.go:1232	ST_ENVELOPE	list_builtIn.go:5541	4	function/func_geometry.test:426
+function	st_centroid	pkg/sql/plan/function/function_id.go:1233	ST_CENTROID	list_builtIn.go:5572	4	function/func_geometry.test:57
+function	st_boundary	pkg/sql/plan/function/function_id.go:1234	ST_BOUNDARY	list_builtIn.go:5603	3	function/func_geometry.test:46
+function	st_isvalid	pkg/sql/plan/function/function_id.go:1235	ST_ISVALID	list_builtIn.go:5634	2	function/func_geometry.test:670
+function	st_pointonsurface	pkg/sql/plan/function/function_id.go:1236	ST_POINTONSURFACE	list_builtIn.go:5665	2	function/func_geometry.test:783
+function	cast_nano_to_timestamp	pkg/sql/plan/function/function_id.go:1237	CAST_NANO_TO_TIMESTAMP	list_builtIn.go:12446	0	
+function	cast_range_value_unit	pkg/sql/plan/function/function_id.go:1238	CAST_RANGE_VALUE_UNIT	list_builtIn.go:12469	1	pitr/pitr_basic.sql:191
+function	to_upper	pkg/sql/plan/function/function_id.go:1239	UPPER	list_builtIn.go:3707	1	function/func_upper_lower.sql:2
+function	upper	pkg/sql/plan/function/function_id.go:1240	UPPER	list_builtIn.go:3707	7	charset_collation/charset_collation_advanced.sql:323
+function	ucase	pkg/sql/plan/function/function_id.go:1241	UPPER	list_builtIn.go:3707	0	
+function	to_lower	pkg/sql/plan/function/function_id.go:1242	LOWER	list_builtIn.go:3686	1	function/func_upper_lower.sql:15
+function	lower	pkg/sql/plan/function/function_id.go:1243	LOWER	list_builtIn.go:3686	8	charset_collation/charset_collation_errors.sql:203
+function	lcase	pkg/sql/plan/function/function_id.go:1244	LOWER	list_builtIn.go:3686	0	
+function	sha1	pkg/sql/plan/function/function_id.go:1245	SHA1	list_builtIn.go:13249	1	function/func_sha1.sql:1
+function	sha	pkg/sql/plan/function/function_id.go:1246	SHA1	list_builtIn.go:13249	1	function/func_sha1.sql:2
+function	summation	pkg/sql/plan/function/function_id.go:1248	SUMMATION	list_builtIn.go:5761	3	array/array.sql:45
+function	l1_norm	pkg/sql/plan/function/function_id.go:1249	L1_NORM	list_builtIn.go:5793	2	array/array.sql:46
+function	l2_norm	pkg/sql/plan/function/function_id.go:1250	L2_NORM	list_builtIn.go:5824	2	array/array.sql:47
+function	inner_product	pkg/sql/plan/function/function_id.go:1251	INNER_PRODUCT	list_builtIn.go:5886	6	array/array.sql:49
+function	cosine_similarity	pkg/sql/plan/function/function_id.go:1252	COSINE_SIMILARITY	list_builtIn.go:5917	3	array/array.sql:50
+function	vector_dims	pkg/sql/plan/function/function_id.go:1253	VECTOR_DIMS	list_builtIn.go:5855	4	array/array.sql:48
+function	normalize_l2	pkg/sql/plan/function/function_id.go:1254	NORMALIZE_L2	list_builtIn.go:6102	6	array/array.sql:53
+function	l2_distance	pkg/sql/plan/function/function_id.go:1255	L2_DISTANCE	list_builtIn.go:5948	27	array/array.sql:51
+function	l2_distance_xc	pkg/sql/plan/function/function_id.go:1256	L2_DISTANCE_XC	list_builtIn.go:5979	0	
+function	l2_distance_sq	pkg/sql/plan/function/function_id.go:1257	L2_DISTANCE_SQ	list_builtIn.go:6010	1	array/array.sql:253
+function	l2_distance_sq_xc	pkg/sql/plan/function/function_id.go:1258	L2_DISTANCE_SQ_XC	list_builtIn.go:6041	0	
+function	cosine_distance	pkg/sql/plan/function/function_id.go:1259	COSINE_DISTANCE	list_builtIn.go:6072	7	array/array.sql:52
+function	python_user_defined_function	pkg/sql/plan/function/function_id.go:1261	PYTHON_UDF	list_builtIn.go:13138	0	
+function	mo_feature_registry_upsert	pkg/sql/plan/function/function_id.go:1263	MO_FEATURE_REGISTRY_UPSERT	list_builtIn.go:8943	6	feature_limit/feature_limit_branch_quota.sql:12
+function	mo_feature_limit_upsert	pkg/sql/plan/function/function_id.go:1264	MO_FEATURE_LIMIT_UPSERT	list_builtIn.go:8965	6	feature_limit/feature_limit_branch_quota.sql:32
+function	mo_cpu	pkg/sql/plan/function/function_id.go:1266	MO_CPU	list_builtIn.go:12153	1	system/system.sql:1
+function	mo_memory	pkg/sql/plan/function/function_id.go:1267	MO_MEMORY	list_builtIn.go:12132	1	system/system.sql:2
+function	mo_cpu_dump	pkg/sql/plan/function/function_id.go:1268	MO_CPU_DUMP	list_builtIn.go:12174	0	
+function	bitmap_bit_position	pkg/sql/plan/function/function_id.go:1270	BITMAP_BIT_POSITION	list_builtIn.go:13155	2	function/func_bitmap.sql:18
+function	bitmap_bucket_number	pkg/sql/plan/function/function_id.go:1271	BITMAP_BUCKET_NUMBER	list_builtIn.go:13176	2	function/func_bitmap.sql:17
+function	bitmap_count	pkg/sql/plan/function/function_id.go:1272	BITMAP_COUNT	list_builtIn.go:13197	2	function/func_bitmap.sql:28
+function	bitmap_construct_agg	pkg/sql/plan/function/function_id.go:1273	BITMAP_CONSTRUCT_AGG	list_agg.go:572	2	function/func_bitmap.sql:18
+function	bitmap_or_agg	pkg/sql/plan/function/function_id.go:1274	BITMAP_OR_AGG	list_agg.go:598	1	function/func_bitmap.sql:37
+function	fulltext_match	pkg/sql/plan/function/function_id.go:1277	FULLTEXT_MATCH	list_builtIn.go:13296	0	
+function	fulltext_match_score	pkg/sql/plan/function/function_id.go:1278	FULLTEXT_MATCH_SCORE	list_builtIn.go:13304	0	
+function	starlark	pkg/sql/plan/function/function_id.go:1281	STARLARK	list_builtIn.go:1863	1	function/func_starlark.sql:8
+function	try_starlark	pkg/sql/plan/function/function_id.go:1282	TRY_STARLARK	list_builtIn.go:1883	1	function/func_starlark.sql:30
+function	llm_chat	pkg/sql/plan/function/function_id.go:1285	LLM_CHAT	list_builtIn.go:1903	2	function/func_llm.sql:2
+function	llm_embedding	pkg/sql/plan/function/function_id.go:1286	LLM_EMBEDDING	list_builtIn.go:1923	1	function/func_llm.sql:26
+function	fault_inject	pkg/sql/plan/function/function_id.go:1289	FAULT_INJECT	list_builtIn.go:10474	0	
+variable	port	pkg/frontend/variables.go:1054	ScopeGlobal		0	
+variable	host	pkg/frontend/variables.go:1062	ScopeGlobal		5	function/func_mo_log_date.sql:13
+variable	max_allowed_packet	pkg/frontend/variables.go:1070	ScopeBoth		3	set/set_operator.test:26
+variable	version_comment	pkg/frontend/variables.go:1078	ScopeGlobal		1	log/query_version.sql:3
+variable	server_id	pkg/frontend/variables.go:1086	ScopeGlobal		1	system_variable/system_variables.sql:17
+variable	tx_isolation	pkg/frontend/variables.go:1094	ScopeBoth		2	system_variable/system_variables.sql:12
+variable	testglobalvar_dyn	pkg/frontend/variables.go:1102	ScopeGlobal		0	
+variable	testglobalvar_nodyn	pkg/frontend/variables.go:1110	ScopeGlobal		0	
+variable	testsessionvar_dyn	pkg/frontend/variables.go:1118	ScopeSession		0	
+variable	testsessionvar_nodyn	pkg/frontend/variables.go:1126	ScopeSession		0	
+variable	testbothvar_dyn	pkg/frontend/variables.go:1134	ScopeBoth		0	
+variable	testbotchvar_nodyn	pkg/frontend/variables.go:1142	ScopeBoth		0	
+variable	character_set_client	pkg/frontend/variables.go:1150	ScopeBoth		2	ddl/mysql_ddl_1.sql:58
+variable	character_set_server	pkg/frontend/variables.go:1158	ScopeBoth		1	system_variable/system_variables.sql:191
+variable	character_set_database	pkg/frontend/variables.go:1166	ScopeBoth		0	
+variable	character_set_connection	pkg/frontend/variables.go:1174	ScopeBoth		0	
+variable	character_set_results	pkg/frontend/variables.go:1182	ScopeBoth		0	
+variable	cl_host	pkg/frontend/variables.go:1191	ScopeBoth		0	
+variable	cl_runtime	pkg/frontend/variables.go:1199	ScopeBoth		0	
+variable	collation_connection	pkg/frontend/variables.go:1208	ScopeBoth		1	join/leftjoin.sql:88
+variable	collation_server	pkg/frontend/variables.go:1216	ScopeGlobal		0	
+variable	license	pkg/frontend/variables.go:1224	ScopeGlobal		0	
+variable	autocommit	pkg/frontend/variables.go:1232	ScopeBoth		31	dml/show/show.test:109
+variable	sql_mode	pkg/frontend/variables.go:1240	ScopeBoth		17	ddl/generated_column.sql:306
+variable	completion_type	pkg/frontend/variables.go:1248	ScopeBoth		0	
+variable	time_zone	pkg/frontend/variables.go:1256	ScopeBoth		26	ddl/mysql_ddl_1.sql:49
+variable	auto_increment_increment	pkg/frontend/variables.go:1265	ScopeBoth		1	system_variable/system_variables.sql:25
+variable	auto_increment_offset	pkg/frontend/variables.go:1273	ScopeBoth		1	auto_increment/auto_increment.sql:431
+variable	init_connect	pkg/frontend/variables.go:1281	ScopeGlobal		0	
+variable	interactive_timeout	pkg/frontend/variables.go:1289	ScopeBoth		2	system_variable/system_variables.sql:6
+variable	lower_case_table_names	pkg/frontend/variables.go:1297	ScopeGlobal		7	ddl/alter.sql:357
+variable	net_write_timeout	pkg/frontend/variables.go:1305	ScopeBoth		2	system_variable/system_variables.sql:7
+variable	system_time_zone	pkg/frontend/variables.go:1313	ScopeGlobal		1	system_variable/system_variables.sql:74
+variable	transaction_isolation	pkg/frontend/variables.go:1321	ScopeBoth		1	system_variable/system_variables.sql:200
+variable	wait_timeout	pkg/frontend/variables.go:1329	ScopeBoth		2	system_variable/system_variables.sql:8
+variable	sql_safe_updates	pkg/frontend/variables.go:1337	ScopeBoth		1	dml/show/show.test:107
+variable	profiling	pkg/frontend/variables.go:1345	ScopeBoth		6	database/system_table.sql:5
+variable	performance_schema	pkg/frontend/variables.go:1353	ScopeBoth		0	
+variable	transaction_read_only	pkg/frontend/variables.go:1361	ScopeBoth		1	pessimistic_transaction/create_table.sql:39
+variable	tx_read_only	pkg/frontend/variables.go:1369	ScopeBoth		0	
+variable	sql_select_limit	pkg/frontend/variables.go:1377	ScopeBoth		3	set/set.sql:2
+variable	save_query_result	pkg/frontend/variables.go:1385	ScopeBoth		7	array/array.sql:13
+variable	query_result_timeout	pkg/frontend/variables.go:1393	ScopeBoth		0	
+variable	query_result_maxsize	pkg/frontend/variables.go:1401	ScopeBoth		2	query_result/query_result.sql:40
+variable	mo_pk_check_by_dn	pkg/frontend/variables.go:1410	ScopeSession		0	
+variable	net_buffer_length	pkg/frontend/variables.go:1418	ScopeBoth		0	
+variable	enable_privilege_cache	pkg/frontend/variables.go:1426	ScopeBoth		67	ddl/table_id.sql:2
+variable	clear_privilege_cache	pkg/frontend/variables.go:1434	ScopeSession		1	tenant/cache.sql:39
+variable	foreign_key_checks	pkg/frontend/variables.go:1442	ScopeBoth		4	foreign_key/disable_foreign_key_check.sql:2
+variable	authentication_policy	pkg/frontend/variables.go:1450	ScopeGlobal		0	
+variable	authentication_windows_log_level	pkg/frontend/variables.go:1458	ScopeGlobal		0	
+variable	authentication_windows_use_principal_name	pkg/frontend/variables.go:1466	ScopeGlobal		0	
+variable	automatic_sp_privileges	pkg/frontend/variables.go:1474	ScopeGlobal		0	
+variable	auto_generate_certs	pkg/frontend/variables.go:1482	ScopeGlobal		0	
+variable	avoid_temporal_upgrade	pkg/frontend/variables.go:1490	ScopeGlobal		0	
+variable	back_log	pkg/frontend/variables.go:1498	ScopeGlobal		0	
+variable	basedir	pkg/frontend/variables.go:1506	ScopeGlobal		0	
+variable	big_tables	pkg/frontend/variables.go:1514	ScopeBoth		0	
+variable	bind_address	pkg/frontend/variables.go:1522	ScopeGlobal		0	
+variable	block_encryption_mode	pkg/frontend/variables.go:1530	ScopeBoth		1	function/func_string_aes.test:52
+variable	build_id	pkg/frontend/variables.go:1538	ScopeGlobal		0	
+variable	bulk_insert_buffer_size	pkg/frontend/variables.go:1546	ScopeBoth		0	
+variable	caching_sha2_password_digest_rounds	pkg/frontend/variables.go:1554	ScopeGlobal		0	
+variable	caching_sha2_password_auto_generate_rsa_keys	pkg/frontend/variables.go:1562	ScopeGlobal		0	
+variable	caching_sha2_password_private_key_path	pkg/frontend/variables.go:1570	ScopeGlobal		0	
+variable	character_set_filesystem	pkg/frontend/variables.go:1578	ScopeBoth		0	
+variable	character_set_system	pkg/frontend/variables.go:1586	ScopeGlobal		0	
+variable	character_sets_dir	pkg/frontend/variables.go:1594	ScopeGlobal		0	
+variable	check_proxy_users	pkg/frontend/variables.go:1602	ScopeGlobal		0	
+variable	collation_database	pkg/frontend/variables.go:1610	ScopeBoth		0	
+variable	concurrent_insert	pkg/frontend/variables.go:1618	ScopeGlobal		0	
+variable	connect_timeout	pkg/frontend/variables.go:1626	ScopeGlobal		0	
+variable	connection_memory_chunk_size	pkg/frontend/variables.go:1634	ScopeBoth		0	
+variable	connection_memory_limit	pkg/frontend/variables.go:1642	ScopeBoth		0	
+variable	core_file	pkg/frontend/variables.go:1650	ScopeGlobal		0	
+variable	create_admin_listener_thread	pkg/frontend/variables.go:1658	ScopeGlobal		0	
+variable	cte_max_recursion_depth	pkg/frontend/variables.go:1666	ScopeBoth		1	recursive_cte/recursive_cte.sql:41
+variable	datadir	pkg/frontend/variables.go:1674	ScopeGlobal		0	
+variable	debug	pkg/frontend/variables.go:1682	ScopeBoth		0	
+variable	debug_sync	pkg/frontend/variables.go:1690	ScopeSession		0	
+variable	debug_break	pkg/frontend/variables.go:1698	ScopeSession		0	
+variable	default_authentication_plugin	pkg/frontend/variables.go:1707	ScopeGlobal		0	
+variable	default_collation_for_utf8mb4	pkg/frontend/variables.go:1715	ScopeBoth		0	
+variable	default_storage_engine	pkg/frontend/variables.go:1723	ScopeBoth		0	
+variable	view_security_type	pkg/frontend/variables.go:1731	ScopeSession		2	zz_accesscontrol/grant_view.sql:66
+variable	default_table_encryption	pkg/frontend/variables.go:1739	ScopeBoth		0	
+variable	default_tmp_storage_engine	pkg/frontend/variables.go:1747	ScopeBoth		0	
+variable	default_week_format	pkg/frontend/variables.go:1755	ScopeBoth		1	function/func_datetime_extract.test:89
+variable	delay_key_write	pkg/frontend/variables.go:1763	ScopeGlobal		1	keyword/NoReservedKeyword.sql:15
+variable	delayed_insert_limit	pkg/frontend/variables.go:1771	ScopeGlobal		0	
+variable	delayed_insert_timeout	pkg/frontend/variables.go:1779	ScopeGlobal		0	
+variable	delayed_queue_size	pkg/frontend/variables.go:1787	ScopeGlobal		0	
+variable	delete_opt_to_truncate	pkg/frontend/variables.go:1795	ScopeSession		1	prepare/prepare.test:479
+variable	disabled_storage_engines	pkg/frontend/variables.go:1803	ScopeGlobal		0	
+variable	disconnect_on_expired_password	pkg/frontend/variables.go:1811	ScopeGlobal		0	
+variable	div_precision_increment	pkg/frontend/variables.go:1819	ScopeBoth		0	
+variable	end_markers_in_json	pkg/frontend/variables.go:1827	ScopeBoth		0	
+variable	eq_range_index_dive_limit	pkg/frontend/variables.go:1835	ScopeBoth		0	
+variable	event_scheduler	pkg/frontend/variables.go:1843	ScopeGlobal		0	
+variable	explain_format	pkg/frontend/variables.go:1851	ScopeBoth		0	
+variable	explicit_defaults_for_timestamp	pkg/frontend/variables.go:1859	ScopeBoth		0	
+variable	external_user	pkg/frontend/variables.go:1867	ScopeSession		0	
+variable	flush	pkg/frontend/variables.go:1875	ScopeGlobal		0	
+variable	flush_time	pkg/frontend/variables.go:1883	ScopeGlobal		0	
+variable	ft_boolean_syntax	pkg/frontend/variables.go:1891	ScopeGlobal		0	
+variable	ft_max_word_len	pkg/frontend/variables.go:1899	ScopeGlobal		0	
+variable	ft_min_word_len	pkg/frontend/variables.go:1907	ScopeGlobal		0	
+variable	ft_query_expansion_limit	pkg/frontend/variables.go:1915	ScopeGlobal		0	
+variable	ft_stopword_file	pkg/frontend/variables.go:1923	ScopeGlobal		0	
+variable	general_log	pkg/frontend/variables.go:1931	ScopeGlobal		0	
+variable	general_log_file	pkg/frontend/variables.go:1939	ScopeGlobal		0	
+variable	generated_random_password_length	pkg/frontend/variables.go:1947	ScopeBoth		0	
+variable	global_connection_memory_limit	pkg/frontend/variables.go:1955	ScopeGlobal		0	
+variable	global_connection_memory_tracking	pkg/frontend/variables.go:1963	ScopeBoth		0	
+variable	group_concat_max_len	pkg/frontend/variables.go:1971	ScopeBoth		0	
+variable	have_ssl	pkg/frontend/variables.go:1979	ScopeGlobal		0	
+variable	have_statement_timeout	pkg/frontend/variables.go:1987	ScopeGlobal		0	
+variable	histogram_generation_max_mem_size	pkg/frontend/variables.go:1995	ScopeBoth		0	
+variable	host_cache_size	pkg/frontend/variables.go:2003	ScopeGlobal		0	
+variable	hostname	pkg/frontend/variables.go:2011	ScopeGlobal		0	
+variable	information_schema_stats_expiry	pkg/frontend/variables.go:2019	ScopeGlobal		0	
+variable	init_file	pkg/frontend/variables.go:2027	ScopeGlobal		0	
+variable	internal_tmp_disk_storage_engine	pkg/frontend/variables.go:2035	ScopeGlobal		0	
+variable	internal_tmp_mem_storage_engine	pkg/frontend/variables.go:2043	ScopeBoth		0	
+variable	join_buffer_size	pkg/frontend/variables.go:2051	ScopeBoth		0	
+variable	keep_files_on_create	pkg/frontend/variables.go:2059	ScopeBoth		0	
+variable	key_buffer_size	pkg/frontend/variables.go:2067	ScopeGlobal		0	
+variable	key_cache_age_threshold	pkg/frontend/variables.go:2075	ScopeGlobal		0	
+variable	key_cache_block_size	pkg/frontend/variables.go:2083	ScopeGlobal		0	
+variable	key_cache_division_limit	pkg/frontend/variables.go:2091	ScopeGlobal		0	
+variable	large_files_support	pkg/frontend/variables.go:2099	ScopeGlobal		0	
+variable	large_pages	pkg/frontend/variables.go:2107	ScopeGlobal		0	
+variable	large_page_size	pkg/frontend/variables.go:2115	ScopeGlobal		0	
+variable	lc_messages	pkg/frontend/variables.go:2123	ScopeBoth		0	
+variable	lc_messages_dir	pkg/frontend/variables.go:2131	ScopeGlobal		0	
+variable	lc_time_names	pkg/frontend/variables.go:2139	ScopeBoth		0	
+variable	local_infile	pkg/frontend/variables.go:2147	ScopeGlobal		0	
+variable	lock_wait_timeout	pkg/frontend/variables.go:2155	ScopeBoth		0	
+variable	locked_in_memory	pkg/frontend/variables.go:2163	ScopeGlobal		0	
+variable	log_error	pkg/frontend/variables.go:2171	ScopeGlobal		0	
+variable	log_error_services	pkg/frontend/variables.go:2179	ScopeGlobal		0	
+variable	log_error_suppression_list	pkg/frontend/variables.go:2187	ScopeGlobal		0	
+variable	log_error_verbosity	pkg/frontend/variables.go:2195	ScopeGlobal		0	
+variable	log_output	pkg/frontend/variables.go:2203	ScopeGlobal		0	
+variable	log_queries_not_using_indexes	pkg/frontend/variables.go:2211	ScopeGlobal		0	
+variable	log_raw	pkg/frontend/variables.go:2219	ScopeGlobal		0	
+variable	log_slow_admin_statements	pkg/frontend/variables.go:2227	ScopeGlobal		0	
+variable	log_slow_extra	pkg/frontend/variables.go:2235	ScopeGlobal		0	
+variable	log_syslog	pkg/frontend/variables.go:2243	ScopeGlobal		0	
+variable	log_syslog_facility	pkg/frontend/variables.go:2251	ScopeGlobal		0	
+variable	log_syslog_include_pid	pkg/frontend/variables.go:2259	ScopeGlobal		0	
+variable	log_syslog_tag	pkg/frontend/variables.go:2267	ScopeGlobal		0	
+variable	log_timestamps	pkg/frontend/variables.go:2275	ScopeGlobal		0	
+variable	log_throttle_queries_not_using_indexes	pkg/frontend/variables.go:2283	ScopeGlobal		0	
+variable	long_query_time	pkg/frontend/variables.go:2291	ScopeBoth		1	system_variable/system_variables.sql:217
+variable	low_priority_updates	pkg/frontend/variables.go:2299	ScopeBoth		0	
+variable	lower_case_file_system	pkg/frontend/variables.go:2307	ScopeGlobal		0	
+variable	mandatory_roles	pkg/frontend/variables.go:2315	ScopeGlobal		0	
+variable	max_connect_errors	pkg/frontend/variables.go:2323	ScopeGlobal		0	
+variable	max_connections	pkg/frontend/variables.go:2331	ScopeGlobal		3	system_variable/system_variables_cross_acc.sql:5
+variable	max_delayed_threads	pkg/frontend/variables.go:2339	ScopeBoth		0	
+variable	max_digest_length	pkg/frontend/variables.go:2347	ScopeGlobal		0	
+variable	max_error_count	pkg/frontend/variables.go:2355	ScopeBoth		0	
+variable	max_execution_time	pkg/frontend/variables.go:2363	ScopeBoth		0	
+variable	max_heap_table_size	pkg/frontend/variables.go:2371	ScopeBoth		0	
+variable	max_insert_delayed_threads	pkg/frontend/variables.go:2379	ScopeBoth		0	
+variable	max_join_size	pkg/frontend/variables.go:2387	ScopeBoth		0	
+variable	max_length_for_sort_data	pkg/frontend/variables.go:2395	ScopeBoth		0	
+variable	max_points_in_geometry	pkg/frontend/variables.go:2403	ScopeBoth		1	function/func_geometry.test:558
+variable	max_prepared_stmt_count	pkg/frontend/variables.go:2411	ScopeGlobal		0	
+variable	max_seeks_for_key	pkg/frontend/variables.go:2419	ScopeBoth		0	
+variable	max_sort_length	pkg/frontend/variables.go:2427	ScopeBoth		0	
+variable	max_sp_recursion_depth	pkg/frontend/variables.go:2435	ScopeBoth		0	
+variable	max_user_connections	pkg/frontend/variables.go:2443	ScopeBoth		1	keyword/NoReservedKeyword.sql:37
+variable	max_write_lock_count	pkg/frontend/variables.go:2451	ScopeGlobal		0	
+variable	mecab_rc_file	pkg/frontend/variables.go:2459	ScopeGlobal		0	
+variable	metadata_locks_cache_size	pkg/frontend/variables.go:2467	ScopeGlobal		0	
+variable	metadata_locks_hash_instances	pkg/frontend/variables.go:2475	ScopeGlobal		0	
+variable	min_examined_row_limit	pkg/frontend/variables.go:2483	ScopeBoth		0	
+variable	moplugin_allowed_hosts	pkg/frontend/variables.go:2491	ScopeGlobal		0	
+variable	myisam_data_pointer_size	pkg/frontend/variables.go:2499	ScopeGlobal		0	
+variable	myisam_max_sort_file_size	pkg/frontend/variables.go:2507	ScopeGlobal		0	
+variable	myisam_mmap_size	pkg/frontend/variables.go:2515	ScopeGlobal		0	
+variable	myisam_recover_options	pkg/frontend/variables.go:2523	ScopeGlobal		0	
+variable	myisam_repair_threads	pkg/frontend/variables.go:2531	ScopeBoth		0	
+variable	myisam_sort_buffer_size	pkg/frontend/variables.go:2539	ScopeBoth		0	
+variable	myisam_stats_method	pkg/frontend/variables.go:2547	ScopeBoth		0	
+variable	myisam_use_mmap	pkg/frontend/variables.go:2555	ScopeGlobal		0	
+variable	mysql_native_password_proxy_users	pkg/frontend/variables.go:2563	ScopeGlobal		0	
+variable	named_pipe	pkg/frontend/variables.go:2571	ScopeGlobal		0	
+variable	named_pipe_full_access_group	pkg/frontend/variables.go:2579	ScopeGlobal		0	
+variable	net_read_timeout	pkg/frontend/variables.go:2587	ScopeBoth		0	
+variable	net_retry_count	pkg/frontend/variables.go:2595	ScopeBoth		0	
+variable	new	pkg/frontend/variables.go:2603	ScopeBoth		5	function/func_string_concat_ws.test:7
+variable	ngram_token_size	pkg/frontend/variables.go:2611	ScopeGlobal		0	
+variable	offline_mode	pkg/frontend/variables.go:2619	ScopeGlobal		0	
+variable	old	pkg/frontend/variables.go:2627	ScopeGlobal		0	
+variable	old_alter_table	pkg/frontend/variables.go:2635	ScopeBoth		0	
+variable	open_files_limit	pkg/frontend/variables.go:2643	ScopeGlobal		0	
+variable	optimizer_hints	pkg/frontend/variables.go:2651	ScopeBoth		1	optimizer/runtimefilter.test:31
+variable	optimizer_prune_level	pkg/frontend/variables.go:2659	ScopeBoth		0	
+variable	optimizer_search_depth	pkg/frontend/variables.go:2667	ScopeBoth		0	
+variable	optimizer_trace	pkg/frontend/variables.go:2675	ScopeBoth		0	
+variable	optimizer_trace_features	pkg/frontend/variables.go:2683	ScopeBoth		0	
+variable	optimizer_trace_limit	pkg/frontend/variables.go:2691	ScopeBoth		0	
+variable	optimizer_trace_max_mem_size	pkg/frontend/variables.go:2699	ScopeBoth		0	
+variable	optimizer_trace_offset	pkg/frontend/variables.go:2707	ScopeBoth		0	
+variable	parser_max_mem_size	pkg/frontend/variables.go:2715	ScopeBoth		0	
+variable	partial_revokes	pkg/frontend/variables.go:2723	ScopeGlobal		0	
+variable	password_require_current	pkg/frontend/variables.go:2731	ScopeGlobal		0	
+variable	persisted_globals_load	pkg/frontend/variables.go:2739	ScopeGlobal		0	
+variable	persist_only_admin_x509_subject	pkg/frontend/variables.go:2747	ScopeGlobal		0	
+variable	persist_sensitive_variables_in_plaintext	pkg/frontend/variables.go:2755	ScopeGlobal		0	
+variable	preload_buffer_size	pkg/frontend/variables.go:2763	ScopeBoth		0	
+variable	print_identified_with_as_hex	pkg/frontend/variables.go:2771	ScopeBoth		0	
+variable	protocol_version	pkg/frontend/variables.go:2779	ScopeGlobal		0	
+variable	proxy_user	pkg/frontend/variables.go:2787	ScopeSession		0	
+variable	pseudo_replica_mode	pkg/frontend/variables.go:2795	ScopeSession		0	
+variable	pseudo_slave_mode	pkg/frontend/variables.go:2803	ScopeSession		0	
+variable	pseudo_thread_id	pkg/frontend/variables.go:2811	ScopeSession		0	
+variable	query_alloc_block_size	pkg/frontend/variables.go:2819	ScopeBoth		0	
+variable	rand_seed1	pkg/frontend/variables.go:2827	ScopeSession		1	system_variable/system_variables_same_acc.sql:5
+variable	rand_seed2	pkg/frontend/variables.go:2835	ScopeSession		0	
+variable	range_optimizer_max_mem_size	pkg/frontend/variables.go:2843	ScopeBoth		0	
+variable	rbr_exec_mode	pkg/frontend/variables.go:2851	ScopeSession		0	
+variable	read_buffer_size	pkg/frontend/variables.go:2859	ScopeBoth		0	
+variable	read_only	pkg/frontend/variables.go:2867	ScopeGlobal		0	
+variable	read_rnd_buffer_size	pkg/frontend/variables.go:2875	ScopeBoth		0	
+variable	regexp_stack_limit	pkg/frontend/variables.go:2883	ScopeGlobal		0	
+variable	regexp_time_limit	pkg/frontend/variables.go:2891	ScopeGlobal		0	
+variable	require_row_format	pkg/frontend/variables.go:2899	ScopeSession		0	
+variable	require_secure_transport	pkg/frontend/variables.go:2907	ScopeGlobal		0	
+variable	resultset_metadata	pkg/frontend/variables.go:2915	ScopeSession		0	
+variable	runtime_filter_limit_in	pkg/frontend/variables.go:2923	ScopeBoth		0	
+variable	runtime_filter_limit_bloom_filter	pkg/frontend/variables.go:2931	ScopeBoth		0	
+variable	schema_definition_cache	pkg/frontend/variables.go:2939	ScopeGlobal		0	
+variable	secure_file_priv	pkg/frontend/variables.go:2947	ScopeGlobal		0	
+variable	select_into_disk_sync	pkg/frontend/variables.go:2955	ScopeBoth		0	
+variable	select_into_disk_sync_delay	pkg/frontend/variables.go:2963	ScopeBoth		0	
+variable	session_track_gtids	pkg/frontend/variables.go:2971	ScopeSession		0	
+variable	session_track_schema	pkg/frontend/variables.go:2979	ScopeBoth		0	
+variable	session_track_state_change	pkg/frontend/variables.go:2987	ScopeBoth		0	
+variable	session_track_system_variables	pkg/frontend/variables.go:2995	ScopeGlobal		0	
+variable	session_track_transaction_info	pkg/frontend/variables.go:3003	ScopeSession		0	
+variable	sha256_password_auto_generate_rsa_keys	pkg/frontend/variables.go:3011	ScopeGlobal		0	
+variable	sha256_password_proxy_users	pkg/frontend/variables.go:3019	ScopeGlobal		0	
+variable	shared_memory	pkg/frontend/variables.go:3027	ScopeGlobal		0	
+variable	shared_memory_base_name	pkg/frontend/variables.go:3035	ScopeGlobal		0	
+variable	show_create_table_skip_secondary_engine	pkg/frontend/variables.go:3043	ScopeSession		0	
+variable	show_create_table_verbosity	pkg/frontend/variables.go:3051	ScopeBoth		0	
+variable	show_gipk_in_create_table_and_information_schema	pkg/frontend/variables.go:3059	ScopeBoth		0	
+variable	show_old_temporals	pkg/frontend/variables.go:3067	ScopeBoth		0	
+variable	skip_external_locking	pkg/frontend/variables.go:3075	ScopeBoth		0	
+variable	skip_name_resolve	pkg/frontend/variables.go:3083	ScopeBoth		0	
+variable	skip_networking	pkg/frontend/variables.go:3091	ScopeBoth		0	
+variable	skip_show_database	pkg/frontend/variables.go:3099	ScopeBoth		0	
+variable	slow_query_log	pkg/frontend/variables.go:3107	ScopeBoth		0	
+variable	slow_launch_time	pkg/frontend/variables.go:3115	ScopeGlobal		0	
+variable	socket	pkg/frontend/variables.go:3123	ScopeGlobal		0	
+variable	sql_auto_is_null	pkg/frontend/variables.go:3131	ScopeBoth		0	
+variable	sql_big_selects	pkg/frontend/variables.go:3139	ScopeBoth		0	
+variable	sql_buffer_result	pkg/frontend/variables.go:3147	ScopeBoth		1	keyword/ReservedKeyword.sql:85
+variable	sql_generate_invisible_primary_key	pkg/frontend/variables.go:3155	ScopeBoth		0	
+variable	sql_log_off	pkg/frontend/variables.go:3163	ScopeBoth		0	
+variable	sql_log_bin	pkg/frontend/variables.go:3171	ScopeBoth		2	ddl/mysql_ddl_1.sql:36
+variable	sql_notes	pkg/frontend/variables.go:3179	ScopeBoth		0	
+variable	sql_quote_show_create	pkg/frontend/variables.go:3187	ScopeBoth		0	
+variable	sql_require_primary_key	pkg/frontend/variables.go:3195	ScopeBoth		0	
+variable	sql_warnings	pkg/frontend/variables.go:3203	ScopeBoth		0	
+variable	ssl_cipher	pkg/frontend/variables.go:3211	ScopeGlobal		0	
+variable	ssl_session_cache_mode	pkg/frontend/variables.go:3219	ScopeGlobal		0	
+variable	ssl_session_cache_timeout	pkg/frontend/variables.go:3227	ScopeGlobal		0	
+variable	stored_program_cache	pkg/frontend/variables.go:3235	ScopeGlobal		0	
+variable	stored_program_definition_cache	pkg/frontend/variables.go:3243	ScopeGlobal		0	
+variable	super_read_only	pkg/frontend/variables.go:3251	ScopeGlobal		0	
+variable	table_definition_cache	pkg/frontend/variables.go:3259	ScopeGlobal		0	
+variable	table_encryption_privilege_check	pkg/frontend/variables.go:3267	ScopeGlobal		0	
+variable	table_open_cache	pkg/frontend/variables.go:3275	ScopeGlobal		0	
+variable	table_open_cache_instances	pkg/frontend/variables.go:3283	ScopeGlobal		0	
+variable	tablespace_definition_cache	pkg/frontend/variables.go:3291	ScopeGlobal		0	
+variable	temptable_max_mmap	pkg/frontend/variables.go:3299	ScopeGlobal		0	
+variable	temptable_max_ram	pkg/frontend/variables.go:3307	ScopeGlobal		0	
+variable	temptable_use_mmap	pkg/frontend/variables.go:3315	ScopeGlobal		0	
+variable	thread_cache_size	pkg/frontend/variables.go:3323	ScopeGlobal		0	
+variable	thread_handling	pkg/frontend/variables.go:3331	ScopeGlobal		0	
+variable	thread_pool_algorithm	pkg/frontend/variables.go:3339	ScopeGlobal		0	
+variable	thread_pool_dedicated_listeners	pkg/frontend/variables.go:3347	ScopeGlobal		0	
+variable	thread_pool_high_priority_connection	pkg/frontend/variables.go:3355	ScopeGlobal		0	
+variable	thread_pool_max_active_query_threads	pkg/frontend/variables.go:3363	ScopeGlobal		0	
+variable	thread_pool_max_transactions_limit	pkg/frontend/variables.go:3371	ScopeGlobal		0	
+variable	thread_pool_max_unused_threads	pkg/frontend/variables.go:3379	ScopeGlobal		0	
+variable	thread_pool_prio_kickup_timer	pkg/frontend/variables.go:3387	ScopeGlobal		0	
+variable	thread_pool_query_threads_per_group	pkg/frontend/variables.go:3395	ScopeGlobal		0	
+variable	thread_pool_size	pkg/frontend/variables.go:3403	ScopeGlobal		0	
+variable	thread_pool_stall_limit	pkg/frontend/variables.go:3411	ScopeGlobal		0	
+variable	thread_pool_transaction_delay	pkg/frontend/variables.go:3419	ScopeGlobal		0	
+variable	transferred	pkg/frontend/variables.go:3427	ScopeSession		0	
+variable	tls_ciphersuites	pkg/frontend/variables.go:3435	ScopeGlobal		0	
+variable	tls_version	pkg/frontend/variables.go:3443	ScopeGlobal		0	
+variable	tmp_table_size	pkg/frontend/variables.go:3451	ScopeBoth		0	
+variable	transaction_alloc_block_size	pkg/frontend/variables.go:3459	ScopeBoth		0	
+variable	transaction_prealloc_size	pkg/frontend/variables.go:3467	ScopeBoth		0	
+variable	unique_checks	pkg/frontend/variables.go:3475	ScopeBoth		0	
+variable	updatable_views_with_limit	pkg/frontend/variables.go:3483	ScopeBoth		0	
+variable	use_secondary_engine	pkg/frontend/variables.go:3491	ScopeGlobal		0	
+variable	version_compile_machine	pkg/frontend/variables.go:3499	ScopeGlobal		0	
+variable	version_compile_os	pkg/frontend/variables.go:3507	ScopeGlobal		0	
+variable	version_compile_zlib	pkg/frontend/variables.go:3515	ScopeGlobal		0	
+variable	windowing_use_high_precision	pkg/frontend/variables.go:3523	ScopeBoth		0	
+variable	xa_detach_on_prepare	pkg/frontend/variables.go:3531	ScopeBoth		0	
+variable	version	pkg/frontend/variables.go:3539	ScopeGlobal		10	ddl/mysql_ddl_2.sql:90
+variable	gtid_purged	pkg/frontend/variables.go:3547	ScopeGlobal		1	ddl/mysql_ddl_1.sql:45
+variable	transaction_operator_open_log	pkg/frontend/variables.go:3555	ScopeSession		0	
+variable	disable_txn_trace	pkg/frontend/variables.go:3563	ScopeSession		0	
+variable	enable_remap_hint	pkg/frontend/variables.go:3571	ScopeBoth		4	dml/select/remap_hint.sql:1
+variable	experimental_ivf_index	pkg/frontend/variables.go:3579	ScopeBoth		6	git4data/clone/clone_in_alter_table_2.sql:2
+variable	ivf_threads_build	pkg/frontend/variables.go:3587	ScopeBoth		0	
+variable	ivf_threads_search	pkg/frontend/variables.go:3595	ScopeBoth		0	
+variable	ivf_preload_entries	pkg/frontend/variables.go:3603	ScopeBoth		2	vector/vector_ivf_membership.sql:12
+variable	hive_partition_cache_ttl	pkg/frontend/variables.go:3611	ScopeBoth		0	
+variable	hive_partition_cache_max_entries	pkg/frontend/variables.go:3619	ScopeBoth		0	
+variable	hive_partition_cache_max_bytes	pkg/frontend/variables.go:3627	ScopeBoth		0	
+variable	hive_partition_list_concurrency	pkg/frontend/variables.go:3635	ScopeBoth		0	
+variable	enable_vector_prefilter_by_default	pkg/frontend/variables.go:3643	ScopeSession		1	vector/vector_ivf_session_var.sql:13
+variable	enable_vector_auto_mode_by_default	pkg/frontend/variables.go:3651	ScopeSession		1	vector/vector_ivf_retry.sql:241
+variable	fulltext_bloom_filter_pushdown	pkg/frontend/variables.go:3659	ScopeSession		2	fulltext/fulltext_membership.sql:11
+variable	probe_limit	pkg/frontend/variables.go:3667	ScopeBoth		8	array/array_index.sql:557
+variable	kmeans_train_percent	pkg/frontend/variables.go:3675	ScopeBoth		0	
+variable	kmeans_max_iteration	pkg/frontend/variables.go:3683	ScopeBoth		0	
+variable	disable_agg_statement	pkg/frontend/variables.go:3691	ScopeSession		2	result_count/result_count.sql:8
+variable	experimental_fulltext_index	pkg/frontend/variables.go:3699	ScopeBoth		2	fulltext/fulltext.sql:3
+variable	ft_relevancy_algorithm	pkg/frontend/variables.go:3707	ScopeBoth		12	ddl/table_kind.sql:102
+variable	experimental_hnsw_index	pkg/frontend/variables.go:3715	ScopeBoth		10	git4data/clone/clone_in_alter_table_2.sql:3
+variable	hnsw_threads_build	pkg/frontend/variables.go:3723	ScopeBoth		0	
+variable	hnsw_threads_search	pkg/frontend/variables.go:3731	ScopeBoth		0	
+variable	hnsw_max_index_capacity	pkg/frontend/variables.go:3739	ScopeBoth		0	
+variable	experimental_cagra_index	pkg/frontend/variables.go:3747	ScopeBoth		0	
+variable	cagra_threads_build	pkg/frontend/variables.go:3755	ScopeBoth		0	
+variable	cagra_threads_search	pkg/frontend/variables.go:3763	ScopeBoth		0	
+variable	cagra_max_index_capacity	pkg/frontend/variables.go:3771	ScopeBoth		0	
+variable	cagra_batch_window	pkg/frontend/variables.go:3779	ScopeBoth		0	
+variable	ivfpq_threads_build	pkg/frontend/variables.go:3787	ScopeBoth		0	
+variable	ivfpq_threads_search	pkg/frontend/variables.go:3795	ScopeBoth		0	
+variable	ivfpq_max_index_capacity	pkg/frontend/variables.go:3803	ScopeBoth		0	
+variable	ivfpq_batch_window	pkg/frontend/variables.go:3811	ScopeBoth		0	
+variable	validate_password	pkg/frontend/variables.go:3819	ScopeGlobal		4	security/password.sql:7
+variable	validate_password.check_user_name	pkg/frontend/variables.go:3827	ScopeGlobal			
+variable	validate_password.changed_characters_percentage	pkg/frontend/variables.go:3835	ScopeGlobal			
+variable	validate_password.policy	pkg/frontend/variables.go:3843	ScopeGlobal			
+variable	validate_password.length	pkg/frontend/variables.go:3851	ScopeGlobal			
+variable	validate_password.mixed_case_count	pkg/frontend/variables.go:3859	ScopeGlobal			
+variable	validate_password.number_count	pkg/frontend/variables.go:3867	ScopeGlobal			
+variable	validate_password.special_char_count	pkg/frontend/variables.go:3875	ScopeGlobal			
+variable	default_password_lifetime	pkg/frontend/variables.go:3883	ScopeGlobal		1	zz_accesscontrol/password_management/password_expired.sql:1
+variable	password_history	pkg/frontend/variables.go:3891	ScopeGlobal		2	security/password.sql:155
+variable	password_reuse_interval	pkg/frontend/variables.go:3899	ScopeGlobal		2	security/password.sql:156
+variable	connection_control_failed_connections_threshold	pkg/frontend/variables.go:3907	ScopeGlobal		2	security/password.sql:153
+variable	connection_control_max_connection_delay	pkg/frontend/variables.go:3915	ScopeGlobal		2	security/password.sql:154
+variable	validnode_checking	pkg/frontend/variables.go:3923	ScopeGlobal		1	zz_accesscontrol/connection_management/ip_whitelist.sql:1
+variable	invited_nodes	pkg/frontend/variables.go:3931	ScopeGlobal		1	zz_accesscontrol/connection_management/ip_whitelist.sql:2
+variable	profiling_history_size	pkg/frontend/variables.go:3939	ScopeBoth		1	system_variable/system_variables.sql:235
+variable	optimizer_switch	pkg/frontend/variables.go:3947	ScopeBoth		1	system_variable/system_variables.sql:248
+variable	mo_table_stats.force_update	pkg/frontend/variables.go:3955	ScopeSession			
+variable	mo_table_stats.use_old_impl	pkg/frontend/variables.go:3963	ScopeSession			
+variable	mo_table_stats.reset_update_time	pkg/frontend/variables.go:3971	ScopeSession			
+variable	agg_spill_mem	pkg/frontend/variables.go:3979	ScopeBoth		1	qexec/group.sql:118
+variable	gpu_mode	pkg/frontend/variables.go:3987	ScopeSession		0	
+variable	join_spill_mem	pkg/frontend/variables.go:4003	ScopeBoth		1	join/spill.sql:10
+variable	sort_spill_mem	pkg/frontend/variables.go:4011	ScopeBoth		1	qexec/sort_spill.sql:15
+variable	max_dop	pkg/frontend/variables.go:4019	ScopeBoth		3	benchmark/tpcds/01_issue_24208.sql:31
+variable	sidecar_url	pkg/frontend/variables.go:4027	ScopeBoth		0	

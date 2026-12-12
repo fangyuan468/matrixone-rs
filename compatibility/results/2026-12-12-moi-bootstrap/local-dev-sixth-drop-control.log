@@ -1,0 +1,37 @@
+batch.tar: OK
+candidate=21f32bc9133deacfa2d31b023ee392dc607ec77618f08ed7b04ad5e0515c1f3e seed=e9c9e38b1ec6d6053a3939a53900cf41bd074ed4d44fed4cd7720ed662fdc97d moi_sha256=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+1
+seed_exit=0
+tables_after_seed=226
+configuration_rows=290
+release_tool=moi-cli sha256=06af32bbaba53f83c693c4e36e0210140c21b05a7b6151c7f1ed7bf057957bc3
+release_tool=apply_patch sha256=cc31b59cd94a67054dc80bc1733d89079f46be350ae0d4e7253c064e53e58c0b
+cycle=initial moi_ready_http=200 tables=226 configuration_rows=290
+tenant_phase=create helper_exit=0
+connect ok
+tenant table definitions 200
+provider ok
+create_account ok
+read_account ok
+init_tenant ok
+inspect ok
+initialized true
+reconnect_tenant ok
+tenant_catalog ok
+visible_tables 200
+cycle=restarted moi_ready_http=200 tables=226 configuration_rows=290
+control=stop_isolated_moi_after_ready
+tenant_phase=read helper_exit=0
+connect ok
+tenant table definitions 200
+provider ok
+read_account ok
+inspect ok
+initialized true
+reconnect_tenant ok
+tenant_catalog ok
+visible_tables 200
+delete_fixture ok
+delete_elapsed_ms 24
+deleted_absent true
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200

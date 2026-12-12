@@ -1,0 +1,8 @@
+file	sixth_passed	seventh_passed	new_passes	previous_passes_lost	remaining_official_error_rows
+operator/regexp_operator.test	22	89	67	0	
+operator/not_regexp_operator.test	22	85	63	0	32
+expression/in_subquery_regexp_regression.sql	14	14	0	0	
+function/func_regular_like.test	60	60	0	0	
+function/func_regular_instr.test	101	101	0	0	
+function/func_regular_substr.test	52	52	0	0	
+function/func_regular_replace.test	46	46	0	0	1,4

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-12 — 登记 MOI 空库启动和 SQL 回归缺口
+
+- Added：归档 local-dev 的 MOI 首表事务 DDL 失败、MO 4.2.8 对照、两轮固定 MO 回放的文件与错误位置，以及 Codex 修复任务。
+- Changed：修复任务以固定 MO 的公开契约为清单，增加双向覆盖核对、按依赖选批及三项独立签收条件。[执行提示词](docs/plan/moi-parity-repair-prompt.md)。
+- Validation：核对 1,009 份全套文件和 8 份定向文件的状态、计数及错误块行号。两轮冻结版本独立登记，业务后续路径待验。[证据](compatibility/results/2026-12-12-moi-bootstrap/README.md)。
+
 ### 2026-12-11 — JSON 构造字段和角色语句末尾注释
 
 - Fixed：`JSON_ARRAY` 和 `JSON_OBJECT` 的 MySQL 结果字段使用二进制字符集编号 63，保留 JSON 类型、最大字段宽度和原有值。
@@ -4485,3 +4491,40 @@
 - Changed：行存派生批次向量采用按需空值位图，并维持原 JSON 与 packed 编码；有符号整型过滤和 JOIN 直接读取位图。MCOL 固定列直接解码避免构造中间列值。
 - Validation：具体测试及门禁结果见 round-16b `compact-batch-v2/RESULT.md`，尚未通过的项目不视为已验证。
 - Limitations：后续定宽 DATE/DECIMAL 向量执行与 Format 86 块级批量导入见文首第十七轮合流条目。
+
+### 2026-12-12 — 显式事务创建带普通索引的列存表
+
+- Fixed 显式事务建表的整数单键准入限制，对整数和 VARCHAR 组成的主键及普通非唯一索引复用已有原子目录和索引写入路径。
+- Validation Linux 定向 8/8，Darwin 普通构建真实驱动完成原始 MOI 首表、两连接事务可见性、重复键、回滚、提交和 SQL 服务强杀重开。其余诊断和未清点范围见[差分记录](compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)。
+
+- Fixed 同一建表路径现可创建普通唯一索引、默认自增列及隐式行标识表。保留外键和特殊索引等既有拒绝边界。
+- Validation 第二批普通构建双连接重放了第一批事务记录并通过服务强杀重开。复合唯一冲突的语句原子性、无显式主键的重复值和默认自增首号与固定 MO 的 SQL 观测匹配。make inventory 记录 645 个代码文件。[复验记录](compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+- Added 显式事务的新表可声明默认分词的内联全文索引。第三候选的 MATCH 对更新前后和回滚的观测与固定 MO 相同，两个 local-dev 空库均越过第 83 张全文表。
+- Changed 第四候选扩展 CHAR 复合键及同数据库内默认动作的表级外键，复用列存键编码、父键绑定和行约束检查。固定 MO、前一候选及每个业务定义的依据见[逐项证据](compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)。
+
+### 2026-12-12 — MOI 正规初始化与重复列诊断
+
+- Fixed：显式事务接受 CHAR 主键列及绑定到同一数据库已可见父表的默认外键；单项 ADD COLUMN 命中已有列时，在授权核对后返回重复列诊断。
+- Validation：固定 MO 和第四候选均从空库完成 226 表、290 配置行的正规初始化；第四候选通过 Linux 事务建表专项 11/11，进程强杀后重开读回。真实业务的下一处阻塞为重复列诊断。第四版固定官方套件 72 域均有汇总，1,009 份原件中 206 份通过，7 份上游忽略。[三项验收和逐项证据](compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+### 2026-12-12 — MOI 租户全文表
+
+- Fixed 显式事务可创建带内联 ngram 全文索引的新表。私有目录、写入、更新、MATCH、提交与回滚沿用现有引擎路径。
+- Validation 固定 MO 与第六候选对真实租户第 46 张表的中英文检索输出一致。第六候选通过 13 项 Linux 专项、Go race 与 vet，账户组件重连读回 200 张表。第五版 local-dev 已通过系统空库初始化、HTTP 就绪和数据库强杀后重开。第五版官方 1,009 份原件仍有差异，另有三份原件在两版单跑中仍出现成功行变化。[分批证据](compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+- Validation 第六候选在 local-dev 完成强杀重开、合成用户正规登录、工作区创建及列表读回。工作区权限判定返回 503。4.2.8 对照读回 200 张租户表，立即重启 MOI 时注册进程租约失败。第六版固定套件 206 份通过、567 份失败、228 份异常、1 份未执行、7 份上游忽略。[八域与实测边界](compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+- Validation 4.2.8 空库对照已完成权限判定、知识库元数据读写与工作流发布。第六候选在这三个入口均返回 503，并在各自请求窗口记录未实现 SQL 表达式。原版库重开后等旧进程租约失效，真实租户删除并读回不存在。[分项结果](compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+### 2026-12-12 — 固定 MO 正则谓词及 MOI 使用记录
+
+- Added 增加 `REGEXP`、`RLIKE`、否定谓词和 `REG_MATCH`、`NOT_REG_MATCH` 入口，支持在角色键转换前用 CASE 过滤无效值。
+- Validation Linux 正则专项 9/9。七份固定原件比第六候选多匹配 130 条，原有 317 条通过均保留。非法模式诊断、否定原件一项字段差异、两个既有替换函数差异仍开放。[原例明细](compatibility/results/2026-12-12-moi-bootstrap/seventh-regexp-delta.tsv) · [MOI 使用记录](compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md)
+
+### 2026-12-12 — 列存对象校验及 VARCHAR 主键点更新
+
+- Fixed 在缓存命中时核对对象文件的实际头部、尾部与所选列目录项，覆盖相同 inode、长度及时间戳下的损坏。旧版 v1 目录和 v2 格式的读写契约沿用既有实现。
+- Changed 列存表按单列 VARCHAR 主键和字符串字面量等值更新、删除时复用主键访问路径。通过剩余条件的记录继续走原有写入、索引维护、约束与事务提交路径。
+- Validation [同驱动 SQL、业务入口和已知限制](compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md)。
+- Validation 第九候选在真实 MOI 上恢复了当前工作区权限和知识库基础记录读写。语义模型创建仍为 500，工作流发布未达标。[逐请求与性能](compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md)

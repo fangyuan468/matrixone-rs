@@ -164,7 +164,7 @@ where
         &kinds[1],
         context,
     )?;
-    let like = name == "regexp_like";
+    let like = matches!(name, "reg_match" | "not_reg_match" | "regexp_like");
     let mut position = Some(1);
     let mut occurrence = Some(1);
     let match_type = if like && values.len() == 3 {
@@ -236,7 +236,7 @@ where
         context
             .regexp_patterns
             .charge(tail.len(), compiled.weight)?;
-        let matched = compiled.regex.is_match(tail);
+        let matched = compiled.regex.is_match(tail) ^ (name == "not_reg_match");
         check_cancel(context.cancel)?;
         return Ok(Cell::Int(i64::from(matched)));
     }

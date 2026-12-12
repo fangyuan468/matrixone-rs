@@ -2584,7 +2584,12 @@ fn eval_string_function(
         .collect::<Result<Vec<_>>>()?;
     if matches!(
         name,
-        "regexp_like" | "regexp_substr" | "regexp_instr" | "regexp_replace"
+        "reg_match"
+            | "not_reg_match"
+            | "regexp_like"
+            | "regexp_substr"
+            | "regexp_instr"
+            | "regexp_replace"
     ) {
         return crate::regexp::evaluate(name, &values, &kinds, context, recurse);
     }
@@ -2872,6 +2877,25 @@ fn eval_uncached(
         }
         Expr::IsNotNull(e) | Expr::IsNotUnknown(e) => {
             Ok(Cell::Int(i64::from(recurse(e)? != Cell::Null)))
+        }
+        Expr::RLike {
+            expr: value,
+            pattern,
+            negated,
+            ..
+        } => {
+            let values = [value.as_ref(), pattern.as_ref()];
+            let kinds = [
+                crate::bind::validate_string_conversion(value, schema, context)?,
+                crate::bind::validate_string_conversion(pattern, schema, context)?,
+            ];
+            let name = if *negated {
+                "not_reg_match"
+            } else {
+                "reg_match"
+            };
+            crate::string_functions::validate(name, &values, &kinds)?;
+            crate::regexp::evaluate(name, &values, &kinds, context, recurse)
         }
         Expr::Like {
             expr: value_expr,

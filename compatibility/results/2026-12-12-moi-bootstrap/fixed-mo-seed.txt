@@ -1,0 +1,6 @@
+MOI source=15c90801753a3e628ece9b2e8d02dc2ca180fe64
+MO source=f964de9bf3494da9afed7e001f0b44ba23b6f8eb
+seed-config --exact --check=0
+seed-config --exact empty database exit=0
+SHOW TABLES count=226
+moi_config row count=290

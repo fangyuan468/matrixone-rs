@@ -1,0 +1,7 @@
+connect ok
+tenant table definitions 200
+provider ok
+create_account ok
+read_account ok
+init_tenant failed bootstrap tenant schema create table catalog_file_content_index Error 1235 (0A000)
+delete_fixture ok

@@ -1,0 +1,76 @@
+--------------
+SELECT @@session.transaction_isolation
+--------------
+
+@@session.transaction_isolation
+READ-COMMITTED
+--------------
+SELECT current_role()
+--------------
+
+current_role()
+moadmin
+--------------
+SELECT JSON_EXTRACT('{"k":2}', '$.k')
+--------------
+
+JSON_EXTRACT({"k":2}, $.k)
+2
+--------------
+CREATE TABLE rhs (v INT)
+--------------
+
+--------------
+SELECT 3 = ANY (SELECT v FROM rhs) AS empty_result
+--------------
+
+empty_result
+0
+--------------
+INSERT INTO rhs VALUES (NULL)
+--------------
+
+--------------
+SELECT 3 = ANY (SELECT v FROM rhs) AS null_result
+--------------
+
+null_result
+NULL
+--------------
+SELECT l2_distance(CAST('[0,3]' AS vecf32(2)),CAST('[4,0]' AS vecf32(2))) AS distance
+--------------
+
+distance
+5
+--------------
+CREATE SNAPSHOT parity_s FOR DATABASE parity_ddl_exact
+--------------
+
+--------------
+INSERT INTO rhs VALUES (3)
+--------------
+
+--------------
+SELECT count(*) AS frozen FROM rhs{snapshot='parity_s'}
+--------------
+
+frozen
+1
+--------------
+DROP SNAPSHOT parity_s
+--------------
+
+--------------
+SELECT mo_ctl('dn','flush','parity_ddl_exact.workflow_cron_admission')
+--------------
+
+mo_ctl(dn, flush, parity_ddl_exact.workflow_cron_admission)
+{
+  "method": "Flush",
+  "result": [
+    {
+      "returnStr": "OK"
+    }
+  ]
+}
+

@@ -1,0 +1,10 @@
+test regexp_errors_unsupported_syntax_and_conversion_are_explicit ... ok
+test regexp_dml_atomicity_binding_and_statement_cache_lifetime ... ok
+test regexp_flags_classes_and_order_follow_pinned_go ... ok
+test regexp_instr_replace_reject_invalid_arguments_and_bind_before_execution ... ok
+test regexp_instr_uses_byte_positions_and_int8_return_option ... ok
+test regexp_predicate_preserves_nulls_negation_and_guarded_join_keys ... ok
+test regexp_replace_preserves_pinned_interval_and_literal_semantics ... ok
+test regexp_substr_preserves_byte_offsets_and_empty_match_iteration ... ok
+test regexp_replace_bounds_output_work_and_cancellation ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.05s

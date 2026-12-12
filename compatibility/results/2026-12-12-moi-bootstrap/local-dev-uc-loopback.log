@@ -1,0 +1,8 @@
+profile=local-dev product=existing registered_callback=same_product
+route=/api/v1/uc/sessions/login http=200
+route=/newmoi/auth/login http=302
+route=/api/v1/uc/oauth2/authorize http=302
+route=(redirect) http=200
+route=/newmoi/auth/me http=401
+preflight_error=UCPATError
+CLEANUP_OK

@@ -1,0 +1,12 @@
+id INT PRIMARY KEY | CREATE TABLE t(id INT PRIMARY KEY) | pending at 1500ms
+rollback <nil>
+after rollback <nil>
+a INT | CREATE TABLE t(a INT) | pending at 1500ms
+rollback <nil>
+after rollback <nil>
+id INT PRIMARY KEY | DROP DATABASE writers_cmp_2 | pending at 1500ms
+rollback <nil>
+after rollback <nil>
+a INT | DROP DATABASE writers_cmp_3 | pending at 1500ms
+rollback <nil>
+after rollback <nil>

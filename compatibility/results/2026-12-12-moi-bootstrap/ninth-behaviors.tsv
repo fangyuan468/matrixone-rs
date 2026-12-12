@@ -1,0 +1,11 @@
+domain	status	condition	fixed_mo	pre_change	ninth_candidate	owner	evidence	next
+表、索引、读写、事务	Implemented	单列 VARCHAR 主键文本等值 UPDATE，检查受影响行数及剩余 IS NULL 条件	命中一行、未命中或 NULL 为零	同值；1024 行写语句 P50 为 7.518–8.625 ms	同值；1024 行 P50 为 0.402–0.474 ms	write::dml_rows → query::exact_varchar_primary → View::for_each_primary_prefix	point-dml-timing.tsv,point-dml-results.log	复合键、字符排序规则和并发负载另验
+表、索引、读写、事务	Implemented	显式事务按文本主键变更、删除私有行，回滚及提交；同会话与第二连接	文本及预处理通过；提交后第二连接读回	同值，重开读回	同值，重开读回；已核对二级索引读	事务视图、DML、索引维护点	point-dml-results.log	并发更新同键时的等待、超时与终态
+管理、生态和集群	Implemented	旧目录内对象在已缓存时同长度改写，要求及时拒绝损坏的头、尾或所读目录项	上游内部格式与本地不同；按本库对外完整性承诺核验	第六候选原测试独立复现 14/20	Linux 目录/格式专项 12/12，旧反例 20/20 成功拒绝损坏	object.rs → verify_cached_range_metadata	object-corruption-repeats.log,ninth-storage-results.txt	强杀恢复和有缓存的真实读
+身份、授权和系统目录	Implemented	正规 UC 合成用户查询新建工作区的权限	产品参考 4.2.8 HTTP 200，46 项	第六候选 503	200，返回有效角色及 46 项	角色授权 DAO、REGEXP	local-dev-ninth-business.log	多角色与撤销后拒绝
+表、索引、读写、事务	Implemented	创建知识库基础记录并按返回 ID 读取名称及描述	产品参考 4.2.8 为 201/200，字段匹配	第六候选 503	201/200，字段匹配	知识库元数据及授权	local-dev-ninth-business.log	原用户重启后读回
+表、索引、读写、事务	Gap	创建语义模型后写入并读取业务规则条目	产品参考 4.2.8 返回 201/201/200	第六候选创建 503	创建 500；下游未到	模型目录与权限，首条失败 SQL 待定位	local-dev-ninth-business.log	按请求关联首次存储错误
+管理、生态和集群	Gap	发布工作流、读回并执行至终态	产品参考 4.2.8 执行 completed	第六候选发布 503	首轮发布响应不能解析，第二轮记录到 HTTP 500，未到执行	产品工作流、租约和数据库会话，根因待分离	local-dev-ninth-business-repeat.log	关联请求窗口、进程租约与首次 SQL 失败
+表、索引、读写、事务	Gap	显式事务创建带 ON DELETE/UPDATE CASCADE 的子表并写入，随后回滚	事务内可写，观察连接在回滚前后均无表	第六批仅放行无显式引用动作	建表 1235/0A000，依赖写未到	engine 显式建表准入 → bind_constraint → 事务目录	fk-catalog-comparison.tsv	按引用动作独立复验提交、回滚和强杀
+表、索引、读写、事务	Implemented	已提交子表的父键更新与删除级联，双连接观察回滚和提交	写者看见私有变化，观察者提交后可见，其他子表行保留	本轮未重跑第八	相同	foreign_keys::dependents 与 referential writes	fk-catalog-comparison.tsv	并发写者与多级级联
+表、索引、读写、事务	Gap	插入缺失父行的外键及删除有 RESTRICT 子行的父行	均拒绝，20101/HY000，原行保留	本轮未重跑第八	均拒绝且原行保留，分别为 1452/23000、1451/23000	引用约束诊断	fk-catalog-comparison.tsv	区分绑定、写入与延迟检查错误

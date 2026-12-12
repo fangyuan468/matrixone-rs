@@ -1084,6 +1084,23 @@ fn validate_expr_uncached(
             }
             Ok(Kind::Bool)
         }
+        Expr::RLike {
+            expr: value,
+            pattern,
+            ..
+        } => {
+            let values = [value.as_ref(), pattern.as_ref()];
+            let kinds = [
+                validate_expr(value, schema)?,
+                validate_expr(pattern, schema)?,
+            ];
+            for (arg, kind) in values.iter().zip(&kinds) {
+                if matches!(kind, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
+                    validate_expansion_argument(arg, schema, validation)?;
+                }
+            }
+            crate::string_functions::validate("reg_match", &values, &kinds)
+        }
         Expr::Like {
             expr: value_expr,
             pattern,

@@ -1,0 +1,30 @@
+business_http=auth_me status=200 body_bytes=269
+business_stage=auth_me http=200 code=OK
+business_http=create_workspace status=200 body_bytes=78
+business_stage=create_workspace http=200 code=OK
+business_http=list_workspaces status=200 body_bytes=370
+business_stage=list_workspaces http=200 code=OK
+business_http=role_selection status=200 body_bytes=515
+business_stage=role_selection http=200 code=OK
+business_http=workspace_role status=200 body_bytes=3845
+business_stage=workspace_role http=200 code=OK
+workspace_role_effective_role=True items=46
+business_http=create_knowledge_base status=201 body_bytes=1426
+business_stage=create_knowledge_base http=201 code=OK
+business_http=read_knowledge_base status=200 body_bytes=1406
+business_stage=read_knowledge_base http=200 code=OK
+knowledge_base_metadata_readback=matched
+business_http=create_semantic_model status=500 body_bytes=63
+business_stage=create_semantic_model http=500 code=ErrServer
+business_http=deploy_workflow status=500 body_bytes=84
+business_stage=deploy_workflow http=500 code=ErrServer
+incomplete_steps=semantic_entry:HTTPError,workflow:HTTPError
+product_log_signature=context deadline exceeded occurrences=3
+product_log_signature=does not exist occurrences=2
+product_log_signature=mysql_1049_42000 occurrences=1
+product_log_signature=mysql_1235_0A000 occurrences=4
+product_log_signature=mysql_1449_HY000 occurrences=12
+product_log_signature=process lease lost occurrences=4
+product_log_signature=unknown database occurrences=1
+product_log_signature=unsupported occurrences=1
+CLEANUP_OK stage=bootstrap status=1 live_moi_health=200

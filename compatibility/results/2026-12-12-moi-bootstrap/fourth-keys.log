@@ -1,0 +1,89 @@
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE u (id VARCHAR(64) PRIMARY KEY, scope VARCHAR(20), name VARCHAR(20), UNIQUE KEY uk(scope,name))
+--------------
+
+--------------
+INSERT INTO u VALUES ('1','x','y')
+--------------
+
+--------------
+INSERT INTO u VALUES ('2','x','z'),('3','x','y')
+--------------
+
+ERROR 1062 (23000) at line 4: Duplicate entry '(x,y)' for key '(scope,name)'
+--------------
+SELECT id FROM u WHERE scope='x' AND name='y'
+--------------
+
+id
+1
+--------------
+SELECT COUNT(*) AS after_failed_insert FROM u
+--------------
+
+after_failed_insert
+1
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'u'
+--------------
+
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE ai (id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT, v INT, UNIQUE KEY uk(v))
+--------------
+
+--------------
+INSERT INTO ai(v) VALUES(10)
+--------------
+
+--------------
+SELECT id FROM ai WHERE v=10
+--------------
+
+id
+1
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'ai'
+--------------
+
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE hidden (a INT,KEY ix(a))
+--------------
+
+--------------
+INSERT INTO hidden VALUES(3),(3)
+--------------
+
+--------------
+SELECT count(*) AS duplicates FROM hidden WHERE a=3
+--------------
+
+duplicates
+2
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'hidden'
+--------------
+
