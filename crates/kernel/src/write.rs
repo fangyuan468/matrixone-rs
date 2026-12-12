@@ -19,6 +19,10 @@ thread_local! {
     pub(crate) static CANCEL_AFTER_COLUMN_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+pub(crate) fn duplicate_database(name: &str) -> Error {
+    Error::new(1007, "HY000", format!("database {name} already exists"))
+}
+
 fn history_drop_error(error: std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::Unsupported {
         Error::unsupported(error.to_string())
@@ -1192,6 +1196,78 @@ fn prepare_selected_insert_row(
         }
     }
     Ok(row)
+}
+
+/// Stage a keyless, index-free INSERT under the caller's statement checkpoint.
+pub(crate) fn stage_selected_hidden_rows(
+    tx: &WriteTransaction,
+    insert: &Insert,
+    (schema, columns): (&Schema, &[usize]),
+    context: EvalContext<'_>,
+    count: usize,
+    (tenant, table, index): (u64, u64, u64),
+    source: impl FnOnce(&mut crate::query::RowSink<'_>) -> Result<()>,
+) -> Result<Reply> {
+    let selected = columns.iter().copied().collect::<HashSet<_>>();
+    let mut ids = None::<RangeInclusive<u64>>;
+    let mut affected = 0usize;
+    source(&mut |values| {
+        check_cancel(context.cancel)?;
+        let row = prepare_selected_insert_row(
+            values,
+            columns,
+            &selected,
+            schema,
+            context,
+            affected,
+            insert.columns.is_empty(),
+        )?;
+        if affected >= count {
+            return Err(storage(
+                "independent INSERT source row count changed during execution",
+            ));
+        }
+        if ids.as_ref().is_none_or(RangeInclusive::is_empty) {
+            // A late assignment error burns at most one unused reservation.
+            let rows =
+                (count - affected).min(crate::storage::column_layout::bulk_load::BLOCK_MAX_ROWS);
+            ids = Some(crate::object_ids::reserve_column_ids_in(
+                tx,
+                crate::object_ids::ColumnIdKind::Row,
+                rows as u64,
+            )?);
+        }
+        let row_id = ids
+            .as_mut()
+            .and_then(Iterator::next)
+            .ok_or_else(|| storage("missing row identity"))?;
+        let sort_key =
+            crate::storage::column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))?;
+        tx.stage_column_row(
+            tenant,
+            table,
+            index,
+            crate::storage::column_layout::RowMutation {
+                row_id,
+                expected: None,
+                sort_key,
+                row: Some(row),
+            },
+        )
+        .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+        affected += 1;
+        Ok(true)
+    })?;
+    check_cancel(context.cancel)?;
+    if affected != count {
+        return Err(storage(
+            "independent INSERT source row count changed during execution",
+        ));
+    }
+    Ok(Reply {
+        affected: affected as u64,
+        ..Default::default()
+    })
 }
 
 #[derive(Default)]
@@ -3489,12 +3565,14 @@ fn stage_column_table_write(
     } else {
         Some(crate::storage::column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?)
     };
-    let lookup = |key: &[u8]| -> Result<Option<(u64, u64)>> {
-        match &read {
-            Some(read) => crate::storage::column_layout::lookup(
-                read, tenant, table, index, key, 100_000, MAX_SCAN,
-            )
-            .map_err(storage),
+    let mut primary = read
+        .as_ref()
+        .map(crate::storage::column_layout::PrimaryLookup::new);
+    let mut lookup = |key: &[u8]| -> Result<Option<(u64, u64)>> {
+        match &mut primary {
+            Some(primary) => primary
+                .lookup(tenant, table, index, key, 100_000, MAX_SCAN)
+                .map_err(storage),
             None => Ok(None),
         }
     };
@@ -3574,8 +3652,6 @@ fn stage_column_table_write(
         inserts.push((sort_key, row, hidden_id));
     }
 
-    let index_changes =
-        crate::indexes::prepare_column(tx, &table_key, schema, column_original, changes, cancel)?;
     let posting_changes = crate::fulltext::postings::prepare_column(
         tx,
         &table_key,
@@ -3584,7 +3660,7 @@ fn stage_column_table_write(
         changes,
         cancel,
     )?;
-    crate::indexes::apply(tx, index_changes)?;
+    crate::indexes::write_column(tx, &table_key, schema, column_original, changes, cancel)?;
     crate::fulltext::postings::apply(tx, posting_changes.as_ref())?;
 
     for mutation in existing_mutations {
@@ -4177,6 +4253,16 @@ fn staged_replace(
     Ok((changes, originals, affected))
 }
 
+#[cfg(test)]
+pub(crate) fn take_staged_lineage_probes_for_test() -> usize {
+    STAGED_LINEAGE_PROBES.with(|probes| probes.replace(0))
+}
+
+#[cfg(test)]
+thread_local! {
+    static STAGED_LINEAGE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn apply_target_writes(
     target: DmlTarget<'_>,
     view: &View<'_>,
@@ -4252,34 +4338,25 @@ fn apply_target_writes(
                 sort_key: column_write_sort_key(&table_key, &schema, &kinds, row_key, row)?.into(),
             })
         };
-        let resolve = |key: &ColumnKey| -> Result<Option<ColumnDelta>> {
+        let mut primary = crate::storage::column_layout::PrimaryLookup::new(&read);
+        let mut resolve = |key: &ColumnKey| -> Result<Option<ColumnDelta>> {
             if let Some(delta) = writes.get_column(key) {
                 return Ok(Some(delta));
             }
-            Ok(crate::storage::column_layout::lookup(
-                &read,
-                tenant,
-                table,
-                index,
-                &key.sort_key,
-                100_000,
-                MAX_SCAN,
-            )
-            .map_err(storage)?
-            .map(|(row_id, begin_seq)| ColumnDelta {
-                origin: Some(Origin { row_id, begin_seq }),
-                current: None,
-            }))
+            Ok(primary
+                .lookup(tenant, table, index, &key.sort_key, 100_000, MAX_SCAN)
+                .map_err(storage)?
+                .map(|(row_id, begin_seq)| ColumnDelta {
+                    origin: Some(Origin { row_id, begin_seq }),
+                    current: None,
+                }))
         };
-        let mut sources = BTreeMap::new();
+        let mut sources_by_target = HashMap::new();
         for (row_key, row) in &root.column_original {
             check_cancel(cancel)?;
             let key = key_for(row_key, row)?;
             let delta =
                 resolve(&key)?.ok_or_else(|| storage("column write source missing from index"))?;
-            sources.insert(row_key.clone(), (key, delta));
-        }
-        for (key, delta) in sources.values() {
             column_changes.insert(
                 key.clone(),
                 delta.origin.map(|origin| ColumnDelta {
@@ -4287,6 +4364,13 @@ fn apply_target_writes(
                     current: None,
                 }),
             );
+            if let Some(target) = root.lineage.get(row_key)
+                && sources_by_target
+                    .insert(target.as_str(), (key, delta))
+                    .is_some()
+            {
+                return Err(storage("duplicate column update target lineage"));
+            }
         }
         for (row_key, value) in &root.changes {
             let Some(value) = value else { continue };
@@ -4298,10 +4382,9 @@ fn apply_target_writes(
             } else {
                 resolve(&key)?
             };
-            let is_source = sources
-                .iter()
-                .find(|(old, _)| root.lineage.get(*old).is_some_and(|new| new == row_key))
-                .map(|(_, (source, delta))| (source, delta));
+            #[cfg(test)]
+            STAGED_LINEAGE_PROBES.with(|count| count.set(count.get() + 1));
+            let is_source = sources_by_target.get(row_key.as_str());
             if !column_changes.contains_key(&key) {
                 let exists = writes
                     .get_column(&key)
@@ -4311,7 +4394,7 @@ fn apply_target_writes(
                 }
             }
             let payload = writes.payload(value).map_err(storage)?;
-            let same_source = is_source.filter(|(source, _)| *source == &key);
+            let same_source = is_source.filter(|(source, _)| source == &key);
             let current = match same_source.map(|(_, delta)| &delta.current) {
                 Some(Some(ColumnValue::Insert(_))) => ColumnValue::Insert(payload),
                 Some(_) => ColumnValue::KeepIdentity(payload),
@@ -4333,14 +4416,6 @@ fn apply_target_writes(
     // A duplicate primary key can also repeat a non-unique index entry.
     // Resolve row identity before the index validator checks entry integrity.
     let mut entries = target.entries()?;
-    let indexes = crate::indexes::prepare_regular(
-        &entries,
-        &table_key,
-        &root.schema,
-        &old_rows,
-        &root.changes,
-        cancel,
-    )?;
     writes
         .record_binding(
             tenant,
@@ -4351,9 +4426,14 @@ fn apply_target_writes(
             },
         )
         .map_err(storage)?;
-    if let Some(indexes) = &indexes {
-        crate::indexes::apply_regular(&mut entries, indexes)?;
-    }
+    crate::indexes::write_regular(
+        &mut entries,
+        &table_key,
+        &root.schema,
+        &old_rows,
+        &root.changes,
+        cancel,
+    )?;
     if column_index.is_some() {
         for (key, delta) in column_changes {
             writes.put_column(key, delta).map_err(storage)?;
@@ -4635,24 +4715,14 @@ fn execute_with_columns(
                 Ok(Reply::default())
             }
             Command::CreateDatabase(name, if_not_exists) => {
-                if view.virtual_system_database(&name)? {
+                if view.contains_database(&name)? {
                     return if if_not_exists {
                         Ok(Reply::default())
                     } else {
-                        Err(Error::new(1007, "HY000", "database already exists"))
+                        Err(duplicate_database(&name))
                     };
                 }
-                // Database metadata is part of the same durable transaction.
-                let dbs = tx.open_table(DATABASES).map_err(storage)?;
                 let key = view.key(&name);
-                if dbs.get(key.as_str()).map_err(storage)?.is_some() {
-                    return if if_not_exists {
-                        Ok(Reply::default())
-                    } else {
-                        Err(Error::new(1007, "HY000", "database already exists"))
-                    };
-                }
-                drop(dbs);
                 if name.contains('-') {
                     require_hyphen_format(tx, initialize_format)?;
                 }
@@ -5998,16 +6068,15 @@ fn execute_with_columns(
                         )
                     });
                     let mut sort_bytes = 0usize;
-                    for (sequence, (key, row)) in
-                        dml_rows(&view, &name, &schema, selection, context, cancel)?
-                            .into_iter()
-                            .enumerate()
-                    {
+                    let mut sequence = 0u64;
+                    let mut select_row = |(key, row): (String, Row)| -> Result<bool> {
                         check_cancel(cancel)?;
+                        let ordinal = sequence;
+                        sequence += 1;
                         if let Some(e) = selection
                             && truth(eval(e, Some(&schema), &row, context)?)? != Some(true)
                         {
-                            continue;
+                            return Ok(true);
                         }
                         if let Some(sort) = &mut sort {
                             let keys = orders
@@ -6023,11 +6092,35 @@ fn execute_with_columns(
                                     "ordered DELETE exceeds 16 MiB selection budget",
                                 ));
                             }
-                            sort.push(row, keys, sequence as u64, cancel)?;
+                            sort.push(row, keys, ordinal, cancel)?;
                         } else {
                             changes.push((key.clone(), None));
                             mark(key, row);
-                            if changes.len() as u64 == limit {
+                            return Ok((changes.len() as u64) < limit);
+                        }
+                        Ok(true)
+                    };
+                    // Nested predicates need a closed scan on a write view, and
+                    // secondary lookups validate the complete candidate set.
+                    if column
+                        && orders.is_empty()
+                        && delete.limit.is_some()
+                        && !selection.is_some_and(|e| {
+                            crate::query::has_subquery(e) || crate::fulltext::contains(e)
+                        })
+                        && crate::query::secondary_lookup(selection, &schema, context).is_none()
+                    {
+                        view.for_each_row(
+                            &name,
+                            cancel,
+                            crate::expr::primary_key(selection, &schema, context),
+                            None,
+                            None,
+                            &mut select_row,
+                        )?;
+                    } else {
+                        for row in dml_rows(&view, &name, &schema, selection, context, cancel)? {
+                            if !select_row(row)? {
                                 break;
                             }
                         }

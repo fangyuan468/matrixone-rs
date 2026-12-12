@@ -116,11 +116,12 @@ fn checksum_node(
     }
 }
 
+pub(crate) fn is_constructor(name: &str) -> bool {
+    matches!(name, "json_object" | "json_array")
+}
+
 pub(crate) fn is_function(name: &str) -> bool {
-    matches!(
-        name,
-        "json_object" | "json_array" | "json_extract" | "json_unquote" | "json_valid"
-    )
+    is_constructor(name) || matches!(name, "json_extract" | "json_unquote" | "json_valid")
 }
 
 pub(crate) fn validate_function<F>(

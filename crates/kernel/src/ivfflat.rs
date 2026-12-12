@@ -1573,8 +1573,9 @@ fn plan_search(
     };
     // A filtered query previously evaluated the distance only in SQL. Avoid
     // evaluating arbitrary or volatile expressions an extra time in planning.
-    if select.selection.is_some()
-        && !matches!(crate::bind::unparenthesized(parameter), Expr::Value(_))
+    if crate::expr::contains_sleep(parameter)
+        || (select.selection.is_some()
+            && !matches!(crate::bind::unparenthesized(parameter), Expr::Value(_)))
     {
         return Ok(None);
     }

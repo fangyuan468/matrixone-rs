@@ -1217,7 +1217,7 @@ fn w4_p1f1_sql_scan_diagnostic() {
                         .any(|line| line.contains("route=sequential role=hot")
                             && field(line, "query_id=") == fallback_id
                             && value(line, "candidate_bytes=") > 0
-                            && value(line, "delivery_bytes=") > 0)
+                            && value(line, "delivery_bytes=") == 0)
                 );
                 assert!(
                     stderr
@@ -1277,8 +1277,8 @@ fn w4_p1f1_sql_scan_diagnostic() {
                 assert_eq!(value(hot, "hot_rows="), 2);
                 assert_eq!(value(hot, "selected_rows="), 2);
                 assert_eq!(value(hot, "candidate_bytes="), value(storage, "hot_bytes="));
-                assert_eq!(value(hot, "delivery_bytes="), value(storage, "hot_bytes="));
-                assert_eq!(value(hot, "hot_bytes="), 2 * value(storage, "hot_bytes="));
+                assert_eq!(value(hot, "delivery_bytes="), 0);
+                assert_eq!(value(hot, "hot_bytes="), value(storage, "hot_bytes="));
                 assert_eq!(
                     legacy
                         .iter()
@@ -1392,7 +1392,8 @@ fn w4_p1f1_sql_scan_diagnostic() {
                         .lines()
                         .any(|line| line.contains("route=sequential role=hot")
                             && field(line, "query_id=") == union_id
-                            && value(line, "delivery_bytes=") > 0)
+                            && value(line, "candidate_bytes=") > 0
+                            && value(line, "delivery_bytes=") == 0)
                 );
                 let cold_legacy_id = field(
                     cold.iter()
@@ -1500,10 +1501,20 @@ fn w4_p1f1_sql_scan_diagnostic() {
                             && field(line, "query_id=") == cold_vector_id
                             && field(line, "scan_cpu_ns=") != "NA")
                 );
+                let sequential_hot = stderr
+                    .lines()
+                    .find(|line| {
+                        line.contains("route=sequential role=hot")
+                            && field(line, "query_id=") == fallback_id
+                    })
+                    .expect("missing sequential hot scan after fallback");
+                let fallback_bytes = value(fallback, "hot_bytes=")
+                    + value(sequential_hot, "candidate_bytes=")
+                    + value(sequential_hot, "delivery_bytes=");
                 assert!(stderr.lines().any(|line| line.contains("role=statement")
                     && field(line, "query_id=") == fallback_id
                     && field(line, "strict_cold_candidate=") == "false"
-                    && value(line, "hot_payload_bytes=") == 679
+                    && value(line, "hot_payload_bytes=") == fallback_bytes
                     && value(line, "hot_delivered_rows=") == 3));
                 assert!(value(storage, "decoded_cache_requests=") > 0);
                 assert_eq!(value(storage, "decoded_cache_value_bytes="), 72);

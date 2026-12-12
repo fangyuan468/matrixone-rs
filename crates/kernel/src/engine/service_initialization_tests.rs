@@ -1,6 +1,168 @@
 use super::*;
 
 #[test]
+fn service_duplicate_database_does_not_wait_for_unrelated_ddl() {
+    let path = std::env::temp_dir().join(format!("mors-duplicate-db-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut writer = engine.session();
+    let mut observer = engine.session();
+    let sql = |s: &mut Session, query: &str| s.execute(query, &[], false);
+    sql(&mut observer, "SET lock_wait_timeout=1").unwrap();
+    assert_eq!(sql(&mut writer, "CREATE DATABASE app").unwrap().affected, 1);
+    sql(&mut writer, "BEGIN").unwrap();
+    sql(&mut writer, "CREATE TABLE app.t(id INT PRIMARY KEY)").unwrap();
+    let error = sql(&mut observer, "CREATE DATABASE app").unwrap_err();
+    assert_eq!(error.code, 1007, "{error:?}");
+    assert_eq!(error.message, "database app already exists");
+    assert_eq!(error.state, "HY000");
+    assert_eq!(
+        sql(&mut observer, "CREATE DATABASE next_db")
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut writer, "COMMIT").unwrap();
+    assert_eq!(
+        sql(&mut observer, "CREATE DATABASE next_db")
+            .unwrap()
+            .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut observer, "SELECT COUNT(*) FROM app.t")
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    drop(observer);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_delete_limit_stops_after_matching_rows_and_rolls_back() {
+    use crate::storage::COLUMN_OUTPUT_KEY_TRACE;
+
+    let path = std::env::temp_dir().join(format!("mors-delete-stream-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    let sql = |s: &mut Session, statement| s.execute(statement, &[], false).unwrap();
+    sql(&mut writer, "CREATE TABLE t(a INT,b VARCHAR(20))");
+    sql(
+        &mut writer,
+        "INSERT INTO t SELECT result,'value' FROM generate_series(1,4096) g",
+    );
+    sql(&mut writer, "BEGIN");
+    COLUMN_OUTPUT_KEY_TRACE.with(|count| count.set(0));
+    assert_eq!(
+        sql(&mut writer, "DELETE FROM t WHERE a MOD 11 = 0 LIMIT 3").affected,
+        3
+    );
+    assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|count| count.get()), 33);
+    assert_eq!(
+        sql(
+            &mut writer,
+            "SELECT COUNT(*) FROM t WHERE a IN (11,22,33,44)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(4096)]]
+    );
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(4096)]]
+    );
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_integer_series_insert_uses_bounded_statement_workspace() {
+    use super::insert_select::MATERIALIZED_INSERT_ROWS;
+
+    let path = std::env::temp_dir().join(format!("mors-series-stage-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    let sql = |session: &mut Session, statement| session.execute(statement, &[], false);
+    let count = "SELECT COUNT(*), MIN(a), MAX(a) FROM t";
+    let first = "INSERT INTO t SELECT *,*,'valid' FROM generate_series(1,48) g";
+    sql(
+        &mut writer,
+        "CREATE TABLE t(a SMALLINT,b INT,c VARCHAR(20))",
+    )
+    .unwrap();
+    sql(&mut writer, "INSERT INTO t VALUES(0,0,'committed')").unwrap();
+    sql(&mut writer, "BEGIN").unwrap();
+    sql(&mut writer, "INSERT INTO t VALUES(-1,-1,'previous')").unwrap();
+    sql(&mut writer, "SAVEPOINT staged").unwrap();
+    MATERIALIZED_INSERT_ROWS.with(|count| count.set(0));
+    assert_eq!(sql(&mut writer, first).unwrap().affected, 48);
+    let materialized = MATERIALIZED_INSERT_ROWS.with(|count| count.get());
+    let fragments = |session: &Session| match &session.transaction {
+        Some(Transaction::Write(tx)) => tx.sql_private_fragment_count_for_test(),
+        _ => panic!("expected native write transaction"),
+    };
+    let before = fragments(&writer);
+    assert!(before > 1);
+    assert!(WriteTransaction::take_sql_fragment_syncs_for_test() > 1);
+    let error = sql(
+        &mut writer,
+        "INSERT INTO t SELECT *,*,'invalid' FROM generate_series(32750,32768) g",
+    )
+    .unwrap_err();
+    assert_eq!((error.code, error.state), (1690, "22001"));
+    assert!(WriteTransaction::take_sql_fragment_syncs_for_test() > 0);
+    // The first failed-statement spill may also flush the preceding statement's tail.
+    assert!((before..=before + 1).contains(&fragments(&writer)));
+    assert_eq!(
+        sql(&mut writer, count).unwrap().rows,
+        vec![vec![Cell::Int(50), Cell::Int(-1), Cell::Int(48)]]
+    );
+    assert_eq!(
+        sql(&mut reader, count).unwrap().rows,
+        vec![vec![Cell::Int(1), Cell::Int(0), Cell::Int(0)]]
+    );
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT staged").unwrap();
+    assert_eq!(
+        sql(&mut writer, count).unwrap().rows,
+        vec![vec![Cell::Int(2), Cell::Int(-1), Cell::Int(0)]]
+    );
+    assert_eq!(sql(&mut writer, first).unwrap().affected, 48);
+    sql(&mut writer, "COMMIT").unwrap();
+    assert_eq!(
+        sql(&mut reader, count).unwrap().rows,
+        vec![vec![Cell::Int(50), Cell::Int(-1), Cell::Int(48)]]
+    );
+    assert_eq!(
+        engine
+            .db
+            .begin_read()
+            .unwrap()
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value(),
+        crate::storage::column_catalog::HOT_V2_FORMAT_VERSION,
+    );
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert_eq!(materialized, 0, "series rows were collected before staging");
+}
+
+#[test]
 fn native_write_admission_observes_timeout_cancel_and_stop() {
     let path = std::env::temp_dir().join(format!("mors-sql-admission-{}", std::process::id()));
     let engine = Engine::open(&path).unwrap();

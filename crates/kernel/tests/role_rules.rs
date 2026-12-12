@@ -234,6 +234,14 @@ fn remap_filters_rows_and_merges_primary_secondary_and_inherited_roles() {
         sql(&mut app, "WITH c AS (SELECT a FROM d1.t1) SELECT 1").rows,
         vec![vec![int(1)]]
     );
+    sql(
+        &mut app,
+        "SET @lowest=(SELECT a FROM d1.t1 ORDER BY a LIMIT 1)",
+    );
+    assert_eq!(
+        sql(&mut app, "SELECT @lowest").rows,
+        vec![vec![text("100")]]
+    );
     sql(&mut app, "SET SECONDARY ROLE ALL");
     assert_eq!(
         sql(&mut app, "SELECT * FROM d1.t1 ORDER BY a").rows,
@@ -247,6 +255,11 @@ fn remap_filters_rows_and_merges_primary_secondary_and_inherited_roles() {
         sql(&mut app, "SELECT * FROM d2.t2 ORDER BY a").rows,
         vec![vec![int(20), int(35)], vec![int(200), int(60)]]
     );
+    sql(
+        &mut app,
+        "SET @lowest=(SELECT a FROM d1.t1 ORDER BY a LIMIT 1)",
+    );
+    assert_eq!(sql(&mut app, "SELECT @lowest").rows, vec![vec![text("1")]]);
     sql(&mut admin, "REVOKE inherited_role FROM primary_role");
     assert_eq!(
         sql(&mut app, "SELECT * FROM d2.t2 ORDER BY a").rows.len(),

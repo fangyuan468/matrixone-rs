@@ -36,6 +36,13 @@ pub(super) fn read(view: &View<'_>) -> Result<Policy> {
     }
 }
 
+pub(super) fn current(engine: &Engine, tenant: u64) -> Result<Policy> {
+    let tx = engine.db.begin_read().map_err(storage)?;
+    let view = View::Read(&tx, tenant, None);
+    view.check_tenant()?;
+    read(&view)
+}
+
 pub(super) fn actor_name(
     tx: &WriteTransaction,
     tenant: u64,
@@ -335,6 +342,95 @@ mod tests {
         session
             .execute(statement, &[], false)
             .unwrap_or_else(|e| panic!("{statement}: {e:?}"))
+    }
+
+    #[test]
+    fn show_password_policy_distinguishes_connection_and_committed_global_values() {
+        let path = std::env::temp_dir().join(format!("mors-password-show-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut setter = engine.session();
+        let mut existing = engine.session();
+        sql(&mut setter, "SET GLOBAL validate_password = on");
+        sql(&mut setter, "SET GLOBAL validate_password.length = 12");
+        let mut later = engine.session();
+        let show = sql(&mut later, "SHOW VARIABLES LIKE '%VALIDATE_PASSWORD%'");
+        assert_eq!(
+            show.columns
+                .iter()
+                .map(|c| (&*c.name, &*c.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Variable_name", "show_variable"),
+                ("Value", "show_variable")
+            ],
+        );
+        assert_eq!(
+            show.rows,
+            [
+                ("validate_password", "on"),
+                ("validate_password.changed_characters_percentage", "0"),
+                ("validate_password.check_user_name", "on"),
+                ("validate_password.length", "12"),
+                ("validate_password.mixed_case_count", "1"),
+                ("validate_password.number_count", "1"),
+                ("validate_password.policy", "0"),
+                ("validate_password.special_char_count", "1"),
+            ]
+            .map(|(name, value)| vec![Cell::Text(name.into()), Cell::Text(value.into())])
+        );
+        sql(&mut existing, "START TRANSACTION READ ONLY");
+        sql(&mut setter, "SET GLOBAL validate_password.length = 14");
+        for (scope, value) in [("SESSION", "8"), ("GLOBAL", "14")] {
+            let reply = sql(
+                &mut existing,
+                &format!("SHOW {scope} VARIABLES LIKE 'validate_password.lengt_'"),
+            );
+            assert!(reply.in_transaction);
+            assert_eq!(
+                reply.rows,
+                vec![vec![
+                    Cell::Text("validate_password.length".into()),
+                    Cell::Text(value.into())
+                ]]
+            );
+        }
+        sql(&mut existing, "COMMIT");
+        for pattern in ["validate_password.missing", r"validate\_password.length"] {
+            let reply = sql(&mut later, &format!("SHOW VARIABLES LIKE '{pattern}'"));
+            assert!(reply.rows.is_empty());
+            assert_eq!(reply.columns.len(), 2);
+        }
+        let lifecycle = sql(&mut later, "SHOW VARIABLES LIKE '%connection_control_%'");
+        assert_eq!(
+            lifecycle.rows,
+            [
+                ("connection_control_failed_connections_threshold", "3"),
+                ("connection_control_max_connection_delay", "0"),
+            ]
+            .map(|(name, value)| vec![Cell::Text(name.into()), Cell::Text(value.into())])
+        );
+        assert_eq!(
+            later
+                .execute("SHOW VARIABLES LIKE '%'", &[], false)
+                .unwrap_err()
+                .code,
+            1235
+        );
+        drop((existing, later, setter, engine));
+        let engine = Engine::open(&path).unwrap();
+        let reply = sql(
+            &mut engine.session(),
+            "SHOW VARIABLES LIKE 'validate_password.length'",
+        );
+        assert_eq!(
+            reply.rows,
+            vec![vec![
+                Cell::Text("validate_password.length".into()),
+                Cell::Text("14".into())
+            ]]
+        );
+        drop(engine);
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

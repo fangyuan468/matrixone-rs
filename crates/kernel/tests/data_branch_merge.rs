@@ -841,3 +841,193 @@ fn diff_unrelated_no_pk_counts_duplicates_and_uses_snapshot_identity() {
     sql(&mut s, "DROP SNAPSHOT sa");
     assert!(s.execute(statement, &[], false).is_err());
 }
+
+#[test]
+fn column_branch_diff_reads_committed_inputs_with_qualified_names_and_table_grants() {
+    use mors_kernel::engine::TransactionIsolation;
+
+    let fixture = Fixture::new_column_service(TransactionIsolation::Snapshot);
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut owner = fixture.session();
+    for statement in [
+        "CREATE DATABASE src_db",
+        "CREATE DATABASE dst_db",
+        "CREATE TABLE src_db.a(id INT PRIMARY KEY, n INT, KEY ix(n))",
+        "CREATE TABLE dst_db.a(id INT PRIMARY KEY, n INT, KEY ix(n))",
+        "INSERT INTO src_db.a VALUES(1,10),(2,20),(3,NULL)",
+        "INSERT INTO dst_db.a VALUES(1,11),(2,20),(4,NULL)",
+        "CREATE ROLE diff_reader",
+        "CREATE USER diff_user IDENTIFIED BY 'synthetic' DEFAULT ROLE diff_reader",
+    ] {
+        sql(&mut owner, statement);
+    }
+    let statement = "DATA BRANCH DIFF src_db.a AGAINST dst_db.a";
+    let count = format!("{statement} OUTPUT COUNT");
+    let text = |s: &str| Cell::Text(s.to_owned());
+    let reply = sql(&mut owner, statement);
+    assert_eq!(reply.columns[0].name, "diff a against a");
+    assert_eq!(
+        reply.rows,
+        [
+            (1, Cell::Int(10)),
+            (1, Cell::Int(11)),
+            (3, Cell::Null),
+            (4, Cell::Null)
+        ]
+        .into_iter()
+        .map(|(id, n)| vec![text("a"), text("INSERT"), Cell::Int(id), n])
+        .collect::<Vec<_>>()
+    );
+    let summary = sql(&mut owner, &format!("{statement} OUTPUT SUMMARY"));
+    assert_eq!(
+        summary
+            .columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["metric", "src_db.a", "dst_db.a"]
+    );
+    assert_eq!(
+        summary.rows[0],
+        [text("INSERTED"), Cell::Int(2), Cell::Int(2)]
+    );
+    let limited = sql(
+        &mut owner,
+        &format!("{statement} COLUMNS (n) OUTPUT LIMIT 2"),
+    );
+    assert_eq!(
+        limited
+            .columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["diff a against a", "flag", "n"]
+    );
+    assert_eq!(
+        limited.rows,
+        [
+            vec![text("a"), text("INSERT"), Cell::Int(10)],
+            vec![text("a"), text("INSERT"), Cell::Int(11)]
+        ]
+    );
+    let identity = engine
+        .internal_account_user("sys", "diff_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    assert_eq!(reader.execute(&count, &[], false).unwrap_err().code, 20101);
+    sql(&mut owner, "GRANT SELECT ON TABLE src_db.a TO diff_reader");
+    assert_eq!(reader.execute(&count, &[], false).unwrap_err().code, 20101);
+    sql(&mut owner, "GRANT SELECT ON TABLE dst_db.a TO diff_reader");
+    assert_eq!(sql(&mut reader, &count).rows, [vec![Cell::Int(4)]]);
+    assert_eq!(reader.execute(&count, &[], true).unwrap_err().code, 1235);
+
+    sql(&mut owner, "BEGIN");
+    sql(&mut owner, "UPDATE src_db.a SET n=11 WHERE id=1");
+    assert_eq!(owner.execute(&count, &[], false).unwrap_err().code, 20101);
+    assert_eq!(sql(&mut reader, &count).rows, [vec![Cell::Int(4)]]);
+    sql(&mut owner, "ROLLBACK");
+    assert_eq!(sql(&mut owner, &count).rows, [vec![Cell::Int(4)]]);
+    sql(&mut owner, "SET autocommit=0");
+    assert_eq!(sql(&mut owner, &count).rows, [vec![Cell::Int(4)]]);
+    assert_eq!(owner.execute(&count, &[], false).unwrap_err().code, 20101);
+    sql(&mut owner, "ROLLBACK");
+    assert_eq!(sql(&mut owner, &count).rows, [vec![Cell::Int(4)]]);
+    sql(&mut owner, "SET autocommit=1");
+
+    sql(
+        &mut owner,
+        "REVOKE SELECT ON TABLE src_db.a FROM diff_reader",
+    );
+    assert_eq!(reader.execute(&count, &[], false).unwrap_err().code, 20101);
+    owner.clear_current_database();
+    assert_eq!(
+        owner
+            .execute("DATA BRANCH DIFF a AGAINST a", &[], false)
+            .unwrap_err()
+            .code,
+        1046
+    );
+    sql(&mut owner, "USE src_db");
+    sql(
+        &mut owner,
+        "CREATE TABLE other(id INT PRIMARY KEY, n INT, KEY ix(n))",
+    );
+    assert_eq!(
+        owner
+            .execute("DATA BRANCH CREATE TABLE child FROM a", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    assert_eq!(
+        owner
+            .execute("DATA BRANCH MERGE a INTO other", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    assert_eq!(
+        sql(&mut owner, "SELECT COUNT(*) FROM other").rows,
+        [vec![Cell::Int(0)]]
+    );
+    sql(
+        &mut owner,
+        "CREATE TEMPORARY TABLE t(id INT PRIMARY KEY, n INT)",
+    );
+    assert_eq!(
+        owner
+            .execute("DATA BRANCH DIFF t AGAINST src_db.a", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+}
+
+#[test]
+fn column_branch_diff_rejects_an_over_budget_retained_input() {
+    use mors_kernel::engine::TransactionIsolation;
+
+    let fixture = Fixture::new_column_service(TransactionIsolation::Snapshot);
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE a(id INT PRIMARY KEY, payload VARCHAR(65535))",
+        "CREATE TABLE b(id INT PRIMARY KEY, payload VARCHAR(65535))",
+    ] {
+        sql(&mut session, statement);
+    }
+    let diff = "DATA BRANCH DIFF a AGAINST b OUTPUT COUNT";
+    for low in (1..=320).step_by(16) {
+        let high = low + 15;
+        sql(
+            &mut session,
+            &format!(
+                "INSERT INTO a SELECT result, REPEAT('x',60000) FROM generate_series({low},{high}) g"
+            ),
+        );
+        if high == 256 {
+            assert_eq!(sql(&mut session, diff).rows, [vec![Cell::Int(256)]]);
+            for low in [1, 17] {
+                let high = low + 15;
+                sql(
+                    &mut session,
+                    &format!(
+                        "INSERT INTO b SELECT result, REPEAT('y',60000) FROM generate_series({low},{high}) g"
+                    ),
+                );
+            }
+            assert_eq!(session.execute(diff, &[], false).unwrap_err().code, 1037);
+            sql(&mut session, "DELETE FROM b");
+        }
+    }
+    assert_eq!(session.execute(diff, &[], false).unwrap_err().code, 1037);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM a").rows,
+        [vec![Cell::Int(320)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM b").rows,
+        [vec![Cell::Int(0)]]
+    );
+}

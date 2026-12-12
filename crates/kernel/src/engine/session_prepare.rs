@@ -1,4 +1,4 @@
-use super::{Cell, EvalContext, MAX_REQUEST, MAX_SQL_REQUEST, Reply, Result, Session};
+use super::{Cell, EvalContext, MAX_REQUEST, MAX_SQL_REQUEST, Reply, Result, Session, View};
 use crate::types::{Error, Kind, bad};
 use crate::user_variable::{UserVariable, UserVariables};
 use crate::variables::user_variable;
@@ -71,6 +71,9 @@ pub(super) fn execute(
             // original SQL; formatting tokens would change escaped literals.
             _ => sql[offset(sql, source.span.start)?..].to_owned(),
         };
+        let source = crate::sql::executable_comment_sql(&source, true)?
+            .ok_or_else(|| bad("cannot prepare empty SQL"))?
+            .into_owned();
         if super::session_vars::is_timeout_assignment(&source) {
             return Err(Error::new(
                 20301,
@@ -195,26 +198,29 @@ pub(super) fn execute(
                     _ => return Err(Error::unsupported("invalid user variable assignment")),
                 }
             }
-            let mut staged = session.user_variables.clone();
-            for (name, value) in assignments {
-                let cell = match value {
-                    Expr::Identifier(other)
-                        if other.value.starts_with('@') && !other.value.starts_with("@@") =>
-                    {
-                        staged
-                            .get(&user_variable(other)?)
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                UserVariable::new(Cell::Null, Kind::Text, &session.time_zone)
-                            })
-                    }
-                    _ => evaluate(session, value, &staged)?,
-                };
-                staged.insert(name, cell);
-            }
-            if staged.len() > MAX_VARIABLES || variable_bytes(&staged) > MAX_REQUEST {
-                return Err(Error::resource("user variable budget exceeded"));
-            }
+            let staged = session.with_view(|view| {
+                let mut staged = session.user_variables.clone();
+                for (name, value) in assignments {
+                    let cell = match value {
+                        Expr::Identifier(other)
+                            if other.value.starts_with('@') && !other.value.starts_with("@@") =>
+                        {
+                            staged
+                                .get(&user_variable(other)?)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    UserVariable::new(Cell::Null, Kind::Text, &session.time_zone)
+                                })
+                        }
+                        _ => evaluate_in_view(session, &view, value, &staged)?,
+                    };
+                    staged.insert(name, cell);
+                }
+                if staged.len() > MAX_VARIABLES || variable_bytes(&staged) > MAX_REQUEST {
+                    return Err(Error::resource("user variable budget exceeded"));
+                }
+                Ok(staged)
+            })?;
             session.user_variables = staged;
             Ok(Some(Reply::default()))
         }
@@ -227,9 +233,23 @@ pub(super) fn evaluate(
     expression: &Expr,
     variables: &UserVariables,
 ) -> Result<UserVariable> {
+    session.with_view(|view| evaluate_in_view(session, &view, expression, variables))
+}
+
+fn evaluate_in_view(
+    session: &Session,
+    view: &View<'_>,
+    expression: &Expr,
+    variables: &UserVariables,
+) -> Result<UserVariable> {
+    let _column_access = view.column_access();
+    let mut expression = expression.clone();
+    let rules = session.active_relation_rules(view)?;
+    crate::sql::prepare_session_expression(&mut expression, &session.database, rules.as_ref())?;
     let like_patterns = crate::like::Patterns::default();
     let regexp_patterns = crate::regexp::Patterns::default();
     let evaluation_cache = crate::context::EvaluationCache::default();
+    let spill_budget = crate::context::SpillBudget::default();
     let protected_databases_global = session.engine.protected_databases_global(session.tenant);
     let query_results = super::query_result::Reader {
         engine: &session.engine,
@@ -277,7 +297,7 @@ pub(super) fn evaluate(
         fulltext_filter: false,
         user_variables: Some(variables),
         statement_time: std::time::SystemTime::now(),
-        password_policy: session.with_view(|view| super::password_policy::read(&view))?,
+        password_policy: super::password_policy::read(view)?,
         division_by_zero_is_error: false,
         cancel: &session.cancel,
         like_patterns: &like_patterns,
@@ -289,17 +309,23 @@ pub(super) fn evaluate(
         exists_only: false,
         evaluation_cache: Some(&evaluation_cache),
         validate_in_range_constants: crate::expr::validate_in_range_constants,
-        spill_budget: None,
+        spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
         lock_trace: None,
     };
-    let bound = crate::bind::validate_expr_in(expression, None, context)?;
-    let kind = if crate::conditional::boolean_expr(expression) {
+    // An earlier assignment can change a later subquery's variable bindings.
+    let subqueries = super::subquery::Execution::new(session, view, context);
+    let context = EvalContext {
+        subqueries: Some(&subqueries),
+        ..context
+    };
+    let bound = crate::bind::validate_expr_in(&expression, None, context)?;
+    let kind = if crate::conditional::boolean_expr(&expression) {
         Kind::Bool
     } else {
         bound
     };
-    let value = crate::expr::eval(expression, None, &[], context)?;
+    let value = crate::expr::eval(&expression, None, &[], context)?;
     Ok(UserVariable::new(value, kind, &session.time_zone))
 }
 

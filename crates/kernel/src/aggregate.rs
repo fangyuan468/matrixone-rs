@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod batch_tests;
 pub(crate) mod external;
+mod statistics;
 
 use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
@@ -9,6 +10,7 @@ use crate::expr::{compare, eval, truth};
 use crate::keys::{EqualityKey as Key, equality_key as key};
 use crate::types::*;
 use sqlparser::ast::*;
+use statistics::{Moments, Statistic};
 use std::{
     collections::{BTreeSet, HashMap},
     hash::{BuildHasher, Hash, Hasher},
@@ -17,33 +19,26 @@ use std::{
 };
 
 fn aggregate(expr: &Expr) -> bool {
-    matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "count" | "min" | "max" | "sum" | "avg" | "group_concat" | "any_value"))
+    matches!(expr, Expr::Function(f) if Operation::named(&f.name.to_string().to_ascii_lowercase()).is_some())
 }
 
-fn contains_aggregate(expr: &Expr) -> bool {
-    struct Find(usize);
+pub(crate) fn contains_statistics(ast: &impl Visit) -> bool {
+    struct Find;
     impl Visitor for Find {
         type Break = ();
-        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
-            self.0 += 1;
-            ControlFlow::Continue(())
-        }
-        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
-            self.0 -= 1;
-            ControlFlow::Continue(())
-        }
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if self.0 == 0 && aggregate(expr) {
+            if matches!(expr, Expr::Function(f) if Statistic::named(&f.name.to_string().to_ascii_lowercase()).is_some())
+            {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
             }
         }
     }
-    expr.visit(&mut Find(0)).is_break()
+    ast.visit(&mut Find).is_break()
 }
 
-fn reject_where_aggregate(expr: &Expr) -> Result<()> {
+fn find_aggregate(expr: &Expr) -> Option<String> {
     struct Find(usize);
     impl Visitor for Find {
         type Break = String;
@@ -65,10 +60,26 @@ fn reject_where_aggregate(expr: &Expr) -> Result<()> {
             ControlFlow::Continue(())
         }
     }
-    if let ControlFlow::Break(name) = expr.visit(&mut Find(0)) {
+    match expr.visit(&mut Find(0)) {
+        ControlFlow::Break(name) => Some(name),
+        ControlFlow::Continue(()) => None,
+    }
+}
+
+fn contains_aggregate(expr: &Expr) -> bool {
+    find_aggregate(expr).is_some()
+}
+
+fn reject_where_aggregate(expr: &Expr) -> Result<()> {
+    if let Some(name) = find_aggregate(expr) {
+        let (code, state) = if Statistic::named(&name).is_some() {
+            (1149, "42000")
+        } else {
+            (20302, "HY000")
+        };
         return Err(Error::new(
-            20302,
-            "HY000",
+            code,
+            state,
             format!("SQL syntax error: aggregate function {name} not allowed in WHERE clause"),
         ));
     }
@@ -138,7 +149,24 @@ enum Operation {
     Avg,
     Concat,
     Any,
+    Statistic(Statistic),
 }
+
+impl Operation {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "count" => Self::Count,
+            "min" => Self::Min,
+            "max" => Self::Max,
+            "sum" => Self::Sum,
+            "avg" => Self::Avg,
+            "group_concat" => Self::Concat,
+            "any_value" => Self::Any,
+            _ => Self::Statistic(Statistic::named(name)?),
+        })
+    }
+}
+
 struct Aggregate {
     expression: Expr,
     argument: Option<Expr>,
@@ -373,16 +401,7 @@ impl VisitorMut for Binder<'_, '_> {
             if f.to_string() != format!("{}{}", f.name, f.args) {
                 return Err(Error::unsupported("aggregate modifier is not implemented"));
             }
-            let operation = match f.name.to_string().to_ascii_lowercase().as_str() {
-                "count" => Operation::Count,
-                "min" => Operation::Min,
-                "max" => Operation::Max,
-                "sum" => Operation::Sum,
-                "avg" => Operation::Avg,
-                "group_concat" => Operation::Concat,
-                "any_value" => Operation::Any,
-                _ => unreachable!(),
-            };
+            let operation = Operation::named(&f.name.to_string().to_ascii_lowercase()).unwrap();
             let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct)
                 && !matches!(operation, Operation::Any);
             let mut separator = ",".to_owned();
@@ -438,12 +457,25 @@ impl VisitorMut for Binder<'_, '_> {
                     None
                 }
                 [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] => Some(expr.clone()),
+                _ if matches!(operation, Operation::Statistic(_)) => {
+                    return Err(bad("statistical aggregate requires one expression"));
+                }
                 _ => {
                     return Err(Error::unsupported(
                         "aggregate requires one expression, or COUNT(*)",
                     ));
                 }
             };
+            if let Some(name) = argument.as_ref().and_then(find_aggregate)
+                && (matches!(operation, Operation::Statistic(_))
+                    || Statistic::named(&name).is_some())
+            {
+                return Err(Error::new(
+                    1149,
+                    "42000",
+                    format!("SQL syntax error: aggregate function {name} calls cannot be nested"),
+                ));
+            }
             let mut kind = argument
                 .as_ref()
                 .map(|a| validate_expr_in(a, self.source, self.context))
@@ -455,7 +487,10 @@ impl VisitorMut for Binder<'_, '_> {
                 // MO binds an untyped NULL to the first supported extrema input type.
                 kind = Some(Kind::Uint8);
             }
-            if matches!(operation, Operation::Sum | Operation::Avg) {
+            if matches!(
+                operation,
+                Operation::Sum | Operation::Avg | Operation::Statistic(_)
+            ) {
                 let arg = argument
                     .as_ref()
                     .ok_or_else(|| bad("invalid aggregate argument"))?;
@@ -480,6 +515,13 @@ impl VisitorMut for Binder<'_, '_> {
                         ),
                     ));
                 }
+            }
+            if matches!(operation, Operation::Statistic(_))
+                && matches!(kind, Some(Kind::Decimal(39.., _)))
+            {
+                return Err(Error::unsupported(
+                    "statistical aggregates with DECIMAL256 are not implemented",
+                ));
             }
             if matches!(operation, Operation::Any) {
                 if matches!(
@@ -514,6 +556,8 @@ impl VisitorMut for Binder<'_, '_> {
                     Kind::Int
                 } else if matches!(operation, Operation::Sum | Operation::Avg) {
                     numeric_result(operation, kind.as_ref().unwrap())
+                } else if matches!(operation, Operation::Statistic(_)) {
+                    decimal_avg_result(kind.as_ref().unwrap())
                 } else {
                     kind.unwrap()
                 },
@@ -960,6 +1004,7 @@ struct Group {
     counts: Vec<i64>,
     seen: Vec<BTreeSet<Vec<Key>>>,
     prefixes: Option<Vec<Option<PartialPrefix>>>,
+    moments: Option<Vec<Moments>>,
 }
 
 // Independent block states and the accumulated state each have explicit
@@ -1831,6 +1876,7 @@ mod compact_group_tests {
             counts: Vec::new(),
             seen: Vec::new(),
             prefixes: None,
+            moments: None,
         };
         let groups = vec![
             make_group(vec![Cell::Text("different".into()), Cell::Int(1)]),
@@ -1868,6 +1914,7 @@ mod compact_group_tests {
             counts: Vec::new(),
             seen: Vec::new(),
             prefixes: None,
+            moments: None,
         };
         let cancel = AtomicBool::new(false);
         let mut groups = vec![make_group(2), make_group(4)];
@@ -1949,7 +1996,10 @@ impl Plan {
                                     | Kind::Uint64
                             )
                         ),
-                        Operation::Avg | Operation::Concat | Operation::Any => false,
+                        Operation::Avg
+                        | Operation::Concat
+                        | Operation::Any
+                        | Operation::Statistic(_) => false,
                     }
             })
     }
@@ -1977,6 +2027,11 @@ impl Plan {
             counts: vec![0; self.aggregates.len()],
             seen: self.aggregates.iter().map(|_| BTreeSet::new()).collect(),
             prefixes: None,
+            moments: self
+                .aggregates
+                .iter()
+                .any(|a| matches!(a.operation, Operation::Statistic(_)))
+                .then(|| vec![Moments::default(); self.aggregates.len()]),
         })
     }
     fn group_partial(&self, keys: Row, bytes: &mut usize) -> Result<Group> {
@@ -2778,6 +2833,7 @@ impl Plan {
         let slot = &mut group.values[index];
         match aggregate.operation {
             Operation::Concat => unreachable!(),
+            Operation::Statistic(_) => group.moments.as_mut().unwrap()[index].add(value)?,
             Operation::Any => {
                 if *slot == Cell::Null {
                     charge(bytes, payload(&value))?;
@@ -2873,6 +2929,9 @@ impl Plan {
                     &group.values[index],
                     group.counts[index],
                 )?;
+            } else if let Operation::Statistic(statistic) = aggregate.operation {
+                group.values[index] = group.moments.as_ref().unwrap()[index]
+                    .finish(statistic, aggregate.argument_kind.as_ref().unwrap())?;
             }
         }
         group.keys.append(&mut group.values);

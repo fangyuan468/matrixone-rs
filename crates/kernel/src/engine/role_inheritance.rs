@@ -633,7 +633,7 @@ pub(super) fn may_create(
     if yes { Ok(()) } else { Err(denied()) }
 }
 
-pub(super) fn authorize_snapshot_select(
+pub(super) fn authorize_table_read(
     view: &View<'_>,
     identity: &UserSessionIdentity,
     scope: &str,
@@ -762,7 +762,6 @@ pub(super) fn authorize(
             }
             crate::sql::Command::CreateDataBranch { .. }
             | crate::sql::Command::MergeDataBranch { .. }
-            | crate::sql::Command::DiffDataBranch { .. }
             | crate::sql::Command::CreateSnapshot { .. }
             | crate::sql::Command::DropSnapshot { .. }
             | crate::sql::Command::ShowSnapshots

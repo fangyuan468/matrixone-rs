@@ -873,13 +873,18 @@ fn index_rows(
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
     tenants: &BTreeSet<u64>,
     requested: u64,
+    relation: Relation,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
     let mut rows = Vec::new();
     let start = tenant_key(requested, "");
     let end = format!("\x01{requested:016x}0");
-    let range = if requested == 0 {
+    let constraints = relation == Relation::InformationTableConstraints;
+    let range = if requested == 0 && constraints {
+        // Account 0's identifiers sort after all prefixed tenant keys.
+        catalog.range("\x02"..).map_err(storage)?
+    } else if requested == 0 {
         catalog.range::<&str>(..).map_err(storage)?
     } else {
         catalog
@@ -904,6 +909,24 @@ fn index_rows(
         let table_id = persistent_id(schema.id, "relation")?;
         let database_id = persistent_id(schema.database_id, "database")?;
         visit_index_columns(&schema, &mut |index| {
+            if constraints {
+                check_cancel(cancel)?;
+                budget.charge(
+                    2 * database.len() + table.len() + index.name.len() + index.kind.len() + 64,
+                )?;
+                return budget.push(
+                    &mut rows,
+                    vec![
+                        Cell::Text("def".into()),
+                        Cell::Text(database.into()),
+                        Cell::Text(index.name.into()),
+                        Cell::Text(database.into()),
+                        Cell::Text(table.into()),
+                        Cell::Text(index.kind.into()),
+                        Cell::Text("YES".into()),
+                    ],
+                );
+            }
             budget.charge(
                 index.name.len()
                     + index.kind.len()
@@ -1721,6 +1744,7 @@ pub(super) enum Relation {
     InformationKeyColumnUsage,
     InformationReferentialConstraints,
     InformationSchemata,
+    InformationTableConstraints,
     InformationTables,
     InformationViews,
     Statistics,
@@ -1740,8 +1764,11 @@ macro_rules! collect {
             None
         };
         let mut budget = Budget { bytes: 0, rows: 0 };
-        let mut tenants =
-            active_tenants(version, namespaces.as_ref(), *$tenant, &mut budget, $cancel)?;
+        let mut tenants = if $relation == Relation::InformationTableConstraints {
+            BTreeSet::from([*$tenant])
+        } else {
+            active_tenants(version, namespaces.as_ref(), *$tenant, &mut budget, $cancel)?
+        };
         if matches!(
             $relation,
             Relation::InformationColumns
@@ -1814,7 +1841,14 @@ macro_rules! collect {
                     &mut budget,
                     $cancel,
                 ),
-                Relation::Indexes => index_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel),
+                Relation::Indexes | Relation::InformationTableConstraints => index_rows(
+                    &catalog,
+                    &tenants,
+                    *$tenant,
+                    $relation,
+                    &mut budget,
+                    $cancel,
+                ),
                 Relation::ForeignKeys
                 | Relation::InformationKeyColumnUsage
                 | Relation::InformationReferentialConstraints => foreign_key_rows(

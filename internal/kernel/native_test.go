@@ -7,7 +7,7 @@ func TestNativeContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.ABIMajor != 15 || info.ABIMinor != 1 || info.Version == "" {
+	if info.ABIMajor != 15 || info.ABIMinor != 2 || info.Version == "" {
 		t.Fatalf("invalid native build info: %+v", info)
 	}
 	if info.FeatureBits != 31 || info.Stage != "local-alpha" {

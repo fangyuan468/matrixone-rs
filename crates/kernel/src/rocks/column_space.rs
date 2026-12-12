@@ -11,6 +11,7 @@ const PREFIX: &[u8] = b"\x05column/";
 thread_local! {
     static COPY_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     static HOT_KEY_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COLUMN_BORROW_CURSOR_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ITER_EOF_TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -34,6 +35,11 @@ pub(crate) fn column_copy_trace(reset: bool) -> (usize, usize) {
         }
         value
     })
+}
+
+#[cfg(test)]
+pub(crate) fn take_column_borrow_cursor_count() -> usize {
+    COLUMN_BORROW_CURSOR_TRACE.with(|trace| trace.replace(0))
 }
 
 impl super::Database {
@@ -126,7 +132,60 @@ fn column_iterator_options(first: &[u8], physical_prefix: &[u8]) -> ReadOptions 
     options
 }
 
+/// A lazily opened exact-read cursor confined to a single column namespace.
+/// Values are borrowed under the CPU permit and cannot outlive a seek.
+pub(crate) struct ColumnBorrowCursor<'a> {
+    snapshot: &'a ReadTransaction,
+    prefix: Vec<u8>,
+    iter: Option<rocksdb::DBRawIteratorWithThreadMode<'a, rocksdb::TransactionDB>>,
+}
+
+impl ColumnBorrowCursor<'_> {
+    pub(crate) fn read<T>(
+        &mut self,
+        key: &[u8],
+        gate: Option<&super::ScanIo<'_>>,
+        read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
+    ) -> crate::types::Result<T> {
+        let key = physical_key(key).map_err(crate::types::storage)?;
+        if !key.starts_with(&self.prefix) {
+            return Err(crate::types::storage(
+                "column key outside exact-read cursor",
+            ));
+        }
+        let snapshot = self.snapshot;
+        let prefix = &self.prefix;
+        super::scan_io(gate, || {
+            let iter = self.iter.get_or_insert_with(|| {
+                #[cfg(test)]
+                COLUMN_BORROW_CURSOR_TRACE.with(|trace| trace.set(trace.get() + 1));
+                let options = column_iterator_options(prefix, prefix);
+                snapshot.snapshot.raw_iterator_opt(options)
+            });
+            iter.seek(&key);
+            iter.status().map_err(io::Error::other)
+        })
+        .map_err(super::scan_read_error)?;
+        let iter = self.iter.as_ref().expect("exact-read cursor invoked");
+        if iter.key() != Some(key.as_slice()) {
+            return Err(crate::types::storage("missing column engine value"));
+        }
+        read(
+            iter.value()
+                .ok_or_else(|| crate::types::storage("column iterator missing value"))?,
+        )
+    }
+}
+
 impl ReadTransaction {
+    pub(crate) fn column_borrow_cursor(&self, prefix: &[u8]) -> Result<ColumnBorrowCursor<'_>> {
+        Ok(ColumnBorrowCursor {
+            snapshot: self,
+            prefix: physical_key(prefix)?,
+            iter: None,
+        })
+    }
+
     /// Visit borrowed records without first materializing a page of keys and values.
     pub(crate) fn column_visit_from_with_io(
         &self,
@@ -176,6 +235,8 @@ impl ReadTransaction {
         read: impl FnOnce(&[u8]) -> crate::types::Result<T>,
     ) -> crate::types::Result<T> {
         let key = physical_key(key).map_err(crate::types::storage)?;
+        #[cfg(test)]
+        COLUMN_BORROW_CURSOR_TRACE.with(|trace| trace.set(trace.get() + 1));
         self.scan_borrowed_record_with_io(&key, gate, read)?
             .ok_or_else(|| crate::types::storage("missing column engine value"))
     }

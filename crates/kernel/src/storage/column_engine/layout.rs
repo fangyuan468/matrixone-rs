@@ -80,13 +80,18 @@ fn hot_index_key(tenant: u64, table: u64, row: u64) -> Vec<u8> {
     meta_key(tenant, table, format::TABLE_HOT_INDEX, &row.to_be_bytes())
 }
 fn hot_index_enabled(marker: Option<Vec<u8>>, current_token: u64) -> Result<bool> {
-    match marker.as_deref() {
-        None => Ok(false),
-        Some(bytes) if bytes.len() == 8 => {
-            Ok(u64::from_be_bytes(bytes.try_into().unwrap()) == current_token)
-        }
-        _ => Err(invalid("invalid hot index marker")),
-    }
+    Ok(hot_index_marker(marker)? == Some(current_token))
+}
+fn hot_index_marker(marker: Option<Vec<u8>>) -> Result<Option<u64>> {
+    marker
+        .map(|bytes| {
+            bytes
+                .as_slice()
+                .try_into()
+                .map(u64::from_be_bytes)
+                .map_err(|_| invalid("invalid hot index marker"))
+        })
+        .transpose()
 }
 fn token(bytes: Option<Vec<u8>>) -> Result<u64> {
     bytes
@@ -710,10 +715,158 @@ pub(crate) fn stage_restored_cold_rows(
         .map_err(crate::types::storage)
 }
 
-/// Call only inside `Publisher::publish_in` while holding the SQL row/key and
-/// constraint locks. expected=None means a never-used RowId, not a deleted row.
-/// `sort_key` is the canonical, self-delimiting primary key (empty without PK).
-/// The caller must validate schema, primary-key uniqueness and all constraints.
+#[cfg(test)]
+thread_local! {
+    static ROW_PUBLISH_METADATA_OPS: std::cell::Cell<[usize; 5]> = const { std::cell::Cell::new([0; 5]) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_row_publish_metadata_ops() -> [usize; 5] {
+    ROW_PUBLISH_METADATA_OPS.with(|ops| ops.replace([0; 5]))
+}
+
+#[cfg(test)]
+fn record_row_publish_metadata_op(kind: usize) {
+    ROW_PUBLISH_METADATA_OPS.with(|ops| {
+        let mut counts = ops.get();
+        counts[kind] += 1;
+        ops.set(counts);
+    });
+}
+
+struct RowPublicationLayout {
+    change_token: u64,
+    version: Option<Option<u64>>,
+    marker: Option<Option<u64>>,
+    marker_changed: bool,
+}
+
+impl RowPublicationLayout {
+    fn new(change_token: u64) -> Self {
+        Self {
+            change_token,
+            version: None,
+            marker: None,
+            marker_changed: false,
+        }
+    }
+
+    fn flush(&self, tx: &impl mvcc::PublicationColumns, tenant: u64, table: u64) -> Result<()> {
+        let next = self.change_token.to_be_bytes();
+        if self.marker_changed {
+            #[cfg(test)]
+            record_row_publish_metadata_op(3);
+            tx.put(
+                &meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]),
+                &next,
+            )?;
+        }
+        #[cfg(test)]
+        record_row_publish_metadata_op(4);
+        tx.put(&token_key(tenant, table), &next)
+    }
+}
+
+/// Reuse table metadata during a contiguous run under the publication lock.
+/// Flush its final token and marker on table change or finish. The native token
+/// lock and all row/key checks remain held until commit.
+pub(crate) struct RowPublisher<'a> {
+    tx: &'a WriteTransaction,
+    seq: u64,
+    table: Option<((u64, u64), RowPublicationLayout)>,
+}
+
+impl<'a> RowPublisher<'a> {
+    pub(crate) fn new(tx: &'a WriteTransaction, seq: u64) -> Self {
+        Self {
+            tx,
+            seq,
+            table: None,
+        }
+    }
+
+    fn flush_table(&mut self) -> Result<()> {
+        if let Some(((tenant, table), layout)) = self.table.take() {
+            layout.flush(self.tx, tenant, table)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> Result<()> {
+        self.flush_table()
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        tenant: u64,
+        table: u64,
+        index: Option<u64>,
+        mutation: RowMutation,
+    ) -> Result<()> {
+        if self.seq == 0
+            || index == Some(0)
+            || (index.is_some() && mutation.sort_key.is_empty())
+            || (index.is_none() && !mutation.sort_key.is_empty())
+        {
+            return Err(invalid("invalid row identity, sequence or primary key"));
+        }
+        if self
+            .table
+            .as_ref()
+            .is_none_or(|(scope, _)| *scope != (tenant, table))
+        {
+            self.flush_table()?;
+            #[cfg(test)]
+            record_row_publish_metadata_op(0);
+            let change_token = token(self.tx.column_lock(token_key(tenant, table))?)?;
+            self.table = Some(((tenant, table), RowPublicationLayout::new(change_token)));
+        }
+        let tx = self.tx;
+        let row_id = mutation.row_id;
+        let mut old: Option<Head> = tx
+            .column_lock(head_key(tenant, table, row_id))?
+            .map(|v| decode(&v))
+            .transpose()?;
+        if old.is_none()
+            && let Some(expected_seq) = mutation.expected
+        {
+            if expected_seq == 0 || expected_seq >= self.seq {
+                return Err(invalid("row version conflict"));
+            }
+            if tx
+                .column_get(format::row_position_key(
+                    tenant,
+                    table,
+                    row_id,
+                    expected_seq,
+                ))?
+                .is_some()
+            {
+                return Err(invalid("missing row head for positioned row"));
+            }
+            old = synthesize_block_indexed_head(tx, tenant, table, index, row_id, expected_seq)?;
+        }
+        commit_row_with_head(
+            tx,
+            (tenant, table, index),
+            self.seq,
+            mutation,
+            &mut self.table.as_mut().unwrap().1,
+            old,
+            || {
+                #[cfg(test)]
+                record_row_publish_metadata_op(1);
+                Ok(tx
+                    .open_table(crate::storage::FORMAT)?
+                    .get("version")?
+                    .map(|v| v.value()))
+            },
+        )
+    }
+}
+
+/// Call only inside `Publisher::publish_in` with validated schema, uniqueness,
+/// constraints and SQL row/key locks. expected=None is a never-used RowId.
 pub(crate) fn commit_row(
     tx: &WriteTransaction,
     tenant: u64,
@@ -722,61 +875,9 @@ pub(crate) fn commit_row(
     seq: u64,
     mutation: RowMutation,
 ) -> Result<()> {
-    let RowMutation {
-        row_id,
-        expected,
-        sort_key,
-        row,
-    } = mutation;
-    if seq == 0
-        || index == Some(0)
-        || (index.is_some() && sort_key.is_empty())
-        || (index.is_none() && !sort_key.is_empty())
-    {
-        return Err(invalid("invalid row identity, sequence or primary key"));
-    }
-    let tk = token_key(tenant, table);
-    let old_token = token(tx.column_lock(&tk)?)?;
-    let hk = head_key(tenant, table, row_id);
-    let mut old: Option<Head> = tx.column_lock(&hk)?.map(|v| decode(&v)).transpose()?;
-    if old.is_none()
-        && let Some(expected_seq) = expected
-    {
-        if expected_seq == 0 || expected_seq >= seq {
-            return Err(invalid("row version conflict"));
-        }
-        if tx
-            .column_get(format::row_position_key(
-                tenant,
-                table,
-                row_id,
-                expected_seq,
-            ))?
-            .is_some()
-        {
-            return Err(invalid("missing row head for positioned row"));
-        }
-        old = synthesize_block_indexed_head(tx, tenant, table, index, row_id, expected_seq)?;
-    }
-    commit_row_with_head(
-        tx,
-        (tenant, table, index),
-        seq,
-        RowMutation {
-            row_id,
-            expected,
-            sort_key,
-            row,
-        },
-        old_token,
-        old,
-        || {
-            Ok(tx
-                .open_table(crate::storage::FORMAT)?
-                .get("version")?
-                .map(|v| v.value()))
-        },
-    )
+    let mut rows = RowPublisher::new(tx, seq);
+    rows.apply(tenant, table, index, mutation)?;
+    rows.finish()
 }
 
 // Shared by the synchronous publisher and the verified closed-gate pair.
@@ -785,7 +886,7 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
     identity: (u64, u64, Option<u64>),
     seq: u64,
     mutation: RowMutation,
-    old_token: u64,
+    layout: &mut RowPublicationLayout,
     old: Option<Head>,
     format_version: impl FnOnce() -> Result<Option<u64>>,
 ) -> Result<()> {
@@ -796,7 +897,6 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
         sort_key,
         row,
     } = mutation;
-    let tk = token_key(tenant, table);
     let hk = head_key(tenant, table, row_id);
     if old.as_ref().map(|h| h.begin_seq) != expected
         || old.as_ref().is_some_and(|h| h.begin_seq >= seq)
@@ -851,7 +951,14 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
             &row_id.to_be_bytes(),
         )?;
     }
-    let version = format_version()?;
+    let version = match layout.version {
+        Some(version) => version,
+        None => {
+            let version = format_version()?;
+            layout.version = Some(version);
+            version
+        }
+    };
     let encoded = match version {
         Some(
             catalog::HOT_V2_FORMAT_VERSION
@@ -865,13 +972,25 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
     };
     tx.put(&rk, &encoded)?;
     tx.put(&pk, &encode(&Position::Hot { key: rk })?)?;
-    let next_token = old_token
+    let next_token = layout
+        .change_token
         .checked_add(1)
         .ok_or_else(|| invalid("layout token exhausted"))?;
-    let marker_key = meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]);
-    if hot_index_enabled(tx.get(&marker_key)?, old_token)? {
+    let marker = match layout.marker {
+        Some(marker) => marker,
+        None => {
+            #[cfg(test)]
+            record_row_publish_metadata_op(2);
+            let key = meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]);
+            let marker = hot_index_marker(tx.get(&key)?)?;
+            layout.marker = Some(marker);
+            marker
+        }
+    };
+    if marker == Some(layout.change_token) {
         tx.put(&hot_index_key(tenant, table, row_id), &seq.to_be_bytes())?;
-        tx.put(&marker_key, &next_token.to_be_bytes())?;
+        layout.marker = Some(Some(next_token));
+        layout.marker_changed = true;
     }
     tx.put(
         &hk,
@@ -882,7 +1001,8 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
             blocks,
         })?,
     )?;
-    tx.put(&tk, &next_token.to_be_bytes())
+    layout.change_token = next_token;
+    Ok(())
 }
 
 // Keep the staged transactions with their owners until all preflight work has
@@ -1210,15 +1330,17 @@ pub(crate) fn try_publish_hot_pair(
                 {
                     return Err(invalid("paired hot row changed"));
                 }
+                let mut layout = RowPublicationLayout::new(token);
                 commit_row_with_head(
                     columns,
                     (tenant, table, Some(index)),
                     seq,
                     row,
-                    token,
+                    &mut layout,
                     head,
                     || Ok(version),
-                )
+                )?;
+                layout.flush(columns, tenant, table)
             })
             .and_then(|(seq, fresh)| {
                 if fresh {
@@ -2119,6 +2241,26 @@ pub(crate) fn lookup(
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    static PRIMARY_LOOKUP_CATALOG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_primary_lookup_catalog_reads() -> usize {
+    PRIMARY_LOOKUP_CATALOG_READS.with(|count| count.replace(0))
+}
+
+fn primary_lookup_catalog(
+    snapshot: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+) -> Result<Option<catalog::CatalogSnapshot<'_>>> {
+    #[cfg(test)]
+    PRIMARY_LOOKUP_CATALOG_READS.with(|count| count.set(count.get() + 1));
+    catalog_if_present(snapshot, tenant, table)
+}
+
 pub(crate) fn lookup_located(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2128,17 +2270,90 @@ pub(crate) fn lookup_located(
     max_items: usize,
     max_bytes: usize,
 ) -> Result<Option<(u64, u64, Option<LocatedBlockRow>)>> {
+    lookup_with_catalog(
+        &mut PrimaryLookup::new(view),
+        tenant,
+        table,
+        index,
+        key,
+        max_items,
+        max_bytes,
+    )
+}
+
+/// Cache one table's immutable catalog within this exact physical snapshot.
+/// Private rows and visible primary index records are still checked per key.
+pub(crate) struct PrimaryLookup<'v, 's> {
+    view: &'v mvcc::ReadView<'s>,
+    catalog: Option<((u64, u64), Option<catalog::CatalogSnapshot<'v>>)>,
+}
+
+impl<'v, 's> PrimaryLookup<'v, 's> {
+    pub(crate) fn new(view: &'v mvcc::ReadView<'s>) -> Self {
+        Self {
+            view,
+            catalog: None,
+        }
+    }
+
+    pub(crate) fn lookup(
+        &mut self,
+        tenant: u64,
+        table: u64,
+        index: u64,
+        key: &[u8],
+        max_items: usize,
+        max_bytes: usize,
+    ) -> Result<Option<(u64, u64)>> {
+        Ok(
+            lookup_with_catalog(self, tenant, table, index, key, max_items, max_bytes)?
+                .map(|(row_id, sequence, _)| (row_id, sequence)),
+        )
+    }
+
+    fn table_catalog(
+        &mut self,
+        tenant: u64,
+        table: u64,
+    ) -> Result<Option<&catalog::CatalogSnapshot<'v>>> {
+        if self
+            .catalog
+            .as_ref()
+            .is_none_or(|(identity, _)| *identity != (tenant, table))
+        {
+            self.catalog = Some((
+                (tenant, table),
+                primary_lookup_catalog(self.view.snapshot(), tenant, table)?,
+            ));
+        }
+        Ok(self
+            .catalog
+            .as_ref()
+            .and_then(|(_, catalog)| catalog.as_ref()))
+    }
+}
+
+fn lookup_with_catalog(
+    lookup: &mut PrimaryLookup<'_, '_>,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    key: &[u8],
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<Option<(u64, u64, Option<LocatedBlockRow>)>> {
+    let view = lookup.view;
     let mut latest =
         lookup_primary_index_only(view, tenant, table, index, key, max_items, max_bytes)?;
     let mut resolved = BTreeMap::new();
     if !key.is_empty()
-        && let Some(cat) = catalog_if_present(view.snapshot(), tenant, table)?
+        && let Some(cat) = lookup.table_catalog(tenant, table)?
         && cat.block_indexed_count != 0
     {
         let indexed = cat.indexed_blocks()?;
         for block in indexed.iter() {
             let Some((offset, row_id, begin_seq)) =
-                binary_search_block_indexed(view, tenant, table, &cat, block, key, max_bytes)?
+                binary_search_block_indexed(view, tenant, table, cat, block, key, max_bytes)?
             else {
                 continue;
             };
@@ -2349,6 +2564,11 @@ fn read_hot_key_with_expansion(
     read_hot_key_observed(view, tenant, table, row, seq, key, budget, expansion, None)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_HOT_PAYLOAD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_hot_key_observed(
     view: &mvcc::ReadView<'_>,
@@ -2392,6 +2612,8 @@ fn read_hot_key_observed(
             }
         })?
         .ok_or_else(|| invalid("missing hot row"))?;
+    #[cfg(test)]
+    TEST_HOT_PAYLOAD_READS.with(|reads| reads.set(reads.get() + 1));
     if let Some(observed) = observed {
         observed.set(observed.get().saturating_add(bytes.len() as u64));
     }
@@ -2624,6 +2846,18 @@ pub(crate) fn visit_hot_rows_with_io(
     } else {
         format::table_prefix(format::KeyKind::RowPosition, tenant, table)
     };
+    let cursor = |prefix: &[u8]| {
+        snapshot
+            .column_borrow_cursor(prefix)
+            .map_err(crate::types::storage)
+    };
+    let mut positions = cursor(&format::table_prefix(
+        format::KeyKind::RowPosition,
+        tenant,
+        table,
+    ))?;
+    let mut heads = cursor(&meta_key(tenant, table, format::TABLE_ROW_HEAD, &[]))?;
+    let mut payloads = cursor(&format::table_prefix(format::KeyKind::Row, tenant, table))?;
     snapshot.column_visit_from_with_io(&prefix, &prefix, io, |key, value| {
         crate::types::check_cancel(cancel)?;
         let suffix = &key[prefix.len()..];
@@ -2654,7 +2888,7 @@ pub(crate) fn visit_hot_rows_with_io(
         };
         let (pos_value, pos_ticket) = if indexed {
             let pos_key = format::row_position_key(tenant, table, id, seq);
-            snapshot.column_with_pinned_with_io(&pos_key, io, |bytes| {
+            positions.read(&pos_key, io, |bytes| {
                 let ticket = budget.reserve(metadata_bound(bytes.len())?)?;
                 Ok((
                     decode::<Position>(bytes).map_err(crate::types::storage)?,
@@ -2670,7 +2904,7 @@ pub(crate) fn visit_hot_rows_with_io(
         };
         let _pos_ticket = pos_ticket;
         let pos = pos_value;
-        snapshot.column_with_pinned_with_io(&head_key(tenant, table, id), io, |bytes| {
+        heads.read(&head_key(tenant, table, id), io, |bytes| {
             let _head_ticket = budget.reserve(metadata_bound(bytes.len())?)?;
             let head: Head = decode(bytes).map_err(crate::types::storage)?;
             if head.begin_seq != seq || head.deleted {
@@ -2682,7 +2916,7 @@ pub(crate) fn visit_hot_rows_with_io(
                 }
                 return Ok(true);
             };
-            snapshot.column_with_pinned_with_io(&hot_key, io, |bytes| {
+            payloads.read(&hot_key, io, |bytes| {
                 if diagnostic {
                     crate::scan_diagnostic::object_read(|c| {
                         c.hot_payload_bytes = c.hot_payload_bytes.saturating_add(bytes.len() as u64)
@@ -2845,8 +3079,40 @@ pub(crate) fn select_hot_candidates_observed(
     max_bytes: usize,
     observed: Option<&std::cell::Cell<u64>>,
 ) -> Result<HotCandidates> {
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    let next = visit_hot_candidate_page(
+        view,
+        tenant,
+        table,
+        after,
+        max_items,
+        max_bytes,
+        observed,
+        |row, size| -> Result<bool> {
+            rows.push((row.row_id, row.begin_seq));
+            bytes += size;
+            Ok(true)
+        },
+    )?;
+    Ok(HotCandidates { rows, bytes, next })
+}
+
+/// Validate and deliver each candidate using the same decoded payload. A cursor
+/// is returned only when there are more candidates and the consumer kept reading.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn visit_hot_candidate_page<E: From<io::Error>>(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    after: Option<&[u8]>,
+    max_items: usize,
+    max_bytes: usize,
+    observed: Option<&std::cell::Cell<u64>>,
+    mut visit: impl FnMut(HotRow, usize) -> std::result::Result<bool, E>,
+) -> std::result::Result<Option<Vec<u8>>, E> {
     if max_items == 0 || max_bytes == 0 {
-        return Err(invalid("invalid hot candidate budget"));
+        return Err(invalid("invalid hot candidate budget").into());
     }
     let indexed = hot_index_enabled(
         view.snapshot()
@@ -2864,10 +3130,9 @@ pub(crate) fn select_hot_candidates_observed(
             start.push(0);
             start
         }
-        Some(_) => return Err(invalid("hot candidate cursor mismatch")),
+        Some(_) => return Err(invalid("hot candidate cursor mismatch").into()),
         None => prefix.clone(),
     };
-    let mut rows = Vec::new();
     let mut bytes = 0usize;
     let mut last = None;
     let mut examined = 0;
@@ -2878,11 +3143,7 @@ pub(crate) fn select_hot_candidates_observed(
             .column_page(&prefix, &start, count)?
             .collect::<Result<_>>()?;
         if page.is_empty() {
-            return Ok(HotCandidates {
-                rows,
-                bytes,
-                next: None,
-            });
+            return Ok(None);
         }
         let page_len = page.len();
         for (key, value) in page {
@@ -2891,17 +3152,17 @@ pub(crate) fn select_hot_candidates_observed(
                 .ok_or_else(|| invalid("invalid candidate key"))?;
             let (id, seq, pos) = if indexed {
                 if suffix.len() != 8 || value.len() != 8 {
-                    return Err(invalid("invalid hot index record"));
+                    return Err(invalid("invalid hot index record").into());
                 }
                 let id = u64::from_be_bytes(suffix.try_into().unwrap());
                 let seq = u64::from_be_bytes((&*value).try_into().unwrap());
                 if seq == 0 || seq > view.read_seq {
-                    return Err(invalid("invalid hot index sequence"));
+                    return Err(invalid("invalid hot index sequence").into());
                 }
                 (id, seq, position(view, tenant, table, id, seq)?)
             } else {
                 if suffix.len() != 16 {
-                    return Err(invalid("invalid row position key"));
+                    return Err(invalid("invalid row position key").into());
                 }
                 let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
                 let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
@@ -2920,19 +3181,17 @@ pub(crate) fn select_hot_candidates_observed(
                         view, tenant, table, id, seq, hot_key, max_bytes, 1, observed,
                     )?;
                     if row.row.is_none() {
-                        return Err(invalid("live head references tombstone"));
+                        return Err(invalid("live head references tombstone").into());
                     }
                     if bytes.checked_add(size).is_none_or(|n| n > max_bytes) {
-                        return Ok(HotCandidates {
-                            rows,
-                            bytes,
-                            next: last,
-                        });
+                        return Ok(last);
                     }
                     bytes += size;
-                    rows.push((id, seq));
+                    if !visit(row, size)? {
+                        return Ok(None);
+                    }
                 } else if indexed {
-                    return Err(invalid("hot index points to sealed version"));
+                    return Err(invalid("hot index points to sealed version").into());
                 }
             }
             start = key.to_vec();
@@ -2940,18 +3199,10 @@ pub(crate) fn select_hot_candidates_observed(
             last = Some(key.to_vec());
         }
         if page_len < count {
-            return Ok(HotCandidates {
-                rows,
-                bytes,
-                next: None,
-            });
+            return Ok(None);
         }
     }
-    Ok(HotCandidates {
-        rows,
-        bytes,
-        next: last,
-    })
+    Ok(last)
 }
 
 /// Prepare outside the writer lease and publish only if exclusive admission is

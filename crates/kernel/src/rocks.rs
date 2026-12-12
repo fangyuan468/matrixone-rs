@@ -22,6 +22,8 @@ mod column_space;
 pub(crate) use column_space::column_copy_trace;
 #[cfg(test)]
 pub(crate) use column_space::column_hot_key_trace;
+#[cfg(test)]
+pub(crate) use column_space::take_column_borrow_cursor_count;
 pub(crate) mod columns;
 pub(crate) mod generation;
 pub(crate) mod history;
@@ -1231,10 +1233,50 @@ pub(crate) struct WriteTransaction {
     replay_charge: RefCell<Option<sql_writes::Charge>>,
     lease: WriterLease,
 }
+
+#[derive(Clone, Copy)]
+enum SqlColumnOrigin {
+    Existing(u64),
+    Insert,
+    RemovedInsert,
+}
+
+impl SqlColumnOrigin {
+    fn expected(self) -> Option<u64> {
+        match self {
+            Self::Existing(seq) => Some(seq),
+            Self::Insert | Self::RemovedInsert => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SqlColumnVersion {
+    id: u64,
+    sequence: u64,
+    origin: SqlColumnOrigin,
+}
+
+pub(crate) struct SqlColumnRowPlan(Vec<SqlColumnVersion>);
+
+impl SqlColumnRowPlan {
+    pub(crate) fn has_mutations(&self) -> bool {
+        self.0
+            .iter()
+            .any(|row| !matches!(row.origin, SqlColumnOrigin::RemovedInsert))
+    }
+}
+
 struct SqlColumnPending {
     writes: crate::column_buffer::PrivateWrites,
     owner: Arc<Inner>,
     bounds: Vec<ColumnFragmentBounds>,
+    append_prefix: SqlColumnAppendPrefix,
+}
+enum SqlColumnAppendPrefix {
+    Appending(u64),
+    // Earlier sequences have distinct, fresh IDs. Rollback cannot reuse them.
+    OverridesFrom(u64),
 }
 struct ColumnFragmentBounds {
     min_key: Box<[u8]>,
@@ -1245,7 +1287,9 @@ struct ColumnFragmentBounds {
 #[cfg(test)]
 thread_local! {
     static SQL_COLUMN_SPILL_ROWS: Cell<usize> = const { Cell::new(4) };
+    static SQL_COLUMN_FRAGMENT_SYNCS: Cell<usize> = const { Cell::new(0) };
     static SQL_COLUMN_MERGE_READS: Cell<usize> = const { Cell::new(0) };
+    static SQL_COLUMN_MERGE_BYTES: Cell<usize> = const { Cell::new(256 * 1024 * 1024) };
     static RESTORE_NATIVE_LIMIT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 impl Drop for SqlColumnPending {
@@ -1406,9 +1450,18 @@ impl WriteTransaction {
         SQL_COLUMN_SPILL_ROWS.with(|limit| limit.set(rows));
     }
     #[cfg(test)]
+    pub(crate) fn set_sql_merge_bytes_for_test(bytes: usize) -> usize {
+        SQL_COLUMN_MERGE_BYTES.with(|limit| limit.replace(bytes))
+    }
+    #[cfg(test)]
     pub(crate) fn take_sql_merge_reads_for_test() -> usize {
         SQL_COLUMN_MERGE_READS.with(|count| count.replace(0))
     }
+    #[cfg(test)]
+    pub(crate) fn take_sql_fragment_syncs_for_test() -> usize {
+        SQL_COLUMN_FRAGMENT_SYNCS.with(|count| count.replace(0))
+    }
+
     #[cfg(test)]
     pub(crate) fn sql_private_fragment_count_for_test(&self) -> usize {
         self.column_pending
@@ -1476,6 +1529,7 @@ impl WriteTransaction {
                 )?,
                 owner: self.lease.0.clone(),
                 bounds: Vec::new(),
+                append_prefix: SqlColumnAppendPrefix::Appending(0),
             });
         }
         let pending = pending.as_mut().unwrap();
@@ -1493,9 +1547,20 @@ impl WriteTransaction {
             sort_key: key.into_boxed_slice(),
             value: value.map(Vec::into_boxed_slice),
         };
+        let appended = matches!(pending.append_prefix, SqlColumnAppendPrefix::Appending(previous)
+            if row.row_id > previous && row.expected.is_none() && mutation.value.is_some());
         loop {
             match pending.writes.push_with_expected(mutation, row.expected) {
-                Ok(_) => break,
+                Ok(sequence) => {
+                    if matches!(pending.append_prefix, SqlColumnAppendPrefix::Appending(_)) {
+                        pending.append_prefix = if appended {
+                            SqlColumnAppendPrefix::Appending(row.row_id)
+                        } else {
+                            SqlColumnAppendPrefix::OverridesFrom(sequence)
+                        };
+                    }
+                    break;
+                }
                 Err((BufferError::Full, returned)) if pending.writes.buffer.len() != 0 => {
                     self.flush_column_pending(pending)?;
                     mutation = returned;
@@ -1534,6 +1599,8 @@ impl WriteTransaction {
             writes.owner = *self.column_reserve_ids(2, 1)?.start();
         }
         writes.stage_in(self)?;
+        #[cfg(test)]
+        SQL_COLUMN_FRAGMENT_SYNCS.with(|count| count.set(count.get() + 1));
         pending.bounds.push(ColumnFragmentBounds {
             min_key,
             max_key,
@@ -1700,86 +1767,226 @@ impl WriteTransaction {
         ))
     }
 
-    /// Merge per-fragment row-id runs, then revisit each fragment once to emit
-    /// only its latest visible version. The compact version index has a hard
-    /// memory limit independent of the size of the staged row payloads.
-    pub(crate) fn for_each_column_row(
+    #[cfg(test)]
+    pub(crate) fn column_appends_only(&self) -> bool {
+        self.column_pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|pending| {
+                !pending.writes.pending
+                    && matches!(pending.append_prefix, SqlColumnAppendPrefix::Appending(_))
+            })
+    }
+
+    pub(crate) fn column_has_committed_origin(
         &self,
-        mut visit: impl FnMut(u64, u64, u64, ColumnRowMutation) -> Result<()>,
-    ) -> Result<()> {
-        use std::{cmp::Reverse, collections::BinaryHeap, mem::size_of};
-        #[derive(Clone, Copy)]
-        struct Version {
-            id: u64,
-            sequence: u64,
-            expected: Option<u64>,
+        tenant: u64,
+        table: u64,
+        cancel: &AtomicBool,
+    ) -> crate::types::Result<bool> {
+        use crate::types::{check_cancel, storage};
+        let pending = self.column_pending.borrow();
+        let Some(pending) = pending.as_ref() else {
+            return Ok(false);
+        };
+        let writes = &pending.writes;
+        if writes.pending {
+            return Err(storage(
+                "fragment commit outcome must be resolved before read",
+            ));
         }
-        const MERGE_BYTES: usize = 256 * 1024 * 1024;
+        let SqlColumnAppendPrefix::OverridesFrom(from) = pending.append_prefix else {
+            return Ok(false);
+        };
+        let mut scope = [0; 16];
+        scope[..8].copy_from_slice(&tenant.to_be_bytes());
+        scope[8..].copy_from_slice(&table.to_be_bytes());
+        let contains = |rows: &[crate::column_buffer::StagedRow]| {
+            rows.iter().any(|row| {
+                row.sequence >= from
+                    && row.expected.is_some()
+                    && row.mutation.sort_key.starts_with(&scope)
+            })
+        };
+        for reference in &writes.fragments {
+            if reference.end_sequence <= from {
+                continue;
+            }
+            check_cancel(cancel)?;
+            let rows = self
+                .column_read_private(reference, writes.fragment_bytes)
+                .map_err(storage)?;
+            if contains(&rows) {
+                return Ok(true);
+            }
+        }
+        Ok(contains(&writes.buffer.rows))
+    }
+
+    pub(crate) fn scan_private_column_rows(
+        &self,
+        cancel: &AtomicBool,
+        mut visit: impl FnMut(u64, u64, ColumnRowMutation) -> crate::types::Result<bool>,
+    ) -> crate::types::Result<()> {
         let pending = self.column_pending.borrow();
         let Some(pending) = pending.as_ref() else {
             return Ok(());
         };
+        let check =
+            || crate::types::check_cancel(cancel).map_err(|e| io::Error::other(ScanIoError(e)));
+        let writes = &pending.writes;
+        let prefix_end = match pending.append_prefix {
+            SqlColumnAppendPrefix::Appending(_) => u64::MAX,
+            SqlColumnAppendPrefix::OverridesFrom(sequence) => sequence,
+        };
+        if writes.pending {
+            return Err(crate::types::storage(
+                "fragment commit outcome must be resolved before read",
+            ));
+        }
+        let tail = if prefix_end != u64::MAX {
+            self.merge_sql_column_versions(pending, prefix_end, check)
+                .map_err(scan_read_error)?
+        } else {
+            Vec::new()
+        };
+        let mut emit = |staged: crate::column_buffer::StagedRow| {
+            check()?;
+            let sequence = staged.sequence;
+            match tail.binary_search_by_key(&staged.mutation.row_id, |version| version.id) {
+                Ok(at) if sequence < prefix_end => {
+                    if staged.expected != tail[at].origin.expected() {
+                        return Err(io::Error::other("inconsistent original row version"));
+                    }
+                    // The suffix owns this fresh row's latest version.
+                    return Ok(true);
+                }
+                Ok(at) if tail[at].sequence != sequence => return Ok(true),
+                Err(_) if sequence >= prefix_end => {
+                    return Err(io::Error::other("missing private row version"));
+                }
+                _ => {}
+            }
+            let (tenant, table, _, row) = Self::decode_column_row(staged)?;
+            visit(tenant, table, row).map_err(|e| io::Error::other(ScanIoError(e)))
+        };
+        for reference in &writes.fragments {
+            check().map_err(scan_read_error)?;
+            for row in self
+                .column_read_private(reference, writes.fragment_bytes)
+                .map_err(scan_read_error)?
+            {
+                if !emit(row).map_err(scan_read_error)? {
+                    return Ok(());
+                }
+            }
+        }
+        for row in &writes.buffer.rows {
+            if !emit(row.clone()).map_err(scan_read_error)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Merge per-fragment row-id runs within a hard budget independent of payload sizes.
+    pub(crate) fn plan_sql_column_rows(&self) -> Result<SqlColumnRowPlan> {
+        let pending = self.column_pending.borrow();
+        let Some(pending) = pending.as_ref() else {
+            return Ok(SqlColumnRowPlan(Vec::new()));
+        };
+        self.merge_sql_column_versions(pending, 0, || Ok(()))
+            .map(SqlColumnRowPlan)
+    }
+
+    fn merge_sql_column_versions(
+        &self,
+        pending: &SqlColumnPending,
+        from: u64,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<Vec<SqlColumnVersion>> {
+        use std::{cmp::Reverse, collections::BinaryHeap, mem::size_of};
+        #[cfg(not(test))]
+        let merge_bytes = 256 * 1024 * 1024;
+        #[cfg(test)]
+        let merge_bytes = SQL_COLUMN_MERGE_BYTES.with(Cell::get);
         let writes = &pending.writes;
         if writes.pending {
             return Err(io::Error::other(
                 "fragment commit outcome must be resolved before read",
             ));
         }
-        let run_count = writes.fragments.len() + 1;
+        let budget = |message| io::Error::other(crate::types::GenerationBudgetExceeded(message));
+        let fragments = writes
+            .fragments
+            .iter()
+            .filter(|fragment| fragment.end_sequence > from);
+        let run_count = fragments.clone().count() + 1;
         let overhead = run_count
-            .checked_mul(size_of::<Vec<Version>>() + size_of::<Reverse<(u64, u64, usize, usize)>>())
-            .ok_or_else(|| io::Error::other("write set merge budget overflow"))?;
-        if overhead > MERGE_BYTES {
-            return Err(io::Error::other("write set merge budget exceeded"));
+            .checked_mul(
+                size_of::<Vec<SqlColumnVersion>>() + size_of::<Reverse<(u64, u64, usize, usize)>>(),
+            )
+            .ok_or_else(|| budget("write set merge budget overflow"))?;
+        if overhead > merge_bytes {
+            return Err(budget("write set merge budget exceeded"));
         }
-        let mut runs: Vec<Vec<Version>> = Vec::new();
+        let mut runs: Vec<Vec<SqlColumnVersion>> = Vec::new();
         runs.try_reserve_exact(run_count)
-            .map_err(|_| io::Error::other("write set merge allocation failed"))?;
+            .map_err(|_| budget("write set merge allocation failed"))?;
         let mut count = 0usize;
         let mut add_run = |rows: &[crate::column_buffer::StagedRow]| -> Result<()> {
+            check()?;
+            let suffix = rows.iter().filter(|row| row.sequence >= from);
+            let len = suffix.clone().count();
             count = count
-                .checked_add(rows.len())
-                .ok_or_else(|| io::Error::other("write set merge budget overflow"))?;
+                .checked_add(len)
+                .ok_or_else(|| budget("write set merge budget overflow"))?;
             // One copy in the runs and at most one in the final index.
             let bytes = count
-                .checked_mul(2 * size_of::<Version>())
+                .checked_mul(2 * size_of::<SqlColumnVersion>())
                 .and_then(|n| n.checked_add(overhead))
-                .ok_or_else(|| io::Error::other("write set merge budget overflow"))?;
-            if bytes > MERGE_BYTES {
-                return Err(io::Error::other("write set merge budget exceeded"));
+                .ok_or_else(|| budget("write set merge budget overflow"))?;
+            if bytes > merge_bytes {
+                return Err(budget("write set merge budget exceeded"));
             }
             let mut run = Vec::new();
-            run.try_reserve_exact(rows.len())
-                .map_err(|_| io::Error::other("write set merge allocation failed"))?;
-            run.extend(rows.iter().map(|r| Version {
+            run.try_reserve_exact(len)
+                .map_err(|_| budget("write set merge allocation failed"))?;
+            run.extend(suffix.map(|r| SqlColumnVersion {
                 id: r.mutation.row_id,
                 sequence: r.sequence,
-                expected: r.expected,
+                origin: match (r.expected, &r.mutation.value) {
+                    (Some(seq), _) => SqlColumnOrigin::Existing(seq),
+                    (None, Some(_)) => SqlColumnOrigin::Insert,
+                    (None, None) => SqlColumnOrigin::RemovedInsert,
+                },
             }));
             run.sort_unstable_by_key(|v| (v.id, v.sequence));
             runs.push(run);
             Ok(())
         };
-        for reference in &writes.fragments {
+        for reference in fragments {
+            check()?;
             add_run(&self.column_read_private(reference, writes.fragment_bytes)?)?;
         }
         add_run(&writes.buffer.rows)?;
         let mut heap = BinaryHeap::new();
         heap.try_reserve_exact(run_count)
-            .map_err(|_| io::Error::other("write set merge allocation failed"))?;
+            .map_err(|_| budget("write set merge allocation failed"))?;
         for (i, run) in runs.iter().enumerate() {
             if let Some(v) = run.first() {
                 heap.push(Reverse((v.id, v.sequence, i, 0usize)));
             }
         }
-        let mut latest: Vec<Version> = Vec::new();
+        let mut latest: Vec<SqlColumnVersion> = Vec::new();
         latest
             .try_reserve_exact(count)
-            .map_err(|_| io::Error::other("write set merge allocation failed"))?;
+            .map_err(|_| budget("write set merge allocation failed"))?;
         while let Some(Reverse((_, _, i, j))) = heap.pop() {
+            check()?;
             let v = runs[i][j];
             if let Some(last) = latest.last_mut().filter(|last| last.id == v.id) {
-                if last.expected != v.expected {
+                if last.origin.expected() != v.origin.expected() {
                     return Err(io::Error::other("inconsistent original row version"));
                 }
                 *last = v;
@@ -1790,8 +1997,28 @@ impl WriteTransaction {
                 heap.push(Reverse((next.id, next.sequence, i, j + 1)));
             }
         }
-        drop(runs);
-        drop(heap);
+        Ok(latest)
+    }
+
+    pub(crate) fn for_each_column_row(
+        &self,
+        visit: impl FnMut(u64, u64, u64, ColumnRowMutation) -> Result<()>,
+    ) -> Result<()> {
+        self.visit_sql_column_rows(&self.plan_sql_column_rows()?, visit)
+    }
+
+    /// The plan belongs to this transaction's unchanged staged rows.
+    pub(crate) fn visit_sql_column_rows(
+        &self,
+        plan: &SqlColumnRowPlan,
+        mut visit: impl FnMut(u64, u64, u64, ColumnRowMutation) -> Result<()>,
+    ) -> Result<()> {
+        let pending = self.column_pending.borrow();
+        let Some(pending) = pending.as_ref() else {
+            return Ok(());
+        };
+        let writes = &pending.writes;
+        let latest = &plan.0;
         let mut emit = |staged: crate::column_buffer::StagedRow| -> Result<()> {
             let Ok(i) = latest.binary_search_by_key(&staged.mutation.row_id, |v| v.id) else {
                 return Err(io::Error::other("missing private row version"));

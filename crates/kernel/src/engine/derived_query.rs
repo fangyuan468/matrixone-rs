@@ -139,30 +139,12 @@ pub(super) fn independent_source(
     view: &View<'_>,
     context: EvalContext<'_>,
 ) -> Option<IndependentSource> {
-    let SetExpr::Select(select_body) = query.body.as_ref() else {
-        return None;
-    };
-    let mut query_shape = query.clone();
-    *query_shape.body = SetExpr::Select(Box::new(crate::sql::empty_select()));
-    if query_shape != crate::sql::bare_query(SetExpr::Select(Box::new(crate::sql::empty_select())))
+    let (select_body, series) = independent_series(query)?;
+    if !select_body
+        .projection
+        .iter()
+        .all(|item| matches!(item, SelectItem::Wildcard(options) if *options == Default::default()))
     {
-        return None;
-    }
-    let mut shape = (**select_body).clone();
-    shape.select_token = crate::sql::empty_select().select_token;
-    shape.from.clear();
-    shape.projection.clear();
-    if shape != crate::sql::empty_select()
-        || select_body.from.len() != 1
-        || select_body.projection.is_empty()
-        || !select_body.projection.iter().all(
-            |item| matches!(item, SelectItem::Wildcard(options) if *options == Default::default()),
-        )
-    {
-        return None;
-    }
-    let series = crate::series::source(&select_body.from[0]).ok()??;
-    if !series.independent_integer_arguments() {
         return None;
     }
     let (source, input) = series.plan(context, false).ok()?;
@@ -178,6 +160,31 @@ pub(super) fn independent_source(
         input,
         output,
     })
+}
+
+pub(super) fn independent_series(
+    query: &Query,
+) -> Option<(&sqlparser::ast::Select, crate::series::Source<'_>)> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let mut shape = query.clone();
+    *shape.body = SetExpr::Select(Box::new(crate::sql::empty_select()));
+    if shape != crate::sql::bare_query(SetExpr::Select(Box::new(crate::sql::empty_select()))) {
+        return None;
+    }
+    let mut shape = (**select).clone();
+    shape.select_token = crate::sql::empty_select().select_token;
+    shape.from.clear();
+    shape.projection.clear();
+    if shape != crate::sql::empty_select() || select.from.len() != 1 || select.projection.is_empty()
+    {
+        return None;
+    }
+    let series = crate::series::source(&select.from[0]).ok()??;
+    series
+        .independent_integer_arguments()
+        .then_some((select, series))
 }
 
 fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> {

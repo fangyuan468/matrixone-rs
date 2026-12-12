@@ -162,6 +162,24 @@ pub(crate) struct SqlWriteState {
     bindings: BTreeMap<(u64, String), Entry<RelationBinding>>,
     undo: Vec<Undo>,
 }
+impl SqlWriteState {
+    pub(crate) fn kv(&self) -> impl Iterator<Item = (&[u8], Option<&ChargedBytes>)> {
+        self.kv
+            .iter()
+            .map(|(key, entry)| (key.as_ref(), entry.value.as_deref()))
+    }
+
+    pub(crate) fn columns(&self) -> impl ExactSizeIterator<Item = (&ColumnKey, &ColumnDelta)> {
+        self.columns.iter().map(|(key, entry)| (key, &entry.value))
+    }
+
+    pub(crate) fn bindings(&self) -> impl Iterator<Item = (u64, &str, &RelationBinding)> {
+        self.bindings
+            .iter()
+            .map(|((tenant, name), entry)| (*tenant, name.as_str(), &entry.value))
+    }
+}
+
 pub(crate) struct SqlWrites {
     state: Mutex<SqlWriteState>,
     budget: Arc<TxnBudget>,
@@ -413,6 +431,10 @@ impl SqlWrites {
             charge,
         ))
     }
+
+    pub(crate) fn read_state(&self) -> std::sync::MutexGuard<'_, SqlWriteState> {
+        self.state.lock().unwrap()
+    }
 }
 
 #[cfg(test)]
@@ -440,6 +462,32 @@ mod tests {
         drop(kv);
         drop(charge);
         assert_eq!(instance.used(BudgetKind::Workspace), before);
+        drop(writes);
+        assert_eq!(instance.used(BudgetKind::Workspace), 0);
+    }
+    #[test]
+    fn borrowed_state_reads_writes_at_full_workspace_budget() {
+        let instance = Arc::new(InstanceBudget::with_limit(2048));
+        let writes = SqlWrites::for_instance(instance.clone());
+        let payload = writes.payload(b"value").unwrap();
+        writes
+            .put_kv(b"key".as_slice().into(), Some(payload))
+            .unwrap();
+        let other = TxnBudget::new(instance.clone(), LIMIT);
+        let blocker = other
+            .reserve(
+                BudgetKind::Workspace,
+                2048 - instance.used(BudgetKind::Workspace),
+            )
+            .unwrap();
+        {
+            let state = writes.read_state();
+            let (key, value) = state.kv().next().unwrap();
+            assert_eq!(key, b"key");
+            assert_eq!(value.unwrap().bytes(), b"value");
+            assert_eq!(instance.used(BudgetKind::Workspace), 2048);
+        }
+        drop(blocker);
         drop(writes);
         assert_eq!(instance.used(BudgetKind::Workspace), 0);
     }

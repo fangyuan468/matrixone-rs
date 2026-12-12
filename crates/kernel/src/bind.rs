@@ -291,49 +291,53 @@ fn metric_args(
         .map(|e| validate_expr_with(e, schema, validation))
         .collect::<Result<Vec<_>>>()?;
     if kinds.iter().any(Kind::is_number) {
-        let labels = values
-            .iter()
-            .zip(&kinds)
-            .map(|(expr, kind)| {
-                if matches!(expr, Expr::Value(Value::Null)) {
-                    "ANY"
-                } else {
-                    match kind {
-                        Kind::Bool => "BOOL",
-                        Kind::Int => "BIGINT",
-                        Kind::Uint64 => "BIGINT UNSIGNED",
-                        Kind::Int32 | Kind::Int24 => "INT",
-                        Kind::Uint32 | Kind::Uint24 => "INT UNSIGNED",
-                        Kind::Int8 => "TINYINT",
-                        Kind::Uint8 => "TINYINT UNSIGNED",
-                        Kind::Int16 => "SMALLINT",
-                        Kind::Uint16 => "SMALLINT UNSIGNED",
-                        Kind::Float => "DOUBLE",
-                        Kind::Float32 => "FLOAT",
-                        Kind::Decimal(..) => "DECIMAL",
-                        Kind::Date => "DATE",
-                        Kind::DateTime(_) => "DATETIME",
-                        Kind::Timestamp(_) => "TIMESTAMP",
-                        Kind::Time(_) => "TIME",
-                        Kind::Json => "JSON",
-                        Kind::Vector(_) => "VECF32",
-                        Kind::Vector64(_) => "VECF64",
-                        Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
-                        Kind::Binary | Kind::FixedBinary(_) => "BINARY",
-                        Kind::Varbinary(_) => "VARBINARY",
-                        Kind::Blob => "BLOB",
-                    }
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        return Err(Error::new(
-            20203,
-            "HY000",
-            format!("invalid argument function {name}, bad value [{labels}]"),
-        ));
+        return Err(function_argument_error(name, values, &kinds));
     }
     Ok(())
+}
+
+fn function_argument_error(name: &str, values: &[&Expr], kinds: &[Kind]) -> Error {
+    let labels = values
+        .iter()
+        .zip(kinds)
+        .map(|(expr, kind)| {
+            if matches!(expr, Expr::Value(Value::Null)) {
+                "ANY"
+            } else {
+                match kind {
+                    Kind::Bool => "BOOL",
+                    Kind::Int => "BIGINT",
+                    Kind::Uint64 => "BIGINT UNSIGNED",
+                    Kind::Int32 | Kind::Int24 => "INT",
+                    Kind::Uint32 | Kind::Uint24 => "INT UNSIGNED",
+                    Kind::Int8 => "TINYINT",
+                    Kind::Uint8 => "TINYINT UNSIGNED",
+                    Kind::Int16 => "SMALLINT",
+                    Kind::Uint16 => "SMALLINT UNSIGNED",
+                    Kind::Float => "DOUBLE",
+                    Kind::Float32 => "FLOAT",
+                    Kind::Decimal(..) => "DECIMAL",
+                    Kind::Date => "DATE",
+                    Kind::DateTime(_) => "DATETIME",
+                    Kind::Timestamp(_) => "TIMESTAMP",
+                    Kind::Time(_) => "TIME",
+                    Kind::Json => "JSON",
+                    Kind::Vector(_) => "VECF32",
+                    Kind::Vector64(_) => "VECF64",
+                    Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
+                    Kind::Binary | Kind::FixedBinary(_) => "BINARY",
+                    Kind::Varbinary(_) => "VARBINARY",
+                    Kind::Blob => "BLOB",
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Error::new(
+        20203,
+        "HY000",
+        format!("invalid argument function {name}, bad value [{labels}]"),
+    )
 }
 
 pub(crate) fn row_values(expr: &Expr) -> &[Expr] {
@@ -1638,6 +1642,18 @@ fn validate_expr_uncached(
                     &values,
                     |value| validate_expr_with(value, schema, validation),
                 );
+            }
+            if function_name == "sleep" {
+                let kinds = values
+                    .iter()
+                    .map(|value| validate_expr_with(value, schema, validation))
+                    .collect::<Result<Vec<_>>>()?;
+                if kinds.len() != 1
+                    || !(kinds[0].is_number() || kinds[0].is_text() || kinds[0] == Kind::Bool)
+                {
+                    return Err(function_argument_error("sleep", &values, &kinds));
+                }
+                return Ok(Kind::Uint8);
             }
             let conditional_json = matches!(
                 function_name.as_str(),

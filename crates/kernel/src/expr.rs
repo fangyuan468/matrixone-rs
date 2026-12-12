@@ -5,6 +5,59 @@ use crate::types::*;
 use sqlparser::ast::*;
 use std::{any::Any, cell::RefCell, cmp::Ordering, rc::Rc};
 
+pub(crate) fn contains_sleep(ast: &impl Visit) -> bool {
+    use std::ops::ControlFlow;
+
+    struct Sleep;
+    impl Visitor for Sleep {
+        type Break = ();
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            match expr {
+                Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("sleep") => {
+                    ControlFlow::Break(())
+                }
+                _ => ControlFlow::Continue(()),
+            }
+        }
+    }
+    ast.visit(&mut Sleep).is_break()
+}
+
+fn sleep(value: Cell, context: EvalContext<'_>) -> Result<Cell> {
+    use std::time::{Duration, Instant};
+
+    let invalid = |message| {
+        Error::new(
+            20203,
+            "HY000",
+            format!("invalid argument sleep, bad value {message}"),
+        )
+    };
+    let value = match value {
+        Cell::Null => return Err(invalid("input contains null")),
+        text @ Cell::Text(_) => crate::numeric_cast::cast(text, &Kind::Uint64)?,
+        number => number,
+    };
+    let Cell::Float(seconds) = crate::numeric_cast::cast(value, &Kind::Float)? else {
+        unreachable!("numeric cast of a SLEEP argument returns a float");
+    };
+    if seconds < 0.0 {
+        return Err(invalid("input contains negative"));
+    }
+    let duration =
+        Duration::try_from_secs_f64(seconds).map_err(|_| invalid("input duration out of range"))?;
+    let start = Instant::now();
+    loop {
+        check_cancel(context.cancel)?;
+        let remaining = duration.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Ok(Cell::Int(0));
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
 pub(crate) fn truth(value: Cell) -> Result<Option<bool>> {
     match value {
         Cell::Null => Ok(None),
@@ -3479,6 +3532,10 @@ fn eval_uncached(
                 );
             }
             match function_name.as_str() {
+                "sleep" => {
+                    crate::bind::validate_expr_in(expr, schema, context)?;
+                    sleep(recurse(values[0])?, context)
+                }
                 "in_range" if values.len() == 4 => {
                     crate::bind::validate_expr_in(expr, schema, context)?;
                     let constants = if let Some(prepared) = context
@@ -3977,7 +4034,9 @@ pub(crate) fn primary_key_prefix(
                 let Expr::Identifier(name) = crate::bind::unparenthesized(column) else {
                     continue;
                 };
-                if crate::schema::name_eq(&name.value, &schema.fields[primary].name) {
+                if crate::schema::name_eq(&name.value, &schema.fields[primary].name)
+                    && !contains_sleep(expression)
+                {
                     value = eval(expression, None, &[], context).ok().and_then(|value| {
                         crate::schema::coerce(value, &schema.fields[primary]).ok()
                     });

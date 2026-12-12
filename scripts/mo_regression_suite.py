@@ -9,9 +9,32 @@ import re
 import shutil
 
 from mo_regression import (DEFAULT_ISOLATION, ROOT, assess, case_files, case_name, case_result_digest,
-                           first_mismatches, isolation_argument, local_run_options, run)
+                           comment_only_files, first_mismatches, isolation_argument, local_run_options,
+                           parse_report, run, session_fixture_password)
 
 COUNT_KEYS = ("total", "success", "failed", "ignored", "abnormal")
+
+# The pinned MO bootstraps root and dump as system administrators. Each
+# disposable domain here declares exactly one of those identities explicitly.
+SYSTEM_SESSION_FIXTURES = {
+    "ddl": "dump",
+    "git4data": "root",
+    "join": "dump",
+    "optimistic": "dump",
+    "pessimistic_transaction": "dump",
+    "security": "dump",
+    "tenant": "root",
+}
+
+
+def domain_options(args, *, case_root, binary, scope, label):
+    options = local_run_options(args, binary=binary, scope=scope, label=label)
+    if fixture := SYSTEM_SESSION_FIXTURES.get(scope):
+        session_fixture_password(case_root / scope, fixture, domain=True)
+        options.fixture_user = fixture
+        options.fixture_password_from_session = True
+        options.domain_session_fixture = True
+    return options
 
 
 def validate_run_report(report, options, case_root, paths, binary_hash):
@@ -21,6 +44,10 @@ def validate_run_report(report, options, case_root, paths, binary_hash):
             or report.get("case_result_sha256") != case_result_digest(case_root, paths)
             or not report.get("metadata_compared")):
         raise ValueError("report scope, binary, isolation or case/result inputs differ")
+    if (getattr(options, "domain_session_fixture", False)
+            and (report.get("fixture_user") != options.fixture_user
+                 or report.get("fixture_password_source") != "case-session")):
+        raise ValueError("report fixture differs from the planned system session")
     names = [case_name(entry["file"]) for entry in report["files"]]
     expected = [str(path.relative_to(case_root)) for path in paths]
     if len(set(names)) != len(names) or not set(names) <= set(expected):
@@ -30,15 +57,27 @@ def validate_run_report(report, options, case_root, paths, binary_hash):
     entries = report["files"] + ([report["summary"]] if report.get("summary") is not None else [])
     if any(type(entry.get(key)) is not int or entry[key] < 0 for entry in entries for key in COUNT_KEYS):
         raise ValueError("invalid report counts")
-    if report["status"] == "passed":
+    claimed_empty = report.get("no_statement_files", [])
+    if report["status"] == "passed" or claimed_empty:
         entries = [{**(report["summary"] or {}), "file": "SUMMARY"}, *report["files"]]
+        errors = any(report.get(key) for key in ("error", "file_infrastructure_errors",
+                     "global_infrastructure_errors", "infrastructure_errors", "result_parser_diagnostics"))
+        log, comment_only = "", ()
+        if claimed_empty:
+            evidence = ROOT / "target/mo-regression" / options.label
+            raw_report = (evidence / "report.txt").read_text()
+            if not raw_report.endswith("\n") or parse_report(raw_report) != entries:
+                raise ValueError("zero-statement classification requires a complete tester report")
+            log = (evidence / "tester.log").read_text()
+            comment_only = comment_only_files(case_root, paths)
         checked = assess(entries, expected, report["timed_out"], report["tester_exit_code"],
-                         report.get("upstream_skipped_files", []))
-        if (checked["status"] != "passed" or report.get("unreported_files")
-                or report.get("unexecuted_files") or report.get("error")
-                or report.get("file_infrastructure_errors") or report.get("global_infrastructure_errors")
-                or report.get("infrastructure_errors") or report.get("result_parser_diagnostics")):
-            raise ValueError("passed report lacks a complete, successful comparison")
+                         report.get("upstream_skipped_files", []), tester_log=log, comment_only=comment_only)
+        if (checked["status"] != report["status"] or checked["no_statement_files"] != claimed_empty
+                or checked["unreported_files"] != report.get("unreported_files", [])
+                or checked["unexecuted_files"] != report.get("unexecuted_files", []) or errors):
+            if report["status"] == "passed":
+                raise ValueError("passed report lacks a complete, successful comparison")
+            raise ValueError("report lacks complete zero-statement evidence")
 
 
 def inventory(case_root):
@@ -67,6 +106,8 @@ def file_outcomes(cases, records):
                 status = "passed"
             elif entry["ignored"] or name in record.get("upstream_skipped_files", []):
                 status = "upstream_ignored"
+            elif name in record.get("no_statement_files", []):
+                status = "no_statements"
             else:
                 status = "unexecuted"
             outcomes[name].update(status=status, counts={k: entry[k] for k in
@@ -81,6 +122,8 @@ def file_outcomes(cases, records):
             if name in outcomes:
                 outcomes[name].update(evidence=record["evidence"],
                                       reason=record.get("error", "no official file report"))
+                if name in record.get("completed_before_timeout", {}):
+                    outcomes[name]["completed_before_timeout"] = record["completed_before_timeout"][name]
     return list(outcomes.values())
 
 
@@ -102,8 +145,8 @@ def suite(args):
 
     def domain(index, scope):
         label = f"{args.label}-{index:03d}"
-        options = local_run_options(args, binary=binary, scope=scope, label=label)
         try:
+            options = domain_options(args, case_root=case_root, binary=binary, scope=scope, label=label)
             paths = case_files(case_root, scope)
             rc = run(options)
             result = json.loads((ROOT / "target/mo-regression" / label / "summary.json").read_text())
@@ -144,7 +187,7 @@ def suite(args):
     if not counts["success"] + counts["failed"]:
         errors.append("no SQL comparisons reported")
     status = ("passed" if not errors and all(r["status"] == "passed" for r in records)
-              and all(f["status"] in {"passed", "upstream_ignored"} for f in outcomes)
+              and all(f["status"] in {"passed", "upstream_ignored", "no_statements"} for f in outcomes)
               else "failed")
     summary = {"status": status, "validation_errors": errors,
                "isolation": "fresh engine and official tester per top-level domain; not cross-domain validation",
@@ -155,7 +198,8 @@ def suite(args):
                "missing_results": missing_results,
                "orphan_results": orphan_results,
                "file_status_counts": {status: sum(f["status"] == status for f in outcomes)
-                                      for status in ["passed", "failed", "upstream_ignored", "abnormal", "unexecuted"]},
+                                      for status in ["passed", "failed", "upstream_ignored", "no_statements",
+                                                     "abnormal", "unexecuted"]},
                "infrastructure_blocked_files": sum(f["infrastructure_blocked"] for f in outcomes),
                "summary": counts,
                "blocked_domains": [r["scope"] for r in records if r["status"] == "blocked"],

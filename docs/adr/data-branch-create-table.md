@@ -36,7 +36,13 @@
 
 在已有同一事务视图的有界最终状态差分上，对双方均有不同变化的主键按默认 FAIL、SKIP 保留目标、ACCEPT 应用源端变化处理；其余键继续处理，所有 delta 仍先计算后由现有写 owner 在同一事务提交。冲突信息使用表名、行操作和主键值，复用存储键类型的值格式；不将内部编码暴露给 SQL。快照时点不同、更新后还原和重复写入等历史事件仍无法由最终状态判定，维持拒绝或限制说明，不能声称完整 MO 事件冲突兼容。
 
-DIFF 的 COLUMNS、OUTPUT COUNT、SUMMARY 和 LIMIT 使用同一次行比较的结果，SUMMARY 按来源侧而非表名计数；投影保留所选列顺序并去重，排序使用完整主键。LIMIT 当前排序后截断，固定 MO 在流式收集时截断后排序，子集选择与零值行为仍有差异。非管理员逐表权限尚未接入，继续拒绝。未支持的文件输出仍显式拒绝。按固定 MO `pkg/frontend/data_branch_hashdiff.go::hashDiffIfHasLCA`、`checkConflictAndAppendToBat` 及 `data_branch_output.go::satisfyDiffOutputOpt`、`resolveProjectedIdxes`（Apache-2.0）核对；无新增持久格式或事务 owner。
+DIFF 的 COLUMNS、OUTPUT COUNT、SUMMARY 和 LIMIT 使用同一次行比较的结果，SUMMARY 按来源侧而非表名计数；投影保留所选列顺序并去重，排序使用完整主键。LIMIT 当前排序后截断，固定 MO 在流式收集时截断后排序，子集选择与零值行为仍有差异。历史输入保留管理员门槛；普通现态输入按下节检查两侧表权限。未支持的文件输出仍显式拒绝。按固定 MO `pkg/frontend/data_branch_hashdiff.go::hashDiffIfHasLCA`、`checkConflictAndAppendToBat` 及 `data_branch_output.go::satisfyDiffOutputOpt`、`resolveProjectedIdxes`（Apache-2.0）核对；无新增持久格式或事务 owner。
+
+## 普通现态表的只读 DIFF
+
+固定 MO `pkg/frontend/data_branch_privilege.go:205–224,460–505` 检查两侧表的 SELECT 权限。普通 DIFF 在同一个租户读视图内解析可选库名、校验两侧可见性和角色授权、扫描并比较行；普通输出的标签使用短表名，SUMMARY 使用显式限定名以区分跨库同名表。列存服务中已开始的事务拒绝 DIFF；`autocommit=0` 时第一条 DIFF 按普通读取规则打开事务，后续 DIFF 要等提交或回滚。旧行存路径保留现有事务快照行为。
+
+列存扫描复用存储层读接口，两侧物化共用扫描字节预算，并保留取消检查。历史绑定继续沿用已有身份、授权及读边界；临时表、订阅、系统库、列存 CREATE/MERGE 和输出文件仍在本批范围之外。公开比较仍以最终状态为准。固定 MO `data_branch_output.go:582–617` 直接构造协议字段，合成文字列为 VARCHAR，表字段用现有类型转换，宽度和字符集为零，数值保留 unsigned 标志。Rust 通过现有 JSON 结果列传可选的直接输出元数据样式，Go 执行字段映射；普通 SQL 列和单元格编码保持原样。旧网关忽略可选字段且仍能编码相同的行值，继续返回此前的元数据。持久格式、提交和写入路径保持原样。
 
 ## 各分叉点的有界状态比较（实现中）
 

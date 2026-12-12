@@ -173,6 +173,14 @@ fn for_each_column_hot_observed(
     result
 }
 
+struct HotScanError(Error);
+
+impl From<std::io::Error> for HotScanError {
+    fn from(value: std::io::Error) -> Self {
+        Self(storage(value))
+    }
+}
+
 fn for_each_column_hot_pages(
     view: &column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -187,61 +195,39 @@ fn for_each_column_hot_pages(
     let mut read_rows = 0usize;
     loop {
         check_cancel(cancel)?;
-        let page = match observed {
-            Some((candidate, _)) => column_layout::select_hot_candidates_observed(
-                view,
-                tenant,
-                table,
-                cursor.as_deref(),
-                1024,
-                budget,
-                Some(candidate),
-            ),
-            None => column_layout::select_hot_candidates(
-                view,
-                tenant,
-                table,
-                cursor.as_deref(),
-                1024,
-                budget,
-            ),
-        }
-        .map_err(storage)?;
-        for (id, seq) in page.rows {
-            check_cancel(cancel)?;
-            #[cfg(test)]
-            {
-                if TEST_HOT_FAIL_ONCE
-                    .with(|limit| limit.get().is_some_and(|limit| read_rows >= limit))
+        let next = column_layout::visit_hot_candidate_page(
+            view,
+            tenant,
+            table,
+            cursor.as_deref(),
+            1024,
+            budget,
+            observed.map(|(candidate, _)| candidate),
+            |hot, encoded_bytes| {
+                check_cancel(cancel).map_err(HotScanError)?;
+                #[cfg(test)]
                 {
-                    TEST_HOT_FAIL_ONCE.with(|limit| limit.set(None));
-                    return Err(storage("injected one-shot hot row read failure"));
+                    if TEST_HOT_FAIL_ONCE
+                        .with(|limit| limit.get().is_some_and(|limit| read_rows >= limit))
+                    {
+                        TEST_HOT_FAIL_ONCE.with(|limit| limit.set(None));
+                        return Err(HotScanError(storage(
+                            "injected one-shot hot row read failure",
+                        )));
+                    }
+                    if TEST_HOT_FAIL_AFTER.with(|limit| read_rows >= limit.get()) {
+                        return Err(HotScanError(storage("injected hot row read failure")));
+                    }
+                    read_rows += 1;
                 }
-                if TEST_HOT_FAIL_AFTER.with(|limit| read_rows >= limit.get()) {
-                    return Err(storage("injected hot row read failure"));
-                }
-                read_rows += 1;
-            }
-            let (hot, encoded_bytes) = match observed {
-                Some((_, delivery)) => column_layout::hot_row_with_bytes_observed(
-                    view,
-                    tenant,
-                    table,
-                    id,
-                    seq,
-                    Some(delivery),
-                ),
-                None => column_layout::hot_row_with_bytes(view, tenant, table, id, seq),
-            }
-            .map_err(storage)?;
-            let row = hot
-                .row
-                .ok_or_else(|| storage("live hot row is a tombstone"))?;
-            if !emit(Some((id, seq, row, encoded_bytes)))? {
-                return Ok(());
-            }
-        }
-        match page.next {
+                let row = hot
+                    .row
+                    .ok_or_else(|| HotScanError(storage("live hot row is a tombstone")))?;
+                emit(Some((hot.row_id, hot.begin_seq, row, encoded_bytes))).map_err(HotScanError)
+            },
+        )
+        .map_err(|HotScanError(error)| error)?;
+        match next {
             None => return Ok(()),
             Some(next) if cursor.as_ref() != Some(&next) => {
                 if !emit(None)? {
@@ -893,7 +879,10 @@ enum ColumnPending<'a> {
 }
 
 impl ColumnPending<'_> {
-    fn has_committed_origins(&self, tenant: u64, table: u64) -> Result<bool> {
+    fn has_committed_origins(&self, tenant: u64, table: u64, cancel: &AtomicBool) -> Result<bool> {
+        if let Self::Native(tx) = self {
+            return tx.column_has_committed_origin(tenant, table, cancel);
+        }
         let mut found = false;
         self.for_each(tenant, table, |row| {
             found |= row.expected.is_some();
@@ -906,11 +895,25 @@ impl ColumnPending<'_> {
         &self,
         tenant: u64,
         table: u64,
-        mut emit: impl FnMut(PendingRow) -> Result<()>,
+        cancel: &AtomicBool,
+        mut emit: impl FnMut(PendingRow) -> Result<bool>,
     ) -> Result<()> {
+        if let Self::Native(tx) = self {
+            return tx.scan_private_column_rows(cancel, |t, relation, row| {
+                if t != tenant || relation != table || row.expected.is_some() || row.row.is_none() {
+                    return Ok(true);
+                }
+                emit(PendingRow {
+                    id: Some(row.row_id),
+                    expected: None,
+                    row: row.row,
+                })
+            });
+        }
+        let mut keep = true;
         self.for_each(tenant, table, |row| {
-            if row.row.is_some() && (matches!(self, Self::Sql(_)) || row.expected.is_none()) {
-                emit(row)?;
+            if keep && row.row.is_some() {
+                keep = emit(row)?;
             }
             Ok(())
         })
@@ -1001,50 +1004,27 @@ impl ColumnPending<'_> {
         table: u64,
         mut emit: impl FnMut(PendingRow) -> Result<()>,
     ) -> Result<()> {
-        match self {
-            Self::Native(tx) => {
-                let mut failure = None;
-                let result = tx.for_each_column_row(|t, relation, _, row| {
-                    if t == tenant
-                        && relation == table
-                        && failure.is_none()
-                        && let Err(error) = emit(PendingRow {
-                            id: Some(row.row_id),
-                            expected: row.expected,
-                            row: row.row,
-                        })
-                    {
-                        failure = Some(error);
-                        return Err(std::io::Error::other("column scan visitor failed"));
-                    }
-                    Ok(())
-                });
-                if let Some(error) = failure {
-                    return Err(error);
-                }
-                result.map_err(storage)
+        let Self::Sql(writes) = self else {
+            return Ok(());
+        };
+        let (_, columns, _, _charge) = writes.snapshot_state().map_err(storage)?;
+        for (key, delta) in columns {
+            if key.tenant != tenant || key.table != table {
+                continue;
             }
-            Self::Sql(writes) => {
-                let (_, columns, _, _charge) = writes.snapshot_state().map_err(storage)?;
-                for (key, delta) in columns {
-                    if key.tenant != tenant || key.table != table {
-                        continue;
-                    }
-                    let row = match delta.current {
-                        Some(crate::rocks::sql_writes::ColumnValue::Insert(value)) => {
-                            Some(serde_json::from_slice(value.bytes()).map_err(storage)?)
-                        }
-                        _ => None,
-                    };
-                    emit(PendingRow {
-                        id: None,
-                        expected: delta.origin.map(|o| o.begin_seq),
-                        row,
-                    })?;
+            let row = match delta.current {
+                Some(crate::rocks::sql_writes::ColumnValue::Insert(value)) => {
+                    Some(serde_json::from_slice(value.bytes()).map_err(storage)?)
                 }
-                Ok(())
-            }
+                _ => None,
+            };
+            emit(PendingRow {
+                id: None,
+                expected: delta.origin.map(|o| o.begin_seq),
+                row,
+            })?;
         }
+        Ok(())
     }
 }
 
@@ -1568,33 +1548,16 @@ impl View<'_> {
                         }
                     }
                 } else {
-                    let mut stopped = false;
-                    let mut failure = None;
-                    let result = tx.for_each_column_row(|t, relation, _, row| {
-                        if stopped || t != tenant || relation != table {
-                            return Ok(());
+                    tx.scan_private_column_rows(cancel, |t, relation, row| {
+                        if t != tenant || relation != table {
+                            return Ok(true);
                         }
                         if row.expected.is_some() {
-                            failure = Some(storage("private new table has committed row identity"));
-                            return Err(std::io::Error::other("invalid private row"));
+                            return Err(storage("private new table has committed row identity"));
                         }
-                        if let Some(value) = row.row {
-                            match visit(Some(row.row_id), value) {
-                                Ok(keep) => stopped = !keep,
-                                Err(error) => {
-                                    failure = Some(error);
-                                    return Err(std::io::Error::other(
-                                        "column scan visitor failed",
-                                    ));
-                                }
-                            }
-                        }
-                        Ok(())
-                    });
-                    if let Some(error) = failure {
-                        return Err(error);
-                    }
-                    result.map_err(storage)?;
+                        row.row
+                            .map_or(Ok(true), |value| visit(Some(row.row_id), value))
+                    })?;
                 }
             }
             return Ok(());
@@ -1658,7 +1621,7 @@ impl View<'_> {
         if (!prune.is_empty() || prefix.is_some())
             && let Some(pending) = &pending
         {
-            private_base_rows = pending.has_committed_origins(tenant, table)?;
+            private_base_rows = pending.has_committed_origins(tenant, table, cancel)?;
         }
         let mut stopped = false;
         let trace = column_engine_read::scan_rows(
@@ -1814,14 +1777,9 @@ impl View<'_> {
             hot?;
         }
         if !stopped && let Some(pending) = &pending {
-            pending.for_each_insert(tenant, table, |private| {
-                if stopped {
-                    return Ok(());
-                }
-                if let Some(row) = private.row {
-                    stopped = !visit(private.id, row)?;
-                }
-                Ok(())
+            pending.for_each_insert(tenant, table, cancel, |private| match private.row {
+                Some(row) => visit(private.id, row),
+                None => Ok(true),
             })?;
         }
         Ok(())
@@ -4039,6 +3997,21 @@ impl View<'_> {
         names.sort();
         Ok(names)
     }
+    pub(crate) fn contains_database(&self, name: &str) -> Result<bool> {
+        if self.tenant() == 0 && name.starts_with('\x01') {
+            return Ok(false);
+        }
+        fn contains(table: &impl ReadableTable<&'static str, u8>, key: &str) -> Result<bool> {
+            Ok(table.get(key).map_err(storage)?.is_some())
+        }
+        let key = self.key(name);
+        let found = match self {
+            Self::Read(tx, _, _) => contains(&tx.open_table(DATABASES).map_err(storage)?, &key)?,
+            Self::Write(tx, _, _) => contains(&tx.open_table(DATABASES).map_err(storage)?, &key)?,
+        };
+        Ok(found || self.virtual_system_database(name)?)
+    }
+
     pub(crate) fn database_exists(&self, name: &str) -> Result<()> {
         if self.databases()?.iter().any(|s| s == name) {
             Ok(())

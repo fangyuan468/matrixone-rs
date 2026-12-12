@@ -608,3 +608,159 @@ fn leading_comments_preserve_account_ddl_dispatch_and_binding() {
             .is_err()
     );
 }
+
+#[test]
+fn set_user_variable_scalar_subquery_uses_session_view() {
+    let fixture = Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot);
+    let mut writer = fixture.session();
+    let mut reader = fixture.session();
+    for statement in [
+        "CREATE TABLE t(id INT PRIMARY KEY, note VARCHAR(20))",
+        "INSERT INTO t VALUES(1,'red'),(2,'blue')",
+        "SET @id=1, @v=CONCAT('color:', (SELECT note FROM t WHERE id=@id))",
+        "SET @empty=(SELECT note FROM t WHERE id=-1)",
+        "SET @literal=(SELECT 'it''s literal' FROM dual)",
+    ] {
+        sql(&mut writer, statement);
+    }
+    assert_eq!(
+        sql(&mut writer, "SELECT @literal").rows,
+        vec![vec![Cell::Text("it's literal".into())]]
+    );
+    let color = vec![vec![Cell::Text("color:red".into()), Cell::Null]];
+    assert_eq!(sql(&mut writer, "SELECT @v, @empty").rows, color);
+    assert_eq!(
+        writer
+            .execute("SET @v=(SELECT note FROM t)", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+    assert_eq!(sql(&mut writer, "SELECT @v, @empty").rows, color);
+
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "UPDATE t SET note='green' WHERE id=1");
+    assert!(sql(&mut writer, "SET @v=(SELECT note FROM t WHERE id=1)").in_transaction);
+    sql(&mut reader, "SET @v=(SELECT note FROM t WHERE id=1)");
+    assert_eq!(
+        sql(&mut writer, "SELECT @v").rows,
+        vec![vec![Cell::Text("green".into())]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT @v").rows,
+        vec![vec![Cell::Text("red".into())]]
+    );
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(
+        sql(&mut writer, "SELECT note FROM t WHERE id=1").rows,
+        vec![vec![Cell::Text("red".into())]]
+    );
+}
+
+#[test]
+fn set_user_variable_scalar_subquery_rechecks_read_privilege() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = fixture.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.t(id INT PRIMARY KEY, note VARCHAR(20))",
+        "INSERT INTO d.t VALUES(1,'allowed')",
+        "CREATE ROLE reader",
+        "CREATE USER reader_user IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "reader_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "SET @v='before'");
+    let lookup = "SET @v=(SELECT note FROM d.t WHERE id=1)";
+    let denied = reader.execute(lookup, &[], false).unwrap_err();
+    assert_eq!((denied.code, denied.state), (20101, "HY000"));
+    assert_eq!(
+        denied.message,
+        "internal error: do not have privilege to execute the statement"
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT @v").rows,
+        vec![vec![Cell::Text("before".into())]]
+    );
+
+    sql(&mut admin, "GRANT SELECT ON TABLE d.t TO reader");
+    sql(&mut reader, lookup);
+    assert_eq!(
+        sql(&mut reader, "SELECT @v").rows,
+        vec![vec![Cell::Text("allowed".into())]]
+    );
+    sql(&mut admin, "REVOKE SELECT ON TABLE d.t FROM reader");
+    let revoked = reader.execute(lookup, &[], false).unwrap_err();
+    assert_eq!(revoked.code, denied.code);
+    assert_eq!(
+        sql(&mut reader, "SELECT @v").rows,
+        vec![vec![Cell::Text("allowed".into())]]
+    );
+}
+
+#[test]
+fn set_system_variable_scalar_subqueries_use_existing_conversion() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "SET SESSION wait_timeout=(SELECT 80 FROM dual)",
+    );
+    sql(&mut session, "SET SESSION interactive_timeout=(SELECT 90)");
+    sql(
+        &mut session,
+        "SET SESSION sql_mode=(SELECT 'STRICT_TRANS_TABLES')",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT @@session.wait_timeout, @@session.interactive_timeout, @@session.sql_mode"
+        )
+        .rows,
+        vec![vec![
+            Cell::Int(80),
+            Cell::Int(90),
+            Cell::Text("STRICT_TRANS_TABLES".into())
+        ]]
+    );
+    assert!(
+        session
+            .execute("SET SESSION wait_timeout=(SELECT 0)", &[], false)
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT @@session.wait_timeout").rows,
+        vec![vec![Cell::Int(80)]]
+    );
+}
+
+#[test]
+fn set_user_variable_subquery_shares_nested_read_guards() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t (id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO t VALUES (1)");
+    sql(&mut session, "SET @v='previous'");
+    let query = "(SELECT id FROM t FOR UPDATE)";
+    let select = session
+        .execute(&format!("SELECT {query}"), &[], false)
+        .unwrap_err();
+    let assignment = session
+        .execute(&format!("SET @v={query}"), &[], false)
+        .unwrap_err();
+    assert_eq!(
+        (assignment.code, assignment.state, assignment.message),
+        (select.code, select.state, select.message)
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT @v").rows,
+        vec![vec![Cell::Text("previous".into())]]
+    );
+}

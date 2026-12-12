@@ -41,6 +41,7 @@ type Column struct {
 	Dimension uint32  `json:"dimension,omitempty"`
 	Length    *uint32 `json:"length,omitempty"`
 	Scale     *uint32 `json:"scale,omitempty"`
+	Metadata  string  `json:"metadata,omitempty"`
 }
 type Cell struct {
 	Type  string          `json:"type"`
@@ -419,6 +420,24 @@ func (s *Session) UseDatabase(name string) (Reply, error) {
 	}
 	return reply, err
 }
+func (s *Session) HasCurrentDatabase() (bool, error) {
+	var selected *bool
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.closed {
+		return false, errors.New("session is closed")
+	}
+	if err := call(map[string]any{"op": "has_current_database", "handle": s.handle}, &selected); err != nil {
+		return false, err
+	}
+	if selected == nil {
+		return false, errors.New("invalid database selection from native kernel")
+	}
+	return *selected, nil
+}
+
 func (s *Session) execute(ctx context.Context, sql string, args []any, prepare bool) (Reply, error) {
 	var result Reply
 	if !utf8.ValidString(sql) {

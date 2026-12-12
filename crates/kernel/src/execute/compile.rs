@@ -5476,6 +5476,10 @@ pub(super) fn compile_select(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<PhysicalPlan>> {
+    // The physical compiler folds expressions before fetching rows.
+    if crate::expr::contains_sleep(query) || crate::aggregate::contains_statistics(query) {
+        return Ok(None);
+    }
     let mut shared = SharedCompile {
         derived_counts: Vec::new(),
         spools: Vec::new(),

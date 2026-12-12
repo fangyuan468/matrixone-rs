@@ -16,6 +16,8 @@
 
 离线入口 `scripts/w4_sf1.py --fixture-manifest <fixture.json> --reduce-records <records.json> --evidence <new-dir> --gate p1` 读取数组记录：每项提供 `query`（q6/q9/q15）、实际 `route`、`query_id`、`raw`（`path`、`sha256`），Q15 另提供 `declaration`（`scope:ordinal`），可附 `round`、`arm`。路径相对 records 文件，原始字节经 SHA 校验后归约，输出三张 TSV 和包含完整观察、原始引用及缺口的 gate.json；该离线入口始终返回非零，不放行 P1。P1 live 的独立诊断轮调度 Q9/Q15 事件并等待终态，留原始日志及归约表；该入口尚待 Linux 实服验收，单次诊断不能代替正式配对轮。双冷块扫描、真实 Q9 allocator 和 Q15 重试账本也尚无证据。
 
+legacy 热页的 `candidate_bytes` 记录候选载荷读取，`delivery_bytes` 记录为访问下游行而额外读取的载荷。布局直接交付已读取的值后，后者为零；成功路径的 `hot_bytes` 与实读载荷按一次计量。旧日志中二者可同时非零，归约仍按录制时的实际读取口径处理。
+
 ## Q6 计数归约
 
 只对完整终态、成功的单一路由及同一 query/scan/attempt 归约。legacy 的 `prepare`、`projection_prepare` 和 `hot` 属于同一语句，但 hot 使用自己的 scan ID；只有单路由严格冷态才可按 query ID 与成功的冷 attempt 关联。vector 的 storage、coordinator 和 sum_worker 使用相同 scan、`attempt=1`，没有以 SUM worker 冒充扫描 worker。
