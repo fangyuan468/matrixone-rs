@@ -1,0 +1,12 @@
+candidate set-role ok
+candidate set-remap ok
+candidate tagged-role ok
+candidate tagged-remap ok
+candidate tagged-attribute error 1064 42000
+candidate current-role ok reader
+candidate before-table-grant denied 20101 HY000
+candidate after-table-grant ok 42
+candidate after-role-revoke denied 20101 HY000
+candidate reconnect-after-revoke denied 20101 HY000
+candidate public-role ok public
+candidate public-table denied 20101 HY000

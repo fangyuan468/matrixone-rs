@@ -1,0 +1,8 @@
+candidate existing 0 1
+candidate granted-role 0 1
+candidate unknown-member 1 ERROR 20101 (HY000): internal error: there is no user missing_member
+candidate unknown-member-role 1 ERROR 20101 (HY000): internal error: there is no user missing_member
+candidate unknown-role 1 ERROR 20101 (HY000): internal error: there is no role absent_role
+candidate unknown-tenant 1 ERROR 20101 (HY000): internal error: there is no tenant <unknown-account>
+candidate wrong-password 1 ERROR 1045 (28000): Access denied for user '<tenant>#member'@'<address>' (using password: YES)
+candidate bare-unknown 1 ERROR 20101 (HY000): internal error: there is no user missing_member

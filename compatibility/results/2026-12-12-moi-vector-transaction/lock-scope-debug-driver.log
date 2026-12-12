@@ -1,0 +1,23 @@
+linux/arm64 debug f0aae67552d33ec0efb20f35f89cb3fa9d0b010b548e93caee03eb3e604dde73
+debug plain-primary-audit finished_while_held=true observed_ms=26 release_to_completion_ms=18 independent_rows=1 model_rows=0
+debug generated-primary-audit finished_while_held=true observed_ms=28 release_to_completion_ms=2 independent_rows=1 model_rows=0
+debug specified-primary-audit finished_while_held=true observed_ms=39 release_to_completion_ms=3 independent_rows=1 model_rows=0
+debug model-explicit-audit finished_while_held=true observed_ms=35 release_to_completion_ms=2 independent_rows=1 model_rows=0
+debug read-only finished_while_held=true observed_ms=7 release_to_completion_ms=3 independent_rows=1 model_rows=0
+debug plain-primary finished_while_held=true observed_ms=22 release_to_completion_ms=2 independent_rows=1 model_rows=0
+debug model-generated finished_while_held=true observed_ms=41 release_to_completion_ms=1 independent_rows=1 model_rows=0
+debug model-explicit finished_while_held=true observed_ms=42 release_to_completion_ms=12 independent_rows=1 model_rows=0
+debug model-generated-audit finished_while_held=true observed_ms=44 release_to_completion_ms=2 independent_rows=1 model_rows=0
+debug model-generated-commit finished_while_held=true observed_ms=13 release_to_completion_ms=56 independent_rows=1 model_rows=1
+debug small_single finished_while_held=true observed_ms=46 release_to_completion_ms=2 committed_rows=1
+debug small_composite finished_while_held=true observed_ms=16 release_to_completion_ms=2 committed_rows=1
+debug iam_resource_ownership finished_while_held=true observed_ms=34 release_to_completion_ms=2 committed_rows=1
+debug composite-same-commit finished_while_held=false errno=1062
+debug composite-same-rollback finished_while_held=false errno=0
+debug composite-different-key finished_while_held=false errno=0
+debug generated-unique-commit finished_while_held=false errno=1062
+debug generated-unique-rollback finished_while_held=false errno=0
+debug generated-different-key finished_while_held=false errno=0
+debug database-same-commit finished_while_held=false errno=1007
+debug database-same-rollback finished_while_held=false errno=0
+debug database-different finished_while_held=false errno=0

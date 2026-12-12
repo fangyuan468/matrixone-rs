@@ -1,0 +1,92 @@
+product_hash=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+database=reference
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+keycloak_discovery=200
+uc_ready=200
+moi_ready_http=200 elapsed_ms=1972
+endpoint uc_login http 200 code OK
+oidc_callback_http 302
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+workspace_effective_role_valid True
+hot_ms auth_me n 20 samples 8.382,8.497,8.439,8.672,9.050,8.750,10.233,9.432,9.535,9.421,8.446,12.278,9.375,9.163,9.057,9.671,10.061,9.206,8.840,9.163
+hot_ms list_workspaces n 20 samples 8.572,8.991,9.207,9.227,8.837,8.781,9.813,11.903,9.221,8.632,9.935,10.840,11.662,9.188,9.970,10.141,10.286,10.265,11.350,9.776
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 201 code OK
+endpoint create_entry http 201 code OK
+endpoint list_entries http 200 code OK
+endpoint deploy_workflow http 200 code OK
+endpoint read_workflow http 200 code OK
+endpoint run_workflow http 200 code OK
+endpoint read_execution http 200 code OK
+endpoint read_execution http 200 code OK
+workflow_terminal completed
+business_failures none
+stage_error_signature create_semantic_model n 1 reason - source invocation.go:120 objects -
+stage_error_signature deploy_workflow n 2 reason - source invocation.go:120 objects -
+stage_error_signature read_execution n 2 reason - source invocation.go:120 objects -
+stage_error_signature run_workflow n 1 reason - source request_log.go:78 objects -
+database_reconnected=1
+endpoint uc_login http 200 code OK
+oidc_callback_http 302
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+product_restarted=1
+endpoint uc_login http 200 code OK
+oidc_callback_http 302
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+database=candidate
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+keycloak_discovery=200
+uc_ready=200
+moi_ready_http=200 elapsed_ms=6897
+endpoint uc_login http 200 code OK
+oidc_callback_http 302
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+workspace_effective_role_valid True
+hot_ms auth_me n 20 samples 39.416,41.745,40.335,39.882,39.932,38.943,38.827,40.921,42.670,40.286,43.362,39.381,41.289,39.055,47.730,40.206,39.902,44.639,43.087,41.791
+hot_ms list_workspaces n 20 samples 13.676,12.697,13.376,13.522,13.161,14.053,13.066,14.130,15.750,15.032,14.707,14.315,14.602,13.952,16.315,14.565,13.432,14.565,18.748,13.843
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 500 code ErrServer
+business_failures knowledge:RuntimeError,workflow:ReadTimeout
+db_error startup 1235 0A000 sql_verb -
+db_error create_workspace 1049 42000 sql_verb -
+db_error create_semantic_model 1449 HY000 sql_verb -
+db_error create_semantic_model 1449 HY000 sql_verb -
+stage_error_signature create_semantic_model n 1 reason - source invocation.go:120 objects -
+stage_error_signature create_semantic_model n 1 reason - source request_log.go:78 objects -
+stage_error_signature create_semantic_model n 2 reason does not exist source invocation.go:120 objects -
+stage_error_signature deploy_workflow n 44 reason - source invocation.go:120 objects -
+stage_error_signature deploy_workflow n 3 reason - source leased_reconciler.go:135 objects -
+stage_error_signature deploy_workflow n 3 reason - source leased_reconciler.go:292 objects -
+stage_error_signature deploy_workflow n 1 reason - source runtime.go:3218 objects -
+stage_error_signature deploy_workflow n 1 reason deadline exceeded source invocation.go:120 objects -
+stage_error_signature deploy_workflow n 1 reason deadline exceeded source runtime.go:2819 objects -
+stage_error_signature deploy_workflow n 2 reason deadline exceeded source service.go:336 objects -
+database_reconnected=1
+endpoint uc_login http 200 code OK
+business_error ConnectionError
+product_restarted=1
+endpoint uc_login http 200 code OK
+business_error ReadTimeout
+CLEANUP_OK stage=paired_vector_dao status=1 live_moi_health=200

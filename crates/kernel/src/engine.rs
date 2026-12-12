@@ -1873,6 +1873,20 @@ impl Session {
     }
 
     pub fn execute(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
+        self.execute_statement(sql, params, prepare, sql)
+    }
+
+    pub fn execute_prepared(&mut self, sql: &str, params: &[Cell]) -> Result<Reply> {
+        self.execute_statement(sql, params, false, "")
+    }
+
+    fn execute_statement(
+        &mut self,
+        sql: &str,
+        params: &[Cell],
+        prepare: bool,
+        catalog_source: &str,
+    ) -> Result<Reply> {
         if self.engine.stopped.load(Ordering::Acquire) {
             return Err(storage(
                 "engine stopped; reopen and reconcile after storage failure",
@@ -1905,7 +1919,12 @@ impl Session {
                 });
             };
             let save_decision = query_result::SaveDecision::new(&normalized);
-            let mut reply = self.execute_inner(&normalized, params, prepare, &save_decision)?;
+            let statement = crate::sql::without_source_tag(&normalized);
+            if statement.len() != normalized.len() && sql.len() > crate::types::MAX_SQL_REQUEST {
+                return Err(Error::resource("SQL exceeds 4 MiB"));
+            }
+            let mut reply =
+                self.execute_inner(statement, params, prepare, &save_decision, catalog_source)?;
             if !prepare {
                 if !reply.columns.is_empty() && matches!(normalized, std::borrow::Cow::Owned(_)) {
                     self.reject_executable_comment_result_save(&save_decision)?;
@@ -1969,6 +1988,7 @@ impl Session {
         params: &[Cell],
         prepare: bool,
         save_decision: &query_result::SaveDecision<'_>,
+        catalog_source: &str,
     ) -> Result<Reply> {
         check_cancel(&self.cancel)?;
         self.refresh_read_committed_snapshot()?;
@@ -1989,7 +2009,7 @@ impl Session {
         if let Some(reply) = pitr_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
-        if let Some(reply) = publication_sql::execute(self, sql, params, prepare)? {
+        if let Some(reply) = publication_sql::execute(self, sql, params, prepare, catalog_source)? {
             return Ok(reply);
         }
         let pitr_show = pitr_sql::is_show(sql);
@@ -2039,6 +2059,9 @@ impl Session {
         } else {
             (crate::sql::compile(sql, params, prepare)?, None)
         };
+        if !prepare && let crate::sql::Command::CreateDatabase(_, _, source) = &mut command {
+            *source = Some(crate::sql::database_source(catalog_source)?);
+        }
         if let crate::sql::Command::Load(load) = &mut command
             && let crate::load::LoadSource::Text(source) = &mut load.source
             && source.local
@@ -2127,7 +2150,7 @@ impl Session {
         }
         if !prepare
             && self.transaction.is_none()
-            && let crate::sql::Command::CreateDatabase(name, false) = &command
+            && let crate::sql::Command::CreateDatabase(name, false, _) = &command
         {
             // A committed duplicate needs no write admission. A missing name
             // still goes through authorization and a catalog recheck under the writer.
@@ -2321,8 +2344,12 @@ impl Session {
             if !prepare && !temporary && self.engine.column_candidate && self.transaction.is_some()
             {
                 let object = match &command {
-                    crate::sql::Command::CreateIndex(object, ..)
-                    | crate::sql::Command::DropIndex(object, ..)
+                    crate::sql::Command::CreateIndex(object, _, _, _, options)
+                        if options.algorithm != "ivfflat" =>
+                    {
+                        Some(object)
+                    }
+                    crate::sql::Command::DropIndex(object, ..)
                     | crate::sql::Command::Alter(object, ..) => Some(object),
                     _ => None,
                 };

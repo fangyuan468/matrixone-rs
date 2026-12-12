@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS iam_resource_ownership (
+    workspace_id VARCHAR(64) NOT NULL,
+    resource_type VARCHAR(64) NOT NULL,
+    resource_id VARCHAR(255) NOT NULL,
+    owner_role_id VARCHAR(64) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    ownership_version BIGINT NOT NULL,
+    created_by_principal_type VARCHAR(32) NOT NULL,
+    created_by_principal_id VARCHAR(64) NOT NULL,
+    created_by_role_id VARCHAR(64) NOT NULL,
+    updated_by_principal_type VARCHAR(32) NOT NULL,
+    updated_by_principal_id VARCHAR(64) NOT NULL,
+    updated_by_role_id VARCHAR(64) NOT NULL,
+    request_id VARCHAR(128) NOT NULL,
+    repair_state VARCHAR(32) NOT NULL DEFAULT '',
+    audit_event_id VARCHAR(128) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (workspace_id, resource_type, resource_id),
+    INDEX idx_iam_resource_ownership_owner (workspace_id, owner_role_id, resource_type, status),
+    INDEX idx_iam_resource_ownership_repair (workspace_id, repair_state, updated_at)
+)

@@ -1,0 +1,13 @@
+final-targeted.log test engine::column_txn_tests::column_sql_transaction_create_vector_index_and_publish ... ok
+final-targeted.log test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 952 filtered out; finished in 1.98s
+final-targeted.log test v1_layout_reader_refuses_ivfflat_v2 ... ignored, requires MORS_IVFFLAT_V1_BINARY with an absolute path to a verified v1-layout reader
+final-targeted.log test v68_reader_refuses_ivfflat_format ... ignored, requires MORS_OLD_BINARY with an absolute path to a verified v68 reader
+final-targeted.log test result: ok. 16 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 8.57s
+make-check.log Ran 114 tests in 24.089s
+make-check.log make: *** [Makefile:25: check] Error 101
+Linux make check first attempt: kernel lib test compiler terminated by SIGKILL, Docker memory.events oom_kill=1. Retry with one build job and bundled LLD.
+Vector-only retry passed clippy and bridge restore-crash-test check. Superseded at cargo test when the authentication change was ready.
+Authentication candidate: Linux gateway TestRoleLoginAndLiveRevocation and TestAuthenticationAndIdleShutdown passed.
+4:--- PASS: TestRoleLoginAndLiveRevocation (1.14s)
+12:--- PASS: TestAuthenticationAndIdleShutdown (0.14s)
+19:ok  	github.com/fangyuan468/matrixone-rs/internal/gateway	1.317s

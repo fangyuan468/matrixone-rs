@@ -1,0 +1,43 @@
+probe	fixed	arm64_a4de82fd	equal
+vecf32-codec-valid	ok 0000c03f000010c0	error 1235 0A000	False
+vecf32-codec-dims	ok 2	error 1235 0A000	False
+vecf32-codec-roundtrip	ok AADAPwAAEMA=	error 1235 0A000	False
+vecf32-codec-null	ok 1	error 1235 0A000	False
+vecf32-abs	ok [1.5, 2.25]	ok [1.5, 2.25]	True
+vecf32-norm	ok 2.7041635513305664	ok 2.7041635513305664	True
+vecf32-equal	ok 1	ok 1	True
+vecf32-less	ok 1	ok 1	True
+vecf32-null-add	ok 1	ok 1	True
+vecf32-wrong-size	error 20301 HY000	error 20301 HY000	True
+vecf32-add	ok [2, -0.25]	ok [2, -0.25]	True
+vecf32-subtract	ok [1, -4.25]	ok [1, -4.25]	True
+vecf32-multiply	ok [0.75, -4.5]	ok [0.75, -4.5]	True
+vecf32-divide	ok [3, -1.125]	ok [3, -1.125]	True
+vecf32-scalar-left	ok [3, -4.5]	ok [3, -4.5]	True
+vecf32-scalar-right	ok [3, -4.5]	ok [3, -4.5]	True
+vecf32-table	ok	ok	True
+vecf32-rows	ok	ok	True
+vecf32-aggregate	error 20102 HY000	error 1235 0A000	False
+vecf32-aggregate-config	error 20102 HY000	error 1064 HY000	False
+vecf32-aggregate-empty	error 20102 HY000	error 1235 0A000	False
+vecf64-codec-valid	ok 000000000000f83f00000000000002c0	error 1235 0A000	False
+vecf64-codec-dims	ok 2	error 1235 0A000	False
+vecf64-codec-roundtrip	ok AAAAAAAA+D8AAAAAAAACwA==	error 1235 0A000	False
+vecf64-codec-null	ok 1	error 1235 0A000	False
+vecf64-abs	ok [1.5, 2.25]	ok [1.5, 2.25]	True
+vecf64-norm	ok 2.704163456597992	ok 2.704163456597992	True
+vecf64-equal	ok 1	ok 1	True
+vecf64-less	ok 1	ok 1	True
+vecf64-null-add	ok 1	ok 1	True
+vecf64-wrong-size	error 20301 HY000	error 20301 HY000	True
+vecf64-add	ok [2, -0.25]	ok [2, -0.25]	True
+vecf64-subtract	ok [1, -4.25]	ok [1, -4.25]	True
+vecf64-multiply	ok [0.75, -4.5]	ok [0.75, -4.5]	True
+vecf64-divide	ok [3, -1.125]	ok [3, -1.125]	True
+vecf64-scalar-left	ok [3, -4.5]	ok [3, -4.5]	True
+vecf64-scalar-right	ok [3, -4.5]	ok [3, -4.5]	True
+vecf64-table	ok	ok	True
+vecf64-rows	ok	ok	True
+vecf64-aggregate	error 20102 HY000	error 1235 0A000	False
+vecf64-aggregate-config	error 20102 HY000	error 1064 HY000	False
+vecf64-aggregate-empty	error 20102 HY000	error 1235 0A000	False

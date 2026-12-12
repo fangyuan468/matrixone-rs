@@ -24,3 +24,5 @@
 固定 MO `pkg/frontend/mysql_cmd_executor.go:872–878` 经 `pkg/frontend/util.go:195–245` 在原会话执行赋值表达式，行为由[真实客户端和 DML 原件](../../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#暂存写集合版本索引)对照。会话内用户赋值和现有 `wait_timeout`、`interactive_timeout`、`sql_mode` 赋值共用表达式读取。复用普通查询的 AST 关系重写、虚拟 `DUAL` 源、非锁定读校验和标量子查询执行器。变量值在求值上下文传递；保持赋值顺序、失败时变量原值以及各系统变量的转换限制。多项用户赋值共享原会话读视图，各表达式独立绑定，避免在变量值变化后复用旧的子查询结果。读取继续校验租户、逐表授权、取消和预算。
 
 固定 MO 可对多列取首值、执行嵌套锁定读，以及在 `BEGIN; UPDATE; SET @v=(SELECT …)` 中隐式提交既有写入；角色规则探针也观察到固定 MO `SELECT` 应用行过滤、同源 `SET` 返回被过滤的行。本批保留候选已有的单列规则、嵌套锁限制、角色过滤和显式事务回滚；各差异独立留账。既有嵌套 CTE 和历史读取限制仍适用。该决定保持 Go 网关、原生接口、持久格式和事务发布边界。
+
+2026-12-12 实测固定 MO 的 SQL PREPARE 和 COM_STMT_EXECUTE 建库均在 dat_createsql 中记录空字符串。网关向内核标明二进制预处理执行，ABI 15.3 的 execute 请求新增可选 prepared_execution，缺省沿用文本执行。库目录的持久化规则见 [ADR 0071](0071-relation-catalog.md)。

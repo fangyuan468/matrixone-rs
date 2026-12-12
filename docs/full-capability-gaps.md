@@ -1,5 +1,32 @@
 # MO 全功能缺口账本
 
+### MOI 知识检索与工作流
+
+| 能力 | 固定 MO 或现场对照 | Rust 实测与待验依赖 |
+| --- | --- | --- |
+| MOI 当前用户、工作区列表和向量检索的指定负载性能 | 固定 MO 在相同资源、正确性、持久性和并发下作为达标基准 | 修前现场同版本 MOI 的 20 次串行热读中，4.2.8 与 Rust 的批量 L2 P95 为 21.110 和 40.882 ms，当前用户为 11.248 和 75.103 ms。固定 MO、吞吐与尾延迟另验。[分位数与条件](../compatibility/results/2026-12-12-moi-vector-transaction/lock-scope.md) |
+| 无关模型写事务尚未结束，另一连接按库名锁读原生目录 ID | 固定 MO 普通读与 FOR UPDATE 都在释放前完成 | 本批调试构件普通读成功，加锁读要等模型事务释放。单列为虚拟目录锁范围，实际业务首差待普通构件核对。[驱动与锁行为](../compatibility/results/2026-12-12-moi-vector-transaction/lock-scope.md) |
+| READ COMMITTED 下，外层写模型且未提交，另一连接独立建库和写审计 | 固定 MO 在产品原表、简化表的 10 个对照中均在外层提交或回滚前完成 | 普通 Rust 在 7 个对照中等待外层事务释放。local-dev 语义模型请求确实由模型 INSERT 持有全局排他锁，独立 CREATE DATABASE 在等它。需同时处理新库名的目录锁和写事务退化为全局排他锁的范围。[因果复现](../compatibility/results/2026-12-12-moi-vector-transaction/model-creation-lock.md) |
+| 业务事务进行期间，MOI 应能独立续进程租约并接受新请求 | 同流程现场 MO 4.2.8 完成模型和工作流调用 | 候选的租约锁读等待模型事务，MOI 记录进程租约丢失并停止接收 HTTP。此后发布工作流被拒，SQL 仍可达。[调用链与探活](../compatibility/results/2026-12-12-moi-vector-transaction/model-creation-lock.md) |
+| 工作流系统事务锁定工作区后，独立租户事务写入三列主键的资源归属表 | 固定 MO 在外层结束前完成，现场 MO 4.2.8 能发布、读回并执行工作流 | Rust 的复合主键写入请求全局排他锁，等待不相关的系统表。独立发布 45 秒超时，原表和无索引简化表均可复现，单主键对照通过。[等待链与驱动](../compatibility/results/2026-12-12-moi-vector-transaction/model-creation-lock.md) |
+| 建库标记、目录身份、提交和恢复 | 固定 MO 的真实驱动和产品 DAO 可以按标记取得本次创建的库 ID；使用错误标记得到零行 | 改前 Rust 建库成功但返回 NULL，导致产品按标记查不到库。按库 ID 持久化原文，Linux 回归覆盖提交、回滚、重开和库快照恢复。[逐项对照](../compatibility/results/2026-12-12-moi-vector-transaction/database-create.md) |
+| 事务中新建向量表后建 IVFFLAT，查询目录、回滚、提交和重开 | 固定源码与双端 DAO 可见性对照 | 真实 DAO 通过。22 项向量设置中 20 项仍有默认值或赋值差异，继续核对训练和检索执行路径。 |
+| 缺成员登录后由 MOI 自动配置账号 | 固定服务返回 20101/HY000 并指出缺少的用户 | 旧候选返回 1449，真实语义模型创建返回 500。修后驱动覆盖缺租户、用户、角色和成功登录。 |
+| 租户初始管理员以显式授予的角色或 public 登录 | 固定源码真驱动可分别读取 reader、public；普通成员和默认管理员对照均成功 | 4a194a83 对管理员的两个显式角色都报 20101 缺用户。现有目录将该管理员和普通用户分开存储；普通构件 956f0bda 在真实驱动中已能选择 reader/public，并按角色执行授权和拒绝。[握手对照](../compatibility/results/2026-12-12-moi-vector-transaction/explicit-admin-role.log) |
+| 余弦距离升序和相似度降序的 Top-5 及计划 | 固定源码 EXPLAIN 中距离升序可进入 ivf_search，相似度降序保留基表排序。现场 4.2.8 的两个查询轴均已核对结果。 | 普通 da956543 在 512 条八维数据上两种排序的 Top-5 主键正确，距离升序带索引 P50 为 0.754–0.803 ms，相似度降序为 3.652–3.789 ms。候选公开 EXPLAIN 返回 1235。大数据召回、真实模型查询条件和并发仍待验。[计划及原始数据](../compatibility/results/2026-12-12-moi-vector-transaction/README.md) |
+| 已连接的角色会话在撤销成员资格后继续读取 | 固定 MO 默认配置和关闭全局权限缓存两次复现：已建立会话仍能读回 42，重新登录遭拒 | 项目已有逐语句重验角色关系的契约；在显式管理员受限角色上独立核对撤销后的现有连接与新连接。 [固定端逐项结果](../compatibility/results/2026-12-12-moi-vector-transaction/fixed-role-revocation.log) |
+| READ COMMITTED 事务持有业务表锁，另一连接写无关审计表 | 固定源码 24/24 在 1.5 秒内写入，现场 4.2.8 工作流运行至 completed | 候选从 5/24 到 20/24。四组重复键更新仍占全局锁；真实发布、重连和两次重启读回需各自取证。 |
+| 第三事务排队时无关租户表的加锁读 | 源码服务中，工作区一行被锁，另一个事务排队做重复键更新时，租户 roles 的锁读仍成功。 | 候选超过 1.5 秒；第三连接为普通更新时候选通过。真实发布时 roles 的锁读等待 44.97 秒，辨认实际持锁与排队语句后再定修复范围。[排队差分](../compatibility/results/2026-12-12-moi-vector-transaction/queue-probe.log) |
+| MOI 的带来源注释会话初始化 | 固定源码的普通成员执行带或不带 cloud_nonuser 的 SET ROLE、SET enable_remap_hint 均成功 | 956f0bda 可完成显式角色登录，随后真实模型创建因带注释命令返回 1235。修正会话命令分派，回放 save_query_result 原件并核对业务读回。[驱动差分](../compatibility/results/2026-12-12-moi-vector-transaction/tagged-session-before.log) |
+| 连接属性的反引号用户变量 | 固定 MO 可赋值并按名读取，支持转义反引号、空格、多变量 | 修前候选返回 1064。MOI 仅在存在用户标签时发送第三条 SET。需验赋值、读回、错误和连接隔离。[变量差分](../compatibility/results/2026-12-12-moi-vector-transaction/tagged-session-before.log) |
+| 整数主键用字符串参数锁读时的跨表并发 | 固定 MO 的预处理绑定整数、字符串均可完成。原表十种外层持锁和 remap 开关组合均通过 | 修前整数成功，文本十组全超时。真实等待图中申请全局独占锁的是角色查询本身。修后使用本表的锁范围，保留原谓词执行和锁后重绑。[等待关系](../compatibility/results/2026-12-12-moi-vector-transaction/workflow-lock-owners.log) |
+| MOI 源文档检索的结果集合 | 固定 MO 的相同产品 DAO 读回预期的记录 ID 与顺序 | 4a194a83 的五种入口均匹配，包括文件过滤、禁用行、批量 L2 和省略向量投影。合成数据的首次距离、相似度和词法分值也吻合，仍需覆盖真实模型生成、多并发和大数据召回。[逐项结果](../compatibility/results/2026-12-12-moi-vector-transaction/retrieval-dao.log) |
+| VECF32/VECF64 Base64 解码 | 固定源码按精度还原元素、维数和 NULL，两个函数有上游 Go 测试，官方 SQL 原件中均未找到直接调用 | a4de82fd 对八个解码、维数、往返和 NULL 对照均返回 1235。标量算术和比较结果单列。[驱动差分](../compatibility/results/2026-12-12-moi-vector-transaction/vector-arithmetic-codec.tsv) |
+| HNSW 开关、两行目录、搜索计划和重建 | 固定源码对 f32/f64 均能启用、建索引、返回两条目录记录、按索引搜索并重建 | 4a194a83 可顺序扫描得到最近行，但开关 1193/1235、建索引和 EXPLAIN 均报 1235。异步增删改可见性与多节点缓存一致性仍待查。[双端记录](../compatibility/results/2026-12-12-moi-vector-transaction/hnsw-public.log) |
+
+
+[本批原始记录、性能和输入](../compatibility/results/2026-12-12-moi-vector-transaction/README.md)
+
 ## 2026-12-10 — 主干回放的领域超时与身份阻塞
 
 实施树基线为 `36af55c0bb1504a5043765ad9bea36bb5b1f012d`。**历史制品身份复核：** 最初报告引用的 `mors` SHA-256 `11adf666aed47f95b42e10ca414eec8cc0d283c9d252eb63f24f3d2f62fba57c`，经 `go version -m` 确认内嵌 `578cc73ba5ad256fc29afe32b12bf6fe4cd28594`；从该提交到实施基线有 69 份产品文件变更。它只用于两个 runner 版本在相同普通二进制上的受控前后对照。当前主干的证据须由本树普通构建后另立。
@@ -1222,3 +1249,9 @@ Rust 会话在 write::execute 访问已存在目录前按 schema 拒绝 CREATE�
 会话表更新已映射为表、索引、读写、事务域的通用访问路径。第九候选在列存单列 VARCHAR 主键和字符串等值常量条件下使用现有主键读。已核对剩余条件、并发可见、提交、回滚与重开。复合键、转换比较、其他列类型及大并发吞吐分别待验。[版本、样本及 SQL](../compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md)
 
 第九候选在真实 MOI 上读回新工作区 46 项权限、创建及读取知识库元数据。语义模型创建和工作流发布仍独立开放。通用写入性能的下一处依赖是外键反向目录查找。同一张会话表只有一行时，将同库无外键表总数从 1 增至 226，UPDATE 中位数从 0.464 增至 10.802 ms。采样命中锁分类和写入阶段的 `foreign_keys::dependents`。修复应以事务内创建、回滚、并发父子写入、拒绝与级联为门禁。[目录实验](../compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md) · [业务差异](../compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md)
+
+本批普通候选 92cdfd1c 在 local-dev 的新首差已定位到两个独立入口。语义模型创建在固定业务样本返回 500，同一请求期间出现 1449/HY000，先登记到身份授权与目录，需分辨建库与该身份的新连接。工作流发布等待 45 秒超时，先登记到事务并发与业务调用，需确定等待发生在何层。数据库恢复 SQL 连接后，产品的重新登录读回仍失败，归到重连和运维。三者与已通过的向量 DAO 分别复验。[同版业务请求](../compatibility/results/2026-12-12-moi-vector-transaction/paired-business.log)
+
+下一轮的并发依赖可用两个互不引用的普通表复现。第一条连接保留事务，第二条插入独立审计表。固定 MO 的 24 组均可完成。向量修复候选中，任一侧为字符串主键时 18 组全超时；双整数时重复键更新也会阻塞。字符串主键的普通单表锁与需要跨表、跨索引维护的语句分开验收。同表互斥、约束、回滚和并发 DDL 都是收窄锁的必要条件。[原始组合](../compatibility/results/2026-12-12-moi-vector-transaction/separate-table-writes.tsv)
+
+真实构件 d22e9198 的模型创建从缺成员 20101 推进到原生身份适配的 1105。已实现非系统租户初始管理员选择受限角色的适配，单列同角色重新选择、remap 会话变量、撤销后现有连接和重连。固定源码与现场 4.2.8 在撤销后已有会话能否继续读表上有实测差异。[业务与驱动对照](../compatibility/results/2026-12-12-moi-vector-transaction/paired-actor.log)

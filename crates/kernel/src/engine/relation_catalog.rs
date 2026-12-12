@@ -109,7 +109,7 @@ fn database_row(
     id: u64,
     name: &str,
     tenant: u64,
-    system: bool,
+    source: Cell,
     creator: Option<u64>,
 ) -> Result<Row> {
     Ok(vec![
@@ -123,15 +123,7 @@ fn database_row(
             }
             .into(),
         ),
-        if system {
-            Cell::Text(if name == "mo_catalog" {
-                String::new()
-            } else {
-                format!("create database {name};")
-            })
-        } else {
-            Cell::Null
-        },
+        source,
         creator.map(role_id).transpose()?.unwrap_or(Cell::Null),
         Cell::Null,
         Cell::Null,
@@ -140,12 +132,14 @@ fn database_row(
     ])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn database_rows(
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     tenants: &BTreeSet<u64>,
     requested: u64,
     creators: &BTreeMap<(u64, String), u64>,
+    source: impl Fn(u64) -> Result<Option<String>>,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
@@ -170,13 +164,18 @@ fn database_rows(
         if !tenants.contains(&tenant) || marker.value() != 1 || name.is_empty() {
             return Err(storage("invalid database catalog entry"));
         }
+        let id = database_identity(database_ids, key.value())?;
+        let source = source(id)?;
+        if let Some(text) = &source {
+            budget.charge(text.len())?;
+        }
         budget.push(
             &mut rows,
             database_row(
-                database_identity(database_ids, key.value())?,
+                id,
                 name,
                 tenant,
-                false,
+                source.map_or(Cell::Null, Cell::Text),
                 creators.get(&(tenant, name.to_owned())).copied(),
             )?,
         )?;
@@ -185,7 +184,10 @@ fn database_rows(
     // system database already supplies its own row in the system scan.
     if requested != 0 || databases.get("mo_catalog").map_err(storage)?.is_none() {
         budget.charge("mo_catalog".len())?;
-        budget.push(&mut rows, database_row(1, "mo_catalog", 0, true, None)?)?;
+        budget.push(
+            &mut rows,
+            database_row(1, "mo_catalog", 0, Cell::Text(String::new()), None)?,
+        )?;
     }
     for &tenant in tenants {
         check_cancel(cancel)?;
@@ -195,7 +197,16 @@ fn database_rows(
                 continue;
             }
             budget.charge(key.len())?;
-            budget.push(&mut rows, database_row(id, name, tenant, true, None)?)?;
+            budget.push(
+                &mut rows,
+                database_row(
+                    id,
+                    name,
+                    tenant,
+                    Cell::Text(format!("create database {name};")),
+                    None,
+                )?,
+            )?;
         }
     }
     Ok(rows)
@@ -215,6 +226,7 @@ fn information_schemata_rows(
         tenants,
         requested,
         &BTreeMap::new(),
+        |_| Ok(None),
         budget,
         cancel,
     )?;
@@ -1612,7 +1624,7 @@ fn push_statistics_row(
     index: IndexColumn<'_>,
     system: Option<crate::system_relations::SystemTable>,
 ) -> Result<()> {
-    if index.alias || matches!(index.algo_table_type, "centroids" | "entries") {
+    if index.alias {
         return Ok(());
     }
     let column = match system {
@@ -1625,7 +1637,6 @@ fn push_statistics_row(
             + table.len()
             + index.name.len()
             + index.algorithm.len()
-            + index.algo_params.len()
             + index.comment.len()
             + column.len()
             + 64,
@@ -1656,11 +1667,7 @@ fn push_statistics_row(
             Cell::Text(String::new()),
             Cell::Text(index.comment.into()),
             Cell::Text("YES".into()),
-            if index.algo_params.is_empty() {
-                Cell::Null
-            } else {
-                Cell::Text(index.algo_params)
-            },
+            Cell::Null,
         ],
     )
 }
@@ -1795,12 +1802,21 @@ macro_rules! collect {
                 BTreeMap::new()
             };
         if $relation == Relation::Databases {
+            let sources = $tx
+                .open_table(crate::storage::DATABASE_CREATE_SQL)
+                .map_err(storage)?;
             database_rows(
                 &databases,
                 &database_ids,
                 &tenants,
                 *$tenant,
                 &creators,
+                |id| {
+                    Ok(sources
+                        .get(id)
+                        .map_err(storage)?
+                        .map(|v| v.value().to_owned()))
+                },
                 &mut budget,
                 $cancel,
             )

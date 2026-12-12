@@ -1,0 +1,120 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"github.com/go-sql-driver/mysql"
+	"os"
+	"strings"
+	"time"
+)
+
+func must(e error) {
+	if e != nil {
+		var m *mysql.MySQLError
+		if errors.As(e, &m) {
+			panic(fmt.Sprintf("SQL %d %s", m.Number, m.SQLState))
+		}
+		panic(fmt.Sprintf("driver %T", e))
+	}
+}
+func main() {
+	addr := os.Args[1]
+	pw := os.Getenv("PROBE_PASSWORD")
+	pool := func(user, pass, db string) *sql.DB {
+		c := mysql.NewConfig()
+		c.Net = "tcp"
+		c.Addr = addr
+		c.User = user
+		c.Passwd = pass
+		c.DBName = db
+		c.InterpolateParams = true
+		cn, e := mysql.NewConnector(c)
+		must(e)
+		return sql.OpenDB(cn)
+	}
+	root := pool("root", pw, "")
+	defer root.Close()
+	stamp := fmt.Sprint(time.Now().UnixNano())
+	sd := "s" + stamp
+	acct := "t" + stamp
+	exec := func(db *sql.DB, sql string) { _, e := db.Exec(sql); must(e) }
+	exec(root, "CREATE DATABASE "+sd)
+	exec(root, "CREATE ACCOUNT "+acct+" ADMIN_NAME adm IDENTIFIED BY 'synthetic-chain'")
+	tenant := pool(acct+"%3Aadm", "synthetic-chain", "")
+	defer tenant.Close()
+	exec(tenant, "CREATE DATABASE app")
+	sys := pool("root", pw, sd)
+	defer sys.Close()
+	ten := pool(acct+"%3Aadm", "synthetic-chain", "app")
+	defer ten.Close()
+	ddl := func(db *sql.DB, name string) {
+		b, e := os.ReadFile("target/moi-parity/chain/" + name + ".sql")
+		must(e)
+		exec(db, string(b))
+	}
+	for _, t := range []string{"workspaces", "workflow_app", "moi_process_lease"} {
+		ddl(sys, t)
+	}
+	ddl(ten, "roles")
+	exec(sys, "INSERT INTO workspaces(id,name,owner_id,account_name) VALUES('w','w','o','a')")
+	exec(sys, "INSERT INTO moi_process_lease(session_id,heartbeat_at,expires_at,closed) VALUES('p',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0)")
+	exec(ten, "INSERT INTO roles(id,name,created_by) VALUES(1,'r','s')")
+	start := func(db *sql.DB) *sql.Tx { tx, e := db.Begin(); must(e); return tx }
+	for _, form := range []string{"workspace"} {
+		for _, mode := range []string{"plain-int", "tagged-int", "plain-text", "tagged-text"} {
+			outer := start(sys)
+			run := func(tx *sql.Tx, q string) { _, e := tx.Exec(q); must(e) }
+			if strings.Contains(form, "workspace") || strings.Contains(form, "both") {
+				run(outer, "SELECT id FROM workspaces WHERE id='w' FOR UPDATE")
+			}
+			if strings.Contains(form, "workflow") || strings.Contains(form, "both") {
+				run(outer, "SELECT * FROM workflow_app WHERE workspace_id='w' AND id='new' AND iam_lifecycle_state<>'deleted' FOR UPDATE")
+			}
+			var lease *sql.Tx
+			if strings.Contains(form, "lease") {
+				lease = start(sys)
+				run(lease, "SELECT * FROM moi_process_lease WHERE session_id='p' FOR UPDATE")
+			}
+			conn, e := ten.Conn(context.Background())
+			must(e)
+			flag := "0"
+			if mode == "remap" {
+				flag = "1"
+			}
+			_, e = conn.ExecContext(context.Background(), "SET enable_remap_hint="+flag)
+			must(e)
+			inner, e := conn.BeginTx(context.Background(), nil)
+			must(e)
+			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			begin := time.Now()
+			q := "SELECT * FROM roles WHERE id=? FOR UPDATE"
+			var pk any = int64(1)
+			if strings.HasPrefix(mode, "tagged") {
+				q = "/* cloud_nonuser */ " + q
+			}
+			if strings.HasSuffix(mode, "text") {
+				pk = "1"
+			}
+			_, err := inner.ExecContext(ctx, q, pk)
+			dt := time.Since(begin)
+			cancel()
+			state := "ok"
+			if err != nil {
+				state = "error"
+				if errors.Is(err, context.DeadlineExceeded) {
+					state = "deadline"
+				}
+			}
+			fmt.Println(form, mode, state, dt.Milliseconds())
+			outer.Rollback()
+			if lease != nil {
+				lease.Rollback()
+			}
+			inner.Rollback()
+			conn.Close()
+		}
+	}
+}

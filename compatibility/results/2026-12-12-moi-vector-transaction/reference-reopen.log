@@ -1,0 +1,51 @@
+batch.tar: OK
+product_hash=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+e60617d82836836066f69523b790ac3cfe6ed7feeae5ef757d7d67fe2e6cf11f  seed
+d9d4fd757f2eb6b0a1bc91508bc55ce34286cb5d393b0012b80ccffccad1fa21  dao
+database=reference
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+keycloak_discovery=200
+uc_ready=200
+moi_ready_http=200 elapsed_ms=1959
+endpoint uc_login http 200 code OK
+oidc_callback_http 302
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+workspace_effective_role_valid True
+hot_ms auth_me n 20 samples 9.080,8.967,10.465,17.278,9.944,9.957,11.464,11.971,10.944,8.808,9.117,9.645,9.310,9.755,10.367,10.656,10.210,10.888,11.394,10.112
+hot_ms list_workspaces n 20 samples 10.222,10.236,11.940,10.758,10.236,11.865,12.741,11.535,11.131,10.654,10.584,11.070,10.468,12.117,10.359,10.983,11.046,11.776,11.326,11.583
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 201 code OK
+endpoint create_entry http 201 code OK
+endpoint list_entries http 200 code OK
+endpoint deploy_workflow http 200 code OK
+endpoint read_workflow http 200 code OK
+endpoint run_workflow http 200 code OK
+endpoint read_execution http 200 code OK
+endpoint read_execution http 200 code OK
+workflow_terminal completed
+business_failures none
+database_reconnected=1
+endpoint uc_login http 200 code OK
+oidc_callback_http 302
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+product_restarted=1
+endpoint uc_login http 200 code OK
+oidc_callback_http 302
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+CLEANUP_OK stage=paired_vector_dao status=0 live_moi_health=200

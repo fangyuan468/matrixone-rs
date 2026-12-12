@@ -1,0 +1,33 @@
+actor-candidate moi-parity 5b2102a4874dba2066437a4c9e7a26b97e51322402eaa55679add40bc33a4456
+catalog-verified moi-parity a4de82fd230be149545493d1c88d74296844509c2dae81fac491052ce3a3d636
+legacy present=true source="<null>"
+private present=true source="CrEaTe DATABASE /*moi-create:one*/ `DB`" peer_present=false
+rollback absent=true
+commit present=true source="CrEaTe DATABASE /*moi-create:one*/ `DB`"
+if-not-exists kept=true
+private-recreate newid=true source="CREATE DATABASE /*moi-create:two*/ `DB`" peer_original=true
+rollback-recreate kept=true
+committed-recreate newid=true oldmarker=false source="CREATE DATABASE /*moi-create:two*/ `DB`"
+dao-create ok
+issued-match true
+dao-lookup ok
+unissued-absent true
+dao-wrong-marker ok
+lock-matches true
+dao-native-lock ok
+dao-drop ok
+dao-recreate ok
+prior-absent true
+dao-prior-marker ok
+dao-cleanup ok
+plain "CREATE  DATABASE /*marker*/ `DB`" <nil>
+prepared "" <nil>
+binary "" <nil>
+long bytes 5142 equal true
+exe "/*! CREATE DATABASE DB */" <nil>
+reopen present=true source="CREATE DATABASE /*moi-create:two*/ `DB`"
+reopen present=false source="<absent>"
+older reader rejected upgraded store before listen 1
+legacy present=true source="<null>"
+reopen present=false source="<absent>"
+rollback copy reopened by prior binary

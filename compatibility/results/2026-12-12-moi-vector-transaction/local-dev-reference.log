@@ -1,0 +1,11 @@
+batch.tar: OK
+product_hash=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+e60617d82836836066f69523b790ac3cfe6ed7feeae5ef757d7d67fe2e6cf11f  seed
+d9d4fd757f2eb6b0a1bc91508bc55ce34286cb5d393b0012b80ccffccad1fa21  dao
+database=reference
+1
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+moi_ready_http=200 elapsed_ms=1403
+CLEANUP_OK stage=paired_vector_dao status=0 live_moi_health=200

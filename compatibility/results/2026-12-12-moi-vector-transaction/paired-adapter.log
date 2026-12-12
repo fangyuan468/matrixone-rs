@@ -1,0 +1,88 @@
+product_hash=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+956f0bda617b46993b07a25afaf5cdd77d27524b3b11bcb1d3dce044338858b9  mors
+database=reference
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+moi_ready_http=200 elapsed_ms=1956
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 201 code OK
+endpoint create_entry http 201 code OK
+endpoint list_entries http 200 code OK
+endpoint deploy_workflow http 200 code OK
+endpoint read_workflow http 200 code OK
+endpoint run_workflow http 200 code OK
+endpoint read_execution http 200 code OK
+endpoint read_execution http 200 code OK
+workflow_terminal completed
+business_failures none
+stage_error_signature create_semantic_model n 1 reason - source invocation.go:120 objects -
+database_reconnected=1
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+set-role ok
+set-remap ok
+current-role ok reader
+before-table-grant denied 20101 HY000
+after-table-grant ok 42
+after-role-revoke denied 20101 HY000
+reconnect-after-revoke denied 20101 HY000
+public-role ok public
+public-table denied 20101 HY000
+database=candidate
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+moi_ready_http=200 elapsed_ms=7176
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 500 code ErrServer
+business_failures knowledge:RuntimeError,workflow:ReadTimeout
+db_error startup 1235 0A000 sql_verb -
+db_error uc_login 20701 HY000 sql_verb -
+db_error uc_login 20701 HY000 sql_verb -
+db_error uc_login 20701 HY000 sql_verb -
+db_error create_workspace 1049 42000 sql_verb -
+db_error create_semantic_model 1235 0A000 sql_verb -
+db_error create_semantic_model 1235 0A000 sql_verb -
+stage_error_signature create_semantic_model n 1 reason - source invocation.go:120 objects -
+stage_error_signature create_semantic_model n 1 reason - source request_log.go:78 objects -
+stage_error_signature create_semantic_model n 2 reason statement is not implemented,initialize actor database role source invocation.go:120 objects -
+database_reconnected=1
+endpoint uc_login http 200 code OK
+business_error ConnectionError
+endpoint uc_login http 200 code OK
+business_error ReadTimeout
+set-role ok
+set-remap ok
+current-role ok reader
+before-table-grant denied 20101 HY000
+after-table-grant ok 42
+after-role-revoke denied 20101 HY000
+reconnect-after-revoke denied 20101 HY000
+public-role ok public
+public-table denied 20101 HY000
+CLEANUP_OK stage=paired_vector_dao status=1 live_moi_health=200

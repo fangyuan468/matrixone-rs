@@ -1,0 +1,27 @@
+database=candidate
+issued-match true
+lock-matches true
+moi_ready_http=200 elapsed_ms=7459
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+transport_failure create_semantic_model ReadTimeout read timed out
+transport_failure deploy_workflow ConnectionError connection refused
+business_failures knowledge:ReadTimeout,workflow:ConnectionError
+process_state app running oom=false exit=0 restarts=0
+process_state database running oom=false exit=0 restarts=0
+product_event leased_reconciler.go:135 process lease renewal
+product_event leased_reconciler.go:135 process lease renewal
+product_event leased_reconciler.go:135 process lease renewal
+product_event leased_reconciler.go:135 process lease renewal
+product_event runtime.go:3218 Mowl runtime stopped / Mowl runtime process session was lost / process lease lost
+product_event leased_reconciler.go:292 process lease lost
+product_event leased_reconciler.go:292 process lease lost
+product_event leased_reconciler.go:292 process lease lost
+after_health=unreachable
+after_db=reachable
+CLEANUP_OK stage=paired_vector_dao status=1 live_moi_health=200

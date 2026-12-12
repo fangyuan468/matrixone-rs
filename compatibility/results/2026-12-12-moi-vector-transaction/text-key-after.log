@@ -1,0 +1,10 @@
+candidate workspace default ok 24
+candidate workspace remap ok 53
+candidate workflow default ok 9
+candidate workflow remap ok 7
+candidate both default ok 8
+candidate both remap ok 3
+candidate both-with-lease default ok 4
+candidate both-with-lease remap ok 10
+candidate lease default ok 11
+candidate lease remap ok 5

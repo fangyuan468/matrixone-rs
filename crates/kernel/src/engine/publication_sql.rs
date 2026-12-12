@@ -463,7 +463,13 @@ fn prepare_write(tx: &WriteTransaction) -> Result<()> {
     publication::initialize(tx)
 }
 
-fn write(tx: &WriteTransaction, view: &View<'_>, tenant: u64, statement: Statement) -> Result<()> {
+fn write(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    tenant: u64,
+    statement: Statement,
+    catalog_source: &str,
+) -> Result<()> {
     match statement {
         Statement::CreatePublication {
             name,
@@ -616,7 +622,9 @@ fn write(tx: &WriteTransaction, view: &View<'_>, tenant: u64, statement: Stateme
                 &publication.tables,
             )?;
             prepare_write(tx)?;
-            crate::object_ids::create_database(tx, &tenant_key(tenant, &database))?;
+            let source = crate::sql::database_source(catalog_source)?;
+            let id = crate::object_ids::create_database(tx, &tenant_key(tenant, &database))?;
+            crate::object_ids::record_database_sql(tx, id, &source)?;
             publication::save_subscription(
                 tx,
                 &Subscription {
@@ -637,7 +645,11 @@ fn write(tx: &WriteTransaction, view: &View<'_>, tenant: u64, statement: Stateme
     }
 }
 
-fn execute_write(session: &mut Session, statement: Statement) -> Result<Reply> {
+fn execute_write(
+    session: &mut Session,
+    statement: Statement,
+    catalog_source: &str,
+) -> Result<Reply> {
     if !session.autocommit && session.transaction.is_none() {
         session.begin_transaction(false)?;
     }
@@ -659,7 +671,7 @@ fn execute_write(session: &mut Session, statement: Statement) -> Result<Reply> {
             unreachable!("publication write upgrade installs a write transaction")
         };
         let view = View::Write(tx, session.tenant, None);
-        write(tx, &view, session.tenant, statement)?;
+        write(tx, &view, session.tenant, statement, catalog_source)?;
         return Ok(Reply {
             in_transaction: true,
             ..Reply::default()
@@ -672,7 +684,7 @@ fn execute_write(session: &mut Session, statement: Statement) -> Result<Reply> {
     )?;
     let view = View::Write(&tx, session.tenant, None);
     view.check_tenant()?;
-    write(&tx, &view, session.tenant, statement)?;
+    write(&tx, &view, session.tenant, statement, catalog_source)?;
     check_cancel(&session.cancel)?;
     #[cfg(test)]
     checkpoint("before_commit")?;
@@ -822,6 +834,7 @@ pub(super) fn execute(
     sql: &str,
     params: &[Cell],
     prepare: bool,
+    catalog_source: &str,
 ) -> Result<Option<Reply>> {
     let Some(statement) = parse(sql)? else {
         return Ok(None);
@@ -841,7 +854,7 @@ pub(super) fn execute(
         if session.principal.is_some() {
             return Err(roles::denied());
         }
-        return execute_write(session, statement).map(Some);
+        return execute_write(session, statement, catalog_source).map(Some);
     }
     show(session, statement).map(Some)
 }

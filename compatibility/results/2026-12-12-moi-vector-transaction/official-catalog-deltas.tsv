@@ -1,0 +1,21 @@
+scope	record	file	line	SQL	delta
+insert	success.txt	cases/pessimistic_transaction/insert.test		insert into t select * from t;	-1
+insert	success.txt	cases/pessimistic_transaction/insert.test		select count(*) from t;	-5
+insert	success.txt	cases/pessimistic_transaction/insert.test		drop table t;	-1
+insert	success.txt	cases/pessimistic_transaction/insert.test		create table t(a int primary key);	-1
+insert	success.txt	cases/pessimistic_transaction/insert.test		insert into t select * from generate_series(1,200000) g;	-1
+insert	success.txt	cases/pessimistic_transaction/insert.test		insert into t select null;	-1
+insert	error.txt	cases/pessimistic_transaction/insert.test	232	drop table t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	234	create table t(a int primary key);	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	235	insert into t select * from generate_series(1,200000) g;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	236	select count(*) from t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	240	insert into t select * from t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	241	select count(*) from t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	245	select count(*) from t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	247	insert into t select * from t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	248	select count(*) from t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	251	select count(*) from t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	252	select count(*) from t;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	254	insert into t select null;	1
+insert	error.txt	cases/pessimistic_transaction/insert.test	208	insert into t select * from t;	-1
+insert	error.txt	cases/pessimistic_transaction/insert.test	209	select count(*) from t;	-1

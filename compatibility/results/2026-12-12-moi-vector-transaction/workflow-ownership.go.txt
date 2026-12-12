@@ -1,0 +1,97 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	}
+	ddl, err := os.ReadFile(os.Args[2])
+	must(err)
+	run(a, string(ddl))
+
+	run(a, "CREATE TABLE scope_rows (id VARCHAR(64) PRIMARY KEY)")
+	run(a, "INSERT INTO scope_rows VALUES ('ws')")
+	run(a, "CREATE TABLE small_composite (w VARCHAR(64), typ VARCHAR(64), rid VARCHAR(255), PRIMARY KEY(w,typ,rid))")
+	run(a, "CREATE TABLE small_single (rid VARCHAR(255) PRIMARY KEY)")
+	for i, col := range []string{"small_single", "small_composite", "iam_resource_ownership"} {
+		tx, e := a.BeginTx(ctx, nil)
+		must(e)
+		var ws string
+		must(tx.QueryRowContext(ctx, "SELECT id FROM scope_rows WHERE id='ws' FOR UPDATE").Scan(&ws))
+		if ws != "ws" {
+			panic("wrong locked row")
+		}
+		q := "INSERT INTO " + col + " VALUES ('r')"
+		if i == 1 {
+			q = "INSERT INTO small_composite VALUES ('ws','workflow','r')"
+		}
+		if i == 2 {
+			q = "INSERT INTO iam_resource_ownership (workspace_id, resource_type, resource_id, owner_role_id, status, ownership_version, created_by_principal_type, created_by_principal_id, created_by_role_id, updated_by_principal_type, updated_by_principal_id, updated_by_role_id, request_id, repair_state, audit_event_id) VALUES ('ws','workflow','r','role','active',1,'user','actor','role','user','actor','role','req','','event')"
+		}
+		completed := false
+		done := make(chan error, 1)
+		start := time.Now()
+		go func() { _, e := b.ExecContext(ctx, q); done <- e }()
+		select {
+		case e := <-done:
+			must(e)
+			completed = true
+		case <-time.After(1250 * time.Millisecond):
+		}
+		before := time.Since(start).Milliseconds()
+		release := time.Now()
+		must(tx.Rollback())
+		if !completed {
+			select {
+			case e := <-done:
+				must(e)
+			case <-time.After(6 * time.Second):
+				panic("insert did not resume")
+			}
+		}
+		after := time.Since(release).Milliseconds()
+		var rows int
+		must(b.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+col).Scan(&rows))
+		if rows != 1 {
+			panic("wrong independent row count")
+		}
+		fmt.Printf("%s finished_while_held=%v observed_ms=%d release_to_completion_ms=%d committed_rows=%d\n", col, completed, before, after, rows)
+	}
+}

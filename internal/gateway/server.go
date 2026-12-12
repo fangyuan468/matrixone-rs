@@ -380,7 +380,11 @@ func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Resul
 	defer cancel()
 	stop := watchQueryConnection(h.bounded, cancel)
 	defer stop()
-	reply, err := h.session.Execute(ctx, query, args...)
+	execute := h.session.Execute
+	if binaryRows {
+		execute = h.session.ExecutePrepared
+	}
+	reply, err := execute(ctx, query, args...)
 	if err != nil {
 		return nil, protocolError(err)
 	}

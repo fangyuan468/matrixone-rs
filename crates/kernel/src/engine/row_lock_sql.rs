@@ -196,6 +196,21 @@ fn classify_in_context(
     write_view: Option<&View<'_>>,
     context: EvalContext<'_>,
 ) -> Result<Option<Candidate>> {
+    if let crate::sql::Command::CreateDatabase(name, _, _) = command
+        && self_.autocommit
+        && self_.transaction.is_none()
+    {
+        // Name conflicts are resolved before opening the native writer, which
+        // rechecks the catalog and owns the shared database ID allocator.
+        return Ok(Some(Candidate {
+            lock: row_locks::Lock::Row(format!("\0database/{}/{name}", self_.tenant).into_bytes()),
+            filtered_rows: None,
+            shared_write: false,
+            index_locks: Vec::new(),
+            ready_column: false,
+            identity: None,
+        }));
+    }
     let mut scan_filtered = false;
     let (relation, selection, assignments, insert, write) = match command {
         crate::sql::Command::Select(query, _) => {
@@ -388,23 +403,10 @@ fn classify_in_context(
                 }));
             }
         }
-        let Some(primary) = schema.single_primary() else {
-            return Ok(None);
-        };
+        let primary = schema.single_primary();
         if write {
-            // A generated unique key can differ from the INSERT literal used to plan locks.
-            if column
-                && schema
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .any(|(index, field)| field.auto_increment && index != primary)
-            {
-                return Ok(None);
-            }
             if !schema.foreign_keys.is_empty()
                 || !crate::foreign_keys::dependents(view, &name)?.is_empty()
-                || schema.fields[primary].on_update.is_some()
             {
                 return Ok(None);
             }
@@ -414,12 +416,75 @@ fn classify_in_context(
                         return Ok(None);
                     };
                     if target.0.len() != 1
-                        || crate::schema::name_eq(&target.0[0].value, &schema.fields[primary].name)
+                        || schema.primary.iter().any(|&i| {
+                            crate::schema::name_eq(&target.0[0].value, &schema.fields[i].name)
+                        })
                     {
                         return Ok(None);
                     }
                 }
             }
+        }
+        let primary_field = primary.map(|i| &schema.fields[i]);
+        let string_primary = primary_field
+            .is_some_and(|field| matches!(field.kind, Kind::Varchar(_) | Kind::Char(_)));
+        let text_lookup = !write
+            && primary_field.is_some_and(|field| {
+                field.kind.is_integer()
+                    && selection.is_some_and(|expr| quoted_primary_equality(expr, &field.name))
+            });
+        let generated_primary = insert.is_some_and(|insert| {
+            primary_field.is_some_and(|field| {
+                field.auto_increment
+                    && !insert.columns.is_empty()
+                    && !insert
+                        .columns
+                        .iter()
+                        .any(|c| crate::schema::name_eq(&c.value, &field.name))
+            })
+        });
+        let requires_table_scope = schema.primary.len() > 1
+            || string_primary
+            || generated_primary
+            || (write
+                && primary.is_some()
+                && schema.fields.iter().any(|field| field.on_update.is_some()));
+        if ((requires_table_scope && !self_.remap_hint)
+            || (text_lookup && (!self_.remap_hint || self_.principal.is_none())))
+            && column_metadata.as_ref().is_some_and(|(tenant, column)| {
+                *tenant == self_.tenant && column.id == Some(schema_id)
+            })
+            && schema.indexes.iter().all(|index| index.is_regular())
+            && single_table_lock_scope(command)
+        {
+            // An exact physical row or all affected index keys may be unknown. Lock this
+            // table's rows and unique keys, and evaluate SQL on the refreshed view.
+            let mut locks = vec![prefix_range(format!("{schema_id}:"))];
+            if schema.indexes.iter().any(|index| index.unique) {
+                locks.push(prefix_range(format!("\0index/{schema_id}/")));
+            }
+            return Ok(Some(Candidate {
+                lock: row_locks::Lock::Exclusive,
+                filtered_rows: Some(locks),
+                shared_write: false,
+                index_locks: Vec::new(),
+                ready_column: false,
+                identity: Some((self_.tenant, schema_id, name)),
+            }));
+        }
+        let Some(primary) = primary else {
+            return Ok(None);
+        };
+        if write
+            && (schema.fields[primary].on_update.is_some()
+                || (column
+                    && schema
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .any(|(i, field)| i != primary && field.auto_increment)))
+        {
+            return Ok(None);
         }
         if column_metadata
             .as_ref()
@@ -1204,6 +1269,53 @@ fn unique_locks(
         }
     }
     Ok(locks)
+}
+
+fn prefix_range(prefix: String) -> row_locks::Lock {
+    let start = prefix.into_bytes();
+    let mut end = start.clone();
+    end.push(0xff);
+    row_locks::Lock::Range { start, end }
+}
+
+fn single_table_lock_scope(command: &crate::sql::Command) -> bool {
+    use crate::sql::Command;
+    match command {
+        Command::Select(query, _) => {
+            query.with.is_none()
+                && !crate::sql::has_snapshot_sources(query)
+                && !crate::query::has_subquery(query)
+        }
+        Command::Insert(insert, _) => insert.source.as_ref().is_some_and(|query| {
+            query.with.is_none()
+                && matches!(query.body.as_ref(), SetExpr::Values(_))
+                && !crate::query::has_subquery(query.as_ref())
+        }),
+        Command::Update(statement, _, _, _) => !crate::query::has_subquery(statement.as_ref()),
+        Command::Delete(delete, _) => !crate::query::has_subquery(delete),
+        _ => false,
+    }
+}
+
+fn quoted_primary_equality(expr: &Expr, primary: &str) -> bool {
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Eq,
+        right,
+    } = crate::bind::unparenthesized(expr)
+    else {
+        return false;
+    };
+    match (
+        crate::bind::unparenthesized(left),
+        crate::bind::unparenthesized(right),
+    ) {
+        (Expr::Identifier(column), Expr::Value(Value::SingleQuotedString(_)))
+        | (Expr::Value(Value::SingleQuotedString(_)), Expr::Identifier(column)) => {
+            crate::schema::name_eq(&column.value, primary)
+        }
+        _ => false,
+    }
 }
 
 fn simple_literal(expr: &Expr) -> bool {

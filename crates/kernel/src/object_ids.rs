@@ -1,6 +1,6 @@
 //! Transaction-local persistent identities for databases, relations and indexes.
 use crate::kv::{Database, ReadableTable, WriteTransaction};
-use crate::storage::{CATALOG, DATABASE_IDS, DATABASES, FORMAT};
+use crate::storage::{CATALOG, DATABASE_CREATE_SQL, DATABASE_IDS, DATABASES, FORMAT};
 use crate::types::{Result, Schema, storage};
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
@@ -106,19 +106,48 @@ pub(crate) fn create_database(tx: &WriteTransaction, key: &str) -> Result<u64> {
     ensure_database_id(tx, key)
 }
 
-pub(crate) fn remove_database(tx: &WriteTransaction, key: &str) -> Result<()> {
-    tx.open_table(DATABASE_IDS)
+pub(crate) fn record_database_sql(tx: &WriteTransaction, id: u64, sql: &str) -> Result<()> {
+    tx.enable_database_create_sql().map_err(storage)?;
+    tx.open_table(DATABASE_CREATE_SQL)
         .map_err(storage)?
-        .remove(key)
+        .insert(id, sql)
         .map_err(storage)?;
     Ok(())
 }
 
-pub(crate) fn remove_database_range(tx: &WriteTransaction, start: &str, end: &str) -> Result<()> {
-    tx.open_table(DATABASE_IDS)
+pub(crate) fn database_create_sql(tx: &WriteTransaction, key: &str) -> Result<Option<String>> {
+    let id = database_id(tx, key)?;
+    Ok(tx
+        .open_table(DATABASE_CREATE_SQL)
         .map_err(storage)?
-        .retain_in(start..end, |_, _| false)
-        .map_err(storage)?;
+        .get(id)
+        .map_err(storage)?
+        .map(|value| value.value().to_owned()))
+}
+
+pub(crate) fn remove_database(tx: &WriteTransaction, key: &str) -> Result<()> {
+    if let Some(id) = tx
+        .open_table(DATABASE_IDS)
+        .map_err(storage)?
+        .remove(key)
+        .map_err(storage)?
+    {
+        tx.open_table(DATABASE_CREATE_SQL)
+            .map_err(storage)?
+            .remove(id.value())
+            .map_err(storage)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_database_range(tx: &WriteTransaction, start: &str, end: &str) -> Result<()> {
+    let mut ids = tx.open_table(DATABASE_IDS).map_err(storage)?;
+    let mut sources = tx.open_table(DATABASE_CREATE_SQL).map_err(storage)?;
+    for entry in ids.range(start..end).map_err(storage)? {
+        let (_, id) = entry.map_err(storage)?;
+        sources.remove(id.value()).map_err(storage)?;
+    }
+    ids.retain_in(start..end, |_, _| false).map_err(storage)?;
     Ok(())
 }
 
@@ -187,6 +216,29 @@ pub(crate) fn migrate(tx: &WriteTransaction) -> Result<()> {
                 return Err(storage("invalid or duplicate persistent database identity"));
             }
             relation_high_water = relation_high_water.max(id);
+        }
+    }
+    let enabled = tx.database_create_sql_enabled().map_err(storage)?;
+    if enabled
+        && !tx
+            .list_tables()
+            .map_err(storage)?
+            .any(|table| table.name() == DATABASE_CREATE_SQL.name())
+    {
+        return Err(storage("missing database creation SQL catalog"));
+    }
+    for entry in tx
+        .open_table(DATABASE_CREATE_SQL)
+        .map_err(storage)?
+        .iter()
+        .map_err(storage)?
+    {
+        let (id, source) = entry.map_err(storage)?;
+        if !enabled
+            || !relations.contains(&id.value())
+            || source.value().len() > crate::types::MAX_SQL_REQUEST
+        {
+            return Err(storage("invalid database creation SQL catalog"));
         }
     }
     let mut catalog_rows = Vec::new();

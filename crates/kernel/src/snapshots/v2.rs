@@ -51,6 +51,8 @@ pub(crate) struct Account {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Database {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_sql: Option<String>,
     pub tenant: u64,
     pub id: u64,
     pub name: String,
@@ -200,6 +202,9 @@ fn validate(catalog: &Catalog) -> Result<()> {
     }
     for d in &catalog.databases {
         if d.id == 0
+            || d.create_sql
+                .as_ref()
+                .is_some_and(|s| s.len() > crate::types::MAX_SQL_REQUEST)
             || !valid_name(&d.name)
             || !tenants.contains(&d.tenant)
             || !databases.insert((d.tenant, d.id))
@@ -982,6 +987,7 @@ pub(crate) fn create(
                 target_table_id = schema.id;
             }
             databases.push(Database {
+                create_sql: crate::object_ids::database_create_sql(tx, &tenant_key(tenant, &db))?,
                 tenant,
                 id: dbid,
                 name: db.clone(),
@@ -1267,6 +1273,7 @@ mod tests {
             },
             accounts,
             databases: vec![Database {
+                create_sql: None,
                 tenant: 0,
                 id: 102,
                 name: "db".into(),

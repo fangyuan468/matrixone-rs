@@ -1,0 +1,32 @@
+fixed set-role ok
+fixed set-remap ok
+fixed tagged-role ok
+fixed tagged-remap ok
+fixed plain-attribute ok
+fixed unquoted-attribute ok
+fixed quoted-attribute ok
+fixed plain-attribute-text ok
+fixed tagged-attribute ok
+fixed current-role ok reader
+fixed before-table-grant denied 20101 HY000
+fixed after-table-grant ok 42
+fixed after-role-revoke ok 42
+fixed reconnect-after-revoke denied 20101 HY000
+fixed public-role ok public
+fixed public-table denied 20101 HY000
+candidate set-role ok
+candidate set-remap ok
+candidate tagged-role error 1235 0A000
+candidate tagged-remap error 1235 0A000
+candidate plain-attribute error 1064 42000
+candidate unquoted-attribute ok
+candidate quoted-attribute error 1064 42000
+candidate plain-attribute-text ok
+candidate tagged-attribute error 1064 42000
+candidate current-role ok reader
+candidate before-table-grant denied 20101 HY000
+candidate after-table-grant ok 42
+candidate after-role-revoke denied 20101 HY000
+candidate reconnect-after-revoke denied 20101 HY000
+candidate public-role ok public
+candidate public-table denied 20101 HY000

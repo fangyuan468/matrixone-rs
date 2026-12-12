@@ -1,0 +1,89 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"github.com/go-sql-driver/mysql"
+	"os"
+	"strings"
+	"time"
+)
+
+func must(e error) {
+	if e != nil {
+		panic(e)
+	}
+}
+func main() {
+	cfg := mysql.NewConfig()
+	cfg.User = "root"
+	cfg.Passwd = os.Getenv("PROBE_PASSWORD")
+	cfg.Net = "tcp"
+	cfg.Addr = os.Args[1]
+	cfg.InterpolateParams = true
+	con, e := mysql.NewConnector(cfg)
+	must(e)
+	db := sql.OpenDB(con)
+	defer db.Close()
+	name := fmt.Sprintf("locks_%d", time.Now().UnixNano())
+	_, e = db.Exec("CREATE DATABASE " + name)
+	must(e)
+	cfg.DBName = name
+	con, e = mysql.NewConnector(cfg)
+	must(e)
+	db = sql.OpenDB(con)
+	defer db.Close()
+	keyType := os.Getenv("OUTER_KEY")
+	innerType := os.Getenv("INNER_KEY")
+	transform := func(q string) string {
+		if keyType == "int" {
+			q = strings.ReplaceAll(q, "id VARCHAR(64) PRIMARY KEY", "id BIGINT PRIMARY KEY")
+			q = strings.NewReplacer("'w'", "1", "'current'", "2", "'new'", "3").Replace(q)
+		}
+		return q
+	}
+	for _, q := range []string{"CREATE TABLE workspaces(id VARCHAR(64) PRIMARY KEY)", "INSERT INTO workspaces VALUES ('w')", "CREATE TABLE workflows(id VARCHAR(64) PRIMARY KEY,workspace_id VARCHAR(64),status VARCHAR(32),INDEX ws(workspace_id))", "INSERT INTO workflows VALUES('current','w','ready')", "CREATE TABLE audit(id VARCHAR(64) PRIMARY KEY,workspace_id VARCHAR(64),INDEX ws(workspace_id))"} {
+		if strings.Contains(q, "TABLE audit") {
+			if innerType == "int" {
+				q = strings.ReplaceAll(q, "id VARCHAR(64) PRIMARY KEY", "id BIGINT PRIMARY KEY")
+			}
+		} else {
+			q = transform(q)
+		}
+		_, e = db.Exec(q)
+		must(e)
+	}
+	for index, spec := range []struct{ name, op string }{{"single-primary-equality", "SELECT id FROM workspaces WHERE id='w' FOR UPDATE"}, {"primary-with-filters-hit", "SELECT * FROM workflows WHERE workspace_id='w' AND id='current' AND status<>'deleted' FOR UPDATE"}, {"primary-with-filters-miss", "SELECT * FROM workflows WHERE workspace_id='w' AND id='new' AND status<>'deleted' FOR UPDATE"}, {"filtered-update", "UPDATE workflows SET status='new' WHERE workspace_id='w' AND id='current' AND status='ready'"}, {"insert", "INSERT INTO workflows VALUES('new','w','ready')"}, {"upsert", "INSERT INTO workflows VALUES('current','w','ready') ON DUPLICATE KEY UPDATE status='ready'"}} {
+		tx, e := db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelDefault})
+		must(e)
+		_, e = tx.Exec(transform(spec.op))
+		if e != nil {
+			fmt.Println("outer_failed", spec.name, e)
+			must(tx.Rollback())
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		start := time.Now()
+		var key any = spec.name
+		if innerType == "int" {
+			key = index + 1
+		}
+		_, err := db.ExecContext(ctx, "INSERT INTO audit VALUES(?, 'w')", key)
+		cancel()
+		status := "ok"
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = "deadline"
+		} else if err != nil {
+			var me *mysql.MySQLError
+			if errors.As(err, &me) {
+				status = fmt.Sprint(me.Number)
+			} else {
+				status = "driver"
+			}
+		}
+		fmt.Println(spec.name, status, time.Since(start).Milliseconds())
+		must(tx.Rollback())
+	}
+}

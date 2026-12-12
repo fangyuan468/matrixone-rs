@@ -573,10 +573,16 @@ fn unsigned_length_arithmetic_checks_range_nulls_grouping_and_failed_writes() {
         sql(&mut s, "SELECT u FROM lengths ORDER BY id").rows,
         vec![vec![Cell::UInt(3)], vec![Cell::UInt(u64::MAX)]]
     );
+    let mixed = sql(&mut s, "SELECT CHAR_LENGTH('a')+1");
+    assert_eq!(mixed.columns[0].kind, "decimal");
+    assert_eq!(mixed.rows, vec![vec![Cell::Decimal("2".into())]]);
+    sql(&mut s, "SET @x=CHAR_LENGTH('a')+1");
+    assert_eq!(
+        sql(&mut s, "SELECT @x").rows,
+        vec![vec![Cell::Text("2".into())]]
+    );
     for statement in [
-        "SELECT CHAR_LENGTH('a')+1", // MO requires DECIMAL128 for BIGINT mixing.
         "SELECT CHAR_LENGTH('a')/CHAR_LENGTH('b')",
-        "SET @x=CHAR_LENGTH('a')+1",
         "CREATE VIEW length_view AS SELECT u+u AS u FROM lengths",
     ] {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");

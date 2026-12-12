@@ -9,6 +9,12 @@
 
 mo-rust 已有 VECF32/VECF64、标量距离函数、事务性 Schema 与普通二级索引，但没有 IVFFLAT 持久 owner。直接复用普通二级索引会把向量编码、质心训练及近似候选语义混入唯一键/B-tree 约束，因此需要独立的同事务存储和搜索边界。
 
+## 同一事务内在新列存表上建索引
+
+MOI 的工作流索引在一次租户事务内创建向量表、查询目录、创建 IVFFLAT，再写向量。对本事务刚创建且尚无已提交目录的表，建索引复用现有事务视图回填先前写入的行。索引定义、质心、条目、SQL 目录和列存初始 schema 随同一事务发布。只有验证身份、空的已提交前像及未发布的初始 schema 后才能更新该初始定义。已发布的 schema 仍由现有 DDL 路径管理。
+
+固定 MO 先统计索引列的非 NULL 行数。少于 LISTS 时使用编号 1 的默认簇，已有行和后续插入均能检索。目录视图 STATISTICS 通过 mo_indexes 和列目录连接，每个逻辑 IVFFLAT 对应三个同名行，EXPRESSION 均为 NULL。SHOW INDEX 继续显示逻辑索引及其参数。
+
 ## 决策
 
 2026-11-26 post/force 增量：根单表 `mode=post` 在选定 probe 簇和安全距离范围上先生成有界 ANN 候选，再由同一事务视图回表并复验完整 WHERE、排序及 LIMIT；关系条件存在时，对字面量 LIMIT 按固定 MO 的分桶规则扩量。上游 `pickVectorLimit` 读取排序节点 LIMIT，OFFSET 留在外层排序，故 post 的候选预算使用该 LIMIT。`mode=force` 禁用 IVF 计划，交原 SQL 执行器。NULL 向量没有 entry，对 nullable 列仅在距离范围或必要 `IS NOT NULL` 可证明排除 NULL 时使用 post 索引，否则回退原 SQL。固定 MO 的 `rank_opt` 接受 `fudge_factor`，但 `parseRankOption` 和 IVF 搜索不读取它，本树同样不把它作为倍率。仅支持根单表、pre/post/force 和该选项，auto、其他选项与复杂查询明确拒绝；索引不适用或预算超限仍沿既有精确路径。参考固定 MO `pkg/sql/plan/apply_indices_ivfflat.go`、`apply_indices.go`、`query_builder.go` 与 `pkg/vectorindex/ivfflat/search.go`（Matrix Origin Apache-2.0，未复制代码）。不改变索引格式、权限或事务 owner；候选不保证完整召回。

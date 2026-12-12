@@ -1,0 +1,18 @@
+waiting deploy_workflow conn 5219 ms 44970 code 1317 shape select * from roles where id = ? for update
+waiting deploy_workflow conn 6012 ms 4995 code 1317 shape insert into audit_operation_log ( id , workspace_id , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , resource_type , resource_id , ? , ? , ? , created_at ) values ( ? , ? , ? , ? , ? , ? , ? , null , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? , ? ,
+waiting deploy_workflow conn 6063 ms 19070 code 1317 shape select ? from catalog where ? = ? for update
+waiting deploy_workflow conn 3122 ms 1999 code 1317 shape select * from moi_process_lease where ? = ? for update
+waiting deploy_workflow conn 284 ms 15910 code 1317 shape select * from moi_resource_claim where ? = ? and resource_id = ? for update
+waiting deploy_workflow conn 3765 ms 1999 code 1317 shape select * from moi_process_lease where ? = ? for update
+waiting deploy_workflow conn 6050 ms 1999 code 1317 shape select * from moi_process_lease where ? = ? for update
+waiting deploy_workflow conn 567 ms 11335 code 1317 shape select * from ? where ? = ? and ? = ? and ? = ? and ? = ? for update
+waiting deploy_workflow conn 6243 ms 30000 code 1317 shape update ? set ? = now ( ) , version = version + ? , updated_at = now ( ) where ? = ? and ? = ?
+waiting deploy_workflow conn 6297 ms 9112 code 1317 shape delete from mowl_runtime_instances where ? not in ( select ? from moi_process_lease where ? = false and ? > current_timestamp ( ? ) )
+waiting deploy_workflow conn 6301 ms 9047 code 1317 shape delete from runner_connect_command_deliveries where ? < = ?
+waiting deploy_workflow conn 6279 ms 2000 code 1317 shape select * from moi_process_lease where ? = ? for update
+waiting deploy_workflow conn 6299 ms 2000 code 1317 shape select * from moi_process_lease where ? = ? for update
+waiting deploy_workflow conn 6303 ms 550 code 1317 shape select * from moi_process_lease where ? = ? for update
+waiting deploy_workflow conn 6295 ms 24638 code 0 shape update mowl_runtime_instances set ? = null , state = ? where ? = ? and ? = ?
+waiting deploy_workflow conn 6295 ms 0 code pending shape delete from moi_resource_claim where ? = ? and resource_id = ?
+observed 6691 connections 27 workflow_waits 16
+CLEANUP_OK stage=paired_vector_dao status=1 live_moi_health=200

@@ -9,3 +9,5 @@ Rust 在会话分派及 LOAD LOCAL 探测前共用词法规范化。SQL 文本 P
 固定 MO 在 `SELECT` 选项中识别 `SQL_NO_CACHE`，执行计划中没有消费该选项的分支。活跃 SQL 的解析器在 SELECT 选项位置消费这个修饰词，文本与预处理走同一规则，引用的同名标识符保留。其他 SELECT 选项、持久 SQL 解析和执行策略沿用现有规则。
 
 验收分别要求真实普通语句、线协议和 SQL 文本预处理、未授权及未开启 LOCAL 能力两类拒绝、真实 LOCAL 文件传输、连接复用，以及固定 MO 原件和整仓验证。完全匹配 MO 的嵌套普通注释、特殊引号行为和完整语句类型仍待核对。
+
+固定 MO 的 frontend/util.go::genSqlSourceType 区分 cloud_user、cloud_nonuser 和 save_result。MOI 在给数据库驱动的 SQL 前加上 cloud_nonuser，包含连接后的 SET ROLE 与 SET enable_remap_hint。会话分派可消费开头的一个这类注释，继续以原始大小限制请求，以带标记的完整文本决定查询结果保存。SQL 版本注释与优化器提示有各自的解析语义。多重标记、每条语句来源分类以及所有准备和文件传输组合仍待逐项检查。

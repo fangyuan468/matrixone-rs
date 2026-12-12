@@ -1,0 +1,109 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	}
+
+	run(a, "CREATE TABLE comp(w VARCHAR(32), rid VARCHAR(32), PRIMARY KEY(w,rid))")
+	run(a, "CREATE TABLE models(id BIGINT AUTO_INCREMENT PRIMARY KEY, k VARCHAR(32) UNIQUE, stamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)")
+	for i, t := range []struct {
+		label, outer, inner string
+		commit              bool
+	}{
+		{"composite-same-commit", "INSERT INTO comp VALUES('w','a')", "INSERT INTO comp VALUES('w','a')", true},
+		{"composite-same-rollback", "INSERT INTO comp VALUES('w','b')", "INSERT INTO comp VALUES('w','b')", false},
+		{"composite-different-key", "INSERT INTO comp VALUES('w','c')", "INSERT INTO comp VALUES('w','d')", false},
+		{"generated-unique-commit", "INSERT INTO models(k) VALUES('a')", "INSERT INTO models(k) VALUES('a')", true},
+		{"generated-unique-rollback", "INSERT INTO models(k) VALUES('b')", "INSERT INTO models(k) VALUES('b')", false},
+		{"generated-different-key", "INSERT INTO models(k) VALUES('c')", "INSERT INTO models(k) VALUES('d')", false},
+		{"database-same-commit", "CREATE DATABASE ", "CREATE DATABASE ", true},
+		{"database-same-rollback", "CREATE DATABASE ", "CREATE DATABASE ", false},
+		{"database-different", "CREATE DATABASE ", "CREATE DATABASE ", false},
+	} {
+		tx, e := a.BeginTx(ctx, nil)
+		must(e)
+		if i >= 6 {
+			name := fmt.Sprintf("%s_d%d", base, i)
+			t.outer += name
+			t.inner += name
+			if i == 8 {
+				t.inner += "_other"
+			}
+		}
+		_, e = tx.ExecContext(ctx, t.outer)
+		must(e)
+		done := make(chan error, 1)
+		go func() { _, e := b.ExecContext(ctx, t.inner); done <- e }()
+		var outcome error
+		early := false
+		select {
+		case outcome = <-done:
+			early = true
+		case <-time.After(1100 * time.Millisecond):
+		}
+		if t.commit {
+			must(tx.Commit())
+		} else {
+			must(tx.Rollback())
+		}
+		if !early {
+			select {
+			case outcome = <-done:
+			case <-time.After(8 * time.Second):
+				panic("wait survived outer completion")
+			}
+		}
+		var errno uint16
+		if outcome != nil {
+			v, ok := outcome.(*mysql.MySQLError)
+			if !ok {
+				panic(outcome)
+			}
+			errno = v.Number
+		}
+		fmt.Printf("%s finished_while_held=%v errno=%d\n", t.label, early, errno)
+		if i >= 6 {
+			run(b, "DROP DATABASE IF EXISTS "+t.inner[len("CREATE DATABASE "):])
+			run(b, "DROP DATABASE IF EXISTS "+t.outer[len("CREATE DATABASE "):])
+		}
+	}
+}

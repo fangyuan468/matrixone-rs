@@ -591,6 +591,219 @@ fn column_sql_transaction_create_rejects_lifecycle_changes() {
 }
 
 #[test]
+fn independent_database_and_composite_writes_outlive_outer_rollback() {
+    let path = std::env::temp_dir().join(format!("mors-independent-write-{}", std::process::id()));
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+                .unwrap();
+        let mut outer = engine.session();
+        let mut inner = engine.session();
+        sql(&mut inner, "SET lock_wait_timeout=1");
+        sql(
+            &mut outer,
+            "CREATE TABLE models(id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(64) UNIQUE, changed TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)",
+        );
+        sql(
+            &mut outer,
+            "CREATE TABLE owners(w VARCHAR(32), r VARCHAR(32), v INT, PRIMARY KEY(w,r), INDEX ix(v))",
+        );
+        sql(&mut outer, "BEGIN");
+        sql(&mut outer, "INSERT INTO models(name) VALUES('m')");
+        sql(&mut outer, "UPDATE models SET name='n' WHERE id=1");
+        sql(&mut inner, "CREATE DATABASE framedb");
+        sql(&mut inner, "INSERT INTO owners VALUES('w','r',1)");
+        assert_eq!(
+            inner
+                .execute("INSERT INTO models(name) VALUES('n')", &[], false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        sql(&mut outer, "ROLLBACK");
+        sql(&mut outer, "INSERT INTO models(name) VALUES('n')");
+        sql(&mut outer, "BEGIN");
+        sql(&mut outer, "INSERT INTO owners VALUES('w','second',2)");
+        assert_eq!(
+            inner
+                .execute("INSERT INTO owners VALUES('w','second',2)", &[], false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        sql(&mut outer, "COMMIT");
+        assert_eq!(
+            inner
+                .execute("INSERT INTO owners VALUES('w','second',2)", &[], false)
+                .unwrap_err()
+                .code,
+            1062
+        );
+    }
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+                .unwrap();
+        let mut s = engine.session();
+        assert_eq!(
+            sql(&mut s, "SELECT count(*) FROM owners").rows,
+            vec![vec![Cell::Int(2)]]
+        );
+        sql(&mut s, "USE framedb");
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn string_key_table_locks_allow_independent_writes() {
+    let path = std::env::temp_dir().join(format!("mors-text-table-lock-{}", std::process::id()));
+    {
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+                .unwrap();
+        let mut first = engine.session();
+        let mut second = engine.session();
+        for s in [&mut first, &mut second] {
+            sql(s, "SET lock_wait_timeout=1");
+        }
+        sql(
+            &mut first,
+            "CREATE TABLE item(id VARCHAR(32) PRIMARY KEY, v INT UNIQUE)",
+        );
+        sql(
+            &mut first,
+            "CREATE TABLE audit(id VARCHAR(32) PRIMARY KEY, v INT, INDEX idx(v))",
+        );
+        sql(
+            &mut first,
+            "CREATE TABLE roles(id BIGINT PRIMARY KEY, v INT)",
+        );
+        sql(&mut first, "INSERT INTO roles VALUES(1,42)");
+        sql(&mut first, "INSERT INTO item VALUES('first',1)");
+        sql(&mut first, "BEGIN");
+        sql(
+            &mut first,
+            "SELECT id FROM item WHERE id='first' FOR UPDATE",
+        );
+        sql(&mut second, "BEGIN");
+        assert_eq!(
+            sql(&mut second, "SELECT v FROM roles WHERE id='1' FOR UPDATE").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        let mut contender = engine.session();
+        sql(&mut contender, "SET lock_wait_timeout=1");
+        assert_eq!(
+            contender
+                .execute("UPDATE roles SET v=43 WHERE id=1", &[], false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        sql(&mut second, "ROLLBACK");
+        sql(&mut first, "UPDATE item SET v=2 WHERE id='first'");
+        sql(&mut second, "INSERT INTO audit VALUES('a',1),('b',1)");
+        assert_eq!(
+            second
+                .execute("UPDATE item SET v=3 WHERE id='first'", &[], false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        assert_eq!(
+            second
+                .execute("DROP TABLE item", &[], false)
+                .unwrap_err()
+                .code,
+            1205
+        );
+        sql(&mut first, "ROLLBACK");
+        assert_eq!(
+            sql(&mut second, "SELECT v FROM item WHERE id='first'").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            sql(&mut second, "SELECT COUNT(*) FROM audit").rows,
+            vec![vec![Cell::Int(2)]]
+        );
+        sql(&mut second, "UPDATE item SET v=3 WHERE id='first'");
+        assert!(
+            second
+                .execute("INSERT INTO item VALUES('another',3)", &[], false)
+                .is_err()
+        );
+        sql(&mut first, "BEGIN");
+        sql(&mut first, "INSERT INTO item VALUES('other',4)");
+        sql(&mut second, "INSERT INTO audit VALUES('c',4)");
+        sql(&mut first, "COMMIT");
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut reader = engine.session();
+        assert_eq!(
+            sql(&mut reader, "SELECT v FROM item ORDER BY v").rows,
+            vec![vec![Cell::Int(3)], vec![Cell::Int(4)]]
+        );
+        assert_eq!(
+            sql(&mut reader, "SELECT COUNT(*) FROM audit").rows,
+            vec![vec![Cell::Int(3)]]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_transaction_create_vector_index_and_publish() {
+    let path = std::env::temp_dir().join(format!("mors-private-ivfflat-{}", std::process::id()));
+    let index_count = "SELECT COUNT(*) FROM information_schema.statistics WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='vecs' AND COLUMN_NAME='v' AND LOWER(INDEX_TYPE)='ivfflat'";
+    let ids = "SELECT id FROM vecs WHERE v IS NOT NULL ORDER BY cosine_similarity(v,'[1,0]') DESC LIMIT 2";
+    let expected = vec![vec![Cell::Text("a".into())], vec![Cell::Text("b".into())]];
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        for finish in ["ROLLBACK", "COMMIT"] {
+            sql(&mut writer, "BEGIN");
+            sql(
+                &mut writer,
+                "CREATE TABLE vecs(id VARCHAR(128) PRIMARY KEY, v VECF64(2), body TEXT, FULLTEXT KEY ft(body))",
+            );
+            sql(&mut writer, "INSERT INTO vecs VALUES('a','[1,0]','alpha')");
+            assert_eq!(sql(&mut writer, index_count).rows, vec![vec![Cell::Int(0)]]);
+            sql(
+                &mut writer,
+                "CREATE INDEX vi USING ivfflat ON vecs(v) LISTS=256 OP_TYPE 'vector_cosine_ops'",
+            );
+            assert_eq!(sql(&mut writer, index_count).rows, vec![vec![Cell::Int(3)]]);
+            assert_eq!(
+                writer
+                    .execute("CREATE INDEX vi USING ivfflat ON vecs(v)", &[], false)
+                    .unwrap_err()
+                    .code,
+                1061
+            );
+            sql(&mut writer, "INSERT INTO vecs VALUES('b','[0,1]','beta')");
+            assert_eq!(sql(&mut writer, ids).rows, expected);
+            assert_eq!(sql(&mut reader, index_count).rows, vec![vec![Cell::Int(0)]]);
+            assert_eq!(reader.execute(ids, &[], false).unwrap_err().code, 1146);
+            sql(&mut writer, finish);
+            if finish == "ROLLBACK" {
+                assert_eq!(sql(&mut reader, index_count).rows, vec![vec![Cell::Int(0)]]);
+                assert_eq!(reader.execute(ids, &[], false).unwrap_err().code, 1146);
+            }
+        }
+        assert_eq!(sql(&mut reader, index_count).rows, vec![vec![Cell::Int(3)]]);
+        assert_eq!(sql(&mut reader, ids).rows, expected);
+    }
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut reader = engine.session();
+        assert_eq!(sql(&mut reader, index_count).rows, vec![vec![Cell::Int(3)]]);
+        assert_eq!(sql(&mut reader, ids).rows, expected);
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_transaction_create_isolation_and_failures() {
     let path = std::env::temp_dir().join(format!("mors-r20-create-cases-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();

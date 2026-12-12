@@ -1,0 +1,7 @@
+fixed f964de9b, ordinary Linux/arm64 candidate b109aae1
+fixed small_single finished_while_held=true observed_ms=13 release_to_completion_ms=0 committed_rows=1
+fixed small_composite finished_while_held=true observed_ms=11 release_to_completion_ms=0 committed_rows=1
+fixed iam_resource_ownership finished_while_held=true observed_ms=13 release_to_completion_ms=0 committed_rows=1
+catalog small_single finished_while_held=true observed_ms=14 release_to_completion_ms=0 committed_rows=1
+catalog small_composite finished_while_held=false observed_ms=1250 release_to_completion_ms=558 committed_rows=1
+catalog iam_resource_ownership finished_while_held=false observed_ms=1250 release_to_completion_ms=23 committed_rows=1

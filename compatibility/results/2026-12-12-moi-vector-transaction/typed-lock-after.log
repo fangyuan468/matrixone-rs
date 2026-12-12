@@ -1,0 +1,4 @@
+candidate workspace plain-int ok 18
+candidate workspace tagged-int ok 23
+candidate workspace plain-text ok 12
+candidate workspace tagged-text ok 11

@@ -314,8 +314,11 @@ func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, er
 	if value == nil {
 		return nil, nil
 	}
+	// The kernel reserves membership ID zero for a tenant's initial administrator.
+	// A named role uses a restricted user session even for that administrator.
+	adminRole := value.Session.Tenant != 0 && role != "" && value.Session.User == user && value.Session.Role == role
 	if (value.Session.Tenant == 0) != strings.EqualFold(account, "sys") ||
-		value.Session.UserID == 0 || value.Session.RoleID == 0 ||
+		(value.Session.UserID == 0 && !adminRole) || value.Session.RoleID == 0 ||
 		value.Session.User == "" || value.Session.Role == "" || len(value.Verifier) != 20 {
 		return nil, errors.New("invalid user identity from native kernel")
 	}
@@ -397,10 +400,13 @@ func (s *Session) Close() error {
 	return errors.Join(err, closeErr)
 }
 func (s *Session) Execute(ctx context.Context, sql string, args ...any) (Reply, error) {
-	return s.execute(ctx, sql, args, false)
+	return s.execute(ctx, sql, args, false, false)
+}
+func (s *Session) ExecutePrepared(ctx context.Context, sql string, args ...any) (Reply, error) {
+	return s.execute(ctx, sql, args, false, true)
 }
 func (s *Session) Prepare(ctx context.Context, sql string) (Reply, error) {
-	return s.execute(ctx, sql, nil, true)
+	return s.execute(ctx, sql, nil, true, false)
 }
 func (s *Session) UseDatabase(name string) (Reply, error) {
 	var reply Reply
@@ -438,7 +444,7 @@ func (s *Session) HasCurrentDatabase() (bool, error) {
 	return *selected, nil
 }
 
-func (s *Session) execute(ctx context.Context, sql string, args []any, prepare bool) (Reply, error) {
+func (s *Session) execute(ctx context.Context, sql string, args []any, prepare, preparedExecution bool) (Reply, error) {
 	var result Reply
 	if !utf8.ValidString(sql) {
 		return result, errors.New("SQL must be UTF-8")
@@ -476,7 +482,7 @@ func (s *Session) execute(ctx context.Context, sql string, args []any, prepare b
 		case <-stop:
 		}
 	}()
-	err = call(map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare}, &result)
+	err = call(map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare, "prepared_execution": preparedExecution}, &result)
 	if err == nil {
 		err = s.drain(ctx, &result)
 	}

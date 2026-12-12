@@ -1,0 +1,58 @@
+entry	fixed_source	operation	fixed	candidate	original_file_count	example_original
+subvector	pkg/sql/plan/function/function_id.go:811	SELECT	[3, 4]	[3, 4]	2	array/array.sql:178
+summation	pkg/sql/plan/function/function_id.go:1248	SELECT	7	7	3	array/array.sql:45
+l1_norm	pkg/sql/plan/function/function_id.go:1249	SELECT	7	7	2	array/array.sql:46
+l2_norm	pkg/sql/plan/function/function_id.go:1250	SELECT	5	5	2	array/array.sql:47
+inner_product	pkg/sql/plan/function/function_id.go:1251	SELECT	-25	-25	6	array/array.sql:49
+cosine_similarity	pkg/sql/plan/function/function_id.go:1252	SELECT	1	1	3	array/array.sql:50
+vector_dims	pkg/sql/plan/function/function_id.go:1253	SELECT	2	2	4	array/array.sql:48
+normalize_l2	pkg/sql/plan/function/function_id.go:1254	SELECT	[0.6, 0.8]	[0.6, 0.8]	6	array/array.sql:53
+l2_distance	pkg/sql/plan/function/function_id.go:1255	SELECT	0	0	27	array/array.sql:51
+l2_distance_xc	pkg/sql/plan/function/function_id.go:1256	external-backend	Unverified	Unverified	0	
+l2_distance_sq	pkg/sql/plan/function/function_id.go:1257	SELECT	0	0	1	array/array.sql:253
+l2_distance_sq_xc	pkg/sql/plan/function/function_id.go:1258	external-backend	Unverified	Unverified	0	
+cosine_distance	pkg/sql/plan/function/function_id.go:1259	SELECT	0	0	7	array/array.sql:52
+experimental_ivf_index	pkg/frontend/variables.go:3579	read-default	0	1193/HY000	6	git4data/clone/clone_in_alter_table_2.sql:2
+experimental_ivf_index	pkg/frontend/variables.go:3579	set-1-read	1	1235/0A000	6	git4data/clone/clone_in_alter_table_2.sql:2
+ivf_threads_build	pkg/frontend/variables.go:3587	read-default	0	1193/HY000	0	
+ivf_threads_build	pkg/frontend/variables.go:3587	set-1-read	1	1235/0A000	0	
+ivf_threads_search	pkg/frontend/variables.go:3595	read-default	0	1193/HY000	0	
+ivf_threads_search	pkg/frontend/variables.go:3595	set-1-read	1	1235/0A000	0	
+ivf_preload_entries	pkg/frontend/variables.go:3603	read-default	0	0	2	vector/vector_ivf_membership.sql:12
+ivf_preload_entries	pkg/frontend/variables.go:3603	set-1-read	1	1	2	vector/vector_ivf_membership.sql:12
+enable_vector_prefilter_by_default	pkg/frontend/variables.go:3643	read-default	0	1193/HY000	1	vector/vector_ivf_session_var.sql:13
+enable_vector_prefilter_by_default	pkg/frontend/variables.go:3643	set-1-read	1	1235/0A000	1	vector/vector_ivf_session_var.sql:13
+enable_vector_auto_mode_by_default	pkg/frontend/variables.go:3651	read-default	0	1193/HY000	1	vector/vector_ivf_retry.sql:241
+enable_vector_auto_mode_by_default	pkg/frontend/variables.go:3651	set-1-read	1	1235/0A000	1	vector/vector_ivf_retry.sql:241
+probe_limit	pkg/frontend/variables.go:3667	read-default	5	5	8	array/array_index.sql:557
+probe_limit	pkg/frontend/variables.go:3667	set-1-read	1	1	8	array/array_index.sql:557
+kmeans_train_percent	pkg/frontend/variables.go:3675	read-default	10	1193/HY000	0	
+kmeans_train_percent	pkg/frontend/variables.go:3675	set-1-read	1	1235/0A000	0	
+kmeans_max_iteration	pkg/frontend/variables.go:3683	read-default	20	1193/HY000	0	
+kmeans_max_iteration	pkg/frontend/variables.go:3683	set-1-read	20101/HY000	1235/0A000	0	
+experimental_hnsw_index	pkg/frontend/variables.go:3715	read-default	0	1193/HY000	10	git4data/clone/clone_in_alter_table_2.sql:3
+experimental_hnsw_index	pkg/frontend/variables.go:3715	set-1-read	1	1235/0A000	10	git4data/clone/clone_in_alter_table_2.sql:3
+hnsw_threads_build	pkg/frontend/variables.go:3723	read-default	0	1193/HY000	0	
+hnsw_threads_build	pkg/frontend/variables.go:3723	set-1-read	1	1235/0A000	0	
+hnsw_threads_search	pkg/frontend/variables.go:3731	read-default	0	1193/HY000	0	
+hnsw_threads_search	pkg/frontend/variables.go:3731	set-1-read	1	1235/0A000	0	
+hnsw_max_index_capacity	pkg/frontend/variables.go:3739	read-default	1000000	1193/HY000	0	
+hnsw_max_index_capacity	pkg/frontend/variables.go:3739	set-1-read	1	1235/0A000	0	
+experimental_cagra_index	pkg/frontend/variables.go:3747	read-default	0	1193/HY000	0	
+experimental_cagra_index	pkg/frontend/variables.go:3747	set-1-read	1	1235/0A000	0	
+cagra_threads_build	pkg/frontend/variables.go:3755	read-default	0	1193/HY000	0	
+cagra_threads_build	pkg/frontend/variables.go:3755	set-1-read	1	1235/0A000	0	
+cagra_threads_search	pkg/frontend/variables.go:3763	read-default	0	1193/HY000	0	
+cagra_threads_search	pkg/frontend/variables.go:3763	set-1-read	1	1235/0A000	0	
+cagra_max_index_capacity	pkg/frontend/variables.go:3771	read-default	0	1193/HY000	0	
+cagra_max_index_capacity	pkg/frontend/variables.go:3771	set-1-read	1	1235/0A000	0	
+cagra_batch_window	pkg/frontend/variables.go:3779	read-default	0	1193/HY000	0	
+cagra_batch_window	pkg/frontend/variables.go:3779	set-1-read	1	1235/0A000	0	
+ivfpq_threads_build	pkg/frontend/variables.go:3787	read-default	0	1193/HY000	0	
+ivfpq_threads_build	pkg/frontend/variables.go:3787	set-1-read	1	1235/0A000	0	
+ivfpq_threads_search	pkg/frontend/variables.go:3795	read-default	0	1193/HY000	0	
+ivfpq_threads_search	pkg/frontend/variables.go:3795	set-1-read	1	1235/0A000	0	
+ivfpq_max_index_capacity	pkg/frontend/variables.go:3803	read-default	0	1193/HY000	0	
+ivfpq_max_index_capacity	pkg/frontend/variables.go:3803	set-1-read	1	1235/0A000	0	
+ivfpq_batch_window	pkg/frontend/variables.go:3811	read-default	0	1193/HY000	0	
+ivfpq_batch_window	pkg/frontend/variables.go:3811	set-1-read	1	1235/0A000	0	

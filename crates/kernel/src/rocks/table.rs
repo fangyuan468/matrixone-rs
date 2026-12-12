@@ -7,6 +7,8 @@ use std::{
     ops::{Bound, RangeBounds},
 };
 
+const DATABASE_IDS_WITH_CREATE_SQL: &[u8] = b"&str:u64/database-create-sql-v1";
+
 #[derive(Clone, Copy)]
 pub(super) enum Source<'a> {
     Read(&'a ReadTransaction),
@@ -228,6 +230,9 @@ impl<'a> Source<'a> {
         let types = format!("{}:{}", K::NAME, V::NAME);
         let valid = |found: &[u8]| {
             found == types.as_bytes()
+                || (def.name() == crate::storage::DATABASE_IDS.name()
+                    && types == "&str:u64"
+                    && found == DATABASE_IDS_WITH_CREATE_SQL)
                 || (def.name() == columns::ROW_TABLE
                     && types == "&str:&[u8]"
                     && (columns::column_layout(found) || history::plain_row_layout(found)))
@@ -426,6 +431,29 @@ impl ReadTransaction {
     }
 }
 impl WriteTransaction {
+    /// Stored in the same batch as the database identity and its creation text.
+    pub(crate) fn database_create_sql_enabled(&self) -> Result<bool> {
+        let marker = [
+            b"\0".as_slice(),
+            crate::storage::DATABASE_IDS.name().as_bytes(),
+        ]
+        .concat();
+        Ok(Source::Write(self).get(&marker)?.as_deref() == Some(DATABASE_IDS_WITH_CREATE_SQL))
+    }
+
+    pub(crate) fn enable_database_create_sql(&self) -> Result<()> {
+        if !self.database_create_sql_enabled()? {
+            self.open_table(crate::storage::DATABASE_IDS)?;
+            let marker = [
+                b"\0".as_slice(),
+                crate::storage::DATABASE_IDS.name().as_bytes(),
+            ]
+            .concat();
+            self.physical_put(marker, DATABASE_IDS_WITH_CREATE_SQL)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn open_table<K: Key + 'static, V: Value + 'static>(
         &self,
         def: TableDefinition<K, V>,

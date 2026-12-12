@@ -853,10 +853,16 @@ fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
             }
             db.put(key, serde_json::to_vec(&schema).unwrap()).unwrap();
         }
+        // Recreate a pre-identity catalog, including its original reader layout.
         for name in physical::keys_in(&db, "database_ids_v1") {
-            db.delete(physical::key("database_ids_v1", name.as_bytes()))
+            let key = physical::key("database_ids_v1", name.as_bytes());
+            let id = u64::from_le_bytes(db.get(&key).unwrap().unwrap().try_into().unwrap());
+            db.delete(physical::key("database_create_sql_v1", &id.to_be_bytes()))
                 .unwrap();
+            db.delete(key).unwrap();
         }
+        db.delete(b"\0database_create_sql_v1").unwrap();
+        db.put(b"\0database_ids_v1", b"&str:u64").unwrap();
         let version = u64::from_le_bytes(
             db.get(physical::key("format", b"version"))
                 .unwrap()
@@ -884,6 +890,55 @@ fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(sql(&mut session, query).rows, restored);
+}
+
+#[test]
+fn open_rejects_missing_or_orphaned_database_creation_metadata() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE DATABASE /*source*/ d");
+    drop(session);
+    fixture.engine.take();
+
+    let table = b"\0database_create_sql_v1";
+    let layout = {
+        let db = physical::open(&fixture.path);
+        let layout = db.get(table).unwrap().unwrap();
+        db.delete(table).unwrap();
+        layout
+    };
+    assert!(
+        Engine::open(&fixture.path)
+            .err()
+            .unwrap()
+            .message
+            .contains("missing database creation SQL catalog")
+    );
+
+    let orphan = physical::key("database_create_sql_v1", &u64::MAX.to_be_bytes());
+    {
+        let db = physical::open(&fixture.path);
+        db.put(table, layout).unwrap();
+        db.put(&orphan, b"CREATE DATABASE absent").unwrap();
+    }
+    assert!(
+        Engine::open(&fixture.path)
+            .err()
+            .unwrap()
+            .message
+            .contains("invalid database creation SQL catalog")
+    );
+
+    physical::open(&fixture.path).delete(orphan).unwrap();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    assert_eq!(
+        sql(
+            &mut fixture.session(),
+            "SELECT dat_createsql FROM mo_catalog.mo_database WHERE datname='d'"
+        )
+        .rows,
+        vec![vec![Cell::Text("CREATE DATABASE /*source*/ d".into())]]
+    );
 }
 
 #[test]

@@ -1,0 +1,31 @@
+product_hash=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+e60617d82836836066f69523b790ac3cfe6ed7feeae5ef757d7d67fe2e6cf11f  seed
+d9d4fd757f2eb6b0a1bc91508bc55ce34286cb5d393b0012b80ccffccad1fa21  dao
+database=reference
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+keycloak_discovery=200
+uc_ready=200
+moi_ready_http=200 elapsed_ms=1403
+endpoint uc_login http 200 code OK
+oidc_callback_http 302
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+hot_ms auth_me n 20 samples 5.878,6.541,6.368,6.826,7.760,6.374,6.916,8.357,6.029,6.196,6.770,6.363,6.497,6.781,6.723,6.688,6.719,5.837,6.734,6.401
+hot_ms list_workspaces n 20 samples 8.634,9.418,9.263,9.978,9.057,8.930,10.514,9.191,8.151,9.633,8.588,8.113,10.821,8.751,8.828,9.021,8.662,8.792,8.936,9.020
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 201 code OK
+endpoint create_entry http 201 code OK
+endpoint list_entries http 200 code OK
+endpoint deploy_workflow http 200 code OK
+endpoint read_workflow http 200 code OK
+endpoint run_workflow http 200 code OK
+endpoint read_execution http 200 code OK
+endpoint read_execution http 200 code OK
+workflow_terminal completed
+business_failures none
+CLEANUP_OK stage=paired_vector_dao status=0 live_moi_health=200

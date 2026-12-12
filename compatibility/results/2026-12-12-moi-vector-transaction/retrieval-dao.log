@@ -1,0 +1,12 @@
+fixed l2 ids=near rows=1 contract=true
+fixed lexical ids=near rows=1 contract=true
+fixed visual_cosine ids=near rows=1 contract=true
+fixed batch_l2 ids=near,far rows=2 contract=true
+fixed omit_embedding ids=far,near rows=2 contract=true
+fixed exit 0
+candidate l2 ids=near rows=1 contract=true
+candidate lexical ids=near rows=1 contract=true
+candidate visual_cosine ids=near rows=1 contract=true
+candidate batch_l2 ids=near,far rows=2 contract=true
+candidate omit_embedding ids=far,near rows=2 contract=true
+candidate exit 0

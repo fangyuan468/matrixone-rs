@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	mysql "github.com/go-sql-driver/mysql"
+	"os"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	c := mysql.NewConfig()
+	c.User = "root"
+	c.Passwd = os.Getenv("PROBE_PASSWORD")
+	c.Net = "tcp"
+	c.Addr = os.Args[1]
+	c.InterpolateParams = true
+	driver, err := mysql.NewConnector(c)
+	must(err)
+	db := sql.OpenDB(driver)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a, err := db.Conn(ctx)
+	must(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	must(err)
+	defer b.Close()
+	run := func(conn *sql.Conn, q string) { _, e := conn.ExecContext(ctx, q); must(e) }
+	base := fmt.Sprintf("model_probe_%d", time.Now().UnixNano())
+	run(a, "CREATE DATABASE "+base)
+	defer run(b, "DROP DATABASE "+base)
+	for _, conn := range []*sql.Conn{a, b} {
+		run(conn, "USE "+base)
+		run(conn, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	}
+	ddl, err := os.ReadFile(os.Args[2])
+	must(err)
+	run(a, string(ddl))
+	run(a, "CREATE TABLE plain (id BIGINT PRIMARY KEY, v INT)")
+	run(a, "CREATE TABLE auton (id BIGINT PRIMARY KEY AUTO_INCREMENT, v INT)")
+	run(a, "CREATE TABLE events (id BIGINT PRIMARY KEY)")
+	for i, t := range []struct {
+		label, write, inner string
+		commit              bool
+	}{
+		{"plain-primary-audit", "INSERT INTO plain VALUES(1,1)", "audit", false},
+		{"generated-primary-audit", "INSERT INTO auton(v) VALUES(1)", "audit", false},
+		{"specified-primary-audit", "INSERT INTO auton(id,v) VALUES(15,1)", "audit", false},
+		{"model-explicit-audit", "INSERT INTO semantic_models(id,name,table_set_hash,created_by,updated_by) VALUES(24,'m','h','u','u')", "audit", false},
+		{"read-only", "SELECT 1", "database", false},
+		{"plain-primary", "INSERT INTO plain VALUES(1,1)", "database", false},
+		{"model-generated", "INSERT INTO semantic_models(name,table_set_hash,created_by,updated_by) VALUES('m','h','u','u')", "database", false},
+		{"model-explicit", "INSERT INTO semantic_models(id,name,table_set_hash,created_by,updated_by) VALUES(24,'m','h','u','u')", "database", false},
+		{"model-generated-audit", "INSERT INTO semantic_models(name,table_set_hash,created_by,updated_by) VALUES('m','h','u','u')", "audit", false},
+		{"model-generated-commit", "INSERT INTO semantic_models(name,table_set_hash,created_by,updated_by) VALUES('m','h','u','u')", "database", true},
+	} {
+		tx, e := a.BeginTx(ctx, nil)
+		must(e)
+		_, e = tx.ExecContext(ctx, t.write)
+		must(e)
+		inner := fmt.Sprintf("%s_inner_%d", base, i)
+		q := "CREATE DATABASE /*moi-create:synthetic*/ " + inner
+		if t.inner == "audit" {
+			q = fmt.Sprintf("INSERT INTO events VALUES(%d)", i)
+		}
+		started := time.Now()
+		done := make(chan error, 1)
+		go func() { _, e := b.ExecContext(ctx, q); done <- e }()
+		completed := false
+		select {
+		case e := <-done:
+			must(e)
+			completed = true
+		case <-time.After(1250 * time.Millisecond):
+		}
+		before := time.Since(started).Milliseconds()
+		release := time.Now()
+		if t.commit {
+			must(tx.Commit())
+		} else {
+			must(tx.Rollback())
+		}
+		if !completed {
+			select {
+			case e := <-done:
+				must(e)
+			case <-time.After(6 * time.Second):
+				panic("inner did not resume after release")
+			}
+		}
+		after := time.Since(release).Milliseconds()
+		var n int
+		if t.inner == "database" {
+			e = b.QueryRowContext(ctx, "SELECT COUNT(*) FROM mo_catalog.mo_database WHERE datname=? AND LOCATE('moi-create:synthetic',dat_createsql)>0", inner).Scan(&n)
+			must(e)
+			run(b, "DROP DATABASE "+inner)
+		} else {
+			e = b.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE id=?", i).Scan(&n)
+			must(e)
+		}
+		var rows int
+		must(b.QueryRowContext(ctx, "SELECT COUNT(*) FROM semantic_models").Scan(&rows))
+		fmt.Printf("%s finished_while_held=%v observed_ms=%d release_to_completion_ms=%d independent_rows=%d model_rows=%d\n", t.label, completed, before, after, n, rows)
+		if n != 1 || (t.commit && rows != 1) || (!t.commit && rows != 0) {
+			panic("postcondition")
+		}
+	}
+}

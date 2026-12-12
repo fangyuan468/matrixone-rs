@@ -1,0 +1,55 @@
+database=reference
+moi_ready_http=200 elapsed_ms=1676
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 201 code OK
+endpoint create_entry http 201 code OK
+endpoint list_entries http 200 code OK
+endpoint deploy_workflow http 200 code OK
+endpoint read_workflow http 200 code OK
+endpoint run_workflow http 200 code OK
+endpoint read_execution http 200 code OK
+endpoint read_execution http 200 code OK
+workflow_terminal completed
+business_failures none
+database_reconnected=1
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+database=candidate
+moi_ready_http=200 elapsed_ms=6893
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 500 code ErrServer
+business_failures knowledge:RuntimeError,workflow:ReadTimeout
+db_error startup 1235 0A000 sql_verb -
+db_error create_workspace 1049 42000 sql_verb -
+db_error create_semantic_model 20101 HY000 sql_verb -
+db_error create_semantic_model 20101 HY000 sql_verb -
+database_reconnected=1
+endpoint uc_login http 200 code OK
+business_error ConnectionError
+endpoint uc_login http 200 code OK
+business_error ReadTimeout
+CLEANUP_OK stage=paired_vector_dao status=1 live_moi_health=200

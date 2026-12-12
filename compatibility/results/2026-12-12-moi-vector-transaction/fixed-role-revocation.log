@@ -1,0 +1,7 @@
+fixed current-role ok reader
+fixed before-table-grant denied 20101 HY000
+fixed after-table-grant ok 42
+fixed after-role-revoke ok 42
+fixed reconnect-after-revoke denied 20101 HY000
+fixed public-role ok public
+fixed public-table denied 20101 HY000

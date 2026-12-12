@@ -1,0 +1,13 @@
+backend	operation	n	p50_ms	p95_nearest_rank_ms
+reference	auth_me	20	9.163	10.233
+reference	list_workspaces	20	9.794	11.662
+candidate	auth_me	20	40.311	44.639
+candidate	list_workspaces	20	14.091	16.315
+reference	cosine_without_index_q0	20	0.360	0.435
+reference	cosine_without_index_q1	20	0.411	0.506
+reference	cosine_with_index_q0	20	0.346	0.535
+reference	cosine_with_index_q1	20	0.424	0.543
+candidate	cosine_without_index_q0	20	2.989	3.242
+candidate	cosine_without_index_q1	20	3.005	3.367
+candidate	cosine_with_index_q0	20	3.254	3.620
+candidate	cosine_with_index_q1	20	3.377	3.506

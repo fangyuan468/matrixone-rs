@@ -48,6 +48,57 @@ pub(super) struct User {
     pub(super) host: Option<String>,
 }
 
+// The initial administrator has a verifier and memberships but no ordinary
+// USERS row or default custom role. Only explicit restricted-role logins use
+// this projection for that administrator.
+struct RoleSubject {
+    id: u64,
+    default_role: Option<(String, u64)>,
+    verifier: [u8; 20],
+}
+
+impl RoleSubject {
+    fn has_default(&self, name: &str, id: u64) -> bool {
+        self.default_role
+            .as_ref()
+            .is_some_and(|(role, role_id)| role == name && *role_id == id)
+    }
+}
+
+fn role_subject(view: &View<'_>, user: &str, version: u64) -> Result<Option<RoleSubject>> {
+    let table = |definition| match view {
+        View::Read(tx, _, _) => tx.open_table(definition).map_err(storage),
+        View::Write(tx, _, _) => tx.open_table(definition).map_err(storage),
+    };
+    let tenant = view.tenant();
+    let key = tenant_key(tenant, user);
+    if version >= 10
+        && let Some(value) = table(USERS)?.get(key.as_str()).map_err(storage)?
+    {
+        let record: User = decode(value.value())?;
+        return Ok(Some(RoleSubject {
+            id: record.id,
+            default_role: Some((record.role, record.role_id)),
+            verifier: record.verifier,
+        }));
+    }
+    if tenant == 0 || version < 8 {
+        return Ok(None);
+    }
+    let admins = table(accounts::ADMINS)?;
+    let Some(digest) = admins.get(key.as_str()).map_err(storage)? else {
+        return Ok(None);
+    };
+    Ok(Some(RoleSubject {
+        id: ACCOUNT_ADMIN_MEMBERSHIP_ID,
+        default_role: None,
+        verifier: digest
+            .value()
+            .try_into()
+            .map_err(|_| storage("invalid internal account verifier"))?,
+    }))
+}
+
 /// Trusted internal identity, never accepted directly from an SQL client.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2467,6 +2518,31 @@ impl Engine {
         user: &str,
         requested_role: Option<&str>,
     ) -> Result<Option<InternalUserIdentity>> {
+        self.lookup_account_user(account, user, requested_role, |_, _| Ok(None))
+    }
+
+    pub fn internal_login_user(
+        &self,
+        account: &str,
+        user: &str,
+        requested_role: Option<&str>,
+    ) -> Result<Option<InternalUserIdentity>> {
+        self.lookup_account_user(account, user, requested_role, |kind, name| {
+            Err(Error::new(
+                20101,
+                "HY000",
+                format!("internal error: there is no {kind} {name}"),
+            ))
+        })
+    }
+
+    fn lookup_account_user(
+        &self,
+        account: &str,
+        user: &str,
+        requested_role: Option<&str>,
+        missing: impl Fn(&str, &str) -> Result<Option<InternalUserIdentity>>,
+    ) -> Result<Option<InternalUserIdentity>> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(storage("engine stopped; reopen after storage failure"));
         }
@@ -2475,52 +2551,47 @@ impl Engine {
         }
         let tx = self.db.begin_read().map_err(storage)?;
         let format = tx.open_table(FORMAT).map_err(storage)?;
-        if format
+        let version = format
             .get("version")
             .map_err(storage)?
             .map(|v| v.value())
-            .unwrap_or(1)
-            < 10
-        {
-            return Ok(None);
-        }
+            .unwrap_or(1);
         let tenant = if account.eq_ignore_ascii_case("sys") {
-            if format
-                .get("version")
-                .map_err(storage)?
-                .map(|v| v.value())
-                .unwrap_or(1)
-                < 12
-            {
-                return Ok(None);
+            if version < 12 {
+                return missing("user", user);
             }
             0
         } else {
+            if version < 8 {
+                return missing("tenant", account);
+            }
             let Some(tenant) = accounts::account_tenant(&tx, account)? else {
-                return Ok(None);
+                return missing("tenant", account);
             };
             tenant
         };
-        let users = tx.open_table(USERS).map_err(storage)?;
-        let key = tenant_key(tenant, user);
-        let Some(value) = users.get(key.as_str()).map_err(storage)? else {
-            return Ok(None);
+        let Some(record) = role_subject(&View::Read(&tx, tenant, None), user, version)? else {
+            return missing("user", user);
         };
-        let record: User = decode(value.value())?;
         super::user_locks::check_user(&tx, tenant, user)?;
-        let selected_role = requested_role.unwrap_or(&record.role);
-        let role_id = if selected_role == "public" {
-            PUBLIC_ROLE_ID
-        } else if requested_role.is_none() {
-            record.role_id
-        } else {
-            let roles = tx.open_table(ROLES).map_err(storage)?;
-            let role_key = tenant_key(tenant, selected_role);
-            let value = roles.get(role_key.as_str()).map_err(storage)?;
-            match value {
-                Some(value) => decode::<Role>(value.value())?.id,
-                None if selected_role == record.role => record.role_id,
-                None => return Ok(None),
+        let (selected_role, role_id) = match (requested_role, &record.default_role) {
+            (None, Some((name, id))) => (name.as_str(), *id),
+            (None, None) => return Ok(None),
+            (Some("public"), _) => ("public", PUBLIC_ROLE_ID),
+            (Some(name), default) => {
+                if version < 10 {
+                    return missing("role", name);
+                }
+                let roles = tx.open_table(ROLES).map_err(storage)?;
+                let key = tenant_key(tenant, name);
+                let id = match roles.get(key.as_str()).map_err(storage)? {
+                    Some(value) => decode::<Role>(value.value())?.id,
+                    None => match default {
+                        Some((default, id)) if default == name => *id,
+                        _ => return missing("role", name),
+                    },
+                };
+                (name, id)
             }
         };
         let identity = UserSessionIdentity {
@@ -2557,23 +2628,16 @@ impl Engine {
     }
 }
 
-fn check_tables(
-    users: &impl ReadableTable<&'static str, &'static [u8]>,
-    roles: &impl ReadableTable<&'static str, &'static [u8]>,
+fn check_role_subject(
+    view: &View<'_>,
+    version: u64,
     identity: &UserSessionIdentity,
     require_create_database: bool,
     membership: Option<bool>,
     allow_revoked_default: bool,
     cancel: Option<&AtomicBool>,
 ) -> Result<()> {
-    let user_key = tenant_key(identity.tenant, &identity.user);
-    let user: User = decode(
-        users
-            .get(user_key.as_str())
-            .map_err(storage)?
-            .ok_or_else(denied)?
-            .value(),
-    )?;
+    let user = role_subject(view, &identity.user, version)?.ok_or_else(denied)?;
     if user.id != identity.user_id {
         return Err(denied());
     }
@@ -2584,14 +2648,22 @@ fn check_tables(
             Err(denied())
         };
     }
+    if version < 10 {
+        return Err(denied());
+    }
+    let roles = match view {
+        View::Read(tx, _, _) => tx.open_table(ROLES),
+        View::Write(tx, _, _) => tx.open_table(ROLES),
+    }
+    .map_err(storage)?;
     let (role, current_name) = rename::role_by_id(
-        roles,
+        &roles,
         identity.tenant,
         identity.role_id,
         &identity.role,
         cancel,
     )?;
-    let default_role = user.role == current_name && user.role_id == identity.role_id;
+    let default_role = user.has_default(&current_name, identity.role_id);
     if role.id != identity.role_id
         || (!membership.unwrap_or(default_role) && !(allow_revoked_default && default_role))
         || (require_create_database && !role.create_database)
@@ -2627,9 +2699,9 @@ fn check_read(
     } else {
         None
     };
-    check_tables(
-        &tx.open_table(USERS).map_err(storage)?,
-        &tx.open_table(ROLES).map_err(storage)?,
+    check_role_subject(
+        &View::Read(tx, identity.tenant, None),
+        version,
         identity,
         required,
         membership,
@@ -2648,7 +2720,7 @@ fn direct_roles_ordered(
     cancel: &AtomicBool,
 ) -> Result<Vec<UserSessionIdentity>> {
     fn collect(
-        users: &impl ReadableTable<&'static str, &'static [u8]>,
+        user: Option<RoleSubject>,
         roles: &impl ReadableTable<&'static str, &'static [u8]>,
         memberships: Option<&impl ReadableTable<&'static str, bool>>,
         grant_times: Option<&impl ReadableTable<&'static str, u64>>,
@@ -2656,14 +2728,7 @@ fn direct_roles_ordered(
         identity: &UserSessionIdentity,
         cancel: &AtomicBool,
     ) -> Result<Vec<UserSessionIdentity>> {
-        let key = tenant_key(identity.tenant, &identity.user);
-        let user: User = decode(
-            users
-                .get(key.as_str())
-                .map_err(storage)?
-                .ok_or_else(denied)?
-                .value(),
-        )?;
+        let user = user.ok_or_else(denied)?;
         if user.id != identity.user_id {
             return Err(denied());
         }
@@ -2684,7 +2749,7 @@ fn direct_roles_ordered(
                 continue;
             }
             let role: Role = decode(value.value())?;
-            let default = user.role_id == role.id && user.role == name;
+            let default = user.has_default(name, role.id);
             let membership = match memberships {
                 Some(table) => {
                     let key = membership_key(tenant, user.id, role.id);
@@ -2724,6 +2789,9 @@ fn direct_roles_ordered(
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
+            if version < 10 {
+                return Ok(Vec::new());
+            }
             let memberships = if version >= 13 {
                 Some(tx.open_table(MEMBERSHIPS).map_err(storage)?)
             } else {
@@ -2738,7 +2806,7 @@ fn direct_roles_ordered(
                 None
             };
             collect(
-                &tx.open_table(USERS).map_err(storage)?,
+                role_subject(view, &identity.user, version)?,
                 &tx.open_table(ROLES).map_err(storage)?,
                 memberships.as_ref(),
                 grant_times.as_ref(),
@@ -2755,6 +2823,9 @@ fn direct_roles_ordered(
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
+            if version < 10 {
+                return Ok(Vec::new());
+            }
             let memberships = if version >= 13 {
                 Some(tx.open_table(MEMBERSHIPS).map_err(storage)?)
             } else {
@@ -2769,7 +2840,7 @@ fn direct_roles_ordered(
                 None
             };
             collect(
-                &tx.open_table(USERS).map_err(storage)?,
+                role_subject(view, &identity.user, version)?,
                 &tx.open_table(ROLES).map_err(storage)?,
                 memberships.as_ref(),
                 grant_times.as_ref(),
@@ -2827,9 +2898,9 @@ pub(super) fn check(
             } else {
                 None
             };
-            check_tables(
-                &tx.open_table(USERS).map_err(storage)?,
-                &tx.open_table(ROLES).map_err(storage)?,
+            check_role_subject(
+                view,
+                version,
                 identity,
                 false,
                 membership,

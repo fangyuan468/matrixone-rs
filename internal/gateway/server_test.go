@@ -276,7 +276,7 @@ func TestAuthenticationAndIdleShutdown(t *testing.T) {
 	}{
 		{"wrong password, existing database", "fixture", "incorrect-fixture", "default", 1045},
 		{"wrong password, missing database", "fixture", "incorrect-fixture", "missing", 1045},
-		{"unknown user", "missing-fixture", "fixture-only", "default", 1449},
+		{"unknown user", "missing-fixture", "fixture-only", "default", 20101},
 		{"correct password, missing database", "fixture", "fixture-only", "missing", 1049},
 		{"correct password, existing database", "fixture", "fixture-only", "default", 0},
 	} {

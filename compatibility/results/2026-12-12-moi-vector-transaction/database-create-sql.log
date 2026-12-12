@@ -1,0 +1,22 @@
+fixed create ok 
+fixed catalog-id ok 1
+fixed sql-present ok 1
+fixed sql-exact ok 1
+fixed marker-id ok 1
+fixed wrong-marker ok 0
+fixed if-not-exists ok 
+fixed original-marker ok 1
+fixed drop ok 
+fixed new-same-name ok 
+fixed replacement-marker ok 0
+candidate create ok 
+candidate catalog-id ok 1
+candidate sql-present ok 0
+candidate sql-exact ok NULL
+candidate marker-id ok 0
+candidate wrong-marker ok 0
+candidate if-not-exists ok 
+candidate original-marker ok 0
+candidate drop ok 
+candidate new-same-name ok 
+candidate replacement-marker ok 0

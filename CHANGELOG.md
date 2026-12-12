@@ -1,5 +1,37 @@
 # Changelog
 
+### 2026-12-12 — 独立建库与无关表的并发写
+
+- Changed 自动提交建库使用租户与库名作为逻辑锁键。复合主键、缺省自增主键以及自动更新列的适用单表操作使用表身份的行键与唯一索引范围，锁后重新绑定。
+- Validation 固定 MO 已对照同键提交、回滚、异键和同名建库。指定工作流与模型的普通构件结果单列。[锁冲突与替换验收](compatibility/results/2026-12-12-moi-vector-transaction/lock-scope.md)
+
+### 2026-12-12 — 保留新库的创建语句
+
+- Fixed：在同一事务中保存新库的身份和创建 SQL，使 MOI 可以用自己的标记核对库 ID。普通语句保留内部注释，SQL 和驱动预处理执行均记录空串。同名重建使用新的身份，快照按所保存的版本恢复。
+- Changed：首次提交创建原文时升级内核目录的读版本；旧库无原文时仍返回 NULL。旧程序回退使用升级前的数据副本。ABI 15.3 区分文本与二进制预处理执行。
+- Validation：固定 MO、改前普通构件、双连接与 Linux 内核回归的条件和结果见[建库目录对照](compatibility/results/2026-12-12-moi-vector-transaction/database-create.md)。
+- Validation：另在十组跨连接对照和真实 MOI 中定位到模型写入持有全局排他锁，独立建库及进程租约续期受阻。独立发布工作流时，复合主键的资源归属写入也会等待无关表锁。发布构件仍未通过业务替换验收。[复现与调用链](compatibility/results/2026-12-12-moi-vector-transaction/model-creation-lock.md)
+
+### 2026-12-12 — MOI 会话分派和角色锁读
+
+- Fixed：真实 MOI 给数据库会话命令加上来源标记。内核在分派命令前识别该标记，查询结果保存仍可读取提交的注释与原文。
+- Fixed：单表整数主键的文本等值锁读沿用行表达式比较，锁住本表可能匹配的物理键。工作流在持有工作区锁时可以单独申请租户角色表的锁。
+- Validation：固定源码、修前普通候选、限权会话及真实请求中的等待记录见[双端证据](compatibility/results/2026-12-12-moi-vector-transaction/README.md)。已有角色撤销的会话语义、带反引号的用户变量和排队重复键更新分别登记。
+
+### 2026-12-12 — 字符串主键单表事务的并发准入
+
+- Changed：READ COMMITTED 的单列 CHAR/VARCHAR 主键列存表使用表身份的物理行及唯一索引锁范围。范围内同时覆盖已有行与后续插入，沿现有等待后重新绑定路径执行。
+- Validation：固定 MO 和修前候选的双连接条件见[跨表写入](compatibility/results/2026-12-12-moi-vector-transaction/separate-table-writes.tsv)。双连接从 5/24 到 20/24，四组重复键更新超时。真实 MOI 工作流和语义模型仍阻塞。
+
+### 2026-12-12 — 登录目录缺失诊断
+
+- Fixed：对格式有效的握手身份，从同一快照查找租户、成员和指定角色。匹配固定 MO 的 20101/HY000 错误和缺失项名称，供真实调用方判断是否配置缺失的成员。
+- Validation：普通候选修前与固定 MO 的成功和拒绝对照详见[握手记录](compatibility/results/2026-12-12-moi-vector-transaction/handshake-before.log)。错误口令措辞有差异。初始管理员选择受限角色时，内核目录查询复用现有管理员身份和成员边，Go 原生适配接受非系统租户显式角色的保留成员 ID，真实业务结果见[本批记录](compatibility/results/2026-12-12-moi-vector-transaction/README.md)。
+
+### 2026-12-12 — MOI 工作流向量索引的事务可见性
+
+修复事务中新建列存表后追加 IVFFLAT 的准入和初始目录同步。向量数少于 LISTS 时回填到默认簇。STATISTICS 保留三个索引目录条目并返回 NULL 表达式。验证范围见[双端记录](compatibility/results/2026-12-12-moi-vector-transaction/README.md)。
+
 ### 2026-12-12 — 默认窗口聚合和 64 位混合整数算术
 
 - Added：在已有窗口排序上执行 COUNT、SUM、MIN、MAX 和 FIRST_VALUE，聚合的默认有序框架包含排序键相同的行。

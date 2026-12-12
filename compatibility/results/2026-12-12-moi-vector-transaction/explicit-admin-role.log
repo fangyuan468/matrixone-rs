@@ -1,0 +1,8 @@
+fixed default-admin 0 accountadmin
+fixed granted-admin-role 0 reader
+fixed public-admin-role 0 public
+fixed granted-member-role 0 reader
+candidate default-admin 0 accountadmin
+candidate granted-admin-role 1 ERROR 20101 (HY000): internal error: there is no user adm
+candidate public-admin-role 1 ERROR 20101 (HY000): internal error: there is no user adm
+candidate granted-member-role 0 reader

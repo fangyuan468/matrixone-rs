@@ -60,8 +60,51 @@ func TestRoleLoginAndLiveRevocation(t *testing.T) {
 	execSQL(t, admin, "CREATE ROLE r1")
 	execSQL(t, admin, "CREATE ROLE r2")
 	execSQL(t, admin, "CREATE USER member IDENTIFIED BY 'synthetic-user' DEFAULT ROLE r1")
+	for _, tc := range []struct{ login, missing string }{
+		{"a#missing_member#r1", "user missing_member"},
+		{"a:member:absent_role", "role absent_role"},
+		{"absent_tenant:member", "tenant absent_tenant"},
+	} {
+		err := connect(tc.login, "synthetic-user", "").Ping()
+		var serverErr *driver.MySQLError
+		if !errors.As(err, &serverErr) || serverErr.Number != 20101 ||
+			string(serverErr.SQLState[:]) != "HY000" || serverErr.Message != "internal error: there is no "+tc.missing {
+			t.Fatalf("login %s: unexpected diagnostic %v", tc.login, err)
+		}
+	}
 	execSQL(t, admin, "CREATE TABLE private_t(id INT)")
 	execSQL(t, admin, "INSERT INTO private_t VALUES (42)")
+	// The tenant administrator may open a restricted session for a granted
+	// role. Both the handshake and subsequent statements use that role.
+	execSQL(t, admin, "GRANT r2 TO admin")
+	restricted := connect("a%3Aadmin%3Ar2", "synthetic-admin", "")
+	execSQL(t, restricted, "/* cloud_nonuser */ SET ROLE `r2`")
+	execSQL(t, restricted, "/* cloud_nonuser */ SET enable_remap_hint = 1")
+	if _, err := restricted.Exec("/* cloud_user */ SET ROLE r1"); err == nil {
+		t.Fatal("source tag allowed selecting an ungranted role")
+	}
+	var currentRole string
+	if err := restricted.QueryRow("SELECT CURRENT_ROLE()").Scan(&currentRole); err != nil || currentRole != "r2" {
+		t.Fatalf("explicit administrator role: %q %v", currentRole, err)
+	}
+	if _, err := restricted.Exec("SELECT id FROM default.private_t"); err == nil {
+		t.Fatal("restricted role could read a table without its grant")
+	}
+	execSQL(t, admin, "GRANT SELECT ON TABLE default.private_t TO r2")
+	var restrictedValue int
+	if err := restricted.QueryRow("SELECT id FROM default.private_t").Scan(&restrictedValue); err != nil || restrictedValue != 42 {
+		t.Fatalf("read using granted role: %d %v", restrictedValue, err)
+	}
+	execSQL(t, admin, "REVOKE r2 FROM admin")
+	if err := restricted.QueryRow("SELECT id FROM default.private_t").Scan(&restrictedValue); err == nil {
+		t.Fatal("revoked role could still read the table")
+	}
+	if err := connect("a:admin:r2", "synthetic-admin", "").Ping(); err == nil {
+		t.Fatal("revoked administrator role could reconnect")
+	}
+	if err := connect("a:admin:public", "synthetic-admin", "").QueryRow("SELECT CURRENT_ROLE()").Scan(&currentRole); err != nil || currentRole != "public" {
+		t.Fatalf("explicit public role: %q %v", currentRole, err)
+	}
 	for _, username := range []string{"a:member", "a:member:r1", "a#member#r1"} {
 		db := connect(username, "synthetic-user", "")
 		var value int

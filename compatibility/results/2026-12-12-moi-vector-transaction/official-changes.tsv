@@ -1,0 +1,11 @@
+scope	record	file	line	SQL	delta
+array	success.txt	cases/array/array_index.sql		"create index idx21 using ivfflat on tbl(data) lists=3 op_type ""vector_l2_ops"";"	1
+array	success.txt	cases/array/array_index.sql		"create index idx01 using ivfflat on vector_index_04(c) lists=5 op_type ""vector_l2_ops"";"	1
+array	success.txt	cases/array/array_index_1.sql		"create index idx21 using ivfflat on tbl(data) lists=3 op_type ""vector_cosine_ops"";"	1
+array	success.txt	cases/array/array_index_1.sql		"create index idx01 using ivfflat on vector_index_04(c) lists=5 op_type ""vector_cosine_ops"";"	1
+array	error.txt	cases/array/array_index.sql	420	"create index idx21 using ivfflat on tbl(data) lists=3 op_type ""vector_l2_ops"";"	-1
+array	error.txt	cases/array/array_index.sql	613	"create index idx01 using ivfflat on vector_index_04(c) lists=5 op_type ""vector_l2_ops"";"	-1
+array	error.txt	cases/array/array_index_1.sql	420	"create index idx21 using ivfflat on tbl(data) lists=3 op_type ""vector_cosine_ops"";"	-1
+array	error.txt	cases/array/array_index_1.sql	613	"create index idx01 using ivfflat on vector_index_04(c) lists=5 op_type ""vector_cosine_ops"";"	-1
+vector	success.txt	cases/vector/vector_ivfflat_inmem_search.sql		COMMIT;	-1
+vector	error.txt	cases/vector/vector_ivfflat_inmem_search.sql	26	COMMIT;	1

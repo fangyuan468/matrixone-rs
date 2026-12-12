@@ -599,6 +599,8 @@ pub(crate) fn begin_empty_generation(
 }
 pub(crate) const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
 pub(crate) const DATABASE_IDS: TableDefinition<&str, u64> = TableDefinition::new("database_ids_v1");
+pub(crate) const DATABASE_CREATE_SQL: TableDefinition<u64, &str> =
+    TableDefinition::new("database_create_sql_v1");
 pub(crate) const DATABASE_FILE: &str = "mors.rocks";
 pub(crate) const LEGACY_DATABASE_FILE: &str = "mors.redb";
 

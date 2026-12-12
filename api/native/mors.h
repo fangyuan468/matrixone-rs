@@ -11,8 +11,9 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 15.2: has_current_database reads the session's database selection.
- * New gateways require ABI 15.2 or later.
+/* ABI 15.3: execute accepts prepared_execution for binary prepared statements.
+ * New gateways require 15.3. Omitted fields keep text execution semantics.
+ * ABI 15.2: has_current_database reads the session's database selection.
  * ABI 15.1: trusted session open accepts optional interactive and returns
  * wait_timeout in seconds. A successful SET wait_timeout returns the new
  * value in the execute reply. The show_variable column kind uses text cells.

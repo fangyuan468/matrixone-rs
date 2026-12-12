@@ -1,0 +1,21 @@
+fixed f964de9b, ordinary Linux/arm64 candidate b109aae1
+fixed plain-primary-audit finished_while_held=true observed_ms=47 release_to_completion_ms=0 independent_rows=1 model_rows=0
+fixed generated-primary-audit finished_while_held=true observed_ms=12 release_to_completion_ms=0 independent_rows=1 model_rows=0
+fixed specified-primary-audit finished_while_held=true observed_ms=28 release_to_completion_ms=0 independent_rows=1 model_rows=0
+fixed model-explicit-audit finished_while_held=true observed_ms=19 release_to_completion_ms=0 independent_rows=1 model_rows=0
+fixed read-only finished_while_held=true observed_ms=56 release_to_completion_ms=0 independent_rows=1 model_rows=0
+fixed plain-primary finished_while_held=true observed_ms=61 release_to_completion_ms=0 independent_rows=1 model_rows=0
+fixed model-generated finished_while_held=true observed_ms=288 release_to_completion_ms=68 independent_rows=1 model_rows=0
+fixed model-explicit finished_while_held=true observed_ms=13 release_to_completion_ms=0 independent_rows=1 model_rows=0
+fixed model-generated-audit finished_while_held=true observed_ms=7 release_to_completion_ms=0 independent_rows=1 model_rows=0
+fixed model-generated-commit finished_while_held=true observed_ms=15 release_to_completion_ms=12 independent_rows=1 model_rows=1
+catalog plain-primary-audit finished_while_held=true observed_ms=20 release_to_completion_ms=0 independent_rows=1 model_rows=0
+catalog generated-primary-audit finished_while_held=false observed_ms=1250 release_to_completion_ms=14 independent_rows=1 model_rows=0
+catalog specified-primary-audit finished_while_held=true observed_ms=7 release_to_completion_ms=0 independent_rows=1 model_rows=0
+catalog model-explicit-audit finished_while_held=false observed_ms=1250 release_to_completion_ms=17 independent_rows=1 model_rows=0
+catalog read-only finished_while_held=true observed_ms=1 release_to_completion_ms=0 independent_rows=1 model_rows=0
+catalog plain-primary finished_while_held=false observed_ms=1250 release_to_completion_ms=8 independent_rows=1 model_rows=0
+catalog model-generated finished_while_held=false observed_ms=1251 release_to_completion_ms=14 independent_rows=1 model_rows=0
+catalog model-explicit finished_while_held=false observed_ms=1250 release_to_completion_ms=4 independent_rows=1 model_rows=0
+catalog model-generated-audit finished_while_held=false observed_ms=1250 release_to_completion_ms=7 independent_rows=1 model_rows=0
+catalog model-generated-commit finished_while_held=false observed_ms=1250 release_to_completion_ms=40 independent_rows=1 model_rows=1

@@ -94,7 +94,7 @@ pub(super) fn execute(
                 ));
             }
             // The existing binary prepare path validates/binds without executing.
-            session.execute_inner(&source, &[], true, save_decision)?
+            session.execute_inner(&source, &[], true, save_decision, "")?
         };
         let count =
             session.sql_prepared.len() + usize::from(!session.sql_prepared.contains_key(&name));
@@ -158,7 +158,7 @@ pub(super) fn execute(
             // MO binds unqualified objects to the database selected during
             // PREPARE, even when the current database changes before EXECUTE.
             let selected = std::mem::replace(&mut session.database, database);
-            let result = session.execute_inner(&source, &values, false, save_decision);
+            let result = session.execute_inner(&source, &values, false, save_decision, "");
             session.database = selected;
             Ok(Some(result?))
         }

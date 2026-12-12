@@ -1,0 +1,17 @@
+CREATE TABLE IF NOT EXISTS semantic_models (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键',
+    name VARCHAR(255) NOT NULL COMMENT '语义模型名称',
+    description TEXT NULL COMMENT '语义模型描述',
+    tables JSON NULL COMMENT '关联表集合 [{db_name, table_names, parents}]',
+    files JSON NULL COMMENT '关联文件集合 {file_ids, parents}',
+    table_set_hash VARCHAR(64) NOT NULL COMMENT '关联表集合哈希（排序后）',
+    semantic_model_kind VARCHAR(32) NOT NULL DEFAULT 'standard' COMMENT 'Knowledge base kind (standard or drawing)',
+    drawing_structured_enabled BOOLEAN NOT NULL DEFAULT FALSE COMMENT 'Whether a drawing knowledge base writes structured tables',
+    drawing_number_policy VARCHAR(32) NOT NULL DEFAULT 'overwrite_current' COMMENT 'Same-number policy: overwrite_current replaces the current row, keep_versions keeps versions',
+    created_by VARCHAR(64) NOT NULL COMMENT '创建人',
+    updated_by VARCHAR(64) NOT NULL COMMENT '更新人',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    UNIQUE INDEX uk_semantic_models_name (name),
+    INDEX idx_semantic_models_table_set_hash (table_set_hash)
+) COMMENT='语义模型定义表'

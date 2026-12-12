@@ -1,0 +1,9 @@
+scope	record	file	line	SQL	delta
+insert	success.txt	cases/pessimistic_transaction/insert.test		insert into t select * from t;	2
+insert	success.txt	cases/pessimistic_transaction/insert.test		select count(*) from t;	2
+insert	error.txt	cases/pessimistic_transaction/insert.test	206	insert into t select * from t;	-1
+insert	error.txt	cases/pessimistic_transaction/insert.test	207	select count(*) from t;	-1
+insert	error.txt	cases/pessimistic_transaction/insert.test	208	insert into t select * from t;	-1
+insert	error.txt	cases/pessimistic_transaction/insert.test	209	select count(*) from t;	-1
+vector	success.txt	cases/vector/vector_ivfflat_inmem_search.sql		COMMIT;	1
+vector	error.txt	cases/vector/vector_ivfflat_inmem_search.sql	26	COMMIT;	-1

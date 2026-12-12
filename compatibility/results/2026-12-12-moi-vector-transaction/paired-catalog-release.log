@@ -1,0 +1,143 @@
+product_hash=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+3d10c176b674d4e4a554cf8feab04e6f1fc5af69c16ef7c8fb7811c215c970e9  mors
+database=reference
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+dao-create ok
+issued-match true
+dao-lookup ok
+unissued-absent true
+dao-wrong-marker ok
+lock-matches true
+dao-native-lock ok
+dao-drop ok
+dao-recreate ok
+prior-absent true
+dao-prior-marker ok
+dao-cleanup ok
+moi_ready_http=200 elapsed_ms=1956
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+endpoint create_semantic_model http 201 code OK
+endpoint create_entry http 201 code OK
+endpoint list_entries http 200 code OK
+endpoint deploy_workflow http 200 code OK
+endpoint read_workflow http 200 code OK
+endpoint run_workflow http 200 code OK
+endpoint read_execution http 200 code OK
+endpoint read_execution http 200 code OK
+workflow_terminal completed
+business_failures none
+stage_error_signature create_semantic_model n 1 reason - source invocation.go:120 objects -
+process_state app running oom=false exit=0 restarts=0
+process_state database running oom=false exit=0 restarts=0
+database_reconnected=1
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+product_restarted=1
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint reopen_list_workspaces http 200 code OK
+endpoint reopen_knowledge_base http 200 code OK
+endpoint reopen_entries http 200 code OK
+endpoint reopen_workflow_execution http 200 code OK
+readback_passed base,entry,execution,model,user,workflow,workspace
+set-role ok
+set-remap ok
+tagged-role ok
+tagged-remap ok
+tagged-attribute ok
+current-role ok reader
+before-table-grant denied 20101 HY000
+after-table-grant ok 42
+after-role-revoke denied 20101 HY000
+reconnect-after-revoke denied 20101 HY000
+public-role ok public
+public-table denied 20101 HY000
+l2 ids=near rows=1 contract=true
+scores l2 near=0
+lexical ids=near rows=1 contract=true
+scores lexical near=0.015609688
+visual_cosine ids=near rows=1 contract=true
+scores visual_cosine near=1
+batch_l2 ids=near,far rows=2 contract=true
+scores batch_l2 near=0,far=0
+omit_embedding ids=far,near rows=2 contract=true
+scores omit_embedding far=0,near=0
+database=candidate
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+canonical_seed=ok tables=226
+dao-create ok
+issued-match true
+dao-lookup ok
+unissued-absent true
+dao-wrong-marker ok
+lock-matches true
+dao-native-lock ok
+dao-drop ok
+dao-recreate ok
+prior-absent true
+dao-prior-marker ok
+dao-cleanup ok
+moi_ready_http=200 elapsed_ms=7501
+endpoint uc_login http 200 code OK
+endpoint auth_me http 200 code OK
+endpoint create_workspace http 200 code OK
+endpoint list_workspaces http 200 code OK
+endpoint workspace_role http 200 code OK
+endpoint create_knowledge_base http 201 code OK
+endpoint read_knowledge_base http 200 code OK
+business_failures knowledge:ReadTimeout,workflow:ConnectionError
+db_error startup 1235 0A000 sql_verb -
+db_error create_workspace 1049 42000 sql_verb -
+stage_error_signature create_semantic_model n 45 reason - source invocation.go:120 objects -
+stage_error_signature create_semantic_model n 3 reason - source leased_reconciler.go:135 objects -
+stage_error_signature create_semantic_model n 3 reason - source leased_reconciler.go:292 objects -
+stage_error_signature create_semantic_model n 1 reason - source request_log.go:78 objects -
+stage_error_signature create_semantic_model n 1 reason - source runtime.go:3218 objects -
+stage_error_signature create_semantic_model n 1 reason deadline exceeded source invocation.go:120 objects -
+stage_error_signature create_semantic_model n 1 reason deadline exceeded source runtime.go:2819 objects -
+stage_error_signature create_semantic_model n 1 reason deadline exceeded source service.go:336 objects -
+process_state app running oom=false exit=0 restarts=0
+process_state database running oom=false exit=0 restarts=0
+database_reconnected=1
+endpoint uc_login http 200 code OK
+business_error ConnectionError
+product_restarted=1
+endpoint uc_login http 200 code OK
+business_error ReadTimeout
+set-role ok
+set-remap ok
+tagged-role ok
+tagged-remap ok
+tagged-attribute error 1064 42000
+current-role ok reader
+before-table-grant denied 20101 HY000
+after-table-grant ok 42
+after-role-revoke denied 20101 HY000
+reconnect-after-revoke denied 20101 HY000
+public-role ok public
+public-table denied 20101 HY000
+l2 ids=near rows=1 contract=true
+scores l2 near=0
+lexical ids=near rows=1 contract=true
+scores lexical near=0.015609688
+visual_cosine ids=near rows=1 contract=true
+scores visual_cosine near=1
+batch_l2 ids=near,far rows=2 contract=true
+scores batch_l2 near=0,far=0
+omit_embedding ids=far,near rows=2 contract=true
+scores omit_embedding far=0,near=0
+CLEANUP_OK stage=paired_vector_dao status=1 live_moi_health=200

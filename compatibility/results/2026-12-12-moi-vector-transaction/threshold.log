@@ -1,0 +1,16 @@
+fixed VECF32 non_null_before_index 0 lists 2 catalog 3 top1 7
+fixed VECF32 non_null_before_index 1 lists 2 catalog 3 top1 1
+fixed VECF32 non_null_before_index 2 lists 2 catalog 3 top1 1
+fixed VECF32 non_null_before_index 3 lists 2 catalog 3 top1 1
+fixed VECF64 non_null_before_index 0 lists 2 catalog 3 top1 7
+fixed VECF64 non_null_before_index 1 lists 2 catalog 3 top1 1
+fixed VECF64 non_null_before_index 2 lists 2 catalog 3 top1 1
+fixed VECF64 non_null_before_index 3 lists 2 catalog 3 top1 1
+candidate VECF32 non_null_before_index 0 lists 2 catalog 3 top1 7
+candidate VECF32 non_null_before_index 1 lists 2 catalog 3 top1 1
+candidate VECF32 non_null_before_index 2 lists 2 catalog 3 top1 1
+candidate VECF32 non_null_before_index 3 lists 2 catalog 3 top1 1
+candidate VECF64 non_null_before_index 0 lists 2 catalog 3 top1 7
+candidate VECF64 non_null_before_index 1 lists 2 catalog 3 top1 1
+candidate VECF64 non_null_before_index 2 lists 2 catalog 3 top1 1
+candidate VECF64 non_null_before_index 3 lists 2 catalog 3 top1 1

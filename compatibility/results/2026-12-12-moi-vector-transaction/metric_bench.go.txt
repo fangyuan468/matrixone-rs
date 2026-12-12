@@ -1,0 +1,112 @@
+package main
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+)
+
+func check(err error) {
+	if err == nil {
+		return
+	}
+	var e *mysql.MySQLError
+	if errors.As(err, &e) {
+		fmt.Printf("sql_error code=%d state=%s\n", e.Number, string(e.SQLState[:]))
+	} else {
+		fmt.Printf("driver_error type=%T\n", err)
+	}
+	os.Exit(1)
+}
+
+func measure(db *sql.DB, phase, metric string) {
+	order := "cosine_similarity(v, ?) DESC"
+	if metric == "distance" {
+		order = "cosine_distance(v, ?) ASC"
+	}
+	phase = metric + "_" + phase
+	const rows = 512
+	for direction, vector := range []string{"[1,0,0,0,0,0,0,0]", "[0,1,0,0,0,0,0,0]"} {
+		samples := make([]string, 0, 20)
+		for i := 0; i < 23; i++ {
+			start := time.Now()
+			result, err := db.Query("SELECT id FROM vectors ORDER BY "+order+" LIMIT 5", vector)
+			check(err)
+			var ids []int
+			for result.Next() {
+				var id int
+				check(result.Scan(&id))
+				ids = append(ids, id)
+			}
+			check(result.Err())
+			check(result.Close())
+			elapsed := time.Since(start)
+			if len(ids) != 5 {
+				fmt.Println("unexpected_result_count", phase, len(ids))
+				os.Exit(1)
+			}
+			for rank, id := range ids {
+				want := rank
+				if direction == 1 {
+					want = rows - 1 - rank
+				}
+				if id != want {
+					fmt.Println("wrong_top5", phase, direction, ids)
+					os.Exit(1)
+				}
+			}
+			if i >= 3 {
+				samples = append(samples, fmt.Sprintf("%.3f", elapsed.Seconds()*1000))
+			}
+		}
+		fmt.Printf("vec_ms %s q%d n=20 samples=%s\n", phase, direction, strings.Join(samples, ","))
+	}
+}
+
+func main() {
+	cfg := mysql.NewConfig()
+	cfg.Net, cfg.Addr = "tcp", "127.0.0.1:"+os.Args[1]
+	cfg.User, cfg.Passwd = "root", os.Getenv("PROBE_PASSWORD")
+	cfg.InterpolateParams = true
+	con, err := mysql.NewConnector(cfg)
+	check(err)
+	db := sql.OpenDB(con)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec("CREATE DATABASE vector_bench")
+	check(err)
+	_, err = db.Exec("USE vector_bench")
+	check(err)
+	_, err = db.Exec("CREATE TABLE vectors(id BIGINT PRIMARY KEY, v VECF64(8))")
+	check(err)
+	tx, err := db.Begin()
+	check(err)
+	for base := 0; base < 512; base += 32 {
+		var records []string
+		for i := base; i < base+32; i++ {
+			v := strconv.FormatFloat(float64(i)/511, 'f', 12, 64)
+			records = append(records, fmt.Sprintf("(%d,'[1,%s,0,0,0,0,0,0]')", i, v))
+		}
+		_, err = tx.Exec("INSERT INTO vectors VALUES " + strings.Join(records, ","))
+		check(err)
+	}
+	check(tx.Commit())
+	_, err = db.Exec("SET SESSION probe_limit=8")
+	check(err)
+	for _, metric := range []string{"similarity", "distance"} {
+		measure(db, "without_index", metric)
+	}
+	start := time.Now()
+	_, err = db.Exec("CREATE INDEX vi USING ivfflat ON vectors(v) LISTS=8 OP_TYPE 'vector_cosine_ops'")
+	check(err)
+	fmt.Printf("build_index_ms %.3f\n", time.Since(start).Seconds()*1000)
+	for _, metric := range []string{"similarity", "distance"} {
+		measure(db, "with_index", metric)
+	}
+}

@@ -789,7 +789,15 @@ fn prepare_parameters_and_invalid_shapes_bind_even_for_empty_input() {
         .unwrap();
     assert_eq!(prepared.parameters, 2);
     assert_eq!(prepared.columns[0].kind, "int");
+    let window_count = "SELECT count(*) OVER () FROM t";
+    let prepared_window = session.execute(window_count, &[], true).unwrap();
+    assert_eq!(prepared_window.columns[0].kind, "int");
+    assert!(sql(&mut session, window_count).rows.is_empty());
     sql(&mut session, "INSERT INTO t VALUES (1), (2), (NULL)");
+    assert_eq!(
+        sql(&mut session, window_count).rows,
+        vec![vec![Cell::Int(3)]; 3]
+    );
     assert_eq!(
         session
             .execute(
@@ -808,7 +816,7 @@ fn prepare_parameters_and_invalid_shapes_bind_even_for_empty_input() {
         "SELECT count(DISTINCT *) FROM t",
         "SELECT count(count(a)) FROM t",
         "SELECT count(*) FROM t WHERE count(*) > 0",
-        "SELECT count(*) OVER () FROM t",
+        "SELECT count(a, a) OVER () FROM t",
         "SELECT a FROM t GROUP BY count(*)",
         "SELECT count(*) FILTER (WHERE a > 0) FROM t",
         "SELECT __mors_group_0, count(*) FROM t",

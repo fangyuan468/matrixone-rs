@@ -4722,7 +4722,7 @@ fn execute_with_columns(
                 crate::ownership::checkpoint("database_grants_removed")?;
                 Ok(Reply::default())
             }
-            Command::CreateDatabase(name, if_not_exists) => {
+            Command::CreateDatabase(name, if_not_exists, source) => {
                 if view.contains_database(&name)? {
                     return if if_not_exists {
                         Ok(Reply::default())
@@ -4737,7 +4737,10 @@ fn execute_with_columns(
                 if !name.is_ascii() {
                     require_unicode_name_format(tx, initialize_format)?;
                 }
-                crate::object_ids::create_database(tx, &key)?;
+                let id = crate::object_ids::create_database(tx, &key)?;
+                if let Some(source) = source {
+                    crate::object_ids::record_database_sql(tx, id, &source)?;
+                }
                 crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
                 Ok(Reply {
                     affected: 1,
@@ -5151,6 +5154,15 @@ fn execute_with_columns(
                         "Multiple IVFFLAT indexes are not allowed to use the same column",
                     ));
                 }
+                let private_table = if index.is_ivfflat()
+                    && let Some(id) = schema.id
+                    && tx.is_new_column_table(context.tenant, id)
+                    && view.private_new_column_table(&table, context.tenant, &schema)?
+                {
+                    Some(id)
+                } else {
+                    None
+                };
                 let index_name = index.name.clone();
                 schema.indexes.push(index);
                 schema.indexes.sort_by_key(|index| !index.unique);
@@ -5224,6 +5236,15 @@ fn execute_with_columns(
                 }
                 if schema.indexes.iter().any(|index| !index.name.is_ascii()) {
                     require_unicode_name_format(tx, initialize_format)?;
+                }
+                if let Some(id) = private_table {
+                    crate::storage::column_catalog::set_private_indexes(
+                        tx,
+                        context.tenant,
+                        id,
+                        &schema.indexes,
+                    )
+                    .map_err(storage)?;
                 }
                 crate::indexes::apply(tx, changes)?;
                 crate::fulltext::postings::apply(tx, posting_changes.as_ref())?;

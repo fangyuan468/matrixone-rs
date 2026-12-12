@@ -1,0 +1,27 @@
+fixed MO
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+mo-rust baseline
+CREATE INDEX USING ivfflat: 1235/0A000
+mo-rust repaired
+rollback: directory hidden during write and absent after rollback
+commit: two vector rows, one visible IVFFLAT index (3 catalog rows), nearest=near score=1
+SIGKILL: pending table absent, committed directory count 3, committed ranking near/far
+fixed MO information_schema.statistics
+COUNT(*)
+0
+INDEX_NAME	SEQ_IN_INDEX	COLUMN_NAME	INDEX_TYPE	NON_UNIQUE	INDEX_COMMENT
+PRIMARY	1	id		0	
+idx_chunk_index	1	chunk_index		1	
+idx_content_ft	1	content	fulltext	1	
+idx_doc_id	1	doc_id		1	
+idx_file_id	1	file_id		1	
+idx_level	1	level		1	
+idx_level_doc_id	1	level		1	
+idx_level_doc_id	2	doc_id		1	
+idx_section_id	1	section_id		1	
+idx_volume_id	1	volume_id		1	
+idx_workflow_job_id	1	workflow_job_id		1	
+probe_ivf	1	embedding	ivfflat	1	
+probe_ivf	1	embedding	ivfflat	1	
+probe_ivf	1	embedding	ivfflat	1	

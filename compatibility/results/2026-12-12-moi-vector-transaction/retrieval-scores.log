@@ -1,0 +1,22 @@
+fixed l2 ids=near rows=1 contract=true
+fixed scores l2 near=0
+fixed lexical ids=near rows=1 contract=true
+fixed scores lexical near=0.015609688
+fixed visual_cosine ids=near rows=1 contract=true
+fixed scores visual_cosine near=1
+fixed batch_l2 ids=near,far rows=2 contract=true
+fixed scores batch_l2 near=0,far=0
+fixed omit_embedding ids=far,near rows=2 contract=true
+fixed scores omit_embedding far=0,near=0
+fixed exit 0
+candidate l2 ids=near rows=1 contract=true
+candidate scores l2 near=0
+candidate lexical ids=near rows=1 contract=true
+candidate scores lexical near=0.015609688
+candidate visual_cosine ids=near rows=1 contract=true
+candidate scores visual_cosine near=1
+candidate batch_l2 ids=near,far rows=2 contract=true
+candidate scores batch_l2 near=0,far=0
+candidate omit_embedding ids=far,near rows=2 contract=true
+candidate scores omit_embedding far=0,near=0
+candidate exit 0

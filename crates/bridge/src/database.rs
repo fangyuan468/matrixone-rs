@@ -193,6 +193,8 @@ enum Request {
         params: Vec<Cell>,
         #[serde(default)]
         prepare: bool,
+        #[serde(default)]
+        prepared_execution: bool,
     },
     LocalInspect {
         handle: u64,
@@ -338,12 +340,14 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
             sql: format!("USE `{}`", name.replace('`', "``")),
             params: vec![],
             prepare: false,
+            prepared_execution: false,
         }),
         Request::Execute {
             handle,
             sql,
             params,
             prepare,
+            prepared_execution,
         } => {
             let connection = connection(handle)?;
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -358,7 +362,15 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .pending
                     .lock()
                     .map_err(|_| internal("session poisoned"))? = None;
-                frame_reply(&connection, session.execute(&sql, &params, prepare)?)
+                let reply = if prepared_execution {
+                    if prepare {
+                        return Err(invalid());
+                    }
+                    session.execute_prepared(&sql, &params)?
+                } else {
+                    session.execute(&sql, &params, prepare)?
+                };
+                frame_reply(&connection, reply)
             }));
             match result {
                 Ok(value) => value,
@@ -575,7 +587,7 @@ fn invoke_value(request: Request) -> Result<Value> {
                 .get(&engine)
                 .cloned()
                 .ok_or_else(invalid)?;
-            let identity = instance.internal_account_user(&account, &user, role.as_deref())?;
+            let identity = instance.internal_login_user(&account, &user, role.as_deref())?;
             if !registry()?.engines.contains_key(&engine) {
                 return Err(invalid());
             }
@@ -921,6 +933,7 @@ mod tests {
                             sql: "SELECT 1".to_owned(),
                             params: vec![],
                             prepare: false,
+                            prepared_execution: false,
                         })
                         .unwrap();
                         invoke(Request::SessionClose { handle: session }).unwrap();

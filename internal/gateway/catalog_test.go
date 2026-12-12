@@ -197,3 +197,20 @@ func TestDuplicateKeyErrorThroughMySQL(t *testing.T) {
 	}
 	_ = rows.Close()
 }
+
+func TestDatabaseCreateSQLThroughPreparedMySQL(t *testing.T) {
+	db, stop := startTestServer(t, t.TempDir())
+	defer stop()
+	stmt, err := db.Prepare("CREATE DATABASE /*moi-create:prepared*/ db_source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	if _, err := stmt.Exec(); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := db.QueryRow("SELECT dat_createsql FROM mo_catalog.mo_database WHERE datname='db_source'").Scan(&got); err != nil || got != "" {
+		t.Fatalf("prepared database source %q, error %v", got, err)
+	}
+}

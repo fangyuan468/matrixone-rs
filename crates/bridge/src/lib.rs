@@ -1,6 +1,6 @@
 //! Versioned C ABI; owns no application policy or database semantics.
 
-const ABI_VERSION: u32 = (15 << 16) | 2;
+const ABI_VERSION: u32 = (15 << 16) | 3;
 
 mod database;
 

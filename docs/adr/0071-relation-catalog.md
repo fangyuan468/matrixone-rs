@@ -65,3 +65,9 @@ Rust 继续以 `Schema.indexes` 为唯一索引定义来源。`sql.rs` 的词法
 新持久表、CTAS 和视图在 `Schema.created_time` 保存规范 UTC TIMESTAMP 文本，新视图定义另存用户原始 CREATE VIEW 文本、creator 用户 ID 及系统/账号管理员 definer。上述字段均可缺省，旧对象投影 NULL；新字段和对应 reader gate 为 v67。创建路径在同一事务补齐旧格式前置表、索引元数据和视图定义后升级，版本不回退；打开时校验创建时间的规范格式。普通 creator 按用户 ID 回查，删除用户后 definer 为 NULL。原始定义继续与执行用规范化 SQL 分开保存，避免格式化 AST 改变对外文本。
 
 `AUTO_INCREMENT` 只读独立 sequences 存储中的下一可分配值，不推进计数；无用户 auto 列或视图返回 NULL。该计数器沿用自主提交机制，不伪装成主 redb 事务内的快照列。三张信息模式视图及 SHOW TABLES 仅列出已实现的系统关系，其他 information_schema/mo_catalog 对象、完整系统目录、完整 wire 元数据和大目录下推仍未验收。逐文件结果与验证边界见[回归记录](../mo-regression.md#2026-11-15-information_schema-三张关系目录完整投影)和[机器审计](../../compatibility/results/2026-11-15-information-relations-final-audit-macos-arm64.json)。
+
+## 2026-12-12 用户库的创建语句
+
+固定 MO 的 frontend 将 HandleSqlForRecord 的语句文本交给 CreateDatabase，plan 和 compile 将该文本写入目录。普通建库保留内部业务注释和标识符拼写，移除来源注释及语句分隔符。SQL PREPARE 和二进制预处理的真实入口均写入空字符串。
+
+Rust 把可选建库文本按持久数据库 ID 存放在同一 RocksDB 事务中。第一次写入同时升级数据库 ID 表的类型标记，旧读取器在打开该表时拒绝访问。现有库没有原始语句，保留 NULL。DROP 和账号删除清除对应记录，逻辑快照携带可选原文，恢复时跟随新分配的身份。行存和列存沿用各自的数据布局版本。回退使用升级前的副本。

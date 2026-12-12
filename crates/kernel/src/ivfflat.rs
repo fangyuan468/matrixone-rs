@@ -669,22 +669,19 @@ pub(crate) fn prepare_backfill(
         Ok(true)
     })?;
     let metric = Metric::new(&index.op_type)?;
-    let centroids = train(&samples, index.lists as usize, metric, wide, cancel)?;
     let mut change = IndexChanges::new(&table_key, index);
     change.clear_entries = true;
-    if !samples.is_empty() {
-        let trained = Centroids {
-            wide: centroids.0,
-            values: centroids.1,
-        };
-        for (key, values) in rows {
-            let centroid = nearest(Some(&trained), &values, metric)?;
-            change.insert.insert(
-                entry_key(&table_key, index, &key)?,
-                encode_entry(centroid, &values, trained.wide),
-            );
-        }
-        change.centroids = Some(trained);
+    if samples.len() >= index.lists as usize {
+        let (wide, values) = train(&samples, index.lists as usize, metric, wide, cancel)?;
+        change.centroids = Some(Centroids { wide, values });
+    }
+    for (key, values) in rows {
+        check_cancel(cancel)?;
+        let centroid = nearest(change.centroids.as_ref(), &values, metric)?;
+        change.insert.insert(
+            entry_key(&table_key, index, &key)?,
+            encode_entry(centroid, &values, wide),
+        );
     }
     Ok(Changes {
         indexes: vec![change],

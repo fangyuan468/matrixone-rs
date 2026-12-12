@@ -1,0 +1,16 @@
+fixed existing 0 1
+fixed granted-role 0 1
+fixed unknown-member 1 ERROR 20101 (HY000): internal error: there is no user missing_member
+fixed unknown-member-role 1 ERROR 20101 (HY000): internal error: there is no user missing_member
+fixed unknown-role 1 ERROR 20101 (HY000): internal error: there is no role absent_role
+fixed unknown-tenant 1 ERROR 20101 (HY000): internal error: there is no tenant <unknown-account>
+fixed wrong-password 1 ERROR 1045 (28000): Access denied for user <tenant>#member. internal error: check password failed
+fixed bare-unknown 1 ERROR 20101 (HY000): internal error: there is no user missing_member
+candidate existing 0 1
+candidate granted-role 0 1
+candidate unknown-member 1 ERROR 1449 (HY000): The user specified as a definer ('<tenant>#missing_member'@'<address>') does not exist
+candidate unknown-member-role 1 ERROR 1449 (HY000): The user specified as a definer ('<tenant>#missing_member#reader'@'<address>') does not exist
+candidate unknown-role 1 ERROR 1449 (HY000): The user specified as a definer ('<tenant>#member#absent_role'@'<address>') does not exist
+candidate unknown-tenant 1 ERROR 1449 (HY000): The user specified as a definer ('<unknown-account>#member'@'<address>') does not exist
+candidate wrong-password 1 ERROR 1045 (28000): Access denied for user '<tenant>#member'@'<address>' (using password: YES)
+candidate bare-unknown 1 ERROR 1449 (HY000): The user specified as a definer ('missing_member'@'<address>') does not exist

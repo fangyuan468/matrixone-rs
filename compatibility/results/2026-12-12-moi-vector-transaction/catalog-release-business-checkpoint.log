@@ -1,0 +1,15 @@
+candidate=3d10c176b674d4e4a554cf8feab04e6f1fc5af69c16ef7c8fb7811c215c970e9
+endpoint create_workspace http 200 code OK
+begin list_workspaces
+endpoint list_workspaces http 200 code OK
+begin workspace_role
+endpoint workspace_role http 200 code OK
+begin create_knowledge_base
+endpoint create_knowledge_base http 201 code OK
+begin read_knowledge_base
+endpoint read_knowledge_base http 200 code OK
+begin create_semantic_model
+begin deploy_workflow
+business_failures knowledge:ReadTimeout,workflow:ConnectionError
+issued-match true
+lock-matches true

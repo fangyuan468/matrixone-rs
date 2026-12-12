@@ -1,0 +1,6 @@
+fixed alter pending true ok 0
+fixed upsert pending true ok 0
+fixed row_update pending true ok 0
+candidate alter pending false ok 4
+candidate upsert pending true deadline 1500
+candidate row_update pending true ok 10

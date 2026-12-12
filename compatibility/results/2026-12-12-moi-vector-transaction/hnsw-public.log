@@ -1,0 +1,34 @@
+fixed default ok 0
+fixed enabled ok 1
+fixed table32 ok 
+fixed insert32 ok 
+fixed disabled-create32 error 20101 HY000
+fixed enabled-create32 ok 
+fixed directory32 ok 2
+fixed nearest32 ok 2
+fixed plan32 hnsw_search True scan True
+fixed reindex32 ok 
+fixed table64 ok 
+fixed insert64 ok 
+fixed disabled-create64 error 20101 HY000
+fixed enabled-create64 ok 
+fixed directory64 ok 2
+fixed nearest64 ok 2
+fixed plan64 hnsw_search True scan True
+fixed reindex64 ok 
+candidate default error 1193 HY000
+candidate enabled error 1235 0A000
+candidate table32 ok 
+candidate insert32 ok 
+candidate disabled-create32 error 1235 0A000
+candidate enabled-create32 error 1235 0A000
+candidate directory32 ok 0
+candidate nearest32 ok 2
+candidate plan32 error 1235 0A000
+candidate table64 ok 
+candidate insert64 ok 
+candidate disabled-create64 error 1235 0A000
+candidate enabled-create64 error 1235 0A000
+candidate directory64 ok 0
+candidate nearest64 ok 2
+candidate plan64 error 1235 0A000

@@ -1,0 +1,5 @@
+backend	operation	n	p50_ms	p95_nearest_rank_ms
+reference	auth_me	20	8.768	11.482
+reference	list_workspaces	20	10.066	10.840
+candidate	auth_me	20	50.153	53.466
+candidate	list_workspaces	20	14.476	15.234

@@ -17,6 +17,77 @@ mod executable_comment;
 
 pub(crate) use executable_comment::expand as executable_comment_sql;
 
+/// MatrixOne source annotations describe the submitted SQL. Special statement
+/// handlers need its first token, while history and result capture need the
+/// original annotated text.
+pub(crate) fn without_source_tag(sql: &str) -> &str {
+    let Some((tag, statement)) = sql
+        .trim_start()
+        .strip_prefix("/*")
+        .and_then(|body| body.split_once("*/"))
+    else {
+        return sql;
+    };
+    if source_tag(tag) {
+        statement.trim_start()
+    } else {
+        sql
+    }
+}
+
+fn source_tag(tag: &str) -> bool {
+    ["cloud_nonuser", "cloud_user", "save_result"]
+        .iter()
+        .any(|known| tag.trim().eq_ignore_ascii_case(known))
+}
+
+/// Preserve original spelling. Use token locations so marker-like text in a
+/// quoted name and semicolons inside comments are ordinary statement bytes.
+pub(crate) fn database_source(sql: &str) -> Result<String> {
+    if !sql.contains("/*") && !sql.contains(';') {
+        return Ok(sql.trim().to_owned());
+    }
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut chars = sql.char_indices();
+    let (mut line, mut column) = (1, 1);
+    for token in tokenize(sql, false)? {
+        let delimiter = token.token == Token::SemiColon;
+        if !delimiter
+            && !matches!(&token.token, Token::Whitespace(Whitespace::MultiLineComment(body)) if source_tag(body))
+        {
+            continue;
+        }
+        let location = token.span.start;
+        let pos = loop {
+            let (pos, ch) = chars
+                .next()
+                .ok_or_else(|| bad("invalid database SQL location"))?;
+            let at_start = (line, column) == (location.line, location.column);
+            if ch == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+            if at_start {
+                break pos;
+            }
+        };
+        out.push_str(&sql[copied..pos]);
+        if delimiter {
+            return Ok(out.trim().to_owned());
+        }
+        copied = pos
+            + sql[pos..]
+                .find("*/")
+                .ok_or_else(|| bad("invalid source annotation"))?
+            + 2;
+    }
+    out.push_str(&sql[copied..]);
+    Ok(out.trim().to_owned())
+}
+
 // sqlparser 0.53 parses DIV with parse_expr().unwrap(), which both changes
 // associativity and can panic on malformed input. Preserve the MySQL dialect's
 // other hooks while using its precedence-aware, fallible expression parser.
@@ -1796,7 +1867,7 @@ pub(crate) enum Command {
     DropIndex(ObjectName, String, bool),
     Alter(ObjectName, Vec<AlterOperation>),
     CreateView(ObjectName, Query, String),
-    CreateDatabase(String, bool),
+    CreateDatabase(String, bool, Option<String>),
     DropDatabase(String, bool),
     MergeDataBranch {
         source: String,
@@ -5743,6 +5814,7 @@ fn classify_with_index_options(
             Ok(Command::CreateDatabase(
                 ident(&db_name.0[0].value)?,
                 *if_not_exists,
+                None,
             ))
         }
         Statement::CreateTable(create) => {

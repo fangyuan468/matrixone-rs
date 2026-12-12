@@ -2112,6 +2112,23 @@ pub(crate) fn validate_private_new_table(
     Ok(())
 }
 
+/// The caller verified the generation-zero SQL definition before backfill.
+pub(crate) fn set_private_indexes(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    indexes: &[Index],
+) -> Result<()> {
+    if !tx.is_new_column_table(tenant, table) {
+        return Err(invalid("index definition requires a private new table"));
+    }
+    let key = schema_key(tenant, table, 1);
+    let mut schema: SchemaVersion = load_tx(tx, &key)?;
+    schema.indexes = indexes.to_vec();
+    schema.validate()?;
+    tx.column_put(key, encode(&schema)?)
+}
+
 pub(crate) fn current_generation_in(
     tx: &WriteTransaction,
     tenant: u64,

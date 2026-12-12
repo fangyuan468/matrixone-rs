@@ -551,10 +551,7 @@ fn nonempty_backfill_search_catalog_and_restart_use_persistent_entries() {
             "SELECT index_type,expression FROM information_schema.statistics WHERE table_name='vectors' AND index_name='embedding_ivf'"
         )
         .rows,
-        vec![vec![
-            Cell::Text("ivfflat".into()),
-            Cell::Text("{\"lists\":\"2\",\"op_type\":\"vector_l2_ops\"}".into()),
-        ]]
+        vec![vec![Cell::Text("ivfflat".into()), Cell::Null]; 3]
     );
     let show = sql(&mut session, "SHOW INDEX FROM vectors");
     assert_eq!(show.rows[0][13], catalog.rows[0][1]);

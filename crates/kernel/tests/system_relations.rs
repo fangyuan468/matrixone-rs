@@ -433,3 +433,66 @@ fn information_schema_inventory_and_system_show_are_prepareable() {
     assert!(prepared.rows.is_empty());
     assert_eq!(prepared.columns.len(), 19);
 }
+
+#[test]
+fn database_creation_sql_follows_the_committed_identity() {
+    use mors_kernel::engine::Engine;
+
+    let mut fixture = Fixture::new();
+    let mut writer = fixture.session();
+    let mut reader = fixture.session();
+    let query = "SELECT dat_id,dat_createsql FROM mo_catalog.mo_database WHERE datname='source_db' AND account_id=current_account_id()";
+    let create = "CREATE  DATABASE /*moi-create:first*/ `source_db`";
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, &format!("/* CLOUD_NONUSER */ {create} ;"));
+    let original = sql(&mut writer, query).rows;
+    assert_eq!(original[0][1], text(create));
+    assert!(sql(&mut reader, query).rows.is_empty());
+    sql(&mut writer, "ROLLBACK");
+    assert!(sql(&mut reader, query).rows.is_empty());
+
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, create);
+    sql(&mut writer, "COMMIT");
+    let committed = sql(&mut reader, query).rows;
+    assert_eq!(committed[0][1], text(create));
+    sql(
+        &mut writer,
+        "CREATE DATABASE IF NOT EXISTS /*unused*/ source_db",
+    );
+    assert_eq!(sql(&mut reader, query).rows, committed);
+    sql(
+        &mut writer,
+        "CREATE SNAPSHOT source_snapshot FOR DATABASE source_db",
+    );
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "DROP DATABASE source_db");
+    sql(
+        &mut writer,
+        "CREATE DATABASE /*moi-create:second*/ source_db",
+    );
+    assert_ne!(sql(&mut writer, query).rows[0][0], committed[0][0]);
+    assert_eq!(sql(&mut reader, query).rows, committed);
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(sql(&mut writer, query).rows, committed);
+    drop((writer, reader));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut writer = fixture.session();
+    assert_eq!(sql(&mut writer, query).rows, committed);
+    sql(&mut writer, "DROP DATABASE source_db");
+    sql(
+        &mut writer,
+        "RESTORE DATABASE source_db{snapshot=source_snapshot}",
+    );
+    assert_eq!(sql(&mut writer, query).rows[0][1], text(create));
+    sql(&mut writer, "DROP DATABASE source_db");
+    sql(
+        &mut writer,
+        "PREPARE s FROM 'CREATE DATABASE /*moi-create:third*/ source_db'",
+    );
+    sql(&mut writer, "EXECUTE s");
+    let recreated = sql(&mut writer, query).rows;
+    assert_ne!(recreated[0][0], committed[0][0]);
+    assert_eq!(recreated[0][1], text(""));
+}

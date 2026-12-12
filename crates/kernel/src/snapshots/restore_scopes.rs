@@ -2,11 +2,11 @@
 
 use super::*;
 
-struct DatabasePlan {
+struct DatabasePlan<'a> {
     tenant: u64,
     source_tenant: u64,
     name: String,
-    saved_id: Option<u64>,
+    saved: Option<&'a v2::Database>,
     existed: bool,
     preserve_database: bool,
 }
@@ -344,7 +344,7 @@ pub(super) fn execute(
                 tenant,
                 source_tenant,
                 name,
-                saved_id: source.map(|db| db.id),
+                saved: source,
                 existed,
                 preserve_database,
             });
@@ -354,7 +354,7 @@ pub(super) fn execute(
     // Validate the entire frozen source and target before any drop, ID allocation or object write.
     let mut selected = Vec::new();
     for db in &plan {
-        if db.saved_id.is_none() {
+        if db.saved.is_none() {
             continue;
         }
         for member in saved
@@ -469,10 +469,13 @@ pub(super) fn execute(
                 dropped.push((db.tenant, db.name.clone()));
             }
         }
-        if let Some(id) = db.saved_id {
+        if let Some(saved) = db.saved {
             if !db.preserve_database || !db.existed {
                 crate::write::execute(
-                    (Command::CreateDatabase(db.name.clone(), false), None),
+                    (
+                        Command::CreateDatabase(db.name.clone(), false, saved.create_sql.clone()),
+                        None,
+                    ),
                     (tx, &target),
                     target_context,
                     cancel,
@@ -483,7 +486,7 @@ pub(super) fn execute(
             }
             let current = crate::object_ids::database_id(tx, &target.key(&db.name))?;
             let mut marker = [0u8; 16];
-            marker[..8].copy_from_slice(&id.to_be_bytes());
+            marker[..8].copy_from_slice(&saved.id.to_be_bytes());
             marker[8..].copy_from_slice(&current.to_be_bytes());
             tx.open_table(RESTORED_DATABASES)
                 .map_err(storage)?

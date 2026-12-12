@@ -1,0 +1,17 @@
+database	query	axis	n	p50_ms	p95_ms
+reference	similarity_without_index	0	20	0.323	0.487
+reference	similarity_without_index	1	20	0.478	0.574
+reference	distance_without_index	0	20	0.368	0.495
+reference	distance_without_index	1	20	0.432	0.538
+reference	similarity_with_index	0	20	0.379	0.513
+reference	similarity_with_index	1	20	0.452	0.582
+reference	distance_with_index	0	20	1.538	1.802
+reference	distance_with_index	1	20	1.464	1.555
+candidate	similarity_without_index	0	20	3.224	3.695
+candidate	similarity_without_index	1	20	3.256	3.481
+candidate	distance_without_index	0	20	3.494	3.878
+candidate	distance_without_index	1	20	3.545	3.731
+candidate	similarity_with_index	0	20	3.789	4.343
+candidate	similarity_with_index	1	20	3.652	4.205
+candidate	distance_with_index	0	20	0.754	0.990
+candidate	distance_with_index	1	20	0.803	0.950

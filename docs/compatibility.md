@@ -1,5 +1,18 @@
 # MO 替代能力矩阵
 
+READ COMMITTED 下，自动提交建库按租户和库名锁定。复合主键、缺省自增主键和带自动更新时间列的单表写，正在按表范围复验跨表并发、同键等待及回滚。同表异键并发和显式事务 DDL 另行登记。[本批条件、对照与缺口](../compatibility/results/2026-12-12-moi-vector-transaction/lock-scope.md)
+
+### MOI 通过创建标记确认数据库身份
+
+固定 MO 的普通建库语句在 `mo_catalog.mo_database.dat_createsql` 中保留内部标记，SQL 和协议预处理建库写入空串。Rust 在同一事务内记录新库 ID 和原文，区分已提交库、同名新库和回滚库。历史目录缺少创建原文时保留 NULL。真实产品读取、进程恢复及官方原件分别取证。[行为和验证范围](../compatibility/results/2026-12-12-moi-vector-transaction/database-create.md)
+
+### MOI 工作流中的事务性向量索引（Implemented）
+
+固定 MO 接受同一事务内建表、追加 IVFFLAT、写入及提交或回滚。新树实现初始列存目录和索引的同步发布，具体驱动验证与剩余业务缺口见[本批记录](../compatibility/results/2026-12-12-moi-vector-transaction/README.md)。
+
+普通构件 956f0bda 在 local-dev 通过空库初始化、登录、工作区、知识库基础读写及向量 DAO 的提交和回滚。初始管理员以显式角色登录后，表授权前读取被拒，授权后可读，撤销后现有会话和重新登录都被拒。此构件在带来源注释的角色初始化上报 1235，语义模型返回 500，工作流发布超时，重启读回未通过。两连接独立表并发从 5/24 改善到 20/24，固定 MO 为 24/24；重复键更新仍阻塞无关表。28 份固定原件尚有 326 条差异和 11 条异常。[双端证据](../compatibility/results/2026-12-12-moi-vector-transaction/README.md)
+
+
 **默认框架的窗口函数与混合整数。** 有界窗口可执行 COUNT、SUM、MIN、MAX、FIRST_VALUE，覆盖分区、排序同值行与 NULL。显式框架仍受限。BIGINT 与 BIGINT UNSIGNED 的加、减、乘、取余按 DECIMAL(38,0) 返回，包含超过 i64 正上限的结果。验证范围见 [ADR 0161](adr/0161-row-number-window.md) 和 [ADR 0119](adr/0119-string-expansion.md)。
 
 **向量的二进制写入和读回。** 固定 MO `f964de9b` 与普通服务 `bea7daba…` 在两连接预处理 INSERT、事务回滚与提交、维数错 20301/HY000、BLOB 列转换、类型化 HEX、过滤后精确 Top-3 上一致。候选进程强杀重开后六行 f32/f64 字节逐位一致。原版 20 份 array/vector 文件逐语句重放的结果见[证据](../compatibility/results/2026-12-12-vector-blob.md)。常量 CAST 错误、维度上限、XC 距离和 HNSW 仍有差异。
@@ -2750,3 +2763,5 @@ TEXT 列与空字符串和非空字符串分别形成 CHAR、VARCHAR 比较目�
 **正则谓词与 MOI 业务替换。** 第七候选的 `REGEXP`、`RLIKE`、否定形式和命名函数复用有界正则执行器。固定 MO 的正向运算符原件 89/89，否定原件 85/86，负向第 32 行值一致、结果字段不同。非法模式的诊断仍有差异。MOI 的业务与性能以实测第六候选单列。[原例逐项变化](../compatibility/results/2026-12-12-moi-bootstrap/seventh-regexp-delta.tsv) · [业务与性能对照](../compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md)
 
 **VARCHAR 主键写入与故障校验。** 列存单列 VARCHAR 主键的字符串等值 UPDATE、DELETE 使用已有主键读取和剩余条件过滤。实测版本、读写事务延迟及并发可见性见[同驱动对照](../compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md)。列存对象的缓存命中补充现场头尾与所用目录项检查，数据完整性门禁单列。
+
+非系统租户的初始管理员显式选择 public 或已授予的自定义角色时，Rust 按现有保留成员 ID 读取权限，Go 使用受限用户会话。现场 MO 4.2.8 与固定源码构建的已连接会话在成员资格撤销后读表的结果不同，验收按参考版本分别记录。[驱动与业务对照](../compatibility/results/2026-12-12-moi-vector-transaction/README.md)

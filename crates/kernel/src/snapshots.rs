@@ -1639,7 +1639,12 @@ fn create(
         let source_view = View::Write(tx, tenant, None);
         let ordinal = records.len();
         let internal = internal_database(id, ordinal);
-        crate::object_ids::create_database(tx, &tenant_key(INTERNAL_TENANT, &internal))?;
+        let id = crate::object_ids::create_database(tx, &tenant_key(INTERNAL_TENANT, &internal))?;
+        if let Some(sql) =
+            crate::object_ids::database_create_sql(tx, &tenant_key(tenant, &database))?
+        {
+            crate::object_ids::record_database_sql(tx, id, &sql)?;
+        }
         let target_view = View::Write(tx, INTERNAL_TENANT, None);
         let mut source_ids = BTreeMap::new();
         for table in tables {
@@ -1769,7 +1774,14 @@ fn restore_database_copy(
         Err(error) => return Err(error),
     };
     crate::write::execute(
-        (Command::CreateDatabase(database.to_owned(), false), None),
+        (
+            Command::CreateDatabase(
+                database.to_owned(),
+                false,
+                crate::object_ids::database_create_sql(tx, &tenant_key(INTERNAL_TENANT, saved))?,
+            ),
+            None,
+        ),
         (tx, &target),
         context,
         cancel,
@@ -2002,7 +2014,14 @@ fn restore_table(
         Ok(()) => {}
         Err(error) if error.code == 1049 => {
             crate::write::execute(
-                (Command::CreateDatabase(database.clone(), false), None),
+                (
+                    Command::CreateDatabase(
+                        database.clone(),
+                        false,
+                        crate::object_ids::database_create_sql(tx, &saved_view.key(&saved))?,
+                    ),
+                    None,
+                ),
                 (tx, &target),
                 context,
                 cancel,
@@ -2423,7 +2442,18 @@ fn restore_v2_row_table(
     };
     if database_missing {
         crate::write::execute(
-            (Command::CreateDatabase(database.to_owned(), false), None),
+            (
+                Command::CreateDatabase(
+                    database.to_owned(),
+                    false,
+                    saved
+                        .databases
+                        .iter()
+                        .find(|d| d.tenant == context.tenant && d.id == member.database_id)
+                        .and_then(|d| d.create_sql.clone()),
+                ),
+                None,
+            ),
             (tx, target),
             context,
             cancel,

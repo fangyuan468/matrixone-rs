@@ -1,0 +1,39 @@
+fixed index 0 cosine_similarity DESC ids 511,510,509,508,507
+plan Project
+plan   ->  Sort
+plan         Sort Key: cosine_similarity(vectors.v, ) DESC
+plan         Limit: 5
+plan         ->  Table Scan on probe.vectors
+fixed index 0 cosine_distance ASC ids 511,510,509,508,507
+plan Project
+plan   ->  Sort
+plan         Sort Key: cosine_distance(vectors.v, ) ASC
+plan         Limit: 5
+plan         ->  Table Scan on probe.vectors
+fixed index 1 cosine_similarity DESC ids 511,510,509,508,507
+plan Project
+plan   ->  Sort
+plan         Sort Key: cosine_similarity(vectors.v, ) DESC, vectors.id INTERNAL
+plan         Limit: 5
+plan         ->  Table Scan on probe.vectors
+fixed index 1 cosine_distance ASC ids 511,510,509,508,507
+plan Project
+plan   ->  Sort
+plan         Sort Key: mo_ivf_alias_0.score ASC
+plan         Limit: 5
+plan         ->  Join
+plan               Join Type: INNER
+plan               Join Cond: (vectors.id = mo_ivf_alias_0.pkid)
+plan               Runtime Filter Build: #[-1,0]
+plan               ->  Table Scan on probe.vectors
+plan                     Runtime Filter Probe: vectors.id
+plan               ->  Table Function on ivf_search
+plan                     Index Reader Param:  Limit: 5
+candidate index 0 cosine_similarity DESC ids 511,510,509,508,507
+plan ERROR 1235 (0A000) at line 1: statement contains unsupported clauses
+candidate index 0 cosine_distance ASC ids 511,510,509,508,507
+plan ERROR 1235 (0A000) at line 1: statement contains unsupported clauses
+candidate index 1 cosine_similarity DESC ids 511,510,509,508,507
+plan ERROR 1235 (0A000) at line 1: statement contains unsupported clauses
+candidate index 1 cosine_distance ASC ids 511,510,509,508,507
+plan ERROR 1235 (0A000) at line 1: statement contains unsupported clauses

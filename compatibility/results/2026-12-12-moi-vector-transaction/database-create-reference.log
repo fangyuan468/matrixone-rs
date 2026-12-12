@@ -1,0 +1,41 @@
+[fixed-create-source.log]
+plain "CREATE  DATABASE /*marker*/ `DB`" <nil>
+prepared "" <nil>
+binary "" <nil>
+long bytes 5142 equal true
+exe "/*! CREATE DATABASE DB */" <nil>
+[fixed-create-lifecycle.log]
+private present=true source="CrEaTe DATABASE /*moi-create:one*/ `DB`" peer_present=false
+rollback absent=true
+commit present=true source="CrEaTe DATABASE /*moi-create:one*/ `DB`"
+if-not-exists kept=true
+private-recreate newid=true source="CREATE DATABASE /*moi-create:two*/ `DB`" peer_original=true
+rollback-recreate kept=true
+committed-recreate newid=true oldmarker=false source="CREATE DATABASE /*moi-create:two*/ `DB`"
+[fixed-create-dao.log]
+dao-create ok
+issued-match true
+dao-lookup ok
+unissued-absent true
+dao-wrong-marker ok
+lock-matches true
+dao-native-lock ok
+dao-drop ok
+dao-recreate ok
+prior-absent true
+dao-prior-marker ok
+dao-cleanup ok
+[before-create-dao.log]
+before dao-create ok
+before issued-match false
+before dao-lookup ok
+before unissued-absent true
+before dao-wrong-marker ok
+before lock-matches false
+before dao-native-lock ok
+before dao-drop ok
+before dao-recreate ok
+before prior-absent true
+before dao-prior-marker ok
+before dao-cleanup ok
+before exit 0

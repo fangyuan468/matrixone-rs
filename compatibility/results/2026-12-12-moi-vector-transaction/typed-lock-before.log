@@ -1,0 +1,8 @@
+fixed workspace plain-int ok 0
+fixed workspace tagged-int ok 0
+fixed workspace plain-text ok 0
+fixed workspace tagged-text ok 0
+candidate workspace plain-int ok 10
+candidate workspace tagged-int ok 7
+candidate workspace plain-text deadline 1501
+candidate workspace tagged-text deadline 1500

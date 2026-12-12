@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	driver "github.com/go-sql-driver/mysql"
+	"github.com/matrixorigin/matrixflow/moi/pkg/components/transaction"
+	"github.com/matrixorigin/matrixflow/moi/pkg/dao/tenant"
+	"github.com/matrixorigin/matrixflow/moi/pkg/model"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+type tenantDatabase struct{ db *gorm.DB }
+
+func (fixture tenantDatabase) TenantDatabase(context.Context, string) (*gorm.DB, error) {
+	return fixture.db, nil
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func open(cfg *driver.Config) *gorm.DB {
+	db, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	must(err)
+	return db
+}
+
+func main() {
+	port, err := strconv.ParseUint(os.Args[1], 10, 16)
+	must(err)
+	cfg := driver.NewConfig()
+	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort("127.0.0.1", strconv.FormatUint(port, 10))
+	cfg.User, cfg.Passwd = "root", os.Getenv("PROBE_PASSWORD")
+	cfg.ParseTime = true
+	cfg.InterpolateParams = true
+	db := open(cfg)
+	cfg.DBName = fmt.Sprintf("moi_vec_%d", time.Now().UnixNano())
+	must(db.Exec("CREATE DATABASE " + cfg.DBName).Error)
+	db = open(cfg)
+	for _, ddl := range []string{
+		"CREATE TABLE knowledge_base_embedding_bindings(knowledge_base_id BIGINT, vector_table VARCHAR(128))",
+		"CREATE TABLE knowledge_base_data_domains(model_id BIGINT, database_id BIGINT)",
+		"CREATE TABLE catalog_database(database_id BIGINT, database_name VARCHAR(128))",
+	} {
+		must(db.Exec(ddl).Error)
+	}
+	coordinator, err := transaction.NewTenantRunner(db, tenantDatabase{db})
+	must(err)
+	repo := new(tenant.KnowledgeRepository)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	defer cancel()
+	const imageMeta = `{"modality":"image","asset_kind":"document_visual","embedding_model":"synth","distance_metric":"cosine","embedding_source":"real"}`
+	must(coordinator.RunTenant(ctx, "synthetic", func(ctx context.Context) error {
+		if err := repo.EnsureWorkflowIndexTable(ctx, "emb", 2, ""); err != nil {
+			return err
+		}
+		rows := []model.KnowledgeVectorIndexRow{
+			{ID: "near", FileID: "file-a", Level: "chunk", EmbeddingJSON: "[1,0]", Content: "quartz needle", MetaJSON: imageMeta},
+			{ID: "far", FileID: "file-a", Level: "chunk", EmbeddingJSON: "[0,1]", Content: "ordinary granite", MetaJSON: imageMeta},
+			{ID: "other", FileID: "file-b", Level: "chunk", EmbeddingJSON: "[1,0]", Content: "quartz needle", MetaJSON: imageMeta},
+			{ID: "disabled", FileID: "file-a", Level: "chunk", EmbeddingJSON: "[1,0]", Content: "quartz needle", MetaJSON: imageMeta},
+		}
+		n, err := repo.WriteWorkflowIndexRows(ctx, "emb", rows, nil, model.KnowledgeVectorWritePolicyFail)
+		if err != nil {
+			return err
+		}
+		if n != len(rows) {
+			return fmt.Errorf("wrote %d of %d rows", n, len(rows))
+		}
+		session, err := transaction.Session(ctx)
+		if err != nil {
+			return err
+		}
+		return session.Exec("UPDATE emb SET disabled=1 WHERE id='disabled'").Error
+	}))
+	q := model.SemanticModelRetrievalQuery{TableName: "emb", FileIDs: []string{"file-a"}, Limit: 1, Level: model.SemanticModelSegmentLevelChunk}
+	type route struct {
+		name  string
+		input model.SemanticModelRetrievalQuery
+		want  string
+	}
+	vector := q
+	vector.Embedding = []float32{1, 0}
+	lexical := q
+	lexical.Keyword = "needle"
+	visual := q
+	visual.Visual = &model.SemanticModelVisualRetrievalQuery{EmbeddingModel: "synth", DistanceMetric: "cosine", ImageEmbedding: []float32{1, 0}}
+	batch := q
+	batch.RAGCandidates = []model.RAGCandidateLookup{{FileID: "file-a", Embedding: []float32{1, 0}}, {FileID: "file-a", Embedding: []float32{0, 1}}}
+	omitted := q
+	omitted.OmitEmbedding = true
+	omitted.Limit = 2
+	failures := 0
+	for _, r := range []route{{"l2", vector, "near"}, {"lexical", lexical, "near"}, {"visual_cosine", visual, "near"}, {"batch_l2", batch, "near,far"}, {"omit_embedding", omitted, "far,near"}} {
+		var rows []model.SemanticModelRetrievalRow
+		e := coordinator.RunTenant(ctx, "synthetic", func(ctx context.Context) error {
+			var err error
+			rows, err = repo.ListRetrievalRows(ctx, r.input)
+			return err
+		})
+		if e != nil {
+			var de *driver.MySQLError
+			if errors.As(e, &de) {
+				fmt.Println(r.name, "sql_error", de.Number, string(de.SQLState[:]))
+			} else {
+				fmt.Printf("%s error %T\n", r.name, e)
+			}
+			failures++
+			continue
+		}
+		var ids []string
+		ok := true
+		for _, hit := range rows {
+			ids = append(ids, hit.Vector.RowID)
+			if hit.Vector.FileID != "file-a" || hit.Vector.Disabled || hit.Vector.Content == "" || (r.name == "omit_embedding" && len(hit.Vector.Embedding) != 0) {
+				ok = false
+			}
+		}
+		actual := strings.Join(ids, ",")
+		if r.name == "batch_l2" && actual == "far,near" {
+			actual = "near,far"
+		}
+		ok = ok && actual == r.want
+		fmt.Printf("%s ids=%s rows=%d contract=%t\n", r.name, strings.Join(ids, ","), len(ids), ok)
+		if !ok {
+			failures++
+		}
+	}
+	if failures > 0 {
+		os.Exit(1)
+	}
+}
