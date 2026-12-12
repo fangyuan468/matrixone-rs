@@ -608,6 +608,9 @@ mod tests {
                     false,
                 )
                 .unwrap();
+            setup
+                .execute("INSERT INTO t VALUES(1, 'old'), (2, 'old')", &[], false)
+                .unwrap();
         }
         const LIMIT_BYTES: usize = 20_000;
         let instance = Arc::new(InstanceBudget::with_limit(LIMIT_BYTES));
@@ -616,31 +619,33 @@ mod tests {
         inner.logical_locks = Arc::new(Owner::new(instance.clone()));
         let mut session = engine.session();
         session.execute("BEGIN", &[], false).unwrap();
-        session
-            .execute(
-                &format!("INSERT INTO t VALUES(1, '{}')", "x".repeat(2000)),
-                &[],
-                false,
-            )
-            .unwrap();
+        for id in [1, 2] {
+            let reply = session
+                .execute(
+                    &format!("UPDATE t SET v=REPEAT('x', 2000) WHERE id={id}"),
+                    &[],
+                    false,
+                )
+                .unwrap();
+            assert_eq!(reply.affected, 1);
+        }
         let SqlTransaction::Staged(staged) = session.transaction.as_ref().unwrap() else {
             panic!("expected staged transaction")
         };
         let budget = staged.writes.budget();
         let before = instance.used(BudgetKind::Workspace);
-        let (kv, columns, bindings, snapshot_charge) = staged.writes.snapshot_state().unwrap();
-        let snapshot_bytes = instance.used(BudgetKind::Workspace) - before;
-        let replay_bytes: usize = kv
-            .iter()
-            .map(|(key, value)| key.len() + value.as_ref().map_or(0, |value| value.bytes().len()))
+        let replay_bytes: usize = staged
+            .writes
+            .read_state()
+            .kv()
+            .map(|(key, value)| key.len() + value.map_or(0, |value| value.bytes().len()))
             .sum();
         assert!(replay_bytes > 0);
-        drop((kv, columns, bindings, snapshot_charge));
         let other = TxnBudget::new(instance.clone(), LIMIT_BYTES);
         let blocker = other
             .reserve(
                 BudgetKind::Workspace,
-                LIMIT_BYTES - before - snapshot_bytes - replay_bytes + 1,
+                LIMIT_BYTES - before - replay_bytes + 1,
             )
             .unwrap();
         let held_locks = budget.used_kind(BudgetKind::Locks);
@@ -656,7 +661,33 @@ mod tests {
         assert_eq!(budget.used_kind(BudgetKind::Locks), held_locks);
         drop(blocker);
         assert_eq!(instance.used(BudgetKind::Workspace), before);
-        session.execute("COMMIT", &[], false).unwrap();
+        let mut reader = engine.session();
+        assert_eq!(
+            reader
+                .execute("SELECT id FROM t WHERE v='old' ORDER BY id", &[], false)
+                .unwrap()
+                .rows,
+            [1, 2].map(|id| vec![super::super::Cell::Int(id)])
+        );
+        let blocker = other
+            .reserve(BudgetKind::Workspace, LIMIT_BYTES - before - replay_bytes)
+            .unwrap();
+        session
+            .execute("COMMIT", &[], false)
+            .expect("the native replay fits without a second copy of the staged write set");
+        assert_eq!(
+            reader
+                .execute(
+                    "SELECT id FROM t WHERE LENGTH(v)=2000 ORDER BY id",
+                    &[],
+                    false
+                )
+                .unwrap()
+                .rows,
+            [1, 2].map(|id| vec![super::super::Cell::Int(id)])
+        );
+        drop(reader);
+        drop(blocker);
         assert_eq!(instance.used(BudgetKind::Workspace), 0);
         assert_eq!(instance.used(BudgetKind::Locks), 0);
         drop(session);

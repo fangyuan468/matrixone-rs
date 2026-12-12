@@ -232,3 +232,50 @@ func TestJSONMySQLPreparedAtomicityAndRestart(t *testing.T) {
 	defer stop()
 	check()
 }
+
+func TestJSONConstructorFieldCharset(t *testing.T) {
+	c, err := client.Connect(longDataServer(t), "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, sql := range []string{
+		"SELECT JSON_ARRAY(), (JSON_OBJECT('k', 2)) AS o",
+		"SELECT JSON_ARRAY(t.id), JSON_OBJECT('k', t.id) FROM (SELECT 2 AS id) t",
+	} {
+		checkFields := func(fields []*mysql.Field) {
+			t.Helper()
+			if len(fields) != 2 {
+				t.Fatalf("%s: fields %v", sql, fields)
+			}
+			for _, field := range fields {
+				if field.Type != mysql.MYSQL_TYPE_JSON || field.Charset != 63 || field.ColumnLength != math.MaxUint32 {
+					t.Fatalf("%s: field %+v", sql, field)
+				}
+			}
+		}
+		result, err := c.Execute(sql)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		checkFields(result.Fields)
+		result.Close()
+		stmt, err := c.Prepare(sql)
+		if err != nil {
+			t.Fatalf("prepare %s: %v", sql, err)
+		}
+		fields, err := stmt.GetColumnFields()
+		if err != nil {
+			stmt.Close()
+			t.Fatal(err)
+		}
+		checkFields(fields)
+		result, err = stmt.Execute()
+		stmt.Close()
+		if err != nil {
+			t.Fatalf("execute %s: %v", sql, err)
+		}
+		checkFields(result.Fields)
+		result.Close()
+	}
+}

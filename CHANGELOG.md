@@ -1,5 +1,17 @@
 # Changelog
 
+### 2026-12-11 — JSON 构造字段和角色语句末尾注释
+
+- Fixed：`JSON_ARRAY` 和 `JSON_OBJECT` 的 MySQL 结果字段使用二进制字符集编号 63，保留 JSON 类型、最大字段宽度和原有值。
+- Fixed：已支持的用户、角色和授权语句接受尾随普通注释，继续检查权限并限制为单语句。
+- Changed：macOS 开发时，在独立 Linux Docker 容器中运行会启动 Rust 测试程序的验证，避免触发系统验证弹窗。
+- Validation：验证范围见[独立回放记录](compatibility/results/2026-12-11-json-role-compat-macos-arm64.md)。
+
+### 2026-12-11 — 暂存事务提交的工作区占用
+
+- Fixed：暂存事务借用写集完成原生重放，避免为提交或提升原生事务复制一份完整写集。原生重放缓冲继续计入原工作区上限，保留锁、取消和同步提交契约。
+- Validation：两轮真实双连接均提交 38,000 行、完整回滚仍超限的 45,000 行，强杀重开、16 路 RESTORE 进程恢复和固定 MO 近邻原件通过。[独立冻件证据](compatibility/results/2026-12-11-staged-commit-replay-macos-arm64.md)。
+
 ### 2026-12-10 — 固定 MO 全部对外能力的执行与签收
 
 - Changed：更新[全能力对齐执行文档](docs/plan/mo-capability-alignment.md)，从普通服务 `11adf666…` 的[全套摘要](compatibility/results/2026-12-10-mo-suite-11adf666-summary.json)列出首批任务，规定能力清单、非 SQL 专项及发布签收条件。

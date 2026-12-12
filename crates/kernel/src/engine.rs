@@ -274,21 +274,22 @@ impl StagedWriteTxn {
 
     fn replay_into(&self, tx: &WriteTransaction, cancel: &AtomicBool) -> Result<()> {
         use crate::rocks::sql_writes::ColumnValue;
-        let (kv, columns, bindings, _charge) = self.writes.snapshot_state().map_err(storage)?;
+        // Native replay reads its own view and cannot reenter the staged write set.
+        let writes = self.writes.read_state();
         // Native table insertion and column staging copy encoded keys and rows
         // (including decoded + cloned + re-encoded buffers) while staged
         // payloads are still live. Reserve before building batches and retain
         // the charge until the native write transaction finishes.
-        let kv_replay_bytes = kv
-            .iter()
+        let kv_replay_bytes = writes
+            .kv()
             .try_fold(0usize, |total, (key, value)| {
                 total
                     .checked_add(key.len())?
-                    .checked_add(value.as_ref().map_or(0, |value| value.bytes().len()))
+                    .checked_add(value.map_or(0, |value| value.bytes().len()))
             })
             .ok_or_else(|| Error::resource("SQL replay buffer size overflow"))?;
-        let col_replay_bytes = columns
-            .iter()
+        let col_replay_bytes = writes
+            .columns()
             .try_fold(0usize, |total, (key, delta)| {
                 let row_bytes = match &delta.current {
                     Some(ColumnValue::KeepIdentity(v) | ColumnValue::Insert(v)) => v.bytes().len(),
@@ -304,12 +305,12 @@ impl StagedWriteTxn {
             .checked_add(col_replay_bytes)
             .ok_or_else(|| Error::resource("SQL replay buffer size overflow"))?;
         let replay_charge = self.writes.charge(replay_bytes).map_err(storage)?;
-        for ((tenant, name), binding) in bindings {
+        for (tenant, name, binding) in writes.bindings() {
             check_cancel(cancel)?;
             let view = View::Write(tx, tenant, None);
             let _access = view.column_access();
-            let schema = view.schema(&name)?;
-            let column = view.column_table(&name)?;
+            let schema = view.schema(name)?;
+            let column = view.column_table(name)?;
             let index = column
                 .map(|(_, schema)| crate::storage::column_primary_index(&schema))
                 .transpose()?;
@@ -321,11 +322,11 @@ impl StagedWriteTxn {
                 ));
             }
         }
-        if !columns.is_empty() {
+        if writes.columns().len() != 0 {
             let read =
                 crate::storage::column_mvcc::ReadView::borrow_snapshot(tx.column_read_snapshot())
                     .map_err(storage)?;
-            for (key, delta) in &columns {
+            for (key, delta) in writes.columns() {
                 check_cancel(cancel)?;
                 let found = crate::storage::column_layout::lookup(
                     &read,
@@ -346,8 +347,8 @@ impl StagedWriteTxn {
                 }
             }
         }
-        let count = columns
-            .iter()
+        let count = writes
+            .columns()
             .filter(|(_, delta)| matches!(delta.current, Some(ColumnValue::Insert(_))))
             .count();
         let mut ids = if count == 0 {
@@ -359,7 +360,7 @@ impl StagedWriteTxn {
                 count as u64,
             )?)
         };
-        for (key, delta) in columns {
+        for (key, delta) in writes.columns() {
             check_cancel(cancel)?;
             let row = match &delta.current {
                 Some(ColumnValue::KeepIdentity(value) | ColumnValue::Insert(value)) => {
@@ -406,7 +407,7 @@ impl StagedWriteTxn {
         let mut entries = tx
             .open_table(crate::storage::SECONDARY_ENTRIES)
             .map_err(storage)?;
-        for (key, value) in kv {
+        for (key, value) in writes.kv() {
             check_cancel(cancel)?;
             if let Some(key) = key.strip_prefix(b"\x01rows_v1\0") {
                 let key = std::str::from_utf8(key).map_err(storage)?;

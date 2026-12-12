@@ -29,3 +29,7 @@ SQL NULL 与 JSON null 区别和重启由 `json_test.go` 验证。真实断电�
 固定 MO `pkg/sql/plan/function/type_check.go` 将 JSON 与字符串的等值操作数归一为 VARCHAR，`func_cast.go` 对 JSON string 去引号，对其他 JSON 类型生成 JSON 文本。独立 MO 4.2.6 实测进一步确认：object/array 使用带空格分隔符，JSON `null` 转文本 `null`，布尔值转 `true/false`，SQL NULL 仍保持三值逻辑；无空格的 object/array 文本不会命中其规范化形式，直接 JSON 列的排序比较返回 20203。
 
 共享 binder 现只放行直接 JSON 与文本的 `=`/`<>`；已有 JSON extraction 与文本/数字比较路径不变。`json::comparison` 在文本 peer 下复用规范化 JSON renderer，保持数字 peer 和 JSON/JSON 的原转换及 UNNEST 复合比较边界。没有引入 JSON 与数字列的直接比较、JSON 排序或完整 CAST 扩张，存储格式、ABI 和既有预算不变。
+
+## MySQL JSON 构造字段字符集
+
+`JSON_ARRAY` 和 `JSON_OBJECT` 直接作为投影表达式时，文本查询和服务端预处理的结果字段使用固定 MO 的 JSON 类型、字符集编号 63 和最大无符号 32 位字段宽度。直接 JSON 列、JSON 提取、值求值与持久格式沿用原规则。见[独立回放记录](../../compatibility/results/2026-12-11-json-role-compat-macos-arm64.md)。
