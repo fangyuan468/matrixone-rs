@@ -320,7 +320,11 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
     for sql in [
         "CREATE TABLE r18_many_probe(id INT PRIMARY KEY, k INT)",
         "CREATE TABLE r18_many_build(id INT PRIMARY KEY, k INT)",
+        // Keep the probe hot for the eight explicit seals below. Autocommit
+        // can publish this projection directly as immutable indexed blocks.
+        "BEGIN",
         "INSERT INTO r18_many_probe SELECT result,result FROM generate_series(1,12000) g",
+        "COMMIT",
         "INSERT INTO r18_many_build SELECT result,result FROM generate_series(1,10001) g",
     ] {
         run(&mut session, sql);

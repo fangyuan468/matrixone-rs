@@ -99,8 +99,13 @@ impl Binder<'_> {
             database.clone()
         } else {
             let (snapshot, original) = &resolve;
-            let Some(source) =
-                v2::lookup_relation(self.data, self.session.tenant, snapshot, original)?
+            let Some(source) = v2::lookup_relation(
+                self.data,
+                self.session.tenant,
+                self.session.tenant == 0 && self.session.principal.is_none(),
+                snapshot,
+                original,
+            )?
             else {
                 self.legacy = true;
                 return Ok(());

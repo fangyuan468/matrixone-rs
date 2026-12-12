@@ -1,0 +1,2 @@
+file	old_pass	new_pass	old_total	old_success	old_failed	old_abnormal	old_ignored	new_total	new_success	new_failed	new_abnormal	new_ignored	new_match_lines	lost_match_lines
+snapshot/cluster/restore_dropped_account_with_cluster_2.sql	False	False	197	169	6	22	0	197	195	2	0	0	307,319,320,321,327,331,332,333,334,335,336,337,338,342,343,344,345,346,347,348,349,352,353,354,355,356	

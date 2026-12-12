@@ -468,24 +468,62 @@ fn conditional_temporal_text_and_json_results_use_mo_candidate_order() {
 }
 
 #[test]
-fn conditional_views_are_not_persisted_for_old_readers() {
-    let fixture = Fixture::new();
+fn conditional_views_bind_every_branch_and_reopen_with_their_types() {
+    let mut fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE TABLE t(i INT)");
+    sql(&mut session, "INSERT INTO t VALUES (NULL),(1),(2),(3)");
     sql(&mut session, "CREATE VIEW good AS SELECT i FROM t");
-    for query in [
-        "CREATE VIEW bad_case AS SELECT CASE WHEN i=1 THEN i ELSE 0 END AS x FROM t",
-        "CREATE VIEW bad_nested AS SELECT i FROM t WHERE COALESCE(i,0)=1",
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "CREATE VIEW cancelled AS SELECT IFNULL(i,0) AS n FROM t",
+    );
+    sql(&mut session, "ROLLBACK");
+    let query = "SELECT CASE WHEN i IN (1,3) THEN 'odd' ELSE 'other' END AS label, COALESCE(i,0) AS n FROM t WHERE IFNULL(i,0)<>2";
+    sql(&mut session, &format!("CREATE VIEW labels AS {query}"));
+    let expected = sql(&mut session, &format!("{query} ORDER BY n"));
+    assert_eq!(expected.rows.len(), 3);
+    let read = "SELECT label,n FROM labels ORDER BY n";
+    assert_eq!(sql(&mut session, read).rows, expected.rows);
+    for invalid in [
+        "CREATE VIEW bad AS SELECT CASE WHEN 1 THEN i ELSE missing END AS x FROM t",
+        "CREATE VIEW bad AS SELECT i FROM t WHERE COALESCE(missing,0)=1",
+        "CREATE VIEW bad AS SELECT IFNULL(i,0) AS x FROM t WHERE i BETWEEN 0 AND 1",
     ] {
+        assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+    }
+    drop(session);
+    drop(fixture.engine.take());
+    fixture.engine = Some(mors_kernel::engine::Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    let prepared = session.execute(read, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    for (actual, wanted) in prepared.columns.iter().zip(&expected.columns) {
         assert_eq!(
-            session.execute(query, &[], false).unwrap_err().code,
-            1235,
-            "{query}"
+            (&actual.name, &actual.kind, actual.length),
+            (&wanted.name, &wanted.kind, wanted.length)
         );
     }
-    assert!(
-        session
-            .execute("SELECT COALESCE(i,0) FROM good", &[], false)
-            .is_ok()
+    assert_eq!(prepared.columns.len(), 2);
+    assert_eq!(sql(&mut session, read).rows, expected.rows);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(label) FROM labels").rows,
+        vec![vec![Cell::Int(3)]]
     );
+    assert_eq!(
+        sql(&mut session, "SELECT COALESCE(i,0) FROM good")
+            .rows
+            .len(),
+        4
+    );
+    for missing in ["bad", "cancelled"] {
+        assert!(
+            session
+                .execute(&format!("SELECT * FROM {missing}"), &[], false)
+                .is_err()
+        );
+    }
+    sql(&mut session, "DROP TABLE t");
+    assert!(session.execute(read, &[], false).is_err());
 }

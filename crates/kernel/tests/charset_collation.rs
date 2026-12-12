@@ -47,8 +47,34 @@ fn utf8mb4_declarations_and_collate_binding() {
         Vec::<Vec<Cell>>::new()
     );
 
+    sql(
+        &mut session,
+        "CREATE TABLE old_style(k VARCHAR(16) PRIMARY KEY) CHARACTER SET utf8",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO old_style VALUES('A'),('a'),('中😀')",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT k FROM old_style WHERE k='A'").rows,
+        vec![vec![Cell::Text("A".into())]]
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE legacy(k VARCHAR(16) PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=UtF8 COLLATE UtF8_BiN",
+    );
+    sql(&mut session, "INSERT INTO legacy SELECT * FROM old_style");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT LENGTH(k),CHAR_LENGTH(k) FROM legacy WHERE k='中😀'"
+        )
+        .rows,
+        vec![vec![Cell::Int(7), Cell::UInt(2)]]
+    );
+
     for statement in [
-        "CREATE TABLE invalid_charset(id INT) CHARACTER SET utf8",
+        "CREATE TABLE invalid_charset(id INT) CHARACTER SET unsupported_charset",
         "CREATE TABLE invalid_collation(id INT) CHARACTER SET utf8mb4 COLLATE invalid_collation",
         "CREATE TABLE invalid_engine(id INT) ENGINE=MyISAM",
         "CREATE TABLE invalid_column_charset(name VARCHAR(10) CHARACTER SET utf8mb4)",

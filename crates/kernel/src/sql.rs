@@ -1086,6 +1086,99 @@ fn binds_direct_recursive_cte(body: &SetExpr, with: &With) -> bool {
                 && references(member, name) == 1)
 }
 
+// MatrixOne query_builder.go strips parenthesized selects before binding
+// ORDER BY and LIMIT. Keep a UNION operand's clauses local to its branch.
+fn flatten_select(query: &mut Query) -> Result<()> {
+    while let SetExpr::Query(inner) = query.body.as_mut() {
+        if query.with.is_some()
+            || !query.locks.is_empty()
+            || !query.limit_by.is_empty()
+            || query.fetch.is_some()
+            || query.for_clause.is_some()
+            || query.settings.is_some()
+            || query.format_clause.is_some()
+            || !inner.locks.is_empty()
+        {
+            return Err(Error::unsupported(
+                "parenthesized query clause is not implemented",
+            ));
+        }
+        if query.order_by.is_some() && inner.order_by.is_some() {
+            return Err(Error::new(
+                1149,
+                "HY000",
+                "SQL syntax error: multiple ORDER BY clauses not allowed",
+            ));
+        }
+        if (query.limit.is_some() || query.offset.is_some())
+            && (inner.limit.is_some() || inner.offset.is_some())
+        {
+            return Err(Error::new(
+                1149,
+                "HY000",
+                "SQL syntax error: multiple LIMIT clauses not allowed",
+            ));
+        }
+        let SetExpr::Query(mut next) = *std::mem::replace(
+            &mut query.body,
+            Box::new(SetExpr::Select(Box::new(empty_select()))),
+        ) else {
+            unreachable!()
+        };
+        next.order_by = next.order_by.or(query.order_by.take());
+        next.limit = next.limit.or(query.limit.take());
+        next.offset = next.offset.or(query.offset.take());
+        *query = *next;
+    }
+    Ok(())
+}
+
+fn lower_set_operands(
+    body: &mut SetExpr,
+    mut checks: Option<&mut Vec<(Query, TableAlias)>>,
+    validate: bool,
+    depth: usize,
+) -> Result<()> {
+    if depth >= 8 {
+        return Err(Error::resource("more than 8 nested set operations"));
+    }
+    let SetExpr::SetOperation { left, right, .. } = body else {
+        return Ok(());
+    };
+    for operand in [left, right] {
+        match operand.as_mut() {
+            SetExpr::Query(branch) => {
+                flatten_select(branch)?;
+                if branch.with.is_some() {
+                    if !matches!(branch.body.as_ref(), SetExpr::Select(_))
+                        || branch.with.as_ref().is_some_and(|w| w.recursive)
+                    {
+                        return Err(Error::unsupported("unsupported UNION branch WITH scope"));
+                    }
+                    let mut statement = Statement::Query(branch.clone());
+                    lower_nonrecursive_with(&mut statement, checks.as_deref_mut(), validate)?;
+                    let Statement::Query(expanded) = statement else {
+                        unreachable!()
+                    };
+                    *branch = expanded;
+                } else if matches!(branch.body.as_ref(), SetExpr::SetOperation { .. }) {
+                    lower_set_operands(
+                        &mut branch.body,
+                        checks.as_deref_mut(),
+                        validate,
+                        depth + 1,
+                    )?;
+                }
+            }
+            SetExpr::SetOperation { .. } => {
+                lower_set_operands(operand, checks.as_deref_mut(), validate, depth + 1)?
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
 fn lower_nonrecursive_with(
     statement: &mut Statement,
     checks: Option<&mut Vec<(Query, TableAlias)>>,
@@ -1116,6 +1209,10 @@ fn lower_nonrecursive_with_capture(
     let Statement::Query(query) = statement else {
         return Ok(());
     };
+    flatten_select(query)?;
+    if query.with.is_none() && matches!(query.body.as_ref(), SetExpr::SetOperation { .. }) {
+        return lower_set_operands(&mut query.body, checks, validate, 0);
+    }
     let write = matches!(query.body.as_ref(), SetExpr::Update(_));
     let delete = matches!(query.body.as_ref(), SetExpr::Update(Statement::Delete(_)));
     let verb = if delete { "DELETE" } else { "UPDATE" };
@@ -1295,7 +1392,12 @@ fn validate_cte_parameter_order(
         Statement::Query(query) | Statement::CreateView { query, .. } => query,
         _ => return Ok(None),
     };
-    if query.with.is_none() {
+    if query.with.is_none()
+        && !matches!(
+            query.body.as_ref(),
+            SetExpr::Query(_) | SetExpr::SetOperation { .. }
+        )
+    {
         return Ok(None);
     }
     struct Mark(Vec<String>);
@@ -1513,6 +1615,26 @@ pub(crate) fn cte_check_queries(sql: &str) -> Result<Vec<Query>> {
         .collect()
 }
 
+fn scalar_call(name: impl Into<String>, args: impl IntoIterator<Item = Expr>) -> Expr {
+    Expr::Function(Function {
+        name: ObjectName(vec![Ident::new(name)]),
+        uses_odbc_syntax: false,
+        parameters: FunctionArguments::None,
+        args: FunctionArguments::List(FunctionArgumentList {
+            duplicate_treatment: None,
+            args: args
+                .into_iter()
+                .map(|expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)))
+                .collect(),
+            clauses: vec![],
+        }),
+        filter: None,
+        null_treatment: None,
+        over: None,
+        within_group: vec![],
+    })
+}
+
 impl Dialect for MoDialect {
     fn dialect(&self) -> std::any::TypeId {
         std::any::TypeId::of::<MySqlDialect>()
@@ -1618,23 +1740,7 @@ impl Dialect for MoDialect {
                     data_type,
                     format: None,
                 };
-                Ok(Expr::Function(Function {
-                    name: ObjectName(vec![Ident::new(word.value)]),
-                    uses_odbc_syntax: false,
-                    parameters: FunctionArguments::None,
-                    args: FunctionArguments::List(FunctionArgumentList {
-                        duplicate_treatment: None,
-                        args: [data, index, target]
-                            .into_iter()
-                            .map(|expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)))
-                            .collect(),
-                        clauses: vec![],
-                    }),
-                    filter: None,
-                    null_treatment: None,
-                    over: None,
-                    within_group: vec![],
-                }))
+                Ok(scalar_call(word.value, [data, index, target]))
             })());
         }
         if word.value.eq_ignore_ascii_case("serial_extract") {
@@ -1672,23 +1778,7 @@ impl Dialect for MoDialect {
                 }
                 _ => return Err(ParserError::ParserError("POSITION requires IN".into())),
             };
-            Ok(Expr::Function(Function {
-                name: ObjectName(vec![Ident::new(word.value)]),
-                uses_odbc_syntax: false,
-                parameters: FunctionArguments::None,
-                args: FunctionArguments::List(FunctionArgumentList {
-                    duplicate_treatment: None,
-                    args: args
-                        .into_iter()
-                        .map(|expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)))
-                        .collect(),
-                    clauses: vec![],
-                }),
-                filter: None,
-                null_treatment: None,
-                over: None,
-                within_group: vec![],
-            }))
+            Ok(scalar_call(word.value, args))
         }))
     }
     fn parse_statement(
@@ -1729,10 +1819,14 @@ impl Dialect for MoDialect {
         }
     }
     fn get_next_precedence(&self, parser: &Parser) -> Option<std::result::Result<u8, ParserError>> {
-        if matches!(parser.peek_token().token, Token::Word(w) if w.keyword == Keyword::MOD) {
-            Some(Ok(self.prec_value(Precedence::MulDivModOp)))
-        } else {
-            None
+        match parser.peek_token().token {
+            Token::Word(w) if w.keyword == Keyword::MOD => {
+                Some(Ok(self.prec_value(Precedence::MulDivModOp)))
+            }
+            // MO mysql_sql.y gives PIPE_CONCAT the same left-associative
+            // precedence as OR, below arithmetic and comparisons.
+            Token::StringConcat => Some(Ok(self.prec_value(Precedence::Or))),
+            _ => None,
         }
     }
     fn parse_infix(
@@ -1743,6 +1837,13 @@ impl Dialect for MoDialect {
     ) -> Option<std::result::Result<Expr, ParserError>> {
         if let ControlFlow::Break(error) = expr.visit(&mut ExpressionDepth::new()) {
             return Some(Err(ParserError::ParserError(error.message().into())));
+        }
+        if parser.consume_token(&Token::StringConcat) {
+            return Some(
+                parser
+                    .parse_subexpr(precedence)
+                    .map(|right| scalar_call("concat", [expr.clone(), right])),
+            );
         }
         let boolean_chain = match &parser.peek_token().token {
             Token::Word(word) if word.keyword == Keyword::AND => Some(BooleanChain::And),
@@ -1851,9 +1952,9 @@ pub(crate) enum Command {
     Use(String),
     Show(bool, Option<String>, Option<ShowStatementFilter>),
     ExplainTable(ObjectName),
-    ExplainSelect(Query, usize),
+    ExplainSelect(Query, usize, bool),
     Describe(ObjectName, bool),
-    ShowCreate(ObjectName),
+    ShowCreate(ObjectName, Option<String>),
     ShowIndex(ObjectName),
     // Wide AUTO_INCREMENT starts cannot fit sqlparser's u32 option field.
     Create(
@@ -1932,7 +2033,7 @@ impl Command {
             | Self::Update(_, _, _, n)
             | Self::Delete(_, n)
             | Self::Select(_, n)
-            | Self::ExplainSelect(_, n) => *n,
+            | Self::ExplainSelect(_, n, _) => *n,
             _ => 0,
         }
     }
@@ -2260,6 +2361,7 @@ fn parse_details_with_dialect(
     let mut rank = None;
     if !legacy {
         normalize_select_no_cache(sql, &mut tokens)?;
+        normalize_set_minus(&mut tokens);
         normalize_fulltext_columns(&mut tokens, canonical)?;
         rank = normalize_rank(&mut tokens)?;
         snapshot_hints = normalize_snapshot_tokens(&mut tokens)?;
@@ -2481,6 +2583,44 @@ fn syntax_error(
             }
         ),
     )
+}
+
+// sqlparser 0.53 calls the difference operator EXCEPT. Preserve identifiers,
+// quoted names, function calls and spans, including those of snapshot leaves.
+fn normalize_set_minus(tokens: &mut [TokenWithSpan]) {
+    for i in 0..tokens.len() {
+        if !index_hint_word(tokens, i, "minus") {
+            continue;
+        }
+        let mut next = next_index_hint_token(tokens, i + 1);
+        if index_hint_word(tokens, next, "all") || index_hint_word(tokens, next, "distinct") {
+            next = next_index_hint_token(tokens, next + 1);
+        }
+        if matches!(tokens.get(next).map(|t| &t.token), Some(Token::LParen)) {
+            let previous = tokens[..i]
+                .iter()
+                .rev()
+                .find(|t| !matches!(t.token, Token::Whitespace(_)));
+            // A relation or projection can end in a bare identifier as well
+            // as a closing parenthesis. Do not reinterpret a prefix function.
+            if !matches!(
+                previous.map(|t| &t.token),
+                Some(Token::RParen | Token::Number(..) | Token::SingleQuotedString(_))
+            ) && !matches!(previous.map(|t| &t.token), Some(Token::Word(w)) if w.quote_style.is_some() || w.keyword == Keyword::NoKeyword)
+            {
+                continue;
+            }
+            while matches!(tokens.get(next).map(|t| &t.token), Some(Token::LParen)) {
+                next = next_index_hint_token(tokens, next + 1);
+            }
+        }
+        if index_hint_word(tokens, next, "select")
+            && let Token::Word(w) = &mut tokens[i].token
+        {
+            w.value = "EXCEPT".into();
+            w.keyword = Keyword::EXCEPT;
+        }
+    }
 }
 
 // The fixed MO planner carries no cache decision from SQL_NO_CACHE. Consume
@@ -3800,6 +3940,10 @@ const MAX_JOIN_SOURCES: usize = 8;
 
 /// A global COUNT(*) is invariant under an equivalent inner-join order.
 pub(crate) fn is_global_join_count(query: &Query) -> bool {
+    is_multi(query) && global_count(query, false)
+}
+
+fn global_count(query: &Query, allow_column: bool) -> bool {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return false;
     };
@@ -3812,7 +3956,6 @@ pub(crate) fn is_global_join_count(query: &Query) -> bool {
         || select.distinct.is_some()
         || select.having.is_some()
         || !matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.is_empty())
-        || !is_multi(query)
     {
         return false;
     }
@@ -3834,10 +3977,15 @@ pub(crate) fn is_global_join_count(query: &Query) -> bool {
         && function.within_group.is_empty()
         && args.duplicate_treatment.is_none()
         && args.clauses.is_empty()
-        && matches!(
-            args.args.as_slice(),
-            [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]
-        )
+        && match args.args.as_slice() {
+            [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] => true,
+            [
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(
+                    Expr::Identifier(_) | Expr::CompoundIdentifier(_),
+                )),
+            ] => allow_column,
+            _ => false,
+        }
 }
 
 pub(crate) fn is_multi(query: &Query) -> bool {
@@ -4518,6 +4666,22 @@ fn parse_branch_relation(
     })
 }
 
+// The session variable handlers expect a standard SHOW AST. Route the
+// extended SHOW syntaxes to parse_snapshot_statement before those probes.
+pub(crate) fn is_snapshot_show(sql: &str) -> bool {
+    let Ok(tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+        return false;
+    };
+    let prefix = tokens
+        .into_iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_) | Token::EOF))
+        .take(3)
+        .collect::<Vec<_>>();
+    snapshot_word(&prefix, 0, "show")
+        && (snapshot_word(&prefix, 1, "pitr")
+            || (snapshot_word(&prefix, 1, "create") && snapshot_word(&prefix, 2, "table")))
+}
+
 fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> {
     let raw = tokenize(sql, legacy)?;
     let mut tokens = raw
@@ -4529,6 +4693,25 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         .collect::<Vec<_>>();
     if tokens.last() == Some(&Token::SemiColon) {
         tokens.pop();
+    }
+    if snapshot_word(&tokens, 0, "show")
+        && snapshot_word(&tokens, 1, "create")
+        && snapshot_word(&tokens, 2, "table")
+        && tokens.contains(&Token::LBrace)
+    {
+        let mut index = 3;
+        let relation = parse_branch_relation(&tokens, &mut index, true)?;
+        snapshot_finish(&tokens, index)?;
+        let name = relation
+            .database
+            .into_iter()
+            .chain([relation.name])
+            .map(Ident::new)
+            .collect();
+        return Ok(Some(Command::ShowCreate(
+            ObjectName(name),
+            relation.snapshot,
+        )));
     }
     if snapshot_word(&tokens, 0, "show") && snapshot_word(&tokens, 1, "pitr") {
         if tokens.len() == 2 {
@@ -5541,7 +5724,12 @@ fn validate_nested_select_locks(ast: &impl Visit, root: Option<&Query>) -> Resul
     }
 }
 
-fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) -> Result<()> {
+fn validate_set_operation(
+    query: &Query,
+    count: usize,
+    check_shape: bool,
+    depth: usize,
+) -> Result<()> {
     if depth >= 8 {
         return Err(Error::resource("more than 8 nested set operations"));
     }
@@ -5558,14 +5746,18 @@ fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) 
     let SetExpr::SetOperation {
         left,
         right,
-        op: SetOperator::Union,
-        set_quantifier: SetQuantifier::None | SetQuantifier::Distinct | SetQuantifier::All,
+        op,
+        set_quantifier:
+            quantifier @ (SetQuantifier::None | SetQuantifier::Distinct | SetQuantifier::All),
     } = query.body.as_ref()
     else {
         return Err(Error::unsupported(
-            "only UNION and UNION ALL are implemented",
+            "set operation quantifier is not implemented",
         ));
     };
+    if *op == SetOperator::Except && *quantifier == SetQuantifier::All {
+        return Err(Error::unsupported("EXCEPT/MINUS ALL clause"));
+    }
     for operand in [left, right] {
         let branch = bare_query(operand.as_ref().clone());
         match branch.body.as_ref() {
@@ -5578,7 +5770,7 @@ fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) 
                 }
             }
             SetExpr::SetOperation { .. } => {
-                validate_union(&branch, count, check_shape, depth + 1)?;
+                validate_set_operation(&branch, count, check_shape, depth + 1)?;
             }
             _ => {
                 return Err(Error::unsupported(
@@ -5591,10 +5783,11 @@ fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) 
 }
 
 fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Command> {
-    if let Statement::Query(query) = &statement
-        && has_snapshot_sources(query)
-    {
-        return classify_snapshot_select(statement, count, check_shape);
+    if let Statement::Query(query) = &statement {
+        if has_snapshot_sources(query) {
+            return classify_snapshot_select(statement, count, check_shape);
+        }
+        return classify_query(query, count, check_shape);
     }
     classify_with_index_options(statement, count, check_shape, &[], None)
 }
@@ -5623,6 +5816,96 @@ fn classify_snapshot_select(
     let _ = VisitMut::visit(&mut shape, &mut ClearVersions);
     classify_with_index_options(shape, count, check_shape, &[], None)?;
     Ok(Command::Select(*query, count))
+}
+
+// A derived source recursively classifies its SELECT. Keep the unrelated
+// statement variants and their large temporaries off each nested stack frame.
+fn classify_query(query: &Query, count: usize, check_shape: bool) -> Result<Command> {
+    let for_update = select_for_update(query)?;
+    if matches!(query.body.as_ref(), SetExpr::SetOperation { .. }) {
+        validate_set_operation(query, count, check_shape, 0)?;
+        if check_shape {
+            supported(
+                &Statement::Query(Box::new(query.clone())),
+                query.to_string(),
+            )?;
+        }
+        return Ok(Command::Select(query.clone(), count));
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(Error::unsupported("only SELECT is implemented"));
+    };
+    let modifier = match &select.distinct {
+        None => "",
+        Some(Distinct::Distinct) => "DISTINCT ",
+        _ => return Err(Error::unsupported("DISTINCT ON is not implemented")),
+    };
+    let mut canonical = format!("SELECT {modifier}{}", join(&select.projection));
+    if !select.from.is_empty() {
+        if is_multi(query) {
+            validate_from(&select.from, check_shape)?;
+        } else if let TableFactor::Derived {
+            lateral,
+            subquery,
+            alias,
+        } = &select.from[0].relation
+        {
+            if *lateral {
+                return Err(Error::unsupported(
+                    "lateral derived tables are not implemented",
+                ));
+            }
+            if alias
+                .as_ref()
+                .into_iter()
+                .flat_map(|alias| &alias.columns)
+                .any(|column| column.data_type.is_some())
+            {
+                return Err(Error::unsupported(
+                    "typed derived column aliases are not implemented",
+                ));
+            }
+            match classify(Statement::Query(subquery.clone()), 0, check_shape)? {
+                Command::Select(_, _) => (),
+                _ => return Err(Error::unsupported("derived query is not implemented")),
+            }
+        } else if crate::series::source(&select.from[0])?.is_none() {
+            relation(&select.from[0])?;
+        }
+        canonical += &format!(" FROM {}", join(&select.from));
+    }
+    canonical += &where_clause(&select.selection);
+    match &select.group_by {
+        GroupByExpr::Expressions(expressions, modifiers) if modifiers.is_empty() => {
+            if !expressions.is_empty() {
+                canonical += &format!(" GROUP BY {}", join(expressions));
+            }
+        }
+        _ => return Err(Error::unsupported("GROUP BY modifier is not implemented")),
+    }
+    if let Some(having) = &select.having {
+        canonical += &format!(" HAVING {having}");
+    }
+    if let Some(order) = &query.order_by {
+        canonical += &format!(" ORDER BY {}", join(&order.exprs));
+    }
+    if let Some(limit) = &query.limit {
+        canonical += &format!(" LIMIT {limit}");
+    }
+    if let Some(offset) = &query.offset {
+        canonical += &format!(" OFFSET {}{}", offset.value, offset.rows);
+    }
+    if for_update {
+        canonical += " FOR UPDATE";
+    }
+    if check_shape {
+        let mut shape = query.clone();
+        if rank_mode(&shape).is_some() {
+            shape.limit_by.clear();
+        }
+        supported(&Statement::Query(Box::new(shape)), canonical)?;
+    }
+    Ok(Command::Select(query.clone(), count))
 }
 
 fn classify_with_index_options(
@@ -5715,7 +5998,7 @@ fn classify_with_index_options(
         } => Ok(Command::ExplainTable(table_name.clone())),
         Statement::Explain {
             describe_alias: DescribeAlias::Explain,
-            analyze: false,
+            analyze,
             verbose: false,
             query_plan: false,
             statement: inner,
@@ -5725,7 +6008,8 @@ fn classify_with_index_options(
             let Statement::Query(query) = inner.as_ref() else {
                 return Err(Error::unsupported("EXPLAIN only supports scalar SELECT"));
             };
-            supported(&statement, format!("EXPLAIN {inner}"))?;
+            let mode = if *analyze { " ANALYZE" } else { "" };
+            supported(&statement, format!("EXPLAIN{mode} {inner}"))?;
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Err(Error::unsupported("EXPLAIN only supports scalar SELECT"));
             };
@@ -5743,9 +6027,14 @@ fn classify_with_index_options(
                 supported(
                     inner,
                     format!(
-                        "SELECT {} FROM {}",
+                        "SELECT {} FROM {}{}",
                         join(&select.projection),
-                        select.from[0]
+                        select.from[0],
+                        if *analyze {
+                            where_clause(&select.selection)
+                        } else {
+                            String::new()
+                        }
                     ),
                 )?;
             } else {
@@ -5770,15 +6059,26 @@ fn classify_with_index_options(
             if let ControlFlow::Break(error) = query.visit(&mut Scalar) {
                 return Err(error);
             }
-            if crate::aggregate::needed(query) && !is_global_join_count(query) {
+            if *analyze {
+                if select.from.len() != 1
+                    || is_multi(query)
+                    || !global_count(query, true)
+                    || crate::fulltext::needed(query)
+                {
+                    return Err(Error::unsupported(
+                        "EXPLAIN ANALYZE requires a single table COUNT",
+                    ));
+                }
+                relation(&select.from[0])?;
+            } else if crate::aggregate::needed(query) && !is_global_join_count(query) {
                 return Err(Error::unsupported("EXPLAIN aggregates are not implemented"));
             }
-            Ok(Command::ExplainSelect(*query.clone(), count))
+            Ok(Command::ExplainSelect(*query.clone(), count, *analyze))
         }
         Statement::ShowCreate {
             obj_type: ShowCreateObject::Table,
             obj_name,
-        } => Ok(Command::ShowCreate(obj_name.clone())),
+        } => Ok(Command::ShowCreate(obj_name.clone(), None)),
         Statement::ShowColumns {
             extended: false,
             full,
@@ -6342,7 +6642,20 @@ fn classify_with_index_options(
             } else {
                 format!(" ({})", join(&insert.columns))
             };
-            let source_sql = match source.body.as_ref() {
+            // Unwrap only a plain grouping of the SELECT. Check the original
+            // spelling below, and keep LIMIT / ORDER BY on the inner query.
+            let mut input = source;
+            while let SetExpr::Query(inner) = input.body.as_ref() {
+                let mut outer = (**input).clone();
+                *outer.body = SetExpr::Select(Box::new(empty_select()));
+                if outer != bare_query(SetExpr::Select(Box::new(empty_select())))
+                    || matches!(inner.body.as_ref(), SetExpr::Values(_))
+                {
+                    return Err(Error::unsupported("INSERT source is not implemented"));
+                }
+                input = inner;
+            }
+            let source_sql = match input.body.as_ref() {
                 SetExpr::Values(values) => {
                     for value in values.rows.iter().flatten() {
                         if !crate::schema::is_default(value) {
@@ -6360,7 +6673,7 @@ fn classify_with_index_options(
                     )
                 }
                 SetExpr::Select(_) => {
-                    match classify(Statement::Query(source.clone()), count, check_shape)? {
+                    match classify(Statement::Query(input.clone()), count, check_shape)? {
                         Command::Select(..) => (),
                         _ => return Err(Error::unsupported("INSERT source is not implemented")),
                     }
@@ -6401,7 +6714,9 @@ fn classify_with_index_options(
                 )
             };
             supported(&statement, canonical)?;
-            Ok(Command::Insert(insert.clone(), count))
+            let mut insert = insert.clone();
+            insert.source = Some(input.clone());
+            Ok(Command::Insert(insert, count))
         }
         Statement::Update {
             table,
@@ -6547,88 +6862,7 @@ fn classify_with_index_options(
             )?;
             Ok(Command::Delete(delete.clone(), count))
         }
-        Statement::Query(query) => {
-            let for_update = select_for_update(query)?;
-            if matches!(query.body.as_ref(), SetExpr::SetOperation { .. }) {
-                validate_union(query, count, check_shape, 0)?;
-                supported(&statement, query.to_string())?;
-                return Ok(Command::Select(*query.clone(), count));
-            }
-            let SetExpr::Select(select) = query.body.as_ref() else {
-                return Err(Error::unsupported("only SELECT is implemented"));
-            };
-            let modifier = match &select.distinct {
-                None => "",
-                Some(Distinct::Distinct) => "DISTINCT ",
-                _ => return Err(Error::unsupported("DISTINCT ON is not implemented")),
-            };
-            let mut canonical = format!("SELECT {modifier}{}", join(&select.projection));
-            if !select.from.is_empty() {
-                if is_multi(query) {
-                    validate_from(&select.from, check_shape)?;
-                } else if let TableFactor::Derived {
-                    lateral,
-                    subquery,
-                    alias,
-                } = &select.from[0].relation
-                {
-                    if *lateral {
-                        return Err(Error::unsupported(
-                            "lateral derived tables are not implemented",
-                        ));
-                    }
-                    if alias
-                        .as_ref()
-                        .into_iter()
-                        .flat_map(|alias| &alias.columns)
-                        .any(|column| column.data_type.is_some())
-                    {
-                        return Err(Error::unsupported(
-                            "typed derived column aliases are not implemented",
-                        ));
-                    }
-                    match classify(Statement::Query(subquery.clone()), 0, check_shape)? {
-                        Command::Select(_, _) => (),
-                        _ => return Err(Error::unsupported("derived query is not implemented")),
-                    }
-                } else if crate::series::source(&select.from[0])?.is_none() {
-                    relation(&select.from[0])?;
-                }
-                canonical += &format!(" FROM {}", join(&select.from));
-            }
-            canonical += &where_clause(&select.selection);
-            match &select.group_by {
-                GroupByExpr::Expressions(expressions, modifiers) if modifiers.is_empty() => {
-                    if !expressions.is_empty() {
-                        canonical += &format!(" GROUP BY {}", join(expressions));
-                    }
-                }
-                _ => return Err(Error::unsupported("GROUP BY modifier is not implemented")),
-            }
-            if let Some(having) = &select.having {
-                canonical += &format!(" HAVING {having}");
-            }
-            if let Some(order) = &query.order_by {
-                canonical += &format!(" ORDER BY {}", join(&order.exprs));
-            }
-            if let Some(limit) = &query.limit {
-                canonical += &format!(" LIMIT {limit}");
-            }
-            if let Some(offset) = &query.offset {
-                canonical += &format!(" OFFSET {}{}", offset.value, offset.rows);
-            }
-            if for_update {
-                canonical += " FOR UPDATE";
-            }
-            let mut supported_statement = statement.clone();
-            if let Statement::Query(supported_query) = &mut supported_statement
-                && rank_mode(supported_query).is_some()
-            {
-                supported_query.limit_by.clear();
-            }
-            supported(&supported_statement, canonical)?;
-            Ok(Command::Select(*query.clone(), count))
-        }
+        Statement::Query(query) => classify_query(query, count, check_shape),
         Statement::ShowDatabases {
             terse: false,
             history: false,
@@ -6922,5 +7156,32 @@ mod w4_p1d1_tests {
         let nested =
             "WITH a AS (SELECT 1 AS n) SELECT * FROM (WITH a AS (SELECT 2 AS n) SELECT * FROM a) q";
         assert!(compile_with_ctes(nested, &[], false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod nested_select_tests {
+    use super::*;
+
+    #[test]
+    fn nested_derived_shapes_bind_without_reentering_ddl_classification() {
+        let mut inner = "SELECT id FROM t WHERE id > ?".to_owned();
+        for i in 0..8 {
+            inner = format!("SELECT id FROM ({inner}) d{i}");
+        }
+        let text = format!("SELECT l.id FROM ({inner}) l JOIN (SELECT id FROM t) r ON l.id=r.id");
+        assert!(matches!(
+            compile(&text, &[], true).unwrap(),
+            Command::Select(_, 1)
+        ));
+        assert!(matches!(
+            compile(&text, &[Cell::Int(1)], false).unwrap(),
+            Command::Select(_, 1)
+        ));
+        let invalid = text.replace(
+            "SELECT id FROM t WHERE",
+            "SELECT DISTINCT ON (id) id FROM t WHERE",
+        );
+        assert!(compile(&invalid, &[], true).is_err());
     }
 }

@@ -56,3 +56,23 @@ Rust 首次以独立 `CREATE FULLTEXT INDEX` 或相同的 ALTER ADD 入口创建
 `fulltext.rs` 的集中测试使用 `semantic_model_source_document.go` 的 SELECT score + WHERE 双参数原形状，比较普通参数执行、SQL PREPARE/EXECUTE 与纯字面量语句的完整结果，并覆盖重复用户变量绑定、LIMIT 等相邻普通参数、空串、NULL 和非字符串错误。修复前测试在准备期得到 `MATCH AGAINST requires a string literal`；补充真实执行后继续暴露 `parameter count mismatch`，最终同一测试覆盖两处根因并通过。相邻 FULLTEXT、SQL PREPARE、表达式标签及 CREATE TABLE LIKE 测试保持串行回归。
 
 最终四个集中目标共 **17 通过、0 失败、0 忽略**。同一冻结程序 SHA256 `ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053` 串行回放三份未改官方文件，丢失成功和新增错误行均为 **0**。`fulltext.sql` 新增第 **379** 行大插入成功，其依赖的第 **381** 行从空表计数变为既有 `query interrupted`；`fulltext1.sql` 与 `fulltext2.sql` 的成功和错误产物均与基线逐字一致。首份文件首轮因 6 秒客户端超时产生写事务级联，该轮未用于验收；空载复跑仍使用同一冻结程序，失败证据和选择理由均保留在[机器审计](../../compatibility/results/2026-11-19-parameterized-fulltext-match-final-audit-macos-arm64.json)。完整结果、构建和静态检查见 [MO 回归记录](../mo-regression.md#2026-11-19-参数化-fulltext-match-的共同字面量绑定)。
+
+### 2026-12-12  全文索引错误
+
+固定 MO 的 build_ddl.go 与 func_fulltext.go 对列集合重复的全文索引以及无法绑定全文索引的 MATCH 走 moerr.NewNotSupported。按 error.go、frontend/util.go 的 RewriteError，外部错误码 20105、状态 HY000、消息带 `not supported: ` 前缀。建表与独立索引声明共用同一重复列集合错误，单表和连接共用 MATCH 错误。已识别但本内核尚缺的解析器不能伪装成 MO 不支持，继续明确拒绝。不变更授权、数据与索引格式。回退只影响对应错误响应。
+
+### 2026-12-12  多列原生 JSON 全文检索
+
+按固定 MO 的 fulltext_tokenize.go 和 bytejson/fttokenizer.go，WITH PARSER json 接受一个或多个原生 JSON 列。任一 SQL NULL 跳过整行。按索引声明顺序分词，各列内部以叶值截断后的字节数定位，列间按 ByteJSON 编码长度定位，包含根类型、容器目录和内联字面量规则。沿用事务视图扫描及原有取消、输入和词元预算。json_value 已有的持久倒排位置与查询限制保持不变。文本列的非法 JSON 写入校验尚未覆盖，继续明确拒绝。
+
+目录仅放宽列数校验，不新增物理对象或编码。重开仍逐列核对类型，DDL 原子性和崩溃恢复沿用原路径。旧读者会拒绝含此类索引的目录，回退前用新版本移除新增索引或恢复变更前的隔离目录。
+
+### 2026-12-12  文本列的 JSON 解析
+
+固定 MO fulltext_tokenize.go 第 201–236 行对文本以 json.Unmarshal 解析 ByteJson，跨列按原始字节数定位。对原生 JSON 和文本混排逐列选择长度；任一 SQL NULL 跳过整份文档。沿用 json 的事务视图扫描，不创建 json_value 的完成标记。DDL 发布前逐行检查现存文本，行存及列存写入在索引准备阶段检查新值，重塑时重新验证类型和文档。解析失败或超出既有预算时拒绝整条语句。目录重开同步放宽到 JSON 或文本，字段和对象格式不变。旧读者拒绝此类新索引，回退前删掉新增索引或恢复变更前的隔离目录。崩溃恢复沿用原子目录与行写入。
+
+### 2026-12-12  连续文档的倒排压缩
+
+固定 MO pkg/sql/compile/util.go 的 insertIntoFullTextIndexTableFormat 用 fulltext_index_tokenize 为文档生成词项与位置。参考 Lucene 的连续文档区间表示，对独立新建的默认单文本列全文索引，在同一事务视图分批投影整数主键和文本。仅当所有可见行文本逐字节相同且非 NULL，主键唯一且最小到最大值的闭区间长度等于可见行数时，才将相同词项位置表存一次。块统计只作成本提示。其他输入保留逐行倒排，均受现有预算和取消限制。
+
+以新的目录算法对象 fulltextrun 记录有符号整数首尾，外部仍为 fulltext。旧程序拒绝该对象。完成标记、词项及位置与目录原子写入，w/ 下保留非十六进制行号 - 表示整段。更新或删除区间内首次变动的主键时，按键记录 x/ 例外，不写共享计数器。替换文档与区间外新行仍用普通行级倒排。回滚与崩溃依赖同一写事务，不单独发布。查询在相同快照扣除例外，按剩余文档数累积词频与长度，沿用逐词评分与匹配，不能把行级增量单独当候选全集。缺少完成标记时仍按原规则扫描。清除、重塑和删除索引沿用同一索引前缀清理。回退前用新版本删除新索引或恢复旧隔离目录。

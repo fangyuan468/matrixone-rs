@@ -412,9 +412,14 @@ fn text_probe_fixture() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
     let mut session = engine.session();
     for sql in [
         "CREATE TABLE text_probe(id INT PRIMARY KEY, k INT, payload TEXT)",
+        // Seal the updates together with their base rows below. Autocommit
+        // series now publishes 8192-row blocks before the payload updates,
+        // leaving id=0 in the overlay and changing the first LIMIT pair.
+        "BEGIN",
         "INSERT INTO text_probe SELECT result,result%200,'cold payload text' FROM generate_series(0,11999,1) g",
         "UPDATE text_probe SET payload=repeat('e',5000) WHERE id=0",
         "UPDATE text_probe SET payload=repeat('w',4096) WHERE id=1",
+        "COMMIT",
         "CREATE TABLE text_small(k INT, flag INT)",
         "INSERT INTO text_small VALUES(1,1),(1,2),(1,200000),(2,1),(NULL,1)",
         "CREATE TABLE text_pass(k INT)",

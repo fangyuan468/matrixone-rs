@@ -342,6 +342,7 @@ impl Binder<'_, '_> {
         }
         let field_name = format!("__mors_window_{}", self.windows.len());
         let field = Field {
+            origin_name: None,
             name: field_name,
             kind: out_kind,
             nullable,

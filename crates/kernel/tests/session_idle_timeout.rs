@@ -86,3 +86,62 @@ fn idle_timeout_assignments_match_session_reads_and_leave_peers_alone() {
         vec![vec![Cell::Int(86_400)]]
     );
 }
+
+#[test]
+fn session_packet_limit_reads_expressions_and_preserves_the_connection_budget() {
+    let fixture = Fixture::new();
+    let mut a = fixture.session();
+    let mut b = fixture.session();
+    sql(&mut a, "BEGIN");
+    sql(
+        &mut a,
+        "SET SESSION max_allowed_packet=CAST('3072' AS UNSIGNED)",
+    );
+    sql(&mut a, "ROLLBACK");
+    for q in [
+        "SHOW VARIABLES WHERE Variable_name = 'max_allowed_packet'",
+        "SHOW SESSION VARIABLES LIKE 'MAX_ALLOWED_PACKET'",
+    ] {
+        let reply = sql(&mut a, q);
+        assert_eq!(
+            reply.rows,
+            vec![vec![
+                Cell::Text("max_allowed_packet".into()),
+                Cell::Text("3072".into())
+            ]]
+        );
+        assert!(a.execute(q, &[], true).unwrap().rows.is_empty());
+    }
+    for (q, code) in [
+        ("SET max_allowed_packet=1023", 20101),
+        ("SET max_allowed_packet=1073741825", 20101),
+        ("SET max_allowed_packet=4194305", 1235),
+        ("SET GLOBAL max_allowed_packet=2048", 1235),
+        ("SET max_allowed_packet=NULL", 20101),
+    ] {
+        assert_eq!(a.execute(q, &[], false).unwrap_err().code, code, "{q}");
+    }
+    let default = Cell::Int(4194304);
+    assert_eq!(
+        sql(
+            &mut a,
+            "SELECT @@max_allowed_packet,@@global.max_allowed_packet"
+        )
+        .rows,
+        vec![vec![Cell::Int(3072), default.clone()]]
+    );
+    assert_eq!(
+        sql(&mut b, "SELECT @@max_allowed_packet").rows,
+        vec![vec![default.clone()]]
+    );
+    sql(&mut a, "SET @@session.max_allowed_packet=1024");
+    assert_eq!(
+        sql(&mut a, "SELECT @@session.max_allowed_packet").rows,
+        vec![vec![Cell::Int(1024)]]
+    );
+    sql(&mut a, "SET max_allowed_packet=DEFAULT");
+    assert_eq!(
+        sql(&mut a, "SELECT @@max_allowed_packet").rows,
+        vec![vec![default]]
+    );
+}

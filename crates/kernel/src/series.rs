@@ -7,6 +7,17 @@ use sqlparser::ast::*;
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Properties of each independently bound series projection after expansion.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Projection {
+    Identity,
+    Integer,
+    ConstantText(usize),
+    // Bytes surrounding one unmodified integer, including nested CONCAT.
+    AffixedInteger(usize),
+    Null,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SourceKind {
     Series,
@@ -199,6 +210,7 @@ fn schema(fields: Vec<(&str, Kind)>) -> Schema {
         fields: fields
             .into_iter()
             .map(|(name, kind)| Field {
+                origin_name: None,
                 name: name.into(),
                 kind,
                 nullable: false,
@@ -280,7 +292,12 @@ pub(crate) enum Plan {
 }
 
 impl Source<'_> {
-    /// Only literal integer ranges can be detached from the statement view.
+    pub(crate) fn independent_datetime_arguments(&self) -> bool {
+        self.kind == SourceKind::Series
+            && self.args.len() == 3
+            && self.args.iter().all(|arg| literal_text(arg).is_some())
+    }
+
     pub(crate) fn independent_integer_arguments(&self) -> bool {
         fn literal(expr: &Expr) -> bool {
             match expr {
@@ -706,6 +723,23 @@ impl Source<'_> {
 }
 
 impl Plan {
+    /// Only admit text that preserves every distinct generated instant.
+    /// The iterator also advances once after emitting the last value.
+    pub(crate) fn unique_datetime_text_width(&self) -> Option<usize> {
+        let Self::Datetime(range) = self else {
+            return None;
+        };
+        if !range.text
+            || (matches!(range.interval, Interval::Microsecond) && range.scale < 6)
+            || !(1..=9999).contains(&range.start.year())
+            || !(1..=9999).contains(&range.end.year())
+        {
+            return None;
+        }
+        add_interval(range.end, range.step, range.interval).ok()?;
+        Some(range.text_width())
+    }
+
     pub(crate) fn integer_len(&self) -> Option<usize> {
         match self {
             Self::Integer(range) => Some(range.len),
@@ -759,7 +793,9 @@ impl Plan {
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
         match self {
-            Self::Integer(range) => range.for_each(cancel, emit),
+            Self::Integer(range) => range.for_each_value(cancel, |value| {
+                emit((String::new(), vec![Cell::Int(value)]))
+            }),
             Self::Datetime(range) => range.for_each(cancel, emit),
             Self::Random(random) => random.for_each(cancel, emit),
             Self::Unnest(unnest) => unnest.for_each(cancel, emit),
@@ -790,15 +826,15 @@ impl Plan {
 }
 
 impl Range {
-    fn for_each(
+    pub(crate) fn for_each_value(
         self,
         cancel: &AtomicBool,
-        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+        mut emit: impl FnMut(i64) -> Result<bool>,
     ) -> Result<()> {
         let mut value = self.start;
         for index in 0..self.len {
             check_cancel(cancel)?;
-            if !emit((String::new(), vec![Cell::Int(value)]))? {
+            if !emit(value)? {
                 break;
             }
             if index + 1 < self.len {
@@ -812,6 +848,10 @@ impl Range {
 }
 
 impl DateRange {
+    fn text_width(self) -> usize {
+        if self.scale == 0 { 19 } else { 20 + self.scale }
+    }
+
     fn for_each(
         self,
         cancel: &AtomicBool,
@@ -825,8 +865,7 @@ impl DateRange {
             check_cancel(cancel)?;
             let text = value.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
             let cell = if self.text {
-                let end = if self.scale == 0 { 19 } else { 20 + self.scale };
-                Cell::Text(text[..end].into())
+                Cell::Text(text[..self.text_width()].into())
             } else {
                 Cell::DateTime(text)
             };

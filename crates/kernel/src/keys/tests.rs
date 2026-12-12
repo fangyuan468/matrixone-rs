@@ -60,6 +60,7 @@ fn row_and_batch_composite_keys_agree_and_null_is_unmatchable() {
     let fields = vec![("i", Kind::Int), ("d", Kind::Decimal(20, 2))]
         .into_iter()
         .map(|(name, kind)| Field {
+            origin_name: None,
             name: name.into(),
             kind,
             nullable: true,

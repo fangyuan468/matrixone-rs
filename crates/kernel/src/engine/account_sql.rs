@@ -21,6 +21,12 @@ pub(super) fn execute(
         && !trimmed
             .get(..4)
             .is_some_and(|s| s.eq_ignore_ascii_case("drop"))
+        && !trimmed
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("alter"))
+        && !trimmed
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("show"))
         && !trimmed.starts_with("/*")
         && !trimmed.starts_with("--")
         && !trimmed.starts_with('#')
@@ -48,8 +54,37 @@ pub(super) fn execute(
         .into_iter()
         .filter(|t| !matches!(t, Token::Whitespace(_)))
         .collect();
+    if keyword(tokens.first(), "show") && keyword(tokens.get(1), "accounts") {
+        if session.principal.is_some() {
+            return Err(super::roles::denied());
+        }
+        if has_comment || !params.is_empty() || prepare {
+            return Err(Error::unsupported(
+                "SHOW ACCOUNTS does not support inline comments, parameters or PREPARE",
+            ));
+        }
+        let tail = &tokens[2..];
+        let pattern = match tail.strip_suffix(&[Token::SemiColon]).unwrap_or(tail) {
+            [] => None,
+            [
+                op,
+                Token::SingleQuotedString(text) | Token::DoubleQuotedString(text),
+            ] if keyword(Some(op), "like") => Some(text.as_str()),
+            _ => return Err(bad("expected SHOW ACCOUNTS [LIKE pattern]")),
+        };
+        if session.tenant != 0 && pattern.is_some() {
+            return Err(Error::new(
+                1105,
+                "HY000",
+                "internal error: only sys account can use LIKE clause",
+            ));
+        }
+        return super::accounts::show(session, pattern).map(Some);
+    }
     let create = keyword(tokens.first(), "create");
-    if (!create && !keyword(tokens.first(), "drop")) || !keyword(tokens.get(1), "account") {
+    let alter = keyword(tokens.first(), "alter");
+    if (!create && !alter && !keyword(tokens.first(), "drop")) || !keyword(tokens.get(1), "account")
+    {
         return Ok(None);
     }
     if has_comment {
@@ -69,7 +104,7 @@ pub(super) fn execute(
         ));
     }
     let mut i = 2;
-    if !create {
+    if !create && !alter {
         if prepare || !params.is_empty() {
             return Err(Error::unsupported(
                 "preparing DROP ACCOUNT is not implemented",
@@ -97,7 +132,12 @@ pub(super) fn execute(
             .drop_account(&name, if_exists, &session.cancel)?;
         return Ok(Some(Reply::default()));
     }
-    let if_not_exists = if keyword(tokens.get(i), "if")
+    let if_exists = alter && keyword(tokens.get(i), "if") && keyword(tokens.get(i + 1), "exists");
+    if if_exists {
+        i += 2;
+    }
+    let if_not_exists = if create
+        && keyword(tokens.get(i), "if")
         && keyword(tokens.get(i + 1), "not")
         && keyword(tokens.get(i + 2), "exists")
     {
@@ -117,6 +157,39 @@ pub(super) fn execute(
         _ => return Err(bad("expected account name")),
     };
     i += 1;
+    if alter && keyword(tokens.get(i), "comment") {
+        let Some(Token::SingleQuotedString(text) | Token::DoubleQuotedString(text)) =
+            tokens.get(i + 1)
+        else {
+            return Err(bad("expected account comment string"));
+        };
+        super::accounts::validate_comment(text)?;
+        end_alter(&tokens[i + 2..])?;
+        if let Some(reply) = parameters(params, prepare, parameter_count)? {
+            return Ok(Some(reply));
+        }
+        session.engine.alter_account(
+            account
+                .as_deref()
+                .ok_or_else(|| bad("missing account parameter"))?,
+            if_exists,
+            super::accounts::AccountChange::Comment(text),
+            &session.cancel,
+        )?;
+        return Ok(Some(Reply::default()));
+    }
+    if alter && (i == tokens.len() || tokens[i..] == [Token::SemiColon]) {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: at least one option at a time",
+        ));
+    }
+    if alter && !keyword(tokens.get(i), "admin_name") {
+        return Err(Error::unsupported(
+            "ALTER ACCOUNT option is not implemented",
+        ));
+    }
     if !keyword(tokens.get(i), "admin_name") {
         return Err(bad("expected ADMIN_NAME"));
     }
@@ -150,13 +223,35 @@ pub(super) fn execute(
         }
         _ => return Err(bad("expected nonempty account password")),
     };
+    if alter && password.is_some_and(str::is_empty) {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: password is empty string",
+        ));
+    }
     if password.is_some_and(str::is_empty) {
         return Err(bad("expected nonempty account password"));
     }
     i += 1;
+    if alter {
+        end_alter(&tokens[i..])?;
+    }
     if keyword(tokens.get(i), "open") {
         i += 1;
     }
+    let comment = if keyword(tokens.get(i), "comment") {
+        let Some(Token::SingleQuotedString(text) | Token::DoubleQuotedString(text)) =
+            tokens.get(i + 1)
+        else {
+            return Err(bad("expected account comment string"));
+        };
+        super::accounts::validate_comment(text)?;
+        i += 2;
+        text.as_str()
+    } else {
+        ""
+    };
     if tokens.get(i) == Some(&Token::SemiColon) {
         i += 1;
     }
@@ -165,6 +260,60 @@ pub(super) fn execute(
             "CREATE ACCOUNT option is not implemented",
         ));
     }
+    if let Some(reply) = parameters(params, prepare, parameter_count)? {
+        return Ok(Some(reply));
+    }
+    let (Some(account), Some(admin), Some(password)) = (account, admin, password) else {
+        return Err(bad("missing account parameter"));
+    };
+    let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
+    if alter {
+        session.engine.alter_account(
+            &account,
+            if_exists,
+            super::accounts::AccountChange::Password {
+                user: &admin,
+                password,
+                verifier,
+            },
+            &session.cancel,
+        )?;
+        return Ok(Some(Reply::default()));
+    }
+    match session
+        .engine
+        .create_account(&account, &admin, verifier, if_not_exists, comment)
+    {
+        Ok(_) => Ok(Some(Reply::default())),
+        Err(err) if err.code == 1007 => Err(Error::new(
+            1105,
+            "HY000",
+            format!("internal error: the tenant {account} exists"),
+        )),
+        Err(err) => Err(err),
+    }
+}
+
+fn end_alter(tokens: &[Token]) -> Result<()> {
+    if tokens.is_empty() || tokens == [Token::SemiColon] {
+        return Ok(());
+    }
+    if ["comment", "suspend", "restricted", "open", "admin_name"]
+        .iter()
+        .any(|key| keyword(tokens.first(), key))
+    {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: at most one option at a time",
+        ));
+    }
+    Err(Error::unsupported(
+        "ALTER ACCOUNT option is not implemented",
+    ))
+}
+
+fn parameters(params: &[Cell], prepare: bool, parameter_count: usize) -> Result<Option<Reply>> {
     if prepare {
         if !params.is_empty() {
             return Err(bad("parameters supplied during prepare"));
@@ -177,22 +326,7 @@ pub(super) fn execute(
     if params.len() != parameter_count {
         return Err(bad("incorrect number of account parameters"));
     }
-    let (Some(account), Some(admin), Some(password)) = (account, admin, password) else {
-        return Err(bad("missing account parameter"));
-    };
-    let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
-    match session
-        .engine
-        .create_account(&account, &admin, verifier, if_not_exists)
-    {
-        Ok(_) => Ok(Some(Reply::default())),
-        Err(err) if err.code == 1007 => Err(Error::new(
-            1105,
-            "HY000",
-            format!("internal error: the tenant {account} exists"),
-        )),
-        Err(err) => Err(err),
-    }
+    Ok(None)
 }
 
 // The value is never parsed as SQL, including when it names an account.

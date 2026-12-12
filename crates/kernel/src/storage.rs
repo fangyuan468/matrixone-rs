@@ -276,6 +276,8 @@ fn parallel_workers(minimum: usize) -> Option<usize> {
 thread_local! {
     pub(crate) static ROW_DECODE_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COLUMN_BATCH_TRACE: std::cell::RefCell<Option<column_engine_read::ReadTrace>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static COLUMN_TABLE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static COLUMN_KEY_CANDIDATE_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COLUMN_OUTPUT_KEY_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -543,6 +545,20 @@ pub(crate) fn secondary_key_values(
             }
         })
         .collect::<Result<Vec<_>>>()?;
+    // The catalog, not the current column type, selects the equality codec.
+    // The tags cannot collide with the hex-encoded JSON used for other cells.
+    if let IndexAlgorithm::Packed { compact, .. } = index.algorithm {
+        let width = if compact { 1 } else { 16 };
+        let encoded = match values.as_slice() {
+            [Cell::Int(v)] => Some(format!("i{v:0width$x}")),
+            [Cell::UInt(v)] => Some(format!("u{v:0width$x}")),
+            [Cell::Null] => Some(String::from("n")),
+            _ => None,
+        };
+        if let Some(encoded) = encoded {
+            return Ok((format!("{table}/{}/{encoded}/", index.name), values));
+        }
+    }
     let bytes = serde_json::to_vec(&values).map_err(storage)?;
     let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
@@ -769,17 +785,11 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                             },
                         ));
             let valid_options = if index.is_fulltext() {
-                !index.unique
+                index.valid_key_storage(&schema)
+                    && !index.unique
                     && !schema.primary.is_empty()
                     && match index.parser.as_str() {
-                        "json" => {
-                            index.columns.len() == 1
-                                && schema
-                                    .fields
-                                    .get(index.columns[0])
-                                    .is_some_and(|field| field.kind == Kind::Json)
-                        }
-                        "json_value" => index.columns.iter().all(|&column| {
+                        "json" | "json_value" => index.columns.iter().all(|&column| {
                             schema.fields.get(column).is_some_and(|field| {
                                 field.kind == Kind::Json || field.kind.is_text()
                             })
@@ -808,7 +818,7 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                         matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
                     })
             } else {
-                matches!(index.algorithm.as_str(), "" | "btree")
+                index.valid_key_storage(&schema)
                     && index.parser.is_empty()
                     && index.lists == 0
                     && index.op_type.is_empty()
@@ -881,18 +891,6 @@ enum ColumnPending<'a> {
 }
 
 impl ColumnPending<'_> {
-    fn has_committed_origins(&self, tenant: u64, table: u64, cancel: &AtomicBool) -> Result<bool> {
-        if let Self::Native(tx) = self {
-            return tx.column_has_committed_origin(tenant, table, cancel);
-        }
-        let mut found = false;
-        self.for_each(tenant, table, |row| {
-            found |= row.expected.is_some();
-            Ok(())
-        })?;
-        Ok(found)
-    }
-
     fn for_each_insert(
         &self,
         tenant: u64,
@@ -1197,6 +1195,8 @@ impl View<'_> {
     }
 
     pub(crate) fn column_table(&self, name: &str) -> Result<Option<(u64, Schema)>> {
+        #[cfg(test)]
+        COLUMN_TABLE_LOOKUPS.with(|count| count.set(count.get() + 1));
         if self.is_snapshot_relation(name) {
             return Ok(None);
         }
@@ -1404,13 +1404,21 @@ impl View<'_> {
         if resolved_tenant != tenant
             || current_tenant != Some(tenant)
             || current.id != Some(table)
-            || tx
-                .column_read_snapshot()
-                .open_table(CATALOG)
-                .map_err(storage)?
-                .get(key.as_str())
-                .map_err(storage)?
-                .is_some()
+            || key != self.key(name)
+            || {
+                let snapshot = tx
+                    .column_read_snapshot()
+                    .open_table(CATALOG)
+                    .map_err(storage)?;
+                if let Some(old) = snapshot.get(key.as_str()).map_err(storage)? {
+                    let prior: Schema = serde_json::from_slice(old.value()).map_err(storage)?;
+                    !prior
+                        .id
+                        .is_some_and(|id| id != table && tx.retired_column_table(tenant, id))
+                } else {
+                    false
+                }
+            }
         {
             return Err(storage(
                 "private SQL table identity conflicts with committed catalog",
@@ -1500,6 +1508,15 @@ impl View<'_> {
             check_cancel(cancel)?;
             #[cfg(test)]
             if output_key {
+                COLUMN_KEY_CANDIDATE_TRACE.with(|count| count.set(count.get() + 1));
+            }
+            if let Some(filter) = prefilter.as_mut()
+                && !(filter.filter)(&row)?
+            {
+                return Ok(true);
+            }
+            #[cfg(test)]
+            if output_key {
                 COLUMN_OUTPUT_KEY_TRACE.with(|count| count.set(count.get() + 1));
             }
             let key = match &table_key {
@@ -1510,11 +1527,6 @@ impl View<'_> {
                 ),
                 Some(table_key) => primary_row_key(table_key, schema, &row)?,
             };
-            if let Some(filter) = prefilter.as_mut()
-                && !(filter.filter)(&row)?
-            {
-                return Ok(true);
-            }
             if let Some(projection) = projection {
                 for (i, cell) in row.iter_mut().enumerate() {
                     if !projection.get(i).copied().unwrap_or(true) {
@@ -1619,12 +1631,36 @@ impl View<'_> {
         let prune = bind_column_prune(column_prune, schema, &catalog.schema);
         // Insertions have no old block identity and are emitted independently.
         // Updates/deletes still require visiting their base identities below.
-        let mut private_base_rows = false;
-        if (!prune.is_empty() || prefix.is_some())
-            && let Some(pending) = &pending
-        {
-            private_base_rows = pending.has_committed_origins(tenant, table, cancel)?;
-        }
+        let deletes = match &pending {
+            Some(ColumnPending::Native(tx)) => tx.column_base_deletes(tenant, table, cancel)?,
+            _ => None,
+        };
+        let private_base_rows = match (&pending, &deletes) {
+            (_, Some(rows)) => !rows.is_empty(),
+            (Some(ColumnPending::Native(_)), None) => true,
+            (Some(pending), None) if !prune.is_empty() || prefix.is_some() => {
+                let mut found = false;
+                pending.for_each(tenant, table, |row| {
+                    found |= row.expected.is_some();
+                    Ok(())
+                })?;
+                found
+            }
+            _ => false,
+        };
+        let private_by_id = |pending: &ColumnPending<'_>, id: u64| {
+            if let Some(rows) = &deletes {
+                return Ok(rows
+                    .binary_search_by_key(&id, |entry| entry.0)
+                    .ok()
+                    .map(|i| PendingRow {
+                        id: Some(id),
+                        expected: Some(rows[i].1),
+                        row: None,
+                    }));
+            }
+            pending.by_id(tenant, table, id)
+        };
         let mut stopped = false;
         let trace = column_engine_read::scan_rows(
             &view,
@@ -1668,7 +1704,7 @@ impl View<'_> {
             |batch, identities| {
                 for (i, identity) in identities.iter().enumerate() {
                     if let Some(pending) = &pending
-                        && let Some(private) = pending.by_id(tenant, table, identity.row_id)?
+                        && let Some(private) = private_by_id(pending, identity.row_id)?
                     {
                         if private.expected != identity.begin_seq {
                             return Err(storage("private row base identity mismatch"));
@@ -1728,7 +1764,7 @@ impl View<'_> {
                         return Err(storage("invalid hot row width"));
                     }
                     if let Some(pending) = &pending
-                        && let Some(private) = pending.by_id(tenant, table, id)?
+                        && let Some(private) = private_by_id(pending, id)?
                     {
                         if private.expected != Some(seq) {
                             return Err(storage("private row base identity mismatch"));
@@ -2298,19 +2334,32 @@ impl View<'_> {
         }
     }
 
-    // Physical cold rows are only a join-side hint: overlays, deletes, old
+    // Physical cold rows are only a cost hint: overlays, deletes, old
     // versions and hot rows prevent treating this as a logical row count.
     pub(crate) fn join_cold_rows_hint(
         &self,
         name: &str,
         cancel: &AtomicBool,
     ) -> Result<Option<u64>> {
-        let Self::Read(snapshot, _, _) = self else {
+        if !matches!(self, Self::Read(..)) {
             return Ok(None);
-        };
+        }
+        self.cold_rows_hint(name, cancel)
+    }
+
+    pub(crate) fn cold_rows_hint(&self, name: &str, cancel: &AtomicBool) -> Result<Option<u64>> {
         check_cancel(cancel)?;
         let Some((tenant, schema)) = self.column_table(name)? else {
             return Ok(None);
+        };
+        let snapshot = match self {
+            Self::Read(tx, _, _) => *tx,
+            Self::Write(tx, _, _) => {
+                if self.private_new_column_table(name, tenant, &schema)? {
+                    return Ok(None);
+                }
+                tx.column_read_snapshot()
+            }
         };
         let table = schema
             .id
@@ -2345,6 +2394,43 @@ impl View<'_> {
         cancel: &AtomicBool,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
+        self.visit_index_rows(name, keys, cancel, false, emit)
+    }
+
+    /// Fulltext postings and a regular index equality range supply sorted,
+    /// unique row identities. A dense scan must restore that order before LIMIT.
+    pub(crate) fn sorted_index_rows(
+        &self,
+        name: &str,
+        keys: Vec<String>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>> {
+        // Use a batch and 1% of physical cold rows as cost thresholds.
+        // Visibility and missing-key checks still use the original view.
+        let dense = keys.len() >= crate::batch::BATCH_ROWS
+            && self
+                .cold_rows_hint(name, cancel)?
+                .is_some_and(|rows| rows.div_ceil(100) <= keys.len() as u64);
+        let mut rows = Vec::new();
+        self.visit_index_rows(name, keys, cancel, dense, &mut |row| {
+            rows.push(row);
+            Ok(true)
+        })?;
+        if dense {
+            check_cancel(cancel)?;
+            rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        }
+        Ok(rows)
+    }
+
+    fn visit_index_rows(
+        &self,
+        name: &str,
+        keys: Vec<String>,
+        cancel: &AtomicBool,
+        dense: bool,
+        emit: &mut RowVisitor<'_>,
+    ) -> Result<()> {
         if let Some((tenant, schema)) = self.column_table(name)? {
             let mut bytes = 0usize;
             let mut count = 0usize;
@@ -2360,7 +2446,8 @@ impl View<'_> {
                 }
                 emit(row)
             };
-            if !schema.extended_primary_format()
+            if !dense
+                && !schema.extended_primary_format()
                 && let Some(primary) = schema.single_primary()
                 && matches!(
                     schema.fields[primary].kind,
@@ -4088,6 +4175,25 @@ impl View<'_> {
         Ok(Some(tables))
     }
 
+    // SHOW excludes views in subscription databases only. Do not change
+    // direct relation binding or the publication's full catalog membership.
+    pub(crate) fn show_tables(&self, database: &str, cancel: &AtomicBool) -> Result<Vec<String>> {
+        let names = self.tables(database)?;
+        if self.subscription(self.tenant(), database)?.is_none() {
+            return Ok(names);
+        }
+        let persistent = self.without_temporary();
+        let mut visible = Vec::new();
+        for name in names {
+            check_cancel(cancel)?;
+            let (schema, _) = persistent.schema_metadata(&format!("{database}.{name}"))?;
+            if !schema.view {
+                visible.push(name);
+            }
+        }
+        Ok(visible)
+    }
+
     pub(crate) fn tables(&self, database: &str) -> Result<Vec<String>> {
         if let Some(tables) = self.subscription_tables(self.tenant(), database)? {
             return Ok(tables);
@@ -4228,7 +4334,7 @@ pub(crate) fn lookup(
     #[cfg(test)]
     crate::exec_guard::record_secondary_index_lookup();
     let table = view.read_key(name)?;
-    if values.len() != index.columns.len() {
+    if !index.has_secondary_entries() || values.len() != index.columns.len() {
         return Err(storage("invalid secondary index lookup"));
     }
     let mut row = vec![Cell::Null; schema.fields.len()];

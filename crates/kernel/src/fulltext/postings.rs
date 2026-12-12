@@ -6,7 +6,9 @@ use super::{
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::storage::{FORMAT, View};
-use crate::types::{Cell, Error, Index, MAX_SCAN, Result, Row, Schema, check_cancel, storage};
+use crate::types::{
+    Cell, Error, Index, IndexAlgorithm, Kind, MAX_SCAN, Result, Row, Schema, check_cancel, storage,
+};
 use sqlparser::ast::{BinaryOperator, Expr};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -98,7 +100,7 @@ fn keys(
         .strip_prefix(&format!("{table}/"))
         .ok_or_else(|| storage("invalid fulltext row key"))?;
     let tokens = if index.parser == "json_value" {
-        super::json::value_columns(&index.columns, row, cancel)?.unwrap_or_default()
+        super::json::column_tokens(&index.columns, row, true, cancel)?.unwrap_or_default()
     } else {
         let mut content = String::new();
         for (position, &column) in index.columns.iter().enumerate() {
@@ -137,6 +139,102 @@ pub(crate) struct Changes {
     insert: Vec<String>,
 }
 
+// A single posting run is sufficient only when the *visible* unique
+// integer keys exactly fill the interval and every document is identical.
+pub(crate) fn backfill_run(
+    view: &View<'_>,
+    table: &str,
+    schema: &Schema,
+    index: &Index,
+    cancel: &AtomicBool,
+) -> Result<Option<(IndexAlgorithm, Changes)>> {
+    use crate::batch::{BatchValue, DataBatch};
+    let (&[key], &[column]) = (schema.primary.as_slice(), index.columns.as_slice()) else {
+        return Ok(None);
+    };
+    if !matches!(index.parser.as_str(), "" | "default")
+        || !matches!(schema.fields[key].kind, Kind::Int | Kind::Int32)
+        || view.cold_rows_hint(table, cancel)?.unwrap_or(0) < 4096
+    {
+        return Ok(None);
+    }
+    let mut projection = vec![false; schema.fields.len()];
+    projection[key] = true;
+    projection[column] = true;
+    if !DataBatch::supports(schema, Some(&projection)) {
+        return Ok(None);
+    }
+    let (mut first, mut last, mut count) = (i64::MAX, i64::MIN, 0u64);
+    let mut text = None;
+    let mut uniform = true;
+    view.for_each_batch(
+        table,
+        schema,
+        cancel,
+        Some(&projection),
+        &|_, _| true,
+        &[],
+        &mut |batch| {
+            check_cancel(cancel)?;
+            for i in 0..batch.rows() {
+                let row = batch.row(i);
+                let (BatchValue::Int(id), BatchValue::Text(value)) =
+                    (row.value(key)?, row.value(column)?)
+                else {
+                    uniform = false;
+                    return Ok(false);
+                };
+                // Bound the temporary token vector and word copies before
+                // tokenization. Charge the actual encoded postings below.
+                if value.len() > MAX_SCAN / 256
+                    || text.get_or_insert_with(|| value.to_owned()) != value
+                {
+                    uniform = false;
+                    return Ok(false);
+                }
+                first = first.min(id);
+                last = last.max(id);
+                count += 1;
+            }
+            Ok(true)
+        },
+    )?;
+    let Some(text) = text else { return Ok(None) };
+    if !uniform || count > i64::MAX as u64 || first.abs_diff(last) != count - 1 {
+        return Ok(None);
+    }
+    let prefix = prefix(&view.key(table), index)?;
+    let mut insert = vec![format!("{prefix}!")];
+    let tokens = tokenize(&text);
+    let mut bytes = text.len()
+        + insert[0].len()
+        + std::mem::size_of::<String>()
+        + tokens.capacity() * std::mem::size_of::<Token>()
+        + tokens.iter().map(|t| t.text.capacity()).sum::<usize>();
+    for token in tokens {
+        check_cancel(cancel)?;
+        let entry = format!(
+            "{prefix}w/{}/-/{:08x}",
+            hex(token.text.as_bytes()),
+            token.position as u32
+        );
+        bytes = bytes.saturating_add(entry.len() + std::mem::size_of::<String>());
+        if bytes > MAX_SCAN {
+            return Err(Error::resource(
+                "fulltext backfill exceeds local-alpha budget",
+            ));
+        }
+        insert.push(entry);
+    }
+    Ok(Some((
+        IndexAlgorithm::FulltextRun { first, last },
+        Changes {
+            remove: vec![],
+            insert,
+        },
+    )))
+}
+
 pub(crate) fn backfill(
     table: &str,
     index: &Index,
@@ -171,6 +269,7 @@ pub(crate) fn prepare(
     changes: &[(String, Option<Vec<u8>>)],
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
+    super::json::validate_changes(schema, changes, cancel)?;
     if !schema.indexes.iter().any(eligible) || version(tx)? < VERSION {
         return Ok(None);
     }
@@ -191,6 +290,7 @@ pub(crate) fn prepare_column(
     changes: &[(String, Option<Vec<u8>>)],
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
+    super::json::validate_changes(schema, changes, cancel)?;
     if !schema.indexes.iter().any(eligible) || changes.is_empty() || version(tx)? < VERSION {
         return Ok(None);
     }
@@ -226,12 +326,37 @@ fn prepare_with_old(
         for (key, value) in changes {
             check_cancel(cancel)?;
             if let Some(row) = load_old(key.as_str())? {
-                for entry in keys(table, index, key, &row, cancel)? {
-                    if entries.get(entry.as_str()).map_err(storage)?.is_none() {
-                        return Err(storage("missing fulltext posting"));
+                // Disjoint transactions touch disjoint exceptions. Once a
+                // document leaves the run it always uses ordinary postings.
+                let exception = if let IndexAlgorithm::FulltextRun { first, last } = index.algorithm
+                {
+                    let Some(Cell::Int(id)) = row.get(schema.primary[0]) else {
+                        return Err(storage("invalid fulltext run key"));
+                    };
+                    if (first..=last).contains(id) {
+                        let key = format!("{}x/{id}", prefix(table, index)?);
+                        entries
+                            .get(key.as_str())
+                            .map_err(storage)?
+                            .is_none()
+                            .then_some(key)
+                    } else {
+                        None
                     }
-                    size = size.saturating_add(entry.len());
-                    remove.push(entry);
+                } else {
+                    None
+                };
+                if let Some(key) = exception {
+                    size = size.saturating_add(key.len());
+                    insert.push(key);
+                } else {
+                    for entry in keys(table, index, key, &row, cancel)? {
+                        if entries.get(entry.as_str()).map_err(storage)?.is_none() {
+                            return Err(storage("missing fulltext posting"));
+                        }
+                        size = size.saturating_add(entry.len());
+                        remove.push(entry);
+                    }
                 }
             }
             if let Some(value) = value {
@@ -282,27 +407,45 @@ pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -
     cleanup_range(tx, &start, &end)
 }
 
-// Reconstruct the corpus from the same snapshot as the query. Return false
-// without invoking the callback when this optional path cannot be used.
+pub(super) struct Documents {
+    rows: BTreeMap<String, Vec<Token>>,
+    run_size: u64,
+}
+
+impl Documents {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&[Token], u64)> {
+        self.rows
+            .iter()
+            .map(|(key, tokens)| {
+                (
+                    tokens.as_slice(),
+                    if key == "-" { self.run_size } else { 1 },
+                )
+            })
+            .filter(|(_, count)| *count != 0)
+    }
+}
+
+// Reconstruct the corpus from the same snapshot as the query.
 pub(super) fn documents(
     view: &View<'_>,
     table: &str,
     index: &Index,
     cancel: &AtomicBool,
-    mut visit: impl FnMut(&[Token]),
-) -> Result<bool> {
+) -> Result<Option<Documents>> {
     if view.format_version()? < VERSION
         || view.temporary(table)?.is_some()
         || !eligible(index)
         || index.id.is_none()
     {
-        return Ok(false);
+        return Ok(None);
     }
     fn read(
         table: &impl ReadableTable<&'static str, u8>,
         prefix: &str,
         cancel: &AtomicBool,
-    ) -> Result<Option<BTreeMap<String, Vec<Token>>>> {
+        index: &Index,
+    ) -> Result<Option<Documents>> {
         if table
             .get(format!("{prefix}!").as_str())
             .map_err(storage)?
@@ -347,21 +490,46 @@ pub(super) fn documents(
                 position,
             });
         }
-        Ok(Some(docs))
+        let mut run_size = 0;
+        if let IndexAlgorithm::FulltextRun { first, last } = index.algorithm {
+            run_size = first.abs_diff(last) + 1;
+            let start = format!("{prefix}x/");
+            let end = format!("{start}\u{7f}");
+            for item in table.range(start.as_str()..end.as_str()).map_err(storage)? {
+                check_cancel(cancel)?;
+                let (key, _) = item.map_err(storage)?;
+                let suffix = &key.value()[start.len()..];
+                let id = suffix.parse::<i64>().map_err(storage)?;
+                if !(first..=last).contains(&id) || id.to_string() != suffix {
+                    return Err(storage("invalid fulltext run exception"));
+                }
+                run_size = run_size
+                    .checked_sub(1)
+                    .ok_or_else(|| storage("invalid fulltext run length"))?;
+            }
+        } else if docs.contains_key("-") {
+            return Err(storage("unexpected fulltext run"));
+        }
+        Ok(Some(Documents {
+            rows: docs,
+            run_size,
+        }))
     }
     let prefix = prefix(&view.read_key(table)?, index)?;
-    let docs = match view {
-        View::Read(tx, _, _) => read(&tx.open_table(POSTINGS).map_err(storage)?, &prefix, cancel)?,
-        View::Write(tx, _, _) => read(&tx.open_table(POSTINGS).map_err(storage)?, &prefix, cancel)?,
-    };
-    let Some(docs) = docs else {
-        return Ok(false);
-    };
-    for tokens in docs.values() {
-        check_cancel(cancel)?;
-        visit(tokens);
+    match view {
+        View::Read(tx, _, _) => read(
+            &tx.open_table(POSTINGS).map_err(storage)?,
+            &prefix,
+            cancel,
+            index,
+        ),
+        View::Write(tx, _, _) => read(
+            &tx.open_table(POSTINGS).map_err(storage)?,
+            &prefix,
+            cancel,
+            index,
+        ),
     }
-    Ok(true)
 }
 
 pub(crate) fn candidates(
@@ -447,7 +615,10 @@ pub(crate) fn candidates(
         return Ok(None);
     }
     let index = index_for(Some(schema), columns)?;
-    if !eligible(index) || index.id.is_none() {
+    if !eligible(index)
+        || index.id.is_none()
+        || matches!(index.algorithm, IndexAlgorithm::FulltextRun { .. })
+    {
         return Ok(None);
     }
     // A posting is only a necessary condition. The existing MATCH evaluator

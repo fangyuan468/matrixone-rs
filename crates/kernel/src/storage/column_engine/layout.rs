@@ -734,7 +734,117 @@ fn record_row_publish_metadata_op(kind: usize) {
     });
 }
 
+// Proofs live for one table and one physical read snapshot. Both the
+// logical key and row ID must increase by one per offset. Neither decoded
+// columns nor visibility decisions survive a probe.
+#[derive(Clone, Copy)]
+struct DenseBlock {
+    first_rank: u64,
+    sequence: u64,
+}
+
+#[derive(Default)]
+struct DenseBlocks(BTreeMap<u64, Option<DenseBlock>>);
+
+impl DenseBlocks {
+    fn proof(
+        &mut self,
+        view: &mvcc::ReadView<'_>,
+        tenant: u64,
+        table: u64,
+        cat: &catalog::CatalogSnapshot<'_>,
+        block: &catalog::BlockMeta,
+        budget: usize,
+    ) -> Result<Option<DenseBlock>> {
+        if budget < crate::types::MAX_SCAN
+            || block.rows == 0
+            || block.rows as usize > bulk_load::BLOCK_MAX_ROWS
+        {
+            return Ok(None);
+        }
+        if let Some(&cached) = self.0.get(&block.block_id) {
+            return Ok(cached);
+        }
+        if self.0.len() >= 1024 {
+            return Ok(None);
+        }
+        let (Some(first), Some(last)) = (block.min_row_id, block.max_row_id) else {
+            return Err(invalid("missing block row ID bounds"));
+        };
+        let span = u64::from(block.rows - 1);
+        if last.checked_sub(first) != Some(span) {
+            return Ok(None);
+        }
+        let read = |column, kind: &Kind| {
+            read_and_decode_column(view.snapshot(), tenant, table, block, column, kind, budget)
+                .map(|(values, _)| values)
+        };
+        let first_rank = if block.hidden_key() {
+            first
+        } else {
+            let [column] = block.primary_columns.as_slice() else {
+                return Ok(None);
+            };
+            let schema = block_schema_for(view.snapshot(), tenant, table, cat, block)?;
+            let Some(field) = schema.columns.iter().find(|c| c.id == *column) else {
+                return Err(invalid("missing block primary key column"));
+            };
+            let kind = &field.field.kind;
+            if !kind.is_integer() {
+                return Ok(None);
+            }
+            let rank = |key: &Option<Vec<u8>>| key.as_deref().and_then(format::integer_sort_rank);
+            let (Some(low), Some(high)) = (rank(&block.min_sort_key), rank(&block.max_sort_key))
+            else {
+                return Ok(None);
+            };
+            if high.checked_sub(low) != Some(span) {
+                return Ok(None);
+            }
+            for (i, value) in read(*column, kind)?.iter().enumerate() {
+                let key = format::sort_key_field(kind, value).map_err(|e| invalid(e.message))?;
+                if format::integer_sort_rank(&key) != Some(low + i as u64) {
+                    return Err(invalid("non-increasing dense primary keys"));
+                }
+            }
+            low
+        };
+        let ids = read(format::ROW_ID_COLUMN, &Kind::Uint64)?;
+        if ids
+            .iter()
+            .enumerate()
+            .any(|(i, c)| *c != Cell::UInt(first + i as u64))
+        {
+            if block.hidden_key() {
+                return Err(invalid("non-increasing dense hidden row IDs"));
+            }
+            // Compaction may keep IDs in a different order from the key.
+            self.0.insert(block.block_id, None);
+            return Ok(None);
+        }
+        drop(ids);
+        let seqs = read(format::BEGIN_SEQ_COLUMN, &Kind::Uint64)?;
+        let Some(Cell::UInt(seq)) = seqs.first() else {
+            return Err(invalid("invalid hidden sequence"));
+        };
+        if seqs.iter().any(|c| *c != Cell::UInt(*seq)) {
+            self.0.insert(block.block_id, None);
+            return Ok(None);
+        }
+        if *seq == 0 || *seq > view.read_seq {
+            return Err(invalid("invalid block row sequence"));
+        }
+        let proof = DenseBlock {
+            first_rank,
+            sequence: *seq,
+        };
+        self.0.insert(block.block_id, Some(proof));
+        Ok(Some(proof))
+    }
+}
+
 struct RowPublicationLayout {
+    dense: DenseBlocks,
     change_token: u64,
     version: Option<Option<u64>>,
     marker: Option<Option<u64>>,
@@ -745,6 +855,7 @@ impl RowPublicationLayout {
     fn new(change_token: u64) -> Self {
         Self {
             change_token,
+            dense: DenseBlocks::default(),
             version: None,
             marker: None,
             marker_changed: false,
@@ -844,7 +955,15 @@ impl<'a> RowPublisher<'a> {
             {
                 return Err(invalid("missing row head for positioned row"));
             }
-            old = synthesize_block_indexed_head(tx, tenant, table, index, row_id, expected_seq)?;
+            old = synthesize_block_indexed_head(
+                tx,
+                tenant,
+                table,
+                index,
+                row_id,
+                expected_seq,
+                &mut self.table.as_mut().unwrap().1.dense,
+            )?;
         }
         commit_row_with_head(
             tx,
@@ -964,7 +1083,8 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
             catalog::HOT_V2_FORMAT_VERSION
             | catalog::BLOCK_INDEX_FORMAT_VERSION
             | catalog::COMPRESSED_MCOL_FORMAT_VERSION
-            | catalog::NAMED_SNAPSHOT_FORMAT_VERSION,
+            | catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+            | catalog::HIDDEN_KEY_FORMAT_VERSION,
         ) => encode_hot(&hot)?,
         Some(version) if version <= catalog::AUTHORITATIVE_FORMAT_VERSION => encode(&hot)?,
         None => encode(&hot)?,
@@ -1120,7 +1240,7 @@ fn preflight_hot_pair(
         .get("version")
         .map_err(reject)?
         .map(|v| v.value());
-    if version.is_some_and(|v| v > catalog::NAMED_SNAPSHOT_FORMAT_VERSION) {
+    if version.is_some_and(|v| v > catalog::HIDDEN_KEY_FORMAT_VERSION) {
         return Err(reject(invalid("unsupported database format")));
     }
     let one = |tx: &WriteTransaction| -> std::result::Result<RowMutation, HotPairPreflightError> {
@@ -1228,7 +1348,8 @@ fn preflight_hot_pair(
                 catalog::HOT_V2_FORMAT_VERSION
                 | catalog::BLOCK_INDEX_FORMAT_VERSION
                 | catalog::COMPRESSED_MCOL_FORMAT_VERSION
-                | catalog::NAMED_SNAPSHOT_FORMAT_VERSION,
+                | catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+                | catalog::HIDDEN_KEY_FORMAT_VERSION,
             ) => {
                 encode_hot(&hot).map_err(reject)?;
             }
@@ -1465,6 +1586,16 @@ pub(crate) fn block_column_stats(
         .map_err(|e| invalid(e.message))
 }
 
+#[cfg(test)]
+thread_local! {
+    static HIDDEN_ID_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_hidden_id_decodes() -> usize {
+    HIDDEN_ID_DECODES.with(|n| n.replace(0))
+}
+
 pub(crate) fn read_and_decode_column(
     snapshot: &ReadTransaction,
     tenant: u64,
@@ -1474,6 +1605,10 @@ pub(crate) fn read_and_decode_column(
     kind: &Kind,
     remaining_budget: usize,
 ) -> Result<(Vec<Cell>, usize)> {
+    #[cfg(test)]
+    if column_id == format::ROW_ID_COLUMN {
+        HIDDEN_ID_DECODES.with(|n| n.set(n.get() + 1));
+    }
     let reference = block
         .columns
         .iter()
@@ -1638,6 +1773,9 @@ fn primary_kinds_for_block(
     block: &catalog::BlockMeta,
     schema: &catalog::SchemaVersion,
 ) -> Result<Vec<Kind>> {
+    if block.hidden_key() {
+        return Ok(vec![Kind::Uint64]);
+    }
     let mut kinds = Vec::with_capacity(block.primary_columns.len());
     for &col_id in &block.primary_columns {
         let col = schema
@@ -1650,7 +1788,9 @@ fn primary_kinds_for_block(
     Ok(kinds)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn binary_search_block_indexed(
+    dense: Option<&mut DenseBlocks>,
     view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
@@ -1673,6 +1813,20 @@ fn binary_search_block_indexed(
             || !stats.may_contain(target_key))
     {
         return Ok(None);
+    }
+    if let Some(dense) = dense
+        && let Some(proof) = dense.proof(view, tenant, table, catalog, block, block_budget)?
+        && let Some(rank) = format::integer_sort_rank(target_key)
+    {
+        let offset = rank
+            .checked_sub(proof.first_rank)
+            .filter(|&n| n < u64::from(block.rows))
+            .ok_or_else(|| invalid("primary key outside dense block"))?;
+        return Ok(Some((
+            offset as u32,
+            block.min_row_id.unwrap() + offset,
+            proof.sequence,
+        )));
     }
     let schema = block_schema_for(view.snapshot(), tenant, table, catalog, block)?;
     let pk_kinds = primary_kinds_for_block(block, &schema)?;
@@ -1808,11 +1962,21 @@ fn locate_block_indexed_row(
     let Some(cat) = catalog_if_present(view.snapshot(), tenant, table)? else {
         return Ok(None);
     };
-    locate_block_indexed_row_in(view, tenant, table, row_id, expected_seq, max_bytes, &cat)
+    locate_block_indexed_row_in(
+        None,
+        view,
+        tenant,
+        table,
+        row_id,
+        expected_seq,
+        max_bytes,
+        &cat,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn locate_block_indexed_row_in(
+    mut dense: Option<&mut DenseBlocks>,
     view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
@@ -1841,51 +2005,58 @@ fn locate_block_indexed_row_in(
         {
             continue;
         }
-        let (ids, _) = read_and_decode_column(
-            view.snapshot(),
-            tenant,
-            table,
-            block,
-            format::ROW_ID_COLUMN,
-            &Kind::Uint64,
-            max_bytes,
-        )?;
-        let mut matched = None;
-        for (offset, cell) in ids.iter().enumerate() {
-            let Cell::UInt(id) = *cell else {
-                return Err(invalid("invalid hidden row ID value"));
-            };
-            if id < min_rid || id > max_rid {
-                return Err(invalid("block row ID outside bounds"));
-            }
-            if id == row_id {
-                if matched.is_some() {
-                    return Err(invalid("duplicate row ID in block"));
+        let (offset, begin_seq) = if let Some(cache) = dense.as_deref_mut()
+            && let Some(proof) = cache.proof(view, tenant, table, cat, block, max_bytes)?
+        {
+            ((row_id - min_rid) as u32, proof.sequence)
+        } else {
+            let (ids, _) = read_and_decode_column(
+                view.snapshot(),
+                tenant,
+                table,
+                block,
+                format::ROW_ID_COLUMN,
+                &Kind::Uint64,
+                max_bytes,
+            )?;
+            let mut matched = None;
+            for (offset, cell) in ids.iter().enumerate() {
+                let Cell::UInt(id) = *cell else {
+                    return Err(invalid("invalid hidden row ID value"));
+                };
+                if id < min_rid || id > max_rid {
+                    return Err(invalid("block row ID outside bounds"));
                 }
-                matched =
-                    Some(u32::try_from(offset).map_err(|_| invalid("block offset overflow"))?);
+                if id == row_id {
+                    if matched.is_some() {
+                        return Err(invalid("duplicate row ID in block"));
+                    }
+                    matched =
+                        Some(u32::try_from(offset).map_err(|_| invalid("block offset overflow"))?);
+                }
             }
-        }
-        drop(ids);
-        let Some(offset) = matched else {
-            continue;
+            drop(ids);
+            let Some(offset) = matched else {
+                continue;
+            };
+            let (seq_cell, _) = read_column_cell(
+                view.snapshot(),
+                tenant,
+                table,
+                block,
+                format::BEGIN_SEQ_COLUMN,
+                &Kind::Uint64,
+                offset,
+                max_bytes,
+            )?;
+            let Cell::UInt(begin_seq) = seq_cell else {
+                return Err(invalid("invalid hidden begin sequence value"));
+            };
+            if begin_seq == 0 || begin_seq > view.read_seq {
+                return Err(invalid("invalid block row sequence"));
+            }
+            (offset, begin_seq)
         };
-        let (seq_cell, _) = read_column_cell(
-            view.snapshot(),
-            tenant,
-            table,
-            block,
-            format::BEGIN_SEQ_COLUMN,
-            &Kind::Uint64,
-            offset,
-            max_bytes,
-        )?;
-        let Cell::UInt(begin_seq) = seq_cell else {
-            return Err(invalid("invalid hidden begin sequence value"));
-        };
-        if begin_seq == 0 || begin_seq > view.read_seq {
-            return Err(invalid("invalid block row sequence"));
-        }
         if expected_seq.is_some_and(|want| want != begin_seq) {
             continue;
         }
@@ -1910,6 +2081,7 @@ fn synthesize_block_indexed_head(
     index: Option<u64>,
     row_id: u64,
     expected_seq: u64,
+    dense: &mut DenseBlocks,
 ) -> Result<Option<Head>> {
     let Some(tx_generation) = catalog::current_generation_in(tx, tenant, table)? else {
         return Ok(None);
@@ -1919,13 +2091,15 @@ fn synthesize_block_indexed_head(
     if cat.generation != tx_generation {
         return Err(invalid("layout generation changed during row commit"));
     }
-    let Some((meta, offset, begin_seq)) = locate_block_indexed_row(
+    let Some((meta, offset, begin_seq)) = locate_block_indexed_row_in(
+        Some(dense),
         &view,
         tenant,
         table,
         row_id,
         Some(expected_seq),
         crate::types::MAX_SCAN,
+        &cat,
     )?
     else {
         return Ok(None);
@@ -1936,31 +2110,42 @@ fn synthesize_block_indexed_head(
     if index.is_none() {
         return Err(invalid("block-indexed row requires primary index"));
     }
-    let schema = block_schema_for(view.snapshot(), tenant, table, &cat, &meta)?;
-    let pk_kinds = primary_kinds_for_block(&meta, &schema)?;
-    let mut pk_values = Vec::with_capacity(pk_kinds.len());
-    let mut consumed = 0usize;
-    for (&col_id, kind) in meta.primary_columns.iter().zip(&pk_kinds) {
-        let remaining = crate::types::MAX_SCAN
-            .checked_sub(consumed)
-            .ok_or_else(|| invalid("block primary key read budget exceeded"))?;
-        let (cell, bytes) = read_column_cell(
-            view.snapshot(),
-            tenant,
-            table,
-            &meta,
-            col_id,
-            kind,
-            offset,
-            remaining,
-        )?;
-        if matches!(cell, Cell::Null) {
-            return Err(invalid("NULL primary key in block"));
+    let old_sort_key = if let Some(Some(proof)) = dense.0.get(&meta.block_id) {
+        // The proof checked each encoded key against this exact rank.
+        let rank = proof.first_rank + u64::from(offset);
+        format::sort_key_field(&Kind::Uint64, &Cell::UInt(rank)).map_err(|e| invalid(e.message))?
+    } else {
+        let schema = block_schema_for(view.snapshot(), tenant, table, &cat, &meta)?;
+        let pk_kinds = primary_kinds_for_block(&meta, &schema)?;
+        let mut pk_values = Vec::with_capacity(pk_kinds.len());
+        let mut consumed = 0usize;
+        for (&col_id, kind) in meta.primary_columns.iter().zip(&pk_kinds) {
+            if col_id == format::ROW_ID_COLUMN {
+                // locate_block_indexed_row_in already verified this exact cell.
+                pk_values.push(Cell::UInt(row_id));
+                continue;
+            }
+            let remaining = crate::types::MAX_SCAN
+                .checked_sub(consumed)
+                .ok_or_else(|| invalid("block primary key read budget exceeded"))?;
+            let (cell, bytes) = read_column_cell(
+                view.snapshot(),
+                tenant,
+                table,
+                &meta,
+                col_id,
+                kind,
+                offset,
+                remaining,
+            )?;
+            if matches!(cell, Cell::Null) {
+                return Err(invalid("NULL primary key in block"));
+            }
+            consumed = consumed.saturating_add(bytes);
+            pk_values.push(cell);
         }
-        consumed = consumed.saturating_add(bytes);
-        pk_values.push(cell);
-    }
-    let old_sort_key = format::sort_key(&pk_kinds, &pk_values).map_err(|e| invalid(e.message))?;
+        format::sort_key(&pk_kinds, &pk_values).map_err(|e| invalid(e.message))?
+    };
     Ok(Some(Head {
         begin_seq: expected_seq,
         sort_key: old_sort_key,
@@ -2044,8 +2229,9 @@ pub(crate) fn lookup_at(
     if cat.block_indexed_count != 0 {
         let indexed = cat.indexed_blocks()?;
         for block in indexed.iter() {
-            let Some((offset, id, seq)) =
-                binary_search_block_indexed(view, tenant, table, &cat, block, key, max_bytes)?
+            let Some((offset, id, seq)) = binary_search_block_indexed(
+                None, view, tenant, table, &cat, block, key, max_bytes,
+            )?
             else {
                 continue;
             };
@@ -2284,6 +2470,7 @@ pub(crate) fn lookup_located(
 /// Cache one table's immutable catalog within this exact physical snapshot.
 /// Private rows and visible primary index records are still checked per key.
 pub(crate) struct PrimaryLookup<'v, 's> {
+    dense: DenseBlocks,
     view: &'v mvcc::ReadView<'s>,
     catalog: Option<((u64, u64), Option<catalog::CatalogSnapshot<'v>>)>,
 }
@@ -2292,6 +2479,7 @@ impl<'v, 's> PrimaryLookup<'v, 's> {
     pub(crate) fn new(view: &'v mvcc::ReadView<'s>) -> Self {
         Self {
             view,
+            dense: DenseBlocks::default(),
             catalog: None,
         }
     }
@@ -2315,12 +2503,13 @@ impl<'v, 's> PrimaryLookup<'v, 's> {
         &mut self,
         tenant: u64,
         table: u64,
-    ) -> Result<Option<&catalog::CatalogSnapshot<'v>>> {
+    ) -> Result<Option<(&catalog::CatalogSnapshot<'v>, &mut DenseBlocks)>> {
         if self
             .catalog
             .as_ref()
             .is_none_or(|(identity, _)| *identity != (tenant, table))
         {
+            self.dense.0.clear();
             self.catalog = Some((
                 (tenant, table),
                 primary_lookup_catalog(self.view.snapshot(), tenant, table)?,
@@ -2329,7 +2518,8 @@ impl<'v, 's> PrimaryLookup<'v, 's> {
         Ok(self
             .catalog
             .as_ref()
-            .and_then(|(_, catalog)| catalog.as_ref()))
+            .and_then(|(_, catalog)| catalog.as_ref())
+            .map(|cat| (cat, &mut self.dense)))
     }
 }
 
@@ -2345,15 +2535,29 @@ fn lookup_with_catalog(
     let view = lookup.view;
     let mut latest =
         lookup_primary_index_only(view, tenant, table, index, key, max_items, max_bytes)?;
+    // A one-off point read only needs two individual metadata cells.
+    // Validate whole integer columns once the caller actually reuses the table.
+    let repeated = lookup
+        .catalog
+        .as_ref()
+        .is_some_and(|(id, _)| *id == (tenant, table));
     let mut resolved = BTreeMap::new();
     if !key.is_empty()
-        && let Some(cat) = lookup.table_catalog(tenant, table)?
+        && let Some((cat, dense)) = lookup.table_catalog(tenant, table)?
         && cat.block_indexed_count != 0
     {
         let indexed = cat.indexed_blocks()?;
         for block in indexed.iter() {
-            let Some((offset, row_id, begin_seq)) =
-                binary_search_block_indexed(view, tenant, table, cat, block, key, max_bytes)?
+            let Some((offset, row_id, begin_seq)) = binary_search_block_indexed(
+                (repeated || block.hidden_key()).then_some(&mut *dense),
+                view,
+                tenant,
+                table,
+                cat,
+                block,
+                key,
+                max_bytes,
+            )?
             else {
                 continue;
             };
@@ -3874,7 +4078,8 @@ pub(crate) fn prepare_compact(
     };
     let mut primary_positions = Vec::new();
     let mut primary_kinds = Vec::new();
-    if block_indexed {
+    let hidden_key = primary_columns == [format::ROW_ID_COLUMN];
+    if block_indexed && !hidden_key {
         for &col_id in &primary_columns {
             let pos = cat
                 .schema
@@ -4027,8 +4232,12 @@ pub(crate) fn prepare_compact(
                         if pk_values.iter().any(|v| matches!(v, Cell::Null)) {
                             return Err(invalid("NULL primary key in compact block"));
                         }
-                        let sort_key = format::sort_key(&primary_kinds, &pk_values)
-                            .map_err(|e| invalid(e.message))?;
+                        let sort_key = if hidden_key {
+                            format::sort_key_field(&Kind::Uint64, &Cell::UInt(id))
+                        } else {
+                            format::sort_key(&primary_kinds, &pk_values)
+                        }
+                        .map_err(|e| invalid(e.message))?;
                         rows.push(HotRow {
                             row_id: id,
                             begin_seq: seq,
@@ -4569,7 +4778,7 @@ fn read_version_projected_at_with_location(
         (loc.block.clone(), loc.offset)
     } else {
         let Some((meta, offset, _)) =
-            locate_block_indexed_row_in(view, tenant, table, row_id, Some(seq), budget, cat)?
+            locate_block_indexed_row_in(None, view, tenant, table, row_id, Some(seq), budget, cat)?
         else {
             return Err(invalid("missing row position"));
         };

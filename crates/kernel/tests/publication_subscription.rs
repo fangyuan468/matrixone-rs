@@ -198,6 +198,26 @@ fn live_subscription_and_matrixflow_catalogs_survive_restart() {
         "create database shared from publisher publication p_full"
     );
 
+    sql(
+        &mut publisher,
+        "CREATE VIEW source.visible_local AS SELECT id FROM source.items",
+    );
+    assert_eq!(
+        sql(&mut publisher, "SHOW TABLES FROM source LIKE 'visible%'").rows,
+        vec![vec![Cell::Text("visible_local".into())]]
+    );
+    assert_eq!(
+        sql(&mut subscriber, "SHOW TABLES FROM shared").rows,
+        vec![vec![Cell::Text("items".into())]]
+    );
+    assert!(
+        sql(&mut subscriber, "SHOW TABLES FROM shared LIKE 'visible%'")
+            .rows
+            .is_empty()
+    );
+    assert_read_only(&mut subscriber, "DROP TABLE shared.items");
+    sql(&mut publisher, "DROP VIEW source.visible_local");
+
     sql(&mut subscriber, "USE shared");
     assert_eq!(sql(&mut subscriber, "SHOW TABLES").rows.len(), 1);
     assert_eq!(

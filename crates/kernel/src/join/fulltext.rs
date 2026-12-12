@@ -138,7 +138,7 @@ impl crate::context::Fulltext for Statement<'_> {
             if let Some(translated) = translated {
                 let statement = statement
                     .as_ref()
-                    .ok_or_else(|| Error::unsupported(crate::fulltext::NO_INDEX))?;
+                    .ok_or_else(crate::fulltext::missing_index)?;
                 let source_row = row
                     .get(offset..end)
                     .ok_or_else(|| Error::unsupported("MATCH JOIN row shape is unavailable"))?;
@@ -146,7 +146,7 @@ impl crate::context::Fulltext for Statement<'_> {
             }
             offset = end;
         }
-        Err(Error::unsupported(crate::fulltext::NO_INDEX))
+        Err(crate::fulltext::missing_index())
     }
 }
 

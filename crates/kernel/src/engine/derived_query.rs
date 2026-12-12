@@ -70,21 +70,22 @@ pub(super) fn select_unbounded(
     execute(session, query, view, context, prepare, false, None, 0)
 }
 
-/// A view-independent, directly projected integer source. It is prepared in
+/// A view-independent literal series with a bounded projection. It is prepared in
 /// the statement view, then consumed without retaining the writer's borrow.
 pub(super) struct IndependentSource {
     query: Query,
     source: crate::series::Plan,
     input: Schema,
     output: Schema,
+    projection: Vec<crate::series::Projection>,
 }
 
 impl IndependentSource {
-    pub(super) fn width(&self) -> usize {
-        self.output.fields.len()
+    pub(super) fn projection(&self) -> &[crate::series::Projection] {
+        &self.projection
     }
 
-    pub(super) fn integer_plan(&self) -> &crate::series::Plan {
+    pub(super) fn plan(&self) -> &crate::series::Plan {
         &self.source
     }
 
@@ -94,6 +95,24 @@ impl IndependentSource {
         cancel: &AtomicBool,
         sink: &mut crate::query::RowSink<'_>,
     ) -> Result<()> {
+        // independent_series excludes predicates, ordering, limits and joins.
+        // Binding has verified that every output here is the single integer
+        // input. Pass it directly to the same bounded INSERT sink.
+        if let crate::series::Plan::Integer(range) = self.source
+            && self
+                .projection
+                .iter()
+                .all(|p| *p == crate::series::Projection::Identity)
+            && self
+                .output
+                .fields
+                .iter()
+                .all(|field| field.kind == Kind::Int && field.float_display.is_none())
+        {
+            return range.for_each_value(cancel, |value| {
+                sink(vec![Cell::Int(value); self.projection.len()])
+            });
+        }
         let scope = crate::relation_bind::scope_columns(&self.query, Some(&self.input))?;
         let context = EvalContext {
             scope_columns: Some(&scope),
@@ -133,6 +152,75 @@ impl IndependentSource {
     }
 }
 
+fn int32_literal(expr: &Expr) -> Option<i32> {
+    use sqlparser::ast::{UnaryOperator, Value};
+    let (literal, negate) = match expr {
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => (expr.as_ref(), true),
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus,
+            expr,
+        } => (expr.as_ref(), false),
+        _ => (expr, false),
+    };
+    let Expr::Value(Value::Number(n, false)) = literal else {
+        return None;
+    };
+    let magnitude = n.parse::<u32>().ok()?;
+    let value = i64::from(magnitude);
+    i32::try_from(if negate { -value } else { value }).ok()
+}
+
+// Only closed text expressions with a known non-NULL result. Use the
+// ordinary evaluator for actual values, including encoding and SQL modes.
+fn constant_text_bytes(expr: &Expr) -> Option<usize> {
+    use sqlparser::ast::Value;
+    match expr {
+        Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) => {
+            Some(text.len())
+        }
+        Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("repeat") => {
+            let args = crate::bind::args(f).ok()?;
+            let [
+                Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)),
+                count,
+            ] = args.as_slice()
+            else {
+                return None;
+            };
+            text.len()
+                .checked_mul(int32_literal(count)?.max(0) as usize)
+                .filter(|size| *size <= 65535)
+        }
+        _ => None,
+    }
+}
+
+// CONCAT of a fixed prefix, one canonical signed decimal and a fixed
+// suffix preserves distinct series values. SQL || binds to the same call.
+fn affixed_integer_bytes(expr: &Expr, direct: impl Fn(&Expr) -> bool) -> Option<usize> {
+    let mut pending = vec![expr];
+    let mut bytes = 0usize;
+    let mut found = false;
+    while let Some(part) = pending.pop() {
+        if direct(part) {
+            if found {
+                return None;
+            }
+            found = true;
+        } else if let Expr::Function(f) = part
+            && f.name.to_string().eq_ignore_ascii_case("concat")
+        {
+            pending.extend(crate::bind::args(f).ok()?);
+        } else {
+            bytes = bytes.checked_add(constant_text_bytes(part)?)?;
+        }
+    }
+    found.then_some(bytes)
+}
+
 pub(super) fn independent_source(
     session: &Session,
     query: &Query,
@@ -140,25 +228,65 @@ pub(super) fn independent_source(
     context: EvalContext<'_>,
 ) -> Option<IndependentSource> {
     let (select_body, series) = independent_series(query)?;
-    if !select_body
-        .projection
-        .iter()
-        .all(|item| matches!(item, SelectItem::Wildcard(options) if *options == Default::default()))
-    {
+    if !series.independent_integer_arguments() && !series.independent_datetime_arguments() {
         return None;
     }
     let (source, input) = series.plan(context, false).ok()?;
     let source = source?;
-    if !source.integer_fits_i32() {
+    let integer = source.integer_fits_i32();
+    if !integer && source.unique_datetime_text_width().is_none() {
         return None;
     }
+    // A positive divisor cannot cause divide-by-zero or MIN % -1.
+    // Remainders can repeat, so retain the exact positions of the inputs
+    // that are known to be injective after binding.
+    let [field] = input.fields.as_slice() else {
+        return None;
+    };
+    let direct = |expr: &Expr| matches!(expr,Expr::Identifier(id) if crate::schema::column_ident(id).is_ok_and(|name| name==field.name));
+    use crate::series::Projection;
+    let mut projection = Vec::with_capacity(select_body.projection.len());
+    for item in &select_body.projection {
+        let expr = match item {
+            SelectItem::Wildcard(options) if *options == Default::default() => {
+                projection.push(Projection::Identity);
+                continue;
+            }
+            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
+            _ => return None,
+        };
+        projection.push(match expr {
+            expr if direct(expr) => Projection::Identity,
+            expr if int32_literal(expr).is_some() => Projection::Integer,
+            Expr::Value(sqlparser::ast::Value::Null) if integer => Projection::Null,
+            Expr::BinaryOp {
+                left,
+                op: sqlparser::ast::BinaryOperator::Modulo,
+                right,
+            } if integer
+                && direct(left)
+                && matches!(right.as_ref(),Expr::Value(sqlparser::ast::Value::Number(n,false)) if n.parse::<i32>().is_ok_and(|v|v>0)) =>
+            {
+                Projection::Integer
+            }
+            expr if integer => match constant_text_bytes(expr) {
+                Some(bytes) => Projection::ConstantText(bytes),
+                None => Projection::AffixedInteger(affixed_integer_bytes(expr, direct)?),
+            },
+            _ => return None,
+        });
+    }
     let (_, output) = select(session, query, view, context, true).ok()?;
+    if output.fields.len() != projection.len() {
+        return None;
+    }
     let query = crate::relation_bind::query(query, false).ok()?;
     Some(IndependentSource {
         query,
         source,
         input,
         output,
+        projection,
     })
 }
 
@@ -182,9 +310,57 @@ pub(super) fn independent_series(
         return None;
     }
     let series = crate::series::source(&select.from[0]).ok()??;
-    series
-        .independent_integer_arguments()
-        .then_some((select, series))
+    Some((select, series))
+}
+
+// Both operands have already been aligned to the same SQL types. Count
+// right-hand occurrences for INTERSECT ALL. The outer SELECT applies DISTINCT
+// for the other forms after membership filtering, before ordering and LIMIT.
+fn filter_set_rows(
+    left: Vec<crate::types::Row>,
+    right: Vec<crate::types::Row>,
+    op: SetOperator,
+    all: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<crate::types::Row>> {
+    let key = |row: &[Cell]| {
+        row.iter()
+            .map(crate::keys::equality_key)
+            .collect::<Result<Vec<_>>>()
+    };
+    let mut counts = BTreeMap::new();
+    let mut remaining = crate::sort::distinct_memory_limit();
+    for row in right {
+        check_cancel(cancel)?;
+        let count = counts.entry(key(&row)?).or_insert(0usize);
+        if *count == 0 {
+            let bytes = row.iter().fold(128usize, |sum, v| {
+                sum.saturating_add(128)
+                    .saturating_add(crate::aggregate::payload(v))
+            });
+            remaining = remaining
+                .checked_sub(bytes)
+                .ok_or_else(|| Error::resource("set operation exceeds DISTINCT key budget"))?;
+        }
+        *count += 1;
+    }
+    let mut kept = Vec::new();
+    for row in left {
+        check_cancel(cancel)?;
+        let found = counts.get_mut(&key(&row)?).is_some_and(|count| {
+            if *count == 0 {
+                return false;
+            }
+            if all {
+                *count -= 1;
+            }
+            true
+        });
+        if found == (op == SetOperator::Intersect) {
+            kept.push(row);
+        }
+    }
+    Ok(kept)
 }
 
 fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> {
@@ -193,12 +369,7 @@ fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> 
         SetExpr::Query(query) => {
             return union_column_expressions(query.body.as_ref(), width);
         }
-        SetExpr::SetOperation {
-            left,
-            right,
-            op: SetOperator::Union,
-            ..
-        } => {
+        SetExpr::SetOperation { left, right, .. } => {
             let left = union_column_expressions(left, width);
             let right = union_column_expressions(right, width);
             return left
@@ -207,11 +378,10 @@ fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> 
                 .map(|(left, right)| {
                     let left_null = left.is_some_and(crate::conditional::null_literal);
                     let right_null = right.is_some_and(crate::conditional::null_literal);
-                    match (left_null, right_null) {
-                        (true, true) | (false, true) => left,
-                        (true, false) => right,
-                        (false, false) => left.or(right),
-                    }
+                    // The children have already been typed. Only an all-NULL
+                    // column remains untyped. No other single expression
+                    // represents every row of a nested set.
+                    if left_null && right_null { left } else { None }
                 })
                 .collect();
         }
@@ -244,6 +414,34 @@ fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> 
     } else {
         vec![None; width]
     }
+}
+
+// The scalar evaluator returns DOUBLE for fractional literals. Recover the
+// exact value from a direct projection before selecting the set's common type.
+fn union_literals(
+    schema: &mut Schema,
+    rows: &mut [crate::types::Row],
+    expressions: &[Option<&Expr>],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    for (index, (field, expr)) in schema.fields.iter_mut().zip(expressions).enumerate() {
+        let Some(expr) = expr else { continue };
+        if field.kind != Kind::Float {
+            continue;
+        }
+        if let Some(kind) = crate::decimal::arithmetic_literal(expr)? {
+            let value = crate::decimal::arithmetic_literal_value(expr)?.unwrap();
+            field.kind = kind;
+            field.float_display = None;
+            for row in rows.iter_mut() {
+                check_cancel(cancel)?;
+                *row.get_mut(index).ok_or_else(|| {
+                    crate::types::bad("UNION branch row has a different number of columns")
+                })? = value.clone();
+            }
+        }
+    }
+    Ok(())
 }
 
 fn union_decimal_kind(kinds: &[&Kind]) -> Result<Kind> {
@@ -302,9 +500,8 @@ fn union_kind(
             .any(|kind| matches!(kind, Kind::Float | Kind::Float32));
         if decimal {
             if floating {
-                return Err(Error::unsupported(
-                    "UNION mixed DECIMAL and floating types are not implemented",
-                ));
+                // MO coalesce aligns approximate and decimal operands to DOUBLE.
+                return Ok(Kind::Float);
             }
             return union_decimal_kind(&kinds);
         }
@@ -316,7 +513,7 @@ fn union_kind(
         }
     }
     let fallback = Expr::Identifier(Ident::new("union_branch"));
-    crate::conditional::validate_function(
+    let target = crate::conditional::validate_function(
         "coalesce",
         &[
             left_expr.unwrap_or(&fallback),
@@ -324,7 +521,18 @@ fn union_kind(
         ],
         &[left.clone(), right.clone()],
         crate::bind::validate_comparison_operands,
-    )
+    )?;
+    // buildUnion resets implicit DATETIME casts to scale 0, but a direct
+    // match of DATETIME operands keeps the first operand's scale.
+    if matches!(target, Kind::DateTime(_)) && !kinds.iter().all(|k| matches!(k, Kind::DateTime(_)))
+    {
+        return Ok(Kind::DateTime(0));
+    }
+    Ok(target)
+}
+
+fn calendar_kind(kind: &Kind) -> bool {
+    matches!(kind, Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_))
 }
 
 fn align_union_rows(
@@ -336,6 +544,12 @@ fn align_union_rows(
 ) -> Result<Vec<crate::types::Row>> {
     for ((field, expression), target) in source.fields.iter().zip(expressions).zip(targets) {
         if expression.is_some_and(crate::conditional::null_literal) || field.kind == *target {
+            continue;
+        }
+        if field.kind.is_number() && *target == Kind::Bool {
+            continue;
+        }
+        if calendar_kind(&field.kind) && matches!(target, Kind::DateTime(_) | Kind::Timestamp(_)) {
             continue;
         }
         if target.is_text() {
@@ -364,6 +578,26 @@ fn align_union_rows(
                 .map(|((value, field), target)| {
                     if value == Cell::Null || field.kind == *target {
                         return Ok(value);
+                    }
+                    if *target == Kind::Bool {
+                        return crate::conditional::coerce_bool(value);
+                    }
+                    if let Kind::DateTime(scale) = target {
+                        // Calendar casts truncate, while ordinary assignments round.
+                        let mut local = match value {
+                            Cell::Timestamp(utc) => {
+                                crate::timestamp::display(&utc, context.time_zone)?
+                            }
+                            Cell::DateTime(local) => local,
+                            other => return crate::datetime::cast(other, *scale),
+                        };
+                        if *scale < 6 {
+                            local.truncate(if *scale == 0 { 19 } else { 20 + *scale });
+                        }
+                        return crate::datetime::cast(Cell::Text(local), 6);
+                    }
+                    if let Kind::Timestamp(scale) = target {
+                        return crate::timestamp::cast(value, *scale, context.time_zone);
                     }
                     if target.is_text() {
                         crate::string_cast::convert(
@@ -845,7 +1079,7 @@ fn execute_uncached(
     if let SetExpr::SetOperation {
         left,
         right,
-        op: SetOperator::Union,
+        op,
         set_quantifier,
     } = query.body.as_ref()
     {
@@ -863,7 +1097,7 @@ fn execute_uncached(
                 || !query.limit_by.is_empty(),
             ..context
         };
-        let (left, mut schema) = execute(
+        let (mut left, mut schema) = execute(
             session,
             &left_query,
             view,
@@ -873,7 +1107,7 @@ fn execute_uncached(
             None,
             depth,
         )?;
-        let (right, right_schema) = execute(
+        let (mut right, mut right_schema) = execute(
             session,
             &right_query,
             view,
@@ -892,6 +1126,18 @@ fn execute_uncached(
             union_column_expressions(left_query.body.as_ref(), schema.fields.len());
         let right_expressions =
             union_column_expressions(right_query.body.as_ref(), right_schema.fields.len());
+        union_literals(
+            &mut schema,
+            &mut left.rows,
+            &left_expressions,
+            context.cancel,
+        )?;
+        union_literals(
+            &mut right_schema,
+            &mut right.rows,
+            &right_expressions,
+            context.cancel,
+        )?;
         let targets = schema
             .fields
             .iter()
@@ -921,11 +1167,28 @@ fn execute_uncached(
             }
             field.nullable |= right.nullable;
         }
-        let mut rows = left_rows
-            .into_iter()
-            .map(|row| (String::new(), row))
-            .collect::<Vec<_>>();
-        rows.extend(right_rows.into_iter().map(|row| (String::new(), row)));
+        let rows = match op {
+            SetOperator::Union => left_rows
+                .into_iter()
+                .chain(right_rows)
+                .map(|row| (String::new(), row))
+                .collect::<Vec<_>>(),
+            SetOperator::Intersect | SetOperator::Except => {
+                for field in &schema.fields {
+                    crate::aggregate::scalar_key(&field.kind)?;
+                }
+                filter_set_rows(
+                    left_rows,
+                    right_rows,
+                    *op,
+                    *set_quantifier == SetQuantifier::All,
+                    &session.cancel,
+                )?
+                .into_iter()
+                .map(|row| (String::new(), row))
+                .collect()
+            }
+        };
         // This constant only constructs a synthetic wildcard SELECT. No user
         // SQL is reconstructed; the original outer clauses stay as AST nodes.
         let sqlparser::ast::Statement::Query(mut materialized) = crate::sql::parse("SELECT *")?
@@ -1506,6 +1769,40 @@ fn execute_uncached(
 #[cfg(test)]
 mod derived_reuse_tests {
     use super::*;
+
+    #[test]
+    fn set_membership_charges_only_distinct_keys_and_honors_cancellation() {
+        let cancel = AtomicBool::new(false);
+        let one = vec![Cell::Int(1)];
+        let two = vec![Cell::Int(2)];
+        crate::sort::TEST_DISTINCT_MEMORY.with(|v| v.set(256));
+        let keep = filter_set_rows(
+            vec![one.clone()],
+            vec![one.clone(), one.clone()],
+            SetOperator::Intersect,
+            true,
+            &cancel,
+        );
+        let fail = filter_set_rows(
+            vec![],
+            vec![one.clone(), two],
+            SetOperator::Except,
+            false,
+            &cancel,
+        );
+        crate::sort::TEST_DISTINCT_MEMORY.with(|v| v.set(0));
+        assert_eq!(keep.unwrap(), vec![one.clone()]);
+        assert_eq!(fail.unwrap_err().code, 1037);
+        cancel.store(true, Ordering::Release);
+        for (left, right) in [(vec![one.clone()], vec![]), (vec![], vec![one])] {
+            assert_eq!(
+                filter_set_rows(left, right, SetOperator::Except, false, &cancel)
+                    .unwrap_err()
+                    .code,
+                1317
+            );
+        }
+    }
 
     fn opened(name: &str) -> std::path::PathBuf {
         let base =

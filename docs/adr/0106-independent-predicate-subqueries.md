@@ -116,3 +116,15 @@ OR、LIMIT、聚合、外侧 JOIN、深层相关、视图内侧、其他相关�
 固定 MO `pkg/sql/plan/flatten_subquery.go:260-280,320-363` 对 IN 产生 MARK、NOT IN 对该标记取反；`pkg/sql/colexec/loopjoin/join.go:170-190,201-260` 保留命中、未知和空输入。Rust 在只读 GROUP 的 WHERE 顶层合取中，规划仅准入直接整数列；独立子查询复用整数成员索引或空/全 NULL 集，相关子查询仅复用既有安全整数等值相关组和残余，先以列批键寻组，仅命中组物化外行复验原谓词。空候选组的 IN 为 FALSE、NOT IN 为 TRUE（包括外值 NULL）；非空组中无匹配而有 NULL 为 UNKNOWN，精确匹配优先，重复不复制输入。复合相关键也按原相等规则处理。
 
 表达式键、OR、不可证明相关形态、不同成员索引及超预算保留行式路径；相关 LIMIT 等在准备批计划时拒绝并记录回退，不预先对首行执行不安全的相关查询。批状态按输入批上限分配，索引与相关分组沿用既有 owner 的预算及取消规则；JOIN 后只读批输入与 GROUP 输出按既有准入和重读保护。仍不支持通用复合 IN MARK 或非分组批出口；执行是否触发通过 `batch_mark_probe` 日志核对。
+
+## 2026-12-13  有界差集与交集
+
+固定 MO 的 pkg/sql/plan/utils.go 中 getUnionSelects 将 EXCEPT 和 MINUS 绑定到 MINUS 节点，拒绝其 ALL 形态。query_builder.go 先组合 INTERSECT，colexec/intersectall 按右侧出现次数消费左侧行。沿用现有集合查询语法树、两分支各自的权限与快照绑定、列数及共同类型检查。在类型转换后按 DISTINCT 的等值键处理 NULL 和标量。交集保留匹配，差集排除匹配，INTERSECT ALL 最多保留两侧出现次数较小者。其余形态继续使用外层 DISTINCT 去重，再应用 ORDER BY、OFFSET 和 LIMIT。右侧键和计数另受现有 DISTINCT 内存限额约束，超额拒绝。无格式或事务变更。可回退到拒绝相应集合操作的解析与执行分支。
+
+### 2026-12-13  集合查询的日期时间及浮点共同类型
+
+固定 MO query_builder.go 第 2315–2368 行用 COALESCE 共同类型并将需隐式转换的 DATETIME 目标设为零位小数。使用会话时区解释 TIMESTAMP，按 func_cast.go 的 datetimeToDatetime 和 timestampToDatetime 截去超出目标精度的部分，保持原列值和普通赋值规则不变。DECIMAL 与近似数的混合按共同 DOUBLE 比较，纯定点数沿用精确路径。行为空时也绑定类型。回退只影响查询准入，不改写存储。
+
+### 2026-12-13  保留集合分支的列位置
+
+固定 MO 的 query_builder.go 为集合结果中每一列构造相同位置的 ColRef，首分支标题可以重复。物化后展开通配符时保留输入列位置，按位置引用的排序项同样使用对应列。避免重名、大小写等价的输出都引用第一列，导致外连接产生的 NULL 消失或 DISTINCT 误合并。显式按名称引用仍走原绑定规则。无格式更改。

@@ -1,0 +1,73 @@
+domain	status	run	tester_exit	timed_out	fixture	files	passed	failed	abnormal	unexecuted	upstream_ignored	no_statements	unreported	infra_blocked	stmt_total	stmt_success	stmt_failed	stmt_abnormal	stmt_ignored	socket_timeout_lines	first_socket_timeout
+analyze	failed	main-658c5d12-000	1	False	fixture	1	0	1	0	0	0	0	0	0	32	28	4	0	0	0	
+array	failed	main-658c5d12-001	1	False	fixture	4	0	4	0	0	0	0	0	0	1272	1171	101	0	0	0	
+auto_increment	failed	main-658c5d12-002	1	False	fixture	2	1	1	0	0	0	0	0	0	607	599	8	0	0	0	
+benchmark	failed	main-658c5d12-003	1	False	fixture	39	38	1	0	0	0	0	0	0	1331	1325	5	1	0	0	
+charset_collation	failed	main-658c5d12-004	1	False	fixture	3	0	3	0	0	0	0	0	0	613	542	71	0	0	0	
+comment	failed	main-658c5d12-005	1	False	fixture	2	0	2	0	0	0	0	0	0	74	62	12	0	0	0	
+cte	passed	main-658c5d12-006	0	False	fixture	1	1	0	0	0	0	0	0	0	13	13	0	0	0	0	
+dataXtest	passed	main-658c5d12-007	0	False	fixture	1	1	0	0	0	0	0	0	0	7	7	0	0	0	0	
+database	failed	main-658c5d12-008	1	False	fixture	7	2	5	0	0	0	0	0	0	203	180	22	0	1	0	
+ddl	failed	main-658c5d12-009	1	False	dump	52	0	21	25	0	6	0	0	2	7342	3634	1345	2273	90	4	ddl/alter_table_add_drop_primary_key.sql:330
+distinct	failed	main-658c5d12-010	1	False	fixture	1	0	1	0	0	0	0	0	0	126	112	13	1	0	1	distinct/distinct.sql:216
+disttae	failed	main-658c5d12-011	1	False	fixture	11	1	10	0	0	0	0	0	0	413	305	103	5	0	5	disttae/disttae_filters/reader_filters/block_reader/between_filter.sql:31
+dml	blocked	main-658c5d12-012	143	True	fixture	49	0	0	0	49	0	0	49	49						6	dml/delete/delete.test:184
+dtype	failed	main-658c5d12-013	1	False	fixture	40	9	31	0	0	0	0	0	0	5984	4532	1412	0	40	0	
+expression	failed	main-658c5d12-014	1	False	fixture	9	3	6	0	0	0	0	0	0	581	508	65	0	8	0	
+fake_pk	failed	main-658c5d12-015	1	False	fixture	1	0	1	0	0	0	0	0	0	21	11	10	0	0	0	
+feature_limit	failed	main-658c5d12-016	1	False	fixture	6	0	6	0	0	0	0	0	0	184	118	66	0	0	0	
+foreign_key	failed	main-658c5d12-017	1	False	fixture	17	2	15	0	0	0	0	0	0	1575	837	734	0	4	0	
+fulltext	failed	main-658c5d12-018	1	False	fixture	9	2	7	0	0	0	0	0	0	967	686	273	5	3	5	fulltext/fulltext.sql:379
+function	blocked	main-658c5d12-019	143	True	fixture	231	0	0	0	231	0	0	231	231						1	function/table_func_generate_series.test:44
+geo	failed	main-658c5d12-020	1	False	fixture	21	0	21	0	0	0	0	0	0	409	54	355	0	0	0	
+git4data	failed	main-658c5d12-021	1	False	root	59	0	59	0	0	0	0	0	0	4361	2315	2044	2	0	2	git4data/branch/diff/diff_9.sql:47
+hint	failed	main-658c5d12-022	1	False	fixture	2	0	2	0	0	0	0	0	0	195	139	55	1	0	1	hint/hint.sql:541
+join	failed	main-658c5d12-023	1	False	dump	12	4	8	0	0	0	0	0	0	1060	841	209	1	9	1	join/spill.sql:106
+keyword	passed	main-658c5d12-024	0	False	fixture	2	2	0	0	0	0	0	0	0	138	138	0	0	0	0	
+load_data	failed	main-658c5d12-025	1	False	fixture	15	6	9	0	0	0	0	0	0	873	573	298	0	2	0	
+log	failed	main-658c5d12-026	1	False	fixture	12	0	12	0	0	0	0	0	0	91	58	31	0	2	0	
+metadata	passed	main-658c5d12-027	0	False	fixture	2	2	0	0	0	0	0	0	0	34	34	0	0	0	0	
+mo_cloud	failed	main-658c5d12-028	1	False	fixture	2	1	1	0	0	0	0	0	0	176	77	99	0	0	0	
+operator	failed	main-658c5d12-029	1	False	fixture	12	2	10	0	0	0	0	0	0	1558	1365	191	1	1	1	operator/in_range_operator.sql:522
+optimistic	blocked	main-658c5d12-030	143	True	dump	22	0	0	0	22	0	0	22	22						11	optimistic/atomicity.sql:94
+optimizer	blocked	main-658c5d12-031	143	True	fixture	21	0	0	0	21	0	0	21	21						2	optimizer/blockfilter.test:11
+pessimistic_transaction	blocked	main-658c5d12-032	143	True	dump	42	0	0	0	42	0	0	42	42						6	pessimistic_transaction/fulltext/fulltext_async.sql:23
+pg_cast	failed	main-658c5d12-033	1	False	fixture	1	0	1	0	0	0	0	0	0	116	36	80	0	0	0	
+pitr	failed	main-658c5d12-034	1	False	fixture	6	2	4	0	0	0	0	0	0	506	348	158	0	0	0	
+plan_cache	passed	main-658c5d12-035	0	False	fixture	1	1	0	0	0	0	0	0	0	21	21	0	0	0	0	
+plugin	failed	main-658c5d12-036	1	False	fixture	1	0	1	0	0	0	0	0	0	39	5	34	0	0	0	
+prepare	failed	main-658c5d12-037	1	False	fixture	5	2	3	0	0	0	0	0	0	977	928	47	1	1	1	prepare/prepare.test:383
+procedure	failed	main-658c5d12-038	1	False	fixture	4	0	4	0	0	0	0	0	0	143	36	102	0	5	0	
+publication_subscription	failed	main-658c5d12-039	1	False	fixture	8	0	8	0	0	0	0	0	0	1546	1287	259	0	0	0	
+qexec	failed	main-658c5d12-040	1	False	fixture	2	0	2	0	0	0	0	0	0	47	15	29	0	3	0	
+query_result	failed	main-658c5d12-041	1	False	fixture	2	0	2	0	0	0	0	0	0	382	305	76	0	1	0	
+recursive_cte	failed	main-658c5d12-042	1	False	fixture	3	0	3	0	0	0	0	0	0	124	59	64	1	0	1	recursive_cte/recursive_cte.sql:33
+replace_statement	failed	main-658c5d12-043	1	False	fixture	1	0	1	0	0	0	0	0	0	50	43	7	0	0	0	
+result_count	failed	main-658c5d12-044	1	False	fixture	1	0	1	0	0	0	0	0	0	78	68	8	0	2	0	
+sample	failed	main-658c5d12-045	1	False	fixture	2	0	2	0	0	0	0	0	0	129	52	77	0	0	0	
+save_query_result	failed	main-658c5d12-046	1	False	fixture	1	0	1	0	0	0	0	0	0	128	112	16	0	0	0	
+security	failed	main-658c5d12-047	1	False	dump	1	0	1	0	0	0	0	0	0	150	129	21	0	0	0	
+sequence	failed	main-658c5d12-048	1	False	fixture	6	0	6	0	0	0	0	0	0	373	58	315	0	0	0	
+set	failed	main-658c5d12-049	1	False	fixture	4	2	2	0	0	0	0	0	0	56	41	15	0	0	0	
+snapshot	failed	main-658c5d12-050	1	False	fixture	77	1	8	68	0	0	0	0	0	17706	2146	750	14810	0	0	
+sql_inject	failed	main-658c5d12-051	1	False	fixture	1	0	1	0	0	0	0	0	0	6	2	4	0	0	0	
+sql_source_type	failed	main-658c5d12-052	1	False	fixture	1	0	1	0	0	0	0	0	0	10	9	1	0	0	0	
+stage	failed	main-658c5d12-053	1	False	fixture	7	0	7	0	0	0	0	0	0	1128	402	726	0	0	0	
+statement_query_type	failed	main-658c5d12-054	1	False	fixture	6	1	5	0	0	0	0	0	0	288	210	77	1	0	1	statement_query_type/statement_query_type_3.sql:87
+subquery	failed	main-658c5d12-055	1	False	fixture	4	0	4	0	0	0	0	0	0	1333	1263	31	1	38	1	subquery/subquery-with-in.sql:1122
+system	failed	main-658c5d12-056	1	False	fixture	1	0	1	0	0	0	0	0	0	87	71	15	0	1	0	
+system_variable	failed	main-658c5d12-057	1	False	fixture	6	0	6	0	0	0	0	0	0	539	235	304	0	0	0	
+table	failed	main-658c5d12-058	1	False	fixture	27	5	22	0	0	0	0	0	0	1587	804	764	0	19	0	
+task	failed	main-658c5d12-059	1	False	fixture	1	0	1	0	0	0	0	0	0	152	46	106	0	0	0	
+temporary	failed	main-658c5d12-060	1	False	fixture	6	0	6	0	0	0	0	0	0	789	725	49	0	15	0	
+tenant	failed	main-658c5d12-061	1	False	root	36	11	14	11	0	0	0	0	0	1778	979	349	448	2	0	
+tenxcloud_xx	failed	main-658c5d12-062	1	False	fixture	2	1	1	0	0	0	0	0	0	122	56	66	0	0	0	
+time_window	failed	main-658c5d12-063	1	False	fixture	1	0	1	0	0	0	0	0	0	31	13	18	0	0	0	
+udf	failed	main-658c5d12-064	1	False	fixture	1	0	1	0	0	0	0	0	0	19	6	13	0	0	0	
+union	failed	main-658c5d12-065	1	False	fixture	1	0	1	0	0	0	0	0	0	50	36	14	0	0	0	
+util	failed	main-658c5d12-066	1	False	fixture	4	0	4	0	0	0	0	0	0	18	0	18	0	0	0	
+vector	failed	main-658c5d12-067	1	False	fixture	16	7	9	0	0	0	0	0	0	974	838	134	0	2	0	
+view	failed	main-658c5d12-068	1	False	fixture	10	0	10	0	0	0	0	0	0	2264	1447	721	0	96	0	
+window	failed	main-658c5d12-069	1	False	fixture	7	1	6	0	0	0	0	0	0	1508	1055	440	1	12	1	window/window.sql:1129
+zz_accesscontrol	failed	main-658c5d12-070	1	False	fixture	26	1	7	18	0	0	0	0	0	1931	243	83	1588	17	0	
+zz_statement_query_type	failed	main-658c5d12-071	1	False	fixture	9	0	9	0	0	0	0	0	0	27	7	20	0	0	0	

@@ -23,7 +23,7 @@ fn read_table(table: &impl ReadableTable<u64, &'static str>, tenant: u64) -> Res
         .unwrap_or_default())
 }
 
-fn current(view: &View<'_>) -> Result<String> {
+pub(super) fn current(view: &View<'_>) -> Result<String> {
     match view {
         View::Read(tx, tenant, _) => {
             let version = tx

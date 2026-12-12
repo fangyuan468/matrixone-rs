@@ -1387,6 +1387,23 @@ fn validate_expr_uncached(
             {
                 return Ok(Kind::Int);
             }
+            // MO fixedTypeMatch prefers INT64 for CHAR and VARCHAR.
+            // Quoted literals are bound as Text by the scalar binder.
+            if *op == UnaryOperator::Minus && kind.is_text() {
+                if matches!(kind, Kind::Char(_) | Kind::Varchar(_))
+                    || matches!(
+                        unparenthesized(expr),
+                        Expr::Value(
+                            Value::SingleQuotedString(_)
+                                | Value::DoubleQuotedString(_)
+                                | Value::Null
+                        )
+                    )
+                {
+                    return Ok(Kind::Int);
+                }
+                return Err(Error::unsupported("TEXT negation is not implemented"));
+            }
             if *op == UnaryOperator::Minus && kind == Kind::Uint64 {
                 return Err(Error::unsupported(
                     "unsigned integer negation is not implemented",

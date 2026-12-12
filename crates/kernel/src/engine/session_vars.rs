@@ -1,7 +1,7 @@
 //! Implemented session and global settings; unrelated SETs use the SQL parser.
 use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, roles};
 use crate::types::{Cell, Column, Kind};
-use crate::variables::{DEFAULT_IDLE_TIMEOUT, idle_timeout_name};
+use crate::variables::{DEFAULT_IDLE_TIMEOUT, session_integer_name};
 use sqlparser::{
     ast::{Expr, ShowStatementFilter, Statement, Value},
     dialect::MySqlDialect,
@@ -70,14 +70,14 @@ fn set_transaction(tokens: &[Token]) -> Result<()> {
     Ok(())
 }
 
-fn timeout_target(token: Option<&Token>) -> Option<&'static str> {
+fn integer_target(token: Option<&Token>) -> Option<&'static str> {
     let Token::Word(name) = token? else {
         return None;
     };
     if name.quote_style.is_some() {
         return None;
     }
-    idle_timeout_name(name.value.strip_prefix("@@").unwrap_or(&name.value))
+    session_integer_name(name.value.strip_prefix("@@").unwrap_or(&name.value))
 }
 
 fn assignment_scope(tokens: &[Token]) -> Option<(usize, bool)> {
@@ -89,7 +89,7 @@ fn assignment_scope(tokens: &[Token]) -> Option<(usize, bool)> {
         Some((2, word(scope, "global")))
     } else if word(scope, "@@global")
         || word(scope, "@@session")
-        || (word(scope, "@@local") && timeout_target(tokens.get(3)).is_some())
+        || (word(scope, "@@local") && integer_target(tokens.get(3)).is_some())
     {
         (tokens.get(2) == Some(&Token::Period)).then(|| (3, word(scope, "@@global")))
     } else {
@@ -97,13 +97,13 @@ fn assignment_scope(tokens: &[Token]) -> Option<(usize, bool)> {
     }
 }
 
-pub(super) fn is_timeout_assignment(sql: &str) -> bool {
+pub(super) fn is_session_integer_assignment(sql: &str) -> bool {
     let Ok(mut tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
         return false;
     };
     tokens.retain(|t| !matches!(t, Token::Whitespace(_)));
     assignment_scope(&tokens).is_some_and(|(index, _)| {
-        timeout_target(tokens.get(index)).is_some() && tokens.get(index + 1) == Some(&Token::Eq)
+        integer_target(tokens.get(index)).is_some() && tokens.get(index + 1) == Some(&Token::Eq)
     })
 }
 
@@ -158,21 +158,51 @@ fn policy_pattern(pattern: &str) -> bool {
 
 fn show_variables(session: &Session, sql: &str, prepare: bool) -> Result<Option<Reply>> {
     let Ok(Statement::ShowVariables {
-        filter: Some(ShowStatementFilter::Like(pattern)),
+        filter: Some(filter),
         global,
         ..
     }) = crate::sql::parse(sql)
     else {
         return Ok(None);
     };
+    let pattern = match filter {
+        ShowStatementFilter::Like(pattern) => pattern,
+        ShowStatementFilter::Where(expr) => {
+            let Expr::BinaryOp {
+                left,
+                op: sqlparser::ast::BinaryOperator::Eq,
+                right,
+            } = crate::bind::unparenthesized(&expr)
+            else {
+                return Ok(None);
+            };
+            let (
+                Expr::Identifier(field),
+                Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)),
+            ) = (
+                crate::bind::unparenthesized(left),
+                crate::bind::unparenthesized(right),
+            )
+            else {
+                return Ok(None);
+            };
+            if !field.value.eq_ignore_ascii_case("variable_name")
+                || session_integer_name(value).is_none()
+            {
+                return Ok(None);
+            }
+            value.clone()
+        }
+        _ => return Ok(None),
+    };
     let mut rows = Vec::new();
-    if let Some(name) = idle_timeout_name(&pattern) {
-        let value = if global {
-            DEFAULT_IDLE_TIMEOUT
-        } else if name == "wait_timeout" {
-            session.wait_timeout
-        } else {
-            session.interactive_timeout
+    if let Some(name) = session_integer_name(&pattern) {
+        let value = match (name, global) {
+            ("max_allowed_packet", true) => MAX_SQL_REQUEST as u64,
+            ("max_allowed_packet", false) => session.max_allowed_packet,
+            (_, true) => DEFAULT_IDLE_TIMEOUT,
+            ("wait_timeout", false) => session.wait_timeout,
+            _ => session.interactive_timeout,
         };
         if !prepare {
             rows.push(vec![Cell::Text(name.into()), Cell::Text(value.to_string())]);
@@ -222,19 +252,26 @@ fn show_variables(session: &Session, sql: &str, prepare: bool) -> Result<Option<
     }))
 }
 
-fn set_idle_timeout(session: &mut Session, name: &str, sql: &str) -> Result<Reply> {
+fn set_session_integer(session: &mut Session, name: &str, sql: &str) -> Result<Reply> {
     let Statement::SetVariable { value, .. } = crate::sql::parse(sql)? else {
-        return Err(Error::unsupported("invalid idle timeout assignment"));
+        return Err(Error::unsupported("invalid session integer assignment"));
     };
     let [expression] = value.as_slice() else {
-        return Err(Error::unsupported("idle timeout requires one assignment"));
+        return Err(Error::unsupported(
+            "session integer requires one assignment",
+        ));
     };
     let wait = name == "wait_timeout";
-    let max = if wait { 2_147_483 } else { 31_536_000 };
+    let packet = name == "max_allowed_packet";
+    let (minimum, max, default) = match name {
+        "max_allowed_packet" => (1024, 1_073_741_824, MAX_SQL_REQUEST as u64),
+        "wait_timeout" => (1, 2_147_483, DEFAULT_IDLE_TIMEOUT),
+        _ => (1, 31_536_000, DEFAULT_IDLE_TIMEOUT),
+    };
     let value = if matches!(expression, Expr::Identifier(name) if name.quote_style.is_none() && name.value.eq_ignore_ascii_case("DEFAULT"))
-        || matches!(expression, Expr::Value(Value::Boolean(true)))
+        || (!packet && matches!(expression, Expr::Value(Value::Boolean(true))))
     {
-        DEFAULT_IDLE_TIMEOUT
+        default
     } else {
         let conversion_error = || {
             Error::new(
@@ -261,17 +298,25 @@ fn set_idle_timeout(session: &mut Session, name: &str, sql: &str) -> Result<Repl
             _ => None,
         };
         value
-            .filter(|value| (1..=max).contains(value))
+            .filter(|value| (minimum..=max).contains(value))
             .ok_or_else(conversion_error)?
     };
-    if value > DEFAULT_IDLE_TIMEOUT {
+    if packet {
+        // The wire budget is fixed at handshake, independent of subsequent
+        // session assignments. Do not advertise a larger local capacity.
+        if value > MAX_SQL_REQUEST as u64 {
+            return Err(Error::unsupported(
+                "max_allowed_packet above the local request limit is not implemented",
+            ));
+        }
+        session.max_allowed_packet = value;
+    } else if value > DEFAULT_IDLE_TIMEOUT {
         return Err(Error::new(
             20301,
             "HY000",
             format!("invalid input: {name} must be <= {DEFAULT_IDLE_TIMEOUT}"),
         ));
-    }
-    if wait {
+    } else if wait {
         session.wait_timeout = value;
     } else {
         session.interactive_timeout = value;
@@ -329,7 +374,7 @@ pub(super) fn execute(
     let Some((index, global)) = assignment_scope(&tokens) else {
         return Ok(None);
     };
-    if let Some(name) = timeout_target(tokens.get(index)) {
+    if let Some(name) = integer_target(tokens.get(index)) {
         if prepare {
             return Err(Error::new(
                 1064,
@@ -339,10 +384,10 @@ pub(super) fn execute(
         }
         if global || !params.is_empty() || tokens.get(index + 1) != Some(&Token::Eq) {
             return Err(Error::unsupported(
-                "idle timeout assignment options are not implemented",
+                "session integer assignment options are not implemented",
             ));
         }
-        return set_idle_timeout(session, name, sql).map(Some);
+        return set_session_integer(session, name, sql).map(Some);
     }
     if word(tokens.get(index), "names") {
         if !params.is_empty() {

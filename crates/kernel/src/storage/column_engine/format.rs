@@ -8,6 +8,7 @@ use crate::decimal::FixedDecimal;
 #[cfg(test)]
 use crate::types::Schema;
 use crate::types::{Cell, Error, Kind, Result, bad, storage};
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::str::FromStr;
 
@@ -293,12 +294,16 @@ fn signed(value: i64) -> [u8; 8] {
     ((value as u64) ^ (1 << 63)).to_be_bytes()
 }
 fn variable(out: &mut Vec<u8>, value: &[u8]) {
-    for &b in value {
-        if b == 0 {
-            out.extend_from_slice(&[0, 255]);
-        } else {
-            out.push(b);
+    if value.contains(&0) {
+        for &b in value {
+            if b == 0 {
+                out.extend_from_slice(&[0, 255]);
+            } else {
+                out.push(b);
+            }
         }
+    } else {
+        out.extend_from_slice(value);
     }
     out.extend_from_slice(&[0, 0]);
 }
@@ -430,12 +435,17 @@ fn validate_numeric(kind: &Kind, value: &Cell) -> Result<()> {
 /// Encode exactly one bound field. NULL sorts first. Escaped terminators ensure
 /// field boundaries are both decodable and preserve bytewise string ordering.
 pub(crate) fn sort_key_field(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(9);
+    append_sort_key_field(&mut out, kind, value)?;
+    Ok(out)
+}
+
+fn append_sort_key_field(out: &mut Vec<u8>, kind: &Kind, value: &Cell) -> Result<()> {
     let (code, _, _) = type_code(kind)?;
     validate_numeric(kind, value)?;
-    let mut out = Vec::new();
     if matches!(value, Cell::Null) {
         out.push(0);
-        return Ok(out);
+        return Ok(());
     }
     out.push(1);
     match (code, value) {
@@ -464,11 +474,11 @@ pub(crate) fn sort_key_field(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
         (5, Cell::Date(v))
         | (6, Cell::DateTime(v))
         | (7, Cell::Timestamp(v))
-        | (9, Cell::Text(v)) => variable(&mut out, v.as_bytes()),
-        (10, Cell::Binary(v)) => variable(&mut out, v),
+        | (9, Cell::Text(v)) => variable(out, v.as_bytes()),
+        (10, Cell::Binary(v)) => variable(out, v),
         (12, Cell::Json(v)) => {
             serde_json::from_str::<serde_json::Value>(v).map_err(storage)?;
-            variable(&mut out, v.as_bytes());
+            variable(out, v.as_bytes());
         }
         (13, Cell::Vector(v)) if matches!(kind, Kind::Vector(n) if *n == v.len()) => {
             for n in v {
@@ -504,18 +514,52 @@ pub(crate) fn sort_key_field(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
         }
         _ => return Err(bad("column value does not match schema type")),
     }
-    Ok(out)
+    Ok(())
 }
 pub(crate) fn sort_key(kinds: &[Kind], values: &[Cell]) -> Result<Vec<u8>> {
+    sort_key_fields(kinds, values.iter())
+}
+
+pub(crate) fn sort_key_fields<'a>(
+    kinds: &[Kind],
+    values: impl ExactSizeIterator<Item = &'a Cell>,
+) -> Result<Vec<u8>> {
     if kinds.len() != values.len() {
         return Err(bad("sort key arity mismatch"));
     }
-    let mut key = Vec::new();
+    let mut key = Vec::with_capacity(9);
     for (kind, value) in kinds.iter().zip(values) {
-        key.extend_from_slice(&sort_key_field(kind, value)?);
+        append_sort_key_field(&mut key, kind, value)?;
     }
     Ok(key)
 }
+/// Exact inverse of sort_key_field for a single non-null Uint64 row ID.
+pub(crate) fn decode_hidden_key(bytes: &[u8]) -> Option<u64> {
+    integer_sort_rank(bytes)
+}
+
+/// Non-null integer fields sort by this big-endian rank. Signed fields
+/// have already had the sign bit flipped by append_sort_key_field.
+pub(crate) fn integer_sort_rank(bytes: &[u8]) -> Option<u64> {
+    let [1, raw @ ..] = bytes else {
+        return None;
+    };
+    Some(u64::from_be_bytes(raw.try_into().ok()?))
+}
+
+#[cfg(test)]
+#[test]
+fn hidden_key_requires_a_complete_single_uint() {
+    for id in [1, 256, u64::MAX] {
+        let mut key = sort_key_field(&Kind::Uint64, &Cell::UInt(id)).unwrap();
+        assert_eq!(decode_hidden_key(&key), Some(id));
+        assert_eq!(decode_hidden_key(&key[1..]), None);
+        key.push(0);
+        assert_eq!(decode_hidden_key(&key), None);
+    }
+    assert_eq!(decode_hidden_key(&[0; 9]), None);
+}
+
 /// Decode a complete sequence of bound fields and return consumed bytes; the
 /// caller may then decode the row ID and descending version suffix.
 #[cfg(test)]
@@ -690,7 +734,8 @@ pub(crate) fn index_key(
 
 /// Equality key is a separate contract: callers must use the same bound Kind
 /// for building and probing; NaNs and unsupported collations are rejected.
-pub(crate) fn equality_key(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
+#[cfg(test)]
+fn equality_key(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
     sort_key_field(kind, value)
 }
 
@@ -814,44 +859,33 @@ pub(crate) struct EncodedBlock {
     pub(crate) columns: Vec<EncodedColumn>,
 }
 
-fn value_bytes(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
-    let (code, _, _) = type_code(kind)?;
-    validate_numeric(kind, value)?;
-    Ok(match (code, value) {
-        (1, Cell::UInt(v)) => v.to_le_bytes().to_vec(),
-        (2, Cell::Int(v)) | (8, Cell::Time(v)) => v.to_le_bytes().to_vec(),
-        (3, Cell::Float(v)) if v.is_finite() => v.to_le_bytes().to_vec(),
-        (4, Cell::Decimal(_)) => decimal_coefficient(kind, value)?.to_le_bytes().to_vec(),
-        (11, Cell::Decimal(_)) => wide_decimal_bytes(kind, value)?.to_vec(),
-        (5, Cell::Date(v))
-        | (6, Cell::DateTime(v))
-        | (7, Cell::Timestamp(v))
-        | (9, Cell::Text(v)) => v.as_bytes().to_vec(),
-        (10, Cell::Binary(v)) => v.clone(),
-        (12, Cell::Json(v)) => {
-            serde_json::from_str::<serde_json::Value>(v).map_err(storage)?;
-            v.as_bytes().to_vec()
+// The sort key has already validated this cell against the bound type.
+fn append_value(data: &mut Vec<u8>, kind: &Kind, value: &Cell) -> Result<()> {
+    match value {
+        Cell::UInt(v) => data.extend_from_slice(&v.to_le_bytes()),
+        Cell::Int(v) | Cell::Time(v) => data.extend_from_slice(&v.to_le_bytes()),
+        Cell::Float(v) => data.extend_from_slice(&v.to_le_bytes()),
+        Cell::Decimal(_) if matches!(kind, Kind::Decimal(p,_) if *p>38) => {
+            data.extend_from_slice(&wide_decimal_bytes(kind, value)?)
         }
-        (13, Cell::Vector(v))
-            if matches!(kind, Kind::Vector(n) if *n == v.len())
-                && v.iter().all(|n| n.is_finite()) =>
-        {
-            v.iter().flat_map(|n| n.to_le_bytes()).collect()
+        Cell::Decimal(_) => {
+            data.extend_from_slice(&decimal_coefficient(kind, value)?.to_le_bytes())
         }
-        (14, Cell::Vector64(v))
-            if matches!(kind, Kind::Vector64(n) if *n == v.len())
-                && v.iter().all(|n| n.is_finite()) =>
-        {
-            v.iter().flat_map(|n| n.to_le_bytes()).collect()
+        Cell::Date(v) | Cell::DateTime(v) | Cell::Timestamp(v) | Cell::Text(v) | Cell::Json(v) => {
+            data.extend_from_slice(v.as_bytes())
         }
-        _ => return Err(bad("column value does not match schema type")),
-    })
+        Cell::Binary(v) => data.extend_from_slice(v),
+        Cell::Vector(v) => data.extend(v.iter().flat_map(|n| n.to_le_bytes())),
+        Cell::Vector64(v) => data.extend(v.iter().flat_map(|n| n.to_le_bytes())),
+        Cell::Null => return Err(bad("unexpected NULL column payload")),
+    }
+    Ok(())
 }
 
 pub(crate) fn encode_column(
     kind: &Kind,
     schema_version: u64,
-    values: &[Cell],
+    values: &[impl Borrow<Cell>],
 ) -> Result<EncodedColumn> {
     encode_column_with_bloom(kind, schema_version, values, true)
 }
@@ -859,7 +893,7 @@ pub(crate) fn encode_column(
 pub(crate) fn encode_column_with_bloom(
     kind: &Kind,
     schema_version: u64,
-    values: &[Cell],
+    values: &[impl Borrow<Cell>],
     include_bloom: bool,
 ) -> Result<EncodedColumn> {
     let (code, encoding, width) = type_code(kind)?;
@@ -880,7 +914,9 @@ pub(crate) fn encode_column_with_bloom(
         max: None,
         bloom: vec![if include_bloom { 0 } else { 0xFF }; bloom_bytes],
     };
+    let mut order = Vec::new();
     for (i, value) in values.iter().enumerate() {
+        let value = value.borrow();
         if matches!(value, Cell::Null) {
             stats.null_count += 1;
             if encoding == 0 {
@@ -893,20 +929,21 @@ pub(crate) fn encode_column_with_bloom(
             }
         } else {
             validity[i / 8] |= 1 << (i % 8);
-            let order = sort_key_field(kind, value)?;
+            order.clear();
+            append_sort_key_field(&mut order, kind, value)?;
             if stats.min.as_ref().is_none_or(|v| order < *v) {
-                stats.min = Some(order.clone());
+                stats.min.get_or_insert_default().clone_from(&order);
             }
             if stats.max.as_ref().is_none_or(|v| order > *v) {
-                stats.max = Some(order);
+                stats.max.get_or_insert_default().clone_from(&order);
             }
             if include_bloom {
-                let key = equality_key(kind, value)?;
-                for bit in bloom_positions(&key, bloom_bytes) {
+                // V1 equality probes use the same bound field bytes as range probes.
+                for bit in bloom_positions(&order, bloom_bytes) {
                     stats.bloom[bit / 8] |= 1 << (bit % 8);
                 }
             }
-            data.extend_from_slice(&value_bytes(kind, value)?);
+            append_value(&mut data, kind, value)?;
         }
         if encoding == 1 {
             offsets.extend_from_slice(&u32::try_from(data.len()).map_err(storage)?.to_le_bytes());
@@ -941,7 +978,7 @@ pub(crate) fn encode_column_with_bloom(
 pub(crate) fn encode_column_compressed(
     kind: &Kind,
     schema_version: u64,
-    values: &[Cell],
+    values: &[impl Borrow<Cell>],
     include_bloom: bool,
 ) -> Result<EncodedColumn> {
     let mut column = encode_column_with_bloom(kind, schema_version, values, include_bloom)?;
@@ -965,7 +1002,7 @@ pub(crate) fn encode_column_compressed(
 pub(crate) fn encode_cold_column(
     kind: &Kind,
     schema_version: u64,
-    values: &[Cell],
+    values: &[impl Borrow<Cell>],
     include_bloom: bool,
     compress: bool,
 ) -> Result<EncodedColumn> {
@@ -1896,6 +1933,29 @@ mod tests {
         );
     }
     #[test]
+    fn variable_preserves_escapes_and_terminators() {
+        for value in [
+            vec![],
+            vec![0],
+            vec![255, 0, 0, 1],
+            vec![42; 8192],
+            vec![0; 4096],
+        ] {
+            let mut expected = vec![9];
+            for &byte in &value {
+                expected.push(byte);
+                if byte == 0 {
+                    expected.push(255);
+                }
+            }
+            expected.extend_from_slice(&[0, 0]);
+            let mut actual = vec![9];
+            variable(&mut actual, &value);
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn order_and_prefix_match_sql_comparison() {
         for (kind, values) in [
             (
@@ -2452,6 +2512,36 @@ mod tests {
         assert!(!col.stats.may_be_non_null());
         assert!(!col.stats.may_intersect(None, None));
     }
+    #[test]
+    fn borrowed_column_reuses_keys_without_retaining_suffixes() {
+        let values = [
+            Cell::Text("ab\0long".into()),
+            Cell::Text("a".into()),
+            Cell::Null,
+            Cell::Text("z".into()),
+            Cell::Text("".into()),
+        ];
+        let refs = values.iter().collect::<Vec<_>>();
+        for bloom in [false, true] {
+            let col = encode_column_with_bloom(&Kind::Text, 1, &refs, bloom).unwrap();
+            assert_eq!(decode_column(&Kind::Text, 1, &col.bytes).unwrap(), values);
+            let key = |i: usize| sort_key_field(&Kind::Text, &values[i]).unwrap();
+            assert_eq!(col.stats.min, Some(key(4)));
+            assert_eq!(col.stats.max, Some(key(3)));
+            for i in [0, 1, 3, 4] {
+                assert!(col.stats.may_contain(&key(i)));
+            }
+        }
+        for (kind, value) in [
+            (Kind::Int8, Cell::Int(128)),
+            (Kind::Json, Cell::Json("[".into())),
+            (Kind::Vector(1), Cell::Vector(vec![f32::NAN])),
+            (Kind::Text, Cell::Int(0)),
+        ] {
+            assert!(encode_column_with_bloom(&kind, 1, &[&Cell::Null, &value], false).is_err());
+        }
+    }
+
     #[test]
     fn range_and_bloom_never_prune_matching_values() {
         let kind = Kind::Int;

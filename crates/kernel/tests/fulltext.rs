@@ -1138,6 +1138,7 @@ fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
         &mut s,
         "CREATE TABLE wrong_parser(id INT PRIMARY KEY, body TEXT)",
     );
+    sql(&mut s, "INSERT INTO wrong_parser VALUES (1,'invalid json')");
     assert!(
         s.execute(
             "CREATE FULLTEXT INDEX ft ON wrong_parser(body) WITH PARSER json",
@@ -1563,4 +1564,280 @@ fn fulltext_format_gate_rejects_missing_posting_table() {
             .message
             .contains("missing or unexpected fulltext posting metadata")
     );
+}
+
+#[test]
+fn fulltext_index_binding_errors_use_mo_diagnostics() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE documents (id INT PRIMARY KEY, title TEXT, content VARCHAR(128))",
+    );
+    sql(
+        &mut s,
+        "CREATE FULLTEXT INDEX pair_docs ON documents(title, content)",
+    );
+    for (statement, message) in [
+        (
+            "CREATE FULLTEXT INDEX reversed ON documents(content, title)",
+            "not supported: Fulltext index are not allowed to use the same column",
+        ),
+        (
+            "SELECT id FROM documents WHERE MATCH(content) AGAINST('term')",
+            "not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        ),
+    ] {
+        let error = s.execute(statement, &[], false).unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.message.as_str()),
+            (20105, "HY000", message)
+        );
+    }
+    sql(
+        &mut s,
+        "CREATE FULLTEXT INDEX single_content ON documents(content)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO documents VALUES (1,'title','term'),(2,'two','other')",
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM documents WHERE MATCH(content) AGAINST('term')"
+        )),
+        vec![1]
+    );
+}
+
+#[test]
+fn json_index_uses_binary_column_offsets_and_skips_sql_nulls() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE docs(id INT PRIMARY KEY, a JSON, b JSON)",
+    );
+    sql(
+        &mut s,
+        r#"INSERT INTO docs VALUES
+        (1,'"red"','"blue"'),(2,'["red"]','"blue"'),
+        (3,'{"k":"red blue"}',NULL),(4,NULL,'["red blue"]'),
+        (5,'[null,true]','"red blue"'),(6,'"red"','"green"')"#,
+    );
+    sql(
+        &mut s,
+        "CREATE FULLTEXT INDEX ft ON docs(a,b) WITH PARSER json",
+    );
+    let both =
+        "SELECT id FROM docs WHERE MATCH(a,b) AGAINST('+red +blue' IN BOOLEAN MODE) ORDER BY id";
+    let phrase = r#"SELECT id FROM docs WHERE MATCH(a,b) AGAINST('"red  blue"' IN BOOLEAN MODE) ORDER BY id"#;
+    assert_eq!(ids(sql(&mut s, both)), vec![1, 2, 5]);
+    assert_eq!(ids(sql(&mut s, phrase)), vec![1]);
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(a,b) AGAINST('red blue') ORDER BY id"
+        )),
+        vec![5]
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, r#"UPDATE docs SET b='"blue"' WHERE id=6"#);
+    sql(&mut s, "DELETE FROM docs WHERE id=1");
+    assert_eq!(ids(sql(&mut s, phrase)), vec![6]);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(ids(sql(&mut s, phrase)), vec![1]);
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(ids(sql(&mut s, both)), vec![1, 2, 5]);
+    assert_eq!(ids(sql(&mut s, phrase)), vec![1]);
+}
+
+#[test]
+fn json_text_index_validates_backfill_and_atomic_writes() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE docs(id INT PRIMARY KEY, a TEXT, b JSON)",
+    );
+    sql(
+        &mut s,
+        r#"INSERT INTO docs VALUES (1,' "red" ','"blue"'),(2,'bad',NULL),(3,'broken','true')"#,
+    );
+    let create = "CREATE FULLTEXT INDEX ft ON docs(a,b) WITH PARSER json";
+    assert!(s.execute(create, &[], false).is_err());
+    sql(&mut s, "DELETE FROM docs WHERE id=3");
+    sql(&mut s, create);
+    let phrase = r#"SELECT id FROM docs WHERE MATCH(a,b) AGAINST('"red    blue"' IN BOOLEAN MODE) ORDER BY id"#;
+    assert_eq!(ids(sql(&mut s, phrase)), vec![1]);
+    assert!(
+        s.execute("UPDATE docs SET b='true' WHERE id=2", &[], false)
+            .is_err()
+    );
+    assert!(
+        s.execute(
+            r#"INSERT INTO docs VALUES (3,'[]','[]'),(4,'broken','[]')"#,
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(
+        ids(sql(&mut s, "SELECT id FROM docs ORDER BY id")),
+        vec![1, 2]
+    );
+    sql(&mut s, "BEGIN");
+    assert!(
+        s.execute("UPDATE docs SET a='bad' WHERE id=1", &[], false)
+            .is_err()
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(ids(sql(&mut s, phrase)), vec![1]);
+    sql(
+        &mut s,
+        "CREATE TABLE inline_docs(id INT PRIMARY KEY, body VARCHAR(80), FULLTEXT(body) WITH PARSER json)",
+    );
+    assert!(
+        s.execute("INSERT INTO inline_docs VALUES (1,'{')", &[], false)
+            .is_err()
+    );
+    sql(
+        &mut s,
+        r#"INSERT INTO inline_docs VALUES (1,'{"a":"orange apple"}')"#,
+    );
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(ids(sql(&mut s, phrase)), vec![1]);
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM inline_docs WHERE MATCH(body) AGAINST('orange')"
+        )),
+        vec![1]
+    );
+}
+
+#[test]
+fn compressed_postings_track_replacements_deletes_and_restart() {
+    use mors_kernel::engine::TransactionIsolation::Snapshot;
+    let mut f = Fixture::new_column_service(Snapshot);
+    let mut s = f.session();
+    let count = "SELECT COUNT(*) FROM docs WHERE MATCH(body) AGAINST('red blue')";
+    let rows = |n| vec![vec![Cell::Int(n)]];
+    sql(
+        &mut s,
+        "CREATE TABLE docs(id INT PRIMARY KEY, body VARCHAR(100))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO docs SELECT result,'red blue red' FROM generate_series(1,12000) g",
+    );
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    assert_eq!(sql(&mut s, count).rows, rows(12000));
+    drop(s);
+    drop(f.engine.take());
+    {
+        let db = physical::open(&f.path);
+        let entries = physical::keys_in(&db, "fulltext_postings_v1");
+        assert_eq!(entries.len(), 4);
+        assert!(entries.iter().any(|k| k.contains("/w/726564/-/")));
+    }
+    f.engine = Some(Engine::open_service(&f.path, Snapshot, false).unwrap());
+    let mut s = f.session();
+    let mut other = f.session();
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE docs SET body='green' WHERE id=1");
+    assert_eq!(sql(&mut s, count).rows, rows(11999));
+    assert_eq!(sql(&mut other, count).rows, rows(12000));
+    sql(&mut s, "ROLLBACK");
+    sql(&mut s, "BEGIN");
+    sql(&mut other, "SET lock_wait_timeout=1");
+    sql(&mut s, "DELETE FROM docs WHERE id=1");
+    assert_eq!(
+        other
+            .execute("UPDATE docs SET body=NULL WHERE id=1", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut s, "COMMIT");
+    sql(&mut other, "UPDATE docs SET body=NULL WHERE id=12000");
+    sql(
+        &mut s,
+        "INSERT INTO docs VALUES(1,'green'),(12001,'red blue')",
+    );
+    sql(&mut s, "UPDATE docs SET body='red blue' WHERE id=1");
+    sql(&mut s, "UPDATE docs SET body='other' WHERE id=1");
+    assert_eq!(sql(&mut s, count).rows, rows(11999));
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('other')"
+        )),
+        vec![1]
+    );
+    drop((s, other));
+    drop(f.engine.take());
+    f.engine = Some(Engine::open_service(&f.path, Snapshot, false).unwrap());
+    let mut s = f.session();
+    assert_eq!(sql(&mut s, count).rows, rows(11999));
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT COUNT(*) FROM docs WHERE MATCH(body) AGAINST('red') AND id <= 10"
+        )
+        .rows,
+        rows(9)
+    );
+    sql(&mut s, "TRUNCATE TABLE docs");
+    sql(&mut s, "INSERT INTO docs VALUES(2,'red blue')");
+    assert_eq!(sql(&mut s, count).rows, rows(1));
+    sql(&mut s, "DROP INDEX ft ON docs");
+    assert!(s.execute(count, &[], false).is_err());
+}
+
+#[test]
+fn compressed_postings_require_complete_identical_visible_documents() {
+    use mors_kernel::engine::TransactionIsolation::Snapshot;
+    for change in [
+        "DELETE FROM docs WHERE id=45",
+        "UPDATE docs SET body='green' WHERE id=45",
+        "UPDATE docs SET body=NULL WHERE id=45",
+    ] {
+        let mut f = Fixture::new_column_service(Snapshot);
+        let mut s = f.session();
+        sql(
+            &mut s,
+            "CREATE TABLE docs(id INT PRIMARY KEY,body VARCHAR(32))",
+        );
+        sql(
+            &mut s,
+            "INSERT INTO docs SELECT result,'red' FROM generate_series(1,12000) g",
+        );
+        sql(&mut s, change);
+        sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+        assert_eq!(
+            sql(
+                &mut s,
+                "SELECT COUNT(*) FROM docs WHERE MATCH(body) AGAINST('red')"
+            )
+            .rows,
+            vec![vec![Cell::Int(11999)]]
+        );
+        drop(s);
+        drop(f.engine.take());
+        let db = physical::open(&f.path);
+        let entries = physical::keys_in(&db, "fulltext_postings_v1");
+        assert_eq!(
+            entries.iter().filter(|k| k.contains("/w/726564/")).count(),
+            11999
+        );
+        assert!(!entries.iter().any(|k| k.contains("/-/")));
+    }
 }

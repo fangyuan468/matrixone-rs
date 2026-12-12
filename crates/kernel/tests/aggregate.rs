@@ -897,7 +897,14 @@ fn grouping_float_zero_and_transaction_restart_visibility() {
 
 #[test]
 fn aggregation_obeys_table_and_view_authorization_and_revocation() {
-    let fixture = Fixture::new();
+    verify_aggregate_permissions(Fixture::new(), false);
+    verify_aggregate_permissions(
+        Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot),
+        true,
+    );
+}
+
+fn verify_aggregate_permissions(fixture: Fixture, column: bool) {
     let engine = fixture.engine.as_ref().unwrap();
     let mut admin = fixture.session();
     for statement in [
@@ -925,7 +932,14 @@ fn aggregation_obeys_table_and_view_authorization_and_revocation() {
             .execute("SELECT count(*) FROM d.t", &[], true)
             .is_err()
     );
+    let analyze = "EXPLAIN ANALYZE SELECT count(*) FROM d.t";
+    for prepare in [false, true] {
+        assert!(actor.execute(analyze, &[], prepare).is_err());
+    }
     sql(&mut admin, "GRANT SELECT ON TABLE d.t TO reader");
+    if column {
+        sql(&mut actor, analyze);
+    }
     assert_eq!(
         sql(&mut actor, "SELECT count(*) FROM d.t").rows,
         vec![vec![Cell::Int(2)]]
@@ -947,6 +961,7 @@ fn aggregation_obeys_table_and_view_authorization_and_revocation() {
             .is_err()
     );
     sql(&mut admin, "REVOKE SELECT ON TABLE d.t FROM reader");
+    assert!(actor.execute(analyze, &[], false).is_err());
     assert!(
         actor
             .execute("SELECT count(*) FROM d.t", &[], false)
@@ -1093,4 +1108,108 @@ fn aggregation_rejects_state_budget_and_remains_usable() {
         sql(&mut session, "SELECT count(*) FROM t").rows,
         vec![vec![Cell::Int(70)]]
     );
+}
+
+#[test]
+fn analyze_count_binds_and_runs_the_column_scan() {
+    let fixture = Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot);
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE measures(a INT, b INT, v INT, k INT NOT NULL, PRIMARY KEY(a,b))",
+    );
+    let analyze = "EXPLAIN ANALYZE SELECT COUNT(*) FROM measures";
+    let prepared = s.execute(analyze, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    assert_eq!(prepared.columns[0].name, "TP QUERY PLAN");
+    assert_eq!(
+        sql(&mut s, "SELECT count(a), count(v) FROM measures").rows,
+        vec![vec![Cell::Int(0); 2]]
+    );
+    for (arg, expected) in [
+        ("*", "starcount(1)"),
+        ("a", "starcount(m.a)"),
+        ("m.b", "starcount(m.b)"),
+        ("k", "starcount(m.k)"),
+        ("v", "count(m.v)"),
+    ] {
+        let reply = sql(
+            &mut s,
+            &format!("EXPLAIN ANALYZE SELECT COUNT({arg}) AS n FROM measures AS m"),
+        );
+        let lines = reply
+            .rows
+            .iter()
+            .map(|r| match &r[0] {
+                Cell::Text(t) => t.as_str(),
+                _ => panic!(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            lines.contains("Table Scan on")
+                && lines.contains(&format!("Aggregate Functions: {expected}")),
+            "{lines}"
+        );
+        assert!(lines.contains("output rows=1") && lines.contains("time="));
+    }
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "INSERT INTO measures VALUES(1,1,NULL,3),(1,2,4,5)");
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT count(*),count(a),count(b),count(v) FROM measures"
+        )
+        .rows,
+        vec![vec![Cell::Int(2), Cell::Int(2), Cell::Int(2), Cell::Int(1)]]
+    );
+    sql(&mut s, analyze);
+    let filtered = sql(&mut s, &format!("{analyze} WHERE a=1"));
+    assert!(
+        filtered
+            .rows
+            .iter()
+            .any(|row| matches!(&row[0],Cell::Text(t) if t.contains("Filter Cond: a = 1")))
+    );
+    let faulty = "SELECT COUNT(*) FROM measures WHERE BIN('bad')='0'";
+    let analysis = format!("EXPLAIN ANALYZE {faulty}");
+    assert!(s.execute(&analysis, &[], true).unwrap().rows.is_empty());
+    let expected = s.execute(faulty, &[], false).unwrap_err();
+    let actual = s.execute(&analysis, &[], false).unwrap_err();
+    assert_eq!(
+        (actual.code, actual.message),
+        (expected.code, expected.message)
+    );
+    sql(&mut s, "ROLLBACK");
+    for invalid in [
+        "count(x)",
+        "count(DISTINCT a)",
+        "count(a+1)",
+        "sum(a)",
+        "a",
+        "count(*)+1",
+    ] {
+        for prepare in [true, false] {
+            assert!(
+                s.execute(
+                    &format!("EXPLAIN ANALYZE SELECT {invalid} FROM measures"),
+                    &[],
+                    prepare
+                )
+                .is_err(),
+                "{invalid}"
+            );
+        }
+    }
+    for suffix in [
+        " WHERE missing=1",
+        " GROUP BY v",
+        " JOIN measures b ON measures.a=b.a",
+        " LIMIT 0",
+    ] {
+        assert!(
+            s.execute(&format!("{analyze}{suffix}"), &[], false)
+                .is_err()
+        );
+    }
 }

@@ -69,7 +69,7 @@ pub(crate) fn name_eq(left: &str, right: &str) -> bool {
 // cases use these two collations with that same behavior; other declarations
 // stay explicit errors until their semantics are implemented.
 fn validate_charset_name(name: &str) -> Result<()> {
-    if name.eq_ignore_ascii_case("utf8mb4") {
+    if name.eq_ignore_ascii_case("utf8mb4") || name.eq_ignore_ascii_case("utf8") {
         Ok(())
     } else {
         Err(Error::unsupported(format!(
@@ -338,7 +338,11 @@ pub(crate) fn schema(
     if let Some(name) = &create.default_charset {
         validate_charset_name(name)?;
     }
-    if let Some(name) = &create.collation {
+    // MO accepts the legacy binary declaration on tables without changing
+    // text encoding or comparison. Expression COLLATE binds independently.
+    if let Some(name) = &create.collation
+        && !name.eq_ignore_ascii_case("utf8_bin")
+    {
         validate_collation_name(name)?;
     }
     if (create.columns.is_empty()
@@ -509,6 +513,7 @@ pub(crate) fn schema(
             }
         }
         let mut field = Field {
+            origin_name: (name != column.name.value).then(|| column.name.value.clone()),
             name,
             kind,
             nullable,
@@ -732,7 +737,9 @@ pub(crate) fn ctas_schema(mut schema: Schema) -> Result<Schema> {
     }
     let mut names = HashSet::new();
     for field in &mut schema.fields {
-        field.name = ident(&field.name)?;
+        let name = ident(&field.name)?;
+        field.origin_name = (name != field.name).then(|| field.name.clone());
+        field.name = name;
         if !names.insert(field.name.clone()) {
             return Err(Error::new(1060, "42S21", "duplicate column"));
         }
@@ -799,20 +806,27 @@ pub(crate) fn validate_primary(fields: &[Field], primary: &[usize]) -> Result<()
     Ok(())
 }
 
-pub(crate) fn duplicate_fulltext(indexes: &[Index], candidate: &Index) -> bool {
+pub(crate) fn check_fulltext_columns(indexes: &[Index], candidate: &Index) -> Result<()> {
     if !candidate.is_fulltext() {
-        return false;
+        return Ok(());
     }
     let mut columns = candidate.columns.clone();
     columns.sort_unstable();
-    indexes.iter().any(|existing| {
+    if indexes.iter().any(|existing| {
         if !existing.is_fulltext() || existing.columns.len() != columns.len() {
             return false;
         }
         let mut existing_columns = existing.columns.clone();
         existing_columns.sort_unstable();
         existing_columns == columns
-    })
+    }) {
+        return Err(Error::new(
+            20105,
+            "HY000",
+            "not supported: Fulltext index are not allowed to use the same column",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn duplicate_ivfflat(indexes: &[Index], candidate: &Index) -> bool {
@@ -869,11 +883,6 @@ pub(crate) fn index_definitions(
         }
         let fulltext = options.algorithm == "fulltext";
         let ivfflat = options.algorithm == "ivfflat";
-        if fulltext && options.parser == "json" && columns.len() != 1 {
-            return Err(Error::unsupported(
-                "FULLTEXT json parser currently requires one JSON column",
-            ));
-        }
         if ivfflat && !options.prefix_lengths.is_empty() {
             return Err(Error::unsupported(
                 "IVFFLAT index prefixes are not implemented",
@@ -921,16 +930,14 @@ pub(crate) fn index_definitions(
                 ));
             }
             if fulltext {
-                let supported = if options.parser == "json_value" {
+                let supported = if matches!(options.parser.as_str(), "json" | "json_value") {
                     fields[index].kind == Kind::Json || fields[index].kind.is_text()
-                } else if options.parser == "json" {
-                    fields[index].kind == Kind::Json
                 } else {
                     fields[index].kind.is_text()
                 };
                 if !supported {
                     return Err(Error::unsupported(
-                        "fulltext index supports text with default/ngram, one JSON column with json, or JSON/text columns with json_value",
+                        "fulltext index supports text with default/ngram or JSON/text columns with json/json_value",
                     ));
                 }
             } else if ivfflat {
@@ -971,13 +978,20 @@ pub(crate) fn index_definitions(
             }
             names.insert(chosen.clone());
         }
-        let candidate = Index {
+        let mut candidate = Index {
             id: None,
             name: chosen,
             columns: indices,
             prefix_lengths: options.prefix_lengths,
             unique,
-            algorithm: options.algorithm,
+            algorithm: match options.algorithm.as_str() {
+                "" => IndexAlgorithm::Default,
+                "btree" if unique => IndexAlgorithm::Default,
+                "btree" => IndexAlgorithm::Btree,
+                "ivfflat" => IndexAlgorithm::Ivfflat,
+                "fulltext" => IndexAlgorithm::Fulltext,
+                _ => return Err(Error::unsupported("unsupported index algorithm")),
+            },
             comment: options.comment,
             parser: options.parser,
             generated: generated && fulltext,
@@ -985,11 +999,27 @@ pub(crate) fn index_definitions(
             op_type: options.op_type,
             ivfflat_catalog_ids: None,
         };
-        if duplicate_fulltext(&indexes, &candidate) {
-            return Err(Error::unsupported(
-                "Fulltext index are not allowed to use the same column",
-            ));
+        if candidate.is_regular() && candidate.matches_primary(fields, primary) {
+            candidate.algorithm = IndexAlgorithm::Primary {};
+        } else if candidate.is_regular()
+            && unique
+            && candidate.columns.iter().any(|&i| fields[i].nullable)
+        {
+            candidate.algorithm = IndexAlgorithm::NonNull {};
         }
+        if matches!(
+            candidate.algorithm,
+            IndexAlgorithm::Default | IndexAlgorithm::NonNull {}
+        ) && let [column] = candidate.columns.as_slice()
+            && fields[*column].kind.is_integer()
+            && candidate.prefix_lengths.is_empty()
+        {
+            candidate.algorithm = IndexAlgorithm::Packed {
+                sparse: candidate.skips_nulls(),
+                compact: true,
+            };
+        }
+        check_fulltext_columns(&indexes, &candidate)?;
         if duplicate_ivfflat(&indexes, &candidate) {
             return Err(Error::unsupported(
                 "Multiple IVFFLAT indexes are not allowed to use the same column",

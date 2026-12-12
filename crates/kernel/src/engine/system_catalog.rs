@@ -119,7 +119,7 @@ pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(Stri
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
             let mut names = vec![("sys".to_owned(), false)];
-            let mut bytes = 3;
+            let mut bytes = "sys".len() + "system account".len();
             if version >= 8 {
                 append_names(
                     &$tx.open_table(accounts::ACCOUNTS).map_err(storage)?,
@@ -145,7 +145,7 @@ pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(Stri
                                 Cell::Text(name),
                                 Cell::Text("open".into()),
                                 Cell::Null,
-                                Cell::Null,
+                                Cell::Text("system account".into()),
                             ],
                         ));
                     }
@@ -156,6 +156,12 @@ pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(Stri
                         .map_err(storage)?
                         .ok_or_else(|| storage("missing persistent account identity"))?;
                     let account = accounts::decode_account(value.value())?;
+                    bytes = bytes.saturating_add(account.comment.len());
+                    if bytes > MAX_SCAN {
+                        return Err(Error::resource(
+                            "identity catalog scan exceeds local-alpha budget",
+                        ));
+                    }
                     let id = i64::from(i32::try_from(account.tenant).map_err(|_| {
                         Error::unsupported("account ID cannot be represented in the catalog")
                     })?);
@@ -170,7 +176,7 @@ pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(Stri
                             Cell::Text(name),
                             Cell::Text("open".into()),
                             created_time,
-                            Cell::Null,
+                            Cell::Text(account.comment),
                         ],
                     ))
                 })

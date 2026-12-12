@@ -2467,12 +2467,12 @@ fn lz4_object_publish_version_gate_and_old_engine_reject() {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", NAMED_SNAPSHOT_FORMAT_VERSION + 1)
+            .insert("version", HIDDEN_KEY_FORMAT_VERSION + 1)
             .unwrap();
         tx.commit().unwrap();
     }
     let future_error = match crate::engine::Engine::open_column_candidate(&root.0) {
-        Ok(_) => panic!("candidate reader opened unsupported future format 88"),
+        Ok(_) => panic!("candidate reader opened unsupported future format"),
         Err(error) => error,
     };
     assert!(future_error.message.contains("unsupported storage format"));

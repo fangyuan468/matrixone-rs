@@ -322,6 +322,14 @@ fn cte_declaration_authorization_is_scoped_to_the_tenant() {
     };
     let mut reader_a = reader("cte_a");
     let mut reader_b = reader("cte_b");
+    for op in ["EXCEPT", "INTERSECT ALL"] {
+        let q = format!("SELECT 0 {op} SELECT id FROM default.t");
+        assert!(reader_b.execute(&q, &[], false).is_err());
+        assert!(reader_a.execute(&q, &[], false).is_ok());
+    }
+    let branch = "SELECT 0 UNION ALL (WITH c AS (SELECT id FROM default.t) SELECT 1)";
+    assert!(reader_b.execute(branch, &[], false).is_err());
+    assert_eq!(sql(&mut reader_a, branch).rows.len(), 2);
     let query = "WITH c AS (SELECT id FROM default.t) SELECT 1";
     assert_eq!(sql(&mut reader_a, query).rows, vec![vec![Cell::Int(1)]]);
     assert!(reader_b.execute(query, &[], false).is_err());
@@ -330,4 +338,328 @@ fn cte_declaration_authorization_is_scoped_to_the_tenant() {
     sql(&mut a, "REVOKE SELECT ON TABLE default.t FROM reader");
     assert!(reader_a.execute(query, &[], false).is_err());
     assert_eq!(sql(&mut reader_b, query).rows, vec![vec![Cell::Int(1)]]);
+}
+
+#[test]
+fn parenthesized_query_clauses_and_independent_union_scopes() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE nums(a INT, b INT)");
+    sql(&mut s, "INSERT INTO nums VALUES(7,1),(5,3),(6,2)");
+    assert_eq!(
+        sql(
+            &mut s,
+            "(((SELECT a FROM nums) ORDER BY b DESC)) LIMIT 2 OFFSET 1"
+        )
+        .rows,
+        vec![vec![Cell::Int(6)], vec![Cell::Int(7)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "(SELECT a FROM nums UNION SELECT b FROM nums) ORDER BY a LIMIT 2"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    let error = s
+        .execute(
+            "(SELECT a FROM nums UNION SELECT b FROM nums) ORDER BY b",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.state, error.message.as_str()),
+        (20301, "HY000", "invalid input: column b does not exist")
+    );
+    for clause in ["ORDER BY a", "LIMIT 1"] {
+        let err = s
+            .execute(
+                &format!("(((SELECT a FROM nums {clause}))) {clause}"),
+                &[],
+                false,
+            )
+            .unwrap_err();
+        assert_eq!((err.code, err.state), (1149, "HY000"));
+        assert!(err.message.contains("multiple"));
+    }
+    let q = "(WITH part AS (SELECT a FROM nums WHERE b=?) SELECT * FROM part) UNION ALL (WITH part AS (SELECT b FROM nums WHERE a=?) SELECT * FROM part)";
+    assert_eq!(s.execute(q, &[], true).unwrap().parameters, 2);
+    assert_eq!(
+        s.execute(q, &[Cell::Int(3), Cell::Int(7)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(5)], vec![Cell::Int(1)]]
+    );
+    for bad in [
+        "(WITH p AS (SELECT * FROM missing) SELECT 1) UNION ALL SELECT 2",
+        "(WITH p AS (SELECT 1) SELECT * FROM p) UNION ALL SELECT * FROM p",
+        "(WITH p AS (SELECT ? AS a) SELECT a FROM p UNION ALL SELECT a FROM p) UNION SELECT 1",
+        "(SELECT 1 FOR UPDATE) LIMIT 1",
+        "(SELECT a FROM nums LIMIT ?) ORDER BY b+?",
+        "(WITH p AS (SELECT ? AS a) SELECT a FROM p,p p2) UNION SELECT 1",
+    ] {
+        assert!(s.execute(bad, &[], true).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn set_operations_use_aligned_keys_nulls_and_multiplicities() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for q in [
+        "CREATE TABLE lhs (x INT, y VARCHAR(8))",
+        "CREATE TABLE rhs (x BIGINT, y VARCHAR(12))",
+        "INSERT INTO lhs VALUES (1,'a'),(1,'a'),(1,'a'),(2,NULL),(2,NULL),(NULL,'b'),(NULL,'b'),(3,'b')",
+        "INSERT INTO rhs VALUES (1,'a'),(1,'a'),(1,'b'),(NULL,'b'),(3,NULL)",
+    ] {
+        sql(&mut s, q);
+    }
+    let one = vec![Cell::Int(1), Cell::Text("a".into())];
+    let null = vec![Cell::Null, Cell::Text("b".into())];
+    assert_eq!(
+        sql(
+            &mut s,
+            "(SELECT x FROM lhs) MINUS (SELECT x FROM rhs) ORDER BY x"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    for op in ["EXCEPT", "MINUS DISTINCT"] {
+        let q = format!("SELECT x,y FROM lhs {op} SELECT x,y FROM rhs ORDER BY x");
+        assert_eq!(
+            sql(&mut s, &q).rows,
+            vec![
+                vec![Cell::Int(2), Cell::Null],
+                vec![Cell::Int(3), Cell::Text("b".into())]
+            ]
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT x,y FROM lhs INTERSECT SELECT x,y FROM rhs ORDER BY x NULLS LAST"
+        )
+        .rows,
+        vec![one.clone(), null.clone()]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT x,y FROM lhs INTERSECT ALL SELECT x,y FROM rhs ORDER BY x NULLS LAST"
+        )
+        .rows,
+        vec![one.clone(), one, null]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT 1 UNION SELECT 2 INTERSECT SELECT 3").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT 1 INTERSECT SELECT '1'").rows,
+        vec![vec![Cell::Text("1".into())]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT 1 AS `minus` EXCEPT SELECT 2").columns[0].name,
+        "minus"
+    );
+    let prepared = "(WITH c AS (SELECT x FROM lhs WHERE x>?) SELECT x FROM c) EXCEPT SELECT x FROM rhs ORDER BY x LIMIT ?";
+    assert!(s.execute(prepared, &[], true).is_ok());
+    assert_eq!(
+        s.execute(prepared, &[Cell::Int(0), Cell::Int(1)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    for q in [
+        "SELECT 1 EXCEPT ALL SELECT 1",
+        "SELECT 1 MINUS ALL SELECT 1",
+        "SELECT 1 INTERSECT SELECT 1,2",
+        "SELECT 1 EXCEPT SELECT * FROM missing",
+    ] {
+        assert!(s.execute(q, &[], false).is_err(), "{q}");
+    }
+}
+
+#[test]
+fn calendar_and_approximate_sets_cast_before_key_comparison() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for q in [
+        "SET time_zone='+08:00'",
+        "CREATE TABLE calendar_values(d DATE, dt DATETIME(6), ts TIMESTAMP(6), f FLOAT, n DECIMAL(8,2))",
+        "INSERT INTO calendar_values VALUES ('2024-02-29','2024-02-29 00:00:00.999999','2024-02-29 00:00:00.999999',1.1,1.1),(NULL,NULL,NULL,2,2)",
+    ] {
+        sql(&mut s, q);
+    }
+    assert!(
+        sql(
+            &mut s,
+            "SELECT d FROM calendar_values MINUS (SELECT dt FROM calendar_values)"
+        )
+        .rows
+        .is_empty()
+    );
+    assert!(
+        sql(
+            &mut s,
+            "SELECT ts FROM calendar_values EXCEPT SELECT dt FROM calendar_values"
+        )
+        .rows
+        .is_empty()
+    );
+    assert_eq!(sql(&mut s,"SELECT d FROM calendar_values WHERE d IS NOT NULL UNION ALL SELECT ts FROM calendar_values LIMIT 1").rows,vec![vec![Cell::Timestamp("2024-02-29 00:00:00.000000".into())]]);
+    sql(&mut s, "SET time_zone='UTC'");
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT ts FROM calendar_values EXCEPT SELECT dt FROM calendar_values"
+        )
+        .rows,
+        vec![vec![Cell::DateTime("2024-02-28 16:00:00.000000".into())]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT n FROM calendar_values EXCEPT SELECT f FROM calendar_values"
+        )
+        .rows,
+        vec![vec![Cell::Float(1.1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT f FROM calendar_values EXCEPT SELECT n FROM calendar_values"
+        )
+        .rows,
+        vec![vec![Cell::Float(f64::from(1.1f32))]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT n FROM calendar_values INTERSECT SELECT f FROM calendar_values"
+        )
+        .rows,
+        vec![vec![Cell::Float(2.0)]]
+    );
+}
+
+#[test]
+fn duplicate_set_headings_preserve_positions_for_distinct_and_ordering() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    let text = |v: &str| Cell::Text(v.into());
+    let r = sql(
+        &mut s,
+        "SELECT 2 AS x,'a' AS x UNION SELECT 2,'b' UNION SELECT 1,'c' ORDER BY 2 DESC",
+    );
+    assert_eq!(
+        r.rows,
+        vec![
+            vec![Cell::Int(1), text("c")],
+            vec![Cell::Int(2), text("b")],
+            vec![Cell::Int(2), text("a")]
+        ]
+    );
+    assert_eq!(r.columns[0].name, r.columns[1].name);
+    sql(&mut s, "CREATE TABLE pairs(n INT, group_id INT)");
+    sql(&mut s, "INSERT INTO pairs VALUES (5,1),(5,2),(6,1),(9,2)");
+    let left = "SELECT a.n,b.n FROM pairs a LEFT JOIN pairs b ON a.n=b.n AND b.group_id=2 WHERE a.group_id=1";
+    let right = "SELECT a.n,b.n FROM pairs b LEFT JOIN pairs a ON a.n=b.n AND a.group_id=1 WHERE b.group_id=2";
+    for (query, row) in [
+        (
+            format!("{left} EXCEPT {right}"),
+            vec![Cell::Int(6), Cell::Null],
+        ),
+        (
+            format!("{right} MINUS {left}"),
+            vec![Cell::Null, Cell::Int(9)],
+        ),
+        (
+            format!("{right} INTERSECT {left}"),
+            vec![Cell::Int(5), Cell::Int(5)],
+        ),
+    ] {
+        assert_eq!(sql(&mut s, &query).rows, vec![row]);
+    }
+}
+
+#[test]
+fn set_alignment_converts_numeric_keys_before_boolean_distinct() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE flags(n TINYINT, b BOOL)");
+    sql(
+        &mut s,
+        "INSERT INTO flags VALUES (-4,true),(2,false),(0,true),(NULL,NULL)",
+    );
+    for q in [
+        "SELECT n AS v FROM flags UNION SELECT b FROM flags ORDER BY v NULLS LAST",
+        "SELECT b AS v FROM flags UNION SELECT n FROM flags ORDER BY v NULLS LAST",
+    ] {
+        assert_eq!(
+            sql(&mut s, q).rows,
+            vec![vec![Cell::Int(0)], vec![Cell::Int(1)], vec![Cell::Null]]
+        );
+    }
+}
+
+#[test]
+fn set_alignment_keeps_decimal_literal_digits_across_nested_branches() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    let query = "SELECT a FROM (SELECT 1.00000000000000001 AS a UNION SELECT 1.00000000000000002 UNION SELECT -2.75) d ORDER BY a";
+    assert!(s.execute(query, &[], true).is_ok());
+    assert_eq!(
+        sql(&mut s, query).rows,
+        vec![
+            vec![Cell::Decimal("-2.75000000000000000".into())],
+            vec![Cell::Decimal("1.00000000000000001".into())],
+            vec![Cell::Decimal("1.00000000000000002".into())]
+        ]
+    );
+    let error = s
+        .execute(
+            "SELECT CAST(a AS DECIMAL(3,2)) FROM (SELECT 12.3456 AS a UNION SELECT 1.20) d",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        (
+            20301,
+            "invalid input: 12.3456 beyond the range, can't be converted to Decimal64(3,2)."
+        )
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT 1.25 UNION ALL SELECT 4e0 UNION ALL SELECT 2.5"
+        )
+        .rows,
+        vec![
+            vec![Cell::Float(1.25)],
+            vec![Cell::Float(4.)],
+            vec![Cell::Float(2.5)]
+        ]
+    );
+}
+
+#[test]
+fn set_alignment_unary_minus_binds_character_operands_as_signed_integers() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    assert_eq!(
+        sql(&mut s, "SELECT -' 234 ', -CONCAT('3','71'), -NULL").rows,
+        vec![vec![Cell::Int(-234), Cell::Int(-371), Cell::Null]]
+    );
+    for (q, code) in [
+        ("SELECT -'3x'", 20203),
+        ("SELECT -'3.14'", 20203),
+        ("SELECT -'9223372036854775808'", 1690),
+    ] {
+        assert_eq!(s.execute(q, &[], false).unwrap_err().code, code);
+    }
 }

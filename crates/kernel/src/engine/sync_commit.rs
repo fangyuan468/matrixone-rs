@@ -458,7 +458,7 @@ pub(super) fn execute(
         };
         let rows = if prepare { vec![] } else { vec![vec![value]] };
         Ok(Reply {
-            columns: vec![Column::new(label, &Kind::Text)],
+            columns: vec![Column::new(label, &Kind::Varchar(65535))],
             rows,
             parameters,
             ..Default::default()

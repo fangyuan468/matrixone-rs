@@ -213,6 +213,8 @@ pub(crate) struct FloatDisplay {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Field {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_name: Option<String>,
     pub kind: Kind,
     pub nullable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,6 +283,45 @@ pub(crate) struct IndexOptions {
     pub prefix_lengths: Vec<Option<u32>>,
 }
 
+// Struct variants cannot be decoded by readers expecting a string.
+// Keep the original JSON representation of legacy physical indexes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum IndexAlgorithm {
+    #[default]
+    #[serde(rename = "")]
+    Default,
+    Btree,
+    Fulltext,
+    Ivfflat,
+    Primary {},
+    NonNull {},
+    Packed {
+        sparse: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        compact: bool,
+    },
+    FulltextRun {
+        first: i64,
+        last: i64,
+    },
+}
+
+impl IndexAlgorithm {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+
+    pub(crate) fn sql_name(self) -> &'static str {
+        match self {
+            Self::Default | Self::Primary {} | Self::NonNull {} | Self::Packed { .. } => "",
+            Self::Btree => "btree",
+            Self::Fulltext | Self::FulltextRun { .. } => "fulltext",
+            Self::Ivfflat => "ivfflat",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Index {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,8 +331,8 @@ pub(crate) struct Index {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefix_lengths: Vec<Option<u32>>,
     pub unique: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub algorithm: String,
+    #[serde(default, skip_serializing_if = "IndexAlgorithm::is_default")]
+    pub algorithm: IndexAlgorithm,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -312,15 +353,76 @@ fn is_zero_u32(value: &u32) -> bool {
 
 impl Index {
     pub(crate) fn is_fulltext(&self) -> bool {
-        self.algorithm == "fulltext"
+        matches!(
+            self.algorithm,
+            IndexAlgorithm::Fulltext | IndexAlgorithm::FulltextRun { .. }
+        )
     }
 
     pub(crate) fn is_ivfflat(&self) -> bool {
-        self.algorithm == "ivfflat"
+        self.algorithm == IndexAlgorithm::Ivfflat
     }
 
     pub(crate) fn is_regular(&self) -> bool {
         !self.is_fulltext() && !self.is_ivfflat()
+    }
+
+    pub(crate) fn shares_primary(&self) -> bool {
+        matches!(self.algorithm, IndexAlgorithm::Primary {})
+    }
+
+    pub(crate) fn skips_nulls(&self) -> bool {
+        matches!(
+            self.algorithm,
+            IndexAlgorithm::NonNull {} | IndexAlgorithm::Packed { sparse: true, .. }
+        )
+    }
+
+    pub(crate) fn valid_key_storage(&self, schema: &Schema) -> bool {
+        match self.algorithm {
+            IndexAlgorithm::FulltextRun { first, last } => {
+                first <= last
+                    && first.abs_diff(last) < i64::MAX as u64
+                    && matches!(self.parser.as_str(), "" | "default")
+                    && self.columns.len() == 1
+                    && schema.primary.len() == 1
+                    && schema
+                        .fields
+                        .get(schema.primary[0])
+                        .is_some_and(|f| matches!(f.kind, Kind::Int | Kind::Int32))
+            }
+            IndexAlgorithm::Primary {} => self.matches_primary(&schema.fields, &schema.primary),
+            IndexAlgorithm::Packed { sparse, .. } => {
+                (!sparse || self.unique)
+                    && self.columns.len() == 1
+                    && self.columns[0] < schema.fields.len()
+                    && self.prefix_lengths.is_empty()
+            }
+            IndexAlgorithm::NonNull {} => {
+                self.unique
+                    && !self.columns.is_empty()
+                    && self.columns.iter().all(|&i| i < schema.fields.len())
+            }
+            _ => true,
+        }
+    }
+
+    pub(crate) fn has_secondary_entries(&self) -> bool {
+        self.is_regular() && !self.shares_primary()
+    }
+
+    pub(crate) fn matches_primary(&self, fields: &[Field], primary: &[usize]) -> bool {
+        self.unique
+            && !primary.is_empty()
+            && self.columns == primary
+            && self.prefix_lengths.is_empty()
+            && primary.iter().all(|&i| {
+                fields.get(i).is_some_and(|f| {
+                    !f.nullable
+                        && (f.kind.is_integer()
+                            || matches!(f.kind, Kind::Varchar(_) | Kind::Char(_)))
+                })
+            })
     }
 
     pub(crate) fn ivfflat_params(&self) -> String {
@@ -336,6 +438,12 @@ impl Index {
 }
 
 impl Schema {
+    pub(crate) fn secondary_indexes(&self) -> impl Iterator<Item = &Index> {
+        self.indexes
+            .iter()
+            .filter(|index| index.has_secondary_entries())
+    }
+
     pub(crate) fn single_primary(&self) -> Option<usize> {
         match self.primary.as_slice() {
             [column] => Some(*column),

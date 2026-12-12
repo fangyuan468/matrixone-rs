@@ -1,6 +1,7 @@
 //! V2 database, account and cluster replacement under one SQL writer.
 
 use super::*;
+use crate::publication_storage as pubs;
 
 struct DatabasePlan<'a> {
     tenant: u64,
@@ -96,6 +97,10 @@ pub(super) fn execute(
         ));
     }
     let mut targets = Vec::new();
+    let mut recreate = Vec::new();
+    let mut retire = Vec::new();
+    let mut replace_admin = Vec::new();
+    let mut accounts = Vec::new();
     let single_database = matches!(command, Command::RestoreDatabase { .. });
     match command {
         Command::RestoreDatabase {
@@ -128,38 +133,45 @@ pub(super) fn execute(
                 .iter()
                 .find(|d| d.tenant == context.tenant && d.name == *database)
                 .ok_or_else(|| Error::new(1049, "42000", format!("unknown database {database}")))?;
-            targets.push((context.tenant, context.tenant, Some(db)));
+            targets.push((context.tenant, context.tenant, Some(db), None));
         }
         Command::RestoreAccount {
             account,
             to_account,
             ..
         } => {
-            if saved.header.scope != v2::Scope::Account {
+            let cluster = saved.header.scope == v2::Scope::Cluster;
+            if !(saved.header.scope == v2::Scope::Account
+                || cluster && access.account_restore.is_some())
+            {
                 return Err(Error::unsupported(
-                    "V2 account restore requires account snapshot",
+                    "V2 account restore requires an accessible account or cluster snapshot",
                 ));
             }
             let source = saved
                 .accounts
                 .iter()
-                .find(|a| a.tenant == saved.header.owner && a.name == *account)
+                .find(|a| (cluster || a.tenant == saved.header.owner) && a.name == *account)
                 .ok_or_else(|| Error::unsupported("V2 snapshot account identity changed"))?;
-            if (access.account_tenant)(source_view, account)? != Some(source.tenant) {
-                return Err(Error::unsupported("V2 source account identity changed"));
-            }
-            if context.tenant != 0 && (context.tenant != source.tenant || to_account.is_some()) {
+            if context.tenant != 0
+                && (context.tenant != source.tenant
+                    || to_account.is_some()
+                    || (access.account_tenant)(source_view, account)? != Some(context.tenant))
+            {
                 return Err(Error::unsupported("V2 cross-account restore requires sys"));
             }
-            let target_name = to_account.as_deref().unwrap_or(account);
-            let target = (access.account_tenant)(source_view, target_name)?
-                .ok_or_else(|| Error::unsupported("V2 target account does not exist"))?;
-            if target == 0 && source.tenant != 0 {
-                return Err(Error::unsupported(
-                    "V2 non-sys snapshot cannot overwrite sys",
-                ));
+            if let Some(name) = to_account {
+                let target = (access.account_tenant)(source_view, name)?
+                    .ok_or_else(|| Error::unsupported("V2 target account does not exist"))?;
+                if target == 0 && source.tenant != 0 {
+                    return Err(Error::unsupported(
+                        "V2 non-sys snapshot cannot overwrite sys",
+                    ));
+                }
+                targets.push((target, source.tenant, None, None));
+            } else {
+                accounts.push(source);
             }
-            targets.push((target, source.tenant, None));
         }
         Command::RestoreCluster { .. } => {
             if context.tenant != 0 || saved.header.scope != v2::Scope::Cluster {
@@ -167,31 +179,157 @@ pub(super) fn execute(
                     "V2 cluster restore requires sys and cluster snapshot",
                 ));
             }
-            let current = source_tenants(tx, Scope::Cluster, 0)?
-                .into_iter()
-                .collect::<BTreeSet<_>>();
-            let original = saved
+            let historical = saved
                 .accounts
                 .iter()
-                .map(|a| a.tenant)
+                .map(|a| a.name.as_str())
                 .collect::<BTreeSet<_>>();
-            if current != original {
-                return Err(Error::unsupported("V2 cluster account topology changed"));
-            }
-            for account in &saved.accounts {
-                if (access.account_name)(source_view, account.tenant)? != account.name {
-                    return Err(Error::unsupported("V2 cluster account identity changed"));
+            for id in source_tenants(tx, Scope::Cluster, 0)? {
+                check_cancel(cancel)?;
+                let name = (access.account_name)(source_view, id)?;
+                if historical.contains(name.as_str()) {
+                    continue;
                 }
-                targets.push((account.tenant, account.tenant, None));
+                let view = View::Write(tx, id, None);
+                if id == 0
+                    || access
+                        .account_restore
+                        .is_none_or(|guard| guard.active.contains_key(&id))
+                    || (access.account_recovery)(tx, id, &name)?.is_none()
+                    || !restorable_databases(&view)?.is_empty()
+                    || !view.tables("default")?.is_empty()
+                {
+                    return Err(Error::unsupported(
+                        "V2 cluster account topology changed with protected target",
+                    ));
+                }
+                retire.push((name, id));
             }
+            accounts.extend(&saved.accounts);
         }
         _ => return Err(storage("invalid V2 scope restore")),
     }
 
+    let mut last_planned = 0;
+    for source in accounts {
+        check_cancel(cancel)?;
+        let live = (access.account_tenant)(source_view, &source.name)?;
+        if live == Some(source.tenant) {
+            targets.push((source.tenant, source.tenant, None, None));
+            continue;
+        }
+        if access.account_restore.is_none()
+            || source.tenant == 0
+            || live == Some(0)
+            || source.recovery.is_none()
+            || saved
+                .tables
+                .iter()
+                .any(|t| t.tenant == source.tenant && t.database == "default")
+        {
+            return Err(Error::unsupported(
+                "V2 snapshot cannot recreate this account",
+            ));
+        }
+        if let Some(id) = live {
+            targets.push((id, source.tenant, None, Some(source)));
+        } else {
+            last_planned = (access.next_account_id)(tx, last_planned)?;
+            recreate.push((source, last_planned));
+            targets.push((last_planned, source.tenant, None, None));
+        }
+    }
+
+    // MatrixOne dropDb detaches the publications of a replaced database.
+    // Only a complete cluster restore also replays its frozen publications.
+    // Perform both changes under the same writer as the catalog replacement.
+    let cluster = matches!(command, Command::RestoreCluster { .. });
+    let mut published: BTreeMap<u64, Vec<pubs::Publication>> = BTreeMap::new();
+    if tx.column_candidate() && source_view.format_version()? >= pubs::VERSION {
+        for record in
+            pubs::scan_publications(&tx.open_table(pubs::PUBLICATIONS).map_err(storage)?, None)?
+        {
+            check_cancel(cancel)?;
+            published.entry(record.tenant).or_default().push(record);
+        }
+    }
+    let mut restore_publications = Vec::new();
+    if cluster {
+        let identities = targets
+            .iter()
+            .map(|(tenant, source, _, replacement)| (*source, (*tenant, replacement.is_some())))
+            .collect::<BTreeMap<_, _>>();
+        let members = saved
+            .accounts
+            .iter()
+            .map(|a| (a.name.as_str(), a.tenant))
+            .collect::<BTreeMap<_, _>>();
+        for account in &saved.accounts {
+            let Some(records) = &account.publications else {
+                if !published.is_empty() {
+                    return Err(Error::unsupported(
+                        "cluster snapshot lacks publication metadata",
+                    ));
+                }
+                continue;
+            };
+            for record in records {
+                check_cancel(cancel)?;
+                let (target, replaced) = identities
+                    .get(&record.tenant)
+                    .copied()
+                    .ok_or_else(|| storage("missing snapshot publisher"))?;
+                if replaced {
+                    return Err(Error::unsupported("snapshot publisher identity changed"));
+                }
+                if let pubs::PublicationAccounts::Named(names) = &record.accounts {
+                    for name in names {
+                        if !matches!(
+                            members.get(name.as_str()).and_then(|id| identities.get(id)),
+                            Some((_, false))
+                        ) {
+                            return Err(Error::unsupported(
+                                "snapshot publication grantee identity changed",
+                            ));
+                        }
+                    }
+                }
+                let mut restored = record.clone();
+                restored.tenant = target;
+                restore_publications.push(restored);
+            }
+        }
+    }
     let mut plan = Vec::new();
     let mut row_budget = (0usize, 0usize);
-    for (tenant, source_tenant, only) in targets {
+    for (tenant, source_tenant, only, implicit_replacement) in targets {
         let target = View::Write(tx, tenant, None);
+        if let Some(source) = implicit_replacement {
+            let old = source
+                .recovery
+                .as_ref()
+                .ok_or_else(|| Error::unsupported("V2 source account identity changed"))?;
+            let current =
+                (access.account_recovery)(tx, tenant, &source.name)?.ok_or_else(|| {
+                    Error::unsupported("V2 target account security state cannot be restored")
+                })?;
+            if !target.tables("default")?.is_empty() {
+                return Err(Error::unsupported(
+                    "V2 same-name target account is not empty",
+                ));
+            }
+            if current.admin == old.admin && current.verifier != old.verifier {
+                if access
+                    .account_restore
+                    .is_none_or(|guard| guard.active.contains_key(&tenant))
+                {
+                    return Err(Error::unsupported(
+                        "V2 restore requires disconnected target administrators",
+                    ));
+                }
+                replace_admin.push((tenant, old));
+            }
+        }
         let mut names = BTreeSet::new();
         if let Some(db) = only {
             names.insert(db.name.clone());
@@ -205,7 +343,28 @@ pub(super) fn execute(
                     .map(|db| db.name.clone()),
             );
         }
-        // Existing view metadata lacks a complete reverse dependency closure.
+        if let Some(records) = published.remove(&tenant) {
+            for record in records {
+                check_cancel(cancel)?;
+                if names.contains(&record.database) && record.database != "default" {
+                    if creator.role.is_some() || creator.user.is_some() {
+                        return Err(Error::unsupported(
+                            "detaching publications requires an administrator",
+                        ));
+                    }
+                    let key = pubs::publication_key(tenant, &record.name);
+                    tx.open_table(pubs::PUBLICATIONS)
+                        .map_err(storage)?
+                        .remove(key.as_str())
+                        .map_err(storage)?;
+                } else if cluster {
+                    return Err(Error::unsupported(
+                        "cluster publication outside restored databases",
+                    ));
+                }
+            }
+        }
+        // Check even unaffected databases for references into the replacement set.
         for database in target.databases()? {
             check_cancel(cancel)?;
             if target.virtual_system_database(&database)? {
@@ -221,9 +380,22 @@ pub(super) fn execute(
                 let schema = target
                     .without_temporary()
                     .schema(&format!("{database}.{table}"))?;
-                if schema.view || !schema.foreign_keys.is_empty() {
+                if schema.view && tx.column_candidate() {
+                    v2::FrozenView::capture(&target.without_temporary(), &database, &table)?;
+                    continue;
+                }
+                if schema.view
+                    || !schema.foreign_keys.is_empty()
+                        && (!tx.column_candidate()
+                            || database == "default"
+                            || schema.foreign_keys.iter().any(|fk| {
+                                fk.foreign_table
+                                    .split_once('.')
+                                    .is_none_or(|(db, _)| db != database)
+                            }))
+                {
                     return Err(Error::unsupported(
-                        "V2 restore with views or foreign keys is not implemented",
+                        "V2 restore requires complete database dependencies",
                     ));
                 }
             }
@@ -284,6 +456,11 @@ pub(super) fn execute(
                             "V2 restore target database identity changed",
                         ));
                     }
+                }
+                if implicit_replacement.is_some() && !previously_restored {
+                    return Err(Error::unsupported(
+                        "V2 same-name target database has unrelated identity",
+                    ));
                 }
                 if (tenant == source_tenant || previously_restored) && source.is_some() {
                     for table in target.tables(&name)? {
@@ -353,6 +530,7 @@ pub(super) fn execute(
 
     // Validate the entire frozen source and target before any drop, ID allocation or object write.
     let mut selected = Vec::new();
+    let mut views = Vec::new();
     for db in &plan {
         if db.saved.is_none() {
             continue;
@@ -363,7 +541,27 @@ pub(super) fn execute(
             .filter(|t| t.tenant == db.source_tenant && t.database == db.name)
         {
             check_cancel(cancel)?;
-            if member.schema.view || !member.schema.foreign_keys.is_empty() {
+            if let v2::RelationStorage::View(_) = &member.storage {
+                if !tx.column_candidate() || creator.role.is_some() || creator.user.is_some() {
+                    return Err(Error::unsupported(
+                        "restoring a view requires a column administrator",
+                    ));
+                }
+                if db.tenant == context.tenant
+                    && source_view
+                        .temporary(&format!("{}.{}", db.name, member.table))?
+                        .is_some()
+                {
+                    return Err(Error::unsupported(
+                        "V2 restore with temporary view shadow is not implemented",
+                    ));
+                }
+                views.push((db.tenant, member));
+                continue;
+            }
+            if member.schema.view
+                || !member.schema.foreign_keys.is_empty() && !tx.column_candidate()
+            {
                 return Err(Error::unsupported(
                     "V2 restore source dependencies are not implemented",
                 ));
@@ -414,6 +612,22 @@ pub(super) fn execute(
             }
             selected.push((db.tenant, member));
         }
+    }
+    for (name, tenant) in retire {
+        check_cancel(cancel)?;
+        let guard = access
+            .account_restore
+            .ok_or_else(|| storage("missing cluster restore admission"))?;
+        (access.retire_account)(tx, &name, tenant, cancel)?;
+        guard.retired.borrow_mut().push(tenant);
+    }
+    for (tenant, old) in replace_admin {
+        check_cancel(cancel)?;
+        (access.restore_admin)(tx, tenant, old)?;
+    }
+    for (source, tenant) in recreate {
+        check_cancel(cancel)?;
+        (access.recreate_account)(tx, source, tenant)?;
     }
     let mut dropped = Vec::new();
     for db in &plan {
@@ -507,7 +721,8 @@ pub(super) fn execute(
         index_entries: row_budget.1,
         ..RestoreBudget::default()
     };
-    for (tenant, member) in selected {
+    // No view can depend on another view. Bind after all base tables exist.
+    for (tenant, member) in selected.into_iter().chain(views) {
         let target = View::Write(tx, tenant, None);
         let qualified = format!("{}.{}", member.database, member.table);
         let owner = if tenant == context.tenant {
@@ -515,7 +730,48 @@ pub(super) fn execute(
         } else {
             None
         };
-        if tx.column_candidate() {
+        if let v2::RelationStorage::View(definition) = &member.storage {
+            check_cancel(cancel)?;
+            let principal = crate::views::Creator {
+                role: None,
+                user: None,
+                definer: Some(
+                    (access.implicit_definer)(&target)?
+                        .ok_or_else(|| Error::unsupported("missing target view administrator"))?,
+                ),
+            };
+            let scoped = EvalContext {
+                tenant,
+                database: &member.database,
+                view_security_invoker: definition.invoker,
+                ..context
+            };
+            let object = ObjectName(vec![
+                Ident::new(&member.database),
+                Ident::new(&member.table),
+            ]);
+            crate::write::execute(
+                (
+                    Command::CreateView(object, definition.query()?, definition.source.clone()),
+                    None,
+                ),
+                (tx, &target),
+                scoped,
+                cancel,
+                sequences,
+                &principal,
+                initialize_format,
+            )?;
+            let rebound = target.schema(&qualified)?;
+            if !rebound.view
+                || serde_json::to_vec(&rebound.fields).map_err(storage)?
+                    != serde_json::to_vec(&member.schema.fields).map_err(storage)?
+            {
+                return Err(Error::unsupported(
+                    "restored view no longer matches frozen columns",
+                ));
+            }
+        } else if tx.column_candidate() {
             let item = stage_column_table_restore(
                 tx,
                 &target,
@@ -560,6 +816,26 @@ pub(super) fn execute(
             .map_err(storage)?
             .insert(target.key(&qualified).as_str(), id)
             .map_err(storage)?;
+    }
+    for record in restore_publications {
+        check_cancel(cancel)?;
+        let target = View::Write(tx, record.tenant, None);
+        target.database_exists(&record.database)?;
+        if (access.account_name)(&target, record.tenant)? != record.account {
+            return Err(storage("restored publication tenant mismatch"));
+        }
+        let key = pubs::publication_key(record.tenant, &record.name);
+        let bytes = serde_json::to_vec(&record).map_err(storage)?;
+        pubs::check_record_size(&bytes)?;
+        if tx
+            .open_table(pubs::PUBLICATIONS)
+            .map_err(storage)?
+            .insert(key.as_str(), bytes.as_slice())
+            .map_err(storage)?
+            .is_some()
+        {
+            return Err(storage("duplicate restored publication"));
+        }
     }
     Ok((Reply::default(), dropped))
 }

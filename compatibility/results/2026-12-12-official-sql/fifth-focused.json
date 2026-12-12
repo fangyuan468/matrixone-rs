@@ -1,0 +1,143 @@
+[
+  {
+    "case": "pessimistic_transaction/create_table.sql",
+    "baseline": {
+      "binary": "8008a52edaca12e5c058228855b746f7dde9317769d556beb78fb6c6f6e87ec6",
+      "file_status": "failed",
+      "tester_exit": 1,
+      "counts": {
+        "file": "SUMMARY",
+        "total": 23,
+        "success": 13,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      }
+    },
+    "candidate": {
+      "binary": "173116584b807bac97c326207868d357adffcbc71f6f89a46050102826cdecb8",
+      "file_status": "passed",
+      "tester_exit": 0,
+      "counts": {
+        "file": "SUMMARY",
+        "total": 23,
+        "success": 23,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      }
+    },
+    "gained_rows": [
+      6,
+      8,
+      30,
+      32,
+      33,
+      34,
+      35,
+      37,
+      61,
+      64
+    ],
+    "lost_rows": [],
+    "remaining_error_rows": []
+  },
+  {
+    "case": "ddl/drop_if_exists.sql",
+    "baseline": {
+      "binary": "8008a52edaca12e5c058228855b746f7dde9317769d556beb78fb6c6f6e87ec6",
+      "file_status": "failed",
+      "tester_exit": 1,
+      "counts": {
+        "file": "SUMMARY",
+        "total": 33,
+        "success": 27,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 2
+      }
+    },
+    "candidate": {
+      "binary": "173116584b807bac97c326207868d357adffcbc71f6f89a46050102826cdecb8",
+      "file_status": "failed",
+      "tester_exit": 1,
+      "counts": {
+        "file": "SUMMARY",
+        "total": 33,
+        "success": 30,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      }
+    },
+    "gained_rows": [
+      60,
+      62,
+      64
+    ],
+    "lost_rows": [],
+    "remaining_error_rows": [
+      56,
+      57,
+      61
+    ]
+  },
+  {
+    "case": "snapshot/cluster/restore_dropped_account_with_account_sp.sql",
+    "baseline": {
+      "binary": "8008a52edaca12e5c058228855b746f7dde9317769d556beb78fb6c6f6e87ec6",
+      "file_status": "failed",
+      "tester_exit": 1,
+      "counts": {
+        "file": "SUMMARY",
+        "total": 34,
+        "success": 10,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 21
+      }
+    },
+    "candidate": {
+      "binary": "173116584b807bac97c326207868d357adffcbc71f6f89a46050102826cdecb8",
+      "file_status": "failed",
+      "tester_exit": 1,
+      "counts": {
+        "file": "SUMMARY",
+        "total": 34,
+        "success": 30,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      }
+    },
+    "gained_rows": [
+      20,
+      22,
+      25,
+      31,
+      32,
+      35,
+      36,
+      42,
+      43,
+      44,
+      45,
+      46,
+      49,
+      50,
+      52,
+      54,
+      56,
+      59,
+      65,
+      66
+    ],
+    "lost_rows": [],
+    "remaining_error_rows": [
+      5,
+      29,
+      39,
+      63
+    ]
+  }
+]

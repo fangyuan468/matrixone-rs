@@ -611,6 +611,7 @@ fn empty_schema(fields: Vec<(&str, Kind)>) -> Schema {
         fields: fields
             .into_iter()
             .map(|(name, kind)| Field {
+                origin_name: None,
                 name: name.into(),
                 kind,
                 nullable: true,

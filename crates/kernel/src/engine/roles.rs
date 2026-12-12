@@ -594,6 +594,69 @@ fn next_id(tx: &WriteTransaction) -> Result<u64> {
     Ok(id)
 }
 
+pub(super) fn stage_password_change(
+    tx: &WriteTransaction,
+    tenant: u64,
+    name: &str,
+    verifier: [u8; 20],
+    password: &str,
+    ordinary_actor: bool,
+    actor_name: &str,
+) -> Result<(bool, u64)> {
+    let policy = super::password_policy::read(&View::Write(tx, tenant, None))?;
+    let version = tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("version")
+        .map_err(storage)?
+        .map(|value| value.value())
+        .unwrap_or(1);
+    let key = tenant_key(tenant, name);
+    let mut found = false;
+    if tenant == 0 && version >= 17 && super::bootstrap::matches(tx, name)? {
+        if ordinary_actor {
+            return Err(denied());
+        }
+        super::password_policy::validate(policy, password, name, actor_name)?;
+        super::password_history::change(tx, tenant, name, true, verifier, policy, false)?;
+        super::bootstrap::set_verifier(tx, &verifier)?;
+        found = true;
+    }
+    if tenant != 0 && version >= 8 {
+        let mut admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
+        if admins.get(key.as_str()).map_err(storage)?.is_some() {
+            if ordinary_actor {
+                return Err(denied());
+            }
+            super::password_policy::validate(policy, password, name, actor_name)?;
+            super::password_history::change(tx, tenant, name, false, verifier, policy, false)?;
+            admins
+                .insert(key.as_str(), verifier.as_slice())
+                .map_err(storage)?;
+            found = true;
+        }
+    }
+    if !found && version >= if tenant == 0 { 12 } else { 10 } {
+        let mut users = tx.open_table(USERS).map_err(storage)?;
+        let record = users
+            .get(key.as_str())
+            .map_err(storage)?
+            .map(|value| decode::<User>(value.value()))
+            .transpose()?;
+        if let Some(mut user) = record {
+            super::password_policy::validate(policy, password, name, actor_name)?;
+            super::password_history::change(tx, tenant, name, false, verifier, policy, false)?;
+            user.verifier = verifier;
+            let value = serde_json::to_vec(&user).map_err(storage)?;
+            users
+                .insert(key.as_str(), value.as_slice())
+                .map_err(storage)?;
+            found = true;
+        }
+    }
+    Ok((found, version))
+}
+
 pub(super) fn commit(tx: WriteTransaction) -> Result<()> {
     tx.commit()
         .map_err(|e| storage(format!("role catalog commit outcome unknown: {e}")))
@@ -837,58 +900,16 @@ impl Engine {
             actor,
             crate::account_privileges::Privilege::AlterUser,
         )?;
-        let policy = super::password_policy::read(&View::Write(&tx, tenant, None))?;
         let actor_name = super::password_policy::actor_name(&tx, tenant, actor)?;
-        let version = tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map(|value| value.value())
-            .unwrap_or(1);
-        let key = tenant_key(tenant, name);
-        let mut found = false;
-        if tenant == 0 && version >= 17 && super::bootstrap::matches(&tx, name)? {
-            if actor.is_some() {
-                return Err(denied());
-            }
-            super::password_policy::validate(policy, password, name, &actor_name)?;
-            super::password_history::change(&tx, tenant, name, true, verifier, policy, false)?;
-            super::bootstrap::set_verifier(&tx, &verifier)?;
-            found = true;
-        }
-        if tenant != 0 && version >= 8 {
-            let mut admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
-            if admins.get(key.as_str()).map_err(storage)?.is_some() {
-                if actor.is_some() {
-                    return Err(denied());
-                }
-                super::password_policy::validate(policy, password, name, &actor_name)?;
-                super::password_history::change(&tx, tenant, name, false, verifier, policy, false)?;
-                admins
-                    .insert(key.as_str(), verifier.as_slice())
-                    .map_err(storage)?;
-                found = true;
-            }
-        }
-        if !found && version >= if tenant == 0 { 12 } else { 10 } {
-            let mut users = tx.open_table(USERS).map_err(storage)?;
-            let record = users
-                .get(key.as_str())
-                .map_err(storage)?
-                .map(|value| decode::<User>(value.value()))
-                .transpose()?;
-            if let Some(mut user) = record {
-                super::password_policy::validate(policy, password, name, &actor_name)?;
-                super::password_history::change(&tx, tenant, name, false, verifier, policy, false)?;
-                user.verifier = verifier;
-                let value = serde_json::to_vec(&user).map_err(storage)?;
-                users
-                    .insert(key.as_str(), value.as_slice())
-                    .map_err(storage)?;
-                found = true;
-            }
-        }
+        let (found, version) = stage_password_change(
+            &tx,
+            tenant,
+            name,
+            verifier,
+            password,
+            actor.is_some(),
+            &actor_name,
+        )?;
         if !found {
             return if if_exists && tenant == 0 && version < 17 {
                 // The bootstrap user lives outside this catalog. A missing

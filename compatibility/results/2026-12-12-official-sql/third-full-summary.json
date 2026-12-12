@@ -1,0 +1,77 @@
+{
+  "status": "failed",
+  "validation_errors": [],
+  "isolation": "fresh engine and official tester per top-level domain; not cross-domain validation",
+  "domains": 72,
+  "reported_domains": 72,
+  "binary_sha256": "1b1fc3ec9a14812ee1f08239aa0c5bf756f9d01974f65e42975ea35441b0014e",
+  "transaction_isolation": "REPEATABLE-READ",
+  "selected_case_files": 1009,
+  "missing_results": [],
+  "orphan_results": [
+    "function/func_args_length.result"
+  ],
+  "file_status_counts": {
+    "passed": 119,
+    "failed": 433,
+    "upstream_ignored": 6,
+    "no_statements": 0,
+    "abnormal": 86,
+    "unexecuted": 365
+  },
+  "infrastructure_blocked_files": 365,
+  "summary": {
+    "total": 67452,
+    "success": 36318,
+    "failed": 14471,
+    "ignored": 374,
+    "abnormal": 16289
+  },
+  "blocked_domains": [
+    "dml",
+    "function",
+    "optimistic",
+    "optimizer",
+    "pessimistic_transaction"
+  ],
+  "domains_without_summary": [
+    "dml",
+    "function",
+    "optimistic",
+    "optimizer",
+    "pessimistic_transaction"
+  ],
+  "timed_out_domains": [
+    "function",
+    "optimistic",
+    "optimizer",
+    "pessimistic_transaction"
+  ],
+  "files_without_comparison": 456,
+  "identity": {
+    "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+    "tester_classes_and_jars_sha256": "59dd596e085da34b264c4bcc6d10e1a5eafc3765d71624bdb72497c428108fc3",
+    "tester_diff_sha256": "7de6d54e64cfcde1f8181bf1d054facbf5e8c3dfe1efdc9fe2d0a218edf87812",
+    "metadata_compared": true,
+    "known_issue_blocks_ignored": true,
+    "driver_timezone": "UTC",
+    "socket_timeout_ms": 6000,
+    "transaction_isolation": "REPEATABLE-READ"
+  },
+  "domains_by_status": {
+    "failed": 62,
+    "passed": 5,
+    "blocked": 5
+  },
+  "upstream_ignored": [
+    "ddl/alter_table_add_partition.sql",
+    "ddl/hash_key_partition.sql",
+    "ddl/partition.sql",
+    "ddl/partition2.sql",
+    "ddl/partition_metadata.sql",
+    "ddl/partition_prune.sql"
+  ],
+  "unreported_files": 365,
+  "suite_exit": 1
+}

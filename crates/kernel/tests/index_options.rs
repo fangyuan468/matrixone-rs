@@ -155,3 +155,280 @@ fn index_comment_escaping_and_unsupported_options_remain_explicit() {
     );
     assert_eq!(sql(&mut session, "SHOW INDEX FROM t").rows.len(), 2);
 }
+
+#[test]
+fn primary_backed_unique_preserves_identity_and_materializes_on_drop_primary() {
+    use mors_kernel::engine::TransactionIsolation;
+    let isolation = TransactionIsolation::Snapshot;
+    for column in [false, true] {
+        let mut f = if column {
+            Fixture::new_column_service(isolation)
+        } else {
+            Fixture::new()
+        };
+        let mut s = f.session();
+        sql(&mut s, "CREATE TABLE t(k VARCHAR(80) PRIMARY KEY, v INT)");
+        sql(&mut s, "INSERT INTO t VALUES('aa',1),('ab',2)");
+        assert_eq!(
+            s.execute("CREATE UNIQUE INDEX short_key ON t(k(1))", &[], false)
+                .unwrap_err()
+                .code,
+            1062
+        );
+        assert!(
+            s.execute("CREATE UNIQUE INDEX bad USING primary ON t(k)", &[], false)
+                .is_err()
+        );
+        sql(
+            &mut s,
+            "ALTER TABLE t ADD UNIQUE KEY uid(k) USING BTREE COMMENT 'shared'",
+        );
+        let ddl = sql(&mut s, "SHOW CREATE TABLE t");
+        assert!(
+            matches!(&ddl.rows[0][1],Cell::Text(v) if v.contains("UNIQUE KEY `uid` (`k`) COMMENT 'shared'")),
+            "{:?}",
+            ddl.rows
+        );
+        assert_eq!(
+            sql(
+                &mut s,
+                "SELECT algo,comment FROM mo_catalog.mo_indexes WHERE name='uid'"
+            )
+            .rows,
+            vec![vec![text(""), text("shared")]]
+        );
+        assert_eq!(
+            sql(&mut s, "SELECT v FROM t WHERE k='aa'").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            s.execute("UPDATE t SET k='ab' WHERE k='aa'", &[], false)
+                .unwrap_err()
+                .code,
+            1062
+        );
+        sql(&mut s, "BEGIN");
+        sql(&mut s, "DELETE FROM t WHERE k='ab'");
+        sql(&mut s, "ROLLBACK");
+        drop(s);
+        f.engine.take();
+        assert!(physical::keys_in(&physical::open(&f.path), "secondary_indexes_v1").is_empty());
+        f.engine = Some(if column {
+            Engine::open_service(&f.path, isolation, false).unwrap()
+        } else {
+            Engine::open(&f.path).unwrap()
+        });
+        let mut s = f.session();
+        assert_eq!(
+            s.execute("INSERT INTO t VALUES('ab',4)", &[], false)
+                .unwrap_err()
+                .code,
+            1062
+        );
+        sql(&mut s, "UPDATE t SET k='cc' WHERE k='aa'");
+        sql(&mut s, "ALTER TABLE t DROP PRIMARY KEY");
+        assert_eq!(
+            sql(&mut s, "SELECT v FROM t WHERE k='cc'").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(
+            s.execute("INSERT INTO t VALUES('cc',9)", &[], false)
+                .unwrap_err()
+                .code,
+            1062
+        );
+        sql(&mut s, "DROP INDEX uid ON t");
+        sql(&mut s, "INSERT INTO t VALUES('cc',9)");
+    }
+}
+
+#[test]
+fn primary_backed_unique_checks_order_format_and_corruption() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(a INT,b VARCHAR(20),PRIMARY KEY(a,b),UNIQUE KEY exact_key(a,b),UNIQUE KEY reversed_key(b,a),KEY ordinary_key(a,b))",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(1,'a'),(1,'b')");
+    assert_eq!(
+        sql(&mut s, "SELECT b FROM t WHERE a=1 AND b='a'").rows,
+        vec![vec![text("a")]]
+    );
+    drop(s);
+    f.engine.take();
+    let db = physical::open(&f.path);
+    let key = physical::key("catalog_v1", b"default.t");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&db.get(&key).unwrap().unwrap()).unwrap();
+    let indexes = saved["indexes"].as_array_mut().unwrap();
+    assert_eq!(indexes[0]["algorithm"], serde_json::json!({"primary":{}}));
+    assert!(serde_json::from_value::<String>(indexes[0]["algorithm"].clone()).is_err());
+    assert!(indexes[1].get("algorithm").is_none() && indexes[2].get("algorithm").is_none());
+    let entries = physical::keys_in(&db, "secondary_indexes_v1");
+    assert_eq!(entries.len(), 4);
+    assert!(entries.iter().all(|k| !k.contains("/exact_key/")));
+    indexes[0]["columns"] = serde_json::json!([1, 0]);
+    db.put(key, serde_json::to_vec(&saved).unwrap()).unwrap();
+    drop(db);
+    let error = Engine::open(&f.path)
+        .err()
+        .expect("reversed shared index was accepted");
+    assert!(
+        error
+            .message
+            .contains("invalid persisted secondary index options"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn primary_backed_unique_survives_snapshot_restore_and_independent_drop() {
+    let f = Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot);
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(k INT PRIMARY KEY, v INT, UNIQUE KEY uid(k), UNIQUE KEY uv(v))",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(1,2)");
+    sql(&mut s, "CREATE SNAPSHOT saved FOR ACCOUNT sys");
+    sql(&mut s, "DROP INDEX uid ON t");
+    sql(&mut s, "DELETE FROM t WHERE k=1");
+    sql(&mut s, "RESTORE TABLE default.t{snapshot='saved'}");
+    assert_eq!(sql(&mut s, "SHOW INDEX FROM t").rows.len(), 3);
+    assert_eq!(
+        sql(&mut s, "SELECT v FROM t WHERE k=1").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(3,2)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "DROP INDEX uid ON t");
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(1,3)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "INSERT INTO t VALUES(2,3)");
+}
+
+#[test]
+fn nullable_unique_indexes_omit_only_incomplete_keys_and_rebuild_atomically() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY,a INT,b INT)");
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,1,NULL),(2,NULL,2),(3,1,3),(4,NULL,NULL)",
+    );
+    sql(&mut s, "CREATE UNIQUE INDEX pair_key ON t(a,b)");
+    sql(&mut s, "CREATE UNIQUE INDEX single_key ON t(b)");
+    sql(&mut s, "CREATE INDEX all_rows ON t(b)");
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE t SET b=NULL WHERE id=3");
+    sql(&mut s, "UPDATE t SET b=3 WHERE id=1");
+    sql(&mut s, "ROLLBACK");
+    drop(s);
+    f.engine.take();
+    let entries = physical::keys_in(&physical::open(&f.path), "secondary_indexes_v1");
+    for (name, count) in [("pair_key", 1), ("single_key", 2), ("all_rows", 4)] {
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|key| key.contains(&format!("/{name}/")))
+                .count(),
+            count
+        );
+    }
+    f.engine = Some(Engine::open(&f.path).unwrap());
+    let mut s = f.session();
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM t WHERE a=1 AND b=3").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert_eq!(
+        s.execute("UPDATE t SET b=3 WHERE id=1", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "DROP INDEX single_key ON t");
+    sql(&mut s, "INSERT INTO t VALUES(5,NULL,3)");
+    assert_eq!(
+        s.execute("ALTER TABLE t DROP COLUMN a", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "DELETE FROM t WHERE id=5");
+    sql(&mut s, "ALTER TABLE t DROP COLUMN a");
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(6,3)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "INSERT INTO t VALUES(6,NULL)");
+    assert_eq!(
+        sql(&mut s, "SELECT count(*) FROM t WHERE b IS NULL").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+}
+
+#[test]
+fn packed_integer_keys_survive_rollback_and_reopen_with_legacy_entries() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(i INT,j INT,a BIGINT,b BIGINT UNSIGNED,PRIMARY KEY(i,j), KEY signed_key(a), UNIQUE KEY unsigned_key(b), KEY old_key USING BTREE (a))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,1,-1,18446744073709551615),(2,1,0,NULL),(3,1,NULL,NULL)",
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE t SET a=5,b=7 WHERE i=1");
+    sql(&mut s, "ROLLBACK");
+    drop(s);
+    f.engine.take();
+    let db = physical::open(&f.path);
+    let entries = physical::keys_in(&db, "secondary_indexes_v1");
+    for piece in [
+        "/signed_key/iffffffffffffffff/",
+        "/signed_key/i0/",
+        "/signed_key/n/",
+        "/unsigned_key/uffffffffffffffff/",
+        "/old_key/5b",
+    ] {
+        assert!(entries.iter().any(|k| k.contains(piece)), "{piece}");
+    }
+    assert_eq!(entries.len(), 7);
+    drop(db);
+    f.engine = Some(Engine::open(&f.path).unwrap());
+    let mut s = f.session();
+    assert_eq!(
+        sql(&mut s, "SELECT i FROM t WHERE a=-1").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        s.execute(
+            "INSERT INTO t VALUES (4,1,42,18446744073709551615)",
+            &[],
+            false
+        )
+        .unwrap_err()
+        .code,
+        1062
+    );
+    sql(&mut s, "DELETE FROM t WHERE i=1");
+    sql(&mut s, "INSERT INTO t VALUES(4,1,42,18446744073709551615)");
+    assert_eq!(
+        sql(&mut s, "SELECT i FROM t WHERE b=18446744073709551615").rows,
+        vec![vec![Cell::Int(4)]]
+    );
+}

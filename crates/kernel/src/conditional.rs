@@ -688,14 +688,7 @@ pub(crate) fn coerce(
         Kind::Decimal(precision, scale) => crate::decimal::coerce(value, *precision, *scale),
         Kind::Float | Kind::Float32 => crate::numeric_cast::cast(value, kind),
         kind if kind.is_integer() => crate::numeric_cast::cast(value, kind),
-        Kind::Bool => {
-            if matches!(value, Cell::Decimal(_)) {
-                let nonzero = crate::decimal::compare(&value, &Cell::Int(0))?.is_ne();
-                Ok(Cell::Int(i64::from(nonzero)))
-            } else {
-                crate::boolean::comparison(value)
-            }
-        }
+        Kind::Bool => coerce_bool(value),
         kind if text(kind) => {
             if matches!(value, Cell::Binary(_)) {
                 Ok(value)
@@ -727,6 +720,15 @@ pub(crate) fn coerce(
         _ => Err(Error::unsupported(
             "conditional result conversion is not implemented",
         )),
+    }
+}
+
+pub(crate) fn coerce_bool(value: Cell) -> Result<Cell> {
+    if matches!(value, Cell::Decimal(_)) {
+        let nonzero = crate::decimal::compare(&value, &Cell::Int(0))?.is_ne();
+        Ok(Cell::Int(i64::from(nonzero)))
+    } else {
+        crate::boolean::comparison(value)
     }
 }
 

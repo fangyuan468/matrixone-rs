@@ -394,11 +394,55 @@ fn footer(offset: u64, count: u32) -> [u8; 32] {
     out
 }
 
+pub(crate) enum PendingLink {
+    Ready(Box<dyn FnOnce() -> io::Result<()> + Send>),
+    Running(std::thread::JoinHandle<io::Result<()>>),
+}
+
+impl PendingLink {
+    pub(crate) fn start(self) -> io::Result<Self> {
+        match self {
+            Self::Ready(job) => std::thread::Builder::new()
+                .name("mobj-sync".into())
+                .stack_size(128 * 1024)
+                .spawn(job)
+                .map(Self::Running),
+            running => Ok(running),
+        }
+    }
+    pub(crate) fn join(self) -> io::Result<()> {
+        match self {
+            Self::Running(handle) => handle
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("object sync task panicked"))),
+            Self::Ready(job) => job(),
+        }
+    }
+}
+
 struct TempFile(PathBuf);
 impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_BACKGROUND_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static OBJECT_DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAIL_OBJECT_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn sync_object_directory(root: &std::path::Path) -> io::Result<()> {
+    #[cfg(test)]
+    {
+        OBJECT_DIR_SYNCS.with(|count| count.set(count.get() + 1));
+        if FAIL_OBJECT_DIR_SYNC.with(|flag| flag.replace(false)) {
+            return Err(io::Error::other("injected object directory sync failure"));
+        }
+    }
+    File::open(root)?.sync_all()
 }
 
 impl ColumnObjects {
@@ -447,7 +491,38 @@ impl ColumnObjects {
         columns: &[(u64, u32, &[u8])],
         budget: usize,
     ) -> io::Result<Vec<ObjectRange>> {
-        self.persist_version(object_id, columns, budget, OBJECT_VERSION)
+        let ranges = self.link_version(object_id, columns, budget, OBJECT_VERSION, None, None)?;
+        sync_object_directory(&self.root)?;
+        Ok(ranges)
+    }
+
+    /// The caller owns a durable ID reservation and a pending seal.
+    pub(crate) fn create_reserved(&self, id: u64) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create_new(true)
+            .open(self.path(id))
+    }
+
+    /// Only for guarded, unpublished objects. The loader must sync their
+    /// common directory after the last link and before publishing any MREF.
+    pub(crate) fn link_unpublished(
+        &self,
+        object_id: u64,
+        columns: &[(u64, u32, &[u8])],
+        budget: usize,
+        pending: Option<&mut VecDeque<PendingLink>>,
+        reserved: Option<File>,
+    ) -> io::Result<Vec<ObjectRange>> {
+        self.link_version(
+            object_id,
+            columns,
+            budget,
+            OBJECT_VERSION,
+            pending,
+            reserved,
+        )
     }
 
     /// Format 84 must remain readable by the previous column reader.
@@ -457,15 +532,19 @@ impl ColumnObjects {
         columns: &[(u64, u32, &[u8])],
         budget: usize,
     ) -> io::Result<Vec<ObjectRange>> {
-        self.persist_version(object_id, columns, budget, VERSION)
+        let ranges = self.link_version(object_id, columns, budget, VERSION, None, None)?;
+        sync_object_directory(&self.root)?;
+        Ok(ranges)
     }
 
-    fn persist_version(
+    fn link_version(
         &self,
         object_id: u64,
         columns: &[(u64, u32, &[u8])],
         budget: usize,
         version: u16,
+        pending: Option<&mut VecDeque<PendingLink>>,
+        reserved: Option<File>,
     ) -> io::Result<Vec<ObjectRange>> {
         let count = u32::try_from(columns.len()).map_err(|_| input("too many object columns"))?;
         if count == 0 || count > MAX_DIRECTORY_ENTRIES {
@@ -526,8 +605,22 @@ impl ColumnObjects {
         }
         ranges.sort_unstable_by_key(|range| range.offset);
         let header = object_header(object_id, count, size, version);
-        let (temp, mut file) = self.temporary()?;
+        let (temp, mut file) = if let Some(file) = reserved {
+            (None, file)
+        } else {
+            let (temp, file) = self.temporary()?;
+            (Some(temp), file)
+        };
         file.write_all(&header)?;
+        #[cfg(test)]
+        if temp.is_none()
+            && let Some(marker) = std::env::var_os("MORS_TEST_RESERVED_OBJECT_HEADER")
+        {
+            fs::write(marker, b"header")?;
+            loop {
+                std::thread::park();
+            }
+        }
         for (range, &(_, _, payload)) in ranges.iter().zip(columns) {
             file.write_all(&entry_header(range))?;
             file.write_all(payload)?;
@@ -541,7 +634,32 @@ impl ColumnObjects {
         file.flush()?;
         file.seek(SeekFrom::Start(0))?;
         compare(&mut file, &header, &ranges, columns, directory_offset)?;
+        if let Some(tasks) = pending {
+            // Only the bulk loader reserves an exclusive, never reused name.
+            // No input slices or transaction references escape this call.
+            let destination = self.path(object_id);
+            #[cfg(test)]
+            let fail = FAIL_BACKGROUND_SYNC.with(|flag| flag.replace(false));
+            let deferred = temp.is_none();
+            let task = PendingLink::Ready(Box::new(move || {
+                #[cfg(test)]
+                if fail {
+                    return Err(io::Error::other("injected background sync failure"));
+                }
+                file.sync_all()?;
+                if let Some(temp) = temp {
+                    fs::hard_link(&temp.0, destination)?;
+                    fs::remove_file(&temp.0)?;
+                }
+                Ok(())
+            }));
+            tasks.push_back(if deferred { task } else { task.start()? });
+            return Ok(ranges);
+        }
         file.sync_all()?;
+        let Some(temp) = temp else {
+            return Ok(ranges);
+        };
         match fs::hard_link(&temp.0, self.path(object_id)) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -564,7 +682,6 @@ impl ColumnObjects {
             Err(e) => return Err(e),
         }
         fs::remove_file(&temp.0)?;
-        File::open(&self.root)?.sync_all()?;
         Ok(ranges)
     }
 

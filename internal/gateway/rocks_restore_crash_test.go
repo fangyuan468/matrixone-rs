@@ -47,7 +47,7 @@ func TestRocksRestoreWireCrash(t *testing.T) {
 	if os.Getenv("MORS_RUN_RESTORE_CRASH") != "1" {
 		t.Skip("requires instrumented native bridge")
 	}
-	for _, scope := range []string{"table", "database", "account", "cluster"} {
+	for _, scope := range []string{"table", "database", "account", "cluster", "dropped_account", "replaced_account", "membership"} {
 		for _, stage := range []string{"after_object_sync", "after_stage_replace", "before_commit", "after_commit"} {
 			t.Run(scope+"/"+stage, func(t *testing.T) { restoreWireCrash(t, scope, stage) })
 		}
@@ -187,6 +187,7 @@ func TestRestoreClusterTenantGateWire(t *testing.T) {
 
 func restoreWireCrash(t *testing.T, scope, stage string) {
 	t.Helper()
+	removed := scope == "dropped_account" || scope == "replaced_account"
 	root := t.TempDir()
 	binary, err := os.Executable()
 	if err != nil {
@@ -306,7 +307,11 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 	cmd, addr, _ := start("", false)
 	sys := connect(addr, "fixture", "fixture-only")
 	clients := []*sql.DB{sys}
-	if scope == "cluster" {
+	if removed {
+		execSQL(t, sys, "CREATE ACCOUNT restored_tenant ADMIN_NAME owner IDENTIFIED BY 'synthetic'")
+		clients = []*sql.DB{connect(addr, "restored_tenant:owner", "synthetic")}
+	}
+	if scope == "cluster" || scope == "membership" {
 		for _, name := range []string{"tenant_a", "tenant_b"} {
 			execSQL(t, sys, "CREATE ACCOUNT "+name+" ADMIN_NAME admin IDENTIFIED BY 'synthetic'")
 			clients = append(clients, connect(addr, name+":admin", "synthetic"))
@@ -321,6 +326,23 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 			execSQL(t, db, q)
 		}
 	}
+	if removed {
+		for _, db := range clients {
+			execSQL(t, db, "USE app")
+			execSQL(t, db, "CREATE VIEW visible AS SELECT id,v FROM b")
+			execSQL(t, db, "USE default")
+		}
+	}
+	if scope == "membership" {
+		execSQL(t, sys, "CREATE ACCOUNT previous_tenant ADMIN_NAME 'owner' IDENTIFIED BY 'synthetic'")
+		for _, db := range clients {
+			execSQL(t, db, "CREATE TABLE app.dependent(id INT PRIMARY KEY, aid INT, FOREIGN KEY(aid) REFERENCES app.a(id))")
+			execSQL(t, db, "INSERT INTO app.dependent VALUES(3,1)")
+		}
+	}
+	if scope == "cluster" {
+		execSQL(t, clients[0], "CREATE PUBLICATION saved_pub DATABASE app ACCOUNT tenant_b")
+	}
 	create, restore := "", ""
 	switch scope {
 	case "table":
@@ -329,10 +351,13 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 	case "database":
 		create = "CREATE SNAPSHOT saved FOR DATABASE app"
 		restore = "RESTORE DATABASE app{snapshot='saved'}"
+	case "dropped_account", "replaced_account":
+		create = "CREATE SNAPSHOT saved FOR ACCOUNT restored_tenant"
+		restore = "RESTORE ACCOUNT restored_tenant{snapshot='saved'}"
 	case "account":
 		create = "CREATE SNAPSHOT saved FOR ACCOUNT sys"
 		restore = "RESTORE ACCOUNT sys{snapshot='saved'}"
-	case "cluster":
+	case "cluster", "membership":
 		create = "CREATE SNAPSHOT saved FOR CLUSTER"
 		restore = "RESTORE CLUSTER{snapshot='saved'}"
 	}
@@ -344,6 +369,20 @@ func restoreWireCrash(t *testing.T, scope, stage string) {
 	for _, db := range clients {
 		execSQL(t, db, "INSERT INTO app.a VALUES(2,20)")
 		execSQL(t, db, "INSERT INTO app.b VALUES(2,20)")
+	}
+	if scope == "cluster" {
+		execSQL(t, clients[0], "DROP PUBLICATION saved_pub")
+		execSQL(t, clients[0], "CREATE PUBLICATION later_pub DATABASE app ACCOUNT tenant_b")
+	}
+	if scope == "membership" {
+		execSQL(t, sys, "DROP ACCOUNT previous_tenant")
+		execSQL(t, sys, "CREATE ACCOUNT later_tenant ADMIN_NAME 'owner' IDENTIFIED BY 'synthetic'")
+	}
+	if removed {
+		execSQL(t, sys, "DROP ACCOUNT restored_tenant")
+		if scope == "replaced_account" {
+			execSQL(t, sys, "CREATE ACCOUNT restored_tenant ADMIN_NAME 'owner' IDENTIFIED BY 'changed'")
+		}
 	}
 	kill(cmd)
 	cmd, addr, events := start(stage, false)
@@ -437,9 +476,84 @@ reached:
 	defer kill(cmd)
 	sys = connect(addr, "fixture", "fixture-only")
 	clients = []*sql.DB{sys}
-	if scope == "cluster" {
+	if scope == "cluster" || scope == "membership" {
 		clients = []*sql.DB{connect(addr, "tenant_a:admin", "synthetic"), connect(addr, "tenant_b:admin", "synthetic")}
 	}
+	if removed {
+		var accounts int
+		want := 0
+		if stage == "after_commit" || scope == "replaced_account" {
+			want = 1
+		}
+		if err := sys.QueryRow("SELECT COUNT(*) FROM mo_catalog.mo_account WHERE account_name='restored_tenant'").Scan(&accounts); err != nil || accounts != want {
+			t.Fatalf("reopened account count=%d want=%d: %v", accounts, want, err)
+		}
+		clients = nil
+		if scope == "replaced_account" && stage != "after_commit" {
+			current := connect(addr, "restored_tenant:owner", "changed")
+			if _, err := current.Exec("SELECT id FROM app.a"); err == nil {
+				t.Fatal("uncommitted restored data visible")
+			}
+			if err := current.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if stage == "after_commit" {
+			clients = []*sql.DB{connect(addr, "restored_tenant:owner", "synthetic")}
+		}
+	}
+	checkMembership := func(committed bool) {
+		t.Helper()
+		if scope != "membership" {
+			return
+		}
+		expected := "later_tenant"
+		if committed {
+			expected = "previous_tenant"
+		}
+		var actual string
+		if err := sys.QueryRow("SELECT account_name FROM mo_catalog.mo_account WHERE account_name IN ('later_tenant','previous_tenant')").Scan(&actual); err != nil || actual != expected {
+			t.Fatalf("reopened membership=%s want=%s: %v", actual, expected, err)
+		}
+		var count int
+		if err := sys.QueryRow("SELECT COUNT(*) FROM mo_catalog.mo_account WHERE account_name IN ('later_tenant','previous_tenant')").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("membership count=%d: %v", count, err)
+		}
+		db := connect(addr, expected+":owner", "synthetic")
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkView := func(db *sql.DB) {
+		t.Helper()
+		if !removed {
+			return
+		}
+		var value int
+		if err := db.QueryRow("SELECT v FROM app.visible WHERE id=1").Scan(&value); err != nil || value != 10 {
+			t.Fatalf("restored view returned %d: %v", value, err)
+		}
+	}
+	checkPublication := func(committed bool) {
+		t.Helper()
+		if scope != "cluster" {
+			return
+		}
+		expected := "later_pub"
+		if committed {
+			expected = "saved_pub"
+		}
+		var name string
+		if err := clients[0].QueryRow("SELECT pub_name FROM mo_catalog.mo_pubs").Scan(&name); err != nil || name != expected {
+			t.Fatalf("reopened publication=%s want=%s: %v", name, expected, err)
+		}
+		var count int
+		if err := clients[0].QueryRow("SELECT COUNT(*) FROM mo_catalog.mo_pubs").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("publication count=%d: %v", count, err)
+		}
+	}
+	checkPublication(stage == "after_commit")
+	checkMembership(stage == "after_commit")
 	// Probe each reopened tenant before the broader checks can use its index.
 	for _, db := range clients {
 		var got int
@@ -492,7 +606,11 @@ reached:
 		if err := db.QueryRow("SELECT count(*) FROM app." + table + " WHERE v=10").Scan(&got); err != nil || got != 1 {
 			t.Fatalf("%s restored value probe=%d: %v", table, got, err)
 		}
-		if err := db.QueryRow("SELECT count(*) FROM app." + table + " {snapshot='saved'}").Scan(&got); err != nil || got != 1 {
+		history := db
+		if removed {
+			history = sys
+		}
+		if err := history.QueryRow("SELECT count(*) FROM app." + table + " {snapshot='saved'}").Scan(&got); err != nil || got != 1 {
 			t.Fatalf("%s history=%d: %v", table, got, err)
 		}
 	}
@@ -501,6 +619,7 @@ reached:
 		if stage == "after_commit" {
 			want = 1
 		}
+		checkView(db)
 		check(db, "a", want)
 		brother := want
 		if scope == "table" {
@@ -553,7 +672,24 @@ reached:
 		}
 	}
 	execSQL(t, sys, restore)
+	checkMembership(true)
+	checkPublication(true)
+	if scope == "membership" {
+		for _, db := range clients {
+			var key int
+			if err := db.QueryRow("SELECT aid FROM app.dependent WHERE id=3").Scan(&key); err != nil || key != 1 {
+				t.Fatalf("child row %d: %v", key, err)
+			}
+			if _, err := db.Exec("INSERT INTO app.dependent VALUES(4,999)"); err == nil {
+				t.Fatal("orphan accepted after restore")
+			}
+		}
+	}
+	if removed && stage != "after_commit" {
+		clients = []*sql.DB{connect(addr, "restored_tenant:owner", "synthetic")}
+	}
 	for _, db := range clients {
+		checkView(db)
 		check(db, "a", 1)
 		brother := 1
 		if scope == "table" {

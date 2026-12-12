@@ -120,7 +120,7 @@ fn account_catalog_exposes_persistent_creation_time_and_open_status() {
     assert_eq!(rows[0][0], Cell::Text("first".into()));
     assert_eq!(rows[0][1], Cell::Text("open".into()));
     assert!(matches!(rows[0][2], Cell::Timestamp(_)));
-    assert_eq!(rows[0][3], Cell::Null);
+    assert_eq!(rows[0][3], Cell::Text(String::new()));
 
     fixture.engine.take();
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
@@ -131,7 +131,69 @@ fn account_catalog_exposes_persistent_creation_time_and_open_status() {
             "SELECT created_time,comments FROM mo_catalog.mo_account WHERE account_name='sys'"
         )
         .rows,
-        vec![vec![Cell::Null, Cell::Null]]
+        vec![vec![Cell::Null, Cell::Text("system account".into())]]
+    );
+}
+
+#[test]
+fn account_comments_round_trip_without_changing_login_or_other_accounts() {
+    let mut fixture = Fixture::new();
+    let comment = "界🌿".repeat(128);
+    let create = "CREATE ACCOUNT notes ADMIN_NAME admin IDENTIFIED BY 'synthetic' OPEN COMMENT";
+    let query = "SELECT comments FROM mo_catalog.mo_account WHERE account_name='notes'";
+    let expected = vec![vec![Cell::Text(comment.clone())]];
+    {
+        let mut session = fixture.session();
+        for suffix in ["NULL", "unquoted", "'a' COMMENT 'b'", "'a' SUSPEND"] {
+            assert!(
+                session
+                    .execute(&format!("{create} {suffix}"), &[], false)
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            session
+                .execute(&format!("{create} '{comment}x'"), &[], false)
+                .unwrap_err()
+                .code,
+            1406
+        );
+        assert!(sql(&mut session, query).rows.is_empty());
+        sql(&mut session, &format!("{create} '{comment}'"));
+        sql(
+            &mut session,
+            "CREATE ACCOUNT IF NOT EXISTS notes ADMIN_NAME other IDENTIFIED BY 'synthetic' COMMENT 'replacement'",
+        );
+        assert_eq!(sql(&mut session, query).rows, expected);
+    }
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let identity = engine
+        .internal_account_admin("notes", "admin")
+        .unwrap()
+        .unwrap();
+    let mut tenant = engine.session_for_tenant(identity.tenant).unwrap();
+    assert!(tenant.execute(query, &[], false).is_err());
+    assert!(
+        tenant
+            .execute(
+                "CREATE ACCOUNT forbidden ADMIN_NAME admin IDENTIFIED BY 'synthetic' COMMENT 'x'",
+                &[],
+                false
+            )
+            .is_err()
+    );
+    let mut admin = fixture.session();
+    assert_eq!(sql(&mut admin, query).rows, expected);
+    sql(&mut admin, "DROP ACCOUNT notes");
+    sql(
+        &mut admin,
+        "CREATE ACCOUNT notes ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    );
+    assert_eq!(
+        sql(&mut admin, query).rows,
+        vec![vec![Cell::Text(String::new())]]
     );
 }
 
@@ -162,7 +224,7 @@ fn historical_account_without_creation_time_remains_readable_as_null() {
             "SELECT status,created_time,comments FROM mo_catalog.mo_account WHERE account_name='first'"
         )
         .rows,
-        vec![vec![Cell::Text("open".into()), Cell::Null, Cell::Null]]
+        vec![vec![Cell::Text("open".into()), Cell::Null, Cell::Text(String::new())]]
     );
 }
 
@@ -290,6 +352,7 @@ fn corrupt_directory_is_rejected_without_silent_repair() {
         "bad_record",
         "bad_created_time",
         "oversized_record",
+        "oversized_comment",
         "bad_tenant",
         "duplicate_tenant",
         "duplicate_tenant_distinct_admins",
@@ -340,6 +403,15 @@ fn corrupt_rocks_directory(path: &std::path::Path, fault: &str) {
             .put(
                 key("accounts_v1", "test"),
                 b"{\"tenant\":1,\"admin\":\"admin\",\"created_time\":\"invalid\"}",
+            )
+            .unwrap(),
+        "oversized_comment" => db
+            .put(
+                key("accounts_v1", "test"),
+                format!(
+                    r#"{{"tenant":1,"admin":"admin","comment":"{}"}}"#,
+                    "x".repeat(257)
+                ),
             )
             .unwrap(),
         "oversized_record" => db
@@ -451,5 +523,82 @@ fn previous_reader_refuses_v8() {
             .internal_account_admin("test", "admin")
             .unwrap()
             .is_some()
+    );
+}
+
+#[test]
+fn account_alteration_is_scoped_prepared_and_persistent() {
+    let mut fixture = Fixture::new();
+    let stmt = "ALTER ACCOUNT IF EXISTS ? ADMIN_NAME = ? IDENTIFIED BY ?";
+    let params = ["Example", "admin", "synthetic-next"].map(|s| Cell::Text(s.into()));
+    {
+        let engine = fixture.engine.as_ref().unwrap();
+        let id = engine
+            .create_internal_account("example", "admin", [7; 20])
+            .unwrap();
+        engine
+            .create_internal_account("other", "admin", [8; 20])
+            .unwrap();
+        let mut sys = fixture.session();
+        let mut tenant = engine.session_for_tenant(id).unwrap();
+        assert!(tenant.execute(stmt, &params, false).is_err());
+        assert!(
+            tenant
+                .execute("ALTER ACCOUNT other COMMENT 'x'", &[], false)
+                .is_err()
+        );
+        assert_eq!(sys.execute(stmt, &[], true).unwrap().parameters, 3);
+        assert!(sys.execute(stmt, &params[..2], false).is_err());
+        sql(&mut sys, "ALTER ACCOUNT IF EXISTS missing COMMENT 'a'");
+        for s in [
+            "ALTER ACCOUNT missing COMMENT 'a'",
+            "ALTER ACCOUNT IF EXISTS example ADMIN_NAME missing IDENTIFIED BY 'synthetic'",
+            "ALTER ACCOUNT example ADMIN_NAME admin IDENTIFIED BY 'synthetic' COMMENT 'multi'",
+            "ALTER ACCOUNT example ADMIN_NAME admin IDENTIFIED BY ''",
+            "ALTER ACCOUNT example COMMENT 'a' OPEN",
+            "ALTER ACCOUNT sys COMMENT 'a'",
+        ] {
+            assert!(sys.execute(s, &[], false).is_err());
+        }
+        sql(&mut sys, "BEGIN");
+        assert!(sys.execute(stmt, &params, false).is_err());
+        sql(&mut sys, "ROLLBACK");
+        assert!(
+            engine
+                .internal_account_admin("example", "admin")
+                .unwrap()
+                .unwrap()
+                .verifier
+                == [7; 20]
+        );
+        sys.execute(stmt, &params, false).unwrap();
+        sql(&mut sys, "ALTER ACCOUNT example COMMENT '更新'");
+    }
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    assert!(
+        engine
+            .internal_account_admin("example", "admin")
+            .unwrap()
+            .unwrap()
+            .verifier
+            != [7; 20]
+    );
+    assert!(
+        engine
+            .internal_account_admin("other", "admin")
+            .unwrap()
+            .unwrap()
+            .verifier
+            == [8; 20]
+    );
+    assert_eq!(
+        sql(
+            &mut fixture.session(),
+            "SELECT comments FROM mo_catalog.mo_account WHERE account_name='example'"
+        )
+        .rows,
+        vec![vec![Cell::Text("更新".into())]]
     );
 }

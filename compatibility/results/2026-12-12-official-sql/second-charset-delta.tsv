@@ -1,0 +1,4 @@
+file	old_pass	new_pass	old_total	old_success	old_failed	old_abnormal	old_ignored	new_total	new_success	new_failed	new_abnormal	new_ignored	new_match_lines	lost_match_lines
+charset_collation/charset_collation_advanced.sql	False	False	212	176	36	0	0	212	176	36	0	0		
+charset_collation/charset_collation_basic.sql	False	False	243	210	33	0	0	243	212	31	0	0	62,63	
+charset_collation/charset_collation_errors.sql	False	False	158	156	2	0	0	158	156	2	0	0		

@@ -60,6 +60,31 @@ fn historical_leaves_bind_joins_ctes_and_live_relations_independently() {
         .rows,
         vec![vec![Cell::Int(30)]],
     );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT v FROM archive.source {snapshot='older'} EXCEPT SELECT v FROM archive.source"
+        )
+        .rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    assert!(
+        sql(
+            &mut session,
+            "SELECT v FROM archive.source INTERSECT SELECT v FROM archive.source {snapshot='older'}"
+        )
+        .rows
+        .is_empty()
+    );
+    assert!(
+        session
+            .execute(
+                "SELECT 1 EXCEPT SELECT v FROM other_db.source {snapshot='older'}",
+                &[],
+                false
+            )
+            .is_err()
+    );
     for snapshot in ["older", "newer"] {
         let error = session
             .execute(
@@ -170,6 +195,17 @@ fn history_rechecks_grants_and_distinguishes_replacement_table_ids() {
         .unwrap()
         .session;
     let mut reader = engine.session_for_user(identity).unwrap();
+    assert_eq!(
+        reader
+            .execute(
+                "SHOW CREATE TABLE archive.source {snapshot='saved'}",
+                &[],
+                false
+            )
+            .unwrap_err()
+            .code,
+        20101
+    );
     let history = "SELECT v FROM archive.source {snapshot='saved'} WHERE id=?";
     sql(&mut reader, "BEGIN");
     assert_eq!(reader.execute(history, &[], true).unwrap().parameters, 1);
@@ -216,4 +252,53 @@ fn history_rechecks_grants_and_distinguishes_replacement_table_ids() {
             .rows,
         vec![vec![Cell::Int(10)]],
     );
+}
+
+#[test]
+fn show_create_uses_the_frozen_table_after_replacement_shadowing_and_reopen() {
+    let mut fixture = column_fixture();
+    let mut s = fixture.session();
+    let q = "SHOW CREATE TABLE `default`.`history` {snapshot = 'old_schema'}";
+    sql(
+        &mut s,
+        "CREATE TABLE history(id INT PRIMARY KEY, original_col VARCHAR(17))",
+    );
+    let expected = sql(&mut s, "SHOW CREATE TABLE history").rows;
+    sql(
+        &mut s,
+        "CREATE SNAPSHOT old_schema FOR TABLE default history",
+    );
+    sql(&mut s, "DROP TABLE history");
+    let prepared = s.execute(q, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    assert_eq!(prepared.columns.len(), 2);
+    assert_eq!(sql(&mut s, q).rows, expected);
+    sql(&mut s, "CREATE TABLE history(other_col BIGINT)");
+    sql(&mut s, "CREATE TEMPORARY TABLE history(temp_col FLOAT)");
+    assert_ne!(sql(&mut s, "SHOW CREATE TABLE history").rows, expected);
+    assert_eq!(
+        sql(&mut s, "SHOW CREATE TABLE history{snapshot=old_schema}").rows,
+        expected
+    );
+    for bad in [
+        "SHOW CREATE TABLE history{snapshot='missing'}",
+        "SHOW CREATE TABLE missing{snapshot=old_schema}",
+        "SHOW CREATE TABLE history{snapshot=old_schema} extra",
+        "SHOW CREATE TABLE history{snapshot=old_schema}; SELECT 1",
+    ] {
+        assert!(s.execute(bad, &[], false).is_err(), "{bad}");
+    }
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(sql(&mut s, q).rows, expected);
+    let engine = fixture.engine.as_ref().unwrap();
+    let tenant = engine
+        .create_internal_account("another", "admin", [9; 20])
+        .unwrap();
+    let mut other = engine.session_for_tenant(tenant).unwrap();
+    assert_eq!(other.execute(q, &[], false).unwrap_err().code, 20101);
+    sql(&mut s, "DROP SNAPSHOT old_schema");
+    assert_eq!(s.execute(q, &[], false).unwrap_err().code, 20101);
 }

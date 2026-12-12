@@ -159,6 +159,28 @@ pub(crate) fn scan_subscriptions(
     Ok(records)
 }
 
+impl Publication {
+    pub(crate) fn valid_metadata(&self) -> bool {
+        let valid_name =
+            |name: &str| !name.is_empty() && name.chars().count() <= 64 && !name.contains('\0');
+        let record = self;
+        !(!valid_name(&record.name)
+            || !valid_name(&record.account)
+            || !valid_name(&record.database)
+            || record.tables.is_empty()
+            || record.tables.iter().any(|table| !valid_name(table))
+            || record.tables.iter().filter(|table| *table == "*").count() > 0
+                && record.tables.len() != 1
+            || record.comment.len() > MAX_REQUEST
+            || crate::timestamp::primary(&record.created_time).is_err()
+            || record
+                .update_time
+                .as_ref()
+                .is_some_and(|time| crate::timestamp::primary(time).is_err())
+            || matches!(&record.accounts, PublicationAccounts::Named(accounts) if accounts.iter().any(|account| !valid_name(account))))
+    }
+}
+
 pub(crate) fn authorized(publication: &Publication, account: &str) -> bool {
     match &publication.accounts {
         PublicationAccounts::All => true,

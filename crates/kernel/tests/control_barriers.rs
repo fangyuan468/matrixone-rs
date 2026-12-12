@@ -13,6 +13,8 @@ fn only_text(reply: &Reply) -> &str {
 }
 
 fn assert_ok(reply: &Reply, method: &str) {
+    assert_eq!(reply.columns[0].kind, "varchar");
+    assert_eq!(reply.columns[0].length, None);
     let value: serde_json::Value = serde_json::from_str(only_text(reply)).unwrap();
     assert_eq!(value["method"], method);
     assert_eq!(value["result"][0]["returnStr"], "OK");
@@ -91,6 +93,8 @@ fn flush_and_checkpoint_preserve_transaction_and_prepare_boundaries() {
         )
         .unwrap();
     assert!(prepared.rows.is_empty());
+    assert_eq!(prepared.columns[0].kind, "varchar");
+    assert_eq!(prepared.columns[0].length, None);
     assert_eq!(prepared.columns[0].name, "barrier");
     assert_ok(
         &sys.execute(

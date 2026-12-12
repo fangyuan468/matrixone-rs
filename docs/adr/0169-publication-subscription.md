@@ -30,3 +30,7 @@ Matrixflow 租户连接器在 SQL 主体前添加 `/* cloud_nonuser */`。自定
 集中测试覆盖 DDL/readback、8/9 列形状、动态 `mo_pubs/mo_subs`、Matrixflow 原 JOIN/聚合查询、跨租户实时读取、表子集、事务快照与回滚、只读拒绝、状态 0/1/2、ACCOUNT ALL 后建账户、重开、DROP 清理、损坏格式和旧 reader 拒绝。验证故障注入及子进程强杀后的原子性，保留真实失败。
 
 最终运行受影响 Rust 目标、扩大 Clippy、release build、inventory 和静态检查；在同一冻结二进制上串行回放五份未修改的 publication_subscription 官方文件并逐语句比较。真实 Matrixflow 进程启动留到第 101 块，容器与性能验收分别留到第 102、103 块。
+
+### 2026-12-13  订阅库列表示图
+
+固定 MO 的 pkg/sql/plan/build_show.go 在构造订阅库 SHOW TABLES 时排除视图。只对列名清单应用这个条件，源库的 SHOW TABLES、订阅映射、直接关系解析及其权限检查保持独立。沿用当前事务快照、发布表范围与本地列名。撤回该显示过滤无需修改持久数据。

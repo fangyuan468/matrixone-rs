@@ -1,0 +1,1010 @@
+file	status	infra_blocked	first_mismatch_line	total	success	failed	abnormal	ignored	run
+analyze/explain_phyplan.sql	failed	False	18	32	28	4	0	0	twelfth-full-000
+array/array.sql	failed	False	66	200	196	4	0	0	twelfth-full-001
+array/array_index.sql	failed	False	31	477	431	46	0	0	twelfth-full-001
+array/array_index_1.sql	failed	False	31	468	423	45	0	0	twelfth-full-001
+array/array_index_knn.sql	failed	False	51	127	121	6	0	0	twelfth-full-001
+auto_increment/auto_increment.sql	passed	False		321	321	0	0	0	twelfth-full-002
+auto_increment/auto_increment_columns.sql	failed	False	62	286	278	8	0	0	twelfth-full-002
+benchmark/tpcds/01_issue_24208.sql	failed	False	29	13	7	5	1	0	twelfth-full-003
+benchmark/tpcds/02_issue_24219.sql	passed	False		13	13	0	0	0	twelfth-full-003
+benchmark/tpch/01_DDL/01_create_table.sql	passed	False		11	11	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/02_insert_customer.sql	passed	False		16	16	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/03_insert_lineitem.sql	passed	False		602	602	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/04_insert_nation.sql	passed	False		4	4	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/05_insert_orders.sql	passed	False		151	151	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/06_insert_part.sql	passed	False		21	21	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/07_insert_partsupp.sql	passed	False		81	81	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/08_insert_region.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/09_insert_supplier.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/10_select_count.sql	passed	False		8	8	0	0	0	twelfth-full-003
+benchmark/tpch/02_LOAD/11_select_count_snapshot.sql	passed	False		162	162	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q1.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q10.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q11.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q12.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q13.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q14.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q15.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q16.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q17.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q18.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q19.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q2.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q20.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q21.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q22.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q3.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q4.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q5.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q6.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q7.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q8.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/q9.sql	passed	False		2	2	0	0	0	twelfth-full-003
+benchmark/tpch/03_QUERIES/test_tpch_query_cache.sql	passed	False		48	48	0	0	0	twelfth-full-003
+benchmark/tpch/04_CLEANUP/00_COUNT.sql	passed	False		70	70	0	0	0	twelfth-full-003
+benchmark/tpch/04_CLEANUP/01_DROP.sql	passed	False		10	10	0	0	0	twelfth-full-003
+benchmark/tpch/04_CLEANUP/02_Snapshot.sql	passed	False		73	73	0	0	0	twelfth-full-003
+charset_collation/charset_collation_advanced.sql	failed	False	15	212	176	36	0	0	twelfth-full-004
+charset_collation/charset_collation_basic.sql	failed	False	8	243	212	31	0	0	twelfth-full-004
+charset_collation/charset_collation_errors.sql	failed	False	489	158	156	2	0	0	twelfth-full-004
+comment/annotion.sql	failed	False	18	18	14	4	0	0	twelfth-full-005
+comment/comment.sql	failed	False	131	56	48	8	0	0	twelfth-full-005
+cte/cte.sql	passed	False		13	13	0	0	0	twelfth-full-006
+dataXtest/dataXtest01.sql	passed	False		7	7	0	0	0	twelfth-full-007
+database/config_1.sql	failed	False	13	53	44	9	0	0	twelfth-full-008
+database/create_database.test	failed	False	8	25	16	9	0	0	twelfth-full-008
+database/create_table_like.sql	failed	False	25	25	24	1	0	0	twelfth-full-008
+database/drop_database.test	failed	False	10	5	4	1	0	0	twelfth-full-008
+database/new_database.test	failed	False	11	24	22	2	0	0	twelfth-full-008
+database/select_origin.sql	passed	False		30	30	0	0	0	twelfth-full-008
+database/system_table.sql	passed	False		41	40	0	0	1	twelfth-full-008
+ddl/alter.sql	failed	False	20	340	222	76	0	42	twelfth-full-009
+ddl/alter_add_unique_index.sql	failed	False	61	28	25	3	0	0	twelfth-full-009
+ddl/alter_publish_subscribe_table.sql	failed	False	36	54	51	3	0	0	twelfth-full-009
+ddl/alter_table.sql	failed	False	5	228	142	82	0	4	twelfth-full-009
+ddl/alter_table_AddDrop_column.sql	failed	False	40	472	318	148	0	6	twelfth-full-009
+ddl/alter_table_add_drop_constraint.sql	failed	False	22	22	20	2	0	0	twelfth-full-009
+ddl/alter_table_add_drop_primary_key.sql	failed	False	108	265	237	27	1	0	twelfth-full-009
+ddl/alter_table_add_partition.sql	upstream_ignored	False		0	0	0	0	0	twelfth-full-009
+ddl/alter_table_change_column.sql	failed	False	14	923	567	356	0	0	twelfth-full-009
+ddl/alter_table_check_foreign_key.sql	failed	False	56	124	94	30	0	0	twelfth-full-009
+ddl/alter_table_check_foreignkey_reference.sql	failed	False	55	145	127	18	0	0	twelfth-full-009
+ddl/alter_table_modify_column.sql	failed	False	99	764	714	50	0	0	twelfth-full-009
+ddl/alter_table_rename_column.sql	failed	False	13	269	191	78	0	0	twelfth-full-009
+ddl/alter_table_rename_new_synax.sql	failed	False	13	21	12	9	0	0	twelfth-full-009
+ddl/comprimary_key.sql	failed	False	18	71	42	29	0	0	twelfth-full-009
+ddl/create_index.sql	failed	False	143	103	99	4	0	0	twelfth-full-009
+ddl/create_table_and_database.sql	failed	False	11	45	41	4	0	0	twelfth-full-009
+ddl/create_table_as_select.sql	failed	False	11	958	533	395	0	30	twelfth-full-009
+ddl/create_table_like.sql	failed	False	54	138	120	18	0	0	twelfth-full-009
+ddl/delete.sql	failed	False	28	42	36	5	1	0	twelfth-full-009
+ddl/desc_table_with_foreign_key.sql	failed	False	8	20	17	3	0	0	twelfth-full-009
+ddl/drop_if_exists.sql	failed	False	56	33	30	3	0	0	twelfth-full-009
+ddl/drop_table_multiple.sql	failed	False	9	130	120	10	0	0	twelfth-full-009
+ddl/drop_table_multiple_bvt.sql	failed	False	12	47	34	13	0	0	twelfth-full-009
+ddl/generated_column.sql	failed	False	10	174	7	167	0	0	twelfth-full-009
+ddl/hash_key_partition.sql	upstream_ignored	False		0	0	0	0	0	twelfth-full-009
+ddl/index_metadata.sql	passed	False		89	89	0	0	0	twelfth-full-009
+ddl/json_type.sql	failed	False	99	116	88	26	0	2	twelfth-full-009
+ddl/lowercase.test	failed	False	7	378	335	43	0	0	twelfth-full-009
+ddl/mysql_ddl_1.sql	failed	False	5	46	29	14	0	3	twelfth-full-009
+ddl/mysql_ddl_2.sql	failed	False	14	69	45	24	0	0	twelfth-full-009
+ddl/mysql_ddl_3.sql	failed	False	12	34	15	19	0	0	twelfth-full-009
+ddl/mysql_ddl_4.sql	failed	False	9	25	12	10	0	3	twelfth-full-009
+ddl/partition.sql	upstream_ignored	False		0	0	0	0	0	twelfth-full-009
+ddl/partition2.sql	upstream_ignored	False		0	0	0	0	0	twelfth-full-009
+ddl/partition3.sql	failed	False	9	105	6	99	0	0	twelfth-full-009
+ddl/partition4.sql	failed	False	8	22	2	20	0	0	twelfth-full-009
+ddl/partition_metadata.sql	upstream_ignored	False		0	0	0	0	0	twelfth-full-009
+ddl/partition_prepare.sql	failed	False	14	161	78	83	0	0	twelfth-full-009
+ddl/partition_prune.sql	upstream_ignored	False		0	0	0	0	0	twelfth-full-009
+ddl/primary_key_transfer.sql	passed	False		33	33	0	0	0	twelfth-full-009
+ddl/rename_table_chained.sql	failed	False	15	27	18	9	0	0	twelfth-full-009
+ddl/rename_to_table.sql	failed	False	4	134	48	86	0	0	twelfth-full-009
+ddl/secondary_index_alter.sql	passed	False		58	58	0	0	0	twelfth-full-009
+ddl/secondary_index_create.sql	passed	False		66	66	0	0	0	twelfth-full-009
+ddl/secondary_index_delete.sql	passed	False		28	28	0	0	0	twelfth-full-009
+ddl/secondary_index_insert.sql	failed	False	69	67	63	4	0	0	twelfth-full-009
+ddl/secondary_index_master.sql	failed	False	9	202	172	30	0	0	twelfth-full-009
+ddl/table_id.sql	failed	False	27	84	73	11	0	0	twelfth-full-009
+ddl/table_kind.sql	failed	False	16	107	75	32	0	0	twelfth-full-009
+ddl/table_partition.test	failed	False	1	70	6	64	0	0	twelfth-full-009
+ddl/use.sql	failed	False	3	5	4	1	0	0	twelfth-full-009
+distinct/distinct.sql	failed	False	58	126	112	13	1	0	twelfth-full-010
+disttae/disttae_filters/ranges_filters/ranges_filters.sql	failed	False	10	15	12	3	0	0	twelfth-full-011
+disttae/disttae_filters/reader_filters/block_reader/between_filter.sql	failed	False	5	36	28	8	0	0	twelfth-full-011
+disttae/disttae_filters/reader_filters/block_reader/block_or_composite_pk.sql	failed	False	5	25	21	4	0	0	twelfth-full-011
+disttae/disttae_filters/reader_filters/block_reader/block_or_no_pk.sql	failed	False	5	25	21	4	0	0	twelfth-full-011
+disttae/disttae_filters/reader_filters/block_reader/block_or_single_pk.sql	failed	False	5	84	57	27	0	0	twelfth-full-011
+disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql	failed	False	5	60	52	8	0	0	twelfth-full-011
+disttae/disttae_filters/reader_filters/partition_reader/partition_state_primary_key_index_filter.sql	failed	False	7	45	38	7	0	0	twelfth-full-011
+disttae/disttae_filters/reader_filters/workspace_reader/workspace_filter.sql	passed	False		50	50	0	0	0	twelfth-full-011
+disttae/mo_table_stats/mo_table_stats1.sql	failed	False	7	36	24	12	0	0	twelfth-full-011
+disttae/mo_table_stats/mo_table_stats2.sql	failed	False	16	22	17	5	0	0	twelfth-full-011
+disttae/mo_table_stats/mo_table_stats3.sql	failed	False	4	15	7	8	0	0	twelfth-full-011
+dml/checkpoint/checkpoint.test	unexecuted	True							twelfth-full-012
+dml/checkpoint/connectlogtail.test	unexecuted	True							twelfth-full-012
+dml/delete/delete.test	unexecuted	True							twelfth-full-012
+dml/delete/delete_index.test	unexecuted	True							twelfth-full-012
+dml/delete/delete_index_table.sql	unexecuted	True							twelfth-full-012
+dml/delete/delete_multiple_table.sql	unexecuted	True							twelfth-full-012
+dml/delete/delete_workspace.sql	unexecuted	True							twelfth-full-012
+dml/insert/insert_auto_pk.sql	unexecuted	True							twelfth-full-012
+dml/insert/insert_current_timestamp_precision.sql	unexecuted	True							twelfth-full-012
+dml/insert/insert_datetime_precision_edge_cases.sql	unexecuted	True							twelfth-full-012
+dml/insert/insert_duplicate.sql	unexecuted	True							twelfth-full-012
+dml/insert/insert_ignore.sql	unexecuted	True							twelfth-full-012
+dml/insert/insert_timestamp_scale_0.sql	unexecuted	True							twelfth-full-012
+dml/insert/insert_with_function.sql	unexecuted	True							twelfth-full-012
+dml/insert/not_null_check.sql	unexecuted	True							twelfth-full-012
+dml/insert/on_duplicate_ignore.sql	unexecuted	True							twelfth-full-012
+dml/insert/on_duplicate_key.sql	unexecuted	True							twelfth-full-012
+dml/insert/on_duplicate_key_edge.sql	unexecuted	True							twelfth-full-012
+dml/replace/replace.test	unexecuted	True							twelfth-full-012
+dml/replace/replace_workspace.sql	unexecuted	True							twelfth-full-012
+dml/select/dual.sql	unexecuted	True							twelfth-full-012
+dml/select/limit.sql	unexecuted	True							twelfth-full-012
+dml/select/minus.sql	unexecuted	True							twelfth-full-012
+dml/select/order_by_clause.sql	unexecuted	True							twelfth-full-012
+dml/select/order_by_with_nulls.sql	unexecuted	True							twelfth-full-012
+dml/select/remap_hint.sql	unexecuted	True							twelfth-full-012
+dml/select/select.test	unexecuted	True							twelfth-full-012
+dml/select/select_issue7858.sql	unexecuted	True							twelfth-full-012
+dml/select/sp_table.sql	unexecuted	True							twelfth-full-012
+dml/select/subquery.sql	unexecuted	True							twelfth-full-012
+dml/select/union_and_union_all.sql	unexecuted	True							twelfth-full-012
+dml/select/union_order_by_field.sql	unexecuted	True							twelfth-full-012
+dml/select/values.sql	unexecuted	True							twelfth-full-012
+dml/show/IndexMetadata.test	unexecuted	True							twelfth-full-012
+dml/show/cdc.test	unexecuted	True							twelfth-full-012
+dml/show/database_statistics.sql	unexecuted	True							twelfth-full-012
+dml/show/show.test	unexecuted	True							twelfth-full-012
+dml/show/show2.test	unexecuted	True							twelfth-full-012
+dml/show/show3.sql	unexecuted	True							twelfth-full-012
+dml/show/show4.sql	unexecuted	True							twelfth-full-012
+dml/show/show5.sql	unexecuted	True							twelfth-full-012
+dml/show/show6.sql	unexecuted	True							twelfth-full-012
+dml/show/show7.sql	unexecuted	True							twelfth-full-012
+dml/show/show_create_table.sql	unexecuted	True							twelfth-full-012
+dml/update/update.test	unexecuted	True							twelfth-full-012
+dml/update/update_index.test	unexecuted	True							twelfth-full-012
+dml/update/update_multiple_table.sql	unexecuted	True							twelfth-full-012
+dml/update/update_pg_style_from.sql	unexecuted	True							twelfth-full-012
+dml/update/update_workspace.sql	unexecuted	True							twelfth-full-012
+dtype/TimeToInt.sql	failed	False	19	267	185	82	0	0	twelfth-full-013
+dtype/bigint.test	failed	False	8	205	198	7	0	0	twelfth-full-013
+dtype/binary.test	failed	False	12	536	471	65	0	0	twelfth-full-013
+dtype/bit.sql	failed	False	8	58	1	57	0	0	twelfth-full-013
+dtype/blob.test	failed	False	39	40	35	5	0	0	twelfth-full-013
+dtype/bool.test	failed	False	19	45	39	6	0	0	twelfth-full-013
+dtype/boundary_comprehensive.sql	failed	False	32	241	232	9	0	0	twelfth-full-013
+dtype/char.test	failed	False	60	112	103	1	0	8	twelfth-full-013
+dtype/datalink.sql	failed	False	2	79	9	70	0	0	twelfth-full-013
+dtype/datatype.test	failed	False	33	50	46	4	0	0	twelfth-full-013
+dtype/date.test	failed	False	7	129	107	22	0	0	twelfth-full-013
+dtype/datetime.test	failed	False	16	148	125	23	0	0	twelfth-full-013
+dtype/datetime_precision_comprehensive.sql	failed	False	241	90	89	1	0	0	twelfth-full-013
+dtype/decimal.test	failed	False	7	590	518	64	0	8	twelfth-full-013
+dtype/decimal_256.test	passed	False		10	10	0	0	0	twelfth-full-013
+dtype/decimal_scientific_notation.test	passed	False		25	25	0	0	0	twelfth-full-013
+dtype/double.test	failed	False	81	280	250	29	0	1	twelfth-full-013
+dtype/enum.sql	failed	False	4	241	34	207	0	0	twelfth-full-013
+dtype/enum_1.test	failed	False	1	82	20	62	0	0	twelfth-full-013
+dtype/enum_2.test	failed	False	20	24	5	19	0	0	twelfth-full-013
+dtype/float.test	failed	False	29	269	231	35	0	3	twelfth-full-013
+dtype/int.test	failed	False	253	222	216	3	0	3	twelfth-full-013
+dtype/jdbc-type-compatibility.sql	passed	False		4	4	0	0	0	twelfth-full-013
+dtype/json.test	failed	False	29	64	38	26	0	0	twelfth-full-013
+dtype/numeric.sql	passed	False		9	9	0	0	0	twelfth-full-013
+dtype/set.sql	failed	False	10	57	8	49	0	0	twelfth-full-013
+dtype/smallint.test	passed	False		222	210	0	0	12	twelfth-full-013
+dtype/text.test	passed	False		103	103	0	0	0	twelfth-full-013
+dtype/text_1.sql	passed	False		268	268	0	0	0	twelfth-full-013
+dtype/text_blob.sql	failed	False	25	143	107	36	0	0	twelfth-full-013
+dtype/time.test	failed	False	22	81	68	13	0	0	twelfth-full-013
+dtype/time_1.sql	failed	False	27	111	98	11	0	2	twelfth-full-013
+dtype/time_precision_comprehensive.sql	passed	False		68	68	0	0	0	twelfth-full-013
+dtype/timestamp.test	failed	False	58	126	103	23	0	0	twelfth-full-013
+dtype/timestamp_precision_comprehensive.sql	passed	False		61	61	0	0	0	twelfth-full-013
+dtype/tinyint.test	failed	False	277	244	240	1	0	3	twelfth-full-013
+dtype/uuid.sql	failed	False	2	51	0	51	0	0	twelfth-full-013
+dtype/uuid_type_and_uuid_func.sql	failed	False	4	39	7	32	0	0	twelfth-full-013
+dtype/varchar.test	failed	False	49	113	110	3	0	0	twelfth-full-013
+dtype/year.sql	failed	False	8	477	81	396	0	0	twelfth-full-013
+expression/case_when.sql	failed	False	292	120	117	3	0	0	twelfth-full-014
+expression/cte.sql	failed	False	17	146	123	22	0	1	twelfth-full-014
+expression/cte2.sql	failed	False	48	13	9	4	0	0	twelfth-full-014
+expression/cte_filter_pushdown.sql	passed	False		10	10	0	0	0	twelfth-full-014
+expression/in_subquery_regexp_regression.sql	passed	False		14	14	0	0	0	twelfth-full-014
+expression/int_interval_arithmetic.sql	failed	False	13	26	9	17	0	0	twelfth-full-014
+expression/set_variable.sql	passed	False		18	18	0	0	0	twelfth-full-014
+expression/temporal_interval.sql	failed	False	57	214	193	14	0	7	twelfth-full-014
+expression/uint64_div_overflow.sql	failed	False	14	20	15	5	0	0	twelfth-full-014
+fake_pk/fake.sql	failed	False	14	21	11	10	0	0	twelfth-full-015
+feature_limit/feature_limit_branch_quota.sql	failed	False	17	52	31	21	0	0	twelfth-full-016
+feature_limit/feature_limit_function_privilege.sql	failed	False	18	8	4	4	0	0	twelfth-full-016
+feature_limit/feature_limit_params.sql	failed	False	16	22	4	18	0	0	twelfth-full-016
+feature_limit/feature_limit_registry_runtime_check.sql	failed	False	19	27	20	7	0	0	twelfth-full-016
+feature_limit/feature_limit_snapshot_disable_unlimited.sql	failed	False	16	32	26	6	0	0	twelfth-full-016
+feature_limit/feature_limit_snapshot_quota.sql	failed	False	17	43	33	10	0	0	twelfth-full-016
+foreign_key/disable_foreign_key_check.sql	failed	False	2	19	15	4	0	0	twelfth-full-017
+foreign_key/fk_base.sql	failed	False	3	225	162	63	0	0	twelfth-full-017
+foreign_key/fk_foreign_key_checks.sql	failed	False	5	97	33	64	0	0	twelfth-full-017
+foreign_key/fk_foreign_key_checks2.sql	failed	False	5	83	29	54	0	0	twelfth-full-017
+foreign_key/fk_foreign_key_checks3.sql	failed	False	5	43	22	21	0	0	twelfth-full-017
+foreign_key/fk_foreign_key_checks4.sql	failed	False	14	145	39	106	0	0	twelfth-full-017
+foreign_key/fk_foreign_key_checks5.sql	failed	False	12	20	16	4	0	0	twelfth-full-017
+foreign_key/fk_issue_23880.sql	passed	False		17	17	0	0	0	twelfth-full-017
+foreign_key/fk_self_refer.sql	failed	False	8	60	9	51	0	0	twelfth-full-017
+foreign_key/fk_self_refer2.sql	failed	False	11	101	8	93	0	0	twelfth-full-017
+foreign_key/fk_self_refer3.sql	failed	False	16	81	15	66	0	0	twelfth-full-017
+foreign_key/fk_self_refer4.sql	failed	False	13	74	56	18	0	0	twelfth-full-017
+foreign_key/fk_self_refer5.sql	failed	False	12	21	12	9	0	0	twelfth-full-017
+foreign_key/fk_show_columns.sql	failed	False	6	103	19	80	0	4	twelfth-full-017
+foreign_key/foreign_key.sql	failed	False	9	317	254	63	0	0	twelfth-full-017
+foreign_key/foreign_key_multilayer.sql	failed	False	101	160	122	38	0	0	twelfth-full-017
+foreign_key/issue_17630.sql	passed	False		9	9	0	0	0	twelfth-full-017
+fulltext/datalink.sql	failed	False	3	14	1	13	0	0	twelfth-full-018
+fulltext/fulltext.sql	failed	False	23	211	171	39	1	0	twelfth-full-018
+fulltext/fulltext1.sql	failed	False	14	65	49	16	0	0	twelfth-full-018
+fulltext/fulltext2.sql	failed	False	25	224	199	22	0	3	twelfth-full-018
+fulltext/fulltext_bm25.sql	failed	False	18	195	156	38	1	0	twelfth-full-018
+fulltext/fulltext_membership.sql	passed	False		22	22	0	0	0	twelfth-full-018
+fulltext/fulltext_pushdown.sql	passed	False		14	14	0	0	0	twelfth-full-018
+fulltext/gojieba.sql	failed	False	18	184	39	144	1	0	twelfth-full-018
+fulltext/jsonvalue.sql	failed	False	78	38	37	1	0	0	twelfth-full-018
+function/account_info_func.sql	unexecuted	True							twelfth-full-019
+function/builtin.sql	unexecuted	True							twelfth-full-019
+function/func_aggr.sql	unexecuted	True							twelfth-full-019
+function/func_aggr_approx_count.test	unexecuted	True							twelfth-full-019
+function/func_aggr_avg.test	unexecuted	True							twelfth-full-019
+function/func_aggr_bitwise.test	unexecuted	True							twelfth-full-019
+function/func_aggr_count.test	unexecuted	True							twelfth-full-019
+function/func_aggr_group_concat.test	unexecuted	True							twelfth-full-019
+function/func_aggr_max.test	unexecuted	True							twelfth-full-019
+function/func_aggr_median.test	unexecuted	True							twelfth-full-019
+function/func_aggr_min.test	unexecuted	True							twelfth-full-019
+function/func_aggr_sample.sql	unexecuted	True							twelfth-full-019
+function/func_aggr_std.test	unexecuted	True							twelfth-full-019
+function/func_aggr_sum.test	unexecuted	True							twelfth-full-019
+function/func_aggr_var_pop.test	unexecuted	True							twelfth-full-019
+function/func_aggr_var_samp.test	unexecuted	True							twelfth-full-019
+function/func_anyvalue.test	unexecuted	True							twelfth-full-019
+function/func_arrayagg.sql	unexecuted	True							twelfth-full-019
+function/func_ascii.sql	unexecuted	True							twelfth-full-019
+function/func_bit.sql	unexecuted	True							twelfth-full-019
+function/func_bit_count.test	unexecuted	True							twelfth-full-019
+function/func_bitmap.sql	unexecuted	True							twelfth-full-019
+function/func_bitmap2.sql	unexecuted	True							twelfth-full-019
+function/func_cast.test	unexecuted	True							twelfth-full-019
+function/func_coalesce.test	unexecuted	True							twelfth-full-019
+function/func_coalesce_1.sql	unexecuted	True							twelfth-full-019
+function/func_conv.sql	unexecuted	True							twelfth-full-019
+function/func_convert_tz.sql	unexecuted	True							twelfth-full-019
+function/func_crc32.sql	unexecuted	True							twelfth-full-019
+function/func_cume_dist.sql	unexecuted	True							twelfth-full-019
+function/func_date.sql	unexecuted	True							twelfth-full-019
+function/func_date_format.test	unexecuted	True							twelfth-full-019
+function/func_date_format_1.sql	unexecuted	True							twelfth-full-019
+function/func_datetime_addtime.test	unexecuted	True							twelfth-full-019
+function/func_datetime_curdate.test	unexecuted	True							twelfth-full-019
+function/func_datetime_curtime.test	unexecuted	True							twelfth-full-019
+function/func_datetime_date.test	unexecuted	True							twelfth-full-019
+function/func_datetime_date_add.test	unexecuted	True							twelfth-full-019
+function/func_datetime_datediff.test	unexecuted	True							twelfth-full-019
+function/func_datetime_dayname.test	unexecuted	True							twelfth-full-019
+function/func_datetime_dayofmonth.test	unexecuted	True							twelfth-full-019
+function/func_datetime_dayofweek.test	unexecuted	True							twelfth-full-019
+function/func_datetime_dayofyear.test	unexecuted	True							twelfth-full-019
+function/func_datetime_edge_cases.test	unexecuted	True							twelfth-full-019
+function/func_datetime_extract.test	unexecuted	True							twelfth-full-019
+function/func_datetime_from_days.test	unexecuted	True							twelfth-full-019
+function/func_datetime_get_format.test	unexecuted	True							twelfth-full-019
+function/func_datetime_hour.test	unexecuted	True							twelfth-full-019
+function/func_datetime_maketime.test	unexecuted	True							twelfth-full-019
+function/func_datetime_microsecond.test	unexecuted	True							twelfth-full-019
+function/func_datetime_minute.test	unexecuted	True							twelfth-full-019
+function/func_datetime_month.test	unexecuted	True							twelfth-full-019
+function/func_datetime_monthname.test	unexecuted	True							twelfth-full-019
+function/func_datetime_now.test	unexecuted	True							twelfth-full-019
+function/func_datetime_period_add.test	unexecuted	True							twelfth-full-019
+function/func_datetime_period_diff.test	unexecuted	True							twelfth-full-019
+function/func_datetime_quarter.test	unexecuted	True							twelfth-full-019
+function/func_datetime_scale.test	unexecuted	True							twelfth-full-019
+function/func_datetime_sec_to_time.test	unexecuted	True							twelfth-full-019
+function/func_datetime_second.test	unexecuted	True							twelfth-full-019
+function/func_datetime_subtime.test	unexecuted	True							twelfth-full-019
+function/func_datetime_time_format.test	unexecuted	True							twelfth-full-019
+function/func_datetime_time_to_sec.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timediff.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timestampadd.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timestampadd_comprehensive.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timestampadd_edge_cases.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timestampadd_timestampdiff_integration.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timestampdiff.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timestampdiff_comprehensive.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timestampdiff_edge_cases.test	unexecuted	True							twelfth-full-019
+function/func_datetime_timezone.test	unexecuted	True							twelfth-full-019
+function/func_datetime_todate.test	unexecuted	True							twelfth-full-019
+function/func_datetime_unixtime.test	unexecuted	True							twelfth-full-019
+function/func_datetime_utc_date.test	unexecuted	True							twelfth-full-019
+function/func_datetime_utc_time.test	unexecuted	True							twelfth-full-019
+function/func_datetime_utc_timestamp.test	unexecuted	True							twelfth-full-019
+function/func_datetime_weekday.test	unexecuted	True							twelfth-full-019
+function/func_datetime_weekofyear.test	unexecuted	True							twelfth-full-019
+function/func_datetime_year.test	unexecuted	True							twelfth-full-019
+function/func_datetime_yearweek.test	unexecuted	True							twelfth-full-019
+function/func_decode_encode.sql	unexecuted	True							twelfth-full-019
+function/func_div_by_zero.sql	unexecuted	True							twelfth-full-019
+function/func_div_by_zero_prepare.sql	unexecuted	True							twelfth-full-019
+function/func_div_by_zero_strict_mode.sql	unexecuted	True							twelfth-full-019
+function/func_encode_decode.sql	unexecuted	True							twelfth-full-019
+function/func_field.sql	unexecuted	True							twelfth-full-019
+function/func_geometry.test	unexecuted	True							twelfth-full-019
+function/func_hex.test	unexecuted	True							twelfth-full-019
+function/func_hex_unhex.sql	unexecuted	True							twelfth-full-019
+function/func_hll.sql	unexecuted	True							twelfth-full-019
+function/func_if.test	unexecuted	True							twelfth-full-019
+function/func_interval.sql	unexecuted	True							twelfth-full-019
+function/func_jq.sql	unexecuted	True							twelfth-full-019
+function/func_json_agg.test	unexecuted	True							twelfth-full-019
+function/func_json_array.sql	unexecuted	True							twelfth-full-019
+function/func_json_array2.test	unexecuted	True							twelfth-full-019
+function/func_json_arrow.sql	unexecuted	True							twelfth-full-019
+function/func_json_extract.test	unexecuted	True							twelfth-full-019
+function/func_json_extract_order.sql	unexecuted	True							twelfth-full-019
+function/func_json_insert.sql	unexecuted	True							twelfth-full-019
+function/func_json_keys.test	unexecuted	True							twelfth-full-019
+function/func_json_length.sql	unexecuted	True							twelfth-full-019
+function/func_json_length2.test	unexecuted	True							twelfth-full-019
+function/func_json_object.sql	unexecuted	True							twelfth-full-019
+function/func_json_object2.test	unexecuted	True							twelfth-full-019
+function/func_json_pretty.test	unexecuted	True							twelfth-full-019
+function/func_json_quote.test	unexecuted	True							twelfth-full-019
+function/func_json_replace.sql	unexecuted	True							twelfth-full-019
+function/func_json_row.sql	unexecuted	True							twelfth-full-019
+function/func_json_schema.test	unexecuted	True							twelfth-full-019
+function/func_json_set.sql	unexecuted	True							twelfth-full-019
+function/func_json_type.sql	unexecuted	True							twelfth-full-019
+function/func_json_unquote.sql	unexecuted	True							twelfth-full-019
+function/func_json_valid.test	unexecuted	True							twelfth-full-019
+function/func_json_value.test	unexecuted	True							twelfth-full-019
+function/func_last_day.sql	unexecuted	True							twelfth-full-019
+function/func_like.test	unexecuted	True							twelfth-full-019
+function/func_llm.sql	unexecuted	True							twelfth-full-019
+function/func_load_file.test	unexecuted	True							twelfth-full-019
+function/func_load_file_datalink.sql	unexecuted	True							twelfth-full-019
+function/func_locate.sql	unexecuted	True							twelfth-full-019
+function/func_make_date.sql	unexecuted	True							twelfth-full-019
+function/func_math.sql	unexecuted	True							twelfth-full-019
+function/func_math_abs.test	unexecuted	True							twelfth-full-019
+function/func_math_asin.test	unexecuted	True							twelfth-full-019
+function/func_math_atan2.test	unexecuted	True							twelfth-full-019
+function/func_math_ceil.test	unexecuted	True							twelfth-full-019
+function/func_math_degrees.test	unexecuted	True							twelfth-full-019
+function/func_math_exp.test	unexecuted	True							twelfth-full-019
+function/func_math_floor.test	unexecuted	True							twelfth-full-019
+function/func_math_ln.test	unexecuted	True							twelfth-full-019
+function/func_math_log.test	unexecuted	True							twelfth-full-019
+function/func_math_log10.test	unexecuted	True							twelfth-full-019
+function/func_math_log2.test	unexecuted	True							twelfth-full-019
+function/func_math_pi.test	unexecuted	True							twelfth-full-019
+function/func_math_power.test	unexecuted	True							twelfth-full-019
+function/func_math_radians.test	unexecuted	True							twelfth-full-019
+function/func_math_round.test	unexecuted	True							twelfth-full-019
+function/func_math_sign.test	unexecuted	True							twelfth-full-019
+function/func_math_sinh.test	unexecuted	True							twelfth-full-019
+function/func_math_trig.test	unexecuted	True							twelfth-full-019
+function/func_math_truncate.test	unexecuted	True							twelfth-full-019
+function/func_md5.sql	unexecuted	True							twelfth-full-019
+function/func_misc_inet.test	unexecuted	True							twelfth-full-019
+function/func_misc_inet6.test	unexecuted	True							twelfth-full-019
+function/func_misc_is_ipv4.test	unexecuted	True							twelfth-full-019
+function/func_misc_is_ipv4_variants.test	unexecuted	True							twelfth-full-019
+function/func_misc_is_ipv6.test	unexecuted	True							twelfth-full-019
+function/func_mo.sql	unexecuted	True							twelfth-full-019
+function/func_mo_log_date.sql	unexecuted	True							twelfth-full-019
+function/func_mo_tuple_expr.sql	unexecuted	True							twelfth-full-019
+function/func_multi_field.test	unexecuted	True							twelfth-full-019
+function/func_ntile.sql	unexecuted	True							twelfth-full-019
+function/func_null_safe_equal.sql	unexecuted	True							twelfth-full-019
+function/func_other_conv.test	unexecuted	True							twelfth-full-019
+function/func_percent_rank.sql	unexecuted	True							twelfth-full-019
+function/func_purge_log.sql	unexecuted	True							twelfth-full-019
+function/func_regular_instr.test	unexecuted	True							twelfth-full-019
+function/func_regular_like.test	unexecuted	True							twelfth-full-019
+function/func_regular_replace.test	unexecuted	True							twelfth-full-019
+function/func_regular_substr.test	unexecuted	True							twelfth-full-019
+function/func_sha1.sql	unexecuted	True							twelfth-full-019
+function/func_sleep.sql	unexecuted	True							twelfth-full-019
+function/func_starlark.sql	unexecuted	True							twelfth-full-019
+function/func_str_to_date.sql	unexecuted	True							twelfth-full-019
+function/func_string_aes.test	unexecuted	True							twelfth-full-019
+function/func_string_bin.test	unexecuted	True							twelfth-full-019
+function/func_string_char.test	unexecuted	True							twelfth-full-019
+function/func_string_char_length.test	unexecuted	True							twelfth-full-019
+function/func_string_compress.test	unexecuted	True							twelfth-full-019
+function/func_string_concat_ws.test	unexecuted	True							twelfth-full-019
+function/func_string_elt.test	unexecuted	True							twelfth-full-019
+function/func_string_empty.test	unexecuted	True							twelfth-full-019
+function/func_string_export_set.test	unexecuted	True							twelfth-full-019
+function/func_string_findinset.test	unexecuted	True							twelfth-full-019
+function/func_string_format.test	unexecuted	True							twelfth-full-019
+function/func_string_insert.test	unexecuted	True							twelfth-full-019
+function/func_string_instr.test	unexecuted	True							twelfth-full-019
+function/func_string_left.sql	unexecuted	True							twelfth-full-019
+function/func_string_length.test	unexecuted	True							twelfth-full-019
+function/func_string_lpad_rpad.test	unexecuted	True							twelfth-full-019
+function/func_string_make_set.test	unexecuted	True							twelfth-full-019
+function/func_string_oct.test	unexecuted	True							twelfth-full-019
+function/func_string_octet_length.test	unexecuted	True							twelfth-full-019
+function/func_string_ord.test	unexecuted	True							twelfth-full-019
+function/func_string_position.test	unexecuted	True							twelfth-full-019
+function/func_string_quote.test	unexecuted	True							twelfth-full-019
+function/func_string_repeat.sql	unexecuted	True							twelfth-full-019
+function/func_string_replace.test	unexecuted	True							twelfth-full-019
+function/func_string_reverse.test	unexecuted	True							twelfth-full-019
+function/func_string_right.test	unexecuted	True							twelfth-full-019
+function/func_string_rtrim_ltrim.test	unexecuted	True							twelfth-full-019
+function/func_string_soundex.test	unexecuted	True							twelfth-full-019
+function/func_string_space.test	unexecuted	True							twelfth-full-019
+function/func_string_split_part.test	unexecuted	True							twelfth-full-019
+function/func_string_startsWith_endsWith.test	unexecuted	True							twelfth-full-019
+function/func_string_strcmp.test	unexecuted	True							twelfth-full-019
+function/func_string_substring.test	unexecuted	True							twelfth-full-019
+function/func_string_substringindex.test	unexecuted	True							twelfth-full-019
+function/func_string_uuid.test	unexecuted	True							twelfth-full-019
+function/func_string_uuid2.test	unexecuted	True							twelfth-full-019
+function/func_substr.sql	unexecuted	True							twelfth-full-019
+function/func_timestamp.test	unexecuted	True							twelfth-full-019
+function/func_timestamp_minus_interval.sql	unexecuted	True							twelfth-full-019
+function/func_to_days.sql	unexecuted	True							twelfth-full-019
+function/func_to_seconds.sql	unexecuted	True							twelfth-full-019
+function/func_unhex.sql	unexecuted	True							twelfth-full-019
+function/func_upper_lower.sql	unexecuted	True							twelfth-full-019
+function/func_wasm.sql	unexecuted	True							twelfth-full-019
+function/function_group_concat.sql	unexecuted	True							twelfth-full-019
+function/function_instr.sql	unexecuted	True							twelfth-full-019
+function/function_mid.sql	unexecuted	True							twelfth-full-019
+function/function_sha2.sql	unexecuted	True							twelfth-full-019
+function/function_split_part.sql	unexecuted	True							twelfth-full-019
+function/function_substring_index.sql	unexecuted	True							twelfth-full-019
+function/grouping_sets.test	unexecuted	True							twelfth-full-019
+function/left_function.sql	unexecuted	True							twelfth-full-019
+function/mo_ctl/mo_ctl_manifest.test	unexecuted	True							twelfth-full-019
+function/mo_ctl/mo_ctl_merge.test	unexecuted	True							twelfth-full-019
+function/mo_ctl/mo_ctl_policy.test	unexecuted	True							twelfth-full-019
+function/mo_ctl/mo_ctl_sync_protection.test	unexecuted	True							twelfth-full-019
+function/mo_ctl/prefetch_on_subscribed.sql	unexecuted	True							twelfth-full-019
+function/mo_log_date.sql	unexecuted	True							twelfth-full-019
+function/table_func_generate_series.test	unexecuted	True							twelfth-full-019
+function/table_func_metadata_scan.sql	unexecuted	True							twelfth-full-019
+function/table_func_metadata_scan_idx_tb.sql	unexecuted	True							twelfth-full-019
+function/table_func_table_stats.sql	unexecuted	True							twelfth-full-019
+function/table_func_unnest.test	unexecuted	True							twelfth-full-019
+function/tvf_parse_jsonl.sql	unexecuted	True							twelfth-full-019
+function/udf.sql	unexecuted	True							twelfth-full-019
+geo/geo_buffer.sql	failed	False	6	7	0	7	0	0	twelfth-full-020
+geo/geo_construct.sql	failed	False	4	15	1	14	0	0	twelfth-full-020
+geo/geo_constructors.sql	failed	False	4	17	0	17	0	0	twelfth-full-020
+geo/geo_discrete.sql	failed	False	5	6	0	6	0	0	twelfth-full-020
+geo/geo_functions_binary.sql	failed	False	4	28	5	23	0	0	twelfth-full-020
+geo/geo_functions_unary.sql	failed	False	4	36	0	36	0	0	twelfth-full-020
+geo/geo_geodetic.sql	failed	False	6	19	5	14	0	0	twelfth-full-020
+geo/geo_geohash.sql	failed	False	4	10	0	10	0	0	twelfth-full-020
+geo/geo_geojson.sql	failed	False	4	19	1	18	0	0	twelfth-full-020
+geo/geo_geometry32.sql	failed	False	9	38	7	31	0	0	twelfth-full-020
+geo/geo_io.sql	failed	False	5	26	0	26	0	0	twelfth-full-020
+geo/geo_lineref.sql	failed	False	5	11	0	11	0	0	twelfth-full-020
+geo/geo_mbr.sql	failed	False	4	9	1	8	0	0	twelfth-full-020
+geo/geo_misc.sql	failed	False	5	10	0	10	0	0	twelfth-full-020
+geo/geo_overlay.sql	failed	False	5	9	0	9	0	0	twelfth-full-020
+geo/geo_review_fixes.sql	failed	False	12	20	5	15	0	0	twelfth-full-020
+geo/geo_review_fixes2.sql	failed	False	12	17	4	13	0	0	twelfth-full-020
+geo/geo_review_fixes3.sql	failed	False	12	14	4	10	0	0	twelfth-full-020
+geo/geo_srid.sql	failed	False	4	29	6	23	0	0	twelfth-full-020
+geo/geo_type_ddl.sql	failed	False	18	41	10	31	0	0	twelfth-full-020
+geo/geo_validity.sql	failed	False	4	28	5	23	0	0	twelfth-full-020
+git4data/branch/diff/diff_1.sql	failed	False	14	92	45	47	0	0	twelfth-full-021
+git4data/branch/diff/diff_10.sql	failed	False	14	75	44	31	0	0	twelfth-full-021
+git4data/branch/diff/diff_11.sql	failed	False	25	158	77	81	0	0	twelfth-full-021
+git4data/branch/diff/diff_12.sql	failed	False	23	356	91	265	0	0	twelfth-full-021
+git4data/branch/diff/diff_13.sql	failed	False	63	137	10	127	0	0	twelfth-full-021
+git4data/branch/diff/diff_2.sql	failed	False	43	67	35	32	0	0	twelfth-full-021
+git4data/branch/diff/diff_3.sql	failed	False	15	71	29	42	0	0	twelfth-full-021
+git4data/branch/diff/diff_4.sql	failed	False	28	50	18	32	0	0	twelfth-full-021
+git4data/branch/diff/diff_5.sql	failed	False	25	71	35	36	0	0	twelfth-full-021
+git4data/branch/diff/diff_6.sql	failed	False	32	53	21	32	0	0	twelfth-full-021
+git4data/branch/diff/diff_7.sql	failed	False	23	33	29	4	0	0	twelfth-full-021
+git4data/branch/diff/diff_8.sql	failed	False	15	95	52	43	0	0	twelfth-full-021
+git4data/branch/diff/diff_9.sql	failed	False	15	59	15	44	0	0	twelfth-full-021
+git4data/branch/merge/merge_1.sql	failed	False	14	81	36	45	0	0	twelfth-full-021
+git4data/branch/merge/merge_2.sql	failed	False	9	71	25	46	0	0	twelfth-full-021
+git4data/branch/merge/merge_3.sql	failed	False	24	34	14	20	0	0	twelfth-full-021
+git4data/branch/merge/merge_4.sql	failed	False	16	22	10	12	0	0	twelfth-full-021
+git4data/branch/merge/merge_5.sql	failed	False	12	35	16	19	0	0	twelfth-full-021
+git4data/branch/merge/merge_6.sql	failed	False	17	34	10	24	0	0	twelfth-full-021
+git4data/branch/merge/merge_7.sql	failed	False	20	17	7	10	0	0	twelfth-full-021
+git4data/branch/merge/merge_8.sql	failed	False	28	172	41	131	0	0	twelfth-full-021
+git4data/branch/metadata/branch_metadata.sql	failed	False	16	31	23	8	0	0	twelfth-full-021
+git4data/branch/metadata/branch_metadata_tenant.sql	failed	False	20	36	28	8	0	0	twelfth-full-021
+git4data/branch/pick/pick_1.sql	failed	False	20	88	39	49	0	0	twelfth-full-021
+git4data/branch/pick/pick_10.sql	failed	False	19	99	60	39	0	0	twelfth-full-021
+git4data/branch/pick/pick_11.sql	failed	False	13	71	27	44	0	0	twelfth-full-021
+git4data/branch/pick/pick_12.sql	failed	False	13	55	22	33	0	0	twelfth-full-021
+git4data/branch/pick/pick_2.sql	failed	False	13	101	29	72	0	0	twelfth-full-021
+git4data/branch/pick/pick_3.sql	failed	False	13	62	26	36	0	0	twelfth-full-021
+git4data/branch/pick/pick_4.sql	failed	False	19	68	51	17	0	0	twelfth-full-021
+git4data/branch/pick/pick_5.sql	failed	False	13	80	44	36	0	0	twelfth-full-021
+git4data/branch/pick/pick_6.sql	failed	False	13	115	76	39	0	0	twelfth-full-021
+git4data/branch/pick/pick_7.sql	failed	False	15	25	7	18	0	0	twelfth-full-021
+git4data/branch/pick/pick_8.sql	failed	False	22	72	26	46	0	0	twelfth-full-021
+git4data/branch/pick/pick_9.sql	failed	False	29	97	63	34	0	0	twelfth-full-021
+git4data/branch/privilege/branch_privilege.sql	failed	False	17	249	206	43	0	0	twelfth-full-021
+git4data/branch/protect/protect_1.sql	failed	False	21	19	13	6	0	0	twelfth-full-021
+git4data/branch/protect/protect_10.sql	failed	False	24	23	18	5	0	0	twelfth-full-021
+git4data/branch/protect/protect_2.sql	failed	False	13	18	11	7	0	0	twelfth-full-021
+git4data/branch/protect/protect_3.sql	failed	False	12	14	9	5	0	0	twelfth-full-021
+git4data/branch/protect/protect_4.sql	failed	False	13	20	11	9	0	0	twelfth-full-021
+git4data/branch/protect/protect_5.sql	failed	False	13	25	13	12	0	0	twelfth-full-021
+git4data/branch/protect/protect_6.sql	failed	False	12	20	11	9	0	0	twelfth-full-021
+git4data/branch/protect/protect_7.sql	failed	False	12	14	10	4	0	0	twelfth-full-021
+git4data/branch/protect/protect_8.sql	failed	False	18	22	17	5	0	0	twelfth-full-021
+git4data/branch/protect/protect_9.sql	failed	False	15	19	12	7	0	0	twelfth-full-021
+git4data/clone/clone_appendable_obj.sql	failed	False	23	23	19	4	0	0	twelfth-full-021
+git4data/clone/clone_autoincrement_col.sql	failed	False	9	32	24	8	0	0	twelfth-full-021
+git4data/clone/clone_can_rollback.sql	failed	False	1	42	18	24	0	0	twelfth-full-021
+git4data/clone/clone_db_table_to_new_db_table.sql	failed	False	22	414	313	101	0	0	twelfth-full-021
+git4data/clone/clone_dup.sql	failed	False	13	12	11	1	0	0	twelfth-full-021
+git4data/clone/clone_in_alter_table_2.sql	failed	False	2	39	26	13	0	0	twelfth-full-021
+git4data/clone/clone_privilege.sql	failed	False	5	29	15	14	0	0	twelfth-full-021
+git4data/clone/clone_reference.sql	failed	False	6	77	44	33	0	0	twelfth-full-021
+git4data/clone/clone_subscription.sql	failed	False	20	103	78	25	0	0	twelfth-full-021
+git4data/clone/clone_sys_db_table_to_new_db_table.sql	failed	False	8	203	149	54	0	0	twelfth-full-021
+git4data/clone/database_clone.sql	failed	False	8	64	47	17	0	0	twelfth-full-021
+git4data/clone/snapshot_mismatch.sql	failed	False	8	25	20	5	0	0	twelfth-full-021
+git4data/clone/table_clone.sql	failed	False	13	72	51	21	0	0	twelfth-full-021
+hint/hint.sql	failed	False	27	130	86	43	1	0	twelfth-full-022
+hint/hint_cte.sql	failed	False	18	65	53	12	0	0	twelfth-full-022
+join/apply.sql	failed	False	43	99	89	10	0	0	twelfth-full-023
+join/fulljoin.sql	failed	False	44	128	124	4	0	0	twelfth-full-023
+join/fulljoin_constraints.sql	failed	False	91	101	78	23	0	0	twelfth-full-023
+join/fulljoin_tables.sql	failed	False	39	174	112	62	0	0	twelfth-full-023
+join/fulljoin_types.sql	failed	False	35	103	64	39	0	0	twelfth-full-023
+join/fullouterjoin.sql	passed	False		90	90	0	0	0	twelfth-full-023
+join/join.sql	failed	False	199	180	176	4	0	0	twelfth-full-023
+join/leftjoin.sql	failed	False	17	68	51	17	0	0	twelfth-full-023
+join/markjoin.sql	passed	False		14	14	0	0	0	twelfth-full-023
+join/rightjoin.sql	passed	False		16	16	0	0	0	twelfth-full-023
+join/singlejoin.sql	passed	False		15	15	0	0	0	twelfth-full-023
+join/spill.sql	failed	False	6	72	12	50	1	9	twelfth-full-023
+keyword/NoReservedKeyword.sql	passed	False		55	55	0	0	0	twelfth-full-024
+keyword/ReservedKeyword.sql	passed	False		83	83	0	0	0	twelfth-full-024
+load_data/binary_decimal_conversion.sql	passed	False		8	8	0	0	0	twelfth-full-025
+load_data/int_widening_conversion.sql	passed	False		13	13	0	0	0	twelfth-full-025
+load_data/issue_24211.sql	passed	False		11	11	0	0	0	twelfth-full-025
+load_data/load_data.sql	failed	False	16	365	230	133	0	2	twelfth-full-025
+load_data/load_data_array.sql	failed	False	14	12	9	3	0	0	twelfth-full-025
+load_data/load_data_csv_values.sql	failed	False	8	27	8	19	0	0	twelfth-full-025
+load_data/load_data_jsonline.test	failed	False	4	98	40	58	0	0	twelfth-full-025
+load_data/load_data_parquet.sql	failed	False	17	188	143	45	0	0	twelfth-full-025
+load_data/load_data_set_escaped.sql	failed	False	6	12	8	4	0	0	twelfth-full-025
+load_data/load_data_set_null.sql	failed	False	10	38	13	25	0	0	twelfth-full-025
+load_data/load_data_vec_dimension_check.sql	passed	False		16	16	0	0	0	twelfth-full-025
+load_data/string_to_datetime_conversion.sql	failed	False	44	27	23	4	0	0	twelfth-full-025
+load_data/string_to_decimal_conversion.sql	passed	False		22	22	0	0	0	twelfth-full-025
+load_data/string_to_int_conversion.sql	failed	False	71	29	22	7	0	0	twelfth-full-025
+load_data/timestamp_no_tz.sql	passed	False		7	7	0	0	0	twelfth-full-025
+log/column_error.sql	failed	False	2	1	0	1	0	0	twelfth-full-026
+log/column_log.sql	failed	False	1	1	0	1	0	0	twelfth-full-026
+log/column_metric.sql	failed	False	1	3	0	3	0	0	twelfth-full-026
+log/column_span.sql	failed	False	1	1	0	1	0	0	twelfth-full-026
+log/column_stmt.sql	failed	False	1	1	0	1	0	0	twelfth-full-026
+log/query_cu.sql	failed	False	9	20	8	12	0	0	twelfth-full-026
+log/query_sql_statement_hotspot.sql	failed	False	6	5	2	3	0	0	twelfth-full-026
+log/query_stats.sql	failed	False	7	3	0	1	0	2	twelfth-full-026
+log/query_stmt.sql	failed	False	26	20	19	1	0	0	twelfth-full-026
+log/query_tcp.sql	failed	False	76	27	26	1	0	0	twelfth-full-026
+log/query_version.sql	failed	False	3	6	3	3	0	0	twelfth-full-026
+log/show_table.sql	failed	False	2	3	0	3	0	0	twelfth-full-026
+metadata/information_schema.sql	passed	False		2	2	0	0	0	twelfth-full-027
+metadata/information_schema_statistics.sql	passed	False		32	32	0	0	0	twelfth-full-027
+mo_cloud/information_schema.sql	passed	False		8	8	0	0	0	twelfth-full-028
+mo_cloud/mo_cloud.sql	failed	False	18	168	70	98	0	0	twelfth-full-028
+operator/bag_operator.test	failed	False	31	52	44	8	0	0	twelfth-full-029
+operator/between_and_operator.sql	failed	False	46	120	118	2	0	0	twelfth-full-029
+operator/bit_operator.sql	failed	False	9	101	68	33	0	0	twelfth-full-029
+operator/in_range_operator.sql	passed	False		368	368	0	0	0	twelfth-full-029
+operator/is_not_operator.sql	failed	False	32	107	106	1	0	0	twelfth-full-029
+operator/is_operator.sql	passed	False		184	183	0	0	1	twelfth-full-029
+operator/like_operator.sql	failed	False	237	160	159	1	0	0	twelfth-full-029
+operator/math_operator.test	failed	False	1	4	2	2	0	0	twelfth-full-029
+operator/not_regexp_operator.test	failed	False	32	86	85	1	0	0	twelfth-full-029
+operator/operator.test	failed	False	49	120	98	22	0	0	twelfth-full-029
+operator/regexp_operator.test	passed	False		89	89	0	0	0	twelfth-full-029
+operator/row_constructor.sql	failed	False	9	167	50	117	0	0	twelfth-full-029
+optimistic/atomicity.sql	unexecuted	True							twelfth-full-030
+optimistic/atomicity_1.sql	unexecuted	True							twelfth-full-030
+optimistic/autocommit.test	unexecuted	True							twelfth-full-030
+optimistic/autocommit_1.sql	unexecuted	True							twelfth-full-030
+optimistic/autocommit_atomicity.sql	unexecuted	True							twelfth-full-030
+optimistic/autocommit_isolation.sql	unexecuted	True							twelfth-full-030
+optimistic/autocommit_isolation_1.sql	unexecuted	True							twelfth-full-030
+optimistic/conflict_transation.sql	unexecuted	True							twelfth-full-030
+optimistic/drop_table_truncate.sql	unexecuted	True							twelfth-full-030
+optimistic/flush.test	unexecuted	True							twelfth-full-030
+optimistic/insert.test	unexecuted	True							twelfth-full-030
+optimistic/isolation.sql	unexecuted	True							twelfth-full-030
+optimistic/isolation_1.sql	unexecuted	True							twelfth-full-030
+optimistic/isolation_2.sql	unexecuted	True							twelfth-full-030
+optimistic/rollback_stmt.sql	unexecuted	True							twelfth-full-030
+optimistic/rollback_stmt2.sql	unexecuted	True							twelfth-full-030
+optimistic/rollback_stmt3.sql	unexecuted	True							twelfth-full-030
+optimistic/rollback_stmt4.sql	unexecuted	True							twelfth-full-030
+optimistic/special.sql	unexecuted	True							twelfth-full-030
+optimistic/transaction_enhance.sql	unexecuted	True							twelfth-full-030
+optimistic/unique_secondary_index.sql	unexecuted	True							twelfth-full-030
+optimistic/ww_conflict.sql	unexecuted	True							twelfth-full-030
+optimizer/associative.sql	unexecuted	True							twelfth-full-031
+optimizer/blockfilter.test	unexecuted	True							twelfth-full-031
+optimizer/datetime.test	unexecuted	True							twelfth-full-031
+optimizer/explain_check.sql	unexecuted	True							twelfth-full-031
+optimizer/explain_index.sql	unexecuted	True							twelfth-full-031
+optimizer/group.test	unexecuted	True							twelfth-full-031
+optimizer/in_domain.test	unexecuted	True							twelfth-full-031
+optimizer/index.test	unexecuted	True							twelfth-full-031
+optimizer/index_cast_optimization.sql	unexecuted	True							twelfth-full-031
+optimizer/inline_filter.sql	unexecuted	True							twelfth-full-031
+optimizer/insert.test	unexecuted	True							twelfth-full-031
+optimizer/joinorder.test	unexecuted	True							twelfth-full-031
+optimizer/left_join_or_filter.test	unexecuted	True							twelfth-full-031
+optimizer/like.test	unexecuted	True							twelfth-full-031
+optimizer/pushdown.test	unexecuted	True							twelfth-full-031
+optimizer/rightjoin.test	unexecuted	True							twelfth-full-031
+optimizer/runtimefilter.test	unexecuted	True							twelfth-full-031
+optimizer/secondary_index_range.sql	unexecuted	True							twelfth-full-031
+optimizer/shuffle.test	unexecuted	True							twelfth-full-031
+optimizer/top.test	unexecuted	True							twelfth-full-031
+optimizer/union.test	unexecuted	True							twelfth-full-031
+pessimistic_transaction/alter_table.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/atomicity.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/autocommit_isolation.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/autocommit_isolation_1.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/catalog.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/clone/clone.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/clone/clone_in_alter_table.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/conflict_transaction.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/create_table.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/database_operator.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/ddl_atomicity.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/ddl_retry.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/dedupjoin.test	unexecuted	True							twelfth-full-032
+pessimistic_transaction/drop_table.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/drop_table_truncate.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/flush.test	unexecuted	True							twelfth-full-032
+pessimistic_transaction/fulltext/fulltext_async.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/fulltext.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/index_table_rowid_eob.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/insert.test	unexecuted	True							twelfth-full-032
+pessimistic_transaction/isolation.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/isolation_1.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/isolation_2.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/lock_tables_in_txn.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/prepare.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/rollback_stmt.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/rollback_stmt2.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/rollback_stmt3.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/savepoint.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/select_for_update.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/snapshot/restore_skip_experimental_index_flag_check.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/special.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/system_view.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/transaction_enhance.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/unique_secondary_index.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/vector/vector.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/vector/vector_hnsw.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/vector/vector_hnsw_async.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/vector/vector_hnsw_f64.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/vector/vector_hnsw_f64_async.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/vector/vector_ivf_async.sql	unexecuted	True							twelfth-full-032
+pessimistic_transaction/ww_conflict.sql	unexecuted	True							twelfth-full-032
+pg_cast/cast.sql	failed	False	1	116	36	80	0	0	twelfth-full-033
+pitr/pitr.sql	failed	False	6	172	122	50	0	0	twelfth-full-034
+pitr/pitr1.sql	passed	False		23	23	0	0	0	twelfth-full-034
+pitr/pitr_basic.sql	failed	False	14	228	164	64	0	0	twelfth-full-034
+pitr/pitr_inherit.sql	failed	False	2	67	27	40	0	0	twelfth-full-034
+pitr/pitr_restore_account_clause.sql	passed	False		2	2	0	0	0	twelfth-full-034
+pitr/pitr_restore_hive_partition_external_table.sql	failed	False	20	14	10	4	0	0	twelfth-full-034
+plan_cache/plan_cache.test	passed	False		21	21	0	0	0	twelfth-full-035
+plugin/plugin.sql	failed	False	1	39	5	34	0	0	twelfth-full-036
+prepare/prepare.test	failed	False	57	508	488	19	1	0	twelfth-full-037
+prepare/prepare_all.sql	failed	False	36	295	271	23	0	1	twelfth-full-037
+prepare/prepare_autoincrement.sql	passed	False		22	22	0	0	0	twelfth-full-037
+prepare/prepare_like.sql	passed	False		51	51	0	0	0	twelfth-full-037
+prepare/prepare_transaction.sql	failed	False	72	101	96	5	0	0	twelfth-full-037
+procedure/procedure.sql	failed	False	21	59	13	45	0	1	twelfth-full-038
+procedure/starlark.sql	failed	False	9	45	8	34	0	3	twelfth-full-038
+procedure/starlark_llm.sql	failed	False	9	13	6	7	0	0	twelfth-full-038
+procedure/starlark_sql.sql	failed	False	12	26	9	16	0	1	twelfth-full-038
+publication_subscription/pub_sub.sql	failed	False	35	37	36	1	0	0	twelfth-full-039
+publication_subscription/pub_sub2.sql	failed	False	14	354	275	79	0	0	twelfth-full-039
+publication_subscription/pub_sub3.sql	failed	False	12	71	59	12	0	0	twelfth-full-039
+publication_subscription/pub_sub4.sql	failed	False	11	9	8	1	0	0	twelfth-full-039
+publication_subscription/pub_sub_improve2.sql	failed	False	17	492	433	59	0	0	twelfth-full-039
+publication_subscription/pub_sub_improvement.sql	failed	False	10	120	110	10	0	0	twelfth-full-039
+publication_subscription/pub_sub_improvement2.sql	failed	False	41	208	175	33	0	0	twelfth-full-039
+publication_subscription/publish_subscribe.sql	failed	False	13	255	191	64	0	0	twelfth-full-039
+qexec/group.sql	failed	False	10	29	4	22	0	3	twelfth-full-040
+qexec/sort_spill.sql	failed	False	14	18	11	7	0	0	twelfth-full-040
+query_result/query_result.sql	failed	False	50	196	158	38	0	0	twelfth-full-041
+query_result/query_result_cloud.sql	failed	False	41	186	147	38	0	1	twelfth-full-041
+recursive_cte/recursive_cte.sql	failed	False	10	45	20	24	1	0	twelfth-full-042
+recursive_cte/recursive_cte1.sql	failed	False	97	57	29	28	0	0	twelfth-full-042
+recursive_cte/with_insert.sql	failed	False	19	22	10	12	0	0	twelfth-full-042
+replace_statement/replace_statement.sql	failed	False	71	50	43	7	0	0	twelfth-full-043
+result_count/result_count.sql	failed	False	8	78	68	8	0	2	twelfth-full-044
+sample/sample.sql	failed	False	11	78	40	38	0	0	twelfth-full-045
+sample/sample_func.sql	failed	False	11	51	12	39	0	0	twelfth-full-045
+save_query_result/save_query_result.sql	failed	False	46	128	112	16	0	0	twelfth-full-046
+security/password.sql	failed	False	24	150	129	21	0	0	twelfth-full-047
+sequence/alter_sequence.sql	failed	False	1	21	0	21	0	0	twelfth-full-048
+sequence/alter_sequence_1.sql	failed	False	1	80	0	80	0	0	twelfth-full-048
+sequence/create_sequence.sql	failed	False	2	167	17	150	0	0	twelfth-full-048
+sequence/seq_func.sql	failed	False	2	10	0	10	0	0	twelfth-full-048
+sequence/seq_func2.sql	failed	False	5	75	38	37	0	0	twelfth-full-048
+sequence/sequence.sql	failed	False	1	20	3	17	0	0	twelfth-full-048
+set/set.sql	failed	False	2	16	7	9	0	0	twelfth-full-049
+set/set_keep_user_target.sql	passed	False		15	15	0	0	0	twelfth-full-049
+set/set_operator.test	failed	False	22	21	15	6	0	0	twelfth-full-049
+set/set_transaction.sql	passed	False		4	4	0	0	0	twelfth-full-049
+snapshot/cluster/resore_account_using_cluster_sp.sql	failed	False	316	381	302	79	0	0	twelfth-full-050
+snapshot/cluster/resore_account_using_cluster_sp_to_new.sql	failed	False	320	390	311	79	0	0	twelfth-full-050
+snapshot/cluster/restore_cluster_fk.sql	failed	False	158	478	316	162	0	0	twelfth-full-050
+snapshot/cluster/restore_cluster_simple.sql	passed	False		420	420	0	0	0	twelfth-full-050
+snapshot/cluster/restore_cluster_table.sql	failed	False	27	330	219	111	0	0	twelfth-full-050
+snapshot/cluster/restore_cluster_view.sql	failed	False	197	307	235	72	0	0	twelfth-full-050
+snapshot/cluster/restore_database_using_cluster_sp.sql	failed	False	143	557	413	144	0	0	twelfth-full-050
+snapshot/cluster/restore_dropped_account_to_new.sql	failed	False	7	20	18	2	0	0	twelfth-full-050
+snapshot/cluster/restore_dropped_account_with_account_sp.sql	failed	False	5	34	30	4	0	0	twelfth-full-050
+snapshot/cluster/restore_dropped_account_with_cluster.sql	failed	False	326	204	202	2	0	0	twelfth-full-050
+snapshot/cluster/restore_dropped_account_with_cluster_2.sql	failed	False	317	197	195	2	0	0	twelfth-full-050
+snapshot/cluster/restore_fk_restore_master_table.sql	failed	False	161	100	99	1	0	0	twelfth-full-050
+snapshot/cluster/restore_pub.sql	failed	False	107	152	129	23	0	0	twelfth-full-050
+snapshot/cluster/restore_pub_sub.sql	failed	False	18	42	32	10	0	0	twelfth-full-050
+snapshot/cluster/restore_simple_read.sql	failed	False	59	48	45	3	0	0	twelfth-full-050
+snapshot/cluster/restore_sub_db.sql	failed	False	34	93	77	16	0	0	twelfth-full-050
+snapshot/cluster/snapshot_restore_skip_master_db.sql	failed	False	33	19	17	2	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_cluster.sql	failed	False	28	296	200	96	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_pub_sub.sql	failed	False	62	170	130	40	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_pubsub.sql	failed	False	21	356	236	120	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_system_table_to_nonsys.sql	failed	False	10	311	200	111	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_system_table_to_sys_account.sql	failed	False	7	313	202	111	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_to_nonsys_account.sql	failed	False	38	305	283	22	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_to_sys_account.sql	failed	False	3	381	312	69	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_view_to_newnonsys.sql	failed	False	23	335	275	60	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_view_to_nonsys.sql	failed	False	21	289	232	57	0	0	twelfth-full-050
+snapshot/cluster_level_snapshot_restore_view_to_sys.sql	failed	False	18	297	204	93	0	0	twelfth-full-050
+snapshot/create_table_as_select_as_of_timestamp.sql	failed	False	7	9	8	1	0	0	twelfth-full-050
+snapshot/fulltext_snapshot_restore.sql	failed	False	35	64	43	21	0	0	twelfth-full-050
+snapshot/nonsys_create_snapshot_for_nonsys_db_table_level.sql	failed	False	58	223	187	36	0	0	twelfth-full-050
+snapshot/nonsys_create_snapshot_without_account.sql	failed	False	48	556	479	77	0	0	twelfth-full-050
+snapshot/nonsys_restore_system_table_to_nonsys_account.sql	failed	False	10	317	207	110	0	0	twelfth-full-050
+snapshot/nonsys_restore_to_nonsys_account.sql	failed	False	48	556	478	78	0	0	twelfth-full-050
+snapshot/nonsys_restore_view_to_nonsys_account.sql	failed	False	22	323	222	101	0	0	twelfth-full-050
+snapshot/restore_dropped_account.sql	failed	False	8	242	205	37	0	0	twelfth-full-050
+snapshot/restore_fk_table.sql	failed	False	79	289	248	41	0	0	twelfth-full-050
+snapshot/restore_pub_sub.sql	failed	False	61	353	271	82	0	0	twelfth-full-050
+snapshot/restore_pub_to_new.sql	failed	False	47	53	49	4	0	0	twelfth-full-050
+snapshot/restore_sub.sql	failed	False	58	295	229	66	0	0	twelfth-full-050
+snapshot/show_recovery_window.sql	failed	False	25	109	73	36	0	0	twelfth-full-050
+snapshot/snapshot.sql	failed	False	10	67	54	13	0	0	twelfth-full-050
+snapshot/snapshotRead.sql	failed	False	27	399	294	105	0	0	twelfth-full-050
+snapshot/snapshot_database_level.sql	failed	False	2	122	105	17	0	0	twelfth-full-050
+snapshot/snapshot_database_level_restore.sql	failed	False	29	133	128	5	0	0	twelfth-full-050
+snapshot/snapshot_read.sql	failed	False	17	131	118	13	0	0	twelfth-full-050
+snapshot/snapshot_read_1.sql	failed	False	8	48	43	5	0	0	twelfth-full-050
+snapshot/snapshot_read_3.sql	failed	False	10	49	36	13	0	0	twelfth-full-050
+snapshot/snapshot_read_incremental_data.sql	failed	False	22	39	37	2	0	0	twelfth-full-050
+snapshot/snapshot_restore_account_level.sql	failed	False	616	457	453	4	0	0	twelfth-full-050
+snapshot/snapshot_restore_cluster_table.sql	failed	False	2	22	12	10	0	0	twelfth-full-050
+snapshot/snapshot_restore_database_level.sql	failed	False	276	213	211	2	0	0	twelfth-full-050
+snapshot/snapshot_restore_hive_partition_external_table.sql	failed	False	19	18	13	5	0	0	twelfth-full-050
+snapshot/snapshot_restore_keyword.sql	abnormal	False	8	74	4	0	70	0	twelfth-full-050
+snapshot/snapshot_restore_lower_case.sql	abnormal	False	1	89	0	0	89	0	twelfth-full-050
+snapshot/snapshot_restore_lower_case_2.sql	abnormal	False	1	57	0	0	57	0	twelfth-full-050
+snapshot/snapshot_restore_lower_case_table_names.sql	abnormal	False	1	53	0	0	53	0	twelfth-full-050
+snapshot/snapshot_restore_publication.sql	abnormal	False	3	226	0	0	226	0	twelfth-full-050
+snapshot/snapshot_restore_system_table.sql	abnormal	False	2	365	0	0	365	0	twelfth-full-050
+snapshot/snapshot_restore_table_level.sql	abnormal	False	2	207	0	0	207	0	twelfth-full-050
+snapshot/snapshot_restore_table_with_fk.sql	abnormal	False	1	91	0	0	91	0	twelfth-full-050
+snapshot/snapshot_restore_to_table_fk.sql	abnormal	False	1	211	0	0	211	0	twelfth-full-050
+snapshot/snapshot_restore_to_table_fk_2.sql	abnormal	False	1	484	0	0	484	0	twelfth-full-050
+snapshot/snapshot_restore_to_table_partition.sql	abnormal	False	1	121	0	0	121	0	twelfth-full-050
+snapshot/snapshot_restore_to_table_view.sql	abnormal	False	2	192	0	0	192	0	twelfth-full-050
+snapshot/snapshot_restore_user_lock.sql	abnormal	False	1	26	0	0	26	0	twelfth-full-050
+snapshot/snapshot_restore_view.sql	abnormal	False	1	48	0	0	48	0	twelfth-full-050
+snapshot/sys_create_snapshot_for_sys_db_table_level.sql	abnormal	False	1	248	0	0	248	0	twelfth-full-050
+snapshot/sys_restore_pubsub_to_sys_account.sql	abnormal	False	1	357	0	0	357	0	twelfth-full-050
+snapshot/sys_restore_system_table_to_newnonsys_account.sql	abnormal	False	1	299	0	0	299	0	twelfth-full-050
+snapshot/sys_restore_system_table_to_nonsys_account.sql	abnormal	False	1	311	0	0	311	0	twelfth-full-050
+snapshot/sys_restore_system_table_to_sys_account.sql	abnormal	False	1	313	0	0	313	0	twelfth-full-050
+snapshot/sys_restore_to_newnonsys_account.sql	abnormal	False	1	244	0	0	244	0	twelfth-full-050
+snapshot/sys_restore_to_nonsys_account.sql	abnormal	False	1	247	0	0	247	0	twelfth-full-050
+snapshot/sys_restore_to_sys_account.sql	abnormal	False	1	559	0	0	559	0	twelfth-full-050
+snapshot/sys_restore_view_to_newnonsys_account.sql	abnormal	False	1	334	0	0	334	0	twelfth-full-050
+snapshot/sys_restore_view_to_nonsys_account.sql	abnormal	False	1	314	0	0	314	0	twelfth-full-050
+snapshot/sys_restore_view_to_sys_account.sql	abnormal	False	1	324	0	0	324	0	twelfth-full-050
+sql_inject/sql_inject.test	failed	False	3	6	2	4	0	0	twelfth-full-051
+sql_source_type/sql_source_type.sql	failed	False	13	10	9	1	0	0	twelfth-full-052
+stage/export_format.sql	failed	False	43	101	22	79	0	0	twelfth-full-053
+stage/external_stage.sql	failed	False	21	221	91	130	0	0	twelfth-full-053
+stage/external_stage_columns.sql	failed	False	21	154	73	81	0	0	twelfth-full-053
+stage/remove_stage_files.sql	failed	False	2	13	0	13	0	0	twelfth-full-053
+stage/stage.sql	failed	False	1	156	37	119	0	0	twelfth-full-053
+stage/stage_based_stage.sql	failed	False	21	307	107	200	0	0	twelfth-full-053
+stage/stage_based_stage_columns.sql	failed	False	19	176	72	104	0	0	twelfth-full-053
+statement_query_type/aggr_error_stmt.sql	failed	False	8	18	3	15	0	0	twelfth-full-054
+statement_query_type/prepare.sql	passed	False		16	16	0	0	0	twelfth-full-054
+statement_query_type/regression.sql	failed	False	15	16	13	3	0	0	twelfth-full-054
+statement_query_type/statement_query_type_1.sql	failed	False	9	104	74	30	0	0	twelfth-full-054
+statement_query_type/statement_query_type_2.sql	failed	False	23	70	56	14	0	0	twelfth-full-054
+statement_query_type/statement_query_type_3.sql	failed	False	24	64	49	14	1	0	twelfth-full-054
+subquery/from-subquery.sql	failed	False	53	75	73	2	0	0	twelfth-full-055
+subquery/subquery-with-any.sql	failed	False	67	274	245	26	0	3	twelfth-full-055
+subquery/subquery-with-exists.sql	failed	False	210	249	233	2	0	14	twelfth-full-055
+subquery/subquery-with-in.sql	failed	False	1123	735	712	1	1	21	twelfth-full-055
+system/system.sql	failed	False	1	87	71	15	0	1	twelfth-full-056
+system_variable/lower_case_table_names.sql	failed	False	24	108	83	25	0	0	twelfth-full-057
+system_variable/remote_var_expr.sql	failed	False	14	22	16	6	0	0	twelfth-full-057
+system_variable/system_variables.sql	failed	False	7	175	83	92	0	0	twelfth-full-057
+system_variable/system_variables_cross_acc.sql	failed	False	5	24	2	22	0	0	twelfth-full-057
+system_variable/system_variables_new.sql	failed	False	10	140	43	97	0	0	twelfth-full-057
+system_variable/system_variables_same_acc.sql	failed	False	5	70	9	61	0	0	twelfth-full-057
+table/cluster_table/cluster_table.sql	failed	False	7	221	54	167	0	0	twelfth-full-058
+table/create_pub_table.sql	failed	False	6	20	16	4	0	0	twelfth-full-058
+table/create_table.test	failed	False	2	137	72	65	0	0	twelfth-full-058
+table/drop_table.test	passed	False		12	4	0	0	8	twelfth-full-058
+table/drop_table2.sql	failed	False	8	31	23	8	0	0	twelfth-full-058
+table/external_table.sql	failed	False	62	249	127	122	0	0	twelfth-full-058
+table/external_table_parquet.sql	failed	False	25	100	46	54	0	0	twelfth-full-058
+table/external_table_parquet_cross_type.sql	failed	False	9	40	16	24	0	0	twelfth-full-058
+table/external_table_parquet_fixed_size_list.sql	failed	False	10	12	8	4	0	0	twelfth-full-058
+table/external_table_parquet_json.sql	failed	False	10	9	6	3	0	0	twelfth-full-058
+table/external_table_show_create_hive.sql	failed	False	9	8	4	4	0	0	twelfth-full-058
+table/hive_partition_external_table.sql	failed	False	32	173	36	137	0	0	twelfth-full-058
+table/mix_csv_tae.sql	failed	False	14	17	3	6	0	8	twelfth-full-058
+table/new_table.test	failed	False	1	66	51	15	0	0	twelfth-full-058
+table/parquet_external_table_bvt.sql	failed	False	14	12	8	4	0	0	twelfth-full-058
+table/system_table_cases.sql	failed	False	65	59	52	7	0	0	twelfth-full-058
+table/system_table_cases_2.sql	failed	False	7	84	0	84	0	0	twelfth-full-058
+table/temporary_table/simple_test.sql	failed	False	7	38	35	3	0	0	twelfth-full-058
+table/temporary_table/temp_alias_binding.sql	passed	False		16	16	0	0	0	twelfth-full-058
+table/temporary_table/temp_session_isolation.sql	passed	False		10	10	0	0	0	twelfth-full-058
+table/temporary_table/temp_table_index.sql	failed	False	69	42	39	3	0	0	twelfth-full-058
+table/temporary_table/various_test.sql	failed	False	20	16	13	3	0	0	twelfth-full-058
+table/temporary_table/various_test2.sql	passed	False		18	18	0	0	0	twelfth-full-058
+table/truncate_table.sql	passed	False		26	26	0	0	0	twelfth-full-058
+table/truncate_table_2.sql	failed	False	46	94	73	18	0	3	twelfth-full-058
+table/truncate_table_3.sql	failed	False	8	38	29	9	0	0	twelfth-full-058
+table/truncate_table_4.sql	failed	False	6	39	32	7	0	0	twelfth-full-058
+task/sql_task.sql	failed	False	5	152	46	106	0	0	twelfth-full-059
+temporary/temporary_table_advanced.sql	failed	False	376	161	160	1	0	0	twelfth-full-060
+temporary/temporary_table_basic.sql	failed	False	360	92	91	1	0	0	twelfth-full-060
+temporary/temporary_table_index.sql	failed	False	246	204	190	14	0	0	twelfth-full-060
+temporary/temporary_table_limitation.sql	failed	False	22	105	74	16	0	15	twelfth-full-060
+temporary/temporary_table_operations.sql	failed	False	62	115	102	13	0	0	twelfth-full-060
+temporary/temporary_table_session.sql	failed	False	317	112	108	4	0	0	twelfth-full-060
+tenant/alter_account.sql	failed	False	26	25	20	5	0	0	twelfth-full-061
+tenant/cache.sql	failed	False	16	37	23	14	0	0	twelfth-full-061
+tenant/clustertable.sql	failed	False	6	17	8	9	0	0	twelfth-full-061
+tenant/clustertable2.sql	failed	False	12	60	25	35	0	0	twelfth-full-061
+tenant/clustertable3.sql	failed	False	6	22	8	14	0	0	twelfth-full-061
+tenant/clustertable4.sql	failed	False	3	24	10	14	0	0	twelfth-full-061
+tenant/drop_account.sql	failed	False	4	10	8	2	0	0	twelfth-full-061
+tenant/privilege/alter_user_password.sql	failed	False	15	70	65	5	0	0	twelfth-full-061
+tenant/privilege/create_account_case_insensitive.sql	passed	False		9	9	0	0	0	twelfth-full-061
+tenant/privilege/create_account_case_sensitive.sql	passed	False		9	9	0	0	0	twelfth-full-061
+tenant/privilege/create_account_wrong_account_name.sql	failed	False	2	102	2	100	0	0	twelfth-full-061
+tenant/privilege/create_role_case_insensitive.sql	failed	False	2	15	3	12	0	0	twelfth-full-061
+tenant/privilege/create_role_case_sensitive.sql	failed	False	2	15	7	8	0	0	twelfth-full-061
+tenant/privilege/create_user_case_insensitive.sql	passed	False		17	17	0	0	0	twelfth-full-061
+tenant/privilege/create_user_case_sensitive.sql	passed	False		17	17	0	0	0	twelfth-full-061
+tenant/privilege/create_user_default_role.sql	failed	False	27	127	126	1	0	0	twelfth-full-061
+tenant/privilege/database.test	passed	False		19	19	0	0	0	twelfth-full-061
+tenant/privilege/operate_catalog.sql	failed	False	4	119	80	37	0	2	twelfth-full-061
+tenant/privilege/owner.sql	passed	False		37	37	0	0	0	twelfth-full-061
+tenant/privilege/owner1.sql	passed	False		21	21	0	0	0	twelfth-full-061
+tenant/privilege/pub_sub_privilege.sql	passed	False		26	26	0	0	0	twelfth-full-061
+tenant/privilege/role.test	failed	False	107	178	168	10	0	0	twelfth-full-061
+tenant/privilege/role2.sql	failed	False	21	38	26	12	0	0	twelfth-full-061
+tenant/privilege/role3.sql	failed	False	98	200	122	78	0	0	twelfth-full-061
+tenant/privilege/role4_special_roles.sql	failed	False	7	33	11	22	0	0	twelfth-full-061
+tenant/privilege/role5_inherit.sql	passed	False		118	118	0	0	0	twelfth-full-061
+tenant/privilege/role6_createuser.sql	passed	False		23	23	0	0	0	twelfth-full-061
+tenant/privilege/role7_special_roles_accountadmin.sql	failed	False	11	39	13	26	0	0	twelfth-full-061
+tenant/privilege/role_inherited_table_view_wgo.sql	passed	False		26	26	0	0	0	twelfth-full-061
+tenant/pub_sub.sql	failed	False	2	124	103	21	0	0	twelfth-full-061
+tenant/pub_sub1.sql	passed	False		12	12	0	0	0	twelfth-full-061
+tenant/pub_sub2.sql	failed	False	14	57	50	7	0	0	twelfth-full-061
+tenant/pub_sub3.sql	failed	False	26	104	82	22	0	0	twelfth-full-061
+tenant/role.test	passed	False		11	11	0	0	0	twelfth-full-061
+tenant/tenant.test	failed	False	6	10	8	2	0	0	twelfth-full-061
+tenant/user.test	failed	False	2	7	4	3	0	0	twelfth-full-061
+tenxcloud_xx/json_test.sql	failed	False	30	116	50	66	0	0	twelfth-full-062
+tenxcloud_xx/tenxcloudtest.sql	passed	False		6	6	0	0	0	twelfth-full-062
+time_window/time_window.sql	failed	False	14	31	13	18	0	0	twelfth-full-063
+udf/udf.sql	failed	False	1	19	6	13	0	0	twelfth-full-064
+union/union.sql	failed	False	8	50	36	14	0	0	twelfth-full-065
+util/check.sql	failed	False	2	5	0	5	0	0	twelfth-full-066
+util/declare.sql	failed	False	1	2	0	2	0	0	twelfth-full-066
+util/do.sql	failed	False	1	2	0	2	0	0	twelfth-full-066
+util/fault.sql	failed	False	1	9	0	9	0	0	twelfth-full-066
+vector/vector_func.sql	failed	False	135	228	226	2	0	0	twelfth-full-067
+vector/vector_index.sql	failed	False	3	170	113	57	0	0	twelfth-full-067
+vector/vector_index_edge_cases.sql	failed	False	74	13	8	5	0	0	twelfth-full-067
+vector/vector_ivf.sql	passed	False		19	18	0	0	1	twelfth-full-067
+vector/vector_ivf_f64.sql	passed	False		19	18	0	0	1	twelfth-full-067
+vector/vector_ivf_membership.sql	passed	False		20	20	0	0	0	twelfth-full-067
+vector/vector_ivf_mode.sql	failed	False	15	87	63	24	0	0	twelfth-full-067
+vector/vector_ivf_mode_advanced.sql	passed	False		41	41	0	0	0	twelfth-full-067
+vector/vector_ivf_pre_bloomfilter.sql	passed	False		33	33	0	0	0	twelfth-full-067
+vector/vector_ivf_retry.sql	failed	False	24	109	89	20	0	0	twelfth-full-067
+vector/vector_ivf_session_var.sql	failed	False	13	15	13	2	0	0	twelfth-full-067
+vector/vector_ivfflat_committed_search.sql	passed	False		33	33	0	0	0	twelfth-full-067
+vector/vector_ivfflat_entries_panic_repro.sql	failed	False	97	60	55	5	0	0	twelfth-full-067
+vector/vector_ivfflat_inmem_search.sql	passed	False		9	9	0	0	0	twelfth-full-067
+vector/vector_ivfflat_null_entry_panic_minimal.sql	failed	False	25	19	11	8	0	0	twelfth-full-067
+vector/vector_type.sql	failed	False	1	99	88	11	0	0	twelfth-full-067
+view/alter_view.sql	failed	False	13	100	59	41	0	0	twelfth-full-068
+view/alterview.sql	failed	False	11	23	19	4	0	0	twelfth-full-068
+view/replace_view.test	failed	False	10	13	11	2	0	0	twelfth-full-068
+view/system_view.sql	failed	False	8	11	3	8	0	0	twelfth-full-068
+view/view-from-subquery.sql	failed	False	68	147	126	21	0	0	twelfth-full-068
+view/view-subquery-with-any.sql	failed	False	22	544	219	316	0	9	twelfth-full-068
+view/view-subquery-with-exists.sql	failed	False	7	360	306	34	0	20	twelfth-full-068
+view/view-subquery-with-in.sql	failed	False	8	799	487	245	0	67	twelfth-full-068
+view/view.test	failed	False	12	101	78	23	0	0	twelfth-full-068
+view/view_all.sql	failed	False	13	166	139	27	0	0	twelfth-full-068
+window/cube.sql	passed	False		11	4	0	0	7	twelfth-full-069
+window/having_window_alias.sql	failed	False	37	9	8	1	0	0	twelfth-full-069
+window/rollup.sql	failed	False	14	109	77	30	0	2	twelfth-full-069
+window/stacked_window_filter.sql	failed	False	34	20	8	12	0	0	twelfth-full-069
+window/time_window.sql	failed	False	13	241	175	66	0	0	twelfth-full-069
+window/value_window_functions.sql	failed	False	6	48	25	23	0	0	twelfth-full-069
+window/window.sql	failed	False	4	1070	762	304	1	3	twelfth-full-069
+zz_accesscontrol/account_restricted.sql	failed	False	4	126	53	72	0	1	twelfth-full-070
+zz_accesscontrol/alter_account.sql	failed	False	7	106	75	31	0	0	twelfth-full-070
+zz_accesscontrol/alter_account_prepare.sql	passed	False		21	21	0	0	0	twelfth-full-070
+zz_accesscontrol/connection_management/ip_whitelist.sql	failed	False	1	21	4	17	0	0	twelfth-full-070
+zz_accesscontrol/create_account.sql	failed	False	3	150	109	41	0	0	twelfth-full-070
+zz_accesscontrol/create_role.sql	failed	False	3	105	80	25	0	0	twelfth-full-070
+zz_accesscontrol/create_user.sql	failed	False	3	79	50	29	0	0	twelfth-full-070
+zz_accesscontrol/drop_account.sql	failed	False	25	65	58	7	0	0	twelfth-full-070
+zz_accesscontrol/drop_role.sql	failed	False	20	37	35	2	0	0	twelfth-full-070
+zz_accesscontrol/drop_user.sql	failed	False	9	44	31	13	0	0	twelfth-full-070
+zz_accesscontrol/grant_privs_role.sql	failed	False	31	226	186	40	0	0	twelfth-full-070
+zz_accesscontrol/grant_privs_truncate.sql	passed	False		36	36	0	0	0	twelfth-full-070
+zz_accesscontrol/grant_view.sql	failed	False	94	56	53	3	0	0	twelfth-full-070
+zz_accesscontrol/grant_view_complex.sql	failed	False	55	37	34	3	0	0	twelfth-full-070
+zz_accesscontrol/grant_view_nested_security.sql	passed	False		67	67	0	0	0	twelfth-full-070
+zz_accesscontrol/grant_view_non_sys.sql	passed	False		21	21	0	0	0	twelfth-full-070
+zz_accesscontrol/inner_object.sql	failed	False	8	180	136	28	0	16	twelfth-full-070
+zz_accesscontrol/password_management/password_expired.sql	failed	False	1	12	4	8	0	0	twelfth-full-070
+zz_accesscontrol/password_management/password_management_alter_user.sql	failed	False	11	31	18	13	0	0	twelfth-full-070
+zz_accesscontrol/password_management/password_management_create_user.sql	failed	False	10	59	47	12	0	0	twelfth-full-070
+zz_accesscontrol/password_management/password_management_system_variable.sql	passed	False		48	48	0	0	0	twelfth-full-070
+zz_accesscontrol/password_management/password_retry.sql	failed	False	49	36	35	1	0	0	twelfth-full-070
+zz_accesscontrol/password_management/password_reuse.sql	failed	False	6	107	83	24	0	0	twelfth-full-070
+zz_accesscontrol/revoke_privs_role.sql	failed	False	11	58	45	13	0	0	twelfth-full-070
+zz_accesscontrol/role_rule.sql	passed	False		136	136	0	0	0	twelfth-full-070
+zz_accesscontrol/use_role.sql	failed	False	44	67	60	7	0	0	twelfth-full-070
+zz_statement_query_type/aggr_error_stmt.sql	failed	False	6	1	0	1	0	0	twelfth-full-071
+zz_statement_query_type/query_stmt.sql	failed	False	5	6	0	6	0	0	twelfth-full-071
+zz_statement_query_type/query_tcp.sql	failed	False	14	10	5	5	0	0	twelfth-full-071
+zz_statement_query_type/query_version.sql	failed	False	2	1	0	1	0	0	twelfth-full-071
+zz_statement_query_type/result_count.sql	failed	False	4	5	2	3	0	0	twelfth-full-071
+zz_statement_query_type/sql_source_type.sql	failed	False	2	1	0	1	0	0	twelfth-full-071
+zz_statement_query_type/statement_query_type_1.sql	failed	False	5	1	0	1	0	0	twelfth-full-071
+zz_statement_query_type/statement_query_type_2.sql	failed	False	5	1	0	1	0	0	twelfth-full-071
+zz_statement_query_type/statement_query_type_3.sql	failed	False	5	1	0	1	0	0	twelfth-full-071

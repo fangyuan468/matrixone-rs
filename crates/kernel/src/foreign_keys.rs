@@ -224,7 +224,7 @@ pub(crate) fn check_modify(
     Ok(())
 }
 
-fn same_type(left: &Kind, right: &Kind) -> bool {
+pub(crate) fn same_type(left: &Kind, right: &Kind) -> bool {
     std::mem::discriminant(left) == std::mem::discriminant(right)
 }
 

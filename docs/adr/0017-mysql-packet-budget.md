@@ -17,3 +17,9 @@ go-mysql 的 [`handleStmtSendLongData`](https://github.com/go-mysql-org/go-mysql
 真实 MOI fresh 的生产 DSN 使用 go-sql-driver v1.9.3，并经保留上游读取批次的透明 MySQL 代理连接。该驱动的 `getSystemVar` 在读取最后一行后先返回借用切片，再读取 EOF；如果 EOF 触发新的 socket 读取，驱动缓冲会覆盖行值。受控只转发代理稳定复现 `invalid max_allowed_packet value ("\x00\x00\x02\x00304")`，同一代理下 v1.10.1 正常，直接连接两种驱动均正常。
 
 固定 MO 的 `mysql_buffer.go::Conn.Write` 会把 EOF 追加到当前响应缓冲并统一 `Flush`，mo-rust 对非流式结果集采用同类有界响应写入：在协议 owner 内为每次响应使用 16 KiB `bufio.Writer`，结束时刷新并恢复底层连接。MySQL 包头、序号、字段、行、EOF 及原始 Cell 编码均不变，小结果行和尾部 EOF 在同一次底层写入交付；流式结果继续使用原有逐行 owner。缓冲只改变 socket 批次，不改变 4 MiB 命令、8 MiB 响应或 16 MiB native 聚合预算，也不承诺任意 TCP 分包对存在借用切片缺陷的旧客户端都透明。协议测试逐包核对最后行与 EOF 合写；真实 Matrixflow v1.9.3/v1.10.1 对照、focused fresh MOI、完整 `make check` 和 47 份官方文件串行回放均已在 SHA256 `91a46b46f37a50323cece0d3f01ceeffaa9af1d0a9313615a984d15023765f7d` 的同一冻结候选完成。focused MOI 进程 exit 0；官方整组保留 2221 条失败、30 条官方忽略和 1 条异常，`selected_official_files_accepted=false`，不扩张为完整 MOI 或 MO 兼容验收。详见[最终机器审计](../../compatibility/results/2026-11-21-fresh-moi-final-audit-macos-arm64.json)。
+
+## 会话 max_allowed_packet 的读写边界
+
+固定 MO 的 `pkg/frontend/variables.go:332–390,1070–1077` 对该变量做整数转换和范围校验。握手完成时 `mysql_protocol.go:1616–1620` 将当时的值复制给连接，`mysql_buffer.go:303` 检查的是这个副本。后续会话 SET 不改已握手的包读取上限。
+
+沿用本地启动值和硬上限 4 MiB。支持在 1024 字节至该上限内设置会话值、读取和恢复 DEFAULT，超过 MO 范围报转换错误，仍在 MO 范围但超过本地上限明确拒绝。GLOBAL 写入、MO 默认 64 MiB 和更大输入继续登记为缺口。变量只驻留在当前会话，事务回滚不重置，断开后丢弃。协议分配前的校验、SQL 上限、持久化及 ABI 均不变，回退可直接使用原程序。

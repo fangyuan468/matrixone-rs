@@ -153,7 +153,9 @@ pub(crate) fn bound_schema(
     for field in &mut schema.fields {
         // SELECT headings can contain punctuation and whitespace. Apply the
         // same length, NUL and case-folding rules as quoted column names.
-        field.name = column_ident(&Ident::with_quote('`', &field.name))?;
+        let name = column_ident(&Ident::with_quote('`', &field.name))?;
+        field.origin_name = (name != field.name).then(|| field.name.clone());
+        field.name = name;
         if !names.insert(field.name.clone()) {
             return Err(Error::new(1060, "42S21", "duplicate column"));
         }
@@ -642,6 +644,7 @@ pub(crate) fn altered_column_schemas(
                             ));
                         }
                         schema.fields[index].name = (*new_name).to_owned();
+                        schema.fields[index].origin_name = None;
                     }
                 }
             }
@@ -737,7 +740,7 @@ fn schema_inner(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
-    allow_bound_decimal: bool,
+    allow_bound: bool,
 ) -> Result<(Schema, bool)> {
     struct Between;
     impl Visitor for Between {
@@ -777,7 +780,8 @@ fn schema_inner(
             "stored views using temporal component functions are not implemented",
         ));
     }
-    if crate::conditional::in_query(query) {
+    let conditional = crate::conditional::in_query(query);
+    if conditional && !allow_bound {
         return Err(Error::unsupported(
             "stored views using conditional expressions are not implemented",
         ));
@@ -944,7 +948,7 @@ fn schema_inner(
     }
     let mut arithmetic = NewArithmetic {
         source: source.as_ref(),
-        allow_bound_decimal,
+        allow_bound_decimal: allow_bound,
         bound_decimal: false,
     };
     if query.visit(&mut arithmetic).is_break() {
@@ -963,6 +967,7 @@ fn schema_inner(
                         return Err(Error::new(1060, "42S21", "duplicate column"));
                     }
                     fields.push(Field {
+                        origin_name: None,
                         name: field.name.clone(),
                         kind: field.kind.clone(),
                         nullable: field.nullable,
@@ -998,6 +1003,7 @@ fn schema_inner(
                     _ => None,
                 };
                 fields.push(Field {
+                    origin_name: None,
                     name,
                     kind: crate::bind::validate_expr(expr, source.as_ref())?,
                     nullable: true,
@@ -1029,7 +1035,7 @@ fn schema_inner(
             comment: String::new(),
             view: true,
         },
-        arithmetic.bound_decimal,
+        conditional || arithmetic.bound_decimal,
     ))
 }
 

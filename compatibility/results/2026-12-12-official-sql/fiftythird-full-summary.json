@@ -1,0 +1,90 @@
+{
+  "status": "failed",
+  "validation_errors": [],
+  "isolation": "fresh engine and official tester per top-level domain; not cross-domain validation",
+  "domains": 72,
+  "reported_domains": 72,
+  "binary_sha256": "fb3bf19a97f4e95ac782463118af2815822db0a9f1a8caf828f38ab3424755ad",
+  "transaction_isolation": "REPEATABLE-READ",
+  "selected_case_files": 1009,
+  "missing_results": [],
+  "orphan_results": [
+    "function/func_args_length.result"
+  ],
+  "file_status_counts": {
+    "passed": 236,
+    "failed": 606,
+    "upstream_ignored": 7,
+    "no_statements": 1,
+    "abnormal": 25,
+    "unexecuted": 134
+  },
+  "infrastructure_blocked_files": 134,
+  "summary": {
+    "total": 82350,
+    "success": 56339,
+    "failed": 19614,
+    "ignored": 599,
+    "abnormal": 5798
+  },
+  "blocked_domains": [
+    "dml",
+    "optimistic",
+    "optimizer",
+    "pessimistic_transaction"
+  ],
+  "domains_without_summary": [
+    "dml",
+    "optimistic",
+    "optimizer",
+    "pessimistic_transaction"
+  ],
+  "timed_out_domains": [
+    "dml",
+    "optimistic",
+    "optimizer",
+    "pessimistic_transaction"
+  ],
+  "files_without_comparison": 166,
+  "identity": {
+    "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+    "tester_classes_and_jars_sha256": "59dd596e085da34b264c4bcc6d10e1a5eafc3765d71624bdb72497c428108fc3",
+    "tester_diff_sha256": "7de6d54e64cfcde1f8181bf1d054facbf5e8c3dfe1efdc9fe2d0a218edf87812",
+    "metadata_compared": true,
+    "known_issue_blocks_ignored": true,
+    "driver_timezone": "UTC",
+    "socket_timeout_ms": 6000,
+    "transaction_isolation": "REPEATABLE-READ"
+  },
+  "domains_by_status": {
+    "failed": 63,
+    "passed": 5,
+    "blocked": 4
+  },
+  "upstream_ignored": [
+    "ddl/alter_table_add_partition.sql",
+    "ddl/hash_key_partition.sql",
+    "ddl/partition.sql",
+    "ddl/partition2.sql",
+    "ddl/partition_metadata.sql",
+    "ddl/partition_prune.sql",
+    "function/func_datetime_todate.test"
+  ],
+  "skipped_files": [
+    "ddl/alter_table_add_partition.sql",
+    "ddl/hash_key_partition.sql",
+    "ddl/partition.sql",
+    "ddl/partition2.sql",
+    "ddl/partition_metadata.sql",
+    "ddl/partition_prune.sql"
+  ],
+  "all_statements_ignored": [
+    "function/func_datetime_todate.test"
+  ],
+  "no_statements": [
+    "function/udf.sql"
+  ],
+  "unreported_files": 134,
+  "suite_exit": 1
+}

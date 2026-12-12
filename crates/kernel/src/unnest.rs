@@ -23,6 +23,7 @@ pub(crate) fn column_name(expression: &Expr) -> String {
 
 fn field(name: &str, kind: Kind) -> Field {
     Field {
+        origin_name: None,
         name: name.into(),
         kind,
         nullable: true,

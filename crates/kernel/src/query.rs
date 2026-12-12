@@ -72,11 +72,11 @@ pub(crate) fn secondary_lookup(
     let unique_first = schema
         .indexes
         .iter()
-        .filter(|index| index.is_regular() && index.unique);
+        .filter(|index| index.has_secondary_entries() && index.unique);
     let non_unique = schema
         .indexes
         .iter()
-        .filter(|index| index.is_regular() && !index.unique);
+        .filter(|index| index.has_secondary_entries() && !index.unique);
     for index in unique_first.chain(non_unique) {
         let mut values = Vec::new();
         for &column in &index.columns {
@@ -115,14 +115,14 @@ pub(crate) fn secondary_lookup(
     None
 }
 
-// SQL classification limits this to a projection over a single table or the
-// empty row input. Bind without evaluation; other operators need plan support.
+// Only the classified single-table COUNT executes during ANALYZE.
 pub(crate) fn explain_scalar(
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
+    analyze: bool,
 ) -> Result<Reply> {
     let source = crate::sql::sources(query)?;
     let scan = if let [source] = source.as_slice()
@@ -138,13 +138,42 @@ pub(crate) fn explain_scalar(
     } else {
         "  ->  Values Scan \"*VALUES*\" ".into()
     };
-    select(query, view, context, cancel, true, |_| Ok(None))?;
+    let mut description = String::new();
+    let start = std::time::Instant::now();
+    let (result, _) = select_with_options(
+        query,
+        view,
+        context,
+        cancel,
+        prepare || !analyze,
+        false,
+        true,
+        None,
+        analyze.then_some(&mut description),
+        |_| Ok(None),
+    )?;
     Ok(Reply {
         columns: vec![Column::new("TP QUERY PLAN".into(), &Kind::Text)],
         rows: if prepare {
             vec![]
         } else {
-            vec![vec![Cell::Text("Project".into())], vec![Cell::Text(scan)]]
+            let mut rows = vec![vec![Cell::Text("Project".into())], vec![Cell::Text(scan)]];
+            if analyze {
+                if let SetExpr::Select(select) = query.body.as_ref()
+                    && let Some(predicate) = &select.selection
+                {
+                    rows.push(vec![Cell::Text(format!("      Filter Cond: {predicate}"))]);
+                }
+                rows.push(vec![Cell::Text(format!(
+                    "      Aggregate Functions: {description}"
+                ))]);
+                rows.push(vec![Cell::Text(format!(
+                    "Execution time={}ns, output rows={}",
+                    start.elapsed().as_nanos(),
+                    result.rows.len()
+                ))]);
+            }
+            rows
         },
         ..Default::default()
     })
@@ -298,6 +327,7 @@ where
         false,
         true,
         None,
+        None,
         virtual_rows,
     )
 }
@@ -322,6 +352,7 @@ pub(crate) fn select_ordered(
         true,
         charge_result,
         sink,
+        None,
         |_| Ok(None),
     )
 }
@@ -957,6 +988,7 @@ fn select_with_options<F>(
     ordered_source: bool,
     charge_result: bool,
     sink: Option<&mut RowSink<'_>>,
+    analysis: Option<&mut String>,
     virtual_rows: F,
 ) -> Result<(Reply, Schema)>
 where
@@ -1100,13 +1132,17 @@ where
         } else {
             false
         };
-    let secondary = if !prepare && ivfflat.is_none() && fulltext_candidates.is_none() {
-        match (&name, &schema) {
-            (Some(name), Some(schema)) if view.column_table(name)?.is_some() => {
-                secondary_lookup(select.selection.as_ref(), schema, context)
-            }
-            _ => None,
-        }
+    let column_scan = (!prepare || analysis.is_some())
+        && ivfflat.is_none()
+        && fulltext_candidates.is_none()
+        && match &name {
+            Some(name) => view.column_table(name)?.is_some(),
+            None => false,
+        };
+    let secondary = if column_scan && !prepare {
+        schema
+            .as_ref()
+            .and_then(|schema| secondary_lookup(select.selection.as_ref(), schema, context))
     } else {
         None
     };
@@ -1198,29 +1234,25 @@ where
         if let Some(name) = &name {
             match virtual_rows(name)? {
                 Some(rows) => batches(rows),
-                None if fulltext_candidates.is_some() => {
-                    let mut rows = Vec::new();
-                    view.for_each_row_by_key(
-                        name,
-                        fulltext_candidates.clone().unwrap(),
-                        cancel,
-                        &mut |row| {
-                            rows.push(row);
-                            Ok(true)
-                        },
-                    )?;
-                    batches(rows)
-                }
+                None if fulltext_candidates.is_some() => batches(view.sorted_index_rows(
+                    name,
+                    fulltext_candidates.clone().unwrap(),
+                    cancel,
+                )?),
                 None if secondary.is_some() => {
                     let (index, values) = secondary.as_ref().unwrap();
-                    let keys = crate::storage::lookup(
-                        view,
-                        name,
-                        input_schema.as_ref().unwrap(),
-                        index,
-                        values,
-                        cancel,
-                    )?;
+                    let schema = input_schema.as_ref().unwrap();
+                    let keys = crate::storage::lookup(view, name, schema, index, values, cancel)?;
+                    // Other primary formats already use the visibility scan in
+                    // table order. Preserve that order for LIMIT without ORDER BY.
+                    if schema.single_primary().is_some_and(|pos| {
+                        matches!(
+                            schema.fields[pos].kind,
+                            Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int16 | Kind::Int8
+                        )
+                    }) {
+                        return batches(view.sorted_index_rows(name, keys, cancel)?);
+                    }
                     let mut rows = Vec::new();
                     view.for_each_row_by_key(name, keys, cancel, &mut |row| {
                         rows.push(row);
@@ -1472,8 +1504,16 @@ where
         } else {
             vec![]
         };
-        let (rewritten, output, plan) =
+        let (rewritten, output, mut plan) =
             crate::aggregate::plan(query, schema.as_ref(), context, &labels)?;
+        if column_scan
+            && !plan.has_groups()
+            && let Some(schema) = &schema
+        {
+            plan.bind_scan_counts(schema, &labels, analysis)?;
+        } else if analysis.is_some() {
+            return Err(Error::unsupported("expected a column table scan"));
+        }
         let ordered_groups = ordered_storage
             && schema
                 .as_ref()
@@ -1518,6 +1558,30 @@ where
                 charge_result,
                 sink,
                 |_, _, emit, precheck| {
+                    if parallel_enabled
+                        && context.outer.is_none()
+                        && !has_subquery(query)
+                        && let Some(selection) = select.selection.as_ref()
+                        && let Some(schema) = schema.as_ref()
+                        && let Some(columns) = plan.parallel_count_columns()
+                        && columns.iter().all(Option::is_none)
+                        && let Some(count) = crate::fulltext::run_count(
+                            view,
+                            batch_name.as_ref().unwrap(),
+                            schema,
+                            crate::bind::unparenthesized(selection),
+                            context,
+                        )?
+                    {
+                        let rows = plan.finish_parallel_counts(vec![count; columns.len()])?;
+                        precheck(&rows)?;
+                        for row in rows {
+                            if !emit(row)? {
+                                break;
+                            }
+                        }
+                        return Ok(());
+                    }
                     // Scalar safe filtering does not require vector predicate support.
                     // Failure retries through the original sequential path.
                     if batch_storage
@@ -2095,19 +2159,26 @@ where
     };
     let distinct = select.distinct.is_some();
     let mut expressions = Vec::new();
+    // An expanded wildcard refers to input positions, even when multiple
+    // columns in a materialized set have the same display name.
+    let mut wildcard_sources = Vec::new();
     let mut columns = Vec::new();
     let mut fields = Vec::new();
     for projection in &select.projection {
         match projection {
             SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
-                for field in &schema
+                for (index, field) in schema
                     .as_ref()
                     .ok_or_else(crate::bind::no_tables_used)?
                     .fields
+                    .iter()
+                    .enumerate()
                 {
+                    wildcard_sources.push(Some(index));
                     expressions.push(Expr::Identifier(Ident::new(&field.name)));
                     columns.push(field.result_column(field.name.clone()));
                     fields.push(Field {
+                        origin_name: None,
                         name: field.name.clone(),
                         kind: field.kind.clone(),
                         nullable: field.nullable,
@@ -2140,13 +2211,13 @@ where
                 // MO's appendSelectList strips the outer parentheses
                 // when generating an unnamed projection's heading.
                 let heading = crate::bind::unparenthesized(e);
-                let idle_timeout = crate::variables::idle_timeout_label(heading);
+                let session_integer = crate::variables::session_integer_label(heading);
                 let name = match projection {
                     SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
                     _ => variable
                         .clone()
                         .or_else(|| policy_variable.clone())
-                        .or_else(|| idle_timeout.clone())
+                        .or_else(|| session_integer.clone())
                         .unwrap_or_else(|| labels::expression(heading)),
                 };
                 let source_field = match heading {
@@ -2157,6 +2228,7 @@ where
                     _ => None,
                 };
                 let field = Field {
+                    origin_name: None,
                     name: name.clone(),
                     kind: kind.clone(),
                     nullable: source_field.is_none_or(|field| field.nullable),
@@ -2195,7 +2267,7 @@ where
                 };
                 if boolean_variable.is_some() {
                     column.kind = "system_bool".into();
-                } else if policy_variable.is_some() || idle_timeout.is_some() {
+                } else if policy_variable.is_some() || session_integer.is_some() {
                     column.kind = "system_variable".into();
                 } else if vector_predicate {
                     column.kind = "boolean".into();
@@ -2214,6 +2286,7 @@ where
                 }
                 fields.push(field);
                 columns.push(column);
+                wildcard_sources.push(None);
                 expressions.push(e.clone());
             }
             _ => return Err(Error::unsupported("projection is not implemented")),
@@ -2228,6 +2301,7 @@ where
         crate::bind::validate_predicate_in(selection, schema.as_ref(), context)?;
     }
     let mut orders = Vec::new();
+    let mut order_sources = Vec::new();
     if let Some(order) = &query.order_by {
         for item in &order.exprs {
             if item.with_fill.is_some() {
@@ -2251,25 +2325,33 @@ where
                     "SQL syntax error: unsupported constant in ORDER BY",
                 ));
             }
-            let expression =
-                if let Some(index) = crate::bind::order_position(&item.expr, expressions.len())? {
-                    expressions[index].clone()
+            let ordinal = crate::bind::order_position(&item.expr, expressions.len())?;
+            let source = ordinal.and_then(|i| wildcard_sources[i]);
+            order_sources.push(source);
+            let expression = if let Some(index) = ordinal {
+                expressions[index].clone()
+            } else {
+                let projected = if let Expr::Identifier(name) = &item.expr {
+                    crate::bind::resolve_order_identifier(&select.projection, name)?
                 } else {
-                    let projected = if let Expr::Identifier(name) = &item.expr {
-                        crate::bind::resolve_order_identifier(&select.projection, name)?
-                    } else {
-                        None
-                    };
-                    projected.unwrap_or_else(|| {
-                        crate::bind::expand_select_aliases(
-                            &item.expr,
-                            &select.projection,
-                            schema.as_ref(),
-                            crate::bind::SelectAliasMode::BeforeColumns,
-                        )
-                    })
+                    None
                 };
-            if validate_expr_in(&expression, schema.as_ref(), context)? == Kind::Json
+                projected.unwrap_or_else(|| {
+                    crate::bind::expand_select_aliases(
+                        &item.expr,
+                        &select.projection,
+                        schema.as_ref(),
+                        crate::bind::SelectAliasMode::BeforeColumns,
+                    )
+                })
+            };
+            let order_kind = match source {
+                Some(index) => schema.as_ref().expect("wildcard source").fields[index]
+                    .kind
+                    .clone(),
+                None => validate_expr_in(&expression, schema.as_ref(), context)?,
+            };
+            if order_kind == Kind::Json
                 && !matches!(
                     crate::bind::unparenthesized(&expression),
                     Expr::BinaryOp {
@@ -2373,6 +2455,10 @@ where
                 .iter()
                 .any(|item| matches!(&item.expr, Expr::Value(Value::Number(..))))
         });
+    let arithmetic = expressions
+        .iter()
+        .map(|expr| crate::expr::SignedArithmetic::compile(expr, schema.as_ref(), context))
+        .collect::<Vec<_>>();
     let split_possible = output_needed
         && select.selection.is_none()
         && query.limit.is_none()
@@ -2447,10 +2533,22 @@ where
                     return Ok(true);
                 }
             }
+            let read_source = |index: usize| {
+                input
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| bad("invalid row for column reference"))
+            };
             let row = if output_needed {
                 expressions
                     .iter()
-                    .map(|e| eval(e, schema.as_ref(), &input, context))
+                    .zip(&arithmetic)
+                    .zip(&wildcard_sources)
+                    .map(|((e, plan), source)| match (source, plan) {
+                        (Some(index), _) => read_source(*index),
+                        (_, Some(plan)) => plan.eval(&input),
+                        _ => eval(e, schema.as_ref(), &input, context),
+                    })
                     .collect::<Result<Row>>()?
             } else {
                 Vec::new()
@@ -2462,7 +2560,11 @@ where
             }
             let keys = orders
                 .iter()
-                .map(|order| eval(&order.expression, schema.as_ref(), &input, context))
+                .enumerate()
+                .map(|(i, order)| match order_sources.get(i) {
+                    Some(Some(index)) => read_source(*index),
+                    _ => eval(&order.expression, schema.as_ref(), &input, context),
+                })
                 .collect::<Result<Row>>()?;
             if distinct {
                 let key = row

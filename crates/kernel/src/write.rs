@@ -110,7 +110,7 @@ pub(crate) fn preflight_drop_database(
 }
 
 // Verify the original SQL and column definitions before changing either one.
-fn private_index_table(
+fn private_column_table(
     tx: &WriteTransaction,
     view: &View<'_>,
     table: &str,
@@ -171,8 +171,11 @@ fn clone_column_data(
         return Ok(());
     }
     let target_key = target.view.key(target.name);
-    let mut indexed_rows =
-        (!target_schema.indexes.is_empty()).then(|| Vec::with_capacity(rows.len()));
+    let mut indexed_rows = target_schema
+        .indexes
+        .iter()
+        .any(|index| !index.shares_primary())
+        .then(|| Vec::with_capacity(rows.len()));
     if target_column {
         let table = target_schema
             .id
@@ -251,11 +254,7 @@ fn clone_column_data(
         }
     }
     if let Some(indexed_rows) = indexed_rows {
-        for index in target_schema
-            .indexes
-            .iter()
-            .filter(|index| index.is_regular())
-        {
+        for index in target_schema.secondary_indexes() {
             let changes = crate::indexes::prepare_backfill(
                 tx,
                 &target_key,
@@ -894,6 +893,7 @@ enum DuplicateAction<'a, 'context> {
 }
 
 struct DuplicateTarget<'a> {
+    column: Option<&'a (u64, Schema)>,
     view: &'a View<'a>,
     tx: DmlTarget<'a>,
     name: &'a str,
@@ -912,12 +912,12 @@ impl DuplicateState {
         if let Some(row) = self.rows.get(key) {
             return Ok(Some(row.clone()));
         }
-        if let Some((tenant, col_schema)) = target.view.column_table(target.name)? {
+        if let Some((tenant, col_schema)) = target.column {
             if let Some(primary_values) = primary_values {
                 return target.view.column_row_by_primary(
                     target.name,
-                    tenant,
-                    &col_schema,
+                    *tenant,
+                    col_schema,
                     primary_values,
                 );
             }
@@ -977,7 +977,7 @@ impl DuplicateState {
             .schema
             .indexes
             .iter()
-            .filter(|index| index.unique && !index.is_fulltext())
+            .filter(|index| index.unique && index.has_secondary_entries())
         {
             let Some(unique) =
                 crate::indexes::unique_key(target.table, index, target.schema, candidate)?
@@ -1019,7 +1019,7 @@ impl DuplicateState {
         for index in schema
             .indexes
             .iter()
-            .filter(|index| index.unique && !index.is_fulltext())
+            .filter(|index| index.unique && index.has_secondary_entries())
         {
             if let Some(unique) = crate::indexes::unique_key(table, index, schema, &row)?
                 && let Some(previous) = self.unique.insert(unique.prefix, key.clone())
@@ -1435,6 +1435,7 @@ pub(crate) fn generation_load_candidate(
 }
 
 pub(crate) struct ColumnBulkLoad {
+    secondary_table: Option<String>,
     tenant: u64,
     table: u64,
     primary_index: u64,
@@ -1469,6 +1470,13 @@ fn column_format_supported(kind: &Kind) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BulkKey {
+    Primary,
+    HiddenIntegers,
+    Series,
+}
+
 pub(crate) fn column_bulk_load_candidate(
     command: &Command,
     input: &Option<WriteInput>,
@@ -1476,10 +1484,18 @@ pub(crate) fn column_bulk_load_candidate(
     view: &View<'_>,
     context: EvalContext<'_>,
 ) -> Result<Option<ColumnBulkLoad>> {
-    if !matches!(input, Some(WriteInput::TextLoad(_))) {
-        return Ok(None);
-    }
-    column_bulk_target(command, tx, view, context)
+    let key = match input {
+        Some(WriteInput::TextLoad(_)) => BulkKey::Primary,
+        Some(WriteInput::Rows(rows))
+            if rows.len()
+                >= crate::storage::column_layout::bulk_load::BulkLoadLimits::active()
+                    .max_block_rows =>
+        {
+            BulkKey::HiddenIntegers
+        }
+        _ => return Ok(None),
+    };
+    column_bulk_target(command, tx, view, context, key)
 }
 
 fn column_bulk_target(
@@ -1487,11 +1503,12 @@ fn column_bulk_target(
     tx: &WriteTransaction,
     view: &View<'_>,
     context: EvalContext<'_>,
+    key: BulkKey,
 ) -> Result<Option<ColumnBulkLoad>> {
     let Command::Insert(insert, _) = command else {
         return Ok(None);
     };
-    if insert.ignore
+    if (insert.ignore && key != BulkKey::Series)
         || insert.on.is_some()
         || insert.replace_into
         || insert.overwrite
@@ -1509,17 +1526,69 @@ fn column_bulk_target(
     let Some((tenant, column_schema)) = view.column_table(&name)? else {
         return Ok(None);
     };
-    if schema.view
-        || !schema.foreign_keys.is_empty()
-        || !crate::foreign_keys::dependents(view, &name)?.is_empty()
-        || !schema.indexes.is_empty()
-        || schema.primary.is_empty()
+    let hidden = schema.primary.is_empty();
+    // The series caller proves unique keys are injective or absent.
+    // Primary-backed constraints and scan-only ngram need no separate writes.
+    let series_indexes = key == BulkKey::Series
+        && !hidden
+        && schema.indexes.iter().all(|index| {
+            index.is_regular()
+                || (index.is_fulltext()
+                    && index.parser == "ngram"
+                    && !crate::fulltext::postings::eligible(index))
+        });
+    if insert.ignore
+        && (hidden
+            || !schema.indexes.is_empty()
+            || schema.fields.iter().any(|f| f.kind != Kind::Int32)
+            || tenant != context.tenant
+            || view.read_key(&name)? != view.key(&name)
+            || tx.history_registered(&view.key(&name)).map_err(storage)?
+            || !tx
+                .column_read_snapshot()
+                .history_policies()
+                .map_err(storage)?
+                .is_empty())
     {
         return Ok(None);
     }
-    let (Some(table), Some(primary_index)) = (column_schema.id, column_schema.primary_id) else {
+    if schema.view
+        || !schema.foreign_keys.is_empty()
+        || !crate::foreign_keys::dependents(view, &name)?.is_empty()
+        || (!schema.indexes.is_empty() && !series_indexes)
+        || (key == BulkKey::Primary && hidden)
+        || (key == BulkKey::HiddenIntegers && !hidden)
+    {
+        return Ok(None);
+    }
+    let Some(table) = column_schema.id else {
         return Ok(None);
     };
+    if hidden
+        && (schema.sequence.is_some()
+            || tx.history_registered(&view.key(&name)).map_err(storage)?
+            || !tx
+                .column_read_snapshot()
+                .history_policies()
+                .map_err(storage)?
+                .is_empty()
+            || !insert
+                .source
+                .as_ref()
+                .is_some_and(|s| matches!(s.body.as_ref(), SetExpr::Select(_)))
+            || schema.fields.iter().any(|f| {
+                !(f.kind == Kind::Int32
+                    || key == BulkKey::Series && matches!(f.kind, Kind::Text | Kind::Varchar(_)))
+                    || f.auto_increment
+                    || f.sequence_slot.is_some()
+            })
+            || insert_columns(insert, &schema)?.len() != schema.fields.len()
+            || tenant != context.tenant
+            || view.read_key(&name)? != view.key(&name))
+    {
+        return Ok(None);
+    }
+    let primary_index = crate::storage::column_primary_index(&column_schema)?;
     if !schema
         .fields
         .iter()
@@ -1540,6 +1609,7 @@ fn column_bulk_target(
         return Ok(None);
     }
     Ok(Some(ColumnBulkLoad {
+        secondary_table: None,
         tenant,
         table,
         primary_index,
@@ -1548,63 +1618,137 @@ fn column_bulk_target(
     }))
 }
 
-/// The detached integer source cannot raise row conversion errors, use a
-/// sequence, or repeat a key. Only an empty target avoids changing first-error
-/// ordering when the block writer checks for duplicate keys early.
+/// The detached series cannot raise row conversion errors, use a
+/// sequence, or repeat a key. Require an empty target to preserve duplicate
+/// error order, except when IGNORE can filter committed hot keys.
 pub(crate) fn column_bulk_stream_candidate(
     command: &Command,
-    width: usize,
+    projection: &[crate::series::Projection],
     source: &crate::series::Plan,
     tx: &WriteTransaction,
     view: &View<'_>,
     context: EvalContext<'_>,
 ) -> Result<Option<ColumnBulkLoad>> {
-    let Some(plan) = column_bulk_target(command, tx, view, context)? else {
+    use crate::series::Projection;
+    let Some(mut plan) = column_bulk_target(command, tx, view, context, BulkKey::Series)? else {
         return Ok(None);
     };
+    let hidden = plan.schema.primary.is_empty();
+    if hidden
+        && !source.integer_len().is_some_and(|n| {
+            n >= crate::storage::column_layout::bulk_load::BulkLoadLimits::active().max_block_rows
+        })
+    {
+        return Ok(None);
+    }
     let Command::Insert(insert, _) = command else {
         return Ok(None);
     };
     let Ok(indices) = insert_columns(insert, &plan.schema) else {
         return Ok(None);
     };
+    let width = projection.len();
     if width != plan.schema.fields.len()
         || indices.len() != width
         || indices.iter().copied().collect::<HashSet<_>>().len() != width
-        || plan.schema.primary.len() != 1
+        || (!hidden
+            && !indices.iter().zip(projection).any(|(column, value)| {
+                matches!(value, Projection::Identity | Projection::AffixedInteger(_))
+                    && plan.schema.primary.contains(column)
+            }))
         || plan.schema.sequence.is_some()
         || plan
             .schema
             .fields
             .iter()
             .any(|field| field.auto_increment || field.sequence_slot.is_some())
-        || !(plan
-            .schema
-            .fields
-            .iter()
-            .all(|field| field.kind == Kind::Int32)
-            || source.integer_fits_float32_exact()
-                && plan
-                    .schema
-                    .fields
-                    .iter()
-                    .all(|field| field.kind == Kind::Float32 && field.float_display.is_none())
-            || plan.schema.fields.iter().all(|field| match field.kind {
-                Kind::Decimal(precision, scale) => source.integer_fits_decimal(precision, scale),
-                _ => false,
-            })
-            || plan.schema.fields.iter().all(|field| match field.kind {
-                Kind::Varchar(width) => source.integer_fits_varchar(width),
-                _ => false,
-            }))
     {
         return Ok(None);
     }
-    if !crate::storage::column_layout::bulk_load::empty_target(
+    let fields = &plan.schema.fields;
+    let compatible = indices.iter().zip(projection).all(|(&pos, value)| {
+        let field = &fields[pos];
+        if let Some(required) = source.unique_datetime_text_width() {
+            return match value {
+                Projection::Identity => {
+                    matches!(field.kind, Kind::Varchar(width) if width >= required)
+                }
+                Projection::Integer => field.kind == Kind::Int32,
+                _ => false,
+            };
+        }
+        match (value, &field.kind) {
+            (Projection::Null, Kind::Int32 | Kind::Text | Kind::Varchar(_)) => field.nullable,
+            (Projection::ConstantText(bytes), Kind::Varchar(width)) => bytes <= width,
+            (Projection::ConstantText(_), Kind::Text) => true,
+            (Projection::AffixedInteger(bytes), Kind::Varchar(width)) => width
+                .checked_sub(*bytes)
+                .is_some_and(|remaining| source.integer_fits_varchar(remaining)),
+            (Projection::Identity | Projection::Integer, Kind::Int32 | Kind::Int) => true,
+            (Projection::Integer, Kind::Varchar(width)) => *width >= 11,
+            (Projection::Identity, Kind::Varchar(width)) => source.integer_fits_varchar(*width),
+            (Projection::Identity, Kind::Float32) => {
+                source.integer_fits_float32_exact() && field.float_display.is_none()
+            }
+            (Projection::Identity, Kind::Decimal(p, s)) => source.integer_fits_decimal(*p, *s),
+            _ => false,
+        }
+    });
+    if !compatible {
+        return Ok(None);
+    }
+    for index in plan.schema.secondary_indexes() {
+        if index.skips_nulls()
+            && indices.iter().zip(projection).any(|(column, value)| {
+                matches!(value, Projection::Null) && index.columns.contains(column)
+            })
+        {
+            continue;
+        }
+        // Preserve duplicate/error ordering by proving a complete integer
+        // component varies with every step. Still probe the transactional index.
+        if index.unique
+            && !indices.iter().zip(projection).any(|(&pos, value)| {
+                matches!(value, Projection::Identity)
+                    && (match fields[pos].kind {
+                        Kind::Int32 => source.integer_fits_i32(),
+                        Kind::Int => source.integer_len().is_some(),
+                        _ => false,
+                    })
+                    && index.columns.iter().enumerate().any(|(i, &column)| {
+                        column == pos && index.prefix_lengths.get(i).copied().flatten().is_none()
+                    })
+            })
+        {
+            return Ok(None);
+        }
+        if plan.secondary_table.is_none() {
+            let name = table_name(&insert.table_name, context.database)?;
+            let key = view.key(&name);
+            if plan.tenant != context.tenant
+                || view.read_key(&name)? != key
+                || tx.history_registered(&key).map_err(storage)?
+                || !tx
+                    .column_read_snapshot()
+                    .history_policies()
+                    .map_err(storage)?
+                    .is_empty()
+            {
+                return Ok(None);
+            }
+            crate::indexes::validate_regular_format(view.format_version()?, &plan.schema)?;
+            plan.secondary_table = Some(key);
+        }
+    }
+    if insert.ignore && !source.integer_fits_i32() {
+        return Ok(None);
+    }
+    if !crate::storage::column_layout::bulk_load::series_target_eligible(
         tx,
         plan.tenant,
         plan.table,
         plan.primary_index,
+        insert.ignore,
     )? {
         return Ok(None);
     }
@@ -1620,11 +1764,22 @@ pub(crate) fn execute_column_bulk_load(
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
 ) -> Result<Reply> {
-    let WriteInput::TextLoad(input) = input else {
-        return Err(storage("invalid column bulk load input"));
-    };
     execute_column_bulk_stream(plan, command, tx, context, cancel, sequences, |consume| {
-        crate::load::stream_text(&input, cancel, consume)
+        match input {
+            WriteInput::TextLoad(input) => crate::load::stream_text(&input, cancel, consume),
+            WriteInput::Rows(rows) => {
+                // Source and assignment expressions have finished, including
+                // self-reads. Bound the additional target conversion buffers.
+                let mut rows = rows.into_iter();
+                let limit = crate::storage::column_layout::bulk_load::BLOCK_MAX_ROWS;
+                while rows.len() != 0 {
+                    check_cancel(cancel)?;
+                    consume(rows.by_ref().take(limit).collect())?;
+                }
+                Ok(())
+            }
+            _ => Err(storage("invalid column bulk load input")),
+        }
     })
 }
 
@@ -1662,20 +1817,32 @@ pub(crate) fn execute_column_bulk_stream(
         plan.schema.clone(),
         limits,
     )?;
+    loader.group_integer_inserts();
     let mut pending_rows: Vec<Row> = Vec::new();
     let mut pending_bytes = 0usize;
     let mut row_number = 0usize;
     let mut insert_id = 0u64;
-    let flush_pending = |loader: &mut BulkLoader,
-                         pending_rows: &mut Vec<Row>,
-                         pending_bytes: &mut usize|
+    let mut index_bytes = 0;
+    let mut flush_pending = |loader: &mut BulkLoader,
+                             pending_rows: &mut Vec<Row>,
+                             pending_bytes: &mut usize|
      -> Result<()> {
         if pending_rows.is_empty() {
             return Ok(());
         }
         let batch = std::mem::take(pending_rows);
         *pending_bytes = 0;
-        if let Some(duplicate) = loader.flush_batch(batch, cancel)? {
+        if let Some(table) = &plan.secondary_table {
+            crate::indexes::stage_secondary_batch(
+                loader.writer(),
+                table,
+                &plan.schema,
+                &batch,
+                &mut index_bytes,
+                cancel,
+            )?;
+        }
+        if let Some(duplicate) = loader.flush_insert_batch(batch, insert.ignore, cancel)? {
             return Err(duplicate_primary(&plan.schema, &duplicate)?);
         }
         Ok(())
@@ -2345,7 +2512,29 @@ fn alter(
                 AlterOperation::RenameColumn(..) | AlterOperation::DropIndex(..)
             )
         });
-    let old_rows = if needs_rows {
+    let private_table = if column_table.is_some() {
+        private_column_table(tx, &view, &name, context.tenant, &old_schema)?
+    } else {
+        None
+    };
+    let old_rows = if let Some(table) = private_table {
+        if !matches!(&operations[..], [AlterOperation::AddColumn(_, None)]) {
+            return Err(Error::unsupported(
+                "only appending a column to a private table is supported",
+            ));
+        }
+        // Existing mutations use the original row width. Reject them before
+        // changing either catalog, including deletes and spilled fragments.
+        tx.scan_private_column_rows(cancel, |tenant, id, _| {
+            if tenant == context.tenant && id == table {
+                return Err(Error::unsupported(
+                    "adding a column after writing private rows is not implemented",
+                ));
+            }
+            Ok(true)
+        })?;
+        Vec::new()
+    } else if needs_rows {
         view.rows(&name, cancel, None)?
     } else {
         Vec::new()
@@ -2639,6 +2828,7 @@ fn alter(
                 }
                 crate::foreign_keys::check_modify(&view, &name, &schema, index)?;
                 schema.fields[index].name = new.clone();
+                schema.fields[index].origin_name = None;
                 hyphen |= new.contains('-');
                 unicode |= !new.is_ascii();
                 position = Some(index);
@@ -2706,10 +2896,43 @@ fn alter(
         validate_column_schema(&schema, false)?;
     }
     crate::schema::validate_primary(&schema.fields, &schema.primary)?;
+    for index in &mut schema.indexes {
+        if (rows_changed || !dropped_indexes.is_empty())
+            && matches!(index.algorithm, IndexAlgorithm::FulltextRun { .. })
+        {
+            // The old posting prefix is discarded below.
+            index.algorithm = IndexAlgorithm::Fulltext;
+        }
+        if index.shares_primary() && !index.matches_primary(&schema.fields, &schema.primary) {
+            index.algorithm = IndexAlgorithm::Default;
+            reshape_indexes = true;
+        }
+    }
     crate::foreign_keys::validate_dependencies(&view, &name, &schema)?;
     if !schema.foreign_keys.is_empty() {
         let final_rows = rows.iter().map(|(_, row)| row.clone()).collect::<Vec<_>>();
         crate::foreign_keys::validate_rows(&view, &name, &schema, &final_rows, cancel)?;
+    }
+
+    if rows_changed {
+        for index in schema
+            .indexes
+            .iter()
+            .filter(|index| crate::fulltext::json::needs_validation(&schema, index))
+        {
+            if index.columns.iter().any(|&column| {
+                let kind = &schema.fields[column].kind;
+                *kind != Kind::Json && !kind.is_text()
+            }) {
+                return Err(Error::unsupported(
+                    "FULLTEXT json requires JSON or text columns",
+                ));
+            }
+            for (_, row) in &rows {
+                check_cancel(cancel)?;
+                crate::fulltext::json::validate_document(index, row, cancel)?;
+            }
+        }
     }
 
     if primary_changed {
@@ -2858,7 +3081,9 @@ fn alter(
         )?;
         required = required.max(3);
     }
-    if let Some((tenant, old_column_schema)) = &column_table {
+    if private_table.is_none()
+        && let Some((tenant, old_column_schema)) = &column_table
+    {
         let old_id = old_column_schema
             .id
             .ok_or_else(|| storage("missing relation identity"))?;
@@ -2871,7 +3096,18 @@ fn alter(
         &view.key(name.split('.').next().unwrap()),
         &mut schema,
     )?;
-    if let Some((tenant, _)) = &column_table {
+    if let Some(id) = private_table {
+        crate::storage::column_catalog::append_private_column(
+            tx,
+            context.tenant,
+            id,
+            schema
+                .fields
+                .last()
+                .ok_or_else(|| storage("missing appended column"))?,
+        )
+        .map_err(storage)?;
+    } else if let Some((tenant, _)) = &column_table {
         let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
         let column_schema = crate::storage::column_catalog::SchemaVersion::new(
             1,
@@ -3562,6 +3798,85 @@ fn column_write_sort_key(
     }
 }
 
+/// A statement-local projection of the latest private integer keys.
+struct PrivateKey {
+    rank: u64,
+    id: u64,
+    expected: Option<u64>,
+    live: bool,
+}
+
+struct PrivateIntegerKeys(Vec<PrivateKey>);
+impl PrivateIntegerKeys {
+    fn find(&self, key: &[u8]) -> crate::types::Result<Option<(u64, Option<u64>, bool)>> {
+        let rank = crate::storage::column_format::integer_sort_rank(key)
+            .ok_or_else(|| crate::types::storage("invalid integer lookup key"))?;
+        let at = self.0.partition_point(|row| row.rank < rank);
+        Ok(self
+            .0
+            .get(at)
+            .filter(|r| r.rank == rank)
+            .map(|r| (r.id, r.expected, r.live)))
+    }
+}
+
+/// A point probe may decode an entire spilled fragment twice. For a
+/// batch, scan the same private versions once before changing any rows.
+fn private_integer_keys(
+    tx: &WriteTransaction,
+    scope: (u64, u64, u64),
+    probes: usize,
+    cancel: &AtomicBool,
+) -> crate::types::Result<Option<PrivateIntegerKeys>> {
+    let Some((fragments, count)) = tx.private_fragment_shape() else {
+        return Ok(None);
+    };
+    if probes <= fragments {
+        return Ok(None);
+    }
+    if count > MAX_SCAN / std::mem::size_of::<PrivateKey>() {
+        return Ok(None);
+    }
+    let mut keys = Vec::new();
+    if keys.try_reserve_exact(count).is_err() {
+        return Ok(None);
+    }
+    let result = tx.scan_private_column_entries(cancel, |tenant, table, index, row| {
+        if (tenant, table, index) == scope {
+            if keys.len() >= count {
+                return Err(storage("invalid private mutation count"));
+            }
+            let rank = crate::storage::column_format::integer_sort_rank(&row.sort_key)
+                .ok_or_else(|| storage("invalid private integer key"))?;
+            keys.push(PrivateKey {
+                rank,
+                id: row.row_id,
+                expected: row.expected,
+                live: row.row.is_some(),
+            });
+        }
+        Ok(true)
+    });
+    if let Err(err) = result {
+        if err
+            .get_ref()
+            .is_some_and(|e| e.is::<crate::types::GenerationBudgetExceeded>())
+        {
+            return Ok(None);
+        }
+        return Err(crate::rocks::scan_read_error(err));
+    }
+    // A deletion followed by reuse of the same key must return the live row.
+    keys.sort_unstable_by_key(|row| (row.rank, !row.live));
+    if keys
+        .windows(2)
+        .any(|pair| pair[0].rank == pair[1].rank && pair[1].live)
+    {
+        return Err(storage("duplicate live private primary key"));
+    }
+    Ok(Some(PrivateIntegerKeys(keys)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stage_column_table_write(
     tx: &WriteTransaction,
@@ -3612,15 +3927,73 @@ fn stage_column_table_write(
         changes_map.insert(key.as_str(), value.as_ref());
     }
 
+    // IDs in the append prefix are fresh and strictly increasing. Resolve
+    // all requested hidden keys during one validated pass over the fragments.
+    let appended = if schema.primary.is_empty()
+        && column_original.len() > 1
+        && column_original.len() <= MAX_SCAN / std::mem::size_of::<(u64, bool)>()
+        && tx.column_appends_only()
+    {
+        let mut ids = Vec::with_capacity(column_original.len());
+        for key in column_original.keys() {
+            check_cancel(cancel)?;
+            ids.push((
+                crate::storage::column_hidden_row_id(&table_key, key)?,
+                false,
+            ));
+        }
+        ids.sort_unstable();
+        tx.scan_private_column_rows(cancel, |t, relation, row| {
+            if (t, relation) == (tenant, table)
+                && let Ok(at) = ids.binary_search_by_key(&row.row_id, |item| item.0)
+            {
+                if row.expected.is_some()
+                    || row.row.is_none()
+                    || crate::storage::column_format::decode_hidden_key(&row.sort_key)
+                        != Some(row.row_id)
+                {
+                    return Err(storage("invalid private hidden row identity"));
+                }
+                ids[at].1 = true;
+            }
+            Ok(true)
+        })?;
+        Some(ids)
+    } else {
+        None
+    };
+
+    let private_keys = if matches!(primary_kinds.as_slice(),[kind] if kind.is_integer()) {
+        private_integer_keys(tx, (tenant, table, index), changes_map.len(), cancel)?
+    } else {
+        None
+    };
+    let private_row = |sort_key: &[u8]| {
+        if let Some(keys) = &private_keys {
+            keys.find(sort_key)
+        } else {
+            Ok(tx
+                .column_row_by_key(tenant, table, index, sort_key)
+                .map_err(storage)?
+                .map(|r| (r.row_id, r.expected, r.row.is_some())))
+        }
+    };
+
     let mut existing_mutations = Vec::with_capacity(column_original.len());
     for (key, old) in column_original {
         check_cancel(cancel)?;
         let sort_key = sort_key_for(key, old)?;
-        let pending = tx
-            .column_row_by_key(tenant, table, index, &sort_key)
-            .map_err(storage)?;
-        let (row_id, expected) = if let Some(row) = pending.filter(|row| row.row.is_some()) {
-            (row.row_id, row.expected)
+        let pending = if let Some(ids) = &appended {
+            let id = crate::storage::column_hidden_row_id(&table_key, key)?;
+            let at = ids
+                .binary_search_by_key(&id, |item| item.0)
+                .map_err(|_| storage("missing hidden write source"))?;
+            ids[at].1.then_some((id, None))
+        } else {
+            private_row(&sort_key)?.and_then(|(id, expected, live)| live.then_some((id, expected)))
+        };
+        let (row_id, expected) = if let Some(identity) = pending {
+            identity
         } else {
             let (row_id, seq) = lookup(&sort_key)?
                 .ok_or_else(|| storage("column write source missing from index"))?;
@@ -3663,12 +4036,10 @@ fn stage_column_table_write(
         };
         // The durable allocator has already excluded every earlier row identity.
         if !hidden_id.is_some_and(|id| fresh_hidden_ids.is_some_and(|ids| ids.contains(&id))) {
-            let pending = tx
-                .column_row_by_key(tenant, table, index, &sort_key)
-                .map_err(storage)?;
+            let pending = private_row(&sort_key)?;
             if !target_keys.insert(sort_key.clone())
-                || if let Some(pending) = pending {
-                    pending.row.is_some()
+                || if let Some((_, _, live)) = pending {
+                    live
                 } else {
                     lookup(&sort_key)?.is_some()
                 }
@@ -3689,6 +4060,10 @@ fn stage_column_table_write(
     )?;
     crate::indexes::write_column(tx, &table_key, schema, column_original, changes, cancel)?;
     crate::fulltext::postings::apply(tx, posting_changes.as_ref())?;
+    #[cfg(test)]
+    if posting_changes.is_some() {
+        crate::ownership::checkpoint("fulltext_postings_written")?;
+    }
 
     for mutation in existing_mutations {
         check_cancel(cancel)?;
@@ -3712,20 +4087,36 @@ fn stage_column_table_write(
         let row_id = reserved
             .or_else(|| ids.next())
             .ok_or_else(|| storage("missing row identity"))?;
-        tx.stage_column_row(
-            tenant,
-            table,
-            index,
-            crate::storage::column_layout::RowMutation {
-                row_id,
-                expected: None,
-                sort_key,
-                row: Some(row),
-            },
-        )
-        .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+        stage_column_insert(tx, tenant, table, index, row_id, sort_key, row)?;
+    }
+    #[cfg(test)]
+    if posting_changes.is_some() {
+        crate::ownership::checkpoint("index_rows_written")?;
     }
     Ok(changes_map.len() as u64)
+}
+
+fn stage_column_insert(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    row_id: u64,
+    sort_key: Vec<u8>,
+    row: Row,
+) -> Result<()> {
+    tx.stage_column_row(
+        tenant,
+        table,
+        index,
+        crate::storage::column_layout::RowMutation {
+            row_id,
+            expected: None,
+            sort_key,
+            row: Some(row),
+        },
+    )
+    .map_err(|error| Error::resource(&format!("column write set: {error}")))
 }
 
 fn apply_row_changes<K: AsRef<str>, V: AsRef<[u8]>>(
@@ -4211,7 +4602,7 @@ fn staged_replace(
         schema
             .indexes
             .iter()
-            .filter(|index| index.unique)
+            .filter(|index| index.unique && index.has_secondary_entries())
             .filter_map(
                 |index| match crate::indexes::unique_key(&table, index, schema, row) {
                     Ok(Some(key)) => Some(Ok(key.prefix)),
@@ -4482,6 +4873,94 @@ fn apply_target_writes(
     Ok(root.changes.len() as u64)
 }
 
+/// Only the autocommit owner holding the global exclusive lock may
+/// replace the physical table after ruling out snapshot and branch references.
+pub(crate) fn try_whole_delete(
+    command: &Command,
+    tx: &WriteTransaction,
+    context: EvalContext<'_>,
+) -> Result<Option<Reply>> {
+    let view = View::Write(tx, context.tenant, None);
+    let Command::Delete(delete, parameters) = command else {
+        return Ok(None);
+    };
+    if delete.selection.is_some()
+        || delete.limit.is_some()
+        || !delete.order_by.is_empty()
+        || crate::sql::projected_delete(delete)
+    {
+        return Ok(None);
+    }
+    let command = crate::relation_bind::write(Command::Delete(delete.clone(), *parameters))?;
+    let (name, mut schema, _, _) = dml_schema(&command, &view, context)?;
+    if !schema.foreign_keys.is_empty()
+        || !schema.indexes.iter().all(Index::is_regular)
+        || schema.secondary_indexes().next().is_none()
+        || !matches!(view.column_table(&name)?,Some((tenant,column)) if tenant==context.tenant && column.id==schema.id)
+        || !crate::foreign_keys::dependents(&view, &name)?.is_empty()
+        || tx.history_registered(&view.key(&name)).map_err(storage)?
+        || !tx.history_policies().map_err(storage)?.is_empty()
+    {
+        return Ok(None);
+    }
+    let old = schema.id.ok_or_else(|| storage("missing table identity"))?;
+    let affected = crate::indexes::verify_whole_delete(tx, &view, &name, &schema, context.cancel)?;
+    if affected < 4096 {
+        return Ok(None);
+    }
+    let table = view.key(&name);
+    check_cancel(context.cancel)?;
+    crate::indexes::cleanup_range(tx, &format!("{table}/"), &format!("{table}0"))?;
+    #[cfg(test)]
+    crate::ownership::checkpoint("whole_delete_indexes_removed")?;
+    check_cancel(context.cancel)?;
+    replace_column_table(tx, &view, &name, context.tenant, &mut schema, old, None)?;
+    Ok(Some(Reply {
+        affected,
+        ..Reply::default()
+    }))
+}
+
+fn replace_column_table(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    name: &str,
+    tenant: u64,
+    schema: &mut Schema,
+    old: u64,
+    private: Option<u64>,
+) -> Result<()> {
+    schema.id = None;
+    schema.primary_id = None;
+    let database = name
+        .split_once('.')
+        .ok_or_else(|| storage("invalid relation name"))?
+        .0;
+    crate::object_ids::initialize_schema(tx, &view.key(database), schema)?;
+    let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+        1,
+        schema.fields.clone(),
+        schema.indexes.clone(),
+    )
+    .map_err(storage)?;
+    let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
+    crate::storage::column_catalog::create(tx, tenant, id, &column_schema).map_err(storage)?;
+    crate::storage::column_catalog::activate_new_table(tx, tenant, id).map_err(storage)?;
+    if let Some(previous) = private {
+        tx.drop_new_column_table(tenant, previous)
+            .map_err(storage)?;
+    } else {
+        tx.retire_column_table(tenant, old).map_err(storage)?;
+    }
+    tx.record_new_column_table(tenant, id);
+    let data = serde_json::to_vec(schema).map_err(storage)?;
+    tx.open_table(CATALOG)
+        .map_err(storage)?
+        .insert(view.key(name).as_str(), data.as_slice())
+        .map_err(storage)?;
+    Ok(())
+}
+
 pub(crate) fn execute(
     (command, selected_rows): (Command, Option<WriteInput>),
     (tx, source_view): (&WriteTransaction, &View<'_>),
@@ -4554,9 +5033,12 @@ fn execute_with_columns(
             _ => return Err(storage("staged DML requires a read view")),
         },
     };
-    let _index_column_access = matches!(
+    let _ddl_column_access = matches!(
         command,
         Command::Create(..)
+            | Command::Truncate(..)
+            | Command::Drop(..)
+            | Command::DropDatabase(..)
             | Command::Alter(..)
             | Command::CreateIndex(..)
             | Command::DropIndex(..)
@@ -5163,18 +5645,14 @@ fn execute_with_columns(
                     vec![(Some(name.clone()), columns, unique, options)],
                 )?;
                 let index = indexes.pop().expect("one index definition");
-                if crate::schema::duplicate_fulltext(&schema.indexes, &index) {
-                    return Err(Error::unsupported(
-                        "Fulltext index are not allowed to use the same column",
-                    ));
-                }
+                crate::schema::check_fulltext_columns(&schema.indexes, &index)?;
                 if crate::schema::duplicate_ivfflat(&schema.indexes, &index) {
                     return Err(Error::unsupported(
                         "Multiple IVFFLAT indexes are not allowed to use the same column",
                     ));
                 }
                 let private_table =
-                    private_index_table(tx, &view, &table, context.tenant, &schema)?;
+                    private_column_table(tx, &view, &table, context.tenant, &schema)?;
                 if private_table.is_some() && index.is_fulltext() {
                     return Err(Error::unsupported(
                         "fulltext index creation on a private table requires autocommit",
@@ -5188,24 +5666,39 @@ fn execute_with_columns(
                     &view.key(table.split('.').next().unwrap()),
                     &mut schema,
                 )?;
-                let index = schema
+                let position = schema
                     .indexes
                     .iter()
-                    .find(|index| index.name == index_name)
+                    .position(|index| index.name == index_name)
                     .ok_or_else(|| storage("new index definition is missing"))?;
+                let index = &schema.indexes[position];
+                if crate::fulltext::json::needs_validation(&schema, index) {
+                    view.for_each_row(&table, cancel, None, None, None, &mut |(_, row)| {
+                        crate::fulltext::json::validate_document(index, &row, cancel)?;
+                        Ok(true)
+                    })?;
+                }
                 let posting_changes = if crate::fulltext::postings::eligible(index)
                     && view.temporary(&table)?.is_none()
                 {
-                    let rows = view.rows(&table, cancel, None)?;
-                    Some(crate::fulltext::postings::backfill(
-                        &view.key(&table),
-                        index,
-                        &rows,
-                        cancel,
-                    )?)
+                    if let Some((algorithm, changes)) = crate::fulltext::postings::backfill_run(
+                        &view, &table, &schema, index, cancel,
+                    )? {
+                        schema.indexes[position].algorithm = algorithm;
+                        Some(changes)
+                    } else {
+                        let rows = view.rows(&table, cancel, None)?;
+                        Some(crate::fulltext::postings::backfill(
+                            &view.key(&table),
+                            index,
+                            &rows,
+                            cancel,
+                        )?)
+                    }
                 } else {
                     None
                 };
+                let index = &schema.indexes[position];
                 let changes = if index.is_fulltext() {
                     None
                 } else if index.is_ivfflat() {
@@ -5220,7 +5713,11 @@ fn execute_with_columns(
                         )?,
                     ))
                 } else {
-                    let rows = view.rows(&table, cancel, None)?;
+                    let rows = if index.shares_primary() {
+                        Vec::new()
+                    } else {
+                        view.rows(&table, cancel, None)?
+                    };
                     crate::indexes::prepare_backfill(
                         tx,
                         &view.key(&table),
@@ -5293,7 +5790,7 @@ fn execute_with_columns(
                     };
                 };
                 let private_table =
-                    private_index_table(tx, &view, &table, context.tenant, &schema)?;
+                    private_column_table(tx, &view, &table, context.tenant, &schema)?;
                 let index = schema.indexes.remove(position);
                 if private_table.is_some() && !index.is_regular() {
                     return Err(Error::unsupported(
@@ -5366,9 +5863,9 @@ fn execute_with_columns(
                     crate::views::bound_schema(&query, &view, context, cancel)?
                 } else {
                     crate::views::ensure_legacy_readable(&query)?;
-                    let (legacy_schema, decimal) =
+                    let (legacy_schema, needs_binding) =
                         crate::views::schema_for_create(&query, &view, context, cancel)?;
-                    if decimal {
+                    if needs_binding {
                         bound = true;
                         crate::views::bound_schema(&query, &view, context, cancel)?
                     } else {
@@ -5515,8 +6012,17 @@ fn execute_with_columns(
                         let table = schema
                             .id
                             .ok_or_else(|| storage("missing relation identity"))?;
+                        let private =
+                            private_column_table(tx, &view, &name, context.tenant, &schema)?;
                         crate::storage::column_catalog::detach(tx, context.tenant, table)
                             .map_err(storage)?;
+                        if let Some(id) = private {
+                            tx.drop_new_column_table(context.tenant, id)
+                                .map_err(storage)?;
+                        } else {
+                            tx.retire_column_table(context.tenant, table)
+                                .map_err(storage)?;
+                        }
                     }
                     let start = format!("{}/", view.key(&name));
                     let end = format!("{}0", view.key(&name));
@@ -5633,35 +6139,23 @@ fn execute_with_columns(
                             "TRUNCATE of a history-protected column table is not implemented",
                         ));
                     }
+                    let old = schema.id.ok_or_else(|| storage("missing table identity"))?;
+                    let private = private_column_table(tx, &view, &name, context.tenant, &schema)?;
                     let start = format!("{}/", view.key(&name));
                     let end = format!("{}0", view.key(&name));
                     crate::indexes::cleanup_range_preserving_ivfflat_centroids(tx, &start, &end)?;
                     if schema.sequence.is_some() {
                         sequences.create(tx, &mut schema, 1)?;
                     }
-                    schema.id = None;
-                    schema.primary_id = None;
-                    let database = name
-                        .split_once('.')
-                        .ok_or_else(|| storage("invalid relation name"))?
-                        .0;
-                    crate::object_ids::initialize_schema(tx, &view.key(database), &mut schema)?;
-                    let column_schema = crate::storage::column_catalog::SchemaVersion::new(
-                        1,
-                        schema.fields.clone(),
-                        schema.indexes.clone(),
-                    )
-                    .map_err(storage)?;
-                    let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
-                    crate::storage::column_catalog::create(tx, context.tenant, id, &column_schema)
-                        .map_err(storage)?;
-                    crate::storage::column_catalog::activate_new_table(tx, context.tenant, id)
-                        .map_err(storage)?;
-                    let data = serde_json::to_vec(&schema).map_err(storage)?;
-                    tx.open_table(CATALOG)
-                        .map_err(storage)?
-                        .insert(view.key(&name).as_str(), data.as_slice())
-                        .map_err(storage)?;
+                    replace_column_table(
+                        tx,
+                        &view,
+                        &name,
+                        context.tenant,
+                        &mut schema,
+                        old,
+                        private,
+                    )?;
                     return Ok(Reply::default());
                 }
                 let start = format!("{}/", view.key(&name));
@@ -5714,7 +6208,10 @@ fn execute_with_columns(
         let mut requires_variable_vectors = false;
         match &command {
             Command::Insert(insert, _) => {
-                if view.column_table(&name)?.is_some()
+                // The target layout belongs to this statement's view. Only
+                // candidate rows and their conflicts change during the batch.
+                let column_table = view.column_table(&name)?;
+                if column_table.is_some()
                     && (!matches!(&insert.on, None | Some(OnInsert::DuplicateKeyUpdate(_)))
                         || insert.overwrite
                         || insert.or.is_some()
@@ -5738,18 +6235,16 @@ fn execute_with_columns(
                     _ => return Err(storage("invalid INSERT source")),
                 };
                 let row_lane = RowIdLane::for_batch(batch_rows);
-                fresh_hidden_ids = if schema.primary.is_empty()
-                    && view.column_table(&name)?.is_some()
-                    && batch_rows != 0
-                {
-                    Some(crate::object_ids::reserve_column_ids_in(
-                        target.native()?,
-                        crate::object_ids::ColumnIdKind::Row,
-                        batch_rows as u64,
-                    )?)
-                } else {
-                    None
-                };
+                fresh_hidden_ids =
+                    if schema.primary.is_empty() && column_table.is_some() && batch_rows != 0 {
+                        Some(crate::object_ids::reserve_column_ids_in(
+                            target.native()?,
+                            crate::object_ids::ColumnIdKind::Row,
+                            batch_rows as u64,
+                        )?)
+                    } else {
+                        None
+                    };
                 let mut column_hidden = fresh_hidden_ids.clone();
                 let mut hidden = if schema.primary.is_empty() && column_hidden.is_none() {
                     Some(next_row_id(target.native()?, &view.key(&name), row_lane)?)
@@ -5777,7 +6272,7 @@ fn execute_with_columns(
                         field.auto_increment
                             || matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
                     })
-                    && view.column_table(&name)?.is_none()
+                    && column_table.is_none()
                     && crate::foreign_keys::dependents(&view, &name)?.is_empty()
                 {
                     schema
@@ -5881,7 +6376,7 @@ fn execute_with_columns(
                 )?;
                 if insert.replace_into
                     && (matches!(target, DmlTarget::Staged(_))
-                        || (view.column_table(&name)?.is_some() && !schema.primary.is_empty()))
+                        || (column_table.is_some() && !schema.primary.is_empty()))
                 {
                     let (replacement_changes, originals, affected) =
                         staged_replace(&view, &name, &schema, rows, context, cancel)?;
@@ -5894,6 +6389,7 @@ fn execute_with_columns(
                     fresh_hidden_ids = None;
                     let table_key = view.key(&name);
                     let duplicate_target = DuplicateTarget {
+                        column: column_table.as_ref(),
                         view: &view,
                         tx: target,
                         name: &name,
@@ -5919,9 +6415,9 @@ fn execute_with_columns(
                                 }
                                 id
                             };
-                            row_key(&view.key(&name), id)
+                            row_key(&table_key, id)
                         } else {
-                            primary_row_key(&view.key(&name), &schema, &row)?
+                            primary_row_key(&table_key, &schema, &row)?
                         };
                         let action = if insert.ignore {
                             DuplicateAction::Ignore
@@ -5946,8 +6442,48 @@ fn execute_with_columns(
                         changes.push((key, Some(bytes)));
                     }
                     matched_update = Some(affected);
+                } else if !bounded_input
+                    && !insert.replace_into
+                    && let Some(ids) = column_hidden.as_mut()
+                    && schema.indexes.is_empty()
+                    && schema.foreign_keys.is_empty()
+                    && schema.sequence.is_none()
+                    && schema.fields.iter().all(|field| {
+                        !field.auto_increment
+                            && field.sequence_slot.is_none()
+                            && (field.kind.is_integer() || field.kind.is_text())
+                    })
+                    && let Some((tenant, stored)) = column_table.as_ref()
+                    && crate::foreign_keys::dependents(&view, &name)?.is_empty()
+                {
+                    // The source is fully bound and converted. A fresh range
+                    // makes every row distinct without encoding SQL row keys,
+                    // sorting them and decoding the same rows from JSON.
+                    let tx = target.native()?;
+                    let table = stored.id.ok_or_else(|| storage("missing table identity"))?;
+                    let index = crate::storage::column_primary_index(stored)?;
+                    let affected = rows.len() as u64;
+                    if ids.is_empty()
+                        || *ids.start() == 0
+                        || ids.end() - ids.start() + 1 != affected
+                    {
+                        return Err(storage("invalid reserved hidden row range"));
+                    }
+                    for (row_id, row) in ids.zip(rows) {
+                        check_cancel(cancel)?;
+                        let sort_key = crate::storage::column_format::sort_key_field(
+                            &Kind::Uint64,
+                            &Cell::UInt(row_id),
+                        )?;
+                        stage_column_insert(tx, *tenant, table, index, row_id, sort_key, row)?;
+                    }
+                    return Ok(Reply {
+                        affected,
+                        insert_id,
+                        ..Default::default()
+                    });
                 } else {
-                    let data = if view.column_table(&name)?.is_some() {
+                    let data = if column_table.is_some() {
                         None
                     } else {
                         Some(target.rows()?)
@@ -6033,7 +6569,12 @@ fn execute_with_columns(
                 let mut matched = 0u64;
                 let mut staged = Vec::new();
                 let mut old_keys = HashSet::new();
-                for (key, row) in dml_rows(&view, &name, &schema, selection, context, cancel)? {
+                let rows = dml_rows(&view, &name, &schema, selection, context, cancel)?;
+                // The statement holds one write view until all changes have
+                // been validated. Resolve the target layout once for this view.
+                let column = view.column_table(&name)?.is_some();
+                let table_key = view.key(&name);
+                for (key, row) in rows {
                     if matched == limit {
                         break;
                     }
@@ -6054,8 +6595,8 @@ fn execute_with_columns(
                         )?;
                     }
                     if new != row {
-                        if view.column_table(&name)?.is_some() {
-                            column_original.insert(key.clone(), row.clone());
+                        if column {
+                            column_original.insert(key.clone(), row);
                         }
                         requires_variable_vectors |= has_variable_vector(&new, &schema);
                         let bytes = serde_json::to_vec(&new).map_err(storage)?;
@@ -6069,11 +6610,7 @@ fn execute_with_columns(
                 }
                 sequences.advance_update(&schema, &sequence_values)?;
                 let mut new_keys = HashSet::new();
-                let data = if view.column_table(&name)?.is_some() {
-                    None
-                } else {
-                    Some(target.rows()?)
-                };
+                let data = if column { None } else { Some(target.rows()?) };
                 let mut replacements = BTreeMap::new();
                 for key in &old_keys {
                     replacements.insert(key.clone(), None);
@@ -6083,7 +6620,7 @@ fn execute_with_columns(
                     let key = if schema.primary.is_empty() {
                         old_key.clone()
                     } else {
-                        primary_row_key(&view.key(&name), &schema, &row)?
+                        primary_row_key(&table_key, &schema, &row)?
                     };
                     if !new_keys.insert(key.clone()) {
                         return Err(duplicate_primary(&schema, &row)?);
@@ -6131,11 +6668,22 @@ fn execute_with_columns(
                     });
                     let mut sort_bytes = 0usize;
                     let mut sequence = 0u64;
+                    // Nested predicates need a closed scan on a write view, and
+                    // secondary lookups validate the complete candidate set.
+                    // Even without LIMIT, retain only matches. Mutations
+                    // are applied after the scan completes successfully.
+                    let stream = column
+                        && orders.is_empty()
+                        && !selection.is_some_and(|e| {
+                            crate::query::has_subquery(e) || crate::fulltext::contains(e)
+                        })
+                        && crate::query::secondary_lookup(selection, &schema, context).is_none();
                     let mut select_row = |(key, row): (String, Row)| -> Result<bool> {
                         check_cancel(cancel)?;
                         let ordinal = sequence;
                         sequence += 1;
-                        if let Some(e) = selection
+                        if !stream
+                            && let Some(e) = selection
                             && truth(eval(e, Some(&schema), &row, context)?)? != Some(true)
                         {
                             return Ok(true);
@@ -6162,22 +6710,27 @@ fn execute_with_columns(
                         }
                         Ok(true)
                     };
-                    // Nested predicates need a closed scan on a write view, and
-                    // secondary lookups validate the complete candidate set.
-                    if column
-                        && orders.is_empty()
-                        && delete.limit.is_some()
-                        && !selection.is_some_and(|e| {
-                            crate::query::has_subquery(e) || crate::fulltext::contains(e)
-                        })
-                        && crate::query::secondary_lookup(selection, &schema, context).is_none()
-                    {
-                        view.for_each_row(
+                    if stream {
+                        let filter = selection.map(|e| {
+                            crate::expr::CompiledFilter::compile(e, Some(&schema), context)
+                        });
+                        let mut matches = |row: &[Cell]| {
+                            let Some(filter) = &filter else {
+                                return Ok(true);
+                            };
+                            Ok(truth(filter.eval(Some(&schema), row, context)?)? == Some(true))
+                        };
+                        view.scan_rows(
                             &name,
                             cancel,
-                            crate::expr::primary_key(selection, &schema, context),
-                            None,
-                            None,
+                            crate::storage::RowScan {
+                                point: crate::expr::primary_key(selection, &schema, context),
+                                ..Default::default()
+                            },
+                            filter.as_ref().map(|_| crate::storage::ScanPrefilter {
+                                projection: &[],
+                                filter: &mut matches,
+                            }),
                             &mut select_row,
                         )?;
                     } else {
@@ -6282,6 +6835,7 @@ mod staged_tests {
             sql_mode: "",
             character_set_results: "utf8mb4",
             auto_increment_offset: 1,
+            max_allowed_packet: crate::types::MAX_SQL_REQUEST as u64,
             wait_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             interactive_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             lock_wait_timeout: 50,

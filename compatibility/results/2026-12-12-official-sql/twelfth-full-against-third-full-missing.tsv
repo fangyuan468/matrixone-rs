@@ -1,0 +1,6 @@
+domain	old_status	new_status	files
+dml	blocked	blocked	49
+function	blocked	blocked	231
+optimistic	blocked	blocked	22
+optimizer	blocked	blocked	21
+pessimistic_transaction	blocked	blocked	42

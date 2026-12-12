@@ -722,14 +722,34 @@ fn v2_column_cluster_restore_replaces_two_tenants() {
     sql(&mut a, "INSERT INTO app.t VALUES(2)");
     sql(&mut b, "INSERT INTO app.t VALUES(2)");
     create_account(&mut sys, "new_after_snapshot");
+    // Nonempty post-snapshot accounts still prevent the entire restore.
+    {
+        let mut extra = admin(&engine, "new_after_snapshot");
+        sql(&mut extra, "CREATE DATABASE retained");
+    }
     let error = sys
         .execute("RESTORE CLUSTER{snapshot=saved}", &[], false)
         .unwrap_err();
     assert!(error.message.contains("topology changed"), "{error:?}");
     assert_eq!(count(&mut a, "SELECT count(*) FROM app.t"), 2);
     assert_eq!(count(&mut b, "SELECT count(*) FROM app.t"), 2);
-    sql(&mut sys, "DROP ACCOUNT new_after_snapshot");
+    {
+        let mut extra = admin(&engine, "new_after_snapshot");
+        sql(&mut extra, "USE retained");
+        sql(&mut extra, "DROP DATABASE retained");
+        assert!(
+            sys.execute("RESTORE CLUSTER{snapshot=saved}", &[], false)
+                .is_err()
+        );
+    }
     sql(&mut sys, "RESTORE CLUSTER{snapshot=saved}");
+    assert_eq!(
+        count(
+            &mut sys,
+            "SELECT COUNT(*) FROM mo_catalog.mo_account WHERE account_name='new_after_snapshot'"
+        ),
+        0
+    );
     assert_eq!(count(&mut a, "SELECT count(*) FROM app.t"), 1);
     assert_eq!(count(&mut b, "SELECT count(*) FROM app.t"), 1);
 }

@@ -32,6 +32,7 @@ pub(super) fn schema(kinds: Vec<Kind>) -> Schema {
         fields: kinds
             .into_iter()
             .map(|kind| Field {
+                origin_name: None,
                 name: "v".into(),
                 kind,
                 nullable: true,

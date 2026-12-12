@@ -199,7 +199,7 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     for entry in snapshots.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
         if value.value().starts_with(b"MSH2") {
-            if version != crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION {
+            if !crate::storage::column_catalog::supports_named_snapshots(version) {
                 return Err(storage("snapshot V2 requires storage format 88"));
             }
             let view = View::Write(tx, 0, None);
@@ -329,11 +329,27 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     if current < high_water {
         return Err(storage("snapshot ID high-water mark is too small"));
     }
-    if version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION {
+    if crate::storage::column_catalog::supports_named_snapshots(version) {
         v2::validate_member_keys(tx, &v2_catalogs)?;
         v2::validate_roots(tx, &v2_catalogs)?;
     }
     Ok(())
+}
+
+/// A physical identity change would affect historical grants or branch lineage.
+pub(crate) fn has_snapshot_or_branch(tx: &WriteTransaction) -> Result<bool> {
+    Ok(tx
+        .open_table(SNAPSHOTS)
+        .map_err(storage)?
+        .first()
+        .map_err(storage)?
+        .is_some()
+        || tx
+            .open_table(BRANCHES)
+            .map_err(storage)?
+            .first()
+            .map_err(storage)?
+            .is_some())
 }
 
 fn get(view: &View<'_>, name: &str) -> Result<Option<Record>> {
@@ -1575,14 +1591,18 @@ fn create(
         let _access = source_view.column_access();
         for table in tables {
             let schema = source_view.schema(&format!("{database}.{table}"))?;
-            if schema.view || !schema.foreign_keys.is_empty() {
-                return Err(Error::unsupported(
-                    "snapshots containing stored views or foreign keys are not implemented",
-                ));
-            }
-            has_column |= source_view
+            let column = source_view
                 .column_table(&format!("{database}.{table}"))?
                 .is_some();
+            if schema.view && !tx.column_candidate()
+                || !schema.foreign_keys.is_empty()
+                    && (!column || scope == Scope::Table || database == "default")
+            {
+                return Err(Error::unsupported(
+                    "snapshot requires complete column database dependencies",
+                ));
+            }
+            has_column |= column;
         }
         if scope == Scope::Table && !has_column {
             for table in source_view.tables(database)? {
@@ -2086,6 +2106,8 @@ fn stage_column_table_restore(
 
     let mut schema = crate::schema::create_like_schema(member.schema.clone(), qualified)?;
     schema.created_time = member.schema.created_time.clone();
+    // Unlike LIKE, a whole-database restore includes the verified parent graph.
+    schema.foreign_keys.clone_from(&member.schema.foreign_keys);
     if schema.fields.iter().any(|field| field.auto_increment) {
         let starts = member
             .auto_increment_next
@@ -2132,6 +2154,7 @@ fn stage_column_table_restore(
         limits,
     )?;
     let source = match &member.storage {
+        v2::RelationStorage::View(_) => return Err(storage("cannot stage view as a table")),
         v2::RelationStorage::Column { .. } => crate::storage::SnapshotRows::Column {
             tenant: member.tenant,
             table: member.table_id,
@@ -2395,6 +2418,11 @@ fn restore_v2_row_table(
     let source_view = internal_view.without_temporary();
     let source_schema = match &member.storage {
         v2::RelationStorage::LegacyCopy { relation } => source_view.schema(relation)?,
+        v2::RelationStorage::View(_) => {
+            return Err(Error::unsupported(
+                "table restore of views is not implemented",
+            ));
+        }
         v2::RelationStorage::Column { .. } => member.schema.clone(),
     };
     if member.schema.view
@@ -2784,9 +2812,21 @@ fn authorize(context: EvalContext<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) struct CatalogAccess {
+pub(crate) struct AccountRestore<'a> {
+    pub active: &'a BTreeMap<u64, usize>,
+    pub retired: std::cell::RefCell<Vec<u64>>,
+}
+
+pub(crate) struct CatalogAccess<'a> {
+    pub implicit_definer: fn(&View<'_>) -> Result<Option<String>>,
     pub account_name: fn(&View<'_>, u64) -> Result<String>,
     pub account_tenant: fn(&View<'_>, &str) -> Result<Option<u64>>,
+    pub account_recovery: fn(&WriteTransaction, u64, &str) -> Result<Option<v2::AccountRecovery>>,
+    pub next_account_id: fn(&WriteTransaction, u64) -> Result<u64>,
+    pub recreate_account: fn(&WriteTransaction, &v2::Account, u64) -> Result<()>,
+    pub account_restore: Option<&'a AccountRestore<'a>>,
+    pub retire_account: fn(&WriteTransaction, &str, u64, &AtomicBool) -> Result<()>,
+    pub restore_admin: fn(&WriteTransaction, u64, &v2::AccountRecovery) -> Result<()>,
     pub reject_subscription_write: fn(&View<'_>, u64, &str) -> Result<()>,
     pub check_protected_database: fn(&View<'_>, &str) -> Result<()>,
 }

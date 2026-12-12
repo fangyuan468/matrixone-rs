@@ -21,11 +21,25 @@ func TestSyncCommitSnapshotAndTransactionBoundary(t *testing.T) {
 	defer tx.Rollback()
 	execSQL(t, tx, "INSERT INTO barrier_t VALUES (99)")
 
-	assertBarrier := func(row *sql.Row) {
+	assertBarrier := func(rows *sql.Rows, err error) {
 		t.Helper()
-		var result string
-		if err := row.Scan(&result); err != nil {
+		if err != nil {
 			t.Fatal(err)
+		}
+		defer rows.Close()
+		columns, err := rows.ColumnTypes()
+		if err != nil || len(columns) != 1 || columns[0].DatabaseTypeName() != "VARCHAR" {
+			t.Fatalf("unexpected barrier metadata %v, error %v", columns, err)
+		}
+		if !rows.Next() {
+			t.Fatalf("missing barrier row, error %v", rows.Err())
+		}
+		var result string
+		if err := rows.Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		if rows.Next() || rows.Err() != nil {
+			t.Fatalf("unexpected barrier result length, error %v", rows.Err())
 		}
 		var value struct {
 			Method string `json:"method"`
@@ -36,8 +50,8 @@ func TestSyncCommitSnapshotAndTransactionBoundary(t *testing.T) {
 			t.Fatalf("unexpected barrier result %q: %v", result, err)
 		}
 	}
-	assertBarrier(tx.QueryRow("SELECT mo_ctl('cn','synccommit','')"))
-	assertBarrier(db.QueryRow("SELECT mo_ctl('CN','SYNCCOMMIT','')"))
+	assertBarrier(tx.Query("SELECT mo_ctl('cn','synccommit','')"))
+	assertBarrier(db.Query("SELECT mo_ctl('CN','SYNCCOMMIT','')"))
 	var id int
 	if err := tx.QueryRow("SELECT id FROM barrier_t WHERE id=99").Scan(&id); err != nil || id != 99 {
 		t.Fatalf("transaction lost own write: %d %v", id, err)
@@ -59,7 +73,7 @@ func TestSyncCommitSnapshotAndTransactionBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stmt.Close()
-	assertBarrier(stmt.QueryRow())
+	assertBarrier(stmt.Query())
 	for _, query := range []string{
 		"SELECT mo_ctl('wrong','synccommit','')", "SELECT mo_ctl('cn','unknown','')",
 	} {

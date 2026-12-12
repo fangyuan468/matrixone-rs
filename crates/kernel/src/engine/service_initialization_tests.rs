@@ -42,7 +42,7 @@ fn service_duplicate_database_does_not_wait_for_unrelated_ddl() {
 
 #[test]
 fn column_delete_limit_stops_after_matching_rows_and_rolls_back() {
-    use crate::storage::COLUMN_OUTPUT_KEY_TRACE;
+    use crate::storage::{COLUMN_KEY_CANDIDATE_TRACE, COLUMN_OUTPUT_KEY_TRACE};
 
     let path = std::env::temp_dir().join(format!("mors-delete-stream-{}", std::process::id()));
     let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
@@ -55,12 +55,14 @@ fn column_delete_limit_stops_after_matching_rows_and_rolls_back() {
         "INSERT INTO t SELECT result,'value' FROM generate_series(1,4096) g",
     );
     sql(&mut writer, "BEGIN");
+    COLUMN_KEY_CANDIDATE_TRACE.with(|count| count.set(0));
     COLUMN_OUTPUT_KEY_TRACE.with(|count| count.set(0));
     assert_eq!(
         sql(&mut writer, "DELETE FROM t WHERE a MOD 11 = 0 LIMIT 3").affected,
         3
     );
-    assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|count| count.get()), 33);
+    assert_eq!(COLUMN_KEY_CANDIDATE_TRACE.with(|count| count.get()), 33);
+    assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|count| count.get()), 3);
     assert_eq!(
         sql(
             &mut writer,

@@ -288,6 +288,7 @@ impl Source {
 
 fn row_key_field() -> Field {
     Field {
+        origin_name: None,
         name: "__mors_row_key".into(),
         kind: Kind::Text,
         nullable: true,

@@ -214,14 +214,26 @@ func (a *handshakeAuth) OnAuthSuccess(wire *server.Conn) error {
 	if a.attempt == nil {
 		return mysql.NewError(1045, "authentication identity unavailable")
 	}
+	// Register tenant administrators before the final verifier check. Restore
+	// cannot swap their credentials while this session exists. A failed
+	// handshake closes the pending session in the connection defer.
+	if a.tenant != 0 && a.identity == nil {
+		var err error
+		a.h.session, err = a.engine.NewAuthenticatedSession(a.tenant, nil, wire.HasCapability(mysql.CLIENT_INTERACTIVE))
+		if err != nil {
+			return protocolError(err)
+		}
+	}
 	a.attempt.Matched = true
 	if err := a.engine.RecordAuthAttempt(*a.attempt); err != nil {
 		return protocolError(err)
 	}
-	var err error
-	a.h.session, err = a.engine.NewAuthenticatedSession(a.tenant, a.identity, wire.HasCapability(mysql.CLIENT_INTERACTIVE))
-	if err != nil {
-		return err
+	if a.h.session == nil {
+		var err error
+		a.h.session, err = a.engine.NewAuthenticatedSession(a.tenant, a.identity, wire.HasCapability(mysql.CLIENT_INTERACTIVE))
+		if err != nil {
+			return err
+		}
 	}
 	a.h.idleTimeout = time.Duration(a.h.session.InitialWaitTimeout()) * time.Second
 	a.h.authenticated = true

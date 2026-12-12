@@ -613,6 +613,7 @@ pub(crate) struct EvalContext<'a> {
     pub sql_mode: &'a str,
     pub character_set_results: &'a str,
     pub auto_increment_offset: u64,
+    pub max_allowed_packet: u64,
     pub wait_timeout: u64,
     pub interactive_timeout: u64,
     pub lock_wait_timeout: u64,

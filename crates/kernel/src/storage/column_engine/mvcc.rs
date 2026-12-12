@@ -359,9 +359,18 @@ impl<'a> Publisher<'a> {
         id: u64,
         generation: Option<Generation>,
         expected_seq: u64,
+        on_unknown: impl FnOnce(),
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
     ) -> CommitOutcome {
-        Self::publish_checked_in(tx, id, generation, None, Some(expected_seq), apply, || {})
+        Self::publish_checked_in(
+            tx,
+            id,
+            generation,
+            None,
+            Some(expected_seq),
+            apply,
+            on_unknown,
+        )
     }
 
     /// Publish a replacement spanning several independently guarded layouts.
@@ -649,39 +658,66 @@ mod tests {
         let publisher = Publisher::open(&db).unwrap();
         let tx = db.begin_write().unwrap();
         assert!(matches!(
-            Publisher::publish_bulk_in(tx, 1, None, 2, |_, _| {
-                panic!("stale bulk object must not be applied")
-            }),
+            Publisher::publish_bulk_in(
+                tx,
+                1,
+                None,
+                2,
+                || {},
+                |_, _| { panic!("stale bulk object must not be applied") }
+            ),
             CommitOutcome::Rejected(_)
         ));
         assert_eq!(publisher.read_view().unwrap().read_seq, 0);
         let tx = db.begin_write().unwrap();
         assert_eq!(
-            committed(Publisher::publish_bulk_in(tx, 1, None, 1, |tx, seq| {
-                tx.open_table(DATA)?.insert("bulk-sequence", seq)?;
-                Ok(())
-            })),
+            committed(Publisher::publish_bulk_in(
+                tx,
+                1,
+                None,
+                1,
+                || {},
+                |tx, seq| {
+                    tx.open_table(DATA)?.insert("bulk-sequence", seq)?;
+                    Ok(())
+                }
+            )),
             1
         );
         let tx = db.begin_write().unwrap();
         assert!(matches!(
-            Publisher::publish_bulk_in(tx, 1, None, 2, |_, _| {
-                panic!("mismatched retry must not be applied")
-            }),
+            Publisher::publish_bulk_in(
+                tx,
+                1,
+                None,
+                2,
+                || {},
+                |_, _| { panic!("mismatched retry must not be applied") }
+            ),
             CommitOutcome::Rejected(_)
         ));
         let tx = db.begin_write().unwrap();
         assert_eq!(
-            committed(Publisher::publish_bulk_in(tx, 1, None, 1, |_, _| {
-                panic!("committed retry must not be applied twice")
-            })),
+            committed(Publisher::publish_bulk_in(
+                tx,
+                1,
+                None,
+                1,
+                || {},
+                |_, _| { panic!("committed retry must not be applied twice") }
+            )),
             1
         );
         let tx = db.begin_write().unwrap();
         assert!(matches!(
-            Publisher::publish_bulk_in(tx, 2, None, 1, |_, _| {
-                panic!("intervening publication must invalidate encoded objects")
-            }),
+            Publisher::publish_bulk_in(
+                tx,
+                2,
+                None,
+                1,
+                || {},
+                |_, _| { panic!("intervening publication must invalidate encoded objects") }
+            ),
             CommitOutcome::Rejected(_)
         ));
         assert_eq!(publisher.read_view().unwrap().read_seq, 1);

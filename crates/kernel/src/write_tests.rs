@@ -11,7 +11,8 @@ use std::{
 #[ignore = "subprocess fixture for the parent fault-injection test"]
 fn secondary_index_fault_child() {
     let path = std::env::var("MORS_TEST_INDEX_PATH").expect("missing parent test fixture");
-    let engine = Engine::open(Path::new(&path)).unwrap();
+    let operation = std::env::var("MORS_TEST_INDEX_OPERATION").unwrap();
+    let engine = index_fixture_engine(Path::new(&path), &operation);
     let mut session = engine.session();
     match std::env::var("MORS_TEST_INDEX_TRANSACTION").as_deref() {
         Ok("implicit") => {
@@ -22,7 +23,7 @@ fn secondary_index_fault_child() {
         }
         _ => {}
     }
-    let statement = match std::env::var("MORS_TEST_INDEX_OPERATION").unwrap().as_str() {
+    let statement = match operation.as_str() {
         "create" => "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))",
         "backfill" => "CREATE UNIQUE INDEX ua ON t(a)",
         "drop" => "DROP INDEX ua ON t",
@@ -31,6 +32,7 @@ fn secondary_index_fault_child() {
         "rekey" => "UPDATE t SET id=3-id",
         "move" => "UPDATE t SET id=3 WHERE id=1",
         "delete" => "DELETE FROM t WHERE id=1",
+        "whole_delete" => "DELETE FROM t",
         "batch_update" => "UPDATE task_detail SET task_id=task_id%10000",
         _ => panic!("unknown operation"),
     };
@@ -49,6 +51,14 @@ fn secondary_index_fault_child() {
     );
 }
 
+fn index_fixture_engine(path: &Path, operation: &str) -> std::sync::Arc<Engine> {
+    if operation == "whole_delete" {
+        Engine::open_column_candidate(path).unwrap()
+    } else {
+        Engine::open(path).unwrap()
+    }
+}
+
 #[test]
 fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
     use crate::kv::ReadableTable;
@@ -64,14 +74,21 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
         "rekey",
         "move",
         "delete",
+        "whole_delete",
         "batch_update",
     ] {
         for transaction in ["auto", "implicit", "explicit"] {
-            if operation == "batch_update" && transaction != "auto" {
+            if matches!(operation, "batch_update" | "whole_delete") && transaction != "auto" {
                 continue;
             }
             let stages: &[&str] = if operation == "batch_update" {
                 &["index_rows_written", "index_entries_written"]
+            } else if operation == "whole_delete" {
+                &[
+                    "whole_delete_indexes_removed",
+                    "index_before_commit",
+                    "index_after_commit",
+                ]
             } else {
                 match (operation, transaction == "auto") {
                     ("create", true) => &[
@@ -129,7 +146,7 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                         std::process::id()
                     ));
                     fs::create_dir(&path).unwrap();
-                    let engine = Engine::open(&path).unwrap();
+                    let engine = index_fixture_engine(&path, operation);
                     let mut session = engine.session();
                     if operation == "batch_update" {
                         session
@@ -145,6 +162,21 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                             .execute(
                                 "INSERT INTO task_detail SELECT *,* \
                                  FROM generate_series(1,50001) g",
+                                &[],
+                                false,
+                            )
+                            .unwrap();
+                    } else if operation == "whole_delete" {
+                        session
+                            .execute(
+                                "CREATE TABLE t(id INT PRIMARY KEY,a INT UNIQUE, KEY ka(a))",
+                                &[],
+                                false,
+                            )
+                            .unwrap();
+                        session
+                            .execute(
+                                "INSERT INTO t SELECT result,result FROM generate_series(1,4096) g",
                                 &[],
                                 false,
                             )
@@ -217,9 +249,33 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                         thread::sleep(Duration::from_millis(10));
                     }
                     let committed = stage.ends_with("after_commit");
-                    let engine = Engine::open(&path).unwrap();
+                    let engine = index_fixture_engine(&path, operation);
                     let mut session = engine.session();
-                    if operation == "create" && !committed {
+                    if operation == "whole_delete" {
+                        let count = if committed { 0 } else { 4096 };
+                        assert_eq!(
+                            session
+                                .execute("SELECT COUNT(*) FROM t", &[], false)
+                                .unwrap()
+                                .rows,
+                            vec![vec![Cell::Int(count)]]
+                        );
+                        assert_eq!(
+                            session
+                                .execute("SELECT id FROM t WHERE a=42", &[], false)
+                                .unwrap()
+                                .rows
+                                .is_empty(),
+                            committed
+                        );
+                        let reuse = session.execute("INSERT INTO t VALUES(8192,42)", &[], false);
+                        if committed {
+                            reuse.unwrap();
+                        } else {
+                            assert_eq!(reuse.unwrap_err().code, 1062);
+                        }
+                        drop((session, engine));
+                    } else if operation == "create" && !committed {
                         assert!(session.execute("SELECT * FROM t", &[], false).is_err());
                         drop((session, engine));
                         let db = crate::storage::open_test_database(&path);
@@ -1270,7 +1326,12 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                             "CREATE TABLE t(id VARCHAR(20),a INT,b INT,UNIQUE KEY u(a,b),KEY kid(id))",
                             "INSERT INTO t VALUES('x',7,9)",
                         ]
-                    } else if matches!(operation, "replace_primary" | "drop_primary") {
+                    } else if operation == "replace_primary" {
+                        vec![
+                            "CREATE TABLE t(id VARCHAR(20),a INT,b INT PRIMARY KEY,UNIQUE KEY u(a,b),KEY kid(id),UNIQUE KEY ub(b))",
+                            "INSERT INTO t VALUES('x',7,9)",
+                        ]
+                    } else if operation == "drop_primary" {
                         vec![
                             "CREATE TABLE t(id VARCHAR(20),a INT,b INT PRIMARY KEY,UNIQUE KEY u(a,b),KEY kid(id))",
                             "INSERT INTO t VALUES('x',7,9)",
@@ -1373,6 +1434,18 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                             vec![vec![Cell::Int(i64::MAX), Cell::Int(7), Cell::Int(9)]]
                         }
                     );
+                    if operation == "replace_primary" {
+                        // Before publication b is the primary key. Afterwards ub must
+                        // have been backfilled in the same transaction as the new key.
+                        assert_eq!(
+                            session
+                                .execute("INSERT INTO t VALUES('z',6,9)", &[], false)
+                                .unwrap_err()
+                                .code,
+                            1062,
+                            "{stage} {mode}"
+                        );
+                    }
                     if operation == "drop_primary" {
                         let duplicate =
                             session.execute("INSERT INTO t VALUES('x',8,9)", &[], false);
@@ -2123,7 +2196,10 @@ fn write_path_sampling_profile() {
 #[ignore = "subprocess fixture for the parent fault-injection test"]
 fn fulltext_posting_fault_child() {
     let path = std::env::var("MORS_TEST_FULLTEXT_PATH").expect("missing parent test fixture");
-    let engine = Engine::open(Path::new(&path)).unwrap();
+    let engine = open_posting_fixture(
+        Path::new(&path),
+        std::env::var_os("MORS_TEST_FULLTEXT_RUN").is_some(),
+    );
     let mut session = engine.session();
     let json_value = std::env::var_os("MORS_TEST_FULLTEXT_JSON_VALUE").is_some();
     let statement = match (
@@ -2148,11 +2224,24 @@ fn fulltext_posting_fault_child() {
 #[test]
 fn fulltext_postings_recover_atomically_after_faults_and_kills() {
     for json_value in [false, true] {
-        fulltext_posting_fault_cases(json_value);
+        fulltext_posting_fault_cases(json_value, false);
     }
 }
 
-fn fulltext_posting_fault_cases(json_value: bool) {
+#[test]
+fn fulltext_run_recovers_atomically_after_faults_and_kills() {
+    fulltext_posting_fault_cases(false, true);
+}
+
+fn open_posting_fixture(path: &Path, run: bool) -> std::sync::Arc<Engine> {
+    if run {
+        Engine::open_service(path, crate::engine::TransactionIsolation::Snapshot, false).unwrap()
+    } else {
+        Engine::open(path).unwrap()
+    }
+}
+
+fn fulltext_posting_fault_cases(json_value: bool, run: bool) {
     use crate::kv::{ReadableDatabase, ReadableTable, TableDefinition};
     const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
     let executable = std::env::current_exe().unwrap();
@@ -2175,18 +2264,20 @@ fn fulltext_posting_fault_cases(json_value: bool) {
         for &stage in stages {
             for mode in ["fail", "crash"] {
                 let path = std::env::temp_dir().join(format!(
-                    "mors-fulltext-fault-{}-{json_value}-{operation}-{stage}-{mode}",
+                    "mors-fulltext-fault-{}-{json_value}-{run}-{operation}-{stage}-{mode}",
                     std::process::id(),
                 ));
                 fs::create_dir(&path).unwrap();
-                let engine = Engine::open(&path).unwrap();
+                let engine = open_posting_fixture(&path, run);
                 let mut session = engine.session();
                 session
                     .execute("CREATE TABLE t(id INT PRIMARY KEY,body TEXT)", &[], false)
                     .unwrap();
                 session
                     .execute(
-                        if json_value {
+                        if run {
+                            "INSERT INTO t SELECT result,'red' FROM generate_series(1,12000) g"
+                        } else if json_value {
                             r#"INSERT INTO t VALUES(1,'["red"]'),(2,'["blue"]')"#
                         } else {
                             "INSERT INTO t VALUES(1,'red'),(2,'blue')"
@@ -2211,6 +2302,9 @@ fn fulltext_posting_fault_cases(json_value: bool) {
                 drop((session, engine));
                 let log = path.join("child.log");
                 let mut command = Command::new(&executable);
+                if run {
+                    command.env("MORS_TEST_FULLTEXT_RUN", "1");
+                }
                 if json_value {
                     command.env("MORS_TEST_FULLTEXT_JSON_VALUE", "1");
                 }
@@ -2260,7 +2354,7 @@ fn fulltext_posting_fault_cases(json_value: bool) {
                     thread::sleep(Duration::from_millis(10));
                 }
                 let committed = stage.ends_with("after_commit");
-                let engine = Engine::open(&path).unwrap();
+                let engine = open_posting_fixture(&path, run);
                 let mut session = engine.session();
                 let text = session
                     .execute("SELECT body FROM t WHERE id=1", &[], false)
@@ -2281,9 +2375,23 @@ fn fulltext_posting_fault_cases(json_value: bool) {
                 );
                 if operation == "update" || committed {
                     let word = if changed { "green" } else { "red" };
+                    if run {
+                        let n = session
+                            .execute(
+                                "SELECT COUNT(*) FROM t WHERE MATCH(body) AGAINST('red')",
+                                &[],
+                                false,
+                            )
+                            .unwrap()
+                            .rows;
+                        assert_eq!(
+                            n,
+                            vec![vec![Cell::Int(if changed { 11999 } else { 12000 })]]
+                        );
+                    }
                     let result = session
                         .execute(
-                            &format!("SELECT id FROM t WHERE MATCH(body) AGAINST('{word}' IN BOOLEAN MODE)"),
+                            &format!("SELECT id FROM t WHERE MATCH(body) AGAINST('{word}' IN BOOLEAN MODE){}", if run {" AND id=1"} else {""}),
                             &[],
                             false,
                         )
@@ -2317,12 +2425,20 @@ fn fulltext_posting_fault_cases(json_value: bool) {
                         .map(|item| item.unwrap().0.value().to_owned())
                         .collect::<Vec<_>>();
                     assert_eq!(keys.iter().filter(|key| key.ends_with('!')).count(), 1);
-                    assert_eq!(keys.iter().any(|key| key.contains("/w/726564/")), !changed);
+                    assert_eq!(
+                        keys.iter().any(|key| key.contains("/w/726564/")),
+                        run || !changed
+                    );
                     assert_eq!(
                         keys.iter().any(|key| key.contains("/w/677265656e/")),
                         changed
                     );
-                    assert!(keys.iter().any(|key| key.contains("/w/626c7565/")));
+                    if run {
+                        assert!(keys.iter().any(|key| key.contains("/w/726564/-/")));
+                        assert_eq!(keys.iter().any(|key| key.ends_with("/x/1")), changed);
+                    } else {
+                        assert!(keys.iter().any(|key| key.contains("/w/626c7565/")));
+                    }
                     drop(postings);
                     drop(read);
                     drop(db);

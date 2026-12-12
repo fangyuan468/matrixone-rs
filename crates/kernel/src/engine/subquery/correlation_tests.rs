@@ -24,6 +24,7 @@ fn schema(names: &[&str]) -> Schema {
         fields: names
             .iter()
             .map(|name| Field {
+                origin_name: None,
                 name: (*name).into(),
                 kind: Kind::Int,
                 nullable: true,

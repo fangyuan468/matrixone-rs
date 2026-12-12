@@ -2278,7 +2278,93 @@ impl CompiledValue {
     }
 }
 
+fn signed_arithmetic(op: &BinaryOperator, a: i64, b: i64) -> Result<Cell> {
+    match op {
+        BinaryOperator::Plus => a.checked_add(b),
+        BinaryOperator::Minus => a.checked_sub(b),
+        BinaryOperator::Multiply => a.checked_mul(b),
+        _ => unreachable!("checked integer arithmetic"),
+    }
+    .map(Cell::Int)
+    .ok_or_else(|| Error::new(1264, "22003", "integer overflow"))
+}
+
+/// A direct signed integer column and a bound integer literal. Only nonzero
+/// remainders also enter filter plans, where evaluation can be reordered.
+pub(crate) struct SignedArithmetic {
+    column: usize,
+    op: BinaryOperator,
+    operand: i64,
+}
+
+impl SignedArithmetic {
+    pub(crate) fn compile(
+        expr: &Expr,
+        schema: Option<&Schema>,
+        context: EvalContext<'_>,
+    ) -> Option<Self> {
+        let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(expr) else {
+            return None;
+        };
+        if !matches!(
+            op,
+            BinaryOperator::Plus
+                | BinaryOperator::Minus
+                | BinaryOperator::Multiply
+                | BinaryOperator::Modulo
+        ) {
+            return None;
+        }
+        let Expr::Identifier(name) = crate::bind::unparenthesized(left) else {
+            return None;
+        };
+        let Expr::Value(Value::Number(literal, false)) = crate::bind::unparenthesized(right) else {
+            return None;
+        };
+        let operand = literal.parse::<i64>().ok()?;
+        if name.value.starts_with('@') || (*op == BinaryOperator::Modulo && operand == 0) {
+            return None;
+        }
+        let column = field_index(schema?, &name.value).ok()?;
+        if !matches!(
+            schema?.fields[column].kind,
+            Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int16 | Kind::Int8
+        ) || crate::bind::validate_expr_in(expr, schema, context).ok()? != Kind::Int
+        {
+            return None;
+        }
+        Some(Self {
+            column,
+            op: op.clone(),
+            operand,
+        })
+    }
+
+    fn apply(&self, input: &Cell) -> Result<Cell> {
+        match input {
+            Cell::Null => Ok(Cell::Null),
+            Cell::Int(n) if self.op == BinaryOperator::Modulo => crate::arithmetic::evaluate(
+                &self.op,
+                Cell::Int(*n),
+                Cell::Int(self.operand),
+                &Kind::Int,
+                false,
+            ),
+            Cell::Int(n) => signed_arithmetic(&self.op, *n, self.operand),
+            _ => Err(storage("non-integer value in signed column")),
+        }
+    }
+
+    pub(crate) fn eval(&self, row: &[Cell]) -> Result<Cell> {
+        self.apply(
+            row.get(self.column)
+                .ok_or_else(|| bad("invalid row for column reference"))?,
+        )
+    }
+}
+
 pub(crate) enum CompiledExpr {
+    Remainder(SignedArithmetic),
     Column(usize),
     Constant {
         value: Cell,
@@ -2299,6 +2385,10 @@ pub(crate) enum CompiledExpr {
 impl CompiledExpr {
     fn storage_columns(&self, columns: &mut [bool]) -> bool {
         match self {
+            Self::Remainder(plan) => {
+                columns[plan.column] = true;
+                true
+            }
             Self::Column(index) => {
                 columns[*index] = true;
                 true
@@ -2354,6 +2444,11 @@ impl CompiledExpr {
                         | BinaryOperator::Modulo
                 ) =>
             {
+                if *op == BinaryOperator::Modulo
+                    && let Some(plan) = SignedArithmetic::compile(expr, schema, context)
+                {
+                    return Some(Self::Remainder(plan));
+                }
                 let left_expr = left.as_ref();
                 let right_expr = right.as_ref();
                 let left_kind = crate::string_functions::numeric_kind(
@@ -2414,7 +2509,7 @@ impl CompiledExpr {
 
     pub(crate) fn batch_support(&self) -> bool {
         match self {
-            Self::Column(_) | Self::Constant { .. } => true,
+            Self::Column(_) | Self::Constant { .. } | Self::Remainder(_) => true,
             Self::Decimal { left, right, .. } => left.batch_support() && right.batch_support(),
         }
     }
@@ -2425,6 +2520,9 @@ impl CompiledExpr {
         context: EvalContext<'_>,
     ) -> Result<CompiledValue> {
         match self {
+            Self::Remainder(plan) => plan
+                .apply(&row.value(plan.column)?.into_cell())
+                .map(CompiledValue::Cell),
             Self::Column(index) => {
                 let value = row.value(*index)?;
                 Ok(match value {
@@ -2496,6 +2594,7 @@ impl CompiledExpr {
         context: EvalContext<'_>,
     ) -> Result<CompiledValue> {
         match self {
+            Self::Remainder(plan) => plan.eval(row).map(CompiledValue::Cell),
             Self::Column(index) => row
                 .get(*index)
                 .cloned()
@@ -3130,7 +3229,12 @@ fn eval_uncached(
                         .map_err(|_| Error::new(1264, "22003", "integer out of range"))?,
                 ));
             }
-            match crate::string_functions::binary_number(e).unwrap_or_else(|| recurse(e))? {
+            let value = crate::string_functions::binary_number(e).unwrap_or_else(|| recurse(e))?;
+            let value = match value {
+                Cell::Text(_) => crate::numeric_cast::cast(value, &Kind::Int)?,
+                other => other,
+            };
+            match value {
                 Cell::Null => Ok(Cell::Null),
                 Cell::Int(v) => v
                     .checked_neg()
@@ -3425,13 +3529,7 @@ fn eval_uncached(
                         crate::string_functions::append_bytes(&mut a, &b)?;
                         Ok(crate::string_functions::byte_cell(a))
                     }
-                    (Cell::Int(a), Cell::Int(b)) => match op {
-                        BinaryOperator::Plus => a.checked_add(b),
-                        BinaryOperator::Minus => a.checked_sub(b),
-                        _ => a.checked_mul(b),
-                    }
-                    .map(Cell::Int)
-                    .ok_or_else(|| Error::new(1264, "22003", "integer overflow")),
+                    (Cell::Int(a), Cell::Int(b)) => signed_arithmetic(op, a, b),
                     (Cell::Float(a), Cell::Float(b)) => {
                         let v = match op {
                             BinaryOperator::Plus => a + b,
@@ -3557,7 +3655,7 @@ fn eval_uncached(
             opt_search_modifier,
         } => context
             .fulltext
-            .ok_or_else(|| Error::unsupported(crate::fulltext::NO_INDEX))?
+            .ok_or_else(crate::fulltext::missing_index)?
             .eval(columns, match_value, opt_search_modifier, row, context),
         Expr::Function(f) => {
             let values = args(f)?;
@@ -4202,6 +4300,7 @@ mod compact_filter_tests {
             sql_mode: "",
             character_set_results: "utf8mb4",
             auto_increment_offset: 1,
+            max_allowed_packet: crate::types::MAX_SQL_REQUEST as u64,
             wait_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             interactive_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             lock_wait_timeout: 1,
@@ -4586,6 +4685,50 @@ mod compact_filter_tests {
             }
         }
 
+        for op in [
+            BinaryOperator::Plus,
+            BinaryOperator::Minus,
+            BinaryOperator::Multiply,
+            BinaryOperator::Modulo,
+        ] {
+            let expr = Expr::BinaryOp {
+                left: Box::new(Expr::Identifier(Ident::new("v"))),
+                op: op.clone(),
+                right: Box::new(Expr::Value(Value::Number("2".into(), false))),
+            };
+            let plan = SignedArithmetic::compile(&expr, Some(&schema), context).unwrap();
+            for n in [
+                Cell::Int(-3),
+                Cell::Null,
+                Cell::Int(i64::MAX),
+                Cell::Int(i64::MIN),
+            ] {
+                let row = [n];
+                let scalar = eval(&expr, Some(&schema), &row, context);
+                match scalar {
+                    Ok(value) => assert_eq!(plan.eval(&row).unwrap(), value),
+                    Err(error) => assert_eq!(plan.eval(&row).unwrap_err().code, error.code),
+                }
+            }
+            if op == BinaryOperator::Modulo {
+                let compiled = CompiledExpr::compile(&expr, Some(&schema), context).unwrap();
+                for i in 0..batch.rows() {
+                    let row = [batch.row(i).value(0).unwrap().into_cell()];
+                    assert_eq!(
+                        compiled
+                            .eval_batch(batch.row(i), context)
+                            .unwrap()
+                            .into_cell(),
+                        plan.eval(&row).unwrap()
+                    );
+                }
+                let mut zero = expr.clone();
+                if let Expr::BinaryOp { right, .. } = &mut zero {
+                    **right = Expr::Value(Value::Number("0".into(), false));
+                }
+                assert!(SignedArithmetic::compile(&zero, Some(&schema), context).is_none());
+            }
+        }
         let mut date_schema = schema.clone();
         date_schema.fields[0].kind = Kind::Date;
         let mut dates = crate::batch::DataBatch::new_empty(&date_schema, None).unwrap();

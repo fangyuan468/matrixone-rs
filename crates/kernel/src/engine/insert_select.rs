@@ -1,7 +1,7 @@
 //! Materialize INSERT sources in the same authorized transaction as the write.
 use super::*;
 use crate::sql::Command;
-use crate::types::Schema;
+use crate::types::{Row, Schema};
 use crate::write::WriteInput;
 use sqlparser::ast::{Expr, Insert, SelectItem, SetExpr};
 
@@ -401,6 +401,56 @@ impl<'a> ProjectionAssignments<'a> {
         })
     }
 
+    // After binding, only an unmodified series value or an immutable text
+    // literal can occupy each position here. Text assignment is independent
+    // of the row. Target coercion, including integer overflow, still runs
+    // for each row under the caller's statement checkpoint.
+    fn integer_template(
+        &self,
+        select: &sqlparser::ast::Select,
+        input: &Schema,
+        context: EvalContext<'_>,
+    ) -> Result<Option<(Row, Vec<usize>)>> {
+        use sqlparser::ast::Value;
+        let [field] = input.fields.as_slice() else {
+            return Ok(None);
+        };
+        let mut template = Vec::with_capacity(self.columns.len());
+        let mut positions = Vec::new();
+        for (i, item) in select.projection.iter().enumerate() {
+            let target = &self.target.fields[self.columns[i]].kind;
+            let expr = match item {
+                SelectItem::Wildcard(_) => None,
+                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                    Some(crate::bind::unparenthesized(expr))
+                }
+                _ => return Ok(None),
+            };
+            match expr {
+                Some(
+                    expr @ Expr::Value(Value::SingleQuotedString(_) | Value::DoubleQuotedString(_)),
+                ) if target.is_text() => {
+                    template.push(crate::expr::eval(expr, None, &[], context)?);
+                }
+                None | Some(Expr::Identifier(_))
+                    if matches!(target, Kind::Int | Kind::Int32)
+                        && self.source.fields[i].kind == Kind::Int =>
+                {
+                    if let Some(Expr::Identifier(id)) = expr
+                        && crate::schema::column_ident(id)? != field.name
+                    {
+                        return Ok(None);
+                    }
+                    positions.push(i);
+                    template.push(Cell::Null);
+                }
+                _ => return Ok(None),
+            }
+        }
+        self.apply(&mut template, context)?;
+        Ok(Some((template, positions)))
+    }
+
     fn apply(&self, row: &mut [Cell], context: EvalContext<'_>) -> Result<()> {
         for (index, ((&column, source), value)) in self
             .columns
@@ -461,6 +511,9 @@ pub(super) fn stage_independent_series(
     let Some((select, series)) = derived_query::independent_series(query) else {
         return Ok(None);
     };
+    if !series.independent_integer_arguments() {
+        return Ok(None);
+    }
     // Only direct values can be evaluated without consulting the changing write view.
     if !select.projection.iter().all(|item| match item {
         SelectItem::Wildcard(options) => *options == Default::default(),
@@ -528,7 +581,7 @@ pub(super) fn stage_independent_series(
     }
     let assignments =
         ProjectionAssignments::bind(select, &columns, &output, &target, context, false)?;
-    let (generated, _) = series.plan(context, false)?;
+    let (generated, input) = series.plan(context, false)?;
     let count = generated
         .as_ref()
         .and_then(crate::series::Plan::integer_len)
@@ -548,6 +601,17 @@ pub(super) fn stage_independent_series(
         count,
         (tenant, table, index),
         |visit| {
+            if let Some(crate::series::Plan::Integer(range)) = generated
+                && let Some((mut template, positions)) =
+                    assignments.integer_template(select, &input, context)?
+            {
+                return range.for_each_value(&session.cancel, |value| {
+                    for &pos in &positions {
+                        template[pos] = Cell::Int(value);
+                    }
+                    visit(template.clone())
+                });
+            }
             let (_, actual) = derived_query::execute(
                 session,
                 query,

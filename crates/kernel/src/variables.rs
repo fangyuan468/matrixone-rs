@@ -137,7 +137,7 @@ fn variable(expr: &Expr) -> Option<(String, bool, bool)> {
             let session = first.eq_ignore_ascii_case("@@session")
                 || (first.eq_ignore_ascii_case("@@local")
                     && parts.len() == 2
-                    && idle_timeout_name(&parts[1].value).is_some());
+                    && session_integer_name(&parts[1].value).is_some());
             let start = if global || session { 1 } else { 0 };
             let mut names: Vec<_> = parts[start..]
                 .iter()
@@ -152,8 +152,10 @@ fn variable(expr: &Expr) -> Option<(String, bool, bool)> {
     })
 }
 
-pub(crate) fn idle_timeout_name(name: &str) -> Option<&'static str> {
-    if name.eq_ignore_ascii_case("wait_timeout") {
+pub(crate) fn session_integer_name(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("max_allowed_packet") {
+        Some("max_allowed_packet")
+    } else if name.eq_ignore_ascii_case("wait_timeout") {
         Some("wait_timeout")
     } else if name.eq_ignore_ascii_case("interactive_timeout") {
         Some("interactive_timeout")
@@ -162,9 +164,9 @@ pub(crate) fn idle_timeout_name(name: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn idle_timeout_label(expr: &Expr) -> Option<String> {
+pub(crate) fn session_integer_label(expr: &Expr) -> Option<String> {
     let (name, _, _) = variable(expr)?;
-    idle_timeout_name(&name).map(|name| format!("@@{name}"))
+    session_integer_name(&name).map(|name| format!("@@{name}"))
 }
 
 pub(crate) fn boolean_label(expr: &Expr) -> Option<String> {
@@ -284,7 +286,11 @@ pub(crate) fn read(
             context.map_or(1, |context| context.auto_increment_offset) as i64
         }),
         "auto_increment_increment" | "lower_case_table_names" => Cell::Int(1),
-        "max_allowed_packet" => Cell::Int(MAX_SQL_REQUEST as i64),
+        "max_allowed_packet" => Cell::Int(if global {
+            MAX_SQL_REQUEST as i64
+        } else {
+            context.map_or(MAX_SQL_REQUEST as u64, |context| context.max_allowed_packet) as i64
+        }),
         "wait_timeout" | "interactive_timeout" => Cell::Int(if global {
             DEFAULT_IDLE_TIMEOUT
         } else {

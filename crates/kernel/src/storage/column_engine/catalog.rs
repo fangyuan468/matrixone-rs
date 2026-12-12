@@ -27,6 +27,14 @@ pub(crate) const HOT_V2_FORMAT_VERSION: u64 = 85;
 pub(crate) const BLOCK_INDEX_FORMAT_VERSION: u64 = 86;
 pub(crate) const COMPRESSED_MCOL_FORMAT_VERSION: u64 = 87;
 pub(crate) const NAMED_SNAPSHOT_FORMAT_VERSION: u64 = 88;
+pub(crate) const HIDDEN_KEY_FORMAT_VERSION: u64 = 89;
+
+pub(crate) fn supports_named_snapshots(version: u64) -> bool {
+    matches!(
+        version,
+        NAMED_SNAPSHOT_FORMAT_VERSION | HIDDEN_KEY_FORMAT_VERSION
+    )
+}
 pub(crate) const ENABLE_MCOL_LZ4_WRITE: bool = true;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -542,6 +550,7 @@ pub(crate) fn table_layout<'a>(
                         | BLOCK_INDEX_FORMAT_VERSION
                         | COMPRESSED_MCOL_FORMAT_VERSION
                         | NAMED_SNAPSHOT_FORMAT_VERSION
+                        | HIDDEN_KEY_FORMAT_VERSION
                 )
             ) {
                 return Err(invalid("column layout requires supported database format"));
@@ -587,7 +596,7 @@ pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64)
     }
     let mut format = tx.open_table(crate::storage::FORMAT)?;
     let version = format.get("version")?.map_or(1, |v| v.value());
-    if !(1..=NAMED_SNAPSHOT_FORMAT_VERSION).contains(&version) {
+    if !(1..=HIDDEN_KEY_FORMAT_VERSION).contains(&version) {
         return Err(invalid("unsupported database format"));
     }
     format.insert(
@@ -598,6 +607,7 @@ pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64)
                 | BLOCK_INDEX_FORMAT_VERSION
                 | COMPRESSED_MCOL_FORMAT_VERSION
                 | NAMED_SNAPSHOT_FORMAT_VERSION
+                | HIDDEN_KEY_FORMAT_VERSION
         ) {
             version
         } else {
@@ -1008,12 +1018,16 @@ impl CatalogSnapshot<'_> {
                 return Err(invalid("unexpected block-indexed block"));
             }
             let version = scan_format_version(self.view, io)?;
+            if block.hidden_key() && version != Some(HIDDEN_KEY_FORMAT_VERSION) {
+                return Err(invalid("hidden key block requires database format 89"));
+            }
             if !matches!(
                 version,
                 Some(
                     BLOCK_INDEX_FORMAT_VERSION
                         | COMPRESSED_MCOL_FORMAT_VERSION
                         | NAMED_SNAPSHOT_FORMAT_VERSION
+                        | HIDDEN_KEY_FORMAT_VERSION
                 )
             ) {
                 return Err(invalid("block-indexed layout requires database format 86"));
@@ -1331,6 +1345,12 @@ fn scan_format_version(
     .map_err(|error| io::Error::other(crate::rocks::ScanIoError(error)))?;
     Ok(version)
 }
+impl BlockMeta {
+    pub(crate) fn hidden_key(&self) -> bool {
+        self.primary_columns == [super::column_format::ROW_ID_COLUMN]
+    }
+}
+
 fn validate_block(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
     if block.schema_version != schema.version || block.rows == 0 {
         return Err(invalid("invalid block schema or row count"));
@@ -1344,9 +1364,10 @@ fn validate_block(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
         let primary: BTreeSet<_> = block.primary_columns.iter().copied().collect();
         if block.primary_columns.is_empty()
             || primary.len() != block.primary_columns.len()
-            || primary
-                .iter()
-                .any(|id| !schema.columns.iter().any(|c| c.id == *id))
+            || (!block.hidden_key()
+                && primary
+                    .iter()
+                    .any(|id| !schema.columns.iter().any(|c| c.id == *id)))
             || !matches!(
                 (block.min_row_id, block.max_row_id),
                 (Some(min), Some(max)) if min <= max && max - min >= u64::from(block.rows - 1)
@@ -1355,6 +1376,24 @@ fn validate_block(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
             || block.max_sort_key.as_ref().is_none_or(Vec::is_empty)
         {
             return Err(invalid("invalid block primary index metadata"));
+        }
+        if block.hidden_key() {
+            for (id, key) in [
+                (block.min_row_id, &block.min_sort_key),
+                (block.max_row_id, &block.max_sort_key),
+            ] {
+                let id = id
+                    .filter(|id| *id != 0)
+                    .ok_or_else(|| invalid("invalid hidden row ID bound"))?;
+                let encoded = super::column_format::sort_key_field(
+                    &crate::types::Kind::Uint64,
+                    &crate::types::Cell::UInt(id),
+                )
+                .map_err(|e| invalid(e.message))?;
+                if key.as_ref() != Some(&encoded) {
+                    return Err(invalid("invalid hidden key sort bound"));
+                }
+            }
         }
     } else if !block.primary_columns.is_empty()
         || block.min_row_id.is_some()
@@ -1551,12 +1590,20 @@ pub(crate) fn publish(
         }
     }
     if block_indexed_count != 0 || compressed {
+        let hidden = blocks.iter().any(BlockMeta::hidden_key);
+        // Format 89 inherits the database-wide frozen-root invariant of 88.
+        // A legacy root may belong to a table outside this publication.
+        if hidden && current_version < NAMED_SNAPSHOT_FORMAT_VERSION {
+            upgrade_snapshot_format(tx)?;
+        }
         let mut format = tx.open_table(crate::storage::FORMAT)?;
         let version = format.get("version")?.map_or(1, |v| v.value());
-        if !(1..=NAMED_SNAPSHOT_FORMAT_VERSION).contains(&version) {
+        if !(1..=HIDDEN_KEY_FORMAT_VERSION).contains(&version) {
             return Err(invalid("unsupported database format"));
         }
-        let required = if compressed {
+        let required = if hidden {
+            HIDDEN_KEY_FORMAT_VERSION
+        } else if compressed {
             COMPRESSED_MCOL_FORMAT_VERSION
         } else {
             BLOCK_INDEX_FORMAT_VERSION
@@ -1694,7 +1741,7 @@ fn has_legacy_named_roots(tx: &WriteTransaction) -> Result<bool> {
 pub(crate) fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
     let mut format = tx.open_table(crate::storage::FORMAT)?;
     let version = format.get("version")?.map_or(1, |v| v.value());
-    if !(1..=NAMED_SNAPSHOT_FORMAT_VERSION).contains(&version) {
+    if !(1..=HIDDEN_KEY_FORMAT_VERSION).contains(&version) {
         return Err(invalid("unsupported database format"));
     }
     if version < NAMED_SNAPSHOT_FORMAT_VERSION {
@@ -2110,6 +2157,23 @@ pub(crate) fn validate_private_new_table(
         return Err(invalid("private column table catalog mismatch"));
     }
     Ok(())
+}
+
+/// The SQL writer verified the initial definition and absence of private rows.
+pub(crate) fn append_private_column(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    field: &Field,
+) -> Result<()> {
+    if !tx.is_new_column_table(tenant, table) {
+        return Err(invalid("column addition requires a private new table"));
+    }
+    let key = schema_key(tenant, table, 1);
+    let mut schema: SchemaVersion = load_tx(tx, &key)?;
+    schema.add(field.clone())?;
+    schema.validate()?;
+    tx.column_put(key, encode(&schema)?)
 }
 
 /// The caller verified the generation-zero SQL definition before backfill.
@@ -2533,6 +2597,7 @@ fn inspect_sql_catalog_impl(
                         | BLOCK_INDEX_FORMAT_VERSION
                         | COMPRESSED_MCOL_FORMAT_VERSION
                         | NAMED_SNAPSHOT_FORMAT_VERSION
+                        | HIDDEN_KEY_FORMAT_VERSION
                 ) {
                     return Err(invalid("column layout requires supported database format"));
                 }
@@ -4170,6 +4235,68 @@ fn next_table_prefix(prefix: &[u8; 2], table_prefix: &[u8]) -> Option<Vec<u8>> {
     next[index] += 1;
     next.truncate(index + 1);
     next.starts_with(prefix).then_some(next)
+}
+
+/// Count sealed payload once, preferring live blocks over snapshot-only blocks.
+/// Use a tenant prefix so an account administrator never visits another account.
+pub(crate) fn account_block_bytes(
+    view: &ReadTransaction,
+    tenant: u64,
+    live: &BTreeSet<u64>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> crate::types::Result<(u64, u64)> {
+    use crate::types::{Error, MAX_SCAN, check_cancel, storage};
+    let kind = [1, KeyKind::Table as u8];
+    let mut prefix = kind.to_vec();
+    prefix.extend_from_slice(&tenant.to_be_bytes());
+    let mut start = prefix.clone();
+    let mut totals = [0u64; 2];
+    let mut used = 0;
+    while let Some(key) = view.column_next_key(&prefix, &start).map_err(storage)? {
+        check_cancel(cancel)?;
+        if key.len() < 19 {
+            return Err(storage("invalid account table key"));
+        }
+        let table = u64::from_be_bytes(key[10..18].try_into().unwrap());
+        let mut seen = BTreeSet::new();
+        let mut count = |catalog: CatalogSnapshot<'_>, slot: usize| -> crate::types::Result<()> {
+            let mut pages = catalog.block_pages();
+            while let Some(block) = pages.next_budgeted(MAX_SCAN, &mut used).map_err(storage)? {
+                check_cancel(cancel)?;
+                if seen.len() >= 100_000 {
+                    return Err(Error::resource(
+                        "account block inventory exceeds scan budget",
+                    ));
+                }
+                if seen.insert(block.block_id) {
+                    totals[slot] = totals[slot]
+                        .checked_add(block.encoded_bytes)
+                        .ok_or_else(|| Error::resource("account size overflow"))?;
+                }
+            }
+            Ok(())
+        };
+        if live.contains(&table) {
+            count(catalog_snapshot(view, tenant, table).map_err(storage)?, 0)?;
+        }
+        for root in retention_snapshot(view, tenant, table)
+            .map_err(storage)?
+            .named
+            .values()
+        {
+            check_cancel(cancel)?;
+            count(
+                catalog_snapshot_at(view, tenant, table, &root.pinned).map_err(storage)?,
+                1,
+            )?;
+        }
+        let Some(next) = next_table_prefix(&kind, &key[..18]).filter(|k| k.starts_with(&prefix))
+        else {
+            break;
+        };
+        start = next;
+    }
+    Ok((totals[0], totals[1]))
 }
 
 /// List every table owning column metadata, including tables no longer in SQL's

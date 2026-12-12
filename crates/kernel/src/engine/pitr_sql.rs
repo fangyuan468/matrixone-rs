@@ -8,15 +8,6 @@ use sqlparser::{
 fn word(token: Option<&Token>, expected: &str) -> bool {
     matches!(token, Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(expected))
 }
-pub(super) fn is_show(sql: &str) -> bool {
-    let Ok(tokens) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
-        return false;
-    };
-    let mut tokens = tokens
-        .iter()
-        .filter(|token| !matches!(token, Token::Whitespace(_) | Token::EOF));
-    word(tokens.next(), "show") && word(tokens.next(), "pitr")
-}
 fn expect(tokens: &[Token], i: &mut usize, expected: &str) -> Result<()> {
     if !word(tokens.get(*i), expected) {
         return Err(crate::types::bad(format!(

@@ -248,7 +248,7 @@ impl SystemTable {
                     columns: vec![18],
                     prefix_lengths: Vec::new(),
                     unique: true,
-                    algorithm: String::new(),
+                    algorithm: Default::default(),
                     comment: String::new(),
                     parser: String::new(),
                     generated: false,
@@ -464,6 +464,7 @@ impl SystemTable {
 
 fn field(name: &str, kind: Kind, nullable: bool) -> Field {
     Field {
+        origin_name: None,
         name: name.into(),
         kind,
         nullable,

@@ -2,6 +2,7 @@
 
 use super::SNAPSHOTS;
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
+use crate::publication_storage::{self as pubs, Publication};
 use crate::storage::{FORMAT, View};
 use crate::types::{Error, Result, Schema, storage};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -46,6 +47,24 @@ pub(crate) struct Header {
 pub(crate) struct Account {
     pub tenant: u64,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<AccountRecovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publications: Option<Vec<Publication>>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountRecovery {
+    pub admin: String,
+    pub verifier: [u8; 20],
+    pub comment: String,
+}
+
+impl std::fmt::Debug for AccountRecovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccountRecovery(<redacted>)")
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -61,6 +80,7 @@ pub(crate) struct Database {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum RelationStorage {
+    View(FrozenView),
     LegacyCopy {
         relation: String,
     },
@@ -163,6 +183,83 @@ fn valid_name(name: &str) -> bool {
     crate::schema::ident(name).ok().as_deref() == Some(name)
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FrozenView {
+    sql: String,
+    pub source: String,
+    pub invoker: bool,
+}
+
+impl std::fmt::Debug for FrozenView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FrozenView(<redacted>)")
+    }
+}
+
+impl FrozenView {
+    pub(super) fn query(&self) -> Result<sqlparser::ast::Query> {
+        let crate::sql::Command::Select(query, 0) = crate::sql::compile_stored(&self.sql, false)?
+        else {
+            return Err(storage("invalid snapshot view definition"));
+        };
+        Ok(query)
+    }
+
+    fn dependencies(&self, db: &str) -> Result<Vec<String>> {
+        let query = self.query()?;
+        if self.source.is_empty()
+            || db == "default"
+            || query.with.is_some()
+            || !matches!(*query.body, sqlparser::ast::SetExpr::Select(_))
+            || crate::query::has_subquery(&query)
+            || crate::sql::has_derived(&query)
+            || crate::sql::has_snapshot_sources(&query)
+        {
+            return Err(Error::unsupported(
+                "snapshot view requires local base tables",
+            ));
+        }
+        let mut tables = Vec::new();
+        for source in crate::sql::sources(&query)? {
+            let qualified = crate::schema::table_name(crate::sql::relation(&source)?, db)?;
+            let (database, table) = qualified
+                .split_once('.')
+                .ok_or_else(|| storage("invalid view source"))?;
+            if database != db {
+                return Err(Error::unsupported("cross-database snapshot view"));
+            }
+            tables.push(table.to_owned());
+        }
+        Ok(tables)
+    }
+
+    pub(super) fn capture(view: &View<'_>, db: &str, table: &str) -> Result<Self> {
+        let definition = crate::views::definition(view, &format!("{db}.{table}"))?
+            .ok_or_else(|| storage("missing view definition"))?;
+        if definition.role.is_some() || definition.creator.is_some() || definition.database != db {
+            return Err(Error::unsupported(
+                "snapshot view requires a local administrator definition",
+            ));
+        }
+        let frozen = Self {
+            sql: definition.sql,
+            source: definition
+                .source
+                .ok_or_else(|| Error::unsupported("missing view creation source"))?,
+            invoker: definition.invoker,
+        };
+        for base in frozen.dependencies(db)? {
+            if view.column_table(&format!("{db}.{base}"))?.is_none() {
+                return Err(Error::unsupported(
+                    "snapshot view requires column base tables",
+                ));
+            }
+        }
+        Ok(frozen)
+    }
+}
+
 fn validate(catalog: &Catalog) -> Result<()> {
     let h = &catalog.header;
     if h.id == 0
@@ -188,13 +285,26 @@ fn validate(catalog: &Catalog) -> Result<()> {
     let mut database_by_id = BTreeMap::new();
     let mut database_names = BTreeSet::new();
     let mut table_ids = BTreeSet::new();
-    let mut table_names = BTreeSet::new();
+    let mut table_names = BTreeMap::new();
+    let mut account_names = BTreeSet::new();
     let mut copy_databases = BTreeMap::new();
     let mut copy_sources = BTreeMap::new();
     for a in &catalog.accounts {
-        if a.tenant == super::INTERNAL_TENANT
+        if a.recovery.as_ref().is_some_and(|r| {
+            !matches!(h.scope, Scope::Account | Scope::Cluster)
+                || a.tenant == 0
+                || a.name.eq_ignore_ascii_case("sys")
+                || r.admin.is_empty()
+                || r.admin.chars().count() > 300
+                || r.admin.trim() != r.admin
+                || r.admin
+                    .chars()
+                    .any(|c| c.is_control() || c == ':' || c == '#')
+                || r.comment.chars().count() > 256
+        }) || a.tenant == super::INTERNAL_TENANT
             || !valid_name(&a.name)
             || !tenants.insert(a.tenant)
+            || !account_names.insert(&a.name)
             || h.scope != Scope::Cluster && a.tenant != h.owner
         {
             return Err(storage("invalid snapshot account member"));
@@ -216,15 +326,49 @@ fn validate(catalog: &Catalog) -> Result<()> {
         }
         database_by_id.insert((d.tenant, d.id), d.name.as_str());
     }
+    let mut publication_budget = pubs::Budget::default();
+    let with_publications = catalog.accounts.iter().any(|a| a.publications.is_some());
+    for account in &catalog.accounts {
+        let Some(publications) = &account.publications else {
+            if with_publications {
+                return Err(storage("incomplete cluster publication catalog"));
+            }
+            continue;
+        };
+        if h.scope != Scope::Cluster || publications.windows(2).any(|w| w[0].name >= w[1].name) {
+            return Err(storage("invalid cluster publication catalog"));
+        }
+        for record in publications {
+            let bytes = serde_json::to_vec(record).map_err(storage)?;
+            pubs::check_record_size(&bytes)?;
+            publication_budget
+                .charge(bytes.len() + pubs::publication_key(record.tenant, &record.name).len())?;
+            if record.tenant != account.tenant
+                || record.account != account.name
+                || !record.valid_metadata()
+                || !database_names.contains(&(account.tenant, &record.database))
+                || record.database == "default"
+            {
+                return Err(storage("invalid snapshot publication"));
+            }
+        }
+    }
     for t in &catalog.tables {
         if t.snapshot_id != h.id
             || t.table_id == 0
             || !valid_name(&t.table)
+            || t.schema.view != matches!(t.storage, RelationStorage::View(_))
             || t.schema.id != Some(t.table_id)
+            || t.schema
+                .indexes
+                .iter()
+                .any(|index| !index.valid_key_storage(&t.schema))
             || t.schema.database_id != Some(t.database_id)
             || database_by_id.get(&(t.tenant, t.database_id)).copied() != Some(t.database.as_str())
             || !table_ids.insert((t.tenant, t.table_id))
-            || !table_names.insert((t.tenant, t.database_id, &t.table))
+            || table_names
+                .insert((t.tenant, t.database_id, t.table.as_str()), t)
+                .is_some()
             || !t.auto_increment_next.keys().copied().eq(t
                 .schema
                 .fields
@@ -259,7 +403,63 @@ fn validate(catalog: &Catalog) -> Result<()> {
             }
         }
     }
-    if h.scope != Scope::Cluster && !tenants.contains(&h.owner)
+    // Resolve dependencies only inside the frozen database. IDs on the
+    // destination are newly allocated, so no live catalog lookup is safe.
+    for child in &catalog.tables {
+        if let RelationStorage::View(definition) = &child.storage {
+            if h.scope == Scope::Table
+                || !child.schema.primary.is_empty()
+                || !child.schema.indexes.is_empty()
+                || !child.schema.foreign_keys.is_empty()
+                || child.schema.sequence.is_some()
+                || !child.auto_increment_next.is_empty()
+                || child.schema.fields.is_empty()
+            {
+                return Err(storage("invalid snapshot view schema"));
+            }
+            for name in definition
+                .dependencies(&child.database)
+                .map_err(|_| storage("invalid snapshot view dependency"))?
+            {
+                if !table_names
+                    .get(&(child.tenant, child.database_id, name.as_str()))
+                    .is_some_and(|member| matches!(member.storage, RelationStorage::Column { .. }))
+                {
+                    return Err(storage("missing snapshot view base table"));
+                }
+            }
+        }
+        for fk in &child.schema.foreign_keys {
+            let (database, table) = fk
+                .foreign_table
+                .split_once('.')
+                .ok_or_else(|| storage("unqualified snapshot foreign key"))?;
+            let parent = table_names
+                .get(&(child.tenant, child.database_id, table))
+                .ok_or_else(|| storage("missing snapshot foreign key parent"))?;
+            if h.scope == Scope::Table
+                || database != child.database
+                || database == "default"
+                || !matches!(child.storage, RelationStorage::Column { .. })
+                || !matches!(parent.storage, RelationStorage::Column { .. })
+                || fk.columns.is_empty()
+                || fk.columns.len() != fk.referred_columns.len()
+            {
+                return Err(storage("invalid snapshot foreign key scope"));
+            }
+            let referenced =
+                crate::foreign_keys::referenced_key(&parent.schema, &fk.referred_columns)
+                    .map_err(|_| storage("invalid snapshot foreign key target"))?;
+            for (&local, remote) in fk.columns.iter().zip(referenced) {
+                if !child.schema.fields.get(local).is_some_and(|field| {
+                    crate::foreign_keys::same_type(&field.kind, &parent.schema.fields[remote].kind)
+                }) {
+                    return Err(storage("invalid snapshot foreign key column"));
+                }
+            }
+        }
+    }
+    if !tenants.contains(&h.owner)
         || matches!(h.scope, Scope::Table | Scope::Database)
             && !databases.contains(&(h.owner, h.target_database_id.unwrap()))
         || h.scope == Scope::Table && !table_ids.contains(&(h.owner, h.target_table_id.unwrap()))
@@ -317,8 +517,7 @@ pub(crate) fn write_catalog(tx: &WriteTransaction, mut catalog: Catalog) -> Resu
         .map_err(storage)?
         .get("version")
         .map_err(storage)?
-        .map(|v| v.value())
-        != Some(crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+        .is_none_or(|v| !crate::storage::column_catalog::supports_named_snapshots(v.value()))
     {
         return Err(storage("snapshot V2 requires storage format 88"));
     }
@@ -497,10 +696,10 @@ pub(crate) fn staged_in_view(view: &View<'_>, name: &str, id: u64) -> Result<boo
 }
 
 /// Resolve only membership and tenant/database boundaries. Authorization is the caller's responsibility.
-#[allow(dead_code)] // The historical SQL reader is implemented by the caller.
 pub(crate) fn lookup_relation(
     view: &View<'_>,
     tenant: u64,
+    system_admin: bool,
     snapshot: &str,
     relation: &str,
 ) -> Result<Option<SnapshotRelation>> {
@@ -508,6 +707,11 @@ pub(crate) fn lookup_relation(
         return Ok(None);
     };
     let h = &catalog.header;
+    let tenant = if system_admin && tenant == 0 && view.tenant() == 0 && h.scope == Scope::Account {
+        h.owner
+    } else {
+        tenant
+    };
     if h.scope != Scope::Cluster && tenant != h.owner {
         return Err(Error::new(
             20101,
@@ -547,6 +751,11 @@ pub(crate) fn row_binding(
 ) -> Result<crate::storage::SnapshotRelation> {
     use crate::storage::SnapshotRows;
     let rows = match source.storage {
+        RelationStorage::View(_) => {
+            return Err(Error::unsupported(
+                "historical view reads are not implemented",
+            ));
+        }
         RelationStorage::LegacyCopy { relation } => SnapshotRows::Copy {
             tenant: super::INTERNAL_TENANT,
             name: relation,
@@ -947,12 +1156,39 @@ pub(crate) fn create(
     let mut planned = Vec::new();
     let mut target_database_id = None;
     let mut target_table_id = None;
+    let include_publications = scope == Scope::Cluster && tx.column_candidate();
+    let mut publications: BTreeMap<u64, Vec<Publication>> = BTreeMap::new();
+    if include_publications && source_view.format_version()? >= pubs::VERSION {
+        for record in
+            pubs::scan_publications(&tx.open_table(pubs::PUBLICATIONS).map_err(storage)?, None)?
+        {
+            crate::types::check_cancel(cancel)?;
+            if record.database == "default" {
+                return Err(Error::unsupported(
+                    "cluster snapshot of a published default database",
+                ));
+            }
+            publications.entry(record.tenant).or_default().push(record);
+        }
+    }
     for tenant in tenants {
         let view = View::Write(tx, tenant, None);
         let _access = view.column_access();
+        let name = (access.account_name)(&view, tenant)?;
+        let recovery = if matches!(scope, Scope::Account | Scope::Cluster)
+            && tenant != 0
+            && tx.column_candidate()
+        {
+            (access.account_recovery)(tx, tenant, &name)?
+        } else {
+            None
+        };
         accounts.push(Account {
             tenant,
-            name: (access.account_name)(&view, tenant)?,
+            name,
+            recovery,
+            publications: include_publications
+                .then(|| publications.remove(&tenant).unwrap_or_default()),
         });
         let names = if let Some(db) = &database {
             if view.virtual_system_database(db)? {
@@ -995,15 +1231,27 @@ pub(crate) fn create(
             for table in tables {
                 let relation = format!("{db}.{table}");
                 let schema = view.schema(&relation)?;
-                if schema.view || !schema.foreign_keys.is_empty() {
+                let column = view.column_table(&relation)?.is_some();
+                if schema.view
+                    && (!tx.column_candidate() || scope == Scope::Table || db == "default")
+                    || !schema.foreign_keys.is_empty()
+                        && (!column || scope == Scope::Table || db == "default")
+                {
                     return Err(Error::unsupported(
-                        "snapshots containing stored views or foreign keys are not implemented",
+                        "snapshot requires complete column database dependencies",
                     ));
                 }
-                let column = view.column_table(&relation)?.is_some();
-                planned.push((tenant, dbid, db.clone(), table, schema, column));
+                let definition = if schema.view {
+                    Some(FrozenView::capture(&view, &db, &table)?)
+                } else {
+                    None
+                };
+                planned.push((tenant, dbid, db.clone(), table, schema, column, definition));
             }
         }
+    }
+    if !publications.is_empty() {
+        return Err(storage("unbound cluster publication owner"));
     }
     initialize_format(tx, crate::storage::FormatFeature::SnapshotMetadata)?;
     let version = tx
@@ -1019,17 +1267,21 @@ pub(crate) fn create(
     let column_tables = planned
         .iter()
         .filter(|entry| entry.5)
-        .map(|(tenant, _, db, table, schema, _)| (*tenant, format!("{db}.{table}"), schema.clone()))
+        .map(|(tenant, _, db, table, schema, _, _)| {
+            (*tenant, format!("{db}.{table}"), schema.clone())
+        })
         .collect::<Vec<_>>();
     let pins = freeze_columns(tx, id, &column_tables, cancel)?;
     let mut internal = BTreeMap::new();
     let mut tables = Vec::new();
-    for (tenant, dbid, db, table, schema, column) in planned {
+    for (tenant, dbid, db, table, schema, column, definition) in planned {
         crate::types::check_cancel(cancel)?;
         let table_id = schema
             .id
             .ok_or_else(|| storage("snapshot source table has no identity"))?;
-        let storage = if column {
+        let storage = if let Some(view) = definition {
+            RelationStorage::View(view)
+        } else if column {
             let (read_seq, pin, private_delta_count) = pins
                 .get(&(tenant, table_id))
                 .ok_or_else(|| storage("missing frozen column pin"))?;
@@ -1181,6 +1433,7 @@ pub(crate) fn drop_catalog(
     for table in &catalog.tables {
         check_cancel(cancel)?;
         match &table.storage {
+            RelationStorage::View(_) => {}
             RelationStorage::Column { .. } => crate::storage::column_catalog::release_named(
                 tx,
                 table.tenant,
@@ -1244,11 +1497,15 @@ mod tests {
         let mut accounts = vec![Account {
             tenant: 0,
             name: "sys".into(),
+            recovery: None,
+            publications: None,
         }];
         if scope == Scope::Cluster {
             accounts.push(Account {
                 tenant: 7,
                 name: "other".into(),
+                recovery: None,
+                publications: None,
             });
         }
         let schema: Schema = serde_json::from_str(
@@ -1316,7 +1573,9 @@ mod tests {
                     .unwrap();
                 write_catalog(&tx, catalog(scope)).unwrap();
                 let view = View::Write(&tx, 0, None);
-                let relation = lookup_relation(&view, 0, "saved", "db.t").unwrap().unwrap();
+                let relation = lookup_relation(&view, 0, false, "saved", "db.t")
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(
                     (
                         relation.snapshot_id,
@@ -1325,8 +1584,8 @@ mod tests {
                     ),
                     (12, 102, 101)
                 );
-                assert!(lookup_relation(&view, 7, "saved", "db.t").is_err());
-                assert!(lookup_relation(&view, 0, "saved", "other.t").is_err());
+                assert!(lookup_relation(&view, 7, false, "saved", "db.t").is_err());
+                assert!(lookup_relation(&view, 0, false, "saved", "other.t").is_err());
                 tx.commit().unwrap();
             }
             {
@@ -1353,6 +1612,8 @@ mod tests {
             &Account {
                 tenant: 0,
                 name: "sys".into(),
+                recovery: None,
+                publications: None,
             },
         )
         .unwrap();

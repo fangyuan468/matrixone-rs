@@ -37,19 +37,29 @@ pub(crate) fn reserve_column_ids_in(
     kind: ColumnIdKind,
     count: u64,
 ) -> Result<RangeInclusive<u64>> {
+    reserve_column_id_range(tx, kind, count, count)
+}
+
+pub(crate) fn reserve_column_id_range(
+    tx: &WriteTransaction,
+    kind: ColumnIdKind,
+    count: u64,
+    preferred: u64,
+) -> Result<RangeInclusive<u64>> {
     let index = match kind {
         ColumnIdKind::Row => 0,
         ColumnIdKind::Block => 1,
         ColumnIdKind::Transaction => 2,
         ColumnIdKind::Generation => 3,
     };
-    tx.column_reserve_ids(index, count).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::OutOfMemory {
-            crate::types::Error::resource("column identities exhausted")
-        } else {
-            storage(error)
-        }
-    })
+    tx.column_reserve_ids_up_to(index, count, preferred)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::OutOfMemory {
+                crate::types::Error::resource("column identities exhausted")
+            } else {
+                storage(error)
+            }
+        })
 }
 
 fn allocate(tx: &WriteTransaction, counter: &str) -> Result<u64> {

@@ -156,6 +156,7 @@ pub struct Engine {
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
     write_gate: Mutex<WriteGate>,
+    admin_sessions: Mutex<BTreeMap<u64, usize>>,
     logical_locks: Arc<row_locks::Owner>,
     instance_budget: Arc<crate::rocks::sql_writes::InstanceBudget>,
     ready_ingress: Arc<ready_ingress::Ingress>,
@@ -441,6 +442,7 @@ impl StagedWriteTxn {
 }
 
 pub struct Session {
+    registered_admin: bool,
     engine: Arc<Engine>,
     tenant: u64,
     principal: Option<UserSessionIdentity>,
@@ -474,6 +476,7 @@ pub struct Session {
     sql_mode: String,
     character_set_results: String,
     auto_increment_offset: u64,
+    max_allowed_packet: u64,
     wait_timeout: u64,
     interactive_timeout: u64,
     password_policy_at_connect: Result<crate::password_policy::Policy>,
@@ -590,8 +593,11 @@ impl Engine {
                         | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
                         | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
                         | crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+                        | crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
                 );
-        let maximum = if column_layout || row_only_v88 {
+        let maximum = if column_layout {
+            crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
+        } else if row_only_v88 {
             crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
         } else {
             crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
@@ -614,7 +620,7 @@ impl Engine {
             report.tables_checked = stats.tables;
             report.blocks_checked = stats.blocks;
             report.columns_checked = stats.columns;
-            if version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION {
+            if crate::storage::column_catalog::supports_named_snapshots(version) {
                 report.named_snapshots_checked =
                     crate::storage::column_catalog::inspect_named_roots_full(&view)
                         .map_err(storage)?;
@@ -699,10 +705,13 @@ impl Engine {
                                     | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
                                     | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
                                     | crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
+                                    | crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
                             );
                 }
             }
-            let maximum = if column_candidate || row_only_v88 {
+            let maximum = if column_candidate {
+                crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
+            } else if row_only_v88 {
                 crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
             } else {
                 crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
@@ -718,7 +727,7 @@ impl Engine {
         }
         if column_candidate {
             crate::storage::column_catalog::inspect_sql_catalog(&tx, version).map_err(storage)?;
-            if version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION {
+            if crate::storage::column_catalog::supports_named_snapshots(version) {
                 crate::storage::column_catalog::inspect_named_roots(tx.column_read_snapshot())
                     .map_err(storage)?;
             }
@@ -798,6 +807,7 @@ impl Engine {
             execution,
             writing: AtomicBool::new(false),
             write_gate: Mutex::default(),
+            admin_sessions: Mutex::default(),
             logical_locks: Arc::new(row_locks::Owner::new(instance_budget.clone())),
             instance_budget,
             ready_ingress: Arc::default(),
@@ -828,6 +838,7 @@ impl Engine {
         Session {
             engine: self.clone(),
             tenant,
+            registered_admin: false,
             principal: None,
             secondary_roles: false,
             view_security_invoker: false,
@@ -859,6 +870,7 @@ impl Engine {
             sql_mode: crate::variables::DEFAULT_SQL_MODE.into(),
             character_set_results: "utf8mb4".into(),
             auto_increment_offset: 1,
+            max_allowed_packet: crate::types::MAX_SQL_REQUEST as u64,
             wait_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             interactive_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             password_policy_at_connect,
@@ -962,7 +974,14 @@ impl Engine {
             None => return Err(Error::new(1045, "28000", "unknown tenant namespace")),
         }
         let policy = password_policy::read(&View::Read(&tx, tenant, None))?;
-        Ok(self.new_session(tenant, Ok(policy)))
+        let mut session = self.new_session(tenant, Ok(policy));
+        let mut admins = self
+            .admin_sessions
+            .lock()
+            .map_err(|_| storage("admin session lock poisoned"))?;
+        *admins.entry(tenant).or_default() += 1;
+        session.registered_admin = true;
+        Ok(session)
     }
     fn write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
         self.write_with_policy(
@@ -1459,6 +1478,7 @@ fn execute_persistent_write(
     sequences: &crate::sequences::Sequences,
     creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
+    account_restore: Option<&crate::snapshots::AccountRestore<'_>>,
     staged_restore: Option<
         &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
     >,
@@ -1483,8 +1503,15 @@ fn execute_persistent_write(
             source_view,
             context,
             &crate::snapshots::CatalogAccess {
+                implicit_definer,
                 account_name: publication::account_name,
                 account_tenant: publication::account_tenant,
+                account_recovery: accounts::account_recovery,
+                next_account_id: accounts::next_account_id,
+                recreate_account: accounts::recreate_account,
+                account_restore,
+                retire_account: accounts::retire_account,
+                restore_admin: accounts::restore_admin,
                 reject_subscription_write: publication::reject_write,
                 check_protected_database: protected_databases::check,
             },
@@ -1688,6 +1715,197 @@ fn commit_rejected(error: std::io::Error) -> Error {
     Error::new(1105, "HY000", format!("commit rejected: {error}"))
 }
 
+fn column_preflight_error(error: std::io::Error) -> Error {
+    // Private fragment decoding is still preflight, before publication.
+    // Preserve SQL cancellation and loader errors carried by the visitor.
+    if error
+        .get_ref()
+        .is_some_and(|e| e.is::<crate::rocks::ScanIoError>())
+    {
+        return crate::rocks::scan_read_error(error);
+    }
+    Error::new(1105, "HY000", format!("commit rejected: {error}"))
+}
+
+struct HiddenAppend {
+    blocks: crate::storage::column_layout::bulk_load::BulkCommit,
+    scope: (u64, u64, u64),
+    deletes: Vec<(u64, u64)>,
+}
+
+/// Avoid a second copy of every version when only the sparse tail can
+/// override fresh rows. Eligibility is rechecked in the committing writer.
+fn stage_hidden_append(tx: &WriteTransaction, cancel: &AtomicBool) -> Result<Option<HiddenAppend>> {
+    use crate::storage::{
+        column_format,
+        column_layout::bulk_load::{BulkLoadLimits, BulkLoader, estimate_row_bytes},
+    };
+    let limits = BulkLoadLimits::active();
+    let Some(candidate) = tx
+        .large_column_append_scope(limits.max_block_rows)
+        .map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    let scope @ (tenant, table, index) = candidate.identity;
+    let view = View::Write(tx, tenant, None);
+    // A write set that fits the normal merge budget must not force a
+    // directory format upgrade solely to take the block fast path.
+    if !candidate.reaches_merge_limit
+        && view.format_version()? != crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
+    {
+        return Ok(None);
+    }
+    if tx.column_read_snapshot().column_object_root().is_err()
+        || !tx
+            .column_read_snapshot()
+            .history_policies()
+            .map_err(storage)?
+            .is_empty()
+    {
+        return Ok(None);
+    }
+    let prefix = crate::storage::prefix(tenant);
+    let _access = view.column_access();
+    let mut target = None;
+    for entry in tx
+        .open_table(CATALOG)
+        .map_err(storage)?
+        .iter()
+        .map_err(storage)?
+    {
+        check_cancel(cancel)?;
+        let (key, value) = entry.map_err(storage)?;
+        let Some(name) = key.value().strip_prefix(&prefix) else {
+            continue;
+        };
+        if name.starts_with('\x01') {
+            continue;
+        }
+        let schema: crate::types::Schema =
+            serde_json::from_slice(value.value()).map_err(storage)?;
+        if schema.id != Some(table) {
+            continue;
+        }
+        if schema.view
+            || !schema.primary.is_empty()
+            || schema.sequence.is_some()
+            || !schema.indexes.is_empty()
+            || !schema.foreign_keys.is_empty()
+            || schema
+                .fields
+                .iter()
+                .any(|f| f.kind != Kind::Int32 || f.auto_increment || f.sequence_slot.is_some())
+            || crate::storage::column_primary_index(&schema)? != index
+            || tx.history_registered(key.value()).map_err(storage)?
+            || view.read_key(name)? != key.value()
+            || !matches!(view.column_table(name)?,Some((t,ref s)) if t==tenant && s.id==Some(table))
+            || !crate::foreign_keys::dependents(&view, name)?.is_empty()
+        {
+            return Ok(None);
+        }
+        target = Some(schema);
+        break;
+    }
+    let Some(schema) = target else {
+        return Ok(None);
+    };
+    let mut loader = BulkLoader::begin(tx, tenant, table, index, schema, limits)?;
+    let mut deletes = Vec::new();
+    let mut ids = Vec::new();
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    let mut last_id = 0;
+    let mut eligible = true;
+    tx.scan_private_column_entries(cancel, |t, relation, idx, mutation| {
+        if (t, relation, idx) != scope
+            || column_format::decode_hidden_key(&mutation.sort_key) != Some(mutation.row_id)
+        {
+            eligible = false;
+            return Ok(false);
+        }
+        match (mutation.expected, mutation.row) {
+            (None, Some(row)) if mutation.row_id > last_id => {
+                let size = estimate_row_bytes(&row)?;
+                if !rows.is_empty()
+                    && (rows.len() == limits.max_block_rows
+                        || bytes.saturating_add(size) > limits.batch_flush_bytes())
+                {
+                    loader.flush_hidden_append(&ids, std::mem::take(&mut rows), cancel)?;
+                    ids.clear();
+                    bytes = 0;
+                }
+                last_id = mutation.row_id;
+                ids.push(last_id);
+                rows.push(row);
+                bytes = bytes.saturating_add(size);
+            }
+            (None, None) => {}
+            (Some(seq), None)
+                if deletes.len() < crate::types::MAX_SCAN / std::mem::size_of::<(u64, u64)>() =>
+            {
+                deletes.push((mutation.row_id, seq));
+            }
+            _ => {
+                eligible = false;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
+    .map_err(column_preflight_error)?;
+    if !eligible || rows.is_empty() {
+        loader.abort()?;
+        return Ok(None);
+    }
+    loader.flush_hidden_append(&ids, rows, cancel)?;
+    let (_, blocks) = loader.into_commit();
+    Ok(Some(HiddenAppend {
+        blocks,
+        scope,
+        deletes,
+    }))
+}
+
+impl HiddenAppend {
+    fn publish(self, tx: WriteTransaction, engine: &Engine, cancel: &AtomicBool) -> Result<()> {
+        use crate::storage::{
+            column_format,
+            column_layout::{RowMutation, RowPublisher},
+        };
+        let (tenant, table, index) = self.scope;
+        self.blocks.publish(
+            tx,
+            cancel,
+            |tx, seq| {
+                let mut publisher = RowPublisher::new(tx, seq);
+                for (row_id, version) in self.deletes {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err(std::io::Error::other(SqlPublicationCancelled));
+                    }
+                    let sort_key =
+                        column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))
+                            .map_err(|e| std::io::Error::other(e.message))?;
+                    publisher.apply(
+                        tenant,
+                        table,
+                        Some(index),
+                        RowMutation {
+                            row_id,
+                            expected: Some(version),
+                            sort_key,
+                            row: None,
+                        },
+                    )?;
+                }
+                publisher.finish()
+            },
+            || stop_on_unknown(engine),
+        )?;
+        Ok(())
+    }
+}
+
 fn commit_sql_write(
     tx: WriteTransaction,
     engine: &Engine,
@@ -1698,12 +1916,19 @@ fn commit_sql_write(
         Arc<Mutex<crate::rocks::pair_admission::SealedPair>>,
     )>,
 ) -> Result<()> {
-    let preflight_error = |error| Error::new(1105, "HY000", format!("commit rejected: {error}"));
-    let plan = tx.plan_sql_column_rows().map_err(preflight_error)?;
+    let never_cancel = AtomicBool::new(false);
+    let signal = cancel.unwrap_or(&never_cancel);
+    if let Some(append) = stage_hidden_append(&tx, signal)? {
+        if let Some((ticket, _, _)) = &pair {
+            ticket.decline_pair();
+        }
+        return append.publish(tx, engine, signal);
+    }
+    let plan = tx.plan_sql_column_rows().map_err(column_preflight_error)?;
     if !plan.has_mutations() {
         // A net-empty write set must still pass row decoding before native commit.
         tx.visit_sql_column_rows(&plan, |_, _, _, _| Ok(()))
-            .map_err(preflight_error)?;
+            .map_err(column_preflight_error)?;
         if let Some((ticket, _, _)) = pair {
             ticket.decline_pair();
         }
@@ -2012,11 +2237,12 @@ impl Session {
         if let Some(reply) = publication_sql::execute(self, sql, params, prepare, catalog_source)? {
             return Ok(reply);
         }
-        let pitr_show = pitr_sql::is_show(sql);
-        if !pitr_show && let Some(reply) = query_result::execute(self, sql, params, prepare)? {
+        let snapshot_show = crate::sql::is_snapshot_show(sql);
+        if !snapshot_show && let Some(reply) = query_result::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
-        if !pitr_show && let Some(reply) = protected_databases::execute(self, sql, params, prepare)?
+        if !snapshot_show
+            && let Some(reply) = protected_databases::execute(self, sql, params, prepare)?
         {
             return Ok(reply);
         }
@@ -2177,6 +2403,12 @@ impl Session {
         let mut paired_write = None;
         let mut filtered_write = None;
         let mut statement_logical = None;
+        // Snapshot writes take the global lock in write_with_policy. Under
+        // READ COMMITTED the row lock classifier must also select Exclusive.
+        let mut exclusive_delete = self.engine.column_candidate
+            && self.autocommit
+            && self.transaction.is_none()
+            && matches!(&command, crate::sql::Command::Delete(d, _) if d.selection.is_none());
         let mut statement_shared = false;
         if !prepare
             && self.engine.column_candidate
@@ -2235,10 +2467,21 @@ impl Session {
                     Err(error) if error.code == 1146 => Ok(false),
                     Err(error) => Err(error),
                 };
+                let no_pending_rows = matches!(&self.transaction, Some(Transaction::Snapshot { .. }))
+                    || matches!(&self.transaction, Some(Transaction::Staged(staged)) if staged.writes.is_empty())
+                    || matches!(&self.transaction, Some(Transaction::Write(tx)) if !tx.has_column_pending());
                 match &command {
-                    crate::sql::Command::Drop(object, _)
-                    | crate::sql::Command::Truncate(object) => {
-                        is_column(&crate::schema::table_name(object, &self.database)?)
+                    crate::sql::Command::Drop(object, _) | crate::sql::Command::Truncate(object) => {
+                        if no_pending_rows { return Ok(false); }
+                        let name = crate::schema::table_name(object, &self.database)?;
+                        match view.column_table(&name) {
+                            Ok(Some((_, schema))) => {
+                                Ok(!view.private_new_column_table(&name, self.tenant, &schema)?)
+                            }
+                            Ok(None) => Ok(false),
+                            Err(error) if error.code == 1146 => Ok(false),
+                            Err(error) => Err(error),
+                        }
                     }
                     crate::sql::Command::Alter(object, operations) => {
                         let name = crate::schema::table_name(object, &self.database)?;
@@ -2248,7 +2491,9 @@ impl Session {
                             Err(error) if error.code == 1146 => return Ok(false),
                             Err(error) => return Err(error),
                         };
-                        if let [crate::sql::AlterOperation::AddColumn(field, _)] = &operations[..] {
+                        if let [crate::sql::AlterOperation::AddColumn(field, position)] =
+                            &operations[..]
+                        {
                             if let Some(principal) = &self.principal {
                                 roles::authorize(
                                     &view,
@@ -2267,6 +2512,11 @@ impl Session {
                                     format!("Duplicate column name '{}'", field.name),
                                 ));
                             }
+                            if position.is_none()
+                                && view.private_new_column_table(&name, self.tenant, &schema)?
+                            {
+                                return Ok(false);
+                            }
                         }
                         Ok(true)
                     }
@@ -2279,6 +2529,9 @@ impl Session {
                         Ok(false)
                     }
                     crate::sql::Command::DropDatabase(name, _) => {
+                        if no_pending_rows {
+                            return Ok(false);
+                        }
                         for table in view.tables(name)? {
                             if is_column(&format!("{name}.{table}"))? {
                                 return Ok(true);
@@ -2404,6 +2657,7 @@ impl Session {
                         #[cfg(test)]
                         let logical_started = crate::write_phase::enabled().then(Instant::now);
                         let candidate = row_lock_sql::candidate(self, &command)?;
+                        exclusive_delete &= candidate.is_none();
                         if self.transaction.is_none()
                             && candidate
                                 .as_ref()
@@ -2507,6 +2761,7 @@ impl Session {
             sql_mode: &self.sql_mode,
             character_set_results: &self.character_set_results,
             auto_increment_offset: self.auto_increment_offset,
+            max_allowed_packet: self.max_allowed_packet,
             wait_timeout: self.wait_timeout,
             interactive_timeout: self.interactive_timeout,
             lock_wait_timeout: self.lock_wait_timeout,
@@ -2802,7 +3057,7 @@ impl Session {
                         if database.is_some() {
                             v.database_exists(target_database)?;
                         }
-                        v.tables(target_database)
+                        v.show_tables(target_database, &self.cancel)
                     }
                 })?;
                 let label = if databases {
@@ -2812,83 +3067,93 @@ impl Session {
                 };
                 crate::catalog_query::show_names(names, label, filter, context, prepare)
             }
-            crate::sql::Command::ExplainSelect(query, parameters) => self.with_view(|view| {
-                let _column_access = view.column_access();
-                let apply = crate::series::is_apply(&query);
-                if apply || crate::sql::is_multi(&query) {
-                    for source in crate::sql::sources(&query)? {
-                        if crate::series::source(&source)?.is_some()
-                            || crate::sql::derived_source(&source)?.is_some()
-                        {
-                            continue;
-                        }
-                        let name = crate::schema::table_name(
-                            crate::sql::relation(&source)?,
-                            &self.database,
-                        )?;
-                        view.check_system_table_visibility(&name)?;
-                        if let Some(principal) = &self.principal {
-                            let mut one = query.clone();
-                            let sqlparser::ast::SetExpr::Select(select) = one.body.as_mut() else {
-                                unreachable!()
-                            };
-                            select.from = vec![source];
-                            roles::authorize(
-                                &view,
-                                principal,
-                                &crate::sql::Command::Select(one, parameters),
+            crate::sql::Command::ExplainSelect(query, parameters, analyze) => {
+                self.with_view(|view| {
+                    let _column_access = view.column_access();
+                    let apply = crate::series::is_apply(&query);
+                    if apply || crate::sql::is_multi(&query) {
+                        for source in crate::sql::sources(&query)? {
+                            if crate::series::source(&source)?.is_some()
+                                || crate::sql::derived_source(&source)?.is_some()
+                            {
+                                continue;
+                            }
+                            let name = crate::schema::table_name(
+                                crate::sql::relation(&source)?,
                                 &self.database,
-                                self.secondary_roles,
-                                &self.cancel,
                             )?;
+                            view.check_system_table_visibility(&name)?;
+                            if let Some(principal) = &self.principal {
+                                let mut one = query.clone();
+                                let sqlparser::ast::SetExpr::Select(select) = one.body.as_mut()
+                                else {
+                                    unreachable!()
+                                };
+                                select.from = vec![source];
+                                roles::authorize(
+                                    &view,
+                                    principal,
+                                    &crate::sql::Command::Select(one, parameters),
+                                    &self.database,
+                                    self.secondary_roles,
+                                    &self.cancel,
+                                )?;
+                            }
                         }
+                    } else if let Some(principal) = &self.principal {
+                        roles::authorize(
+                            &view,
+                            principal,
+                            &crate::sql::Command::Select(query.clone(), parameters),
+                            &self.database,
+                            self.secondary_roles,
+                            &self.cancel,
+                        )?;
                     }
-                } else if let Some(principal) = &self.principal {
-                    roles::authorize(
-                        &view,
-                        principal,
-                        &crate::sql::Command::Select(query.clone(), parameters),
-                        &self.database,
-                        self.secondary_roles,
-                        &self.cancel,
-                    )?;
-                }
-                let result = if apply {
-                    let execute_system = |name: &str| {
-                        virtual_system_rows(&view, name, &self.engine.sequences, &self.cancel)
+                    let result = if apply {
+                        let execute_system = |name: &str| {
+                            virtual_system_rows(&view, name, &self.engine.sequences, &self.cancel)
+                        };
+                        crate::join::select(
+                            &query,
+                            &view,
+                            context,
+                            &self.cancel,
+                            true,
+                            0,
+                            None,
+                            &execute_system,
+                            None,
+                        )?;
+                        crate::query::explain_apply(&query, &self.database, prepare)
+                    } else if crate::sql::sources(&query)?.len() > 1 {
+                        let execute_system = |name: &str| {
+                            virtual_system_rows(&view, name, &self.engine.sequences, &self.cancel)
+                        };
+                        crate::join::explain(
+                            &query,
+                            &view,
+                            context,
+                            &self.cancel,
+                            prepare,
+                            &execute_system,
+                        )
+                    } else {
+                        crate::query::explain_scalar(
+                            &query,
+                            &view,
+                            context,
+                            &self.cancel,
+                            prepare,
+                            analyze,
+                        )
                     };
-                    crate::join::select(
-                        &query,
-                        &view,
-                        context,
-                        &self.cancel,
-                        true,
-                        0,
-                        None,
-                        &execute_system,
-                        None,
-                    )?;
-                    crate::query::explain_apply(&query, &self.database, prepare)
-                } else if crate::sql::sources(&query)?.len() > 1 {
-                    let execute_system = |name: &str| {
-                        virtual_system_rows(&view, name, &self.engine.sequences, &self.cancel)
-                    };
-                    crate::join::explain(
-                        &query,
-                        &view,
-                        context,
-                        &self.cancel,
-                        prepare,
-                        &execute_system,
-                    )
-                } else {
-                    crate::query::explain_scalar(&query, &view, context, &self.cancel, prepare)
-                };
-                result.map(|mut reply| {
-                    reply.parameters = parameters;
-                    reply
+                    result.map(|mut reply| {
+                        reply.parameters = parameters;
+                        reply
+                    })
                 })
-            }),
+            }
             crate::sql::Command::ExplainTable(name) => {
                 if prepare {
                     return Err(crate::types::bad(
@@ -2918,16 +3183,23 @@ impl Session {
                 }
                 crate::catalog_query::describe(&view, &name, &self.database, full, prepare)
             }),
-            crate::sql::Command::ShowCreate(name) => self.with_view(|view| {
+            crate::sql::Command::ShowCreate(name, snapshot) => self.with_view(|view| {
                 let _column_access = view.column_access();
                 if self.principal.is_some()
-                    && view
-                        .temporary(&crate::schema::table_name(&name, &self.database)?)?
-                        .is_none()
+                    && (snapshot.is_some()
+                        || view
+                            .temporary(&crate::schema::table_name(&name, &self.database)?)?
+                            .is_none())
                 {
                     return Err(roles::denied());
                 }
-                crate::catalog_query::show_create(&view, &name, &self.database, prepare)
+                crate::catalog_query::show_create(
+                    &view,
+                    &name,
+                    &self.database,
+                    snapshot.as_deref(),
+                    prepare,
+                )
             }),
             crate::sql::Command::ShowIndex(name) => self.with_view(|view| {
                 let _column_access = view.column_access();
@@ -3607,6 +3879,7 @@ impl Session {
                             &creator,
                             initialize_format,
                             None,
+                            None,
                         )?;
                         restored_databases = dropped;
                         Ok(reply)
@@ -3743,8 +4016,8 @@ impl Session {
                         if let Some(source) = source
                             && let Some(plan) = crate::write::column_bulk_stream_candidate(
                                 &command,
-                                source.width(),
-                                source.integer_plan(),
+                                source.projection(),
+                                source.plan(),
                                 &tx,
                                 &view,
                                 context,
@@ -3762,14 +4035,30 @@ impl Session {
                                 &self.cancel,
                                 &self.engine.sequences,
                                 |consume| {
+                                    use crate::storage::column_layout::bulk_load::{
+                                        BulkLoadLimits, estimate_row_bytes,
+                                    };
+                                    let limits = BulkLoadLimits::active();
                                     let mut batch = Vec::new();
-                                    source.execute(generation_context, &self.cancel, &mut |row| {
-                                        batch.push(row);
-                                        if batch.len() == crate::storage::column_layout::bulk_load::BLOCK_MAX_ROWS {
-                                            consume(std::mem::take(&mut batch))?;
-                                        }
-                                        Ok(true)
-                                    })?;
+                                    let mut bytes = 0usize;
+                                    source.execute(
+                                        generation_context,
+                                        &self.cancel,
+                                        &mut |row| {
+                                            let size = estimate_row_bytes(&row)?;
+                                            if !batch.is_empty()
+                                                && (batch.len() >= limits.max_block_rows
+                                                    || bytes.saturating_add(size)
+                                                        > limits.batch_flush_bytes())
+                                            {
+                                                consume(std::mem::take(&mut batch))?;
+                                                bytes = 0;
+                                            }
+                                            bytes = bytes.saturating_add(size);
+                                            batch.push(row);
+                                            Ok(true)
+                                        },
+                                    )?;
                                     if !batch.is_empty() {
                                         consume(batch)?;
                                     }
@@ -3886,19 +4175,56 @@ impl Session {
                             }
                             Ok(())
                         })?;
+                        // Hold admission through commit. A handshake that has already
+                        // checked a challenge must revalidate after registering.
+                        let admin_guard = if self.engine.column_candidate
+                            && self.tenant == 0
+                            && self.principal.is_none()
+                            && matches!(
+                                &command,
+                                crate::sql::Command::RestoreAccount { .. }
+                                    | crate::sql::Command::RestoreCluster { .. }
+                            ) {
+                            Some(
+                                self.engine
+                                    .admin_sessions
+                                    .lock()
+                                    .map_err(|_| storage("admin session lock poisoned"))?,
+                            )
+                        } else {
+                            None
+                        };
+                        let account_restore =
+                            admin_guard
+                                .as_deref()
+                                .map(|active| crate::snapshots::AccountRestore {
+                                    active,
+                                    retired: RefCell::default(),
+                                });
                         let mut staged_restore = None;
                         #[cfg(test)]
                         let exec_started = crate::write_phase::enabled().then(Instant::now);
-                        let (reply, dropped) = execute_persistent_write(
-                            (command, selected_rows),
-                            (&tx, &view),
-                            context,
-                            &self.cancel,
-                            &self.engine.sequences,
-                            &creator,
-                            initialize_format,
-                            Some(&mut staged_restore),
-                        )?;
+                        let (reply, dropped) = if exclusive_delete
+                            && !_permit.shared
+                            && selected_rows.is_none()
+                            && !crate::snapshots::has_snapshot_or_branch(&tx)?
+                            && let Some(reply) =
+                                crate::write::try_whole_delete(&command, &tx, context)?
+                        {
+                            (reply, Vec::new())
+                        } else {
+                            execute_persistent_write(
+                                (command, selected_rows),
+                                (&tx, &view),
+                                context,
+                                &self.cancel,
+                                &self.engine.sequences,
+                                &creator,
+                                initialize_format,
+                                account_restore.as_ref(),
+                                Some(&mut staged_restore),
+                            )?
+                        };
                         #[cfg(test)]
                         if let Some(started) = exec_started {
                             crate::write_phase::add_exec(started.elapsed());
@@ -3971,6 +4297,12 @@ impl Session {
                             }
                             return Err(error);
                         }
+                        if let Some(restore) = account_restore {
+                            for tenant in restore.retired.into_inner() {
+                                self.engine.forget_account(tenant)?;
+                            }
+                        }
+                        drop(admin_guard);
                         if is_pair_member {
                             ready_ticket
                                 .as_mut()
@@ -4983,6 +5315,15 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.registered_admin
+            && let Ok(mut admins) = self.engine.admin_sessions.lock()
+            && let Some(count) = admins.get_mut(&self.tenant)
+        {
+            *count -= 1;
+            if *count == 0 {
+                admins.remove(&self.tenant);
+            }
+        }
         self.transaction.take();
         self.permit.take();
         self.logical.take();

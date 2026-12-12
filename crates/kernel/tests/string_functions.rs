@@ -1571,3 +1571,36 @@ fn expansion_composes_with_string_addition_and_temporal_columns() {
         vec![vec![Cell::Int(2)]]
     );
 }
+
+#[test]
+fn pipes_lower_to_concat_with_mo_precedence_and_nulls() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let pipe = sql(
+        &mut session,
+        "SELECT '字' || 1+2 || 'x', 1+2 || 'y', 'a' || NULL, 'a||b', 4 | 2",
+    );
+    let call = sql(
+        &mut session,
+        "SELECT concat(concat('字',1+2),'x'), concat(1+2,'y'), concat('a',NULL), 'a||b', 4 | 2",
+    );
+    assert_eq!(pipe.rows, call.rows);
+    assert_eq!(pipe.columns[0].name, call.columns[0].name);
+    assert_eq!(pipe.columns[0].kind, call.columns[0].kind);
+    assert_eq!(pipe.rows[0][0], Cell::Text("字3x".into()));
+    assert_eq!(pipe.rows[0][2], Cell::Null);
+    assert_eq!(pipe.rows[0][4], Cell::Int(6));
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(20) UNIQUE)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t SELECT result, 'id-' || result FROM generate_series(1,6) g",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE v='id-5'").rows,
+        vec![vec![Cell::Int(5)]]
+    );
+    assert!(session.execute("SELECT 'x' ||", &[], false).is_err());
+}

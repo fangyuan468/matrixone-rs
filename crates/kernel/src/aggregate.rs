@@ -293,6 +293,7 @@ impl Binder<'_, '_> {
     fn field(&mut self, kind: Kind) -> Expr {
         let name = format!("__mors_group_{}", self.fields.len());
         self.fields.push(Field {
+            origin_name: None,
             name: name.clone(),
             kind,
             nullable: true,
@@ -1398,6 +1399,7 @@ fn parallel_fixed_columns(
             projection.push(*index);
             true
         }
+        CompiledExpr::Remainder(_) => false,
         CompiledExpr::Constant { value, fixed } => matches!(value, Cell::Null) || fixed.is_some(),
         CompiledExpr::Decimal {
             left,
@@ -1433,6 +1435,7 @@ fn parallel_fixed_value(
         CompiledExpr::Constant {
             value: Cell::Null, ..
         } => Some(None),
+        CompiledExpr::Remainder(_) => None,
         CompiledExpr::Constant { fixed, .. } => fixed.map(Some),
         CompiledExpr::Decimal {
             left,
@@ -2237,6 +2240,43 @@ impl Plan {
                 self.finish_group(group)
             })
             .collect()
+    }
+
+    // Only a direct table scan can rely on the stored NOT NULL constraint.
+    // Leave the output expression intact so the original COUNT label survives.
+    pub(crate) fn bind_scan_counts(
+        &mut self,
+        schema: &Schema,
+        labels: &[String],
+        analysis: Option<&mut String>,
+    ) -> Result<()> {
+        let Some(columns) = self.parallel_count_columns() else {
+            return if analysis.is_some() {
+                Err(Error::unsupported("expected direct COUNT scan"))
+            } else {
+                Ok(())
+            };
+        };
+        for (aggregate, column) in self.aggregates.iter_mut().zip(&columns) {
+            if column.is_some_and(|index| !schema.fields[index].nullable) {
+                aggregate.argument = None;
+                aggregate.compiled = None;
+                aggregate.argument_kind = None;
+            }
+        }
+        if let Some(description) = analysis {
+            let [column] = columns.as_slice() else {
+                return Err(Error::unsupported("expected a single COUNT"));
+            };
+            let func = if self.aggregates[0].argument.is_none() {
+                "starcount"
+            } else {
+                "count"
+            };
+            let arg = column.map_or("1", |index| labels[index].as_str());
+            *description = format!("{func}({arg})");
+        }
+        Ok(())
     }
 
     pub(crate) fn parallel_count_columns(&self) -> Option<Vec<Option<usize>>> {

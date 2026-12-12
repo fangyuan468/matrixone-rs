@@ -5,7 +5,8 @@ use crate::password_policy::Policy;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const HISTORY: TableDefinition<&str, &[u8]> = TableDefinition::new("password_history_v1");
+pub(super) const HISTORY: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("password_history_v1");
 const MAX_RECORDS: usize = 4096;
 const MAX_BYTES: usize = 1024 * 1024;
 

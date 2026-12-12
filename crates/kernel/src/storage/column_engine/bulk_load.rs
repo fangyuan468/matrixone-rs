@@ -4,16 +4,21 @@
 //! `TABLE_HOT_INDEX`, `Overlay`, or hot rows). All row validation, batch sort,
 //! duplicate detection, durable ID reservation, and `.mobj` persistence happen
 //! outside `with_commit_lock`; `Publisher::publish_bulk_in` atomically checks
-//! the commit sequence and publishes directory, MREFs, and Format 86.
+//! the commit sequence and publishes directory, MREFs, and the required database format.
 
 use super::super::{
     column_catalog as catalog, column_format as format, column_mvcc as mvcc,
-    column_objects::{ColumnObjects, ObjectRange},
+    column_objects::{ColumnObjects, ObjectRange, PendingLink, sync_object_directory},
 };
 use crate::kv::WriteTransaction;
+use crate::object_ids::{ColumnIdKind, reserve_column_id_range};
 use crate::types::{Cell, Error, Kind, Result, Row, Schema, check_cancel, storage};
 use std::{
-    borrow::Borrow, cmp::Ordering, collections::BTreeSet, fs, io, path::PathBuf,
+    borrow::Borrow,
+    cmp::Ordering,
+    collections::{BTreeSet, VecDeque},
+    fs, io,
+    path::PathBuf,
     sync::atomic::AtomicBool,
 };
 
@@ -21,15 +26,17 @@ pub(crate) const BLOCK_MAX_ROWS: usize = 8192;
 pub(crate) const BLOCK_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_BULK_BLOCKS: usize = 16_384;
 pub(crate) const MAX_METADATA_BYTES: usize = 256 * 1024 * 1024;
+const MAX_PENDING_LINKS: usize = 4;
 const ENTRY_OVERHEAD: usize = 64;
 const FIXED_TX_METADATA_BYTES: usize = 512;
 
-/// Conservatively reject any pre-existing index or block, including tombstones.
-pub(crate) fn empty_target(
+/// A cold block requires overlay-aware deduplication, even for IGNORE.
+pub(crate) fn series_target_eligible(
     tx: &WriteTransaction,
     tenant: u64,
     table: u64,
     primary_index: u64,
+    ignore: bool,
 ) -> Result<bool> {
     let snapshot = tx.column_read_snapshot();
     let catalog = catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
@@ -40,6 +47,9 @@ pub(crate) fn empty_target(
         .is_empty()
     {
         return Ok(false);
+    }
+    if ignore {
+        return Ok(true);
     }
     let mut prefix = format::table_prefix(format::KeyKind::Index, tenant, table);
     prefix.extend_from_slice(&primary_index.to_be_bytes());
@@ -152,7 +162,14 @@ fn block_meta_memory_bytes(meta: &catalog::BlockMeta) -> Result<usize> {
 }
 
 pub(crate) fn estimate_row_bytes(row: &[Cell]) -> Result<usize> {
-    let mut total = 32usize;
+    // batch_flush_bytes reserves half the read budget for the second
+    // uncompressed copy. Account for hidden columns and cell arrays here
+    // so compressible wide rows don't routinely need a second encoding.
+    // try_encode_chunk still checks actual encoded and decoded sizes.
+    let mut total = checked_add(
+        std::mem::size_of::<Cell>() + 24,
+        checked_mul(row.len(), std::mem::size_of::<Cell>())?,
+    )?;
     for cell in row {
         let cell_bytes = match cell {
             Cell::Null => 1,
@@ -179,6 +196,8 @@ struct UnpublishedObjects {
     root: PathBuf,
     ids: Vec<u64>,
     leases: Vec<crate::rocks::PendingSeal>,
+    pending: VecDeque<PendingLink>,
+    link_failed: bool,
     armed: bool,
 }
 
@@ -188,6 +207,8 @@ impl UnpublishedObjects {
             root,
             ids: Vec::new(),
             leases: Vec::new(),
+            pending: VecDeque::new(),
+            link_failed: false,
             armed: true,
         }
     }
@@ -195,6 +216,50 @@ impl UnpublishedObjects {
     fn track(&mut self, object_id: u64, lease: crate::rocks::PendingSeal) {
         self.ids.push(object_id);
         self.leases.push(lease);
+    }
+
+    // A failed job must never leave another job racing unlink or publication.
+    // Only the producer may retain jobs, and only to make room for a new one.
+    fn wait_for_links(&mut self, retain: usize) -> io::Result<()> {
+        let mut failure = None;
+        while self.pending.len() > retain || self.link_failed {
+            // Let a group finish creating its files before starting any
+            // file syncs. Keep at most the original four handles in flight.
+            if matches!(self.pending.front(), Some(PendingLink::Ready(_))) {
+                for _ in 0..self.pending.len() {
+                    let task = self.pending.pop_front().unwrap();
+                    match task.start() {
+                        Ok(task) => self.pending.push_back(task),
+                        Err(err) => {
+                            self.link_failed = true;
+                            failure.get_or_insert(err);
+                        }
+                    }
+                }
+            }
+            let Some(task) = self.pending.pop_front() else {
+                break;
+            };
+            if let Err(err) = task.join() {
+                self.link_failed = true;
+                failure.get_or_insert(err);
+            }
+        }
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        if self.link_failed && self.armed {
+            return Err(io::Error::other("earlier object sync failed"));
+        }
+        Ok(())
+    }
+
+    fn sync_links(&mut self) -> Result<()> {
+        self.wait_for_links(0).map_err(storage)?;
+        if !self.ids.is_empty() {
+            sync_object_directory(&self.root).map_err(storage)?;
+        }
+        Ok(())
     }
 
     fn disarm(&mut self) {
@@ -222,11 +287,12 @@ impl UnpublishedObjects {
             return Ok(());
         }
         self.armed = false;
+        // A cancelled statement must not unlink before its last worker exits.
+        let mut failure = self.wait_for_links(0).err();
         let objects = ColumnObjects::open(&self.root);
-        let mut failure = objects
-            .as_ref()
-            .err()
-            .map(|err| io::Error::new(err.kind(), err.to_string()));
+        if let Err(error) = &objects {
+            failure.get_or_insert_with(|| io::Error::new(error.kind(), error.to_string()));
+        }
         let mut removed = false;
         for id in self.ids.drain(..) {
             let path = self.root.join(format!("{id:016x}.mobj"));
@@ -267,6 +333,21 @@ impl Drop for UnpublishedObjects {
     }
 }
 
+const BLOCKS_PER_OBJECT: usize = 8;
+
+struct EncodedBlock {
+    meta: catalog::BlockMeta,
+    columns: Vec<(u32, Vec<u8>)>,
+    cold_row_start: Option<u64>,
+}
+
+#[derive(Default)]
+struct ObjectGroup {
+    blocks: Vec<EncodedBlock>,
+    charge: usize,
+    statistics: usize,
+}
+
 struct StagedBlock {
     meta: catalog::BlockMeta,
     locations: Vec<(u32, Vec<u8>)>,
@@ -296,6 +377,39 @@ fn stage_block_locations(
     Ok(())
 }
 
+/// Only the durable, unused suffix belongs to this loader. A short suffix
+/// cannot be spliced to another reservation, even for the same transaction.
+#[derive(Default)]
+struct IdWindow {
+    used_through: u64,
+    end: u64,
+}
+
+impl IdWindow {
+    fn take(
+        &mut self,
+        tx: &WriteTransaction,
+        kind: ColumnIdKind,
+        count: u64,
+        blocks: u64,
+    ) -> Result<std::ops::RangeInclusive<u64>> {
+        if count == 0 || self.end - self.used_through < count {
+            let ids = reserve_column_id_range(tx, kind, count, count.saturating_mul(blocks))?;
+            self.used_through = *ids.start() - 1;
+            self.end = *ids.end();
+        }
+        let first = self.used_through + 1;
+        self.used_through += count;
+        Ok(first..=self.used_through)
+    }
+}
+
+#[derive(Default)]
+struct BulkIds {
+    blocks: IdWindow,
+    rows: IdWindow,
+}
+
 pub(crate) struct BulkLoader<T = WriteTransaction> {
     tx: T,
     tenant: u64,
@@ -313,10 +427,27 @@ pub(crate) struct BulkLoader<T = WriteTransaction> {
     metadata: MetadataBudget,
     existing_blocks: Vec<catalog::BlockMeta>,
     used_block_ids: BTreeSet<u64>,
+    ids: Option<BulkIds>,
     has_existing_index_entries: bool,
+    group: Option<ObjectGroup>,
     staged: Vec<StagedBlock>,
     objects: UnpublishedObjects,
     total_rows: u64,
+}
+
+struct KeyRanges(Vec<(u32, Vec<u8>, Vec<u8>)>);
+
+impl KeyRanges {
+    fn disjoint(&self, block: &catalog::BlockMeta) -> Result<bool> {
+        for (column, lower, upper) in &self.0 {
+            if let Some(stats) = super::block_column_stats(block, *column).map_err(storage)?
+                && !stats.may_intersect(Some((lower, true)), Some((upper, true)))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
@@ -336,7 +467,13 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         {
             return Err(Error::resource("invalid bulk load limits"));
         }
-        if table == 0 || primary_index == 0 || schema.primary.is_empty() {
+        if table == 0
+            || primary_index == 0
+            || (schema.primary.is_empty()
+                && (schema.id != Some(table)
+                    || schema.primary_id.is_some()
+                    || primary_index != crate::storage::column_primary_index(&schema)?))
+        {
             return Err(storage("invalid column table identity for bulk load"));
         }
         let expected_commit_seq;
@@ -391,6 +528,12 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                     .ok_or_else(|| storage("invalid primary key column position"))?;
                 pk_cols.push(col.id);
                 pk_kinds.push(col.field.kind.clone());
+            }
+            // Unlike private restore, a bulk insert reserves fresh sorted
+            // IDs and publishes an immutable index over the hidden column.
+            if primary_positions.is_empty() {
+                pk_cols.push(format::ROW_ID_COLUMN);
+                pk_kinds.push(Kind::Uint64);
             }
             expected_generation = cat.generation;
             expected_mvcc_generation =
@@ -461,7 +604,9 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             metadata,
             existing_blocks,
             used_block_ids,
+            ids: Some(BulkIds::default()),
             has_existing_index_entries,
+            group: None,
             staged: Vec::new(),
             objects: UnpublishedObjects::new(root),
             total_rows: 0,
@@ -476,6 +621,18 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         rows: Vec<Row>,
         cancel: &AtomicBool,
     ) -> Result<Option<Row>> {
+        self.flush_insert_batch(rows, false, cancel)
+    }
+
+    pub(crate) fn flush_insert_batch(
+        &mut self,
+        rows: Vec<Row>,
+        ignore: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Row>> {
+        if ignore && (self.primary_positions.is_empty() || !self.existing_blocks.is_empty()) {
+            return Err(storage("bulk IGNORE requires hot primary keys only"));
+        }
         if rows.is_empty() {
             return Ok(None);
         }
@@ -489,7 +646,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 }
                 keyed.push((Vec::new(), row));
             }
-            self.persist_sorted_chunks(keyed, cancel)?;
+            self.persist_sorted_chunks(keyed, None, cancel)?;
             return Ok(None);
         }
         let mut keyed = Vec::with_capacity(rows.len());
@@ -498,15 +655,11 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             if row.len() != self.catalog_schema.columns.len() {
                 return Err(storage("bulk load row width mismatch"));
             }
-            let mut pk_vals = Vec::with_capacity(self.primary_positions.len());
-            for &pos in &self.primary_positions {
-                let cell = &row[pos];
-                if matches!(cell, Cell::Null) {
-                    return Err(crate::types::bad("NULL primary key"));
-                }
-                pk_vals.push(cell.clone());
+            let fields = self.primary_positions.iter().map(|&pos| &row[pos]);
+            if fields.clone().any(|value| matches!(value, Cell::Null)) {
+                return Err(crate::types::bad("NULL primary key"));
             }
-            let key = format::sort_key(&self.primary_kinds, &pk_vals)?;
+            let key = format::sort_key_fields(&self.primary_kinds, fields)?;
             keyed.push((key, row));
         }
         keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -515,23 +668,97 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 return Ok(Some(pair[1].1.clone()));
             }
         }
-        if let Some(dup) = self.check_duplicates(&keyed, cancel)? {
+        if let Some(dup) = self.check_duplicates(&mut keyed, ignore, cancel)? {
             return Ok(Some(dup));
         }
-        self.persist_sorted_chunks(keyed, cancel)?;
+        if !keyed.is_empty() {
+            self.persist_sorted_chunks(keyed, None, cancel)?;
+        }
         Ok(None)
     }
 
-    fn check_duplicates(
+    // Seek to the next possible hit instead of probing every generated key.
+    // A physical hit can be a tombstone. Resolve all versions at the same
+    // read sequence as the loader before dropping the input row.
+    fn filter_hot_conflicts(
         &self,
-        sorted: &[(Vec<u8>, Row)],
+        sorted: &mut Vec<(Vec<u8>, Row)>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if !self.has_existing_index_entries {
+            return Ok(());
+        }
+        let snapshot = self.tx.borrow().column_read_snapshot();
+        let view = mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+        let mut prefix = format::table_prefix(format::KeyKind::Index, self.tenant, self.table);
+        prefix.extend_from_slice(&self.primary_index.to_be_bytes());
+        let mut start = prefix.clone();
+        let mut pos = 0;
+        let mut skip = vec![false; sorted.len()];
+        while pos < sorted.len() {
+            check_cancel(cancel)?;
+            start.truncate(prefix.len());
+            start.extend_from_slice(&sorted[pos].0);
+            let Some((key, _)) = snapshot
+                .column_page(&prefix, &start, 1)
+                .map_err(storage)?
+                .next()
+                .transpose()
+                .map_err(storage)?
+            else {
+                break;
+            };
+            // The index suffix is row ID followed by inverted commit sequence.
+            let field = key
+                .get(prefix.len()..key.len().saturating_sub(16))
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| storage("invalid primary index record"))?;
+            if field < sorted[pos].0.as_slice() {
+                return Err(storage("invalid primary index order"));
+            }
+            pos += sorted[pos..].partition_point(|(k, _)| k.as_slice() < field);
+            if pos < sorted.len() && sorted[pos].0 == field {
+                let latest = super::lookup_primary_index_only(
+                    &view,
+                    self.tenant,
+                    self.table,
+                    self.primary_index,
+                    field,
+                    100_000,
+                    crate::types::MAX_SCAN,
+                )
+                .map_err(storage)?;
+                skip[pos] = latest.values().any(|(_, live)| *live);
+                pos += 1;
+            }
+        }
+        let mut flags = skip.into_iter();
+        sorted.retain(|_| !flags.next().unwrap());
+        Ok(())
+    }
+
+    fn check_duplicates(
+        &mut self,
+        sorted: &mut Vec<(Vec<u8>, Row)>,
+        ignore: bool,
         cancel: &AtomicBool,
     ) -> Result<Option<Row>> {
         let c_min = sorted.first().unwrap().0.as_slice();
         let c_max = sorted.last().unwrap().0.as_slice();
+        // Overlap requires the same checked, durable primary-key read as
+        // a single-block object. Disjoint ranges need no payload read.
+        if self.group.as_ref().is_some_and(|group| {
+            group.blocks.iter().any(|b| {
+                b.meta.min_sort_key.as_deref().is_none_or(|lo| c_max >= lo)
+                    && b.meta.max_sort_key.as_deref().is_none_or(|hi| c_min <= hi)
+            })
+        }) {
+            self.flush_group()?;
+        }
         let objects = ColumnObjects::open(&self.objects.root).map_err(storage)?;
 
         // 1. Cross-batch deduplication against earlier blocks written in this load.
+        let mut component_ranges = None;
         for prev in &self.staged {
             check_cancel(cancel)?;
             let p_min = prev
@@ -555,6 +782,19 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             if !self.bloom_may_intersect(&prev.meta, &sorted[lo..hi])? {
                 continue;
             }
+            // Lexicographic bounds can overlap even when a trailing key
+            // component is disjoint. Only use statistics from this loader.
+            if self.primary_positions.len() > 1 {
+                if component_ranges.is_none() {
+                    component_ranges = Some(self.integer_key_ranges(sorted, cancel)?);
+                }
+                if let Some(ranges) = &component_ranges
+                    && ranges.disjoint(&prev.meta)?
+                {
+                    continue;
+                }
+            }
+            self.objects.wait_for_links(0).map_err(storage)?;
             let pk_cols = self.decode_staged_pk_columns(&objects, prev)?;
             if let Some(dup_idx) =
                 self.find_overlap_index(&pk_cols, prev.meta.rows as usize, &sorted[lo..hi], cancel)?
@@ -564,11 +804,15 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         }
 
         // 2. Deduplication against pre-existing committed table state (if non-empty).
+        if ignore {
+            self.filter_hot_conflicts(sorted, cancel)?;
+            return Ok(None);
+        }
         if self.has_existing_index_entries || !self.existing_blocks.is_empty() {
             let snapshot = self.tx.borrow().column_read_snapshot();
             let view = mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
             if self.has_existing_index_entries {
-                for (key, row) in sorted {
+                for (key, row) in sorted.iter() {
                     check_cancel(cancel)?;
                     let latest = super::lookup_primary_index_only(
                         &view,
@@ -719,6 +963,36 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         Ok(None)
     }
 
+    fn integer_key_ranges(
+        &self,
+        batch: &[(Vec<u8>, Row)],
+        cancel: &AtomicBool,
+    ) -> Result<KeyRanges> {
+        let mut ranges = Vec::new();
+        for i in 1..self.primary_positions.len() {
+            if self.primary_kinds[i] != Kind::Int32 {
+                continue;
+            }
+            let pos = self.primary_positions[i];
+            let mut min = i64::MAX;
+            let mut max = i64::MIN;
+            for (_, row) in batch {
+                check_cancel(cancel)?;
+                let Cell::Int(n) = row[pos] else {
+                    return Err(storage("invalid INT in encoded primary key"));
+                };
+                min = min.min(n);
+                max = max.max(n);
+            }
+            ranges.push((
+                self.primary_columns[i],
+                format::sort_key_field(&Kind::Int32, &Cell::Int(min))?,
+                format::sort_key_field(&Kind::Int32, &Cell::Int(max))?,
+            ));
+        }
+        Ok(KeyRanges(ranges))
+    }
+
     fn bloom_may_intersect(
         &self,
         block: &catalog::BlockMeta,
@@ -797,9 +1071,39 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         Ok(None)
     }
 
+    /// Private rows have already reserved their hidden identities. Keep gaps
+    /// left by rolled-back or deleted rows, including when a batch splits.
+    pub(crate) fn flush_hidden_append(
+        &mut self,
+        ids: &[u64],
+        rows: Vec<Row>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if self.primary_columns != [format::ROW_ID_COLUMN]
+            || ids.len() != rows.len()
+            || ids.is_empty()
+            || ids[0] == 0
+            || ids.len() > self.limits.max_block_rows
+            || ids.windows(2).any(|p| p[0] >= p[1])
+            || self
+                .staged
+                .last()
+                .and_then(|b| b.meta.max_row_id)
+                .is_some_and(|last| last >= ids[0])
+            || rows
+                .iter()
+                .any(|row| row.len() != self.catalog_schema.columns.len())
+        {
+            return Err(storage("invalid private hidden append batch"));
+        }
+        let keyed = rows.into_iter().map(|row| (Vec::new(), row)).collect();
+        self.persist_sorted_chunks(keyed, Some(ids), cancel)
+    }
+
     fn persist_sorted_chunks(
         &mut self,
         mut sorted: Vec<(Vec<u8>, Row)>,
+        reserved: Option<&[u64]>,
         cancel: &AtomicBool,
     ) -> Result<()> {
         check_cancel(cancel)?;
@@ -810,8 +1114,8 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             }
             let mid = sorted.len() / 2;
             let right = sorted.split_off(mid);
-            self.persist_sorted_chunks(sorted, cancel)?;
-            self.persist_sorted_chunks(right, cancel)?;
+            self.persist_sorted_chunks(sorted, reserved.map(|ids| &ids[..mid]), cancel)?;
+            self.persist_sorted_chunks(right, reserved.map(|ids| &ids[mid..]), cancel)?;
             return Ok(());
         }
         let EncodedChunk {
@@ -821,31 +1125,48 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             statistics_bytes,
             payload_bytes,
         } = encoded.take().unwrap();
-        let total_blocks = checked_add(self.existing_blocks.len(), self.staged.len())?;
+        let total_blocks = checked_add(
+            checked_add(self.existing_blocks.len(), self.staged.len())?,
+            self.group.as_ref().map_or(0, |g| g.blocks.len()),
+        )?;
         if total_blocks >= self.limits.max_blocks {
             return Err(Error::resource("bulk load block limit exceeded"));
         }
         let row_count = sorted.len() as u64;
-        if self.primary_positions.is_empty() {
+        if self.primary_columns.is_empty() {
             self.metadata.charge(checked_mul(sorted.len(), 1024)?)?;
         }
-        let block_id = *crate::object_ids::reserve_column_ids_in(
-            self.tx.borrow(),
-            crate::object_ids::ColumnIdKind::Block,
-            1,
-        )?
-        .start();
+        let blocks = if row_count >= 4096 && reserved.is_none() && self.ids.is_some() {
+            (self.limits.max_blocks - total_blocks).min(16) as u64
+        } else {
+            1
+        };
+        let mut single = BulkIds::default();
+        let ids = self.ids.as_mut().unwrap_or(&mut single);
+        let block_id = *ids
+            .blocks
+            .take(self.tx.borrow(), ColumnIdKind::Block, 1, blocks)?
+            .start();
         if block_id == 0 || !self.used_block_ids.insert(block_id) {
             return Err(storage("reserved duplicate or zero column block ID"));
         }
-        let row_ids = crate::object_ids::reserve_column_ids_in(
-            self.tx.borrow(),
-            crate::object_ids::ColumnIdKind::Row,
-            row_count,
-        )?;
-        let min_row_id = *row_ids.start();
-        let max_row_id = *row_ids.end();
-        let row_id_cells: Vec<Cell> = row_ids.map(Cell::UInt).collect();
+        let (min_row_id, max_row_id, row_id_cells): (_, _, Vec<Cell>) = if let Some(ids) = reserved
+        {
+            (
+                ids[0],
+                ids[ids.len() - 1],
+                ids.iter().copied().map(Cell::UInt).collect(),
+            )
+        } else {
+            let row_ids = ids
+                .rows
+                .take(self.tx.borrow(), ColumnIdKind::Row, row_count, blocks)?;
+            (
+                *row_ids.start(),
+                *row_ids.end(),
+                row_ids.map(Cell::UInt).collect(),
+            )
+        };
         let begin_seq_cells = vec![Cell::UInt(self.expected_commit_seq); sorted.len()];
         let mut hidden_cols = Vec::with_capacity(2);
         let mut hidden_refs = Vec::with_capacity(2);
@@ -871,8 +1192,8 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 }
                 let mid = sorted.len() / 2;
                 let right = sorted.split_off(mid);
-                self.persist_sorted_chunks(sorted, cancel)?;
-                self.persist_sorted_chunks(right, cancel)?;
+                self.persist_sorted_chunks(sorted, reserved.map(|ids| &ids[..mid]), cancel)?;
+                self.persist_sorted_chunks(right, reserved.map(|ids| &ids[mid..]), cancel)?;
                 return Ok(());
             }
             hidden_stats.push(catalog::ColumnStatistics {
@@ -902,87 +1223,24 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             .max_block_bytes
             .checked_sub(all_stats_bytes)
             .ok_or_else(|| Error::resource("bulk load object byte budget exceeded"))?;
-        let inputs: Vec<_> = all_columns
-            .iter()
-            .map(|(id, bytes)| (block_id, *id, bytes.as_slice()))
-            .collect();
-        let lease = self
-            .tx
-            .borrow()
-            .column_read_snapshot()
-            .pending_column_seal(block_id);
-        let objects = ColumnObjects::open(&self.objects.root).map_err(storage)?;
-        // persist can fail after linking its final filename (e.g. directory
-        // fsync). Register the exclusively reserved ID before calling it so
-        // that every definitely unpublished object is covered by cleanup.
-        let object_path = self.objects.root.join(format!("{block_id:016x}.mobj"));
-        if object_path.try_exists().map_err(storage)? {
-            return Err(storage("reserved column object ID already exists"));
-        }
-        self.objects.track(block_id, lease);
-        // Always persist MOBJ v2 for block-indexed Format 86 blocks, even when
-        // upgrading from a Format 84 database in the same transaction.
-        let persisted = objects.persist(block_id, &inputs, object_budget);
-        #[cfg(test)]
-        let persisted = if persisted.is_ok()
-            && FAIL_BULK_LOAD_AFTER_OBJECT_WRITE.with(|armed| armed.replace(false))
-        {
-            Err(io::Error::other("injected error after object link"))
+        let indexed = !self.primary_columns.is_empty();
+        let (min_sort_key, max_sort_key) = if self.primary_columns == [format::ROW_ID_COLUMN] {
+            (
+                Some(format::sort_key_field(
+                    &Kind::Uint64,
+                    &Cell::UInt(min_row_id),
+                )?),
+                Some(format::sort_key_field(
+                    &Kind::Uint64,
+                    &Cell::UInt(max_row_id),
+                )?),
+            )
         } else {
-            persisted
+            (
+                indexed.then(|| sorted.first().unwrap().0.clone()),
+                indexed.then(|| sorted.last().unwrap().0.clone()),
+            )
         };
-        let ranges = match persisted {
-            Ok(ranges) => ranges,
-            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
-                self.objects.discard_last().map_err(storage)?;
-                if sorted.len() <= 1 {
-                    return Err(Error::resource("bulk load row exceeds block byte limit"));
-                }
-                let mid = sorted.len() / 2;
-                let right = sorted.split_off(mid);
-                self.persist_sorted_chunks(sorted, cancel)?;
-                self.persist_sorted_chunks(right, cancel)?;
-                return Ok(());
-            }
-            Err(error) => return Err(storage(error)),
-        };
-        if ranges.len() != all_columns.len() {
-            return Err(storage("bulk load object range count mismatch"));
-        }
-        let mut locations = Vec::with_capacity(ranges.len());
-        let mut range_by_col = std::collections::BTreeMap::new();
-        for (range, (id, bytes)) in ranges.into_iter().zip(&all_columns) {
-            if range.object_id != block_id
-                || range.block_id != block_id
-                || range.column_id != *id
-                || range.len != bytes.len() as u64
-                || range.checksum != crc32fast::hash(bytes)
-            {
-                return Err(storage("bulk load object range identity mismatch"));
-            }
-            let encoded_loc = catalog::encode_object_location(&catalog::ObjectLocation {
-                object_id: range.object_id,
-                block_id: range.block_id,
-                column_id: range.column_id,
-                offset: range.offset,
-                len: range.len,
-                checksum: range.checksum,
-                directory_index: range.directory_index,
-            })
-            .map_err(storage)?;
-            range_by_col.insert(*id, range);
-            locations.push((*id, encoded_loc));
-        }
-        let mut pk_ranges = Vec::with_capacity(self.primary_columns.len());
-        for &col_id in &self.primary_columns {
-            let range = range_by_col
-                .remove(&col_id)
-                .ok_or_else(|| storage("missing primary key object range"))?;
-            pk_ranges.push(range);
-        }
-        let indexed = !self.primary_positions.is_empty();
-        let min_sort_key = indexed.then(|| sorted.first().unwrap().0.clone());
-        let max_sort_key = indexed.then(|| sorted.last().unwrap().0.clone());
         let encoded_bytes = all_refs
             .iter()
             .try_fold(0u64, |sum, r| sum.checked_add(r.bytes))
@@ -1005,18 +1263,194 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             columns: all_refs,
         };
         catalog::validate_block_meta(&meta, &self.catalog_schema).map_err(storage)?;
-        self.charge_staged_block(&meta, &locations, &pk_ranges)?;
-        self.staged.push(StagedBlock {
+
+        let block = EncodedBlock {
             meta,
-            locations,
-            pk_ranges,
+            columns: all_columns,
             cold_row_start: (!indexed).then_some(min_row_id),
-        });
-        self.total_rows = self
-            .total_rows
-            .checked_add(row_count)
-            .ok_or_else(|| Error::resource("bulk load row count overflow"))?;
+        };
+        let large = sorted.len() >= BLOCK_MAX_ROWS / 2;
+        if large && self.group.is_some() {
+            // Bound the queue by owned capacities, including per-column
+            // space for the object headers, directory, ranges and input refs.
+            let mut charge = checked_add(128, block_meta_memory_bytes(&block.meta)?)?;
+            charge = checked_add(charge, checked_mul(block.columns.capacity(), 256)?)?;
+            for (_, bytes) in &block.columns {
+                charge = checked_add(charge, bytes.capacity())?;
+            }
+            let window = self.limits.max_block_bytes.min(2 * 1024 * 1024);
+            if self
+                .group
+                .as_ref()
+                .is_some_and(|g| g.charge.saturating_add(charge) > window)
+            {
+                self.flush_group()?;
+            }
+            if charge <= window && self.metadata.limit.saturating_sub(self.metadata.used) >= charge
+            {
+                self.metadata.charge(charge)?;
+                let group = self.group.as_mut().unwrap();
+                group.charge += charge;
+                group.statistics += all_stats_bytes;
+                group.blocks.push(block);
+                if group.blocks.len() == BLOCKS_PER_OBJECT {
+                    self.flush_group()?;
+                }
+                return Ok(());
+            }
+        }
+        self.flush_group()?;
+        if !self.write_object(vec![block], object_budget, large)? {
+            if sorted.len() <= 1 {
+                return Err(Error::resource("bulk load row exceeds block byte limit"));
+            }
+            let mid = sorted.len() / 2;
+            let right = sorted.split_off(mid);
+            self.persist_sorted_chunks(sorted, reserved.map(|ids| &ids[..mid]), cancel)?;
+            self.persist_sorted_chunks(right, reserved.map(|ids| &ids[mid..]), cancel)?;
+        }
         Ok(())
+    }
+
+    fn flush_group(&mut self) -> Result<()> {
+        let Some(g) = self.group.as_mut() else {
+            return Ok(());
+        };
+        if g.blocks.is_empty() {
+            return Ok(());
+        }
+        let group = std::mem::take(g);
+        let budget = self
+            .limits
+            .max_block_bytes
+            .checked_sub(group.statistics)
+            .ok_or_else(|| Error::resource("bulk object statistics exceed budget"))?;
+        let result = self.write_object(group.blocks, budget, true);
+        self.metadata.used -= group.charge;
+        if !result? {
+            return Err(Error::resource("grouped object exceeds budget"));
+        }
+        Ok(())
+    }
+
+    // False requests a smaller chunk before staging any locations.
+    fn write_object(
+        &mut self,
+        blocks: Vec<EncodedBlock>,
+        object_budget: usize,
+        large: bool,
+    ) -> Result<bool> {
+        let object_id = blocks[0].meta.block_id;
+        let inputs: Vec<_> = blocks
+            .iter()
+            .flat_map(|b| {
+                b.columns
+                    .iter()
+                    .map(|(id, bytes)| (b.meta.block_id, *id, bytes.as_slice()))
+            })
+            .collect();
+        let lease = self
+            .tx
+            .borrow()
+            .column_read_snapshot()
+            .pending_column_seal(object_id);
+        let objects = ColumnObjects::open(&self.objects.root).map_err(storage)?;
+
+        let retain = if large && self.ids.is_some() {
+            MAX_PENDING_LINKS - 1
+        } else {
+            0
+        };
+        self.objects.wait_for_links(retain).map_err(storage)?;
+        // An ordinary ID is never reused. Take ownership only after exclusive
+        // creation so a collision cannot put someone else's file in cleanup.
+        let reserved_file = if self.ids.is_some() {
+            Some(objects.create_reserved(object_id).map_err(storage)?)
+        } else {
+            let path = self.objects.root.join(format!("{object_id:016x}.mobj"));
+            if path.try_exists().map_err(storage)? {
+                return Err(storage("reserved column object ID already exists"));
+            }
+            None
+        };
+        self.objects.track(object_id, lease);
+        // Always persist MOBJ v2 for block-indexed Format 86 blocks, even when
+        // upgrading from a Format 84 database in the same transaction.
+        let pending = large.then_some(&mut self.objects.pending);
+        let persisted =
+            objects.link_unpublished(object_id, &inputs, object_budget, pending, reserved_file);
+        #[cfg(test)]
+        let persisted = if persisted.is_ok()
+            && FAIL_BULK_LOAD_AFTER_OBJECT_WRITE.with(|armed| armed.replace(false))
+        {
+            self.objects.wait_for_links(0).map_err(storage)?;
+            Err(io::Error::other("injected error after object link"))
+        } else {
+            persisted
+        };
+        let ranges = match persisted {
+            Ok(ranges) => ranges,
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                self.objects.discard_last().map_err(storage)?;
+                return Ok(false);
+            }
+            Err(error) => return Err(storage(error)),
+        };
+        if ranges.len() != inputs.len() {
+            return Err(storage("bulk load object range count mismatch"));
+        }
+        let mut ranges = ranges.into_iter();
+        for EncodedBlock {
+            meta,
+            columns: all_columns,
+            cold_row_start,
+        } in blocks
+        {
+            let block_id = meta.block_id;
+            let mut locations = Vec::with_capacity(all_columns.len());
+            let mut range_by_col = std::collections::BTreeMap::new();
+            for (range, (id, bytes)) in ranges.by_ref().take(all_columns.len()).zip(&all_columns) {
+                if range.object_id != object_id
+                    || range.block_id != block_id
+                    || range.column_id != *id
+                    || range.len != bytes.len() as u64
+                    || range.checksum != crc32fast::hash(bytes)
+                {
+                    return Err(storage("bulk load object range identity mismatch"));
+                }
+                let encoded_loc = catalog::encode_object_location(&catalog::ObjectLocation {
+                    object_id: range.object_id,
+                    block_id: range.block_id,
+                    column_id: range.column_id,
+                    offset: range.offset,
+                    len: range.len,
+                    checksum: range.checksum,
+                    directory_index: range.directory_index,
+                })
+                .map_err(storage)?;
+                range_by_col.insert(*id, range);
+                locations.push((*id, encoded_loc));
+            }
+            let mut pk_ranges = Vec::with_capacity(self.primary_columns.len());
+            for &col_id in &self.primary_columns {
+                let range = range_by_col
+                    .remove(&col_id)
+                    .ok_or_else(|| storage("missing primary key object range"))?;
+                pk_ranges.push(range);
+            }
+            self.charge_staged_block(&meta, &locations, &pk_ranges)?;
+            self.total_rows = self
+                .total_rows
+                .checked_add(u64::from(meta.rows))
+                .ok_or_else(|| Error::resource("bulk load row count overflow"))?;
+            self.staged.push(StagedBlock {
+                meta,
+                locations,
+                pk_ranges,
+                cold_row_start,
+            });
+        }
+        Ok(true)
     }
 
     fn try_encode_chunk(&self, sorted: &[(Vec<u8>, Row)]) -> Result<Option<EncodedChunk>> {
@@ -1041,7 +1475,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 if !col.field.nullable && matches!(cell, Cell::Null) {
                     return Err(crate::types::bad("NULL in non-nullable column"));
                 }
-                values.push(cell.clone());
+                values.push(cell);
             }
             let include_bloom = self.primary_columns.contains(&col.id);
             let encoded = format::encode_cold_column(
@@ -1210,7 +1644,9 @@ impl<'a> BulkLoader<&'a WriteTransaction> {
             metadata,
             existing_blocks: Vec::new(),
             used_block_ids: BTreeSet::new(),
+            ids: None,
             has_existing_index_entries: false,
+            group: None,
             staged: Vec::new(),
             objects: UnpublishedObjects::new(root),
             total_rows: 0,
@@ -1240,7 +1676,7 @@ impl<'a> BulkLoader<&'a WriteTransaction> {
     /// Keep the returned guard until the single encompassing commit resolves.
     pub(crate) fn stage_restore(mut self, cancel: &AtomicBool) -> Result<StagedRestoreBlocks> {
         check_cancel(cancel)?;
-        // persist() returned only after the object link and directory fsync.
+        self.objects.sync_links()?;
         #[cfg(feature = "restore-crash-test")]
         if !self.objects.ids.is_empty() {
             super::mvcc::restore_crash_checkpoint("after_object_sync");
@@ -1330,19 +1766,83 @@ impl StagedRestoreBlocks {
     }
 }
 
+/// Detach the object guard from a borrowed writer before moving the
+/// transaction into the publisher. No directory entry is visible yet.
+pub(crate) struct BulkCommit {
+    tenant: u64,
+    table: u64,
+    catalog_schema: catalog::SchemaVersion,
+    expected_generation: u64,
+    expected_mvcc_generation: u64,
+    expected_commit_seq: u64,
+    existing_blocks: Vec<catalog::BlockMeta>,
+    staged: Vec<StagedBlock>,
+    objects: UnpublishedObjects,
+    total_rows: u64,
+}
+
+impl<T> BulkLoader<T> {
+    pub(crate) fn into_commit(self) -> (T, BulkCommit) {
+        (
+            self.tx,
+            BulkCommit {
+                tenant: self.tenant,
+                table: self.table,
+                catalog_schema: self.catalog_schema,
+                expected_generation: self.expected_generation,
+                expected_mvcc_generation: self.expected_mvcc_generation,
+                expected_commit_seq: self.expected_commit_seq,
+                existing_blocks: self.existing_blocks,
+                staged: self.staged,
+                objects: self.objects,
+                total_rows: self.total_rows,
+            },
+        )
+    }
+}
+
 impl BulkLoader<WriteTransaction> {
+    pub(crate) fn writer(&self) -> &WriteTransaction {
+        &self.tx
+    }
+
+    pub(crate) fn group_integer_inserts(&mut self) {
+        if !self.primary_positions.is_empty()
+            && self.schema.fields.iter().all(|f| f.kind.is_integer())
+        {
+            self.group.get_or_insert_default();
+        }
+    }
+
     pub(crate) fn commit(mut self, cancel: &AtomicBool) -> Result<u64> {
+        check_cancel(cancel)?;
+        self.flush_group()?;
+        let (tx, commit) = self.into_commit();
+        commit.publish(tx, cancel, |_, _| Ok(()), || {})
+    }
+}
+
+impl BulkCommit {
+    pub(crate) fn publish(
+        mut self,
+        tx: WriteTransaction,
+        cancel: &AtomicBool,
+        apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+        on_unknown: impl FnOnce(),
+    ) -> Result<u64> {
         check_cancel(cancel)?;
         if self.staged.is_empty() {
             self.objects.disarm();
             return Ok(0);
         }
+        self.objects.sync_links()?;
+        check_cancel(cancel)?;
         let next_generation = self
             .expected_generation
             .checked_add(1)
             .ok_or_else(|| storage("layout generation exhausted"))?;
         let txn_id = *crate::object_ids::reserve_column_ids_in(
-            &self.tx,
+            &tx,
             crate::object_ids::ColumnIdKind::Transaction,
             1,
         )?
@@ -1360,17 +1860,25 @@ impl BulkLoader<WriteTransaction> {
             next: next_generation,
         };
         let outcome = mvcc::Publisher::publish_bulk_in(
-            self.tx,
+            tx,
             txn_id,
             Some(generation),
             expected_seq,
+            on_unknown,
             |tx, seq| {
                 if seq != expected_seq {
                     return Err(io::Error::other("column bulk commit sequence conflict"));
                 }
+                apply(tx, seq)?;
                 stage_block_locations(tx, tenant, table, &staged)?;
                 all_blocks.extend(staged.into_iter().map(|b| b.meta));
                 catalog::publish(tx, tenant, table, expected_generation, &schema, &all_blocks)?;
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "bulk publication cancelled",
+                    ));
+                }
                 #[cfg(test)]
                 if FAIL_BULK_LOAD_BEFORE_PUBLISH.with(|armed| armed.replace(false)) {
                     return Err(io::Error::other(
@@ -1460,6 +1968,7 @@ mod tests {
     fn simple_schema() -> (Schema, catalog::SchemaVersion) {
         let fields = vec![
             Field {
+                origin_name: None,
                 name: "id".into(),
                 kind: Kind::Int,
                 nullable: false,
@@ -1471,6 +1980,7 @@ mod tests {
                 float_display: None,
             },
             Field {
+                origin_name: None,
                 name: "v".into(),
                 kind: Kind::Varchar(32),
                 nullable: false,
@@ -1508,6 +2018,65 @@ mod tests {
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
             Err(e) => panic!("read_dir failed: {e}"),
         }
+    }
+
+    #[test]
+    fn overlapping_composite_keys_use_inclusive_component_ranges() {
+        let dir = test_dir("compound-key-ranges");
+        let db = Database::builder().create(&dir).unwrap();
+        let _publisher = mvcc::Publisher::open(&db).unwrap();
+        let (mut schema, _) = simple_schema();
+        schema.fields[1].kind = Kind::Int32;
+        schema.primary.push(1);
+        let cat = catalog::SchemaVersion::new(1, schema.fields.clone(), Vec::new()).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", catalog::HOT_V2_FORMAT_VERSION)
+            .unwrap();
+        catalog::create(&tx, 1, 2, &cat).unwrap();
+        catalog::activate_new_table(&tx, 1, 2).unwrap();
+        tx.commit().unwrap();
+        let mut loader = BulkLoader::begin(
+            db.begin_write().unwrap(),
+            1,
+            2,
+            7,
+            schema,
+            BulkLoadLimits::default(),
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let row = |a, b| vec![Cell::Int(a), Cell::Int(b)];
+        let batch = |x, y| vec![row(0, x), row(2, y)];
+        assert_eq!(loader.flush_batch(batch(4, -3), &cancel).unwrap(), None);
+        let point = |n| {
+            loader
+                .integer_key_ranges(&[(Vec::new(), row(1, n))], &cancel)
+                .unwrap()
+        };
+        let mut block = loader.staged[0].meta.clone();
+        for n in [-4, 5] {
+            assert!(point(n).disjoint(&block).unwrap());
+        }
+        for n in [-3, 0, 4] {
+            assert!(!point(n).disjoint(&block).unwrap());
+        }
+        block.column_statistics.clear();
+        assert!(!point(5).disjoint(&block).unwrap());
+        assert_eq!(loader.flush_batch(batch(9, 5), &cancel).unwrap(), None);
+        assert_eq!(loader.flush_batch(batch(-4, -7), &cancel).unwrap(), None);
+        for dup in [row(0, 4), row(2, -3), row(0, 9)] {
+            assert_eq!(
+                loader
+                    .flush_batch(vec![row(1, 6), dup.clone()], &cancel)
+                    .unwrap(),
+                Some(dup)
+            );
+        }
+        loader.abort().unwrap();
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1763,6 +2332,8 @@ mod tests {
             BulkLoader::begin_restore(&tx, 1, 2, u64::MAX, schema, BulkLoadLimits::default())
                 .unwrap();
         let row = vec![Cell::Int(10), Cell::Text("duplicate".into())];
+        use crate::storage::column_objects::OBJECT_DIR_SYNCS;
+        OBJECT_DIR_SYNCS.with(|n| n.set(0));
         let first = loader
             .flush_restore_hidden_batch(vec![row.clone()], &cancel)
             .unwrap()
@@ -1774,7 +2345,9 @@ mod tests {
         assert_eq!(first.len(), 1);
         let first = first[0];
         assert_eq!(second, vec![first + 1]);
+        assert_eq!(OBJECT_DIR_SYNCS.with(|n| n.get()), 0);
         let staged = loader.stage_restore(&cancel).unwrap();
+        assert_eq!(OBJECT_DIR_SYNCS.with(|n| n.get()), 1);
         let generation = staged.generation;
         let outcome = mvcc::Publisher::publish_restore_in(
             tx,
@@ -2173,6 +2746,223 @@ mod tests {
         let view = publisher.read_view().unwrap();
         assert!(layout::lookup(&view, 1, 2, 7, &key77, 100, 65536).is_err());
         drop(view);
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn durable_bulk_id_windows_refill_without_reusing_abandoned_ids() {
+        let dir = test_dir("id-window");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let tx = db.begin_write().unwrap();
+            let mut window = IdWindow::default();
+            let mut take = |n| window.take(&tx, ColumnIdKind::Row, n, 3);
+            assert_eq!(take(4).unwrap(), 1..=4);
+            assert_eq!(take(5).unwrap(), 5..=9);
+            assert_eq!(take(4).unwrap(), 13..=16);
+            tx.fail_after_column_sync_for_test();
+            assert_eq!(take(8).unwrap(), 17..=24);
+            assert!(take(3).unwrap_err().message.contains("uncertain"));
+            assert!(take(3).unwrap_err().message.contains("reopen"));
+        }
+        {
+            let db = Database::builder().open(&dir).unwrap();
+            let tx = db.begin_write().unwrap();
+            let mut window = IdWindow::default();
+            assert_eq!(window.take(&tx, ColumnIdKind::Row, 2, 16).unwrap(), 34..=35);
+            let last = u64::MAX;
+            tx.column_reserve_ids(1, last - 2).unwrap();
+            let mut blocks = IdWindow::default();
+            assert_eq!(
+                blocks.take(&tx, ColumnIdKind::Block, 2, 16).unwrap(),
+                last - 1..=last
+            );
+            assert_eq!(
+                blocks
+                    .take(&tx, ColumnIdKind::Block, 1, 16)
+                    .unwrap_err()
+                    .code,
+                1037
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pending_object_is_joined_on_read_abort_error_and_cancel() {
+        use crate::storage::column_objects::FAIL_BACKGROUND_SYNC;
+        let dir = test_dir("in-flight");
+        let db = Database::builder().create(&dir).unwrap();
+        let _publisher = mvcc::Publisher::open(&db).unwrap();
+        let (schema, cat) = simple_schema();
+        {
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", catalog::HOT_V2_FORMAT_VERSION)
+                .unwrap();
+            catalog::create(&tx, 1, 2, &cat).unwrap();
+            catalog::activate_new_table(&tx, 1, 2).unwrap();
+            tx.commit().unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let root = {
+            let view = db.begin_read().unwrap();
+            view.create_column_object_root().unwrap().to_path_buf()
+        };
+
+        let row = |i: usize| vec![Cell::Int(i as i64), Cell::Text("value".into())];
+        let occupied = root.join("0000000000000001.mobj");
+        fs::write(&occupied, b"prior object").unwrap();
+        let mut collision = BulkLoader::begin(
+            db.begin_write().unwrap(),
+            1,
+            2,
+            7,
+            schema.clone(),
+            BulkLoadLimits::default(),
+        )
+        .unwrap();
+        assert!(collision.flush_batch(vec![row(10)], &cancel).is_err());
+        collision.abort().unwrap();
+        assert_eq!(fs::read(&occupied).unwrap(), b"prior object");
+        fs::remove_file(occupied).unwrap();
+        let start = || {
+            let mut loader = BulkLoader::begin(
+                db.begin_write().unwrap(),
+                1,
+                2,
+                7,
+                schema.clone(),
+                BulkLoadLimits::default(),
+            )
+            .unwrap();
+            loader
+                .flush_batch((0..BLOCK_MAX_ROWS).map(row).collect(), &cancel)
+                .unwrap();
+            assert_eq!(loader.objects.pending.len(), 1);
+            assert!(matches!(
+                loader.objects.pending.front(),
+                Some(PendingLink::Ready(_))
+            ));
+            loader
+        };
+        let mut loader = start();
+        assert_eq!(
+            loader.flush_batch(vec![row(101)], &cancel).unwrap(),
+            Some(row(101))
+        );
+        assert!(loader.objects.pending.is_empty());
+        loader.abort().unwrap();
+        assert_eq!(count_mobj(&root), 0);
+        start().abort().unwrap();
+        assert_eq!(count_mobj(&root), 0);
+        FAIL_BACKGROUND_SYNC.with(|flag| flag.set(true));
+        let mut loader = start();
+        for block in 1..MAX_PENDING_LINKS {
+            let first = block * BLOCK_MAX_ROWS;
+            loader
+                .flush_batch((first..first + BLOCK_MAX_ROWS).map(row).collect(), &cancel)
+                .unwrap();
+        }
+        assert_eq!(loader.objects.pending.len(), MAX_PENDING_LINKS);
+        let error = loader.commit(&cancel).unwrap_err();
+        assert!(
+            error.message.contains("injected background sync failure"),
+            "{error:?}"
+        );
+        assert_eq!(count_mobj(&root), 0);
+        let mut loader = start();
+        for block in 1..=MAX_PENDING_LINKS {
+            let first = block * BLOCK_MAX_ROWS;
+            loader
+                .flush_batch((first..first + BLOCK_MAX_ROWS).map(row).collect(), &cancel)
+                .unwrap();
+        }
+        assert_eq!(loader.objects.pending.len(), MAX_PENDING_LINKS);
+        assert!(matches!(
+            loader.objects.pending.front(),
+            Some(PendingLink::Running(_))
+        ));
+        assert!(matches!(
+            loader.objects.pending.back(),
+            Some(PendingLink::Ready(_))
+        ));
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(loader.commit(&cancel).unwrap_err().code, 1317);
+        assert_eq!(count_mobj(&root), 0);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn grouped_object_overlap_and_failed_sync_leave_no_publication() {
+        use super::super::super::column_objects::FAIL_BACKGROUND_SYNC;
+        let dir = test_dir("grouped-overlap");
+        let db = Database::builder().create(&dir).unwrap();
+        let _publisher = mvcc::Publisher::open(&db).unwrap();
+        let (mut schema, _) = simple_schema();
+        schema.fields[1].kind = Kind::Int;
+        let cat = catalog::SchemaVersion::new(1, schema.fields.clone(), Vec::new()).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", catalog::HOT_V2_FORMAT_VERSION)
+            .unwrap();
+        catalog::create(&tx, 1, 2, &cat).unwrap();
+        catalog::activate_new_table(&tx, 1, 2).unwrap();
+        tx.commit().unwrap();
+        let root = db
+            .begin_read()
+            .unwrap()
+            .create_column_object_root()
+            .unwrap()
+            .to_path_buf();
+        let cancel = AtomicBool::new(false);
+        let row = |n: usize| vec![Cell::Int(n as i64), Cell::Int(42)];
+        for fail in [false, true] {
+            let mut loader = BulkLoader::begin(
+                db.begin_write().unwrap(),
+                1,
+                2,
+                7,
+                schema.clone(),
+                BulkLoadLimits::default(),
+            )
+            .unwrap();
+            loader.group_integer_inserts();
+            for i in 0..2 {
+                let first = i * BLOCK_MAX_ROWS;
+                assert!(
+                    loader
+                        .flush_batch((first..first + BLOCK_MAX_ROWS).map(row).collect(), &cancel)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert_eq!(count_mobj(&root), 0);
+            if fail {
+                FAIL_BACKGROUND_SYNC.with(|f| f.set(true));
+                assert!(
+                    loader
+                        .commit(&cancel)
+                        .unwrap_err()
+                        .message
+                        .contains("injected background sync failure")
+                );
+            } else {
+                let dup = row(BLOCK_MAX_ROWS + 1);
+                assert_eq!(
+                    loader.flush_batch(vec![dup.clone()], &cancel).unwrap(),
+                    Some(dup)
+                );
+                assert_eq!(count_mobj(&root), 1);
+                loader.abort().unwrap();
+            }
+            assert_eq!(count_mobj(&root), 0);
+        }
         drop(db);
         fs::remove_dir_all(dir).unwrap();
     }

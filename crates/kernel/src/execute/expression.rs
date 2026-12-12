@@ -1801,6 +1801,7 @@ mod differential_tests {
             sql_mode: "",
             character_set_results: "utf8mb4",
             auto_increment_offset: 1,
+            max_allowed_packet: crate::types::MAX_SQL_REQUEST as u64,
             wait_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             interactive_timeout: crate::variables::DEFAULT_IDLE_TIMEOUT,
             lock_wait_timeout: 1,

@@ -74,7 +74,7 @@ pub(super) fn execute(
         let source = crate::sql::executable_comment_sql(&source, true)?
             .ok_or_else(|| bad("cannot prepare empty SQL"))?
             .into_owned();
-        if super::session_vars::is_timeout_assignment(&source) {
+        if super::session_vars::is_session_integer_assignment(&source) {
             return Err(Error::new(
                 20301,
                 "HY000",
@@ -277,6 +277,7 @@ fn evaluate_in_view(
         sql_mode: &session.sql_mode,
         character_set_results: &session.character_set_results,
         auto_increment_offset: session.auto_increment_offset,
+        max_allowed_packet: session.max_allowed_packet,
         wait_timeout: session.wait_timeout,
         interactive_timeout: session.interactive_timeout,
         lock_wait_timeout: session.lock_wait_timeout,

@@ -1,0 +1,2 @@
+file	old_pass	new_pass	old_total	old_success	old_failed	old_abnormal	old_ignored	new_total	new_success	new_failed	new_abnormal	new_ignored	new_match_lines	lost_match_lines
+snapshot/cluster/resore_account_using_cluster_sp.sql	False	False	381	284	97	0	0	381	302	79	0	0	143,146,147,148,149,150,151,421,423,431,434,435,436,437,438,439,440,441	

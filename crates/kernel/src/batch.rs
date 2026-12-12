@@ -2775,6 +2775,7 @@ mod fast_scan_tests {
 
     fn field(name: &str, kind: Kind) -> Field {
         Field {
+            origin_name: None,
             name: name.to_owned(),
             kind,
             nullable: true,

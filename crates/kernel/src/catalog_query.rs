@@ -16,6 +16,7 @@ pub(crate) fn show_names(
         database_id: None,
         primary_id: None,
         fields: vec![Field {
+            origin_name: None,
             name: label.clone(),
             kind: Kind::Text,
             nullable: false,
@@ -174,7 +175,7 @@ pub(crate) fn show_index(
                 if index.is_fulltext() {
                     "FULLTEXT"
                 } else {
-                    &index.algorithm
+                    index.algorithm.sql_name()
                 },
                 &index.comment,
                 &index.ivfflat_params(),
@@ -314,6 +315,7 @@ pub(crate) fn describe(
                 let name = display_names
                     .get(index)
                     .and_then(Clone::clone)
+                    .or_else(|| field.origin_name.clone())
                     .unwrap_or_else(|| field.name.clone());
                 let displayed_type = system
                     .and_then(|table| crate::system_relations::describe_type(table, field))
@@ -475,10 +477,10 @@ pub(crate) fn create_table_sql(table: &str, schema: &Schema, temporary: bool) ->
             ));
             continue;
         }
-        let using = if index.algorithm.is_empty() {
+        let using = if index.algorithm.sql_name().is_empty() {
             String::new()
         } else {
-            format!(" USING {}", index.algorithm)
+            format!(" USING {}", index.algorithm.sql_name())
         };
         definitions.push(format!(
             "  {}KEY `{}`{using} ({columns}){}",
@@ -527,14 +529,31 @@ pub(crate) fn show_create(
     view: &View<'_>,
     name: &ObjectName,
     database: &str,
+    snapshot: Option<&str>,
     prepare: bool,
 ) -> Result<Reply> {
-    let (table, schema, system) = resolve(view, name, database)?;
-    if system.is_some() {
-        return Err(Error::unsupported(
-            "SHOW CREATE for virtual system relations is not implemented",
-        ));
-    }
+    let (table, schema) = if let Some(snapshot) = snapshot {
+        let relation = table_name(name, database)?;
+        view.check_tenant()?;
+        view.check_system_table_visibility(&relation)?;
+        let source = crate::snapshots::v2::lookup_relation(
+            view,
+            view.tenant(),
+            view.tenant() == 0,
+            snapshot,
+            &relation,
+        )?
+        .ok_or_else(|| Error::unsupported("SHOW CREATE on legacy snapshots is not implemented"))?;
+        (source.table, source.schema)
+    } else {
+        let (table, schema, system) = resolve(view, name, database)?;
+        if system.is_some() {
+            return Err(Error::unsupported(
+                "SHOW CREATE for virtual system relations is not implemented",
+            ));
+        }
+        (table, schema)
+    };
     if schema.view {
         return Err(Error::unsupported(
             "SHOW CREATE TABLE for views is not implemented",
@@ -543,7 +562,8 @@ pub(crate) fn show_create(
     let rows = if prepare {
         vec![]
     } else {
-        let temporary = view.temporary(&table_name(name, database)?)?.is_some();
+        let temporary =
+            snapshot.is_none() && view.temporary(&table_name(name, database)?)?.is_some();
         let ddl = create_table_sql(&table, &schema, temporary);
         vec![vec![Cell::Text(table), Cell::Text(ddl)]]
     };

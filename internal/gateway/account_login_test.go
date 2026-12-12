@@ -65,7 +65,7 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	}
 	addr, stop := start()
 	system := connect(addr, "fixture", "fixture-only", "default")
-	execSQL(t, system, "CREATE ACCOUNT Alpha ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-a'")
+	execSQL(t, system, "CREATE ACCOUNT Alpha ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-a' COMMENT '团队''s data'")
 	execSQL(t, system, "CREATE ACCOUNT `Mixed` ADMIN_NAME '管理员' IDENTIFIED BY 'synthetic-b' OPEN")
 	execSQL(t, system, "CREATE ACCOUNT escape ADMIN_NAME 'admin' IDENTIFIED BY 'pass\\'word'")
 	execSQL(t, system, "CREATE ACCOUNT IF NOT EXISTS alpha ADMIN_NAME 'different' IDENTIFIED BY 'synthetic-c'")
@@ -96,6 +96,27 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 		}
 		db.Close()
 	}
+	change, err := system.Prepare("ALTER ACCOUNT ? ADMIN_NAME = ? IDENTIFIED BY ?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := change.Exec("binary_prepared", "admin", "synthetic-next"); err != nil {
+		t.Fatal(err)
+	}
+	change.Close()
+	stale := connect(addr, "binary_prepared:admin", "synthetic-binary", "default")
+	if stale.Ping() == nil {
+		t.Fatal("old credential accepted after account alteration")
+	}
+	stale.Close()
+	updated := connect(addr, "binary_prepared:admin", "synthetic-next", "default")
+	if err := updated.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updated.Exec("ALTER ACCOUNT alpha COMMENT 'forbidden'"); err == nil {
+		t.Fatal("tenant altered another account")
+	}
+	updated.Close()
 	for _, identity := range []string{"alpha:admin", "alpha:admin:accountadmin"} {
 		db := connect(addr, url.QueryEscape(identity), "synthetic-a", "default")
 		if err := db.Ping(); err != nil {
@@ -106,7 +127,7 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	for _, statement := range []string{
 		"CREATE ACCOUNT alpha ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-a'",
 		"CREATE ACCOUNT suspended ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' SUSPEND",
-		"CREATE ACCOUNT commented ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' COMMENT 'unsupported'",
+		"CREATE ACCOUNT commented ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' COMMENT 'one' COMMENT 'two'",
 		"CREATE ACCOUNT hidden ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' /*! SUSPEND */",
 		"CREATE ACCOUNT multiple ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic'; SELECT 1",
 		"CREATE ACCOUNT empty ADMIN_NAME 'admin' IDENTIFIED BY ''",
@@ -115,11 +136,22 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 			t.Fatalf("unexpected success: %s", statement)
 		}
 	}
+	// A tenant administrator can explicitly choose public. Its session
+	// must then have only public privileges, even with the admin password.
+	restricted := connect(addr, "alpha:admin:public", "synthetic-a", "")
+	var selectedRole string
+	if err := restricted.QueryRow("SELECT CURRENT_ROLE()").Scan(&selectedRole); err != nil || selectedRole != "public" {
+		t.Fatalf("explicit public role: %q %v", selectedRole, err)
+	}
+	if _, err := restricted.Exec("CREATE DATABASE forbidden_as_public"); err == nil {
+		t.Fatal("explicit public login retained administrator privileges")
+	}
+	restricted.Close()
 	for _, tc := range []struct{ user, password string }{
 		{"alpha:admin", "wrong"}, {"alpha:different", "synthetic-c"},
 		{"missing:admin", "synthetic-a"}, {"alpha:admin:accountadmin", "wrong"},
 		{"alpha:different:accountadmin", "synthetic-a"},
-		{"alpha:admin:public", "synthetic-a"}, {"alpha:admin:ACCOUNTADMIN", "synthetic-a"},
+		{"alpha:admin:ACCOUNTADMIN", "synthetic-a"},
 		{"alpha:admin:no_such_role", "synthetic-a"}, {"alpha:admin:", "synthetic-a"},
 		{"alpha%3aadmin", "synthetic-a"}, {"alpha:admin%3Aaccountadmin", "synthetic-a"},
 		{"alpha:admin:accountadmin:extra", "synthetic-a"},
@@ -204,6 +236,10 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 
 	system = connect(addr, "fixture", "fixture-only", "default")
 	defer system.Close()
+	var comment string
+	if err := system.QueryRow("SELECT comments FROM mo_catalog.mo_account WHERE account_name='alpha'").Scan(&comment); err != nil || comment != "团队's data" {
+		t.Fatalf("account comment after restart: %q %v", comment, err)
+	}
 	execSQL(t, system, "DROP ACCOUNT alpha")
 	if err := a.QueryRow("SELECT 1").Scan(&value); err == nil {
 		t.Fatal("deleted account retained access on an existing connection")

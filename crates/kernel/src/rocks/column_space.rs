@@ -761,7 +761,16 @@ impl WriteTransaction {
         kind: usize,
         count: u64,
     ) -> Result<RangeInclusive<u64>> {
-        if kind >= COUNTERS.len() || count == 0 {
+        self.column_reserve_ids_up_to(kind, count, count)
+    }
+
+    pub(crate) fn column_reserve_ids_up_to(
+        &self,
+        kind: usize,
+        count: u64,
+        preferred: u64,
+    ) -> Result<RangeInclusive<u64>> {
+        if kind >= COUNTERS.len() || count == 0 || preferred < count {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid column identity reservation",
@@ -833,9 +842,12 @@ impl WriteTransaction {
                 )
             })?),
         };
-        let last = previous.checked_add(count).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::OutOfMemory, "column identities exhausted")
-        })?;
+        let last = previous
+            .checked_add(preferred)
+            .or_else(|| previous.checked_add(count))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::OutOfMemory, "column identities exhausted")
+            })?;
         batch.put(COUNTERS[kind], last.to_le_bytes());
         if let Err(error) = self.column_sync(batch) {
             *uncertain = true;

@@ -1,0 +1,37 @@
+file	old_pass	new_pass	old_total	old_success	old_failed	old_abnormal	old_ignored	new_total	new_success	new_failed	new_abnormal	new_ignored	new_match_lines	lost_match_lines
+tenant/alter_account.sql	False	False	25	8	17	0	0	25	8	17	0	0		
+tenant/cache.sql	False	False	37	23	14	0	0	37	23	14	0	0		
+tenant/clustertable.sql	False	False	17	3	7	7	0	17	8	9	0	0	3,14,18,23,24	
+tenant/clustertable2.sql	False	False	60	0	0	60	0	60	25	35	0	0	1,2,3,5,6,8,9,11,29,38,50,63,71,80,82,87,91,92,94,97,102,104,106,112,113	
+tenant/clustertable3.sql	False	False	22	0	0	22	0	22	8	14	0	0	1,2,3,5,20,33,38,39	
+tenant/clustertable4.sql	False	False	24	0	0	24	0	24	10	14	0	0	1,2,5,11,16,17,18,20,22,26	
+tenant/drop_account.sql	False	False	10	0	0	10	0	10	8	2	0	0	1,2,7,8,9,11,12,17	
+tenant/privilege/alter_user_password.sql	False	False	70	65	5	0	0	70	65	5	0	0		
+tenant/privilege/create_account_case_insensitive.sql	True	True	9	9	0	0	0	9	9	0	0	0		
+tenant/privilege/create_account_case_sensitive.sql	True	True	9	9	0	0	0	9	9	0	0	0		
+tenant/privilege/create_account_wrong_account_name.sql	False	False	102	2	100	0	0	102	2	100	0	0		
+tenant/privilege/create_role_case_insensitive.sql	False	False	15	3	12	0	0	15	3	12	0	0		
+tenant/privilege/create_role_case_sensitive.sql	False	False	15	7	8	0	0	15	7	8	0	0		
+tenant/privilege/create_user_case_insensitive.sql	True	True	17	17	0	0	0	17	17	0	0	0		
+tenant/privilege/create_user_case_sensitive.sql	True	True	17	17	0	0	0	17	17	0	0	0		
+tenant/privilege/create_user_default_role.sql	False	False	127	126	1	0	0	127	126	1	0	0		
+tenant/privilege/database.test	True	True	19	19	0	0	0	19	19	0	0	0		
+tenant/privilege/operate_catalog.sql	False	False	119	80	37	0	2	119	80	37	0	2		
+tenant/privilege/owner.sql	True	True	37	37	0	0	0	37	37	0	0	0		
+tenant/privilege/owner1.sql	True	True	21	21	0	0	0	21	21	0	0	0		
+tenant/privilege/pub_sub_privilege.sql	True	True	26	26	0	0	0	26	26	0	0	0		
+tenant/privilege/role.test	False	False	178	168	10	0	0	178	168	10	0	0		
+tenant/privilege/role2.sql	False	False	38	26	12	0	0	38	26	12	0	0		
+tenant/privilege/role3.sql	False	False	200	122	78	0	0	200	122	78	0	0		
+tenant/privilege/role4_special_roles.sql	False	False	33	11	22	0	0	33	11	22	0	0		
+tenant/privilege/role5_inherit.sql	True	True	118	118	0	0	0	118	118	0	0	0		
+tenant/privilege/role6_createuser.sql	True	True	23	23	0	0	0	23	23	0	0	0		
+tenant/privilege/role7_special_roles_accountadmin.sql	False	False	39	13	26	0	0	39	13	26	0	0		
+tenant/privilege/role_inherited_table_view_wgo.sql	True	True	26	26	0	0	0	26	26	0	0	0		
+tenant/pub_sub.sql	False	False	124	0	0	124	0	124	103	21	0	0	1,3,4,5,6,7,8,11,12,13,14,16,17,19,20,22,24,25,26,27,28,29,31,32,33,36,37,38,39,41,43,45,48,51,52,53,54,55,56,63,66,69,70,71,72,73,74,78,79,83,91,92,93,94,98,99,104,105,106,107,116,117,118,123,124,125,126,127,133,134,135,136,137,141,142,144,145,146,147,151,152,154,155,156,161,162,163,164,179,180,181,187,188,192,193,194,195,196,197,201,202,204,205	
+tenant/pub_sub1.sql	False	True	12	0	0	12	0	12	12	0	0	0	1,2,4,5,6,7,8,11,13,16,18,19	
+tenant/pub_sub2.sql	False	False	57	0	0	57	0	57	50	7	0	0	1,2,3,5,6,7,9,10,12,18,19,21,23,31,33,37,39,41,43,44,46,51,52,54,59,62,64,68,72,74,78,79,80,81,85,88,89,90,91,92,93,94,96,97,98,100,102,103,105,106	
+tenant/pub_sub3.sql	False	False	104	0	0	104	0	104	82	22	0	0	1,2,3,5,6,7,8,9,10,11,13,14,15,16,17,22,24,29,33,35,41,43,45,47,48,50,55,56,57,62,63,66,71,75,79,82,87,91,95,98,99,100,102,107,108,109,113,117,123,125,128,129,133,137,140,143,144,148,152,168,171,172,174,179,180,181,182,186,190,191,192,193,202,208,209,210,211,212,218,221,222,223	
+tenant/role.test	False	True	11	0	0	11	0	11	11	0	0	0	1,2,3,4,5,6,7,8,9,10,11	
+tenant/tenant.test	False	False	10	0	0	10	0	10	8	2	0	0	1,2,3,4,5,11,12,13	
+tenant/user.test	False	False	7	0	0	7	0	7	4	3	0	0	1,4,6,7	

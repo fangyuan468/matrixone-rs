@@ -1,5 +1,5 @@
 //! MO-compatible default/ngram tokenization and statement-scoped MATCH evaluation.
-mod json;
+pub(crate) mod json;
 pub(crate) mod postings;
 use crate::context::EvalContext;
 use crate::storage::View;
@@ -7,7 +7,13 @@ use crate::types::{Cell, Error, Kind, Result, Schema, check_cancel};
 use sqlparser::ast::{Expr, Ident, SearchModifier, Value, Visit as _, Visitor};
 use std::{cell::RefCell, collections::HashMap};
 
-pub(crate) const NO_INDEX: &str = "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.";
+pub(crate) fn missing_index() -> Error {
+    Error::new(
+        20105,
+        "HY000",
+        "not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+    )
+}
 
 // sqlparser 0.53 represents MATCH columns as Ident rather than ObjectName.
 // The marker survives the existing SQL shape round-trip; public input using it
@@ -173,12 +179,12 @@ fn search_string(value: &Value) -> Result<&str> {
 }
 
 fn index_for<'a>(schema: Option<&'a Schema>, columns: &[Ident]) -> Result<&'a crate::types::Index> {
-    let schema = schema.ok_or_else(|| Error::unsupported(NO_INDEX))?;
+    let schema = schema.ok_or_else(missing_index)?;
     let mut indices = Vec::with_capacity(columns.len());
     for column in columns {
         let index = crate::schema::field_index(schema, &column.value)?;
         if indices.contains(&index) {
-            return Err(Error::unsupported(NO_INDEX));
+            return Err(missing_index());
         }
         indices.push(index);
     }
@@ -190,7 +196,7 @@ fn index_for<'a>(schema: Option<&'a Schema>, columns: &[Ident]) -> Result<&'a cr
                 && index.columns.len() == indices.len()
                 && indices.iter().all(|column| index.columns.contains(column))
         })
-        .ok_or_else(|| Error::unsupported(NO_INDEX))
+        .ok_or_else(missing_index)
 }
 
 pub(crate) fn validate(
@@ -237,12 +243,9 @@ impl crate::context::Fulltext for Statement<'_> {
         }
         .to_string();
         if !self.cache.borrow().contains_key(&key) {
-            let schema = self.schema.ok_or_else(|| Error::unsupported(NO_INDEX))?;
+            let schema = self.schema.ok_or_else(missing_index)?;
             let index = index_for(Some(schema), columns)?;
-            let table = self
-                .table
-                .as_deref()
-                .ok_or_else(|| Error::unsupported(NO_INDEX))?;
+            let table = self.table.as_deref().ok_or_else(missing_index)?;
             let prepared = Prepared::new(
                 self.view,
                 table,
@@ -267,6 +270,54 @@ impl crate::context::Fulltext for Statement<'_> {
     }
 }
 
+// Only a complete MATCH filter over COUNT(*) can be evaluated without
+// fetching individual rows. A zero score is still a match.
+pub(crate) fn run_count(
+    view: &View<'_>,
+    table: &str,
+    schema: &Schema,
+    selection: &Expr,
+    context: EvalContext<'_>,
+) -> Result<Option<i64>> {
+    let Expr::MatchAgainst {
+        columns,
+        match_value,
+        opt_search_modifier,
+    } = selection
+    else {
+        return Ok(None);
+    };
+    let index = index_for(Some(schema), columns)?;
+    if !matches!(
+        index.algorithm,
+        crate::types::IndexAlgorithm::FulltextRun { .. }
+    ) {
+        return Ok(None);
+    }
+    let Some(documents) = postings::documents(view, table, index, context.cancel)? else {
+        return Ok(None);
+    };
+    let mut prepared = Prepared::empty(
+        index,
+        search_string(match_value)?,
+        mode(opt_search_modifier)?,
+        context.fulltext_relevancy_algorithm,
+    )?;
+    prepared.load(&documents, context.cancel)?;
+    let mut count = 0u64;
+    for (tokens, copies) in documents.iter() {
+        check_cancel(context.cancel)?;
+        if prepared.score(tokens).is_some() {
+            count = count
+                .checked_add(copies)
+                .ok_or_else(|| Error::resource("fulltext count overflow"))?;
+        }
+    }
+    Ok(Some(
+        i64::try_from(count).map_err(|_| Error::resource("fulltext count overflow"))?,
+    ))
+}
+
 impl Prepared {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -277,6 +328,32 @@ impl Prepared {
         mode: Mode,
         algorithm: &str,
         cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self> {
+        let mut prepared = Self::empty(index, search, mode, algorithm)?;
+        if let Some(documents) = postings::documents(view, table, index, cancel)? {
+            prepared.load(&documents, cancel)?;
+            return Ok(prepared);
+        }
+        let mut total_doc_len = 0u64;
+        view.for_each_row(table, cancel, None, None, None, &mut |(_, row)| {
+            check_cancel(cancel)?;
+            let Some(tokens) = prepared.tokens(&row, cancel)? else {
+                return Ok(true);
+            };
+            prepared.accumulate(&tokens, 1, &mut total_doc_len);
+            Ok(true)
+        })?;
+        if prepared.nrow > 0 {
+            prepared.average_doc_len = total_doc_len as f64 / prepared.nrow as f64;
+        }
+        Ok(prepared)
+    }
+
+    fn empty(
+        index: &crate::types::Index,
+        search: &str,
+        mode: Mode,
+        algorithm: &str,
     ) -> Result<Self> {
         validate_multi_value(index, search, mode)?;
         let query = match mode {
@@ -296,7 +373,7 @@ impl Prepared {
                 ));
             }
         };
-        let mut prepared = Self {
+        Ok(Self {
             columns: index.columns.clone(),
             parser: index.parser.clone(),
             query,
@@ -304,36 +381,34 @@ impl Prepared {
             average_doc_len: 0.0,
             aggcnt: vec![0; keywords],
             bm25,
-        };
-        let mut total_doc_len = 0u64;
-        let indexed = postings::documents(view, table, index, cancel, |tokens| {
-            prepared.accumulate(tokens, &mut total_doc_len);
-        })?;
-        if !indexed {
-            view.for_each_row(table, cancel, None, None, None, &mut |(_, row)| {
-                check_cancel(cancel)?;
-                let Some(tokens) = prepared.tokens(&row, cancel)? else {
-                    return Ok(true);
-                };
-                prepared.accumulate(&tokens, &mut total_doc_len);
-                Ok(true)
-            })?;
-        }
-        if prepared.nrow > 0 {
-            prepared.average_doc_len = total_doc_len as f64 / prepared.nrow as f64;
-        }
-        Ok(prepared)
+        })
     }
 
-    fn accumulate(&mut self, tokens: &[Token], total_doc_len: &mut u64) {
+    fn load(
+        &mut self,
+        documents: &postings::Documents,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        let mut total = 0;
+        for (tokens, copies) in documents.iter() {
+            check_cancel(cancel)?;
+            self.accumulate(tokens, copies, &mut total);
+        }
+        if self.nrow > 0 {
+            self.average_doc_len = total as f64 / self.nrow as f64;
+        }
+        Ok(())
+    }
+
+    fn accumulate(&mut self, tokens: &[Token], copies: u64, total_doc_len: &mut u64) {
         if tokens.is_empty() {
             return;
         }
-        self.nrow = self.nrow.saturating_add(1);
-        *total_doc_len = total_doc_len.saturating_add(tokens.len() as u64);
+        self.nrow = self.nrow.saturating_add(copies);
+        *total_doc_len = total_doc_len.saturating_add((tokens.len() as u64).saturating_mul(copies));
         for (index, count) in self.document_vector(tokens).into_iter().enumerate() {
             if count > 0 {
-                self.aggcnt[index] = self.aggcnt[index].saturating_add(1);
+                self.aggcnt[index] = self.aggcnt[index].saturating_add(copies);
             }
         }
     }
@@ -343,17 +418,8 @@ impl Prepared {
         row: &[Cell],
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Option<Vec<Token>>> {
-        if self.parser == "json_value" {
-            return json::value_columns(&self.columns, row, cancel);
-        }
-        if self.parser == "json" {
-            return match row.get(self.columns[0]) {
-                Some(Cell::Json(value)) => json::tokens(value, false, cancel).map(Some),
-                Some(Cell::Null) | None => Ok(None),
-                _ => Err(Error::unsupported(
-                    "FULLTEXT json parser requires a JSON column",
-                )),
-            };
+        if matches!(self.parser.as_str(), "json" | "json_value") {
+            return json::column_tokens(&self.columns, row, self.parser == "json_value", cancel);
         }
         let mut content = String::new();
         for (position, &column) in self.columns.iter().enumerate() {

@@ -819,7 +819,7 @@ fn visit_index_columns(
                     id,
                     name: &index.name,
                     kind,
-                    algorithm: &index.algorithm,
+                    algorithm: index.algorithm.sql_name(),
                     algo_table_type,
                     algo_params: params.clone(),
                     comment: &index.comment,
@@ -842,7 +842,7 @@ fn visit_index_columns(
                 id,
                 name: &index.name,
                 kind,
-                algorithm: &index.algorithm,
+                algorithm: index.algorithm.sql_name(),
                 algo_table_type: "",
                 algo_params: String::new(),
                 comment: &index.comment,
@@ -865,7 +865,7 @@ fn visit_index_columns(
                 id,
                 name: &index.name,
                 kind,
-                algorithm: &index.algorithm,
+                algorithm: index.algorithm.sql_name(),
                 algo_table_type: "",
                 algo_params: String::new(),
                 comment: &index.comment,
@@ -1314,6 +1314,7 @@ fn hidden_rowid_field(schema: &Schema) -> Option<Field> {
         return None;
     }
     Some(Field {
+        origin_name: None,
         name: "__mo_rowid".into(),
         kind: Kind::Uint64,
         nullable: false,
@@ -1331,6 +1332,7 @@ fn hidden_primary_field(schema: &Schema) -> Option<Field> {
         return None;
     }
     Some(Field {
+        origin_name: None,
         name: if schema.primary.is_empty() {
             "__mo_fake_pk_col"
         } else {
