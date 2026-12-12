@@ -1,0 +1,10 @@
+table	column	existing_column	alter_outcome	catalog_visible_after_error	version_row_count
+workspaces	create_version	1	1235/0A000	1	1
+workspaces	version_offset	1	1235/0A000	1	1
+moi_upgrade	to_version_offset	1	1235/0A000	1	1
+moi_upgrade	failed_tenant	1	1235/0A000	1	1
+moi_upgrade	blocked_tenant	1	1235/0A000	1	1
+moi_upgrade_tenant	target_version_offset	1	1235/0A000	1	1
+moi_upgrade_tenant	error_class	1	1235/0A000	1	1
+moi_upgrade_tenant	last_error	1	1235/0A000	1	1
+moi_upgrade_tenant	next_retry_at	1	1235/0A000	1	1

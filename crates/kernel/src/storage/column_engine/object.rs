@@ -383,12 +383,12 @@ fn directory_entry(range: &ObjectRange) -> [u8; 40] {
     out
 }
 
-fn footer(offset: u64, ranges: &[ObjectRange]) -> [u8; 32] {
+fn footer(offset: u64, count: u32) -> [u8; 32] {
     let mut out = [0u8; 32];
     out[..4].copy_from_slice(b"MEND");
     out[4..6].copy_from_slice(&OBJECT_VERSION.to_le_bytes());
     out[8..16].copy_from_slice(&offset.to_le_bytes());
-    out[16..20].copy_from_slice(&(ranges.len() as u32).to_le_bytes());
+    out[16..20].copy_from_slice(&count.to_le_bytes());
     let crc = crc32fast::hash(&out[..28]);
     out[28..32].copy_from_slice(&crc.to_le_bytes());
     out
@@ -536,7 +536,7 @@ impl ColumnObjects {
             for range in &ranges {
                 file.write_all(&directory_entry(range))?;
             }
-            file.write_all(&footer(directory_offset, &ranges))?;
+            file.write_all(&footer(directory_offset, count))?;
         }
         file.flush()?;
         file.seek(SeekFrom::Start(0))?;
@@ -603,13 +603,13 @@ impl ColumnObjects {
     ) -> io::Result<()> {
         let (len, _, end) = validate_range_bounds(range, budget)?;
         let directory_budget = budget - len;
-        let (object, _) = cached_object_with_io(
+        let (object, directory_used) = cached_object_with_io(
             &self.path(range.object_id),
             range.object_id,
             directory_budget,
             None,
         )?;
-        verify_cached_range_metadata(&object, range, end)
+        verify_cached_range_metadata(&object, range, end, directory_used, None)
     }
 
     fn read_impl(
@@ -627,7 +627,7 @@ impl ColumnObjects {
             directory_budget,
             io,
         )?;
-        verify_cached_range_metadata(&object, range, end)?;
+        verify_cached_range_metadata(&object, range, end, directory_used, io)?;
         if object.version == OBJECT_VERSION {
             crate::scan_diagnostic::object_read(|c| {
                 c.directory_delivery_bytes =
@@ -724,6 +724,8 @@ fn verify_cached_range_metadata(
     object: &CachedObject,
     range: &ObjectRange,
     end: u64,
+    directory_used: usize,
+    io: Option<&super::column_engine_read::ScanIo<'_>>,
 ) -> io::Result<()> {
     if end > object.identity.len {
         return Err(invalid("invalid object range"));
@@ -743,6 +745,41 @@ fn verify_cached_range_metadata(
         }
     } else if range.directory_index.is_some() {
         return Err(invalid("unexpected v1 directory index"));
+    }
+
+    // A path stat can retain the same timestamps after a same-size rewrite.
+    // A v2 miss just validated these bytes. A hit only proves handle identity.
+    if directory_used == 0 {
+        super::column_engine_read::scan_io(io, || {
+            let mut bytes = [0; 32];
+            let count = object.count as u32;
+            object.file.read_exact_at(&mut bytes, 0)?;
+            if bytes != object_header(range.object_id, count, object.identity.len, object.version) {
+                return Err(invalid("invalid cached object header"));
+            }
+            let mut side_bytes = HEADER;
+            if let Some(index) = range.directory_index {
+                object
+                    .file
+                    .read_exact_at(&mut bytes, object.identity.len - FOOTER)?;
+                if bytes != footer(object.directory_offset, count) {
+                    return Err(invalid("invalid cached object footer"));
+                }
+                let mut entry = [0; DIRECTORY_ENTRY as usize];
+                object.file.read_exact_at(
+                    &mut entry,
+                    object.directory_offset + u64::from(index) * DIRECTORY_ENTRY,
+                )?;
+                if entry != directory_entry(range) {
+                    return Err(invalid("invalid cached object directory entry"));
+                }
+                side_bytes += FOOTER + DIRECTORY_ENTRY;
+            }
+            crate::scan_diagnostic::object_read(|c| {
+                c.side_bytes = c.side_bytes.saturating_add(side_bytes)
+            });
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -775,7 +812,7 @@ fn compare(
         for range in ranges {
             part(file, &directory_entry(range))?;
         }
-        part(file, &footer(directory_offset, ranges))?;
+        part(file, &footer(directory_offset, ranges.len() as u32))?;
     }
     let mut extra = [0; 1];
     if file.read(&mut extra)? != 0 {
@@ -963,6 +1000,33 @@ mod tests {
         assert!(objects.read(&range, 4096).is_err());
         fs::write(&path, &original).unwrap();
         assert_eq!(objects.read(&range, 4096).unwrap(), a);
+    }
+
+    #[test]
+    fn cached_range_checks_live_framing_even_when_file_identity_is_reused() {
+        let dir = TestDir::new();
+        let objects = ColumnObjects::open(&dir.0).unwrap();
+        let range = objects
+            .persist(1, &[(1, 2, &encoded(42))], 4096)
+            .unwrap()
+            .remove(0);
+        let path = objects.path(1);
+        let object = cached_object(&path, 1, 4096).unwrap().0;
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        let end = range.offset + range.len;
+        for offset in [0, object.directory_offset, object.identity.len - 1] {
+            let mut original = [0];
+            object.file.read_exact_at(&mut original, offset).unwrap();
+            file.write_all_at(&[original[0] ^ 1], offset).unwrap();
+            assert_eq!(
+                verify_cached_range_metadata(&object, &range, end, 0, None)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            file.write_all_at(&original, offset).unwrap();
+            verify_cached_range_metadata(&object, &range, end, 0, None).unwrap();
+        }
     }
 
     #[test]

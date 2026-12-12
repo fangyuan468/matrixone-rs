@@ -1,0 +1,12 @@
+connect ok
+tenant table definitions 200
+provider ok
+read_account ok
+inspect ok
+initialized true
+reconnect_tenant ok
+tenant_catalog ok
+visible_tables 200
+delete_fixture ok
+delete_elapsed_ms 16
+deleted_absent true

@@ -1,0 +1,13 @@
+run=fixed
+prepared=false selected row, residual, misses, NULL, private writes, rollback, commit, secondary index and two connections OK
+prepared=true selected row, residual, misses, NULL, private writes, rollback, commit, secondary index and two connections OK
+run=eighth
+prepared=false selected row, residual, misses, NULL, private writes, rollback, commit, secondary index and two connections OK
+prepared=true selected row, residual, misses, NULL, private writes, rollback, commit, secondary index and two connections OK
+reopen committed data and secondary index OK
+reopen committed data and secondary index OK
+run=ninth
+prepared=false selected row, residual, misses, NULL, private writes, rollback, commit, secondary index and two connections OK
+prepared=true selected row, residual, misses, NULL, private writes, rollback, commit, secondary index and two connections OK
+reopen committed data and secondary index OK
+reopen committed data and secondary index OK

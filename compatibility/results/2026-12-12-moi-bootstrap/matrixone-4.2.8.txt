@@ -1,0 +1,11 @@
+8.0.30-MatrixOne-v4.2.8
+exact_ddl_transaction=OK
+integer_pk_transaction=OK
+varchar_pk_transaction=OK
+index_transaction=OK
+exact_ddl_autocommit=OK
+moi_reference moi_process_exit=1
+MOI error: open system configuration: load initial system configuration: configuration snapshot is empty
+tables_after_exit=226
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200
+ 

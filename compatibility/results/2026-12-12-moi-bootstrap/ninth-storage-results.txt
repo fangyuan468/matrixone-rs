@@ -1,0 +1,20 @@
+run=ninth-objects.log
+running 12 tests
+test storage::column_objects::tests::cached_range_checks_live_framing_even_when_file_identity_is_reused ... ok
+test storage::column_objects::tests::concurrent_idempotence_and_conflict ... ok
+test storage::column_objects::tests::failed_install_and_orphan_temp_are_not_objects ... ok
+test storage::column_objects::tests::gc_unlink_immediately_evicts_cached_object ... ok
+test storage::column_objects::tests::persists_reads_and_rejects_damaged_or_oversized_lz4_mcol ... ok
+test storage::column_objects::tests::projection_does_not_read_unselected_payloads ... ok
+test storage::column_objects::tests::projection_reopen_and_idempotent_retry ... ok
+test storage::column_objects::tests::reads_v1_and_rejects_damaged_v2_footer ... ok
+test storage::column_objects::tests::rejects_forged_entry_inside_column_payload ... ok
+test storage::column_objects::tests::uncached_directory_is_charged_before_allocation ... ok
+test storage::column_objects::tests::validates_ranges_corruption_and_budget ... ok
+test storage::column_objects::tests::cache_reuses_evicts_and_detects_unlink_with_concurrent_pread ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 926 filtered out; finished in 1.31s
+run=ninth-primary.log
+running 1 test
+test engine::column_txn_tests::column_sql_scalar_primary_types_mutate_and_reopen ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 937 filtered out; finished in 0.40s
+validates_ranges_corruption_and_budget independent_processes=20 passed=20

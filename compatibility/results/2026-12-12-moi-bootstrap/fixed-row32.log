@@ -1,0 +1,25 @@
+--------------
+SELECT 'Tweeet' NOT REGEXP '^Twe*t$' AS 'Tweeet'
+--------------
+
+Field   1:  `Tweeet`
+Catalog:    `def`
+Database:   ``
+Table:      ``
+Org_table:  ``
+Type:       TINY
+Collation:  binary (63)
+Length:     1
+Max_length: 1
+Decimals:   0
+Flags:      NUM 
+
+
++--------+
+| Tweeet |
++--------+
+|      0 |
++--------+
+1 row in set (0.002 sec)
+
+Bye

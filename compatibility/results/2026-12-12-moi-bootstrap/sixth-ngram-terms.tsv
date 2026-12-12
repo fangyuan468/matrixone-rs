@@ -1,0 +1,33 @@
+mode	query	fixed_mo_ids	sixth_ids	status
+IN BOOLEAN MODE	北	a	a	match
+IN BOOLEAN MODE	北京	a	a	match
+IN BOOLEAN MODE	京大	a	a	match
+IN BOOLEAN MODE	北京大	a	a	match
+IN BOOLEAN MODE	京大学	a	a	match
+IN BOOLEAN MODE	北京大学	a	a	match
+IN BOOLEAN MODE	大学	a,b	a,b	match
+IN BOOLEAN MODE	上海	b	b	match
+IN BOOLEAN MODE	海大	b	b	match
+IN BOOLEAN MODE	北大	(empty)	(empty)	match
+IN BOOLEAN MODE	北京上海	(empty)	(empty)	match
+IN BOOLEAN MODE	quartz	a	a	match
+IN BOOLEAN MODE	quar	(empty)	(empty)	match
+IN BOOLEAN MODE	quar*	a	a	match
+IN BOOLEAN MODE	+北京 -上海	a	a	match
+IN BOOLEAN MODE	"""北京大学"""	(empty)	(empty)	match
+IN NATURAL LANGUAGE MODE	北	a	a	match
+IN NATURAL LANGUAGE MODE	北京	a	a	match
+IN NATURAL LANGUAGE MODE	京大	a	a	match
+IN NATURAL LANGUAGE MODE	北京大	a	a	match
+IN NATURAL LANGUAGE MODE	京大学	a	a	match
+IN NATURAL LANGUAGE MODE	北京大学	a	a	match
+IN NATURAL LANGUAGE MODE	大学	a,b	a,b	match
+IN NATURAL LANGUAGE MODE	上海	b	b	match
+IN NATURAL LANGUAGE MODE	海大	b	b	match
+IN NATURAL LANGUAGE MODE	北大	(empty)	(empty)	match
+IN NATURAL LANGUAGE MODE	北京上海	(empty)	(empty)	match
+IN NATURAL LANGUAGE MODE	quartz	a	a	match
+IN NATURAL LANGUAGE MODE	quar	(empty)	(empty)	match
+IN NATURAL LANGUAGE MODE	quar*	(empty)	(empty)	match
+IN NATURAL LANGUAGE MODE	+北京 -上海	(empty)	(empty)	match
+IN NATURAL LANGUAGE MODE	"""北京大学"""	a	a	match

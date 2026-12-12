@@ -504,6 +504,8 @@
 | `FK-ALTER-ADD-VALIDATE-EXISTING-ROWS`、`FK-ALTER-DROP-DISABLES-CHECK` | 增约束校验表中已有行；移除约束后允许原先拒绝的新写。 | 先完成隔离参考对照，涉及持久定义或既有行的实现另获授权。 |
 | `FK-CATALOG-SCHEMA-BY-TENANT`、`CATALOG-SHOW-FIELDS-BY-TENANT` | `mo_foreign_keys` 及其他系统关系的 SHOW COLUMNS / DESC，在系统和普通租户中各自检查。 | 分开核对列元数据、可见行和基表授权；系统租户与普通租户结果分存。 |
 
+2026-12-12：local-dev 的现役 MOI 在两个独立空库均于第一张系统表建表失败，原版 MO 4.2.8 创建 226 张表。见[复现、对照与官方回放逐文件清单](../compatibility/results/2026-12-12-moi-bootstrap/README.md)及[Codex 修复任务](plan/moi-parity-repair-prompt.md)。
+
 ## 2026-12-10 全能力对齐第一批
 
 冻结候选 `578cc73ba5ad256fc29afe32b12bf6fe4cd28594`；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。本机证据在 `target/mo-regression/`：套件 `alignment-9UgX0W3f-suite`，候选 SHA-256 `44a57c71ee140d6d5cbe55ab7d1ba30af39545b7de8b6f38ad69c06e487369c0`。每个领域使用独立空库，`REPEATABLE-READ`，严格列元数据比较，领域预算 90 秒，客户端读取超时 6 秒；定向复跑沿用同一二进制及客户端设置，单文件预算 180 秒。
@@ -1189,3 +1191,34 @@ CREATE/DROP/ALTER USER 和 CREATE/DROP/ALTER ROLE 的账号级授权已有普通
 - **R8 导出与备份：** [MyDumper 一致快照设计](https://github.com/mydumper/mydumper#how-does-consistent-snapshot-work) 展示并行导出需要共同一致点；不假设其 MySQL 锁协议可原样用于 MO 或本内核。实际工具选型还要验证许可证、类型、权限、错误和双向回退。
 
 外部链接指向查询时的上游源码位置；正式引入依赖前应固定版本、记录许可证和本地实验结果。
+
+## 2026-12-12 首表事务 DDL
+
+Rust 会话在 write::execute 访问已存在目录前按 schema 拒绝 CREATE。VARCHAR、复合主键和普通索引共享此准入根因。修后仍沿既有 SQL/Rocks 写事务发布目录、索引项及行。重复键 SQLSTATE、缺表错误码、隔离变量显示和谓词 EXPLAIN 独立登记，不归到建表根因。新的首差先还原其表定义再归因。[八域盘点、原始双连接输出与缺测条件](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+第二个业务首差为第四张表 resource_tag 的普通复合唯一索引。在参考端与第一批候选分别执行原 DDL 和唯一索引、默认自增、无显式主键的独立形状，可定位到显式事务 CREATE 的同一 schema 准入。第二批复验覆盖语句失败后的剩余行和回滚。官方 pessimistic_transaction/create_table.sql:5 转为匹配，第 6 行 ALTER 私有表报 1235，落在列存生命周期操作的另一处分派边界。变量读取及四个无直接原例的函数已有独立差分。[入口和回放](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+真实 MOI 的第 83 项 workflow_agent_search_index 是默认全文索引在事务内建表的准入差异。第 138 项及第 152 项分别依赖 CHAR 复合键、同事务中新父表的外键绑定。它们可用 226 项原始定义独立重放。固定 MO 的正规配置初始化器已从空库完成，生成 226 表。乐观事务模式的连接间 DDL 并发及显式 DROP 的可见性均为独立 Gap。[逐表复验](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+第四批在 local-dev 完成正规初始化，现役服务启动时调用 existing-install → HandleCreateFrameworkDeps。在同版参考和第四候选的合成库中，该函数尝试添加的九个列已全部存在。固定 MO 的错误均为 1060/HY000，第四候选均为 1235/0A000。MOI 只在识别重复项后复核 information_schema。该差异与官方 ALTER 原件同属事务生命周期分派，真实增列、复合 ALTER 的原子性及回滚仍须单独验收。[固定 MO](../compatibility/results/2026-12-12-moi-bootstrap/ref-framework.tsv) · [第四候选](../compatibility/results/2026-12-12-moi-bootstrap/fourth-framework.tsv)
+
+### MOI 租户与授权依赖
+
+- 租户第 46 张表首次使用事务内联 ngram 索引，已归入私有新表的索引准入。第六候选可初始化 200 张租户表。多词排名、posting 物化、其他分词器和并发恢复另列。[固定 SQL 与业务读回](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+- 产品权限探测独立于租户建表。固定 MO 可切换 moadmin，第六版角色入口对引导管理员返回 1235。后续需区分系统身份和普通已授权身份，验证授权、拒绝、角色切换及实际行列过滤。[两端对照](../compatibility/results/2026-12-12-moi-bootstrap/ref-iam.txt)
+- 现役 profile 的已有 UC 测试账号已完成真实 OIDC 会话及工作区列表读回。隔离候选也已完成正规回调。新合成用户创建工作区后能够从列表读回同一 ID，获取工作区权限判定时返回 503。[认证预检](../compatibility/results/2026-12-12-moi-bootstrap/local-dev-uc-existing.log)
+
+- 工作区权限查询的 503 归入身份与查询两域。产品从 CurrentPrincipalRoles 读取角色绑定和成员事实，再投影角色能力。该 HTTP 码对应多种原因，需用原 DAO、同角色正反例和 4.2.8 独立空库区分。工作流终态、知识库内容和重连后业务读回尚待验。[隔离产品入口](../compatibility/results/2026-12-12-moi-bootstrap/local-dev-sixth-workspace.log)
+- 运维域记录一项进程强杀后的差异。4.2.8 对照完成 226 张系统表及 200 张租户表初始化，立即重启 MOI 时进程租约检查报失，候选同场景 HTTP 200。需核对新会话自身的租约时钟、注册时序和旧实例有效期，再判定符合的行为。[4.2.8](../compatibility/results/2026-12-12-moi-bootstrap/local-dev-428-tenant.log)
+
+- 同样的空库及产品入口下，4.2.8 的角色判定返回 46 项，知识库元数据可创建读回，工作流可发布并请求执行。第六候选在这三个入口都出现 1235/0A000 的未实现表达式诊断。独立角色绑定探针七项双边一致。下一步沿实际失败的查询检查 SQL 绑定与求值。[业务对照和时间窗口](../compatibility/results/2026-12-12-moi-bootstrap/entry-inventory.md)
+
+### 通用正则谓词与产品依赖
+
+第六候选三个业务请求的角色读取经过同一条带正则条件的 JOIN。第七候选已支持固定 MO 的正向和否定谓词，接下来分别核实非法模式诊断、字段元数据和第七候选上的真实授权。租户删除被其他库事务阻塞另归并发准入。第六候选的 Linux 门禁还发现列存对象损坏检测在偏移 184 未报错，需要排查缓存识别同一对象版本的条件。[MOI 问题和依赖](../compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md) · [SQL 差分](../compatibility/results/2026-12-12-moi-bootstrap/seventh-regexp-delta.tsv)
+
+### 按字符串主键定位写入
+
+会话表更新已映射为表、索引、读写、事务域的通用访问路径。第九候选在列存单列 VARCHAR 主键和字符串等值常量条件下使用现有主键读。已核对剩余条件、并发可见、提交、回滚与重开。复合键、转换比较、其他列类型及大并发吞吐分别待验。[版本、样本及 SQL](../compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md)
+
+第九候选在真实 MOI 上读回新工作区 46 项权限、创建及读取知识库元数据。语义模型创建和工作流发布仍独立开放。通用写入性能的下一处依赖是外键反向目录查找。同一张会话表只有一行时，将同库无外键表总数从 1 增至 226，UPDATE 中位数从 0.464 增至 10.802 ms。采样命中锁分类和写入阶段的 `foreign_keys::dependents`。修复应以事务内创建、回滚、并发父子写入、拒绝与级联为门禁。[目录实验](../compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md) · [业务差异](../compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md)

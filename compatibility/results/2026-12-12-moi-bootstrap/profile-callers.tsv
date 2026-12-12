@@ -1,0 +1,3 @@
+candidate	source	caller	caller_samples	dependents	constraint_schema	schema_metadata
+9	sample 2 ms, 3 s, 226 tables	row_lock_sql::classify_in_context	91	88	82	51
+9	same sample, separate stack	write::apply_target_writes	86	84	83	49

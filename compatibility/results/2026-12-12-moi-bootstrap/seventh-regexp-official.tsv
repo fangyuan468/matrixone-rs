@@ -1,0 +1,8 @@
+official_file	exit	matched	different	abnormal	ignored	report
+operator/regexp_operator.test	0	89	0	0	0	rx-seventh-operator-regexp_operator-test
+operator/not_regexp_operator.test	1	85	1	0	0	rx-seventh-operator-not_regexp_operator-test
+expression/in_subquery_regexp_regression.sql	0	14	0	0	0	rx-seventh-expression-in_subquery_regexp_regression-sql
+function/func_regular_like.test	0	60	0	0	0	rx-seventh-function-func_regular_like-test
+function/func_regular_instr.test	0	101	0	0	0	rx-seventh-function-func_regular_instr-test
+function/func_regular_substr.test	0	52	0	0	0	rx-seventh-function-func_regular_substr-test
+function/func_regular_replace.test	1	46	2	0	0	rx-seventh-function-func_regular_replace-test

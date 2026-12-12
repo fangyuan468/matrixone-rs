@@ -1,0 +1,203 @@
+reachable_statement_rule	fixed_mysql_y_line	grammar_path	direct_two_or_three_terminal_prefix	example_in_fixed_suite	evidence_limit
+block_stmt	937	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt			nested or single terminal; manual mapping
+block_type_stmt	953	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt > stmt_list_return > block_type_stmt			nested or single terminal; manual mapping
+stmt	972	stmt			nested or single terminal; manual mapping
+normal_stmt	987	stmt > normal_stmt			nested or single terminal; manual mapping
+backup_stmt	1031	stmt > normal_stmt > backup_stmt			nested or single terminal; manual mapping
+create_cdc_stmt	1073	stmt > normal_stmt > create_stmt > create_cdc_stmt	CREATE CDC	dml/show/cdc.test:6	lexical lead only; inspect AST and execution
+show_cdc_stmt	1107	stmt > normal_stmt > show_stmt > show_cdc_stmt	SHOW CDC	dml/show/cdc.test:12	lexical lead only; inspect AST and execution
+pause_cdc_stmt	1115	stmt > normal_stmt > pause_cdc_stmt	PAUSE CDC		lexical lead only; inspect AST and execution
+drop_cdc_stmt	1123	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_cdc_stmt	DROP CDC	dml/show/cdc.test:13	lexical lead only; inspect AST and execution
+resume_cdc_stmt	1145	stmt > normal_stmt > resume_cdc_stmt	RESUME CDC TASK		lexical lead only; inspect AST and execution
+restart_cdc_stmt	1153	stmt > normal_stmt > restart_cdc_stmt	RESUME CDC TASK		lexical lead only; inspect AST and execution
+create_snapshot_stmt	1161	stmt > normal_stmt > create_stmt > create_snapshot_stmt	CREATE SNAPSHOT	benchmark/tpch/02_LOAD/11_select_count_snapshot.sql:2	lexical lead only; inspect AST and execution
+create_pitr_stmt	1258	stmt > normal_stmt > create_stmt > create_pitr_stmt	CREATE PITR	dml/show/cdc.test:5	lexical lead only; inspect AST and execution
+snapshot_restore_stmt	1350	stmt > normal_stmt > snapshot_restore_stmt	RESTORE ACCOUNT	pessimistic_transaction/snapshot/restore_skip_experimental_index_flag_check.sql:22	lexical lead only; inspect AST and execution
+snapshot_restore_stmt	1350	stmt > normal_stmt > snapshot_restore_stmt	RESTORE CLUSTER	snapshot/cluster/restore_cluster_fk.sql:792	lexical lead only; inspect AST and execution
+snapshot_restore_stmt	1350	stmt > normal_stmt > snapshot_restore_stmt	RESTORE DATABASE	benchmark/tpch/02_LOAD/11_select_count_snapshot.sql:62	lexical lead only; inspect AST and execution
+snapshot_restore_stmt	1350	stmt > normal_stmt > snapshot_restore_stmt	RESTORE TABLE	snapshot/cluster/restore_fk_restore_master_table.sql:161	lexical lead only; inspect AST and execution
+restore_pitr_stmt	1491	stmt > normal_stmt > restore_pitr_stmt	RESTORE ACCOUNT	pessimistic_transaction/snapshot/restore_skip_experimental_index_flag_check.sql:22	lexical lead only; inspect AST and execution
+restore_pitr_stmt	1491	stmt > normal_stmt > restore_pitr_stmt	RESTORE CLUSTER FROM		lexical lead only; inspect AST and execution
+restore_pitr_stmt	1491	stmt > normal_stmt > restore_pitr_stmt	RESTORE DATABASE	benchmark/tpch/02_LOAD/11_select_count_snapshot.sql:62	lexical lead only; inspect AST and execution
+restore_pitr_stmt	1491	stmt > normal_stmt > restore_pitr_stmt	RESTORE FROM PITR		lexical lead only; inspect AST and execution
+kill_stmt	1559	stmt > normal_stmt > kill_stmt			nested or single terminal; manual mapping
+call_stmt	1615	stmt > normal_stmt > call_stmt			nested or single terminal; manual mapping
+leave_stmt	1624	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt > stmt_list_return > block_type_stmt > leave_stmt			nested or single terminal; manual mapping
+iterate_stmt	1632	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt > stmt_list_return > block_type_stmt > iterate_stmt			nested or single terminal; manual mapping
+while_stmt	1640	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt > stmt_list_return > block_type_stmt > while_stmt			nested or single terminal; manual mapping
+repeat_stmt	1658	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt > stmt_list_return > block_type_stmt > repeat_stmt			nested or single terminal; manual mapping
+loop_stmt	1676	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt > stmt_list_return > block_type_stmt > loop_stmt			nested or single terminal; manual mapping
+if_stmt	1692	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt > stmt_list_return > block_type_stmt > if_stmt			nested or single terminal; manual mapping
+case_stmt	1731	stmt > normal_stmt > create_stmt > create_sql_task_stmt > block_stmt > stmt_list_return > block_type_stmt > case_stmt			nested or single terminal; manual mapping
+mo_dump_stmt	1770	stmt > normal_stmt > mo_dump_stmt	MODUMP QUERY_RESULT		lexical lead only; inspect AST and execution
+load_data_stmt	1788	stmt > normal_stmt > load_data_stmt	LOAD DATA	auto_increment/auto_increment_columns.sql:339	lexical lead only; inspect AST and execution
+load_extension_stmt	1802	stmt > normal_stmt > load_extension_stmt			nested or single terminal; manual mapping
+grant_stmt	2194	stmt > normal_stmt > grant_stmt	GRANT PROXY ON		lexical lead only; inspect AST and execution
+revoke_stmt	2245	stmt > normal_stmt > revoke_stmt			nested or single terminal; manual mapping
+set_stmt	2579	stmt > normal_stmt > set_stmt			nested or single terminal; manual mapping
+set_transaction_stmt	2597	stmt > normal_stmt > set_stmt > set_transaction_stmt	SET GLOBAL TRANSACTION	set/set_transaction.sql:3	lexical lead only; inspect AST and execution
+set_transaction_stmt	2597	stmt > normal_stmt > set_stmt > set_transaction_stmt	SET SESSION TRANSACTION	set/set_transaction.sql:4	lexical lead only; inspect AST and execution
+set_transaction_stmt	2597	stmt > normal_stmt > set_stmt > set_transaction_stmt	SET TRANSACTION	set/set_transaction.sql:2	lexical lead only; inspect AST and execution
+set_connection_id_stmt	2620	stmt > normal_stmt > set_stmt > set_connection_id_stmt	SET CONNECTION		lexical lead only; inspect AST and execution
+set_role_stmt	2691	stmt > normal_stmt > set_stmt > set_role_stmt	SET ROLE	function/account_info_func.sql:15	lexical lead only; inspect AST and execution
+set_role_stmt	2691	stmt > normal_stmt > set_stmt > set_role_stmt	SET SECONDARY ROLE	tenant/privilege/owner.sql:43	lexical lead only; inspect AST and execution
+set_default_role_stmt	2714	stmt > normal_stmt > set_stmt > set_default_role_stmt	SET DEFAULT ROLE		lexical lead only; inspect AST and execution
+set_variable_stmt	2758	stmt > normal_stmt > set_stmt > set_variable_stmt			nested or single terminal; manual mapping
+set_password_stmt	2764	stmt > normal_stmt > set_stmt > set_password_stmt	SET PASSWORD	function/func_string_replace.test:155	lexical lead only; inspect AST and execution
+set_password_stmt	2764	stmt > normal_stmt > set_stmt > set_password_stmt	SET PASSWORD FOR		lexical lead only; inspect AST and execution
+transaction_stmt	2964	stmt > transaction_stmt			nested or single terminal; manual mapping
+savepoint_stmt	2972	stmt > transaction_stmt > savepoint_stmt			nested or single terminal; manual mapping
+release_savepoint_stmt	2978	stmt > transaction_stmt > release_savepoint_stmt	RELEASE SAVEPOINT	pessimistic_transaction/savepoint.sql:8	lexical lead only; inspect AST and execution
+rollback_to_savepoint_stmt	2984	stmt > transaction_stmt > rollback_to_savepoint_stmt	ROLLBACK TO	pessimistic_transaction/savepoint.sql:12	lexical lead only; inspect AST and execution
+rollback_stmt	3005	stmt > transaction_stmt > rollback_stmt			nested or single terminal; manual mapping
+commit_stmt	3011	stmt > transaction_stmt > commit_stmt			nested or single terminal; manual mapping
+begin_stmt	3054	stmt > transaction_stmt > begin_stmt	BEGIN WORK		lexical lead only; inspect AST and execution
+begin_stmt	3054	stmt > transaction_stmt > begin_stmt	START TRANSACTION	cte/cte.sql:18	lexical lead only; inspect AST and execution
+begin_stmt	3054	stmt > transaction_stmt > begin_stmt	START TRANSACTION READ		lexical lead only; inspect AST and execution
+begin_stmt	3054	stmt > transaction_stmt > begin_stmt	START TRANSACTION WITH		lexical lead only; inspect AST and execution
+use_stmt	3082	stmt > normal_stmt > use_stmt	USE ROLE		lexical lead only; inspect AST and execution
+use_stmt	3082	stmt > normal_stmt > use_stmt	USE SECONDARY ROLE		lexical lead only; inspect AST and execution
+update_stmt	3149	stmt > normal_stmt > update_stmt			nested or single terminal; manual mapping
+update_no_with_stmt	3157	stmt > normal_stmt > update_stmt > update_no_with_stmt			nested or single terminal; manual mapping
+lock_stmt	3208	stmt > normal_stmt > lock_stmt			nested or single terminal; manual mapping
+lock_table_stmt	3212	stmt > normal_stmt > lock_stmt > lock_table_stmt	LOCK TABLES	ddl/mysql_ddl_2.sql:42	lexical lead only; inspect AST and execution
+unlock_table_stmt	3252	stmt > normal_stmt > lock_stmt > unlock_table_stmt	UNLOCK TABLES	ddl/mysql_ddl_2.sql:44	lexical lead only; inspect AST and execution
+prepareable_stmt	3258	stmt > normal_stmt > prepare_stmt > prepareable_stmt			nested or single terminal; manual mapping
+prepare_stmt	3271	stmt > normal_stmt > prepare_stmt			nested or single terminal; manual mapping
+execute_stmt	3285	stmt > normal_stmt > execute_stmt			nested or single terminal; manual mapping
+deallocate_stmt	3301	stmt > normal_stmt > deallocate_stmt			nested or single terminal; manual mapping
+reset_stmt	3307	stmt > normal_stmt > reset_stmt			nested or single terminal; manual mapping
+explainable_stmt	3313	stmt > normal_stmt > explain_stmt > explainable_stmt			nested or single terminal; manual mapping
+explain_stmt	3324	stmt > normal_stmt > explain_stmt			nested or single terminal; manual mapping
+analyze_stmt	3477	stmt > normal_stmt > analyze_stmt	ANALYZE TABLE		lexical lead only; inspect AST and execution
+upgrade_stmt	3483	stmt > normal_stmt > upgrade_stmt	UPGRADE ACCOUNT		lexical lead only; inspect AST and execution
+alter_stmt	3522	stmt > normal_stmt > alter_stmt			nested or single terminal; manual mapping
+alter_sequence_stmt	3537	stmt > normal_stmt > alter_stmt > alter_sequence_stmt	ALTER SEQUENCE	sequence/alter_sequence.sql:3	lexical lead only; inspect AST and execution
+alter_view_stmt	3560	stmt > normal_stmt > alter_stmt > alter_view_stmt	ALTER VIEW	ddl/lowercase.test:247	lexical lead only; inspect AST and execution
+alter_table_stmt	3570	stmt > normal_stmt > alter_stmt > alter_table_stmt	ALTER TABLE	array/array_index.sql:36	lexical lead only; inspect AST and execution
+rename_stmt	3586	stmt > normal_stmt > alter_stmt > rename_stmt	RENAME TABLE	ddl/alter_table_rename_new_synax.sql:13	lexical lead only; inspect AST and execution
+alter_pitr_stmt	3652	stmt > normal_stmt > alter_stmt > alter_pitr_stmt	ALTER PITR	pitr/pitr.sql:11	lexical lead only; inspect AST and execution
+alter_sql_task_stmt	3662	stmt > normal_stmt > alter_stmt > alter_sql_task_stmt	ALTER TASK	task/sql_task.sql:50	lexical lead only; inspect AST and execution
+alter_role_stmt	3711	stmt > normal_stmt > alter_stmt > alter_role_stmt	ALTER ROLE	tenant/privilege/role.test:33	lexical lead only; inspect AST and execution
+alter_role_stmt	3711	stmt > normal_stmt > alter_stmt > alter_role_stmt	ALTER ROLE IF		lexical lead only; inspect AST and execution
+alter_account_stmt	4165	stmt > normal_stmt > alter_stmt > alter_account_stmt	ALTER ACCOUNT	ddl/lowercase.test:194	lexical lead only; inspect AST and execution
+alter_database_config_stmt	4183	stmt > normal_stmt > alter_stmt > alter_database_config_stmt	ALTER ACCOUNT CONFIG		lexical lead only; inspect AST and execution
+alter_database_config_stmt	4183	stmt > normal_stmt > alter_stmt > alter_database_config_stmt	ALTER DATABASE	database/config_1.sql:13	lexical lead only; inspect AST and execution
+alter_user_stmt	4258	stmt > normal_stmt > alter_stmt > alter_user_stmt	ALTER USER	git4data/clone/clone_sys_db_table_to_new_db_table.sql:116	lexical lead only; inspect AST and execution
+show_stmt	4429	stmt > normal_stmt > show_stmt			nested or single terminal; manual mapping
+show_sql_tasks_stmt	4474	stmt > normal_stmt > show_stmt > show_sql_tasks_stmt	SHOW TASKS	task/sql_task.sql:202	lexical lead only; inspect AST and execution
+show_sql_task_runs_stmt	4480	stmt > normal_stmt > show_stmt > show_sql_task_runs_stmt	SHOW TASK RUNS	task/sql_task.sql:60	lexical lead only; inspect AST and execution
+show_logservice_replicas_stmt	4513	stmt > normal_stmt > show_stmt > show_logservice_replicas_stmt	SHOW LOGSERVICE REPLICAS		lexical lead only; inspect AST and execution
+show_logservice_stores_stmt	4519	stmt > normal_stmt > show_stmt > show_logservice_stores_stmt	SHOW LOGSERVICE STORES		lexical lead only; inspect AST and execution
+show_logservice_settings_stmt	4525	stmt > normal_stmt > show_stmt > show_logservice_settings_stmt	SHOW LOGSERVICE SETTINGS		lexical lead only; inspect AST and execution
+show_rules_on_role_stmt	4531	stmt > normal_stmt > show_stmt > show_rules_on_role_stmt	SHOW RULES ON	zz_accesscontrol/role_rule.sql:30	lexical lead only; inspect AST and execution
+show_collation_stmt	4539	stmt > normal_stmt > show_stmt > show_collation_stmt	SHOW COLLATION	charset_collation/charset_collation_basic.sql:16	lexical lead only; inspect AST and execution
+show_stages_stmt	4548	stmt > normal_stmt > show_stmt > show_stages_stmt	SHOW STAGES	snapshot/restore_dropped_account.sql:249	lexical lead only; inspect AST and execution
+show_snapshots_stmt	4556	stmt > normal_stmt > show_stmt > show_snapshots_stmt	SHOW SNAPSHOTS	snapshot/cluster/resore_account_using_cluster_sp.sql:133	lexical lead only; inspect AST and execution
+show_pitr_stmt	4564	stmt > normal_stmt > show_stmt > show_pitr_stmt	SHOW PITR	pitr/pitr.sql:8	lexical lead only; inspect AST and execution
+show_recovery_window_stmt	4572	stmt > normal_stmt > show_stmt > show_recovery_window_stmt	SHOW RECOVERY_WINDOW FOR	snapshot/show_recovery_window.sql:28	lexical lead only; inspect AST and execution
+show_grants_stmt	4602	stmt > normal_stmt > show_stmt > show_grants_stmt	SHOW GRANTS	dml/show/show.test:57	lexical lead only; inspect AST and execution
+show_grants_stmt	4602	stmt > normal_stmt > show_stmt > show_grants_stmt	SHOW GRANTS FOR	dml/show/show.test:58	lexical lead only; inspect AST and execution
+show_table_status_stmt	4631	stmt > normal_stmt > show_stmt > show_table_status_stmt	SHOW TABLE STATUS	disttae/mo_table_stats/mo_table_stats3.sql:4	lexical lead only; inspect AST and execution
+show_function_status_stmt	4645	stmt > normal_stmt > show_stmt > show_function_status_stmt	SHOW FUNCTION STATUS		lexical lead only; inspect AST and execution
+show_procedure_status_stmt	4655	stmt > normal_stmt > show_stmt > show_procedure_status_stmt	SHOW PROCEDURE STATUS	statement_query_type/statement_query_type_1.sql:32	lexical lead only; inspect AST and execution
+show_roles_stmt	4665	stmt > normal_stmt > show_stmt > show_roles_stmt	SHOW ROLES		lexical lead only; inspect AST and execution
+show_node_list_stmt	4673	stmt > normal_stmt > show_stmt > show_node_list_stmt	SHOW NODE LIST	dml/show/show.test:142	lexical lead only; inspect AST and execution
+show_locks_stmt	4679	stmt > normal_stmt > show_stmt > show_locks_stmt	SHOW LOCKS	dml/show/show.test:143	lexical lead only; inspect AST and execution
+show_table_num_stmt	4685	stmt > normal_stmt > show_stmt > show_table_num_stmt	SHOW TABLE_NUMBER	dml/show/database_statistics.sql:4	lexical lead only; inspect AST and execution
+show_column_num_stmt	4691	stmt > normal_stmt > show_stmt > show_column_num_stmt	SHOW COLUMN_NUMBER	dml/show/database_statistics.sql:15	lexical lead only; inspect AST and execution
+show_table_values_stmt	4697	stmt > normal_stmt > show_stmt > show_table_values_stmt	SHOW TABLE_VALUES	dml/show/database_statistics.sql:111	lexical lead only; inspect AST and execution
+show_table_size_stmt	4703	stmt > normal_stmt > show_stmt > show_table_size_stmt	SHOW TABLE_SIZE		lexical lead only; inspect AST and execution
+show_target_filter_stmt	4709	stmt > normal_stmt > show_stmt > show_target_filter_stmt			nested or single terminal; manual mapping
+show_index_stmt	4752	stmt > normal_stmt > show_stmt > show_index_stmt			nested or single terminal; manual mapping
+show_variables_stmt	4772	stmt > normal_stmt > show_stmt > show_variables_stmt			nested or single terminal; manual mapping
+show_status_stmt	4782	stmt > normal_stmt > show_stmt > show_status_stmt			nested or single terminal; manual mapping
+show_warnings_stmt	4805	stmt > normal_stmt > show_stmt > show_warnings_stmt	SHOW WARNINGS		lexical lead only; inspect AST and execution
+show_errors_stmt	4811	stmt > normal_stmt > show_stmt > show_errors_stmt	SHOW ERRORS		lexical lead only; inspect AST and execution
+show_process_stmt	4817	stmt > normal_stmt > show_stmt > show_process_stmt			nested or single terminal; manual mapping
+show_sequences_stmt	4823	stmt > normal_stmt > show_stmt > show_sequences_stmt	SHOW SEQUENCES	ddl/drop_table_multiple.sql:44	lexical lead only; inspect AST and execution
+show_tables_stmt	4832	stmt > normal_stmt > show_stmt > show_tables_stmt	SHOW OPEN		lexical lead only; inspect AST and execution
+show_databases_stmt	4855	stmt > normal_stmt > show_stmt > show_databases_stmt	SHOW DATABASES	database/create_database.test:32	lexical lead only; inspect AST and execution
+show_databases_stmt	4855	stmt > normal_stmt > show_stmt > show_databases_stmt	SHOW SCHEMAS	database/create_database.test:45	lexical lead only; inspect AST and execution
+show_columns_stmt	4869	stmt > normal_stmt > show_stmt > show_columns_stmt	SHOW EXTENDED		lexical lead only; inspect AST and execution
+show_accounts_stmt	4895	stmt > normal_stmt > show_stmt > show_accounts_stmt	SHOW ACCOUNTS	save_query_result/save_query_result.sql:165	lexical lead only; inspect AST and execution
+show_publications_stmt	4901	stmt > normal_stmt > show_stmt > show_publications_stmt	SHOW PUBLICATIONS	ddl/alter_publish_subscribe_table.sql:24	lexical lead only; inspect AST and execution
+show_publication_coverage_stmt	4907	stmt > normal_stmt > show_stmt > show_publication_coverage_stmt	SHOW PUBLICATION COVERAGE		lexical lead only; inspect AST and execution
+show_upgrade_stmt	4913	stmt > normal_stmt > show_stmt > show_upgrade_stmt	SHOW UPGRADE		lexical lead only; inspect AST and execution
+show_subscriptions_stmt	4919	stmt > normal_stmt > show_stmt > show_subscriptions_stmt	SHOW SUBSCRIPTIONS	ddl/alter_publish_subscribe_table.sql:64	lexical lead only; inspect AST and execution
+show_subscriptions_stmt	4919	stmt > normal_stmt > show_stmt > show_subscriptions_stmt	SHOW SUBSCRIPTIONS ALL	git4data/clone/clone_db_table_to_new_db_table.sql:212	lexical lead only; inspect AST and execution
+show_ccpr_subscriptions_stmt	4929	stmt > normal_stmt > show_stmt > show_ccpr_subscriptions_stmt	SHOW CCPR SUBSCRIPTION		lexical lead only; inspect AST and execution
+show_ccpr_subscriptions_stmt	4929	stmt > normal_stmt > show_stmt > show_ccpr_subscriptions_stmt	SHOW CCPR SUBSCRIPTIONS		lexical lead only; inspect AST and execution
+show_create_stmt	4984	stmt > normal_stmt > show_stmt > show_create_stmt	SHOW CREATE DATABASE	charset_collation/charset_collation_basic.sql:31	lexical lead only; inspect AST and execution
+show_create_stmt	4984	stmt > normal_stmt > show_stmt > show_create_stmt	SHOW CREATE PUBLICATION	publication_subscription/publish_subscribe.sql:343	lexical lead only; inspect AST and execution
+show_create_stmt	4984	stmt > normal_stmt > show_stmt > show_create_stmt	SHOW CREATE TABLE	array/array_index.sql:32	lexical lead only; inspect AST and execution
+show_servers_stmt	5013	stmt > normal_stmt > show_stmt > show_servers_stmt	SHOW BACKEND SERVERS		lexical lead only; inspect AST and execution
+truncate_table_stmt	5055	stmt > normal_stmt > truncate_table_stmt	TRUNCATE TABLE	array/array_index.sql:232	lexical lead only; inspect AST and execution
+drop_stmt	5065	stmt > normal_stmt > drop_stmt			nested or single terminal; manual mapping
+drop_ddl_stmt	5068	stmt > normal_stmt > drop_stmt > drop_ddl_stmt			nested or single terminal; manual mapping
+drop_sql_task_stmt	5089	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_sql_task_stmt	DROP TASK	task/sql_task.sql:5	lexical lead only; inspect AST and execution
+drop_sequence_stmt	5098	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_sequence_stmt	DROP SEQUENCE	ddl/drop_table_multiple.sql:45	lexical lead only; inspect AST and execution
+drop_account_stmt	5106	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_account_stmt	DROP ACCOUNT	database/config_1.sql:18	lexical lead only; inspect AST and execution
+drop_user_stmt	5114	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_user_stmt	DROP USER	database/config_1.sql:21	lexical lead only; inspect AST and execution
+drop_role_stmt	5145	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_role_stmt	DROP ROLE	database/config_1.sql:20	lexical lead only; inspect AST and execution
+drop_index_stmt	5153	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_index_stmt	DROP INDEX	array/array_index.sql:117	lexical lead only; inspect AST and execution
+drop_table_stmt	5162	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_table_stmt	DROP SOURCE		lexical lead only; inspect AST and execution
+drop_table_stmt	5162	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_table_stmt	DROP TABLE	analyze/explain_phyplan.sql:5	lexical lead only; inspect AST and execution
+drop_connector_stmt	5176	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_connector_stmt	DROP CONNECTOR		lexical lead only; inspect AST and execution
+drop_view_stmt	5184	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_view_stmt	DROP VIEW	ddl/alter_table_change_column.sql:1037	lexical lead only; inspect AST and execution
+drop_database_stmt	5192	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_database_stmt	DROP DATABASE	analyze/explain_phyplan.sql:1	lexical lead only; inspect AST and execution
+drop_database_stmt	5192	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_database_stmt	DROP SCHEMA		lexical lead only; inspect AST and execution
+drop_prepare_stmt	5206	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_prepare_stmt	DROP PREPARE	ddl/create_index.sql:146	lexical lead only; inspect AST and execution
+drop_function_stmt	5212	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_function_stmt	DROP FUNCTION	snapshot/cluster/restore_cluster_table.sql:371	lexical lead only; inspect AST and execution
+drop_procedure_stmt	5220	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_procedure_stmt	DROP PROCEDURE	procedure/procedure.sql:24	lexical lead only; inspect AST and execution
+drop_procedure_stmt	5220	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_procedure_stmt	DROP PROCEDURE IF	procedure/procedure.sql:21	lexical lead only; inspect AST and execution
+delete_stmt	5234	stmt > normal_stmt > delete_stmt			nested or single terminal; manual mapping
+delete_without_using_stmt	5248	stmt > normal_stmt > delete_stmt > delete_without_using_stmt			nested or single terminal; manual mapping
+delete_with_using_stmt	5275	stmt > normal_stmt > delete_stmt > delete_with_using_stmt			nested or single terminal; manual mapping
+replace_stmt	5334	stmt > normal_stmt > replace_stmt			nested or single terminal; manual mapping
+insert_stmt	5398	stmt > normal_stmt > insert_stmt			nested or single terminal; manual mapping
+insert_no_with_stmt	5406	stmt > normal_stmt > insert_stmt > insert_no_with_stmt	INSERT IGNORE	dml/insert/insert_ignore.sql:4	lexical lead only; inspect AST and execution
+select_stmt	5793	stmt > normal_stmt > select_stmt			nested or single terminal; manual mapping
+values_stmt	6638	stmt > normal_stmt > values_stmt			nested or single terminal; manual mapping
+create_stmt	6943	stmt > normal_stmt > create_stmt			nested or single terminal; manual mapping
+create_ddl_stmt	6955	stmt > normal_stmt > create_stmt > create_ddl_stmt			nested or single terminal; manual mapping
+create_sql_task_stmt	6970	stmt > normal_stmt > create_stmt > create_sql_task_stmt	CREATE TASK	task/sql_task.sql:42	lexical lead only; inspect AST and execution
+create_extension_stmt	7049	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_extension_stmt	CREATE EXTENSION		lexical lead only; inspect AST and execution
+create_procedure_stmt	7074	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_procedure_stmt			nested or single terminal; manual mapping
+create_function_stmt	7149	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_function_stmt			nested or single terminal; manual mapping
+create_view_stmt	7265	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_view_stmt			nested or single terminal; manual mapping
+create_account_stmt	7297	stmt > normal_stmt > create_stmt > create_account_stmt	CREATE ACCOUNT	database/config_1.sql:2	lexical lead only; inspect AST and execution
+create_account_stmt	7297	stmt > normal_stmt > create_stmt > create_account_stmt	CREATE ACCOUNT FROM		lexical lead only; inspect AST and execution
+create_user_stmt	7505	stmt > normal_stmt > create_stmt > create_user_stmt	CREATE USER	database/config_1.sql:6	lexical lead only; inspect AST and execution
+create_publication_stmt	7522	stmt > normal_stmt > create_stmt > create_publication_stmt	CREATE PUBLICATION	ddl/alter_publish_subscribe_table.sql:22	lexical lead only; inspect AST and execution
+create_stage_stmt	7587	stmt > normal_stmt > create_stmt > create_stage_stmt	CREATE STAGE	dtype/datalink.sql:76	lexical lead only; inspect AST and execution
+alter_stage_stmt	7721	stmt > normal_stmt > alter_stmt > alter_stage_stmt	ALTER STAGE	snapshot/cluster_level_snapshot_restore_system_table_to_nonsys.sql:238	lexical lead only; inspect AST and execution
+alter_publication_stmt	7733	stmt > normal_stmt > alter_stmt > alter_publication_stmt	ALTER PUBLICATION	publication_subscription/pub_sub.sql:24	lexical lead only; inspect AST and execution
+drop_publication_stmt	7792	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_publication_stmt	DROP PUBLICATION	ddl/alter_publish_subscribe_table.sql:41	lexical lead only; inspect AST and execution
+drop_ccpr_subscription_stmt	7800	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_ccpr_subscription_stmt	DROP CCPR SUBSCRIPTION		lexical lead only; inspect AST and execution
+resume_ccpr_subscription_stmt	7808	stmt > normal_stmt > resume_ccpr_subscription_stmt	RESUME CCPR SUBSCRIPTION		lexical lead only; inspect AST and execution
+pause_ccpr_subscription_stmt	7815	stmt > normal_stmt > pause_ccpr_subscription_stmt	PAUSE CCPR SUBSCRIPTION		lexical lead only; inspect AST and execution
+drop_stage_stmt	7822	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_stage_stmt	DROP STAGE	dtype/datalink.sql:75	lexical lead only; inspect AST and execution
+remove_stage_files_stmt	7830	stmt > normal_stmt > remove_stage_files_stmt	REMOVE FILES FROM	stage/remove_stage_files.sql:10	lexical lead only; inspect AST and execution
+drop_snapshot_stmt	7838	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_snapshot_stmt	DROP SNAPSHOT	benchmark/tpch/02_LOAD/11_select_count_snapshot.sql:165	lexical lead only; inspect AST and execution
+drop_pitr_stmt	7854	stmt > normal_stmt > drop_stmt > drop_ddl_stmt > drop_pitr_stmt	DROP PITR	dml/show/cdc.test:14	lexical lead only; inspect AST and execution
+create_role_stmt	8101	stmt > normal_stmt > create_stmt > create_role_stmt	CREATE ROLE	database/config_1.sql:4	lexical lead only; inspect AST and execution
+create_index_stmt	8182	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_index_stmt			nested or single terminal; manual mapping
+create_database_stmt	8547	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_database_stmt			nested or single terminal; manual mapping
+create_connector_stmt	8675	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_connector_stmt	CREATE CONNECTOR FOR		lexical lead only; inspect AST and execution
+show_connectors_stmt	8686	stmt > normal_stmt > show_stmt > show_connectors_stmt	SHOW CONNECTORS		lexical lead only; inspect AST and execution
+pause_daemon_task_stmt	8692	stmt > normal_stmt > create_stmt > create_ddl_stmt > pause_daemon_task_stmt	PAUSE DAEMON TASK		lexical lead only; inspect AST and execution
+cancel_daemon_task_stmt	8710	stmt > normal_stmt > create_stmt > create_ddl_stmt > cancel_daemon_task_stmt	CANCEL DAEMON TASK		lexical lead only; inspect AST and execution
+resume_daemon_task_stmt	8728	stmt > normal_stmt > create_stmt > create_ddl_stmt > resume_daemon_task_stmt	RESUME DAEMON TASK		lexical lead only; inspect AST and execution
+create_source_stmt	8746	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_source_stmt			nested or single terminal; manual mapping
+branch_stmt	8772	stmt > normal_stmt > branch_stmt	DATA BRANCH CREATE	feature_limit/feature_limit_branch_quota.sql:52	lexical lead only; inspect AST and execution
+branch_stmt	8772	stmt > normal_stmt > branch_stmt	DATA BRANCH DELETE	feature_limit/feature_limit_branch_quota.sql:56	lexical lead only; inspect AST and execution
+branch_stmt	8772	stmt > normal_stmt > branch_stmt	DATA BRANCH DIFF	git4data/branch/diff/diff_1.sql:14	lexical lead only; inspect AST and execution
+branch_stmt	8772	stmt > normal_stmt > branch_stmt	DATA BRANCH MERGE	git4data/branch/diff/diff_9.sql:90	lexical lead only; inspect AST and execution
+branch_stmt	8772	stmt > normal_stmt > branch_stmt	DATA BRANCH PICK	git4data/branch/pick/pick_1.sql:20	lexical lead only; inspect AST and execution
+create_table_stmt	8970	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_table_stmt	CREATE CLUSTER TABLE	git4data/clone/clone_sys_db_table_to_new_db_table.sql:77	lexical lead only; inspect AST and execution
+create_table_stmt	8970	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_table_stmt	CREATE DYNAMIC TABLE	ddl/create_table_as_select.sql:1362	lexical lead only; inspect AST and execution
+create_table_stmt	8970	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_table_stmt	CREATE EXTERNAL TABLE	ddl/alter_table_add_drop_primary_key.sql:181	lexical lead only; inspect AST and execution
+create_sequence_stmt	9215	stmt > normal_stmt > create_stmt > create_ddl_stmt > create_sequence_stmt	CREATE SEQUENCE	ddl/drop_table_multiple.sql:41	lexical lead only; inspect AST and execution
+do_stmt	13533	stmt > normal_stmt > do_stmt			nested or single terminal; manual mapping
+declare_stmt	13541	stmt > declare_stmt			nested or single terminal; manual mapping

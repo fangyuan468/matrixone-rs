@@ -1,0 +1,8 @@
+domain	condition	fixed_mo	seventh_candidate	status	fixed_source	owner	comparison	next
+类型与表达式	文本与 RLIKE 别名，ASCII 区分大小写、中文、空模式	0/1；中文与空模式命中	同值	Implemented	pkg/sql/plan/function/list_builtIn.go:2350,func_builtin_regexp.go:285	bind/expr/regexp	seventh-regexp.sql,ref-regexp.log,seventh-regexp.log,seventh-regexp-official.tsv	补任意排序规则及非文本输入
+类型与表达式	NOT REGEXP 与 NOT RLIKE 返回反向布尔值，空操作数优先	空操作数得到 NULL，坏模式不先触发报错	同值	Implemented	pkg/sql/plan/function/list_builtIn.go:2277,func_builtin_regexp.go:295	bind/expr/regexp	seventh-regexp.sql,ref-regexp.log,seventh-regexp.log	各类型预处理元数据
+类型与表达式	REG_MATCH 与 NOT_REG_MATCH 命名入口	abc 与 bc 返回 1、0	同值	Implemented	pkg/sql/plan/function/list_builtIn.go	string_functions/regexp	seventh-regexp.sql,ref-regexp.log,seventh-regexp.log	命名入口参数错误与编码
+查询与优化	CASE 内用正则校验角色键后 CAST，合法数字与前导零	12 转 12，01 转 NULL	同值；Linux 测试另验 LEFT JOIN 超界键保留未匹配行	Implemented	pkg/sql/plan/function/func_builtin_regexp.go:285	bind/expr/regexp	seventh-regexp.sql,ref-regexp.log,seventh-regexp.log,seventh-kernel-regexp.txt	真实回放全部角色查询
+类型与表达式	非空值匹配未闭合字符类	1105/HY000	1235/0A000	Gap	pkg/sql/plan/function/func_builtin_regexp.go	regexp	seventh-regexp.sql,ref-regexp.log,seventh-regexp.log	解析异常各类的错误码、状态与文本
+类型与表达式	否定运算符文件第 32 行结果字段	官方预期为 Tweet[12,0,0]；固定服务返回 Tweeet、TINY、长度 1、值 0	与固定服务同名、同 TINY 类型、同长度、同值；官方比较仍报告一处差异	Gap	operator/not_regexp_operator.test:32	结果字段与官方预期	seventh-regexp-delta.tsv,fixed-row32.log,candidate-row32.log	保留固定预期并单列官方套件差异
+管理、生态和集群	用第七候选从工作区权限判定走到知识条目和工作流终态	4.2.8 产品可完成；固定源码产品组合未核实	尚无第七候选产品复验	Unverified	产品 GetIAMDefaultPrincipalRole	产品权限及 DSL 求值	moi-business-status.md	同一版本和相同业务入口复验

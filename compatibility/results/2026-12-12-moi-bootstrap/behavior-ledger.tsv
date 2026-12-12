@@ -1,0 +1,38 @@
+domain	status	condition	fixed_mo	fourth_candidate	fixed_source	owner	evidence	next_verification
+表、索引、读写、事务	Implemented	事务内创建 INT PRIMARY KEY、无二级索引	建表成功	建表成功	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	事务内创建 VARCHAR(64) 单主键	建表成功	建表成功	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	事务内创建 INT 主键且有普通二级索引	建表成功	建表成功	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	同事务按首表复合二级索引两列查询私有写入	返回 e	返回 e	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	事务内 SHOW INDEX 查看新表	主键及两列普通索引共三行	主键及两列普通索引共三行	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	第二连接在建表事务回滚前后读 SHOW TABLES LIKE	前后均无表	前后均无表	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	提交建表和数据后第二连接查询	表和 e 可见	表和 e 可见	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	事务内重复 CREATE IF NOT EXISTS 已有原始 moi_version	成功	成功	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	私有表多值 INSERT 第二行冲突复合唯一索引	整条失败，仅保留前一语句成功记录	整条失败，仅保留前一语句成功记录	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth-keys.log	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	无显式主键的私有表写入相同值两次	查询计数为 2	查询计数为 2	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth-keys.log	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	事务内默认自增主键第一次隐去主键插入	生成 1	生成 1	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth-keys.log	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	CHAR(4) 键写入 ab、带尾空格的 ab 及 AB	HEX(h) 和长度区分三行	HEX(h) 和长度区分三行	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth-char-fk.log	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	同一事务先建父表再建同库外键、插入合法父子行	同事务能读父子记录	同事务能读父子记录	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth-char-fk.log	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Implemented	私有父子表插入孤儿及删除被引用父行	两次皆失败；各剩一行	两次皆失败；各剩一行	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth-char-fk.log	完整门禁；其他类型、身份或动作须另验
+表、索引、读写、事务	Gap	第二连接直接查询尚未提交的新表	1064/HY000	1146/42S02	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	诊断或事务模式单独验收
+表、索引、读写、事务	Gap	重复主键插入	1062/HY000	1062/23000	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth.tsv	诊断或事务模式单独验收
+表、索引、读写、事务	Gap	有 FK 的表插入不存在的父键	20101/HY000	1452/23000	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth-char-fk.log	诊断或事务模式单独验收
+表、索引、读写、事务	Gap	父键仍有子行时删除	20101/HY000	1451/23000	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	fourth-char-fk.log	诊断或事务模式单独验收
+表、索引、读写、事务	Gap	乐观模式：未提交 CREATE，另一连接建同名表	第二连接可完成	候选无乐观模式；等待回滚	pkg/sql/plan/build_ddl.go:729 → pkg/sql/compile/ddl.go:1198 → pkg/vm/engine/disttae/txn.go:2373	engine.rs / write.rs / storage/column_engine/catalog.rs	ref-optimistic-writers.log; second-writers.log	诊断或事务模式单独验收
+类型与表达式	Gap	合成 root 执行 SYSTEM_USER()	root@localhost	1235/0A000	pkg/sql/plan/function/function_id.go:969	Rust 表达式分派 / Go 会话身份	ref-names.log; fourth-names.log	补同版原例、字段元数据和会话变化
+类型与表达式	Gap	合成 root 执行 SESSION_USER()	root@localhost	1235/0A000	pkg/sql/plan/function/function_id.go:970	Rust 表达式分派 / Go 会话身份	ref-names.log; fourth-names.log	补同版原例、字段元数据和会话变化
+类型与表达式	Gap	合成 root 执行 FOUND_ROWS()	0	1235/0A000	pkg/sql/plan/function/function_id.go:984	Rust 表达式分派 / Go 会话身份	ref-names.log; fourth-names.log	补同版原例、字段元数据和会话变化
+类型与表达式	Gap	合成 root 执行 ICU_VERSION()	空字符串	1235/0A000	pkg/sql/plan/function/function_id.go:986	Rust 表达式分派 / Go 会话身份	ref-names.log; fourth-names.log	补同版原例、字段元数据和会话变化
+类型与表达式	Gap	合成 root 执行 CHARSET(NULL)	utf8mb4	1235/0A000	pkg/sql/plan/function/function_id.go:973	Rust 表达式分派 / Go 会话身份	ref-names.log; fourth-names.log	补同版原例、字段元数据和会话变化
+身份、授权和系统目录	Implemented	系统管理员 CURRENT_ROLE()	moadmin	moadmin	pkg/sql/plan/function/function_id.go:979	Go 角色会话 / Rust 表达式	ref-domain.log; fourth-domain.log	限定当前输入；身份、资源、恢复边界另验
+类型与表达式	Implemented	JSON_EXTRACT 对象的数字成员	2	2	pkg/sql/plan/function/function_id.go:996	Rust JSON 表达式	ref-domain.log; fourth-domain.log	限定当前输入；身份、资源、恢复边界另验
+查询与优化	Implemented	3 = ANY 对空表的投影	0	0	pkg/sql/plan/flatten_subquery.go:74	Rust 子查询执行	ref-domain.log; fourth-domain.log	限定当前输入；身份、资源、恢复边界另验
+查询与优化	Implemented	3 = ANY 对单 NULL 行的投影	NULL	NULL	pkg/sql/plan/flatten_subquery.go:74	Rust 子查询执行	ref-domain.log; fourth-domain.log	限定当前输入；身份、资源、恢复边界另验
+向量、全文与融合	Implemented	两 2 维 VECF32 的 L2 距离	5	5	pkg/sql/plan/function/function_id.go:1255	Rust 向量表达式	ref-domain.log; fourth-domain.log	限定当前输入；身份、资源、恢复边界另验
+外部数据、扩展与历史	Implemented	数据库快照后再插入，历史计数	1	1	pkg/frontend/snapshot.go:180	Rust 快照目录	ref-domain.log; fourth-domain.log	限定当前输入；身份、资源、恢复边界另验
+管理、生态和集群	Implemented	管理员 mo_ctl 按名 flush 已提交表	Flush / OK	Flush / OK	pkg/sql/plan/function/ctl/cmd_flush.go:48	Rust 列存维护	ref-domain.log; fourth-domain.log	限定当前输入；身份、资源、恢复边界另验
+向量、全文与融合	Implemented	事务内默认 FULLTEXT，更新后 MATCH quartz	a → a,b；回滚无表	同参考	pkg/sql/colexec/table_function/fulltext_tokenize.go	Rust fulltext / write.rs	ref-ft-dml.log; fourth-ft.log	扫描与 posting 访问路径、排名另验
+连接与会话	Gap	请求 RC 后读取 @@transaction_isolation	REPEATABLE-READ	READ-COMMITTED	pkg/frontend/variables.go	Go 会话 / Rust 隔离设置	ref.tsv; fourth.tsv	变量读回与实际隔离分开验收
+连接与会话	Unverified	COM_SET_OPTION 不同协商位与错误包	待按对应配置实测	待测	pkg/frontend/mysql_cmd_executor.go	Go 网关	entry-inventory.md	当前候选跑 C 驱动组合
+身份、授权和系统目录	Unverified	普通租户预处理后撤权再执行	待按对应配置实测	待测	pkg/frontend/authenticate.go	Go 认证授权	entry-inventory.md	原生预处理双身份
+外部数据、扩展与历史	Unverified	对象存储中断恢复外部数据读取	待按对应配置实测	待测	pkg/fileservice	Rust 外部数据	entry-inventory.md	固定对象存储版本及错误注入
+管理、生态和集群	Unverified	多节点旧主失效后的提交归属	待按对应配置实测	待测	pkg/tnservice	Rust 集群	entry-inventory.md	配置独立的多节点故障实验

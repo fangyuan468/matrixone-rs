@@ -1,0 +1,89 @@
+run=perf-ref428
+seed_runner_elapsed_ms=2593
+database_cpu_quota=3000000000 database_memory_bytes=3221225472
+application_cpu_quota=2000000000 application_memory_bytes=1073741824
+sample=create_workspace successful_n=1 wall_ms=2280.461
+private_session_error=AssertionError
+CLEANUP_OK stage=bootstrap status=1 live_moi_health=200
+run=perf-sixth
+seed_runner_elapsed_ms=5311
+database_cpu_quota=3000000000 database_memory_bytes=3221225472
+application_cpu_quota=2000000000 application_memory_bytes=1073741824
+sample=create_workspace successful_n=1 wall_ms=3457.273
+sample=auth_me successful_n=20 p50_ms=41.270 p95_ms=51.248 min_ms=38.490 max_ms=62.655
+sample=list_one_workspace successful_n=20 p50_ms=14.082 p95_ms=14.929 min_ms=12.920 max_ms=15.250
+sample=list_current_roles successful_n=20 p50_ms=15.140 p95_ms=16.107 min_ms=13.358 max_ms=17.280
+identical_product_readback=true
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200
+run=reads-sixth
+seed_runner_elapsed_ms=5332
+database_cpu_quota=3000000000 database_memory_bytes=3221225472
+application_cpu_quota=2000000000 application_memory_bytes=1073741824
+sample=create_workspace successful_n=1 wall_ms=3435.450
+matched_endpoint_list_cardinality=1
+matched_endpoint_list_cardinality=1
+sample=auth_me successful_n=20 p50_ms=41.105 p95_ms=44.768 min_ms=38.314 max_ms=55.366
+sample=list_named_workspace successful_n=20 p50_ms=14.364 p95_ms=17.002 min_ms=13.362 max_ms=17.939
+sample=list_current_roles successful_n=20 p50_ms=14.923 p95_ms=16.894 min_ms=13.261 max_ms=18.033
+identical_product_readback=true
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200
+run=reads-ref428
+seed_runner_elapsed_ms=2730
+database_cpu_quota=3000000000 database_memory_bytes=3221225472
+application_cpu_quota=2000000000 application_memory_bytes=1073741824
+sample=create_workspace successful_n=1 wall_ms=2216.046
+matched_endpoint_list_cardinality=1
+matched_endpoint_list_cardinality=1
+sample=auth_me successful_n=20 p50_ms=10.041 p95_ms=11.418 min_ms=8.447 max_ms=12.131
+sample=list_named_workspace successful_n=20 p50_ms=11.059 p95_ms=12.112 min_ms=9.641 max_ms=12.252
+sample=list_current_roles successful_n=20 p50_ms=9.716 p95_ms=10.427 min_ms=8.618 max_ms=10.801
+identical_product_readback=true
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200
+run=reads-ninth
+seed_runner_elapsed_ms=5427
+database_cpu_quota=3000000000 database_memory_bytes=3221225472
+application_cpu_quota=2000000000 application_memory_bytes=1073741824
+sample=create_workspace successful_n=1 wall_ms=3506.598
+matched_endpoint_list_cardinality=1
+matched_endpoint_list_cardinality=1
+sample=auth_me successful_n=20 p50_ms=40.684 p95_ms=80.934 min_ms=38.968 max_ms=6112.616
+sample=list_named_workspace successful_n=20 p50_ms=14.906 p95_ms=15.516 min_ms=13.371 max_ms=15.571
+sample=list_current_roles successful_n=20 p50_ms=15.637 p95_ms=16.779 min_ms=14.549 max_ms=16.839
+identical_product_readback=true
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200
+run=pair-ninth
+seed_runner_elapsed_ms=5313
+database_cpu_quota=3000000000 database_memory_bytes=3221225472
+application_cpu_quota=2000000000 application_memory_bytes=1073741824
+sample=create_workspace successful_n=1 wall_ms=3492.967
+matched_endpoint_list_cardinality=1
+matched_endpoint_list_cardinality=1
+sample=auth_me successful_n=20 p50_ms=43.510 p95_ms=65.804 min_ms=38.844 max_ms=6066.395
+sample=list_named_workspace successful_n=20 p50_ms=15.299 p95_ms=16.414 min_ms=13.375 max_ms=17.133
+sample=list_current_roles successful_n=20 p50_ms=16.124 p95_ms=18.074 min_ms=14.252 max_ms=18.696
+identical_product_readback=true
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200
+run=pair-sixth
+seed_runner_elapsed_ms=5464
+database_cpu_quota=3000000000 database_memory_bytes=3221225472
+application_cpu_quota=2000000000 application_memory_bytes=1073741824
+sample=create_workspace successful_n=1 wall_ms=3567.689
+matched_endpoint_list_cardinality=1
+matched_endpoint_list_cardinality=1
+sample=auth_me successful_n=20 p50_ms=41.686 p95_ms=44.361 min_ms=39.779 max_ms=58.303
+sample=list_named_workspace successful_n=20 p50_ms=15.503 p95_ms=16.842 min_ms=13.547 max_ms=17.244
+sample=list_current_roles successful_n=20 p50_ms=15.911 p95_ms=18.051 min_ms=14.592 max_ms=18.155
+identical_product_readback=true
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200
+run=pair-eighth
+seed_runner_elapsed_ms=5246
+database_cpu_quota=3000000000 database_memory_bytes=3221225472
+application_cpu_quota=2000000000 application_memory_bytes=1073741824
+sample=create_workspace successful_n=1 wall_ms=3506.390
+matched_endpoint_list_cardinality=1
+matched_endpoint_list_cardinality=1
+sample=auth_me successful_n=20 p50_ms=41.026 p95_ms=60.161 min_ms=38.559 max_ms=76.373
+sample=list_named_workspace successful_n=20 p50_ms=15.297 p95_ms=17.813 min_ms=13.444 max_ms=18.930
+sample=list_current_roles successful_n=20 p50_ms=15.954 p95_ms=17.643 min_ms=14.186 max_ms=19.098
+identical_product_readback=true
+CLEANUP_OK stage=bootstrap status=0 live_moi_health=200

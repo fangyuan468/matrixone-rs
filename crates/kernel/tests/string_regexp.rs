@@ -438,3 +438,49 @@ fn regexp_replace_bounds_output_work_and_cancellation() {
     );
     s.cancel.store(false, std::sync::atomic::Ordering::Release);
 }
+
+#[test]
+fn regexp_predicate_preserves_nulls_negation_and_guarded_join_keys() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    let result = s
+        .execute(
+            "SELECT ? REGEXP ?, 'Acorn' NOT RLIKE 'Corn', NULL NOT REGEXP '[', \
+             REG_MATCH('abc','bc'), NOT_REG_MATCH('abc','bc')",
+            &[text("中文"), text("中")],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Int(1),
+            Cell::Int(1),
+            Cell::Null,
+            Cell::Int(1),
+            Cell::Int(0)
+        ]]
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE labels (id INT PRIMARY KEY, label VARCHAR(32))",
+    );
+    sql(&mut s, "CREATE TABLE numbers (id BIGINT PRIMARY KEY)");
+    sql(
+        &mut s,
+        "INSERT INTO labels VALUES (1,'12'),(2,'012'),(3,'x'),(4,NULL),(5,'9223372036854775808')",
+    );
+    sql(&mut s, "INSERT INTO numbers VALUES (12)");
+    let rows = sql(
+        &mut s,
+        "SELECT labels.id,numbers.id FROM labels LEFT JOIN numbers ON numbers.id = \
+         CAST(CASE WHEN labels.label REGEXP '^[1-9][0-9]{0,18}$' AND \
+         (LENGTH(labels.label)<19 OR labels.label<='9223372036854775807') \
+         THEN labels.label END AS SIGNED) ORDER BY labels.id",
+    )
+    .rows;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0][1], Cell::Int(12));
+    assert!(rows[1..].iter().all(|r| r[1] == Cell::Null));
+}

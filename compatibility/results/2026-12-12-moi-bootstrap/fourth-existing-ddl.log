@@ -1,0 +1,23 @@
+--------------
+START TRANSACTION
+--------------
+
+--------------
+ALTER TABLE workspaces ADD COLUMN create_version VARCHAR(50) NOT NULL DEFAULT '1.0.0'
+--------------
+
+ERROR 1235 (0A000) at line 2: column lifecycle DDL requires autocommit
+--------------
+SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'workspaces' AND COLUMN_NAME = 'create_version' LIMIT 1
+--------------
+
+1
+--------------
+SELECT COUNT(*) FROM moi_version
+--------------
+
+1
+--------------
+ROLLBACK
+--------------
+

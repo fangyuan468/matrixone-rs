@@ -1,0 +1,9 @@
+batch.tar: OK
+candidate=2b1ff07138483281e9c2126c7871a8e439a5fe0f62fae01b8b2cbe793fbd6493 seed=e9c9e38b1ec6d6053a3939a53900cf41bd074ed4d44fed4cd7720ed662fdc97d moi_sha256=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+1
+seed_exit=0
+tables_after_seed=226
+configuration_rows=290
+moi_running=false moi_exit=1
+MOI startup: bootstrap database schema: Error 1235 (0A000): column lifecycle DDL requires autocommit
+CLEANUP_OK stage=bootstrap status=1 live_moi_health=200

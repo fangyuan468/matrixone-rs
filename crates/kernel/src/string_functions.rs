@@ -77,6 +77,8 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "is_uuid"
             | "uuid_to_bin"
             | "bin_to_uuid"
+            | "reg_match"
+            | "not_reg_match"
             | "regexp_like"
             | "regexp_substr"
             | "regexp_instr"
@@ -208,6 +210,7 @@ fn valid_arity(name: &str, count: usize) -> bool {
         | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space"
         | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" | "soundex" | "is_uuid"
         | "crc32" => count == 1,
+        "reg_match" | "not_reg_match" => count == 2,
         "regexp_like" => (2..=3).contains(&count),
         "aes_encrypt" | "aes_decrypt" => (2..=3).contains(&count),
         "regexp_substr" => (2..=4).contains(&count),
@@ -420,7 +423,12 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
     }
     if matches!(
         name,
-        "regexp_like" | "regexp_substr" | "regexp_instr" | "regexp_replace"
+        "reg_match"
+            | "not_reg_match"
+            | "regexp_like"
+            | "regexp_substr"
+            | "regexp_instr"
+            | "regexp_replace"
     ) {
         let strings = match name {
             "regexp_like" => values.len(),
@@ -444,7 +452,7 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             crate::numeric_cast::validate(&numeric_kind(values[i], &kinds[i])?, target)?;
         }
         return Ok(match name {
-            "regexp_like" => Kind::Bool,
+            "reg_match" | "not_reg_match" | "regexp_like" => Kind::Bool,
             "regexp_instr" => Kind::Int,
             _ => Kind::Varchar(65535),
         });

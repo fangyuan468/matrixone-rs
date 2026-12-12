@@ -1,0 +1,93 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"github.com/go-sql-driver/mysql"
+	"os"
+	"strconv"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func main() {
+	prepared, err := strconv.ParseBool(os.Args[2])
+	check(err)
+	cfg := mysql.NewConfig()
+	cfg.Net = "tcp"
+	cfg.Addr = "127.0.0.1:" + os.Args[1]
+	cfg.User = "root"
+	cfg.Passwd = os.Getenv("MORS_PASSWORD")
+	cfg.InterpolateParams = !prepared
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	check(err)
+	defer db.Close()
+	ctx := context.Background()
+	a, err := db.Conn(ctx)
+	check(err)
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	check(err)
+	defer b.Close()
+	name := "point_sem_text"
+	if prepared {
+		name = "point_sem_bound"
+	}
+	exec := func(c *sql.Conn, q string, args ...any) sql.Result {
+		r, err := c.ExecContext(ctx, q, args...)
+		check(err)
+		return r
+	}
+	affected := func(want int64, q string, args ...any) {
+		n, err := exec(a, q, args...).RowsAffected()
+		check(err)
+		if n != want {
+			panic(fmt.Sprintf("affected %d expected %d", n, want))
+		}
+	}
+	scalar := func(c *sql.Conn, want int, q string, args ...any) {
+		var n int
+		check(c.QueryRowContext(ctx, q, args...).Scan(&n))
+		if n != want {
+			panic(fmt.Sprintf("read %d expected %d", n, want))
+		}
+	}
+	if os.Args[3] == "reopen" {
+		exec(b, "USE "+name)
+		scalar(b, 1, "SELECT COUNT(*) FROM p WHERE v=7")
+		scalar(b, 3, "SELECT COUNT(*) FROM p")
+		fmt.Println("reopen committed data and secondary index OK")
+		return
+	}
+	exec(a, "CREATE DATABASE "+name)
+	exec(a, "USE "+name)
+	exec(b, "USE "+name)
+	exec(a, "CREATE TABLE p (id VARCHAR(32) PRIMARY KEY, v INT NOT NULL, disabled INT NULL, INDEX iv(v))")
+	exec(a, "INSERT INTO p VALUES ('001',1,NULL),('1',2,NULL),('A',3,1),('other',4,NULL)")
+	exec(a, "BEGIN")
+	affected(1, "UPDATE p SET v=7 WHERE id=? AND disabled IS NULL", "1")
+	scalar(a, 1, "SELECT COUNT(*) FROM p WHERE v=7")
+	scalar(b, 0, "SELECT COUNT(*) FROM p WHERE v=7")
+	affected(0, "UPDATE p SET v=8 WHERE id=? AND disabled IS NULL", "A")
+	affected(0, "UPDATE p SET v=8 WHERE id=?", "missing")
+	affected(0, "UPDATE p SET v=8 WHERE id=?", nil)
+	affected(1, "UPDATE p SET v=6 WHERE ?=id", "001")
+	affected(1, "DELETE FROM p WHERE id=?", "other")
+	exec(a, "ROLLBACK")
+	scalar(b, 4, "SELECT COUNT(*) FROM p")
+	scalar(b, 0, "SELECT COUNT(*) FROM p WHERE v=7")
+	exec(a, "BEGIN")
+	affected(1, "UPDATE p SET v=7 WHERE id=? AND disabled IS NULL", "001")
+	exec(a, "INSERT INTO p VALUES ('temp',9,NULL)")
+	affected(1, "UPDATE p SET id='moved' WHERE id=?", "temp")
+	affected(1, "DELETE FROM p WHERE id=?", "moved")
+	affected(1, "DELETE FROM p WHERE id=?", "other")
+	exec(a, "COMMIT")
+	scalar(b, 1, "SELECT COUNT(*) FROM p WHERE v=7")
+	scalar(b, 3, "SELECT COUNT(*) FROM p")
+	fmt.Printf("prepared=%t selected row, residual, misses, NULL, private writes, rollback, commit, secondary index and two connections OK\n", prepared)
+}

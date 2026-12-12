@@ -1,0 +1,11 @@
+file	fifth_exit	sixth_exit	fifth_matched	sixth_matched	fifth_abnormal	sixth_abnormal	lost_success_lines	new_success_lines	cleared_error_rows	new_error_rows
+disttae/disttae_filters/reader_filters/partition_reader/partition_state_primary_key_index_filter.sql	1	1	22	22	2	2	0	0		
+dml/delete/delete.test	1	1	300	300	8	8	0	0		
+dml/insert/insert_duplicate.sql	1	1	427	427	0	0	0	0		
+dml/insert/insert_ignore.sql	1	1	36	36	2	2	0	0		
+fulltext/fulltext.sql	1	1	170	169	2	3	1	0		414
+function/func_aggr_count.test	1	1	137	137	0	0	0	0		
+git4data/clone/clone_can_rollback.sql	1	1	18	18	2	2	0	0		
+operator/in_range_operator.sql	0	0	368	368	0	0	0	0		
+optimizer/explain_index.sql	1	1	30	37	1	0	0	7	82,83,84,90,93,96,99	
+optimizer/group.test	1	1	26	26	0	0	0	0		

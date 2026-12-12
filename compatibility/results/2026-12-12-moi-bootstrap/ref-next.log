@@ -1,0 +1,82 @@
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE IF NOT EXISTS workflow_cron_admission (
+    execution_id VARCHAR(64) NOT NULL PRIMARY KEY,
+    workspace_id VARCHAR(64) NOT NULL,
+    workflow_id VARCHAR(64) NOT NULL,
+    INDEX idx_workflow_cron_admission_workflow (workspace_id, workflow_id)
+)
+--------------
+
+--------------
+CREATE TABLE IF NOT EXISTS sampledata_enrollment (
+    kind VARCHAR(16) NOT NULL,
+    reference_id VARCHAR(128) NOT NULL,
+    owner_id VARCHAR(36) NOT NULL DEFAULT '',
+    eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (kind, reference_id)
+)
+--------------
+
+--------------
+CREATE TABLE IF NOT EXISTS billing_workspace_exemption (
+    workspace_id VARCHAR(36) NOT NULL,
+    owner_id VARCHAR(36) NOT NULL,
+    reason VARCHAR(32) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (workspace_id)
+)
+--------------
+
+--------------
+CREATE TABLE IF NOT EXISTS resource_tag (
+    id           VARCHAR(64)  NOT NULL PRIMARY KEY,
+    workspace_id VARCHAR(64)  NOT NULL,
+    type         VARCHAR(32)  NOT NULL,
+    name         VARCHAR(64)  NOT NULL,
+    description  VARCHAR(500) NOT NULL DEFAULT '',
+    created_by   VARCHAR(64)  NOT NULL,
+    updated_by   VARCHAR(64)  NOT NULL,
+    created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_resource_tag_name (workspace_id, type, name)
+)
+--------------
+
+--------------
+CREATE TABLE IF NOT EXISTS resource_tag_value (
+    id           VARCHAR(64)  NOT NULL PRIMARY KEY,
+    workspace_id VARCHAR(64)  NOT NULL,
+    tag_id       VARCHAR(64)  NOT NULL,
+    value        VARCHAR(128) NOT NULL,
+    created_by   VARCHAR(64)  NOT NULL,
+    updated_by   VARCHAR(64)  NOT NULL,
+    created_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_resource_tag_value (workspace_id, tag_id, value)
+)
+--------------
+
+--------------
+CREATE TABLE IF NOT EXISTS resource_tag_relation (
+    workspace_id VARCHAR(64) NOT NULL,
+    tag_id       VARCHAR(64) NOT NULL,
+    value_id     VARCHAR(64) NOT NULL,
+    resource_id  VARCHAR(64) NOT NULL,
+    created_by   VARCHAR(64) NOT NULL,
+    updated_by   VARCHAR(64) NOT NULL,
+    created_at   TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (workspace_id, tag_id, resource_id),
+    KEY idx_tag_value_resources (workspace_id, tag_id, value_id, resource_id),
+    KEY idx_resource_tags (workspace_id, resource_id, tag_id)
+)
+--------------
+
+--------------
+ROLLBACK
+--------------
+

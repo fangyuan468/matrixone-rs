@@ -1,0 +1,7 @@
+subject rows=1 values=[subject]
+null_extended rows=1 values=[NULL]
+defaults rows=1 values=[NULL]
+owner_constant rows=1 values=[1]
+binding rows=1 values=[1]
+full_role rows=1 values=[1]
+unassigned rows=1 values=[0]

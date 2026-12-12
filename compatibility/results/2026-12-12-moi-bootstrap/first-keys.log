@@ -1,0 +1,91 @@
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE u (id VARCHAR(64) PRIMARY KEY, scope VARCHAR(20), name VARCHAR(20), UNIQUE KEY uk(scope,name))
+--------------
+
+ERROR 1235 (0A000) at line 2: column table creation in an explicit transaction is not implemented for this schema
+--------------
+INSERT INTO u VALUES ('1','x','y')
+--------------
+
+ERROR 1146 (42S02) at line 3: no such table keys_probe.u
+--------------
+INSERT INTO u VALUES ('2','x','z'),('3','x','y')
+--------------
+
+ERROR 1146 (42S02) at line 4: no such table keys_probe.u
+--------------
+SELECT id FROM u WHERE scope='x' AND name='y'
+--------------
+
+ERROR 1146 (42S02) at line 5: SQL parser error: table "u" does not exist
+--------------
+SELECT COUNT(*) AS after_failed_insert FROM u
+--------------
+
+ERROR 1146 (42S02) at line 6: SQL parser error: table "u" does not exist
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'u'
+--------------
+
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE ai (id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT, v INT, UNIQUE KEY uk(v))
+--------------
+
+ERROR 1235 (0A000) at line 10: column table creation in an explicit transaction is not implemented for this schema
+--------------
+INSERT INTO ai(v) VALUES(10)
+--------------
+
+ERROR 1146 (42S02) at line 11: no such table keys_probe.ai
+--------------
+SELECT id FROM ai WHERE v=10
+--------------
+
+ERROR 1146 (42S02) at line 12: SQL parser error: table "ai" does not exist
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'ai'
+--------------
+
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE hidden (a INT,KEY ix(a))
+--------------
+
+ERROR 1235 (0A000) at line 16: column table creation in an explicit transaction is not implemented for this schema
+--------------
+INSERT INTO hidden VALUES(3),(3)
+--------------
+
+ERROR 1146 (42S02) at line 17: no such table keys_probe.hidden
+--------------
+SELECT count(*) AS duplicates FROM hidden WHERE a=3
+--------------
+
+ERROR 1146 (42S02) at line 18: SQL parser error: table "hidden" does not exist
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'hidden'
+--------------
+

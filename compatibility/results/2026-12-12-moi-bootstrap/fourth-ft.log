@@ -1,0 +1,37 @@
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE articles(id VARCHAR(32) PRIMARY KEY, body TEXT, FULLTEXT KEY ft(body))
+--------------
+
+--------------
+INSERT INTO articles VALUES ('a','quartz mineral'),('b','wet clay'),('c','flint')
+--------------
+
+--------------
+SELECT id FROM articles WHERE MATCH(body) AGAINST ('quartz' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+id
+a
+--------------
+UPDATE articles SET body='green quartz' WHERE id='b'
+--------------
+
+--------------
+SELECT id FROM articles WHERE MATCH(body) AGAINST ('quartz' IN BOOLEAN MODE) ORDER BY id
+--------------
+
+id
+a
+b
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'articles'
+--------------
+

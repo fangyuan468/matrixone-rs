@@ -1,0 +1,40 @@
+batch.tar: OK
+unused_candidate=21f32bc9133deacfa2d31b023ee392dc607ec77618f08ed7b04ad5e0515c1f3e seed=e9c9e38b1ec6d6053a3939a53900cf41bd074ed4d44fed4cd7720ed662fdc97d moi_sha256=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+database=isolated_mo_4.2.8 image=sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6
+1
+REPEATABLE-READ
+seed_exit=0
+tables_after_seed=226
+configuration_rows=290
+release_tool=moi-cli sha256=06af32bbaba53f83c693c4e36e0210140c21b05a7b6151c7f1ed7bf057957bc3
+release_tool=apply_patch sha256=cc31b59cd94a67054dc80bc1733d89079f46be350ae0d4e7253c064e53e58c0b
+cycle=initial moi_ready_http=200 tables=226 configuration_rows=290
+private_reference_db_for_product_and_uc=true
+auth_start=private_profile
+auth_stack=ready
+synthetic_uc_identity=ready
+private_route=/api/v1/uc/sessions/login http=200
+private_route=/newmoi/auth/callback http=302
+private_route=/newmoi/auth/me http=200
+private_route=/newmoi/workspaces http=200
+private_product_session=valid private_visible_workspaces=0
+private_route=/newmoi/auth/me http=200
+business_stage=auth_me http=200 code=OK
+private_route=/newmoi/workspaces http=200
+business_stage=create_workspace http=200 code=OK
+private_route=/newmoi/workspaces http=200
+business_stage=list_workspaces http=200 code=OK
+business_stage=role_selection http=200 code=OK
+role_selection_effective_role=True items=0
+business_stage=workspace_role http=200 code=OK
+workspace_role_effective_role=True items=46
+business_stage=create_knowledge_base http=201 code=OK
+business_stage=read_knowledge_base http=200 code=OK
+knowledge_base_metadata_readback=matched
+business_stage=deploy_workflow http=200 code=OK
+business_stage=read_workflow http=200 code=OK
+business_stage=run_workflow http=200 code=OK
+incomplete_steps=workflow:KeyError
+private_session_error=RuntimeError
+product_log_signature=unsupported occurrences=1
+CLEANUP_OK stage=bootstrap status=1 live_moi_health=200

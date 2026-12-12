@@ -1,0 +1,13 @@
+command	result	code_or_count	state_or_value
+COM_INIT_DB	ok	0	00000
+COM_PING	ok	0	00000
+COM_SET_OPTION off	ok	0	00000
+COM_FIELD_LIST	error	2008	HY000
+COM_STMT_PREPARE	ok	0	00000
+COM_STMT_SEND_LONG_DATA part1	ok	0	00000
+COM_STMT_SEND_LONG_DATA part2	ok	0	00000
+COM_STMT_EXECUTE	ok	0	00000
+COM_STMT_RESET	ok	0	00000
+COM_STMT_CLOSE	ok	0	00000
+COM_QUERY persisted chunk	ok	1	firstsecond
+COM_QUIT	client closed	0	server cleanup unobserved

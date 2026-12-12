@@ -1,0 +1,6 @@
+file	seventh_exit	ninth_exit	seventh_matched	ninth_matched	seventh_abnormal	ninth_abnormal	lost_success_lines	new_success_lines	cleared_error_rows	new_error_rows
+dml/insert/insert_duplicate.sql	1	1	427	427	0	0	0	0		
+dml/insert/insert_ignore.sql	1	1	36	36	2	2	0	0		
+function/func_aggr_max.test	1	1	214	214	0	0	0	0		
+operator/in_range_operator.sql	1	1	363	363	1	1	0	0		
+optimizer/group.test	1	1	24	24	1	1	0	0		

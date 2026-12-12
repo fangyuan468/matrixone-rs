@@ -1,0 +1,8 @@
+id INT PRIMARY KEY | CREATE TABLE t(id INT PRIMARY KEY) | returned while private: <nil>
+rollback <nil>
+a INT | CREATE TABLE t(a INT) | returned while private: <nil>
+rollback <nil>
+id INT PRIMARY KEY | DROP DATABASE writers_cmp_2 | returned while private: <nil>
+rollback <nil>
+a INT | DROP DATABASE writers_cmp_3 | returned while private: <nil>
+rollback <nil>

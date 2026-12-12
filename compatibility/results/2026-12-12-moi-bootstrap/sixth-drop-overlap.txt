@@ -1,0 +1,2 @@
+holder=read drop_before_release=true elapsed_ms=1 result=ok
+holder=write drop_before_release=false elapsed_ms=1205 result=ok

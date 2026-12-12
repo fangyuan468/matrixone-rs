@@ -1,0 +1,6 @@
+official_file	eighth_matched	ninth_matched	lost_matches	new_matches	old_error_rows_cleared	new_error_rows	eighth_exit	ninth_exit
+ddl/comprimary_key.sql	42	42	0	0			1	1
+pessimistic_transaction/select_for_update.sql	579	579	0	0			1	1
+dml/delete/delete_multiple_table.sql	89	89	0	0			0	0
+operator/regexp_operator.test	89	89	0	0			0	0
+operator/not_regexp_operator.test	85	85	0	0			1	1

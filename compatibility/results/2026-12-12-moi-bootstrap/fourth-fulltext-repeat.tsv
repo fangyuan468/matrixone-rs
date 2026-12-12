@@ -1,0 +1,5 @@
+phase	file	matched	different	abnormal	pushdown_limit_line	error_at_line
+second	fulltext.sql	170	39	2	414	no error block
+second	fulltext_bm25.sql	155	38	2	411	MO does not return result in 6000 ms. 
+fourth	fulltext.sql	170	39	2	414	no error block
+fourth	fulltext_bm25.sql	156	38	1	411	no error block

@@ -1,0 +1,11 @@
+batch.tar: OK
+candidate=57d3b5b9e97915b0eb759e123a9a80a90a7c9d5d42d625dcd8ecbb563fe5923f seed=e9c9e38b1ec6d6053a3939a53900cf41bd074ed4d44fed4cd7720ed662fdc97d moi_sha256=00f6117414bd955c4fe885f68a6cb7fb5bbde6ae8fb8fdf7a21a022c08c02989
+1
+seed_exit=0
+tables_after_seed=226
+configuration_rows=290
+moi_running=false moi_exit=1
+MOI startup: execute MatrixOne row-column session probe step 1: Error 1235 (0A000): SQL statement is not implemented
+MOI startup: compose MOI application: create Astra sandbox service: session release tool moi-cli is unavailable: ephemeral sandbox runtime is unavailable
+open [redacted]: no such file or directory
+CLEANUP_OK stage=bootstrap status=1 live_moi_health=200

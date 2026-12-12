@@ -1,0 +1,93 @@
+--------------
+CREATE TABLE char_keys(ns VARCHAR(8),h CHAR(4), PRIMARY KEY(ns,h))
+--------------
+
+--------------
+INSERT INTO char_keys VALUES ('w','ab')
+--------------
+
+--------------
+INSERT INTO char_keys VALUES ('w','ab ')
+--------------
+
+--------------
+INSERT INTO char_keys VALUES ('w','AB')
+--------------
+
+--------------
+SELECT HEX(h), LENGTH(h) FROM char_keys ORDER BY HEX(h)
+--------------
+
+HEX(h)	LENGTH(h)
+4142	2
+6162	2
+616220	3
+--------------
+SELECT COUNT(*) AS predicate_hits FROM char_keys WHERE ns='w' AND h='ab '
+--------------
+
+predicate_hits
+1
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE private_char(ns VARCHAR(8),h CHAR(4),PRIMARY KEY(ns,h))
+--------------
+
+ERROR 1235 (0A000) at line 8: column table creation in an explicit transaction is not implemented for this schema
+--------------
+ROLLBACK
+--------------
+
+--------------
+BEGIN
+--------------
+
+--------------
+CREATE TABLE p(id BIGINT PRIMARY KEY)
+--------------
+
+--------------
+CREATE TABLE c(id INT PRIMARY KEY, pid BIGINT, FOREIGN KEY(pid) REFERENCES p(id))
+--------------
+
+ERROR 1235 (0A000) at line 12: column table creation in an explicit transaction is not implemented for this schema
+--------------
+INSERT INTO p VALUES(1)
+--------------
+
+--------------
+INSERT INTO c VALUES(1,1)
+--------------
+
+ERROR 1146 (42S02) at line 14: no such table char_fk_cmp.c
+--------------
+INSERT INTO c VALUES(2,2)
+--------------
+
+ERROR 1146 (42S02) at line 15: no such table char_fk_cmp.c
+--------------
+DELETE FROM p WHERE id=1
+--------------
+
+--------------
+SELECT COUNT(*) AS parent_rows FROM p
+--------------
+
+parent_rows
+0
+--------------
+SELECT COUNT(*) AS child_rows FROM c
+--------------
+
+ERROR 1146 (42S02) at line 18: SQL parser error: table "c" does not exist
+--------------
+ROLLBACK
+--------------
+
+--------------
+SHOW TABLES LIKE 'c'
+--------------
+
