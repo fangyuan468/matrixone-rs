@@ -1322,7 +1322,7 @@ enum DecimalCoefficient {
     Wide(BigInt),
 }
 
-fn fixed_aggregate_coefficient(value: &str, scale: usize) -> Option<i128> {
+pub(crate) fn fixed_aggregate_coefficient(value: &str, scale: usize) -> Option<i128> {
     let (coefficient, input_scale) = fixed_decimal(value)?;
     let shift = scale.checked_sub(input_scale)?;
     coefficient.checked_mul(10i128.checked_pow(u32::try_from(shift).ok()?)?)

@@ -1,7 +1,9 @@
 //! Bounded grouping on the caller's rows; scalar projection/order stays in query.
 #[cfg(test)]
 mod batch_tests;
+mod bitwise;
 pub(crate) mod external;
+mod median;
 mod statistics;
 
 use crate::bind::validate_expr_in;
@@ -9,6 +11,8 @@ use crate::context::EvalContext;
 use crate::expr::{compare, eval, truth};
 use crate::keys::{EqualityKey as Key, equality_key as key};
 use crate::types::*;
+use bitwise::Bitwise;
+use median::Median;
 use sqlparser::ast::*;
 use statistics::{Moments, Statistic};
 use std::{
@@ -22,12 +26,19 @@ fn aggregate(expr: &Expr) -> bool {
     matches!(expr, Expr::Function(f) if f.over.is_none() && Operation::named(&f.name.to_string().to_ascii_lowercase()).is_some())
 }
 
-pub(crate) fn contains_statistics(ast: &impl Visit) -> bool {
+fn requires_group_binding(name: &str) -> bool {
+    matches!(
+        Operation::named(name),
+        Some(Operation::Statistic(_) | Operation::Median | Operation::Bitwise(_))
+    )
+}
+
+pub(crate) fn requires_group_plan(ast: &impl Visit) -> bool {
     struct Find;
     impl Visitor for Find {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Function(f) if Statistic::named(&f.name.to_string().to_ascii_lowercase()).is_some())
+            if matches!(expr, Expr::Function(f) if requires_group_binding(&f.name.to_string().to_ascii_lowercase()))
             {
                 ControlFlow::Break(())
             } else {
@@ -72,7 +83,7 @@ fn contains_aggregate(expr: &Expr) -> bool {
 
 fn reject_where_aggregate(expr: &Expr) -> Result<()> {
     if let Some(name) = find_aggregate(expr) {
-        let (code, state) = if Statistic::named(&name).is_some() {
+        let (code, state) = if requires_group_binding(&name) {
             (1149, "42000")
         } else {
             (20302, "HY000")
@@ -150,6 +161,8 @@ enum Operation {
     Concat,
     Any,
     Statistic(Statistic),
+    Median,
+    Bitwise(Bitwise),
 }
 
 impl Operation {
@@ -160,8 +173,12 @@ impl Operation {
             "max" => Self::Max,
             "sum" => Self::Sum,
             "avg" => Self::Avg,
+            "median" => Self::Median,
             "group_concat" => Self::Concat,
             "any_value" => Self::Any,
+            "bit_and" => Self::Bitwise(Bitwise::And),
+            "bit_or" => Self::Bitwise(Bitwise::Or),
+            "bit_xor" => Self::Bitwise(Bitwise::Xor),
             _ => Self::Statistic(Statistic::named(name)?),
         })
     }
@@ -402,7 +419,8 @@ impl VisitorMut for Binder<'_, '_> {
             if f.to_string() != format!("{}{}", f.name, f.args) {
                 return Err(Error::unsupported("aggregate modifier is not implemented"));
             }
-            let operation = Operation::named(&f.name.to_string().to_ascii_lowercase()).unwrap();
+            let name = f.name.to_string().to_ascii_lowercase();
+            let operation = Operation::named(&name).unwrap();
             let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct)
                 && !matches!(operation, Operation::Any);
             let mut separator = ",".to_owned();
@@ -458,7 +476,10 @@ impl VisitorMut for Binder<'_, '_> {
                     None
                 }
                 [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] => Some(expr.clone()),
-                _ if matches!(operation, Operation::Statistic(_)) => {
+                _ if matches!(operation, Operation::Bitwise(_)) => {
+                    return Err(bad("bitwise aggregate requires one expression"));
+                }
+                _ if matches!(operation, Operation::Statistic(_) | Operation::Median) => {
                     return Err(bad("statistical aggregate requires one expression"));
                 }
                 _ => {
@@ -468,8 +489,10 @@ impl VisitorMut for Binder<'_, '_> {
                 }
             };
             if let Some(name) = argument.as_ref().and_then(find_aggregate)
-                && (matches!(operation, Operation::Statistic(_))
-                    || Statistic::named(&name).is_some())
+                && (matches!(
+                    operation,
+                    Operation::Statistic(_) | Operation::Median | Operation::Bitwise(_)
+                ) || requires_group_binding(&name))
             {
                 return Err(Error::new(
                     1149,
@@ -482,15 +505,17 @@ impl VisitorMut for Binder<'_, '_> {
                 .map(|a| validate_expr_in(a, self.source, self.context))
                 .transpose()?;
             let mut constant = None;
-            if matches!(operation, Operation::Min | Operation::Max)
-                && argument.as_ref().is_some_and(null_literal)
+            if matches!(
+                operation,
+                Operation::Min | Operation::Max | Operation::Bitwise(_)
+            ) && argument.as_ref().is_some_and(null_literal)
             {
-                // MO binds an untyped NULL to the first supported extrema input type.
+                // MO binds an untyped NULL to the first supported input type.
                 kind = Some(Kind::Uint8);
             }
             if matches!(
                 operation,
-                Operation::Sum | Operation::Avg | Operation::Statistic(_)
+                Operation::Sum | Operation::Avg | Operation::Median | Operation::Statistic(_)
             ) {
                 let arg = argument
                     .as_ref()
@@ -504,6 +529,10 @@ impl VisitorMut for Binder<'_, '_> {
                 } else if boolean_expression(arg) || !kind.as_ref().unwrap().is_number() {
                     let type_name = if boolean_expression(arg) {
                         "BOOL"
+                    } else if matches!(operation, Operation::Median)
+                        && matches!(crate::bind::unparenthesized(arg), Expr::Value(Value::SingleQuotedString(s) | Value::DoubleQuotedString(s)) if s.is_empty())
+                    {
+                        "CHAR"
                     } else {
                         crate::vector_ops::type_name(kind.as_ref().unwrap(), arg)
                     };
@@ -541,6 +570,16 @@ impl VisitorMut for Binder<'_, '_> {
                     constant = Some(crate::decimal::arithmetic_literal_value(argument)?.unwrap());
                 }
             }
+            let bitwise_kind = if let Operation::Bitwise(op) = operation {
+                Some(op.bind(
+                    &name,
+                    argument.as_ref().unwrap(),
+                    kind.as_ref().unwrap(),
+                    args.duplicate_treatment,
+                )?)
+            } else {
+                None
+            };
             if distinct || !matches!(operation, Operation::Count | Operation::Any) {
                 scalar_key(
                     kind.as_ref()
@@ -553,10 +592,14 @@ impl VisitorMut for Binder<'_, '_> {
                 distinct,
                 kind.clone(),
                 constant,
-                if matches!(operation, Operation::Count) {
+                if let Some(result) = bitwise_kind {
+                    result
+                } else if matches!(operation, Operation::Count) {
                     Kind::Int
                 } else if matches!(operation, Operation::Sum | Operation::Avg) {
                     numeric_result(operation, kind.as_ref().unwrap())
+                } else if matches!(operation, Operation::Median) {
+                    median::result_kind(kind.as_ref().unwrap())?
                 } else if matches!(operation, Operation::Statistic(_)) {
                     decimal_avg_result(kind.as_ref().unwrap())
                 } else {
@@ -1006,6 +1049,7 @@ struct Group {
     seen: Vec<BTreeSet<Vec<Key>>>,
     prefixes: Option<Vec<Option<PartialPrefix>>>,
     moments: Option<Vec<Moments>>,
+    medians: Vec<Median>,
 }
 
 // Independent block states and the accumulated state each have explicit
@@ -1880,6 +1924,7 @@ mod compact_group_tests {
             seen: Vec::new(),
             prefixes: None,
             moments: None,
+            medians: Vec::new(),
         };
         let groups = vec![
             make_group(vec![Cell::Text("different".into()), Cell::Int(1)]),
@@ -1918,6 +1963,7 @@ mod compact_group_tests {
             seen: Vec::new(),
             prefixes: None,
             moments: None,
+            medians: Vec::new(),
         };
         let cancel = AtomicBool::new(false);
         let mut groups = vec![make_group(2), make_group(4)];
@@ -2002,6 +2048,8 @@ impl Plan {
                         Operation::Avg
                         | Operation::Concat
                         | Operation::Any
+                        | Operation::Bitwise(_)
+                        | Operation::Median
                         | Operation::Statistic(_) => false,
                     }
             })
@@ -2030,6 +2078,18 @@ impl Plan {
             counts: vec![0; self.aggregates.len()],
             seen: self.aggregates.iter().map(|_| BTreeSet::new()).collect(),
             prefixes: None,
+            medians: if self
+                .aggregates
+                .iter()
+                .any(|a| matches!(a.operation, Operation::Median))
+            {
+                self.aggregates
+                    .iter()
+                    .map(|a| Median::new(a.argument_kind.as_ref()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             moments: self
                 .aggregates
                 .iter()
@@ -2873,6 +2933,8 @@ impl Plan {
         let slot = &mut group.values[index];
         match aggregate.operation {
             Operation::Concat => unreachable!(),
+            Operation::Bitwise(op) => op.add(slot, value, bytes)?,
+            Operation::Median => group.medians[index].add(value, bytes)?,
             Operation::Statistic(_) => group.moments.as_mut().unwrap()[index].add(value)?,
             Operation::Any => {
                 if *slot == Cell::Null {
@@ -2969,6 +3031,8 @@ impl Plan {
                     &group.values[index],
                     group.counts[index],
                 )?;
+            } else if matches!(aggregate.operation, Operation::Median) {
+                group.values[index] = group.medians[index].finish()?;
             } else if let Operation::Statistic(statistic) = aggregate.operation {
                 group.values[index] = group.moments.as_ref().unwrap()[index]
                     .finish(statistic, aggregate.argument_kind.as_ref().unwrap())?;

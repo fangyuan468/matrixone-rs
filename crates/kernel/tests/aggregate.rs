@@ -1213,3 +1213,292 @@ fn analyze_count_binds_and_runs_the_column_scan() {
         );
     }
 }
+
+#[test]
+fn bitwise_aggregates_use_unsigned_words_and_preserve_binary_widths() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE bits(g INT, a BIGINT, b BINARY(2), v VARBINARY(6))",
+    );
+    let query = "SELECT BIT_AND(a),BIT_OR(b),BIT_XOR(v) FROM bits";
+    for prepare in [true, false] {
+        let result = session.execute(query, &[], prepare).unwrap();
+        assert_eq!(
+            result
+                .columns
+                .iter()
+                .map(|col| col.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["uint64", "binary", "binary"]
+        );
+        assert_eq!(result.columns[1].length, Some(2));
+        assert_eq!(result.columns[2].length, Some(6));
+        if !prepare {
+            assert_eq!(result.rows, vec![vec![Cell::Null; 3]]);
+        }
+    }
+    sql(
+        &mut session,
+        "INSERT INTO bits VALUES(1,-1,x'ff33',x'ff33'),(2,NULL,NULL,NULL),(1,3,x'aa88',x'aa88'),(1,3,x'aa88',x'aa88')",
+    );
+    assert_eq!(
+        sql(&mut session, query).rows,
+        vec![vec![
+            Cell::UInt(3),
+            Cell::Binary(vec![255, 187]),
+            Cell::Binary(vec![255, 51])
+        ]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT g,bit_or(a),bit_xor(a),bit_and(v) FROM bits GROUP BY g ORDER BY g"
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::UInt(u64::MAX),
+                Cell::UInt(u64::MAX),
+                Cell::Binary(vec![170, 0])
+            ],
+            vec![Cell::Int(2), Cell::Null, Cell::Null, Cell::Null]
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT bit_and(NULL),bit_or(-1),bit_xor(18446744073709551615)"
+        )
+        .rows,
+        vec![vec![Cell::Null, Cell::UInt(u64::MAX), Cell::UInt(u64::MAX)]]
+    );
+    sql(&mut session, "INSERT INTO bits(v) VALUES(x'11')");
+    let error = session.execute(query, &[], false).err().unwrap();
+    assert_eq!(error.code, 20101);
+    assert!(error.message.contains("equal length"));
+}
+
+#[test]
+fn bitwise_aggregates_bind_before_scanning_and_reject_stored_views() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE bits(a INT,d DECIMAL(12,2),f FLOAT,t TIMESTAMP,b BLOB)",
+    );
+    for (arg, name) in [
+        ("d", "DOUBLE"),
+        ("f", "FLOAT"),
+        ("t", "TIMESTAMP"),
+        ("b", "BLOB"),
+        ("a>2", "BOOL"),
+        ("1.5", "DOUBLE"),
+        ("x'ff'", "VARCHAR"),
+    ] {
+        let err = session
+            .execute(&format!("SELECT BIT_OR({arg}) FROM bits"), &[], false)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, 20203, "{arg}");
+        assert_eq!(
+            err.message,
+            format!("invalid argument aggregate function bit_or, bad value [{name}]")
+        );
+    }
+    for query in [
+        "SELECT BIT_AND(*) FROM bits",
+        "SELECT BIT_XOR(a,a) FROM bits",
+        "SELECT BIT_OR(sum(a)) FROM bits",
+        "CREATE VIEW v AS SELECT BIT_AND(a) AS x FROM bits",
+    ] {
+        assert!(session.execute(query, &[], false).is_err(), "{query}");
+    }
+}
+
+#[test]
+fn bitwise_modifiers_context_and_group_filters_match_pinned_service() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE agg_bits(g INT, a INT UNSIGNED)");
+    sql(
+        &mut session,
+        "INSERT INTO agg_bits VALUES(1, 4294967295),(1, 1),(2, NULL)",
+    );
+    assert_eq!(sql(&mut session,"SELECT g,bit_and(ALL a),bit_or(ALL a),bit_xor(a) AS x FROM agg_bits GROUP BY g HAVING x IS NOT NULL").rows,
+        vec![vec![Cell::Int(1), Cell::UInt(1),Cell::UInt(4294967295),Cell::UInt(4294967294)]]);
+    for (expr, code) in [
+        ("bit_xor(ALL a)", 1064),
+        ("bit_xor(DISTINCT a)", 1064),
+        ("bit_or(DISTINCT a)", 20101),
+        ("bit_and(DISTINCT a)", 20101),
+        ("bit_or(sum(a))", 1149),
+        ("sum(bit_and(a))", 1149),
+    ] {
+        assert_eq!(
+            session
+                .execute(&format!("SELECT {expr} FROM agg_bits"), &[], false)
+                .err()
+                .unwrap()
+                .code,
+            code,
+            "{expr}"
+        );
+    }
+    assert_eq!(
+        session
+            .execute("SELECT a FROM agg_bits WHERE bit_and(a)>1", &[], false)
+            .err()
+            .unwrap()
+            .code,
+        1149
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT bit_xor(BINARY 'abc'),bit_or(CAST('ab' AS BINARY(3)))"
+        )
+        .rows,
+        vec![vec![
+            Cell::Binary(b"abc".to_vec()),
+            Cell::Binary(b"ab\0".to_vec())
+        ]]
+    );
+}
+
+#[test]
+fn median_uses_middle_values_and_exact_decimal_scale() {
+    for fixture in [
+        Fixture::new(),
+        Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot),
+    ] {
+        let mut s = fixture.session();
+        sql(
+            &mut s,
+            "create table m(g int, n int, d decimal(34,10), u bigint unsigned)",
+        );
+        sql(
+            &mut s,
+            "insert into m values (1,5,-3.12,18446744073709551615),(1,1,-4.13,18446744073709551614),(1,null,null,null),(2,7,9007199254740993.1,7),(2,3,9007199254740993.2,2),(2,7,9007199254740993.3,1),(3,null,null,null)",
+        );
+        let query = "select g,median(n),median(distinct n),median(d),median(u) from m group by g order by g";
+        let prepared = s.execute(query, &[], true).unwrap();
+        let result = sql(&mut s, query);
+        for cols in [&prepared.columns, &result.columns] {
+            assert_eq!(cols[1].kind, "float");
+            assert_eq!(
+                (cols[3].kind.as_str(), cols[3].length, cols[3].scale),
+                ("decimal", Some(38), Some(11))
+            );
+        }
+        assert_eq!(
+            result.rows,
+            vec![
+                vec![
+                    Cell::Int(1),
+                    Cell::Float(3.0),
+                    Cell::Float(3.0),
+                    Cell::Decimal("-3.62500000000".into()),
+                    Cell::Float(u64::MAX as f64)
+                ],
+                vec![
+                    Cell::Int(2),
+                    Cell::Float(7.0),
+                    Cell::Float(5.0),
+                    Cell::Decimal("9007199254740993.20000000000".into()),
+                    Cell::Float(2.0)
+                ],
+                vec![Cell::Int(3), Cell::Null, Cell::Null, Cell::Null, Cell::Null]
+            ]
+        );
+        assert_eq!(
+            sql(&mut s, "select median(n) from m where g=4").rows,
+            vec![vec![Cell::Null]]
+        );
+        assert_eq!(
+            sql(&mut s, "select g from m group by g having median(n)>5").rows,
+            vec![vec![Cell::Int(2)]]
+        );
+    }
+}
+
+#[test]
+fn median_binds_before_execution_and_checks_overflow() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    assert_eq!(
+        sql(&mut s, "select median(null),median(-6372.2),median(all 4)").rows,
+        vec![vec![
+            Cell::Null,
+            Cell::Decimal("-6372.20".into()),
+            Cell::Float(4.0)
+        ]]
+    );
+    sql(&mut s, "create table m(a float,b double,c varchar(9))");
+    for (expr, code) in [
+        ("median(c)", 20203),
+        ("median(true)", 20203),
+        ("median(1,2)", 1064),
+        ("median(max(b))", 1149),
+    ] {
+        for prepare in [false, true] {
+            assert_eq!(
+                s.execute(&format!("select {expr} from m"), &[], prepare)
+                    .unwrap_err()
+                    .code,
+                code
+            );
+        }
+    }
+    assert!(
+        s.execute(
+            "create view med as select median(b) as val from m",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    sql(&mut s, "insert into m values (1.1,1.1,null),(2.2,2.2,null)");
+    assert_eq!(
+        sql(&mut s, "select median(a),median(b) from m").rows,
+        vec![vec![
+            Cell::Float(1.6500000357627869),
+            Cell::Float(1.6500000000000001)
+        ]]
+    );
+    assert!(
+        s.execute(
+            "select median(cast('99999999999999999999999999999999999999' as decimal(38,0)))",
+            &[],
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn single_argument_aggregate_reports_the_delimiter_after_the_complete_expression() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for query in [
+        "SELECT median(1,2,3);",
+        "SELECT median(coalesce(null,1),2,3);",
+    ] {
+        let error = s.execute(query, &[], false).unwrap_err();
+        assert_eq!(error.code, 1064);
+        assert!(
+            error.message.contains(&format!(
+                "column {} near \",2,3);\"",
+                query.find(",2,3").unwrap() + 1
+            )),
+            "{}",
+            error.message
+        );
+    }
+    assert_eq!(
+        sql(&mut s, "select median(coalesce(null,1))").rows,
+        vec![vec![Cell::Float(1.0)]]
+    );
+}

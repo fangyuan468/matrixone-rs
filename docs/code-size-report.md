@@ -18,9 +18,11 @@
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 36 |
 | [crates/kernel/src/account_privileges.rs](../crates/kernel/src/account_privileges.rs) | 369 |
 | [crates/kernel/src/aes_functions.rs](../crates/kernel/src/aes_functions.rs) | 129 |
-| [crates/kernel/src/aggregate.rs](../crates/kernel/src/aggregate.rs) | 4663 |
+| [crates/kernel/src/aggregate.rs](../crates/kernel/src/aggregate.rs) | 4727 |
 | [crates/kernel/src/aggregate/batch_tests.rs](../crates/kernel/src/aggregate/batch_tests.rs) | 171 |
+| [crates/kernel/src/aggregate/bitwise.rs](../crates/kernel/src/aggregate/bitwise.rs) | 94 |
 | [crates/kernel/src/aggregate/external.rs](../crates/kernel/src/aggregate/external.rs) | 765 |
+| [crates/kernel/src/aggregate/median.rs](../crates/kernel/src/aggregate/median.rs) | 144 |
 | [crates/kernel/src/aggregate/statistics.rs](../crates/kernel/src/aggregate/statistics.rs) | 155 |
 | [crates/kernel/src/arithmetic.rs](../crates/kernel/src/arithmetic.rs) | 527 |
 | [crates/kernel/src/batch.rs](../crates/kernel/src/batch.rs) | 3019 |
@@ -73,7 +75,7 @@
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 940 |
 | [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 2344 |
 | [crates/kernel/src/engine/role_rename.rs](../crates/kernel/src/engine/role_rename.rs) | 247 |
-| [crates/kernel/src/engine/role_rules.rs](../crates/kernel/src/engine/role_rules.rs) | 767 |
+| [crates/kernel/src/engine/role_rules.rs](../crates/kernel/src/engine/role_rules.rs) | 771 |
 | [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 1259 |
 | [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 3586 |
 | [crates/kernel/src/engine/row_lock_sql.rs](../crates/kernel/src/engine/row_lock_sql.rs) | 1922 |
@@ -169,7 +171,7 @@
 | [crates/kernel/src/snapshots/restore_scopes.rs](../crates/kernel/src/snapshots/restore_scopes.rs) | 841 |
 | [crates/kernel/src/snapshots/v2.rs](../crates/kernel/src/snapshots/v2.rs) | 1633 |
 | [crates/kernel/src/sort.rs](../crates/kernel/src/sort.rs) | 974 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 7187 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 7234 |
 | [crates/kernel/src/sql/executable_comment.rs](../crates/kernel/src/sql/executable_comment.rs) | 204 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 4887 |
 | [crates/kernel/src/storage/column_blocks.rs](../crates/kernel/src/storage/column_blocks.rs) | 798 |
@@ -219,7 +221,7 @@
 | [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 218 |
 | [crates/kernel/tests/account_management_grants.rs](../crates/kernel/tests/account_management_grants.rs) | 259 |
 | [crates/kernel/tests/account_management_options.rs](../crates/kernel/tests/account_management_options.rs) | 255 |
-| [crates/kernel/tests/aggregate.rs](../crates/kernel/tests/aggregate.rs) | 1215 |
+| [crates/kernel/tests/aggregate.rs](../crates/kernel/tests/aggregate.rs) | 1504 |
 | [crates/kernel/tests/alter_column_reshape.rs](../crates/kernel/tests/alter_column_reshape.rs) | 378 |
 | [crates/kernel/tests/alter_modify_column.rs](../crates/kernel/tests/alter_modify_column.rs) | 721 |
 | [crates/kernel/tests/alter_multi_operation.rs](../crates/kernel/tests/alter_multi_operation.rs) | 215 |
@@ -661,6 +663,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 654 个代码文件，376602 行。
+合计 656 个代码文件，377244 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

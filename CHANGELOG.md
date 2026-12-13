@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-13 — MEDIAN 和按位分组聚合
+
+- Added：支持 `MEDIAN`、`BIT_AND`、`BIT_OR`、`BIT_XOR`，复用现有分组、空值处理和语句资源预算。数值中位数返回 `DOUBLE`，受支持的定点输入保留精度；整数按位聚合返回无符号 64 位结果。
+- Validation：26 项聚合集成测试和 1 项内存预算测试通过。隔离 Linux `make check` 通过，官方回放使用同一份发布二进制。固定 MatrixOne 原件通过 118/118 和 104/104（另有 6 条上游忽略）；两份近邻原件无丢失匹配。见[逐文件对照](compatibility/results/2026-12-13-grouped-aggregates-linux-arm64.md)。
+- Limits：窗口、持久视图、角色规则、`BIT` 列和 `DECIMAL256` 中位数留待后续。验证范围见[兼容性矩阵](docs/compatibility.md)。
+
 ### 2026-12-13 — 稳定 RocksDB 语句取消回归测试
 
 - Fixed 用真实行锁阻止待取消的 `UPDATE` 提前完成，保留 10 毫秒取消期限和原生错误码断言。

@@ -5477,7 +5477,7 @@ pub(super) fn compile_select(
     cancel: &AtomicBool,
 ) -> Result<Option<PhysicalPlan>> {
     // The physical compiler folds expressions before fetching rows.
-    if crate::expr::contains_sleep(query) || crate::aggregate::contains_statistics(query) {
+    if crate::expr::contains_sleep(query) || crate::aggregate::requires_group_plan(query) {
         return Ok(None);
     }
     let mut shared = SharedCompile {

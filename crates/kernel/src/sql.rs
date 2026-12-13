@@ -2428,9 +2428,33 @@ fn parse_details_with_dialect(
     if explain_table && !matches!(statement, Statement::ExplainTable { .. }) {
         return Err(bad("EXPLAIN TABLE requires a table name"));
     }
-    struct RejectLimitBy;
-    impl Visitor for RejectLimitBy {
+    struct QuerySyntax<'a> {
+        sql: &'a str,
+        tokens: Option<&'a [TokenWithSpan]>,
+    }
+    impl Visitor for QuerySyntax<'_> {
         type Break = Error;
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {
+            if let (Some(tokens), Expr::Function(function)) = (self.tokens, expr)
+                && let FunctionArguments::List(args) = &function.args
+                && args.args.len() > 1
+                && let [name] = function.name.0.as_slice()
+                && name.quote_style.is_none()
+                && matches!(
+                    name.value.to_ascii_lowercase().as_str(),
+                    "median" | "bit_and" | "bit_or" | "bit_xor"
+                )
+                && let Some(comma) = first_argument_delimiter(tokens, name)
+            {
+                return ControlFlow::Break(syntax_error(
+                    self.sql,
+                    tokens,
+                    &ParserError::ParserError("single-expression aggregate".into()),
+                    comma.clone(),
+                ));
+            }
+            ControlFlow::Continue(())
+        }
         fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Error> {
             if !query.limit_by.is_empty() {
                 ControlFlow::Break(Error::unsupported("LIMIT BY is not implemented"))
@@ -2439,7 +2463,10 @@ fn parse_details_with_dialect(
             }
         }
     }
-    if let ControlFlow::Break(error) = statement.visit(&mut RejectLimitBy) {
+    if let ControlFlow::Break(error) = statement.visit(&mut QuerySyntax {
+        sql,
+        tokens: locations.as_deref().filter(|_| !canonical),
+    }) {
         return Err(error);
     }
     if let Some(rank) = rank {
@@ -2500,6 +2527,26 @@ fn parse_details_with_dialect(
         wide_auto_increment_start,
         snapshot_syntax,
     ))
+}
+
+// MO's grammar stops at the first argument separator. Only visit a call
+// already parsed as multi-argument, retaining nested expressions and spans.
+fn first_argument_delimiter<'a>(
+    tokens: &'a [TokenWithSpan],
+    name: &Ident,
+) -> Option<&'a TokenWithSpan> {
+    let start = tokens.iter().position(|t| t.span == name.span)?;
+    let mut depth = 0usize;
+    for token in &tokens[start + 1..] {
+        match token.token {
+            Token::LParen | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket if depth <= 1 => return None,
+            Token::RParen | Token::RBracket => depth -= 1,
+            Token::Comma if depth == 1 => return Some(token),
+            _ => {}
+        }
+    }
+    None
 }
 
 // Adapt the parser's unexpected-token location to MO's scanner contract:
@@ -5056,7 +5103,7 @@ fn rewrite_relations(
             let Some(rule) = self.rules.get(&qualified) else {
                 return ControlFlow::Continue(());
             };
-            if crate::expr::contains_sleep(rule) || crate::aggregate::contains_statistics(rule) {
+            if crate::expr::contains_sleep(rule) || crate::aggregate::requires_group_plan(rule) {
                 return ControlFlow::Break(Error::unsupported("function is not implemented"));
             }
             let alias = alias.clone().or_else(|| {
@@ -6547,9 +6594,9 @@ fn classify_with_index_options(
         }
         Statement::CreateView { name, query, .. } if count == 0 => {
             supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;
-            if crate::aggregate::contains_statistics(query) {
+            if crate::aggregate::requires_group_plan(query) {
                 return Err(Error::unsupported(
-                    "stored views using statistical aggregates are not implemented",
+                    "stored views using MEDIAN, statistical or bitwise aggregates are not implemented",
                 ));
             }
             match classify(Statement::Query(query.clone()), count, check_shape)? {

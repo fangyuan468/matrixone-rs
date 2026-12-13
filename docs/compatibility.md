@@ -97,6 +97,8 @@ READ COMMITTED 下，自动提交建库按租户和库名锁定。复合主键�
 
 **事务私有批写（Implemented）。** 支持符合条件的无主键、无二级索引列存表直接复制整数列和独立整数序列。已启用格式 89 时，符合条件的本事务新建空表可把同租户已提交源的完整 `INT` 列投影暂存在现有列对象中，保持保存点、回滚、事务内可见性和保留表时的原子提交。兼容工作树在固定 Linux 原件两轮验证了 2,000 万行复制、计数、删表和提交；基于 `main` 的候选独立复验。含索引表批写、一般事务 DDL 与全量兼容继续单列。见 [ADR 0178](adr/0178-rocksdb-column-engine.md#2026-12-13-事务内直接-int-列复制)。
 
+**中位数和按位分组聚合（Verified：目标原件）。** `MEDIAN` 支持整数、浮点和最高 38 位的受支持定点类型，跳过 NULL，支持 DISTINCT，并在分组预算内选择中位数。`BIT_AND`、`BIT_OR`、`BIT_XOR` 接受整数和等长二进制值，整数输出 `BIGINT UNSIGNED`。窗口、持久视图、角色规则、BIT 列和 DECIMAL256 中位数超出本批范围。目标原件分别通过 118/118 和 104/104（另有 6 条上游忽略）。见 [ADR 0098](adr/0098-numeric-aggregates.md)及[对照证据](../compatibility/results/2026-12-13-grouped-aggregates-linux-arm64.md)。
+
 **分组方差与标准差（Implemented）。** 支持总体和样本聚合、别名、`DISTINCT`，以及现有逐行查询的分组、JOIN、HAVING 和 ORDER BY。普通冻件 `0e12f918…` 的 19 项固定 MO 对照通过，隔离官方回放确认 189 处改善。窗口、持久视图、角色改写、持久 BIT 类型和 DECIMAL256 单列。见 [ADR 0188](adr/0188-statistical-aggregates.md)及[同件证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#分组方差与标准差)。
 
 **SLEEP 表达式（Implemented）。** 常规表达式支持按行等待与无符号 `TINYINT` 结果；空源和准备阶段保留无等待，客户端断连沿用会话取消。冻结普通件 `be979b34…` 通过真实客户端、专用原件 64/64、整仓 `make check` 和字节复核。另一个原件的 `SLEEP(15)` 在固定 MO 上也超过 6 秒客户端上限；正式 72 域仍失败。SQL `KILL QUERY`、`DO`、持久视图和角色规则不在本次范围内。见 [ADR 0187](adr/0187-cancellable-sleep-expression.md)和[证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#sleep-的固定-mo-对照)。
