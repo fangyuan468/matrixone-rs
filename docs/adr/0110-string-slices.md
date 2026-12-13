@@ -11,3 +11,9 @@
 支持 `SUBSTRING`（逗号及 `FROM`/`FOR` 形式）、`SUBSTR`、`MID`、`LEFT`、`RIGHT` 的字符串、整数、BOOL、DATE 和 NULL 输入；位置与长度支持整数、有限浮点数及可解析整数字符串。参数的转换在 NULL 结果判定之前执行，避免吞掉其他参数的转换错误。持久视图内的函数和特殊 `SUBSTRING` AST 均拒绝，以免旧读取器接受不能执行的视图；普通查询、过滤、分组、更新、事务和预处理使用现有路径。
 
 DECIMAL 等输入及位置转换、二进制字符串、完整 collation、`SUBSTRING(... FOR ...)` 缺少位置的形态仍未实现或明确拒绝。`sqlparser` 的特殊 AST 不保留原始 `SUBSTRING` 拼写大小写，聚合改写也会改变部分字段标签；其他字段的标志位与参考仍有差异。无新增 ABI 或存储格式，资源预算及取消行为沿用既有表达式边界，不等同于 MO。
+
+## 2026-12-13 固定版重载和结果列
+
+补充 [ADR 0119](0119-string-expansion.md) 的二进制和十进制切片。固定 MO f964de9b 的 `pkg/sql/plan/function/list_builtIn.go` 第 3319 行定义七个重载。固定服务实测，括号不影响类型，非空文字与 NULL 选默认 VARCHAR，空文字与 CHAR 列选默认 CHAR(255)。真正的 TEXT 列仅三参选 TEXT。二进制列两种参数个数均返回 BLOB。三种别名及 FROM/FOR 语法共用绑定规则，复用条件表达式已有的文字类型推断，保留现有存储字段和视图类型。结果列在准备时确定，不能依据返回行推断。
+
+固定服务的 BLOB 直接列、CAST、UNHEX、派生列、分组和空结果实测均为类型 252、宽 0、字符集 63，TEXT 为 252、宽 0、字符集 33。`pkg/container/types/types.go` 第 646 行给变长类型设置对象大小而不设显示宽度，`pkg/defines/type.go` 的 GetLength 对计划宽度乘三。Rust 用已有 Column.length 传 TEXT 和 BLOB 的计划宽度，Go 检查乘法范围，旧 ABI 未给宽度时保持原回退。物理容量、包预算、目录与持久格式不变。`base_binder.go` 第 2329 行和 `make.go` 第 540 行将字节文字按空与非空选择字符重载，保留实际二进制列和显式转换的区别。

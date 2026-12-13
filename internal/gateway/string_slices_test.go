@@ -24,7 +24,7 @@ func TestStringSlicesTextAndPreparedFields(t *testing.T) {
 	}
 	projection := "SELECT substring(c,2,2),substr(v,2),mid(b,1,3),substring(z,-2),mid(substring(c,1),2,2) FROM slices "
 	wantTypes := []byte{mysql.MYSQL_TYPE_STRING, mysql.MYSQL_TYPE_VAR_STRING, mysql.MYSQL_TYPE_BLOB, mysql.MYSQL_TYPE_BLOB, mysql.MYSQL_TYPE_STRING}
-	wantWidths := []uint32{765, ^uint32(0), 64 * 1024 * 1024 * 3, 64 * 1024 * 1024 * 3, 765}
+	wantWidths := []uint32{765, ^uint32(0), 0, 0, 765}
 	wantValues := []string{"好é", "好é😀", "中\ufffd\x00", "\x00\ufffd", "好é"}
 	checkFields := func(fields []*mysql.Field) {
 		t.Helper()
@@ -164,4 +164,62 @@ func TestStringSliceBindingAndProjectionHeaders(t *testing.T) {
 		}
 		rows.Close()
 	}
+}
+
+func TestSliceLiteralAndLargeObjectFields(t *testing.T) {
+	c, err := client.Connect(longDataServer(t), "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Execute("CREATE TABLE large_values(t TEXT,z BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	const query = "SELECT substring(('abc'),1,2),mid('',1),substr(NULL,1,1),mid(t,1,1),mid(t,1),z,unhex('41') FROM large_values"
+	want := []struct {
+		typ     byte
+		width   uint32
+		charset uint16
+	}{
+		{mysql.MYSQL_TYPE_VAR_STRING, ^uint32(0), 33},
+		{mysql.MYSQL_TYPE_STRING, 765, 33},
+		{mysql.MYSQL_TYPE_VAR_STRING, ^uint32(0), 33},
+		{mysql.MYSQL_TYPE_BLOB, 0, 33},
+		{mysql.MYSQL_TYPE_VAR_STRING, ^uint32(0), 33},
+		{mysql.MYSQL_TYPE_BLOB, 0, 63},
+		{mysql.MYSQL_TYPE_BLOB, 0, 63},
+	}
+	check := func(fields []*mysql.Field) {
+		t.Helper()
+		if len(fields) != len(want) {
+			t.Fatalf("fields=%d", len(fields))
+		}
+		for i, f := range fields {
+			if f.Type != want[i].typ || f.ColumnLength != want[i].width || f.Charset != want[i].charset || f.Flag != 0 {
+				t.Fatalf("field %d: %+v, want %+v", i, f, want[i])
+			}
+		}
+	}
+	rows, err := c.Execute(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(rows.Fields)
+	rows.Close()
+	stmt, err := c.Prepare(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	fields, err := stmt.GetColumnFields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(fields)
+	rows, err = stmt.Execute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	check(rows.Fields)
 }

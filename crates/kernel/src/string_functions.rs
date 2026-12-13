@@ -698,16 +698,41 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         "unhex" => Kind::Blob,
         "find_in_set" | "findinset" => Kind::Uint64,
         "empty" | "startswith" | "endswith" => Kind::Bool,
-        "substring" | "substr" | "mid" => match &kinds[0] {
-            // MO's CHAR overload returns the default CHAR type, not the
-            // source width. Binary inputs prefer the BLOB overload.
-            Kind::Char(_) => Kind::Char(255),
-            Kind::Text if values.len() == 3 => Kind::Text,
-            kind if kind.is_binary() => Kind::Blob,
-            _ => Kind::Varchar(65535),
-        },
+        "substring" | "substr" | "mid" => substring_kind(values, &kinds[0]),
         _ => Kind::Varchar(65535),
     })
+}
+
+// The general binder uses Text for literals and NULL and Binary for byte
+// literals. MO selects the character overloads for those before evaluation.
+fn substring_kind(values: &[&Expr], source: &Kind) -> Kind {
+    let mut arg = values[0];
+    while let Expr::Nested(inner) = arg {
+        arg = inner;
+    }
+    match arg {
+        Expr::Value(Value::Null) => return Kind::Varchar(65535),
+        Expr::Value(Value::HexStringLiteral(s) | Value::SingleQuotedByteStringLiteral(s))
+        | Expr::IntroducedString {
+            value:
+                Value::HexStringLiteral(s) | Value::SingleQuotedString(s) | Value::DoubleQuotedString(s),
+            ..
+        } => {
+            return if s.is_empty() {
+                Kind::Char(255)
+            } else {
+                Kind::Varchar(65535)
+            };
+        }
+        _ => {}
+    }
+    let literal = crate::conditional::string_literal_kind(arg);
+    match literal.as_ref().unwrap_or(source) {
+        Kind::Char(_) => Kind::Char(255),
+        Kind::Text if values.len() == 3 => Kind::Text,
+        kind if kind.is_binary() => Kind::Blob,
+        _ => Kind::Varchar(65535),
+    }
 }
 
 fn text(value: Cell) -> Result<Option<String>> {
@@ -2224,7 +2249,10 @@ where
         let mut result = String::new();
         append(&mut result, part)?;
         return Ok(
-            if matches!(name, "substring" | "substr" | "mid") && kinds[0].is_binary() {
+            if matches!(name, "substring" | "substr" | "mid")
+                && kinds[0].is_binary()
+                && substring_kind(values, &kinds[0]) == Kind::Blob
+            {
                 Cell::Binary(result.into_bytes())
             } else {
                 Cell::Text(result)

@@ -66,7 +66,7 @@ pub(crate) fn boolean_expr(expr: &Expr) -> bool {
     }
 }
 
-fn string_literal_kind(expr: &Expr) -> Option<Kind> {
+pub(crate) fn string_literal_kind(expr: &Expr) -> Option<Kind> {
     match expr {
         Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
             Some(if value.is_empty() {

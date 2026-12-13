@@ -304,3 +304,55 @@ fn projection_headings_and_missing_expression_columns_follow_common_binding() {
         vec![vec![Cell::Int(3)]]
     );
 }
+
+#[test]
+fn substring_overloads_use_source_types_even_without_rows() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE slices(t TEXT, z BLOB, b VARBINARY(8))",
+    );
+    let query = "SELECT substring('你好' FROM 1 FOR 1) AS s, substr((('ab')),1,1), mid((NULL),1,2), mid('',1), substring((''),1,1), mid(t,1,1), substr(t,1), mid(z,1), substring(b,1,2) FROM slices";
+    for prepare in [true, false] {
+        let reply = session.execute(query, &[], prepare).unwrap();
+        assert!(reply.rows.is_empty());
+        assert_eq!(reply.columns[0].name, "s");
+        assert_eq!(
+            reply
+                .columns
+                .iter()
+                .map(|c| (c.kind.as_str(), c.length))
+                .collect::<Vec<_>>(),
+            [
+                ("varchar", None),
+                ("varchar", None),
+                ("varchar", None),
+                ("char", Some(255)),
+                ("char", Some(255)),
+                ("text", Some(0)),
+                ("varchar", None),
+                ("blob", Some(0)),
+                ("blob", Some(0))
+            ]
+        );
+    }
+    sql(
+        &mut session,
+        "INSERT INTO slices VALUES ('abc','xyz','def')",
+    );
+    let bytes = sql(
+        &mut session,
+        "SELECT mid((X'41'),1,1),substring(unhex('41'),1,1)",
+    );
+    assert_eq!(bytes.columns[0].kind, "varchar");
+    assert_eq!(bytes.columns[1].kind, "blob");
+    assert_eq!(
+        bytes.rows,
+        vec![vec![Cell::Text("A".into()), Cell::Binary(vec![65])]]
+    );
+    let grouped = sql(&mut session, "SELECT mid(z,1,2) FROM slices GROUP BY z");
+    assert_eq!(grouped.columns[0].kind, "blob");
+    assert_eq!(grouped.columns[0].length, Some(0));
+    assert_eq!(grouped.rows, vec![vec![Cell::Binary(b"xy".to_vec())]]);
+}

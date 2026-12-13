@@ -167,11 +167,23 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				field.ColumnLength = *col.Length * 3
 			}
 			field.Flag = 0
-		case "blob":
+		case "text", "blob":
 			field.Type = mysql.MYSQL_TYPE_BLOB
-			field.Charset = 63
-			field.ColumnLength = 64 * 1024 * 1024 * 3
 			field.Flag = 0
+			// Preserve legacy defaults only for replies without a plan width.
+			field.Charset, field.ColumnLength = 46, 4*1024*1024
+			if col.Kind == "blob" {
+				field.Charset, field.ColumnLength = 63, 64*1024*1024*3
+			}
+			if col.Length != nil {
+				if *col.Length > math.MaxUint32/3 {
+					return nil, fmt.Errorf("invalid native %s length", col.Kind)
+				}
+				if col.Kind == "text" {
+					field.Charset = 33
+				}
+				field.ColumnLength = *col.Length * 3
+			}
 		case "system_bool", "system_variable":
 			field.Type = mysql.MYSQL_TYPE_BLOB
 			field.Charset = 33
@@ -186,25 +198,11 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Charset = 33
 			field.ColumnLength = 0
 			field.Flag = 0
-		case "text", "varchar", "catalog", "catalog_collation":
+		case "varchar", "catalog", "catalog_collation":
 			field.Type = mysql.MYSQL_TYPE_VAR_STRING
-			field.Charset = 46
+			field.Charset = 33
 			field.Flag = 0
-			field.ColumnLength = 4 * 1024 * 1024
-			if col.Kind != "text" {
-				// MO returns utf8_general_ci and its VAR_STRING length falls back to MaxUint32.
-				field.Charset = 33
-				field.ColumnLength = math.MaxUint32
-			}
-			if col.Kind == "text" {
-				field.Type = mysql.MYSQL_TYPE_BLOB
-			}
-			if col.Kind == "text" && col.Length != nil {
-				if *col.Length > math.MaxUint32/3 {
-					return nil, fmt.Errorf("invalid native TEXT length")
-				}
-				field.ColumnLength = *col.Length * 3
-			}
+			field.ColumnLength = math.MaxUint32
 			if col.Kind == "varchar" && col.Length != nil {
 				if *col.Length == math.MaxUint32 {
 					field.Type = mysql.MYSQL_TYPE_BLOB

@@ -192,7 +192,7 @@
 | [crates/kernel/src/storage/snapshot_rows.rs](../crates/kernel/src/storage/snapshot_rows.rs) | 223 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 555 |
-| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 2419 |
+| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 2447 |
 | [crates/kernel/src/system_relations.rs](../crates/kernel/src/system_relations.rs) | 1202 |
 | [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 792 |
 | [crates/kernel/src/temporal_components.rs](../crates/kernel/src/temporal_components.rs) | 214 |
@@ -203,7 +203,7 @@
 | [crates/kernel/src/time.rs](../crates/kernel/src/time.rs) | 178 |
 | [crates/kernel/src/time_zone.rs](../crates/kernel/src/time_zone.rs) | 110 |
 | [crates/kernel/src/timestamp.rs](../crates/kernel/src/timestamp.rs) | 79 |
-| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 769 |
+| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 768 |
 | [crates/kernel/src/unicode_name_storage_tests.rs](../crates/kernel/src/unicode_name_storage_tests.rs) | 207 |
 | [crates/kernel/src/unnest.rs](../crates/kernel/src/unnest.rs) | 265 |
 | [crates/kernel/src/user_variable.rs](../crates/kernel/src/user_variable.rs) | 63 |
@@ -356,7 +356,7 @@
 | [crates/kernel/tests/string_regexp.rs](../crates/kernel/tests/string_regexp.rs) | 486 |
 | [crates/kernel/tests/string_search.rs](../crates/kernel/tests/string_search.rs) | 256 |
 | [crates/kernel/tests/string_sets.rs](../crates/kernel/tests/string_sets.rs) | 255 |
-| [crates/kernel/tests/string_slices.rs](../crates/kernel/tests/string_slices.rs) | 306 |
+| [crates/kernel/tests/string_slices.rs](../crates/kernel/tests/string_slices.rs) | 358 |
 | [crates/kernel/tests/string_soundex.rs](../crates/kernel/tests/string_soundex.rs) | 149 |
 | [crates/kernel/tests/string_uuid_codecs.rs](../crates/kernel/tests/string_uuid_codecs.rs) | 224 |
 | [crates/kernel/tests/system_relations.rs](../crates/kernel/tests/system_relations.rs) | 498 |
@@ -464,7 +464,7 @@
 | [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 251 |
 | [internal/gateway/password_policy_test.go](../internal/gateway/password_policy_test.go) | 65 |
 | [internal/gateway/primary_key_update_test.go](../internal/gateway/primary_key_update_test.go) | 44 |
-| [internal/gateway/result.go](../internal/gateway/result.go) | 563 |
+| [internal/gateway/result.go](../internal/gateway/result.go) | 561 |
 | [internal/gateway/result_frame_test.go](../internal/gateway/result_frame_test.go) | 34 |
 | [internal/gateway/rocks_load_crash_test.go](../internal/gateway/rocks_load_crash_test.go) | 279 |
 | [internal/gateway/rocks_load_snapshot_test.go](../internal/gateway/rocks_load_snapshot_test.go) | 77 |
@@ -495,7 +495,7 @@
 | [internal/gateway/string_position_test.go](../internal/gateway/string_position_test.go) | 95 |
 | [internal/gateway/string_regexp_test.go](../internal/gateway/string_regexp_test.go) | 143 |
 | [internal/gateway/string_sets_test.go](../internal/gateway/string_sets_test.go) | 67 |
-| [internal/gateway/string_slices_test.go](../internal/gateway/string_slices_test.go) | 167 |
+| [internal/gateway/string_slices_test.go](../internal/gateway/string_slices_test.go) | 225 |
 | [internal/gateway/string_soundex_test.go](../internal/gateway/string_soundex_test.go) | 61 |
 | [internal/gateway/string_uuid_codecs_test.go](../internal/gateway/string_uuid_codecs_test.go) | 69 |
 | [internal/gateway/sync_commit_test.go](../internal/gateway/sync_commit_test.go) | 86 |
@@ -663,6 +663,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 656 个代码文件，377244 行。
+合计 656 个代码文件，377379 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

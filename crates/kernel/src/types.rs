@@ -584,10 +584,9 @@ impl Column {
                 | Kind::Decimal(length, _)
                 | Kind::FixedBinary(length)
                 | Kind::Varbinary(length) => Some(*length),
-                Kind::Blob => Some(67_108_864),
-                // MO's TEXT plan width is zero; the gateway applies its
-                // common three-byte character multiplier to that width.
-                Kind::Text => Some(0),
+                // MO leaves the plan width at zero for both variable-size
+                // types. This is independent of the payload budget.
+                Kind::Text | Kind::Blob => Some(0),
                 _ => None,
             },
             scale: match kind {
