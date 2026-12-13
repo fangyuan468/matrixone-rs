@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Physical source line inventory and checks for the existing language boundaries."""
+"""Physical source line inventory and checks for language and production-code boundaries."""
 import argparse
 from pathlib import Path
 import re
@@ -56,6 +56,16 @@ BENCHMARK_STRING_RE = re.compile(
 )
 
 
+# Module-level `#![allow(dead_code)]` / `#![allow(unused)]` still present on this
+# baseline. Remove a path in the same change that deletes its attribute. Never add one.
+LEGACY_MODULE_ALLOW_FILES = frozenset({
+    "crates/kernel/src/rocks/sql_writes.rs",
+    "crates/kernel/src/storage/column_engine/catalog.rs",
+    "crates/kernel/src/storage/column_engine/layout.rs",
+    "crates/kernel/src/storage/column_engine/mvcc.rs",
+})
+
+
 def is_kernel_production_rs(name: str) -> bool:
     """Return True for non-test Rust production sources under crates/kernel/src/."""
     path = Path(name)
@@ -67,6 +77,19 @@ def is_kernel_production_rs(name: str) -> bool:
     if posix.startswith("crates/kernel/src/bin/"):
         return False
     if path.name.endswith("_tests.rs") or path.name == "tests.rs":
+        return False
+    return True
+
+
+def is_boundary_production_rs(name: str) -> bool:
+    """Non-test Rust sources under crates/kernel/src and crates/bridge/src."""
+    path = Path(name)
+    if path.suffix != ".rs":
+        return False
+    posix = path.as_posix()
+    if not (posix.startswith("crates/kernel/src/") or posix.startswith("crates/bridge/src/")):
+        return False
+    if path.name.endswith("_tests.rs") or path.name == "tests.rs" or "tests" in path.parts:
         return False
     return True
 
@@ -324,6 +347,107 @@ def _parse_cfg_attribute(tokens, start: int):
     return (is_inner, is_cfg_test, end)
 
 
+def _crate_level_cfg_test(tokens) -> bool:
+    """Return True when a crate-level #![cfg(test)] makes the file test-only."""
+    depth = 0
+    for index, token in enumerate(tokens):
+        if depth == 0 and token[:2] == ("PUNCT", "#"):
+            attr = _parse_cfg_attribute(tokens, index)
+            if attr is not None and attr[0] and attr[1]:
+                return True
+        if token[:2] == ("PUNCT", "{"):
+            depth += 1
+        elif token[:2] == ("PUNCT", "}"):
+            depth = max(0, depth - 1)
+    return False
+
+
+def _forbidden_lints_in_allow_args(args):
+    """Return top-level dead_code or unused lint names. Skip path-qualified names."""
+    found = []
+    depth = 0
+    for index, (kind, text, _line) in enumerate(args):
+        if kind == "PUNCT" and text in "([{":
+            depth += 1
+            continue
+        if kind == "PUNCT" and text in ")]}":
+            depth = max(0, depth - 1)
+            continue
+        if depth != 0 or kind != "IDENT" or text not in ("dead_code", "unused"):
+            continue
+        prev = args[index - 1][:2] if index else None
+        nxt = args[index + 1][:2] if index + 1 < len(args) else None
+        if prev == ("PUNCT", ":") or nxt == ("PUNCT", ":"):
+            continue
+        if text not in found:
+            found.append(text)
+    return found
+
+
+def _module_blanket_allow_hits(tokens):
+    """Return (line, lints) for inner allow(dead_code) or allow(unused)."""
+    hits = []
+    index = 0
+    limit = len(tokens)
+    while index < limit:
+        if tokens[index][:2] != ("PUNCT", "#") or index + 2 >= limit:
+            index += 1
+            continue
+        if tokens[index + 1][:2] != ("PUNCT", "!") or tokens[index + 2][:2] != ("PUNCT", "["):
+            index += 1
+            continue
+        end = _match_delimited(tokens, index + 2, "[", "]")
+        body = tokens[index + 3:end - 1]
+        cursor = 0
+        while cursor < len(body):
+            if body[cursor][:2] == ("IDENT", "allow") and cursor + 1 < len(body) and body[cursor + 1][:2] == ("PUNCT", "("):
+                allow_end = _match_delimited(body, cursor + 1, "(", ")")
+                lints = _forbidden_lints_in_allow_args(body[cursor + 2:allow_end - 1])
+                if lints:
+                    hits.append((body[cursor][2], lints))
+                cursor = allow_end
+                continue
+            cursor += 1
+        index = end if end > index else index + 1
+    return hits
+
+
+def check_production_module_allows(sources, allowlist=None):
+    """Reject new module-level dead_code/unused allows. The allowlist only shrinks."""
+    allowed = LEGACY_MODULE_ALLOW_FILES if allowlist is None else frozenset(allowlist)
+    failures = []
+    carrying = set()
+    for name in sorted(sources):
+        if not is_boundary_production_rs(name):
+            continue
+        tokens = _lex_rust(sources[name])
+        if _crate_level_cfg_test(tokens):
+            continue
+        hits = _module_blanket_allow_hits(tokens)
+        if not hits:
+            continue
+        carrying.add(name)
+        if name in allowed:
+            continue
+        for line, lints in hits:
+            failures.append(
+                f"{name}:{line}: forbidden module-level allow({', '.join(lints)}) in production Rust; "
+                "delete the unused item or gate test-only helpers with #[cfg(test)]"
+            )
+    for name in sorted(allowed - carrying):
+        if name in sources and is_boundary_production_rs(name):
+            failures.append(
+                f"{name}: shrinking module-allow allowlist entry no longer has "
+                "#![allow(dead_code)] or #![allow(unused)]; remove it"
+            )
+        else:
+            failures.append(
+                f"{name}: shrinking module-allow allowlist entry is not a current "
+                "production source; remove it"
+            )
+    return failures
+
+
 def _skip_rust_item_or_stmt(tokens, start: int) -> int:
     """Skip one Rust item or statement following a #[cfg(test)] outer attribute."""
     n = len(tokens)
@@ -546,19 +670,25 @@ def dependency_cycles(graph):
     return failures
 
 
+def read_tracked_sources(root=None):
+    """Read tracked and untracked source files the inventory gate checks."""
+    root = ROOT if root is None else Path(root)
+    paths = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        cwd=root,
+    ).decode().split("\0")
+    return {
+        name: (root / name).read_text()
+        for name in sorted(set(paths))
+        if name and Path(name).suffix in SUFFIXES and (root / name).is_file()
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", type=Path, help="write Markdown inventory")
     args = parser.parse_args()
-    paths = subprocess.check_output(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-        cwd=ROOT,
-    ).decode().split("\0")
-    sources = {
-        name: (ROOT / name).read_text()
-        for name in sorted(set(paths))
-        if Path(name).suffix in SUFFIXES and (ROOT / name).is_file()
-    }
+    sources = read_tracked_sources()
     failures = []
     graph = {}
     for name, source in sources.items():
@@ -576,6 +706,7 @@ def main():
 
     # Direct module references in this codebase; compiler/vet still check real types/imports.
     failures.extend(dependency_cycles(graph))
+    failures.extend(check_production_module_allows(sources))
     for failure in failures:
         print(failure, file=sys.stderr)
     if failures:
@@ -588,7 +719,7 @@ def main():
         count = len(source.splitlines())
         lines.append(f"| [{name}](../{name}) | {count} |")
     lines.extend(["", f"合计 {len(sources)} 个代码文件，{sum(len(s.splitlines()) for s in sources.values())} 行。", "",
-                  "边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。", ""])
+                  "边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。", ""])
     report = "\n".join(lines)
     if args.write:
         (ROOT / args.write).write_text(report)

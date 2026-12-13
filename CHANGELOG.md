@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-13 — 开发方向与模块级死代码门禁
+
+- Changed：`AGENTS.md` 固定对外只对齐 MatrixOne 可观察行为。存储只留 RocksDB 热层加本地不可变 MOBJ 冷列块，执行只沿 `execute/` 向量化列批；单机契约达标前不启动分布式。开发阶段不维护旧磁盘格式兼容。
+- Changed：实验、探针和未落地的默认关闭开关在合入 `main` 前拆除。不再把 `make experiments` 当作长期门禁。大体积跑批产物不入库。
+- Changed：`scripts/code_inventory.py` 拒绝内核和 bridge 生产代码新增模块级 `#![allow(dead_code)]` 或 `#![allow(unused)]`。缩减式白名单只保留 `storage/column_engine/{layout,mvcc,catalog}.rs` 与 `rocks/sql_writes.rs`。
+- Validation：Python 3.12 下 `scripts/code_inventory.py` 退出 0；`unittest discover -s scripts -p 'test_*.py'` 124 项通过。重算清单时，过期的 `text_test.go` 行数由 58 更正为 59。本次未改 Rust/Go 实现，未跑完整 `make check`。
+
 ### 2026-12-13 — SUBSTRING 重载和文本、BLOB 结果列
 
 - Fixed：`SUBSTRING`、`SUBSTR` 和 `MID` 共用字面量与列类型的重载判定；准备阶段即确定结果类型，空结果也保留相同字段元数据。TEXT 和 BLOB 的协议显示宽度沿用固定 MatrixOne 的零计划宽度，存储和载荷上限不变。

@@ -1,9 +1,13 @@
 import unittest
 
 from code_inventory import (
+    LEGACY_MODULE_ALLOW_FILES,
     check_benchmark_special_cases,
+    check_production_module_allows,
     dependency_cycles,
+    is_boundary_production_rs,
     is_kernel_production_rs,
+    read_tracked_sources,
 )
 
 
@@ -192,6 +196,123 @@ fn production() { let _ = r##"q21 } // not a comment"##; }
         self.assertEqual(len(failures), 4, failures)
         self.assertTrue(all("implement a general mechanism" in f for f in failures))
         self.assertEqual(check_benchmark_special_cases("crates/kernel/src/roles.rs", source), [])
+
+
+class ModuleAllowGuardTests(unittest.TestCase):
+    def test_scope_includes_kernel_and_bridge_production_files(self):
+        self.assertTrue(is_boundary_production_rs("crates/kernel/src/query.rs"))
+        self.assertTrue(is_boundary_production_rs("crates/kernel/src/bin/storage_lab.rs"))
+        self.assertTrue(is_boundary_production_rs("crates/bridge/src/lib.rs"))
+        self.assertTrue(is_boundary_production_rs(
+            "crates/kernel/src/storage/column_engine/layout.rs"))
+        self.assertFalse(is_boundary_production_rs("crates/kernel/src/exec_guard_tests.rs"))
+        self.assertFalse(is_boundary_production_rs("crates/kernel/src/ownership/tests.rs"))
+        self.assertFalse(is_boundary_production_rs("crates/bridge/src/abi_tests.rs"))
+        self.assertFalse(is_kernel_production_rs("crates/bridge/src/lib.rs"))
+        self.assertFalse(is_kernel_production_rs("crates/kernel/src/bin/storage_lab.rs"))
+
+    def test_allowlist_is_exactly_the_legacy_four(self):
+        self.assertEqual(LEGACY_MODULE_ALLOW_FILES, {
+            "crates/kernel/src/rocks/sql_writes.rs",
+            "crates/kernel/src/storage/column_engine/catalog.rs",
+            "crates/kernel/src/storage/column_engine/layout.rs",
+            "crates/kernel/src/storage/column_engine/mvcc.rs",
+        })
+
+    def test_item_level_comments_strings_and_narrower_lints_pass(self):
+        source = r'''
+// #![allow(dead_code)]
+/* #![allow(unused)] */
+/// #![allow(dead_code)]
+const TEXT: &str = "#![allow(dead_code)]";
+const RAW: &str = r#"#![allow(unused)]"#;
+#![allow(unused_imports)]
+#[allow(dead_code)]
+fn roadmap_item() {}
+fn used() -> usize { TEXT.len() + RAW.len() }
+'''
+        self.assertEqual(check_production_module_allows(
+            {"crates/kernel/src/query.rs": source}, allowlist=set()), [])
+
+    def test_cfg_test_crate_and_test_files_are_out_of_scope(self):
+        source = "#![cfg(test)]\n#![allow(dead_code)]\nfn helper() {}\n"
+        self.assertEqual(check_production_module_allows(
+            {"crates/kernel/src/helper.rs": source}, allowlist=set()), [])
+        self.assertEqual(check_production_module_allows({
+            "crates/kernel/src/storage/column_engine/layout_tests.rs":
+                "#![allow(unused)]\nfn helper() {}\n",
+        }, allowlist=set()), [])
+
+    def test_allowlisted_attribute_passes_and_a_fifth_file_fails(self):
+        sources = {
+            path: "#![allow(dead_code)]\nfn kept() {}\n"
+            for path in LEGACY_MODULE_ALLOW_FILES
+        }
+        sources["crates/bridge/src/extra.rs"] = "#![allow(unused)]\nfn extra() {}\n"
+        failures = check_production_module_allows(sources)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("crates/bridge/src/extra.rs:1:", failures[0])
+        self.assertIn("allow(unused)", failures[0])
+
+    def test_rejects_new_kernel_bridge_bin_and_inner_module_allows(self):
+        cases = {
+            "crates/kernel/src/storage/column_engine/new_file.rs":
+                "#![allow(dead_code)]\nfn x() {}\n",
+            "crates/bridge/src/lib.rs": "#![allow(unused)]\nfn x() {}\n",
+            "crates/kernel/src/bin/probe.rs": "#![\nallow( dead_code , unused )\n]\nfn x() {}\n",
+            "crates/kernel/src/query.rs": "mod pending {\n#![allow(dead_code)]\nfn x() {}\n}\n",
+        }
+        for name, source in cases.items():
+            failures = check_production_module_allows({name: source}, allowlist=set())
+            self.assertEqual(len(failures), 1, failures)
+            self.assertTrue(failures[0].startswith(name + ":"), failures)
+            self.assertIn("forbidden module-level allow(", failures[0])
+        spaced = check_production_module_allows(
+            {"crates/kernel/src/bin/probe.rs": cases["crates/kernel/src/bin/probe.rs"]},
+            allowlist=set(),
+        )
+        self.assertIn("allow(dead_code, unused)", spaced[0])
+        self.assertIn("probe.rs:2:", spaced[0])
+
+    def test_cfg_attr_and_reason_forms_still_fail(self):
+        cfg_attr = check_production_module_allows({
+            "crates/kernel/src/query.rs":
+                "#![cfg_attr(not(test), allow(dead_code))]\nfn x() {}\n",
+        }, allowlist=set())
+        self.assertEqual(len(cfg_attr), 1, cfg_attr)
+        self.assertIn("allow(dead_code)", cfg_attr[0])
+        reasoned = check_production_module_allows({
+            "crates/bridge/src/lib.rs":
+                '#![allow(dead_code, reason = "column engine not wired")]\nfn x() {}\n',
+        }, allowlist=set())
+        self.assertEqual(len(reasoned), 1, reasoned)
+        self.assertIn("allow(dead_code)", reasoned[0])
+
+    def test_allow_inside_cfg_test_module_of_a_production_file_fails(self):
+        source = "fn used() {}\n#[cfg(test)]\nmod tests {\n#![allow(dead_code)]\nfn helper() {}\n}\n"
+        failures = check_production_module_allows(
+            {"crates/kernel/src/query.rs": source}, allowlist=set())
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("query.rs:4:", failures[0])
+
+    def test_removed_or_missing_allowlist_entry_must_shrink(self):
+        path = "crates/kernel/src/rocks/sql_writes.rs"
+        cleaned = check_production_module_allows(
+            {path: "fn used() {}\n"}, allowlist={path})
+        self.assertEqual(len(cleaned), 1, cleaned)
+        self.assertIn("no longer has", cleaned[0])
+        self.assertIn("remove it", cleaned[0])
+        missing = check_production_module_allows({}, allowlist={path})
+        self.assertEqual(len(missing), 1, missing)
+        self.assertIn("not a current production source", missing[0])
+
+    def test_tracked_tree_matches_shrinking_allowlist(self):
+        sources = {
+            name: text
+            for name, text in read_tracked_sources().items()
+            if name.startswith(("crates/kernel/src/", "crates/bridge/src/")) and name.endswith(".rs")
+        }
+        self.assertEqual(check_production_module_allows(sources), [])
 
 
 if __name__ == "__main__":

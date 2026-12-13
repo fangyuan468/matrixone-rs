@@ -503,7 +503,7 @@
 | [internal/gateway/system_role_test.go](../internal/gateway/system_role_test.go) | 83 |
 | [internal/gateway/temporal_components_test.go](../internal/gateway/temporal_components_test.go) | 108 |
 | [internal/gateway/temporary_test.go](../internal/gateway/temporary_test.go) | 78 |
-| [internal/gateway/text_test.go](../internal/gateway/text_test.go) | 58 |
+| [internal/gateway/text_test.go](../internal/gateway/text_test.go) | 59 |
 | [internal/gateway/time_test.go](../internal/gateway/time_test.go) | 133 |
 | [internal/gateway/timestamp_test.go](../internal/gateway/timestamp_test.go) | 86 |
 | [internal/gateway/transaction_add_column_test.go](../internal/gateway/transaction_add_column_test.go) | 123 |
@@ -592,7 +592,7 @@
 | [scripts/admin_role_probe.py](../scripts/admin_role_probe.py) | 77 |
 | [scripts/autocommit_probe.py](../scripts/autocommit_probe.py) | 179 |
 | [scripts/boolean_probe.py](../scripts/boolean_probe.py) | 66 |
-| [scripts/code_inventory.py](../scripts/code_inventory.py) | 602 |
+| [scripts/code_inventory.py](../scripts/code_inventory.py) | 733 |
 | [scripts/date_probe.py](../scripts/date_probe.py) | 52 |
 | [scripts/datetime_probe.py](../scripts/datetime_probe.py) | 50 |
 | [scripts/decimal_probe.py](../scripts/decimal_probe.py) | 52 |
@@ -610,7 +610,7 @@
 | [scripts/role_probe.py](../scripts/role_probe.py) | 93 |
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
 | [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 85 |
-| [scripts/test_code_inventory.py](../scripts/test_code_inventory.py) | 198 |
+| [scripts/test_code_inventory.py](../scripts/test_code_inventory.py) | 319 |
 | [scripts/test_mo_compare.py](../scripts/test_mo_compare.py) | 71 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 658 |
 | [scripts/test_w4_cte_evidence.py](../scripts/test_w4_cte_evidence.py) | 347 |
@@ -663,6 +663,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 656 个代码文件，377379 行。
+合计 656 个代码文件，377632 行。
 
-边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。
+边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。
