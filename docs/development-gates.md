@@ -29,7 +29,7 @@ make --version
 df -h .
 ```
 
-核对工作树与任务分支、附近已有改动、Go 1.25.7（CI 版本）、Rust [锁定工具链](../rust-toolchain.toml)、Python 3.11+ 及 RocksDB 构建所需的 libclang。`make` 调用 PATH 上的 `python3`；若 macOS 命中旧系统 Python，先将本机已安装的新版 `python3` 目录置于 PATH 首位并重跑预检。冷编译、测试与多个 feature 的中间产物可占数十 GiB；按同类工作树的实际占用预留空间，短缺时换有空间的隔离环境。保留在用产物和证据。
+核对工作树与任务分支、附近已有改动、Go 1.25.7（CI 版本）、Rust [锁定工具链](../rust-toolchain.toml)、Python 3.11+ 及 RocksDB 构建所需的 libclang。`make` 调用 PATH 上的 `python3`；若 macOS 命中旧系统 Python，先将本机已安装的新版 `python3` 目录置于 PATH 首位并重跑预检。冷编译、测试与多个 feature 的中间产物仍然很大。合并内核集成测试后，这次 Linux 容器里的 `/cargo-target` 约 17GiB，其中 debug 约 14GiB。按实际占用预留空间，短缺时换有空间的隔离环境。保留在用产物和证据。
 
 开工前写清三件事：**对外行为**（客户端看到什么，权威依据在哪里）、**负责模块**（调用方与共享实现在哪里）、**完成证据**（哪条反例先失败，哪项集成和官方用例应通过）。职责、公开契约、事务或持久化规则有变化，先更新架构决策记录（ADR）。Go 管协议、会话、认证、权限和入口；唯一 cgo 边界是 `internal/kernel`。Rust 管 SQL、事务与存储；唯一 C ABI 导出是 `crates/bridge`。按[架构](architecture.md)、[代码布局](code-layout.md)和[原生接口契约](native-api.md)定位 owner，在共同机制修复；未实现行为给出明确错误。
 
@@ -50,7 +50,15 @@ df -h .
 make check
 ```
 
-依次检查代码清单和 Python 测试、Rust 格式和 clippy（警告作为错误）、带 `restore-crash-test` 的 bridge 编译、workspace 测试、普通 release 构建、Go 客户端/原生/进程恢复测试（含 `-race`）、`go vet` 和 `mors version`。检查日志中定向测试名、运行条数与 skip；过滤器命中零条时补选正确目标。Go 链接依赖 Rust 静态库，保留 Makefile 的库与头文件摘要绑定，避免旧缓存造成假通过。
+依次检查代码清单和 Python 测试、Rust 格式和 clippy（警告作为错误）、带 `restore-crash-test` 的 bridge 编译、workspace 测试、release 桥接构建、Go 客户端/原生/进程恢复测试（含 `-race`）、`go vet` 和 `mors version`。`make check` 的这次 release 构建关闭单线程 LTO（`CARGO_PROFILE_RELEASE_LTO=false`、`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`）。单独的 `make build` 不带这些变量，仍按 `Cargo.toml` 的 `[profile.release]` 做 `lto = "thin"` 和 `codegen-units = 1`。两条路径都把 `libmors_bridge.a` 固定到 `target/release/libmors_bridge.a`；设置了 `CARGO_TARGET_DIR` 时，`scripts/stage_bridge_archive.py` 在链接 Go 之前把该路径指到真实产物。检查日志中定向测试名、运行条数与 skip；过滤器命中零条时补选正确目标。Go 链接依赖 Rust 静态库，保留 Makefile 的库与头文件摘要绑定，避免旧缓存造成假通过。
+
+macOS 上跑完整门禁用：
+
+```bash
+make check-docker
+```
+
+该目标使用 `deploy/Dockerfile.check` 的锁定工具链，按宿主机绝对路径挂载当前源码和 Git 元数据（链接工作树的 `.git` 文件指向仓库外的目录），并把 `CARGO_TARGET_DIR`、`CARGO_HOME`、`GOCACHE`、`GOMODCACHE` 放在可复用的 Docker 命名卷上。测试临时文件在容器 `/tmp`。容器内的 Rust 链接使用 `lld`（`RUSTFLAGS=-C link-arg=-fuse-ld=lld`），避免在 8GiB 虚拟机里用 GNU ld 同时链接 bridge 测试和合并后的内核集成测试时被杀掉。宿主机若设置了 `http_proxy` / `https_proxy`，构建镜像和容器内拉依赖会沿用它，并把 `127.0.0.1` 改写为 `host.docker.internal`。`NO_PROXY` 仍包含 `localhost`、`127.0.0.1` 和 `::1`，本地对象存储测试不会再被代理带走。原生 Linux 和 `.github/workflows/ci.yml` 仍直接执行 `make check`，不改链接器。
 
 **核对测试的依据。** 计数以父测试和独立用例为准。用 libtest 的 --list --ignored 区分子进程夹具、手工正确性测试和性能采样。故障注入入口依赖父进程准备的临时目录，应运行父测试。不可把全部 ignored 直接当作可单独运行的测试集。SQL 兼容用例要在固定 MO 上先确认返回值、错误码、SQLSTATE 和失败后的事务状态，再在 Rust 上运行同一驱动。示例见[事务 DDL 对照](../compatibility/results/2026-12-12-moi-vector-transaction/test-quality.md)。
 

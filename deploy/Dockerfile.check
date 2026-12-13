@@ -1,0 +1,19 @@
+# Linux toolchain for `make check-docker`.
+# Source is mounted at runtime. Cargo, Go module, and build caches stay on
+# named volumes so macOS virtiofs does not absorb object-file writes.
+FROM golang:1.25.7-bookworm AS go_toolchain
+
+FROM rust:1.97.1-bookworm
+COPY --from=go_toolchain /usr/local/go /usr/local/go
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates g++ git libclang-dev lld make pkg-config python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup component add rustfmt clippy \
+    && cp -a /usr/local/cargo/bin/. /usr/local/bin/
+ENV PATH="/usr/local/go/bin:${PATH}" \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/cargo-home \
+    RUSTUP_TOOLCHAIN=1.97.1
+WORKDIR /work
+CMD ["make", "check"]

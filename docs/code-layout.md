@@ -107,37 +107,37 @@ crates/kernel/src/
   variables.rs                  当前 alpha 系统变量读取和直接投影命名，未知变量拒绝
   types.rs                      值、schema、错误、预算与取消的共享类型
   bin/*_lab.rs                  可选存储、向量和账号启动实验
-crates/kernel/tests/batch_plane.rs 跨批过滤/聚合与标量对照、点查、极值、文本并行导入和原子回滚
-crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
-crates/kernel/tests/protected_databases.rs protected_databases 的 MOI 原形状、账号隔离、写保护、重开与格式验收
-crates/kernel/tests/query_results.rs 保存结果、历史、扫描/metadata、依赖权限、损坏/orphan 与重开验收
-crates/kernel/tests/auto_increment_offset.rs 会话建表偏移、变量校验、持久/临时序号与重开验收
-crates/kernel/tests/transaction_snapshots.rs 只读稳定快照、首次持久写升级、写纪元冲突与临时/PREPARE 边界
-crates/kernel/tests/transaction_isolation.rs RC 语句行/目录快照、写等待、超时、取消、SET TRANSACTION 与 SI 守护
-crates/kernel/tests/predicate_subqueries.rs 独立谓词/标量子查询的作用域、NULL、基数、权限、事务及预算
-crates/kernel/tests/expression_labels.rs 普通、聚合、派生、JOIN 与 PREPARE 的 MO 自动列名
-crates/kernel/tests/string_search.rs 字符串搜索、替换、切分、计数转换及 ISNULL 边界
-crates/kernel/tests/string_assignments.rs 类型化文本赋值、直接字面量错误、列数、参数与默认值恢复
-crates/kernel/tests/string_composition.rs 精确中间计算、ANY_VALUE、分组及 UTC 语句时间共同依赖
+crates/kernel/tests/integration/batch_plane.rs 跨批过滤/聚合与标量对照、点查、极值、文本并行导入和原子回滚
+crates/kernel/tests/integration/local_sql.rs Rust SQL/事务/向量/边界验收
+crates/kernel/tests/integration/protected_databases.rs protected_databases 的 MOI 原形状、账号隔离、写保护、重开与格式验收
+crates/kernel/tests/integration/query_results.rs 保存结果、历史、扫描/metadata、依赖权限、损坏/orphan 与重开验收
+crates/kernel/tests/integration/auto_increment_offset.rs 会话建表偏移、变量校验、持久/临时序号与重开验收
+crates/kernel/tests/integration/transaction_snapshots.rs 只读稳定快照、首次持久写升级、写纪元冲突与临时/PREPARE 边界
+crates/kernel/tests/integration/transaction_isolation.rs RC 语句行/目录快照、写等待、超时、取消、SET TRANSACTION 与 SI 守护
+crates/kernel/tests/integration/predicate_subqueries.rs 独立谓词/标量子查询的作用域、NULL、基数、权限、事务及预算
+crates/kernel/tests/integration/expression_labels.rs 普通、聚合、派生、JOIN 与 PREPARE 的 MO 自动列名
+crates/kernel/tests/integration/string_search.rs 字符串搜索、替换、切分、计数转换及 ISNULL 边界
+crates/kernel/tests/integration/string_assignments.rs 类型化文本赋值、直接字面量错误、列数、参数与默认值恢复
+crates/kernel/tests/integration/string_composition.rs 精确中间计算、ANY_VALUE、分组及 UTC 语句时间共同依赖
 internal/gateway/string_composition_test.go 字符串组合普通/预处理值、字段与 UTC 时间验证
-crates/kernel/tests/string_dml_binding.rs DML 准备期绑定、执行重绑定、权限、临时表及事务隔离
+crates/kernel/tests/integration/string_dml_binding.rs DML 准备期绑定、执行重绑定、权限、临时表及事务隔离
 internal/gateway/string_dml_binding_test.go 真实客户端 DML 准备/执行错误、参数、原子性及 schema 生命周期
-crates/kernel/tests/temporary_tables.rs 会话临时表遮蔽、事务、权限、目录、生命周期和预算
-crates/kernel/tests/unicode_identifiers.rs Unicode 名称绑定、碰撞、租户/授权、格式及旧读取器拒读
+crates/kernel/tests/integration/temporary_tables.rs 会话临时表遮蔽、事务、权限、目录、生命周期和预算
+crates/kernel/tests/integration/unicode_identifiers.rs Unicode 名称绑定、碰撞、租户/授权、格式及旧读取器拒读
 internal/gateway/temporary_test.go 临时表普通/预处理协议、回滚、断连及错误诊断
-crates/kernel/tests/catalog_queries.rs 目录查询、失败边界、重新建表和重启验收
-crates/kernel/tests/autocommit.rs 自动提交、事务 DDL、断连及删库预算验收
-crates/kernel/tests/varchar.rs   VARCHAR 写入/事务、读取版本和身份损坏验收
-crates/kernel/tests/scalar_float.rs FLOAT 精度、混合计算、写入/恢复与读取版本门禁
-crates/kernel/tests/tenant_namespaces.rs 内部租户目录/行隔离、事务、格式门禁与重启
-crates/kernel/tests/account_directory.rs 内部账号持久化、隔离、损坏与旧版本门禁
-crates/kernel/tests/account_drop.rs 账号删除、旧会话、实际键清理、重启和旧版本门禁
-crates/kernel/tests/vector_metrics.rs 指标/归一化、精度、事务及重启验收
-crates/kernel/tests/vector_ops.rs 算术/比较、参数、错误原子性及回滚重启验收
-crates/kernel/tests/vector_unary.rs abs/sqrt 精度、负零、NULL 与结果字段验收
-crates/kernel/tests/vector_slice.rs 切片组合、可变长度写入与读取版本/事务验收
-crates/kernel/tests/vector_literal.rs 文本精度、错误、失败语句及事务验收
-crates/kernel/tests/common/mod.rs 两组 SQL 集成测试共用的临时引擎/目录 Fixture
+crates/kernel/tests/integration/catalog_queries.rs 目录查询、失败边界、重新建表和重启验收
+crates/kernel/tests/integration/autocommit.rs 自动提交、事务 DDL、断连及删库预算验收
+crates/kernel/tests/integration/varchar.rs   VARCHAR 写入/事务、读取版本和身份损坏验收
+crates/kernel/tests/integration/scalar_float.rs FLOAT 精度、混合计算、写入/恢复与读取版本门禁
+crates/kernel/tests/integration/tenant_namespaces.rs 内部租户目录/行隔离、事务、格式门禁与重启
+crates/kernel/tests/integration/account_directory.rs 内部账号持久化、隔离、损坏与旧版本门禁
+crates/kernel/tests/integration/account_drop.rs 账号删除、旧会话、实际键清理、重启和旧版本门禁
+crates/kernel/tests/integration/vector_metrics.rs 指标/归一化、精度、事务及重启验收
+crates/kernel/tests/integration/vector_ops.rs 算术/比较、参数、错误原子性及回滚重启验收
+crates/kernel/tests/integration/vector_unary.rs abs/sqrt 精度、负零、NULL 与结果字段验收
+crates/kernel/tests/integration/vector_slice.rs 切片组合、可变长度写入与读取版本/事务验收
+crates/kernel/tests/integration/vector_literal.rs 文本精度、错误、失败语句及事务验收
+crates/kernel/tests/integration/common/mod.rs 两组 SQL 集成测试共用的临时引擎/目录 Fixture
 scripts/code_inventory.py        行数与已有语言/模块边界检查
 scripts/mo_compare.py            独立双容器生命周期、环境证据、官方 TPCH 与派生对比摘要
 scripts/test_mo_compare.py       性能资格、错误保留与四份官方文件严格完整性测试

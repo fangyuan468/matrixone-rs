@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-12-14 — 加快 make check 的链接和容器验证
+
+- Changed：`crates/kernel/tests/` 的 176 个独立集成测试并入一个测试 crate。入口是 `tests/integration.rs`，各文件在 `tests/integration/` 下用 `#[path]` 声明。子进程测试用 `spawned_test_name(concat!(module_path!(), "::..."))` 去掉 crate 根前缀。没有删除或跳过测试。
+- Changed：`make check` 构建发布桥接库时设置 `CARGO_PROFILE_RELEASE_LTO=false` 和 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`。`Cargo.toml` 的 `[profile.release]` 仍是 `lto = "thin"`、`codegen-units = 1`，单独的 `make build` 不带这两个覆盖。
+- Added：`scripts/stage_bridge_archive.py` 在设置了 `CARGO_TARGET_DIR` 时，把 `target/release/libmors_bridge.a` 指到实际归档，供 cgo 和 `NATIVE_ID` 读取。`make check-docker` 用 `deploy/Dockerfile.check` 挂载源码和 Git 元数据，把 Cargo/Go 缓存放在 Docker 命名卷上，测试临时文件放在容器 `/tmp`。容器内 Rust 链接使用 `lld`，并把 `127.0.0.1` 列入 `NO_PROXY`。原生 Linux 和 CI 仍直接执行 `make check`。
+- Validation：空命名卷上的 `make check-docker` 退出码 0，容器内 `make check` 19 分 00 秒。同一卷再跑一次退出码 0，约 7 分 01 秒。`cargo test --workspace --locked` 合计 2010 通过、45 忽略、0 失败。三个子进程父测试通过，子进程各自出现一次 `running 1 test`。Python 58 项通过，其中 4 项是新增的桥接路径测试，原有 54 项仍在。`go test -race`、`go vet` 和 `./bin/mors version`（kernel 0.0.1、abi 15.3、feature_bits 31）通过。随后不带 check 覆盖的 `make build` 退出码 0，release 重编 4 分 52 秒，`codegen-units=1`，`libmors_bridge.a` 含 LLVM bitcode。`/cargo-target` 约 17GiB（debug 14GiB）。
+- Limits：`make check` 产出的发布静态库关闭了 LTO，不能当作性能对照二进制。`mors-bridge` 同时是 `staticlib` 和 `rlib`，Cargo 不会对这个 crate 传 `-C lto=thin`；`make build` 使用的是清单里的 release profile，和改动前同一条 Cargo 规则。`make check-docker` 才使用 `lld`。
+
 ### 2026-12-14 — 拆除实验、配对提交与 W4 诊断
 
 - Changed：删除 `experiments` feature、`make experiments`、实验 bin，以及可选依赖 `rusqlite` 和 `usearch`。`AGENTS.md` 采用 `main` 的开发规则，并去掉已经不存在的 `make experiments` 半句。模块级 `#![allow(dead_code)]` 白名单清空为 `frozenset()`。
