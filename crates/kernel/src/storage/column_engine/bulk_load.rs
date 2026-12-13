@@ -1118,13 +1118,46 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             self.persist_sorted_chunks(right, reserved.map(|ids| &ids[mid..]), cancel)?;
             return Ok(());
         }
+        let sort_bounds =
+            if self.primary_columns.is_empty() || self.primary_columns == [format::ROW_ID_COLUMN] {
+                None
+            } else {
+                Some((
+                    sorted.first().unwrap().0.clone(),
+                    sorted.last().unwrap().0.clone(),
+                ))
+            };
+        if !self.persist_encoded_chunk(
+            sorted.len(),
+            reserved,
+            sort_bounds,
+            encoded.take().unwrap(),
+        )? {
+            if sorted.len() <= 1 {
+                return Err(Error::resource("bulk load row exceeds block byte limit"));
+            }
+            let mid = sorted.len() / 2;
+            let right = sorted.split_off(mid);
+            self.persist_sorted_chunks(sorted, reserved.map(|ids| &ids[..mid]), cancel)?;
+            self.persist_sorted_chunks(right, reserved.map(|ids| &ids[mid..]), cancel)?;
+        }
+        Ok(())
+    }
+
+    fn persist_encoded_chunk(
+        &mut self,
+        rows: usize,
+        reserved: Option<&[u64]>,
+        sort_bounds: Option<(Vec<u8>, Vec<u8>)>,
+        encoded: EncodedChunk,
+    ) -> Result<bool> {
         let EncodedChunk {
             mut columns,
             references,
             column_statistics,
             statistics_bytes,
             payload_bytes,
-        } = encoded.take().unwrap();
+        } = encoded;
         let total_blocks = checked_add(
             checked_add(self.existing_blocks.len(), self.staged.len())?,
             self.group.as_ref().map_or(0, |g| g.blocks.len()),
@@ -1132,9 +1165,9 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         if total_blocks >= self.limits.max_blocks {
             return Err(Error::resource("bulk load block limit exceeded"));
         }
-        let row_count = sorted.len() as u64;
+        let row_count = rows as u64;
         if self.primary_columns.is_empty() {
-            self.metadata.charge(checked_mul(sorted.len(), 1024)?)?;
+            self.metadata.charge(checked_mul(rows, 1024)?)?;
         }
         let blocks = if row_count >= 4096 && reserved.is_none() && self.ids.is_some() {
             (self.limits.max_blocks - total_blocks).min(16) as u64
@@ -1167,7 +1200,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 row_ids.map(Cell::UInt).collect(),
             )
         };
-        let begin_seq_cells = vec![Cell::UInt(self.expected_commit_seq); sorted.len()];
+        let begin_seq_cells = vec![Cell::UInt(self.expected_commit_seq); rows];
         let mut hidden_cols = Vec::with_capacity(2);
         let mut hidden_refs = Vec::with_capacity(2);
         let mut hidden_stats = Vec::with_capacity(2);
@@ -1187,14 +1220,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             total_encoded_bytes = checked_add(total_encoded_bytes, stats.len())?;
             total_encoded_bytes = checked_add(total_encoded_bytes, enc.bytes.len())?;
             if total_encoded_bytes > self.limits.max_block_bytes {
-                if sorted.len() <= 1 {
-                    return Err(Error::resource("bulk load row exceeds block byte limit"));
-                }
-                let mid = sorted.len() / 2;
-                let right = sorted.split_off(mid);
-                self.persist_sorted_chunks(sorted, reserved.map(|ids| &ids[..mid]), cancel)?;
-                self.persist_sorted_chunks(right, reserved.map(|ids| &ids[mid..]), cancel)?;
-                return Ok(());
+                return Ok(false);
             }
             hidden_stats.push(catalog::ColumnStatistics {
                 column_id: col_id,
@@ -1236,10 +1262,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 )?),
             )
         } else {
-            (
-                indexed.then(|| sorted.first().unwrap().0.clone()),
-                indexed.then(|| sorted.last().unwrap().0.clone()),
-            )
+            sort_bounds.map_or((None, None), |(low, high)| (Some(low), Some(high)))
         };
         let encoded_bytes = all_refs
             .iter()
@@ -1248,7 +1271,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         let meta = catalog::BlockMeta {
             block_id,
             schema_version: self.catalog_schema.version,
-            rows: u32::try_from(sorted.len()).map_err(storage)?,
+            rows: u32::try_from(rows).map_err(storage)?,
             encoded_bytes,
             block_indexed: indexed,
             primary_columns: self.primary_columns.clone(),
@@ -1269,7 +1292,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
             columns: all_columns,
             cold_row_start: (!indexed).then_some(min_row_id),
         };
-        let large = sorted.len() >= BLOCK_MAX_ROWS / 2;
+        let large = rows >= BLOCK_MAX_ROWS / 2;
         if large && self.group.is_some() {
             // Bound the queue by owned capacities, including per-column
             // space for the object headers, directory, ranges and input refs.
@@ -1296,20 +1319,11 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 if group.blocks.len() == BLOCKS_PER_OBJECT {
                     self.flush_group()?;
                 }
-                return Ok(());
+                return Ok(true);
             }
         }
         self.flush_group()?;
-        if !self.write_object(vec![block], object_budget, large)? {
-            if sorted.len() <= 1 {
-                return Err(Error::resource("bulk load row exceeds block byte limit"));
-            }
-            let mid = sorted.len() / 2;
-            let right = sorted.split_off(mid);
-            self.persist_sorted_chunks(sorted, reserved.map(|ids| &ids[..mid]), cancel)?;
-            self.persist_sorted_chunks(right, reserved.map(|ids| &ids[mid..]), cancel)?;
-        }
-        Ok(())
+        self.write_object(vec![block], object_budget, large)
     }
 
     fn flush_group(&mut self) -> Result<()> {
@@ -1653,6 +1667,88 @@ impl<'a> BulkLoader<&'a WriteTransaction> {
         })
     }
 
+    pub(crate) fn begin_private_copy(
+        tx: &'a WriteTransaction,
+        tenant: u64,
+        table: u64,
+        schema: Schema,
+        limits: BulkLoadLimits,
+    ) -> Result<Self> {
+        let mut loader = Self::begin_restore(tx, tenant, table, u64::MAX, schema, limits)?;
+        if !loader.primary_positions.is_empty()
+            || loader
+                .schema
+                .fields
+                .iter()
+                .any(|field| field.kind != Kind::Int32)
+        {
+            return Err(storage("invalid private INT copy layout"));
+        }
+        loader.primary_columns = vec![format::ROW_ID_COLUMN];
+        loader.primary_kinds = vec![Kind::Uint64];
+        loader.ids = Some(BulkIds::default());
+        loader.group = Some(ObjectGroup::default());
+        Ok(loader)
+    }
+
+    pub(crate) fn flush_int32_vectors(
+        &mut self,
+        values: &[Vec<i64>],
+        validity: &[Vec<u8>],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        check_cancel(cancel)?;
+        let rows = values.first().map_or(0, Vec::len);
+        if rows == 0
+            || rows > self.limits.max_block_rows
+            || values.len() != self.catalog_schema.columns.len()
+            || values.len() != validity.len()
+            || values.iter().any(|column| column.len() != rows)
+        {
+            return Err(storage("invalid private INT copy vectors"));
+        }
+        let mut chunk = EncodedChunk::default();
+        for ((values, validity), col) in values
+            .iter()
+            .zip(validity)
+            .zip(&self.catalog_schema.columns)
+        {
+            let enc = format::encode_int32_vector(
+                self.catalog_schema.version,
+                values,
+                validity,
+                col.field.nullable,
+                catalog::ENABLE_MCOL_LZ4_WRITE,
+            )?;
+            let stats = format::encode_stats(&enc.stats)?;
+            chunk.statistics_bytes = checked_add(chunk.statistics_bytes, stats.len())?;
+            chunk.payload_bytes = checked_add(chunk.payload_bytes, enc.bytes.len())?;
+            chunk.column_statistics.push(catalog::ColumnStatistics {
+                column_id: col.id,
+                schema_version: self.catalog_schema.version,
+                payload: stats,
+            });
+            chunk.references.push(catalog::ColumnRef {
+                column_id: col.id,
+                bytes: enc.bytes.len() as u64,
+                checksum: crc32fast::hash(&enc.bytes),
+            });
+            chunk.columns.push((col.id, enc.bytes));
+        }
+        if !self.persist_encoded_chunk(rows, None, None, chunk)? {
+            return Err(Error::resource("private INT copy block exceeds byte limit"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_private_copy(mut self, cancel: &AtomicBool) -> Result<BulkCommit> {
+        check_cancel(cancel)?;
+        self.flush_group()?;
+        self.objects.sync_links()?;
+        check_cancel(cancel)?;
+        Ok(self.into_commit().1)
+    }
+
     /// A no-primary-key batch keeps input order even when it splits into blocks.
     pub(crate) fn flush_restore_hidden_batch(
         &mut self,
@@ -1823,6 +1919,125 @@ impl BulkLoader<WriteTransaction> {
 }
 
 impl BulkCommit {
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (self.tenant, self.table)
+    }
+
+    pub(crate) fn rows(&self) -> u64 {
+        self.total_rows
+    }
+
+    fn read_private_column(
+        &self,
+        objects: &ColumnObjects,
+        block: &StagedBlock,
+        id: u32,
+        kind: &Kind,
+    ) -> Result<Vec<Cell>> {
+        let (_, location) = block
+            .locations
+            .iter()
+            .find(|(col, _)| *col == id)
+            .ok_or_else(|| storage("missing private copy column"))?;
+        let reference = block
+            .meta
+            .columns
+            .iter()
+            .find(|reference| reference.column_id == id)
+            .ok_or_else(|| storage("missing private copy column reference"))?;
+        let location = catalog::object_location(location, block.meta.block_id, reference)
+            .map_err(storage)?
+            .ok_or_else(|| storage("missing private copy column object"))?;
+        let range = ObjectRange {
+            object_id: location.object_id,
+            block_id: location.block_id,
+            column_id: location.column_id,
+            offset: location.offset,
+            len: location.len,
+            checksum: location.checksum,
+            directory_index: location.directory_index,
+        };
+        let bytes = objects.read(&range, BLOCK_MAX_BYTES).map_err(storage)?;
+        let values = format::decode_column_bounded(
+            kind,
+            block.meta.schema_version,
+            &bytes,
+            BLOCK_MAX_BYTES,
+        )?;
+        if values.len() != block.meta.rows as usize {
+            return Err(storage("private copy column row count mismatch"));
+        }
+        Ok(values)
+    }
+
+    pub(crate) fn for_each_private_row(
+        &self,
+        projection: Option<&[bool]>,
+        cancel: &AtomicBool,
+        mut visit: impl FnMut(u64, &mut Row) -> Result<bool>,
+    ) -> Result<()> {
+        let objects = ColumnObjects::open(&self.objects.root).map_err(storage)?;
+        for block in &self.staged {
+            check_cancel(cancel)?;
+            let ids =
+                self.read_private_column(&objects, block, format::ROW_ID_COLUMN, &Kind::Uint64)?;
+            let mut columns = Vec::with_capacity(self.catalog_schema.columns.len());
+            for (i, col) in self.catalog_schema.columns.iter().enumerate() {
+                columns.push(if projection.is_none_or(|mask| mask[i]) {
+                    Some(
+                        self.read_private_column(&objects, block, col.id, &col.field.kind)?
+                            .into_iter(),
+                    )
+                } else {
+                    None
+                });
+            }
+            let mut row = Vec::with_capacity(columns.len());
+            for id in ids {
+                check_cancel(cancel)?;
+                let Cell::UInt(id) = id else {
+                    return Err(storage("invalid private copy row identity"));
+                };
+                row.clear();
+                row.extend(columns.iter_mut().map(|values| {
+                    values
+                        .as_mut()
+                        .and_then(Iterator::next)
+                        .unwrap_or(Cell::Null)
+                }));
+                if !visit(id, &mut row)? {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn private_counts(
+        &self,
+        columns: &[Option<usize>],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<i64>> {
+        let mut counts = vec![0i64; columns.len()];
+        for block in &self.staged {
+            check_cancel(cancel)?;
+            for (sum, column) in counts.iter_mut().zip(columns) {
+                let rows = block.meta.rows;
+                let nulls = if let Some(i) = column {
+                    let id = self.catalog_schema.columns[*i].id;
+                    super::block_column_stats(&block.meta, id)
+                        .map_err(storage)?
+                        .ok_or_else(|| storage("missing private copy column statistics"))?
+                        .null_count
+                } else {
+                    0
+                };
+                *sum += i64::from(rows - nulls);
+            }
+        }
+        Ok(counts)
+    }
+
     pub(crate) fn publish(
         mut self,
         tx: WriteTransaction,
@@ -1939,6 +2154,7 @@ impl BulkCommit {
     }
 }
 
+#[derive(Default)]
 struct EncodedChunk {
     columns: Vec<(u32, Vec<u8>)>,
     references: Vec<catalog::ColumnRef>,

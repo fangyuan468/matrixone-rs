@@ -752,7 +752,7 @@ pub(crate) fn encode_object_location(location: &ObjectLocation) -> Result<Vec<u8
     Ok(bytes)
 }
 
-fn object_location(
+pub(super) fn object_location(
     bytes: &[u8],
     block: u64,
     reference: &ColumnRef,
@@ -1630,6 +1630,142 @@ pub(crate) fn publish(
             block_indexed_count,
         })?,
     )
+}
+
+/// A cold-only table can reuse immutable payloads after dropping its SQL key
+/// if each block already has increasing hidden row IDs and no row overrides.
+pub(crate) fn hidden_key_replacement(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    schema: &SchemaVersion,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> crate::types::Result<Option<Vec<BlockMeta>>> {
+    use super::{column_format as format, column_layout::bulk_load};
+    use crate::types::{Cell, Kind, MAX_SCAN, check_cancel, storage};
+
+    let snapshot = tx.column_read_snapshot();
+    let cat = catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
+    if cat.block_count == 0
+        || encode(&cat.schema).map_err(storage)? != encode(schema).map_err(storage)?
+        || cat.block_count != cat.block_indexed_count
+        || cat.block_count > bulk_load::MAX_BULK_BLOCKS as u64
+        || current_generation_in(tx, tenant, table).map_err(storage)? != Some(cat.generation)
+    {
+        return Ok(None);
+    }
+    for kind in [
+        KeyKind::Row,
+        KeyKind::Index,
+        KeyKind::RowPosition,
+        KeyKind::Overlay,
+    ] {
+        let prefix = table_prefix(kind, tenant, table);
+        if snapshot
+            .column_next_key(&prefix, &prefix)
+            .map_err(storage)?
+            .is_some()
+        {
+            return Ok(None);
+        }
+    }
+    let watermark = super::column_mvcc::ReadView::borrow_snapshot(snapshot)
+        .map_err(storage)?
+        .read_seq;
+    let mut pages = cat.block_pages();
+    let mut blocks = Vec::new();
+    let mut bytes = 0usize;
+    loop {
+        check_cancel(cancel)?;
+        let page = pages.next_page(1).map_err(storage)?;
+        let Some(mut block) = page.into_iter().next() else {
+            break;
+        };
+        let (Some(first), Some(last)) = (block.min_row_id, block.max_row_id) else {
+            return Err(storage("block-indexed block missing row ID bounds"));
+        };
+        if first == 0
+            || last.checked_sub(first) != Some(u64::from(block.rows - 1))
+            || block.hidden_key()
+            || block.schema_version != 1
+            || block.coverage_token.is_some()
+            || block.statistics.is_some()
+            || block.filter.is_some()
+            || snapshot
+                .column_get(object_block_key(tenant, table, block.block_id))
+                .map_err(storage)?
+                .as_deref()
+                != Some(&[1])
+        {
+            return Ok(None);
+        }
+        let progression = |column, step| {
+            let reference = block
+                .columns
+                .iter()
+                .find(|r| r.column_id == column)
+                .ok_or_else(|| storage("missing hidden column"))?;
+            let bytes = read_column(snapshot, tenant, table, block.block_id, reference, MAX_SCAN)
+                .map_err(storage)?;
+            format::integer_progression(
+                &Kind::Uint64,
+                block.schema_version,
+                &bytes,
+                block.rows,
+                step,
+                MAX_SCAN - bytes.len(),
+            )
+        };
+        if progression(format::ROW_ID_COLUMN, 1)? != (Some(first), true) {
+            return Ok(None);
+        }
+        let (seq, uniform) = progression(format::BEGIN_SEQ_COLUMN, 0)?;
+        if !uniform || seq.is_none_or(|seq| seq == 0 || seq > watermark) {
+            return Ok(None);
+        }
+        block.primary_columns = vec![format::ROW_ID_COLUMN];
+        block.min_sort_key = Some(format::sort_key_field(&Kind::Uint64, &Cell::UInt(first))?);
+        block.max_sort_key = Some(format::sort_key_field(&Kind::Uint64, &Cell::UInt(last))?);
+        bytes = bytes.saturating_add(encoded_block_bytes(&block).map_err(storage)?);
+        if bytes > bulk_load::MAX_METADATA_BYTES / 4 {
+            return Ok(None);
+        }
+        blocks.push(block);
+    }
+    blocks.sort_unstable_by_key(|block| block.min_row_id);
+    if blocks
+        .windows(2)
+        .any(|pair| pair[0].max_row_id >= pair[1].min_row_id)
+    {
+        return Ok(None);
+    }
+    Ok(Some(blocks))
+}
+
+/// Bind an existing immutable block to a new table in the same tenant.
+pub(crate) fn share_block_locations(
+    tx: &WriteTransaction,
+    tenant: u64,
+    source: u64,
+    target: u64,
+    block: &BlockMeta,
+) -> Result<()> {
+    mark_object_block(tx, tenant, target, block.block_id)?;
+    for reference in &block.columns {
+        let from = column_key(tenant, source, block.block_id, reference.column_id);
+        let to = column_key(tenant, target, block.block_id, reference.column_id);
+        let record = tx
+            .column_read_snapshot()
+            .column_get_bounded(&from, 1024)?
+            .ok_or_else(|| invalid("missing shared column location"))?;
+        if resolve_location(Some(&[1]), &record, block.block_id, reference)?.is_none()
+            || tx.column_lock(&to)?.is_some()
+        {
+            return Err(invalid("invalid shared column location"));
+        }
+        tx.column_put(to, record)?;
+    }
+    Ok(())
 }
 
 /// Remove the live generation when its SQL binding is dropped. Named roots

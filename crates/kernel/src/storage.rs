@@ -860,12 +860,24 @@ pub(crate) use crate::system_relations::SystemTable;
 pub(crate) struct ViewLayers<'a> {
     temporary: Option<&'a ReadTransaction>,
     snapshots: Option<&'a std::collections::BTreeMap<String, SnapshotRelation>>,
+    column_copy: Option<&'a std::cell::RefCell<Option<column_layout::bulk_load::BulkCommit>>>,
 }
 
 impl<'a> ViewLayers<'a> {
     pub(crate) fn temporary(temporary: Option<&'a ReadTransaction>) -> Option<Self> {
         temporary.map(|tx| Self {
             temporary: Some(tx),
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn with_column_copy(
+        temporary: Option<&'a ReadTransaction>,
+        column_copy: &'a std::cell::RefCell<Option<column_layout::bulk_load::BulkCommit>>,
+    ) -> Option<Self> {
+        Some(Self {
+            temporary,
+            column_copy: Some(column_copy),
             snapshots: None,
         })
     }
@@ -1456,6 +1468,29 @@ impl View<'_> {
         )
     }
 
+    fn private_copy(
+        &self,
+        tenant: u64,
+        table: u64,
+    ) -> Result<Option<std::cell::Ref<'_, column_layout::bulk_load::BulkCommit>>> {
+        let Self::Write(tx, _, _) = self else {
+            return Ok(None);
+        };
+        if !tx.private_column_copy(tenant, table) {
+            return Ok(None);
+        }
+        let copy = self
+            .layers()
+            .column_copy
+            .ok_or_else(|| storage("missing private copy view"))?;
+        std::cell::Ref::filter_map(copy.borrow(), |copy| {
+            copy.as_ref()
+                .filter(|copy| copy.identity() == (tenant, table))
+        })
+        .map(Some)
+        .map_err(|_| storage("missing private copy blocks"))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn column_scan_pruned(
         &self,
@@ -1541,6 +1576,11 @@ impl View<'_> {
                 && let Some(diagnostic) = crate::scan_diagnostic::current()
             {
                 diagnostic.begin_route(4);
+            }
+            if let Some(copy) = self.private_copy(tenant, table)? {
+                return copy.for_each_private_row(Some(&scan_projection), cancel, |id, row| {
+                    visit(Some(id), std::mem::take(row))
+                });
             }
             if let Some(ColumnPending::Native(tx)) = &pending {
                 if let Some(values) = point {
@@ -1911,9 +1951,9 @@ impl View<'_> {
     }
 
     pub(crate) fn without_temporary(&self) -> View<'_> {
-        let layers = self.layers().snapshots.map(|snapshots| ViewLayers {
+        let layers = Some(ViewLayers {
             temporary: None,
-            snapshots: Some(snapshots),
+            ..self.layers()
         });
         match self {
             Self::Read(tx, tenant, _) => View::Read(tx, *tenant, layers),
@@ -2686,6 +2726,15 @@ impl View<'_> {
         cancel: &AtomicBool,
         columns: &[Option<usize>],
     ) -> Result<Option<Vec<i64>>> {
+        if let Self::Write(tx, _, _) = self
+            && let Some((tenant, stored)) = self.column_table(name)?
+            && let Some(table) = stored.id
+            && tx.private_column_copy(tenant, table)
+            && self.private_new_column_table(name, tenant, &stored)?
+            && let Some(copy) = self.private_copy(tenant, table)?
+        {
+            return copy.private_counts(columns, cancel).map(Some);
+        }
         if !self.is_committed_read() {
             return Ok(None);
         }
@@ -3273,6 +3322,28 @@ impl View<'_> {
             return self.snapshot_batches(name, schema, cancel, projection, prefilter, emit);
         }
         if let Some((tenant, stored_schema)) = self.column_table(name)? {
+            if prefilter.is_none()
+                && column_prune.is_empty()
+                && let Some(mask) = projection.filter(|mask| {
+                    mask.len() == schema.fields.len() && mask.iter().all(|&col| !col)
+                })
+                && let Some(table) = stored_schema.id
+                && let Some(copy) = self.private_copy(tenant, table)?
+            {
+                self.private_new_column_table(name, tenant, &stored_schema)?;
+                let mut remaining = copy.rows();
+                while remaining > 0 {
+                    check_cancel(cancel)?;
+                    let rows = remaining.min(crate::batch::BATCH_ROWS as u64) as usize;
+                    if !emit(crate::batch::DataBatch::empty_projection(
+                        schema, mask, rows,
+                    )?)? {
+                        break;
+                    }
+                    remaining -= rows as u64;
+                }
+                return Ok(());
+            }
             if matches!(self, Self::Read(tx, _, _) if tx.sql_writes().is_some())
                 || matches!(self, Self::Write(tx, _, _) if tx.has_column_pending())
                 || self.private_new_column_table(name, tenant, &stored_schema)?

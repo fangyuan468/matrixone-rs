@@ -107,6 +107,7 @@ fn column_integer_series_insert_uses_bounded_statement_workspace() {
     sql(&mut writer, "INSERT INTO t VALUES(-1,-1,'previous')").unwrap();
     sql(&mut writer, "SAVEPOINT staged").unwrap();
     MATERIALIZED_INSERT_ROWS.with(|count| count.set(0));
+    WriteTransaction::take_sql_fragment_syncs_for_test();
     assert_eq!(sql(&mut writer, first).unwrap().affected, 48);
     let materialized = MATERIALIZED_INSERT_ROWS.with(|count| count.get());
     let fragments = |session: &Session| match &session.transaction {
@@ -114,11 +115,11 @@ fn column_integer_series_insert_uses_bounded_statement_workspace() {
         _ => panic!("expected native write transaction"),
     };
     let before = fragments(&writer);
-    assert!(before > 1);
-    assert!(WriteTransaction::take_sql_fragment_syncs_for_test() > 1);
+    assert_eq!(before, 12);
+    assert_eq!(WriteTransaction::take_sql_fragment_syncs_for_test(), 3);
     let error = sql(
         &mut writer,
-        "INSERT INTO t SELECT *,*,'invalid' FROM generate_series(32750,32768) g",
+        "INSERT INTO t SELECT *,*,'invalid' FROM generate_series(32722,32768) g",
     )
     .unwrap_err();
     assert_eq!((error.code, error.state), (1690, "22001"));

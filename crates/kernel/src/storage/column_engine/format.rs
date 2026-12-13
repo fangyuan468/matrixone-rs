@@ -533,6 +533,12 @@ pub(crate) fn sort_key_fields<'a>(
     }
     Ok(key)
 }
+pub(crate) fn hidden_sort_key(row_id: u64) -> [u8; 9] {
+    let mut bytes = [1; 9];
+    bytes[1..].copy_from_slice(&row_id.to_be_bytes());
+    bytes
+}
+
 /// Exact inverse of sort_key_field for a single non-null Uint64 row ID.
 pub(crate) fn decode_hidden_key(bytes: &[u8]) -> Option<u64> {
     integer_sort_rank(bytes)
@@ -949,6 +955,83 @@ pub(crate) fn encode_column_with_bloom(
             offsets.extend_from_slice(&u32::try_from(data.len()).map_err(storage)?.to_le_bytes());
         }
     }
+    finish_column(
+        (code, encoding),
+        schema_version,
+        stats,
+        &validity,
+        &offsets,
+        &data,
+    )
+}
+
+/// Encode an execution vector as the same fixed-width MCOL used by row writes.
+pub(super) fn encode_int32_vector(
+    schema_version: u64,
+    values: &[i64],
+    validity: &[u8],
+    nullable: bool,
+    compress: bool,
+) -> Result<EncodedColumn> {
+    if validity.len() != values.len().div_ceil(8) {
+        return Err(bad("invalid INT column validity"));
+    }
+    let (code, encoding, width) = type_code(&Kind::Int32)?;
+    let mut data = Vec::with_capacity(values.len() * width);
+    let mut min = i64::MAX;
+    let mut max = i64::MIN;
+    let mut null_count = 0;
+    for (i, &value) in values.iter().enumerate() {
+        if validity[i / 8] & (1 << (i % 8)) == 0 {
+            if !nullable {
+                return Err(bad("NULL in non-nullable column"));
+            }
+            null_count += 1;
+            data.extend_from_slice(&0i64.to_le_bytes());
+        } else {
+            i32::try_from(value).map_err(|_| bad("INT column value out of range"))?;
+            min = min.min(value);
+            max = max.max(value);
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    let has_value = min <= max;
+    let bound = |v| {
+        has_value.then(|| {
+            let mut out = vec![1; 9];
+            out[1..].copy_from_slice(&signed(v));
+            out
+        })
+    };
+    let stats = ColumnStats {
+        null_count,
+        row_count: u32::try_from(values.len()).map_err(storage)?,
+        min: bound(min),
+        max: bound(max),
+        bloom: vec![0xff; 8],
+    };
+    let mut column = finish_column(
+        (code, encoding),
+        schema_version,
+        stats,
+        validity,
+        &[],
+        &data,
+    )?;
+    if compress {
+        compress_column(&mut column);
+    }
+    Ok(column)
+}
+
+fn finish_column(
+    (code, encoding): (u16, u8),
+    schema_version: u64,
+    stats: ColumnStats,
+    validity: &[u8],
+    offsets: &[u8],
+    data: &[u8],
+) -> Result<EncodedColumn> {
     let length = validity
         .len()
         .checked_add(offsets.len())
@@ -960,17 +1043,17 @@ pub(crate) fn encode_column_with_bloom(
     bytes.extend_from_slice(&code.to_le_bytes());
     bytes.extend_from_slice(&[encoding, 0, 0, 0]);
     bytes.extend_from_slice(&schema_version.to_le_bytes());
-    bytes.extend_from_slice(&rows.to_le_bytes());
+    bytes.extend_from_slice(&stats.row_count.to_le_bytes());
     bytes.extend_from_slice(&u32::try_from(length).map_err(storage)?.to_le_bytes());
     let mut hasher = crc32fast::Hasher::new();
     hasher.update(&bytes);
-    hasher.update(&validity);
-    hasher.update(&offsets);
-    hasher.update(&data);
+    hasher.update(validity);
+    hasher.update(offsets);
+    hasher.update(data);
     bytes.extend_from_slice(&hasher.finalize().to_le_bytes());
-    bytes.extend_from_slice(&validity);
-    bytes.extend_from_slice(&offsets);
-    bytes.extend_from_slice(&data);
+    bytes.extend_from_slice(validity);
+    bytes.extend_from_slice(offsets);
+    bytes.extend_from_slice(data);
     Ok(EncodedColumn { bytes, stats })
 }
 
@@ -982,6 +1065,11 @@ pub(crate) fn encode_column_compressed(
     include_bloom: bool,
 ) -> Result<EncodedColumn> {
     let mut column = encode_column_with_bloom(kind, schema_version, values, include_bloom)?;
+    compress_column(&mut column);
+    Ok(column)
+}
+
+fn compress_column(column: &mut EncodedColumn) {
     let raw = &column.bytes[32..];
     if raw.len() >= 256 {
         let compressed = lz4_flex::block::compress(raw);
@@ -996,7 +1084,6 @@ pub(crate) fn encode_column_compressed(
             column.bytes.extend_from_slice(&compressed);
         }
     }
-    Ok(column)
 }
 
 pub(crate) fn encode_cold_column(
@@ -1140,6 +1227,58 @@ pub(crate) fn encode_block(
 pub(crate) fn decode_column(kind: &Kind, schema_version: u64, bytes: &[u8]) -> Result<Vec<Cell>> {
     decode_column_bounded(kind, schema_version, bytes, 16 * 1024 * 1024)
 }
+/// Return the first sort rank and whether every successive rank advances
+/// by step. Even a non-matching column must pass full MCOL validation.
+pub(crate) fn integer_progression(
+    kind: &Kind,
+    schema_version: u64,
+    bytes: &[u8],
+    expected_rows: u32,
+    step: u64,
+    max_uncompressed: usize,
+) -> Result<(Option<u64>, bool)> {
+    if !kind.is_integer() {
+        return Err(bad("expected integer column"));
+    }
+    let mut first = None;
+    let mut previous = None;
+    let mut matches = true;
+    let mut count = 0;
+    visit_column_bounded(
+        kind,
+        schema_version,
+        bytes,
+        max_uncompressed,
+        |_, _, raw| {
+            let rank = match raw {
+                None => None,
+                Some(raw) if *kind == Kind::Uint64 => {
+                    Some(u64::from_le_bytes(raw.try_into().unwrap()))
+                }
+                Some(raw) => {
+                    let value = i64::from_le_bytes(raw.try_into().unwrap());
+                    validate_numeric(kind, &Cell::Int(value))
+                        .map_err(|_| storage("invalid numeric column value"))?;
+                    Some(u64::from_be_bytes(signed(value)))
+                }
+            };
+            if count == 0 {
+                first = rank;
+            } else {
+                matches &= previous.and_then(|r: u64| r.checked_add(step)) == rank;
+            }
+            matches &= rank.is_some();
+            count += 1;
+            previous = rank;
+            Ok(())
+        },
+    )?;
+    if count != expected_rows {
+        return Err(storage("block column row count mismatch"));
+    }
+    Ok((first, matches && count != 0))
+}
+
 /// `max_uncompressed` must come from the caller's resource budget.
 pub(crate) fn decode_column_bounded(
     kind: &Kind,
@@ -1682,6 +1821,42 @@ pub(crate) fn decode_column_cell_at(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn int32_vector_matches_canonical_column_encoding() {
+        let values = [
+            i64::from(i32::MIN),
+            7,
+            -8,
+            i64::from(i32::MAX),
+            2,
+            3,
+            4,
+            5,
+            6,
+        ];
+        let mask = [0b1111_1101, 0];
+        let cells = values
+            .iter()
+            .enumerate()
+            .map(|(i, &value)| {
+                if mask[i / 8] & (1 << (i % 8)) == 0 {
+                    Cell::Null
+                } else {
+                    Cell::Int(value)
+                }
+            })
+            .collect::<Vec<_>>();
+        let vector = encode_int32_vector(1, &values, &mask, true, false).unwrap();
+        let canonical = encode_column_with_bloom(&Kind::Int32, 1, &cells, false).unwrap();
+        assert_eq!(vector.bytes, canonical.bytes);
+        assert_eq!(
+            encode_stats(&vector.stats).unwrap(),
+            encode_stats(&canonical.stats).unwrap()
+        );
+        assert!(encode_int32_vector(1, &values, &mask, false, false).is_err());
+        assert!(encode_int32_vector(1, &[i64::MAX], &[1], true, false).is_err());
+    }
+
+    #[test]
     fn w4_p1b1_json_validation_matches_value() {
         let mut cases: Vec<Vec<u8>> = vec![
             br#"{"a":[0,true,null,"ok"],"a":1}"#.to_vec(),
@@ -1785,6 +1960,46 @@ mod tests {
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
+    #[test]
+    fn integer_progression_checks_ranks_bounds_and_all_payload_bytes() {
+        for (kind, values, step, matches) in [
+            (
+                Kind::Int8,
+                vec![Cell::Int(-1), Cell::Int(0), Cell::Int(1)],
+                1,
+                true,
+            ),
+            (Kind::Uint32, vec![Cell::Int(0), Cell::Int(1)], 1, true),
+            (
+                Kind::Uint64,
+                vec![Cell::UInt(u64::MAX), Cell::UInt(0)],
+                1,
+                false,
+            ),
+            (Kind::Int, vec![Cell::Int(0), Cell::Null], 1, false),
+            (Kind::Uint64, vec![Cell::UInt(19); 8192], 0, true),
+            (Kind::Uint64, vec![Cell::UInt(19), Cell::UInt(20)], 0, false),
+        ] {
+            let first = integer_sort_rank(&sort_key_field(&kind, &values[0]).unwrap());
+            let rows = values.len() as u32;
+            let mut bytes = encode_column_compressed(&kind, 9, &values, true)
+                .unwrap()
+                .bytes;
+            let check =
+                |data: &[u8], n, budget| integer_progression(&kind, 9, data, n, step, budget);
+            assert_eq!(check(&bytes, rows, 1 << 20).unwrap(), (first, matches));
+            assert!(check(&bytes, rows + 1, 1 << 20).is_err());
+            assert!(check(&bytes, rows, 1).is_err());
+            *bytes.last_mut().unwrap() ^= 1;
+            assert!(check(&bytes, rows, 1 << 20).is_err());
+        }
+        // A mismatch in row two must not hide an out-of-range third value.
+        let bytes = encode_column(&Kind::Int, 9, &[Cell::Int(0), Cell::Int(3), Cell::Int(128)])
+            .unwrap()
+            .bytes;
+        assert!(integer_progression(&Kind::Int8, 9, &bytes, 3, 1, 4096).is_err());
+    }
+
     #[test]
     fn direct_fixed_columns_match_legacy_and_validate_decimal() {
         let cases = [
