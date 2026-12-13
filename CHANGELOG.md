@@ -3,7 +3,7 @@
 ### 2026-12-13 — SUBSTRING 重载和文本、BLOB 结果列
 
 - Fixed：`SUBSTRING`、`SUBSTR` 和 `MID` 共用字面量与列类型的重载判定；准备阶段即确定结果类型，空结果也保留相同字段元数据。TEXT 和 BLOB 的协议显示宽度沿用固定 MatrixOne 的零计划宽度，存储和载荷上限不变。
-- Validation：隔离 Linux 通过 17 项 Rust 定向测试和 34 项 Go 网关竞态测试。固定 MatrixOne 原件 `SUBSTRING` 由 177/259 提升到 259/259，`LEFT` 与 `RIGHT` 保持全过。见[逐文件对照](compatibility/results/2026-12-13-string-slices-linux-arm64.md)。
+- Validation：隔离 Linux 通过 17 项 Rust 定向测试和 34 项 Go 网关竞态测试。固定 MatrixOne 原件 `SUBSTRING` 由 177/259 提升到 259/259，`LEFT` 与 `RIGHT` 保持全过。文本字段单测分别断言计划字符集 33 和缺少宽度时的回退字符集 46。见[逐文件对照](compatibility/results/2026-12-13-string-slices-linux-arm64.md)。
 
 ### 2026-12-13 — MEDIAN 和按位分组聚合
 

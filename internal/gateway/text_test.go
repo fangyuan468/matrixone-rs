@@ -12,12 +12,13 @@ import (
 func TestTextNativeWidth(t *testing.T) {
 	zero := uint32(0)
 	for _, tc := range []struct {
-		name   string
-		length *uint32
-		want   uint32
+		name    string
+		length  *uint32
+		width   uint32
+		charset uint16
 	}{
-		{name: "legacy default", want: 4 * 1024 * 1024},
-		{name: "plan width", length: &zero, want: 0},
+		{name: "legacy default", width: 4 * 1024 * 1024, charset: 46},
+		{name: "plan width", length: &zero, charset: 33},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := kernel.Reply{Columns: []kernel.Column{{Name: "t", Kind: "text", Length: tc.length}}}
@@ -27,7 +28,7 @@ func TestTextNativeWidth(t *testing.T) {
 					t.Fatal(err)
 				}
 				field := got.Fields[0]
-				if field.Type != mysql.MYSQL_TYPE_BLOB || field.Charset != 46 || field.ColumnLength != tc.want {
+				if field.Type != mysql.MYSQL_TYPE_BLOB || field.Charset != tc.charset || field.ColumnLength != tc.width {
 					t.Fatalf("binary=%v field: %+v", binary, field)
 				}
 			}
