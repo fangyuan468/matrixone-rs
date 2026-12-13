@@ -1279,6 +1279,14 @@ impl DataBatch {
         self.push_projected_value(column, &value.into_cell())
     }
 
+    pub(crate) fn empty_projection(schema: &Schema, mask: &[bool], rows: usize) -> Result<Self> {
+        debug_assert!(mask.iter().all(|&selected| !selected));
+        debug_assert!(rows <= BATCH_ROWS);
+        let mut batch = Self::new(schema, Some(mask))?;
+        batch.rows = rows;
+        Ok(batch)
+    }
+
     pub(crate) fn finish_projected_row(&mut self) {
         self.rows += 1;
     }

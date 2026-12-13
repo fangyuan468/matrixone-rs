@@ -512,16 +512,26 @@ fn w3a_publication_boundaries_survive_process_kill() {
         let mut session = engine.session();
         sql(&mut session, "BEGIN");
         sql(&mut session, "UPDATE row_t SET v=20 WHERE id=1");
-        sql(&mut session, "UPDATE col_t SET v=20 WHERE id=1");
+        let grouped = std::env::var(MODE_ENV).as_deref() == Ok("fragment-group");
+        if !grouped {
+            sql(&mut session, "UPDATE col_t SET v=20 WHERE id=1");
+        }
         crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(1);
         std::fs::write(path.join("ready").with_extension("arm"), b"arm").unwrap();
+        if grouped {
+            sql(
+                &mut session,
+                "INSERT INTO append_t SELECT result FROM generate_series(1,8) g",
+            );
+        }
         sql(&mut session, "COMMIT");
-        panic!("commit returned before crash marker");
+        panic!("write returned before crash marker");
     }
     for (mode, marker) in [
         ("before", "MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH"),
         ("after", "MORS_TEST_COMMIT_AFTER_NATIVE_BEFORE_REPLY"),
         ("fragment", "MORS_TEST_COLUMN_PRIVATE_FRAGMENT_SYNCED"),
+        ("fragment-group", "MORS_TEST_COLUMN_PRIVATE_FRAGMENT_SYNCED"),
     ] {
         let path =
             std::env::temp_dir().join(format!("mors-w3a-kill-{mode}-{}", std::process::id()));
@@ -547,6 +557,9 @@ fn w3a_publication_boundaries_survive_process_kill() {
                 "CREATE TABLE col_t(id INT PRIMARY KEY, v INT UNIQUE)",
             );
             sql(&mut session, "INSERT INTO col_t VALUES(1,10)");
+            if mode == "fragment-group" {
+                sql(&mut session, "CREATE TABLE append_t(a INT)");
+            }
             let view = Publisher::open(&engine.db).unwrap().read_view().unwrap();
             let history = view.snapshot().history_time().unwrap().unwrap();
             let schema: crate::types::Schema = serde_json::from_slice(
@@ -593,22 +606,32 @@ fn w3a_publication_boundaries_survive_process_kill() {
         }
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
-        if mode == "fragment" {
+        if matches!(mode, "fragment" | "fragment-group") {
             let db = Database::builder()
                 .create(path.join(crate::storage::DATABASE_FILE))
                 .unwrap();
             let snapshot = db.begin_read().unwrap();
             let mut prefix = vec![1, 8];
             prefix.extend_from_slice(&[0; 16]);
-            assert!(
-                snapshot
-                    .column_next_key(&prefix, &prefix)
-                    .unwrap()
-                    .is_some()
-            );
+            let pieces = snapshot
+                .column_page(&prefix, &prefix, 16)
+                .unwrap()
+                .collect::<std::io::Result<Vec<_>>>()
+                .unwrap();
+            if mode == "fragment-group" {
+                assert_eq!(pieces.len(), 8);
+            } else {
+                assert!(!pieces.is_empty());
+            }
         }
         let engine = Engine::open_column_candidate(&path).unwrap();
         let mut session = engine.session();
+        if mode == "fragment-group" {
+            assert_eq!(
+                sql(&mut session, "SELECT COUNT(*) FROM append_t").rows,
+                vec![vec![Cell::Int(0)]]
+            );
+        }
         let value = if mode == "after" { 20 } else { 10 };
         for table in ["row_t", "col_t"] {
             assert_eq!(
@@ -2850,6 +2873,306 @@ fn column_view_and_insert_select_sources() {
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+fn private_copy_source(writer: &mut Session) {
+    sql(writer, "CREATE TABLE src(a INT PRIMARY KEY, b INT)");
+    sql(
+        writer,
+        "INSERT INTO src SELECT result,7 FROM generate_series(1,8192) g",
+    );
+    sql(writer, "ALTER TABLE src DROP PRIMARY KEY");
+    sql(writer, "INSERT INTO src VALUES(-1,NULL)");
+}
+
+const PRIVATE_COLUMN_COPY: &str = "INSERT INTO dst(y,x) SELECT s.* FROM src AS s";
+const PRIVATE_COLUMN_COUNT: &str = "SELECT COUNT(*),COUNT(x) FROM dst";
+
+fn private_copy_start(writer: &mut Session) {
+    sql(writer, "BEGIN");
+    sql(writer, "CREATE TABLE dst(x INT, y INT)");
+}
+
+fn assert_private_copy(writer: &Session) {
+    assert_eq!(writer.column_copy.borrow().as_ref().unwrap().rows(), 8193);
+    let Some(Transaction::Write(tx)) = &writer.transaction else {
+        panic!("missing native writer")
+    };
+    assert!(!tx.has_column_pending());
+}
+
+#[test]
+fn column_private_block_copy_savepoints_and_publication() {
+    let path = r17b_test_path("private-block-copy");
+    let copied = vec![vec![Cell::Int(8193), Cell::Int(8192)]];
+    let empty = vec![vec![Cell::Int(0), Cell::Int(0)]];
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let (mut w, mut r) = (engine.session(), engine.session());
+        private_copy_source(&mut w);
+        let snapshot = engine.db.begin_read().unwrap();
+        let root = snapshot.column_object_root().unwrap().to_path_buf();
+        drop(snapshot);
+        let original = r17b_mobj_files(&root);
+        private_copy_start(&mut w);
+        sql(&mut w, "SAVEPOINT before_copy");
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COPY).affected, 8193);
+        assert_private_copy(&w);
+        assert!(r17b_mobj_files(&root).len() > original.len());
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COUNT).rows, copied);
+        assert_eq!(
+            sql(&mut w, "SELECT x,y FROM dst WHERE y<2 ORDER BY y").rows,
+            vec![
+                vec![Cell::Null, Cell::Int(-1)],
+                vec![Cell::Int(7), Cell::Int(1)]
+            ]
+        );
+        assert_eq!(
+            r.execute(PRIVATE_COLUMN_COUNT, &[], false)
+                .unwrap_err()
+                .code,
+            1146
+        );
+        sql(&mut w, "ROLLBACK TO SAVEPOINT before_copy");
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COUNT).rows, empty);
+        sql(&mut w, "RELEASE SAVEPOINT before_copy");
+        assert_eq!(r17b_mobj_files(&root), original);
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COPY).affected, 8193);
+        assert_private_copy(&w);
+        let failed = w
+            .execute("INSERT INTO dst VALUES (1,2147483648)", &[], false)
+            .unwrap_err();
+        assert!(!failed.fatal);
+        assert_private_copy(&w);
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COUNT).rows, copied);
+        sql(&mut w, "SAVEPOINT after_copy");
+        assert_eq!(sql(&mut w, "UPDATE dst SET x=8 WHERE y=1").affected, 1);
+        assert_eq!(
+            sql(&mut w, "SELECT x FROM dst WHERE y=1").rows,
+            vec![vec![Cell::Int(8)]]
+        );
+        sql(&mut w, "ROLLBACK TO SAVEPOINT after_copy");
+        // Rolled-back fragments may retain leases; the restored view uses the blocks.
+        assert_eq!(
+            sql(&mut w, "SELECT x FROM dst WHERE y=1").rows,
+            vec![vec![Cell::Int(7)]]
+        );
+        sql(&mut w, "RELEASE SAVEPOINT after_copy");
+        sql(&mut w, "COMMIT");
+        assert_eq!(sql(&mut r, PRIVATE_COLUMN_COUNT).rows, copied);
+        assert_eq!(
+            sql(&mut r, "SELECT COUNT(*) FROM src").rows,
+            vec![vec![Cell::Int(8193)]]
+        );
+    }
+    let report = Engine::verify_storage(&path).unwrap();
+    assert_eq!(
+        report.format_version,
+        crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
+    );
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        assert_eq!(
+            sql(&mut engine.session(), PRIVATE_COLUMN_COUNT).rows,
+            copied
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_private_block_copy_drop_abort_and_failed_object() {
+    use crate::storage::column_layout::bulk_load::FAIL_BULK_LOAD_AFTER_OBJECT_WRITE;
+    let path = r17b_test_path("private-block-copy-abort");
+    let (root, original) = {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut w = engine.session();
+        private_copy_source(&mut w);
+        let root = engine
+            .db
+            .begin_read()
+            .unwrap()
+            .column_object_root()
+            .unwrap()
+            .to_path_buf();
+        let original = r17b_mobj_files(&root);
+        private_copy_start(&mut w);
+        FAIL_BULK_LOAD_AFTER_OBJECT_WRITE.with(|flag| flag.set(true));
+        assert!(
+            w.execute(PRIVATE_COLUMN_COPY, &[], false)
+                .unwrap_err()
+                .fatal
+        );
+        assert!(!FAIL_BULK_LOAD_AFTER_OBJECT_WRITE.with(|flag| flag.replace(false)));
+        assert_eq!(r17b_mobj_files(&root), original);
+        (root, original)
+    };
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let (mut w, mut r) = (engine.session(), engine.session());
+        assert_eq!(
+            r.execute(PRIVATE_COLUMN_COUNT, &[], false)
+                .unwrap_err()
+                .code,
+            1146
+        );
+        private_copy_start(&mut w);
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COPY).affected, 8193);
+        assert_private_copy(&w);
+        sql(&mut w, "DROP TABLE dst");
+        sql(&mut w, "COMMIT");
+        assert_eq!(
+            r.execute(PRIVATE_COLUMN_COUNT, &[], false)
+                .unwrap_err()
+                .code,
+            1146
+        );
+        assert_eq!(r17b_mobj_files(&root), original);
+        private_copy_start(&mut w);
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COPY).affected, 8193);
+        assert_private_copy(&w);
+        for ddl in ["DROP TABLE src", "TRUNCATE TABLE src"] {
+            let err = w.execute(ddl, &[], false).unwrap_err();
+            assert_eq!(err.code, 1235);
+            assert!(
+                err.message
+                    .contains("column lifecycle DDL requires autocommit")
+            );
+            assert_private_copy(&w);
+        }
+        sql(&mut w, "ROLLBACK");
+        assert_eq!(
+            r.execute(PRIVATE_COLUMN_COUNT, &[], false)
+                .unwrap_err()
+                .code,
+            1146
+        );
+        assert_eq!(r17b_mobj_files(&root), original);
+    }
+    Engine::verify_storage(&path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_private_block_copy_rejected_and_unknown_publication() {
+    use crate::storage::column_layout::bulk_load::{
+        FAIL_BULK_LOAD_AFTER_COMMIT, FAIL_BULK_LOAD_BEFORE_PUBLISH,
+    };
+    let path = r17b_test_path("private-block-copy-publish-errors");
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let (mut w, mut r) = (engine.session(), engine.session());
+        private_copy_source(&mut w);
+        let root = engine
+            .db
+            .begin_read()
+            .unwrap()
+            .column_object_root()
+            .unwrap()
+            .to_path_buf();
+        let original = r17b_mobj_files(&root);
+        private_copy_start(&mut w);
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COPY).affected, 8193);
+        assert_private_copy(&w);
+        FAIL_BULK_LOAD_BEFORE_PUBLISH.with(|flag| flag.set(true));
+        assert!(!w.execute("COMMIT", &[], false).unwrap_err().fatal);
+        assert_eq!(
+            r.execute(PRIVATE_COLUMN_COUNT, &[], false)
+                .unwrap_err()
+                .code,
+            1146
+        );
+        assert_eq!(r17b_mobj_files(&root), original);
+        private_copy_start(&mut w);
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COPY).affected, 8193);
+        assert_private_copy(&w);
+        FAIL_BULK_LOAD_AFTER_COMMIT.with(|flag| flag.set(true));
+        let err = w.execute("COMMIT", &[], false).unwrap_err();
+        assert!(err.fatal && err.message.contains("commit outcome unknown"));
+        assert!(r17b_mobj_files(&root).len() > original.len());
+    }
+    Engine::verify_storage(&path).unwrap();
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        assert_eq!(
+            sql(&mut engine.session(), PRIVATE_COLUMN_COUNT).rows,
+            vec![vec![Cell::Int(8193), Cell::Int(8192)]]
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_private_block_copy_survives_process_kill() {
+    const PATH_ENV: &str = "MORS_TEST_PRIVATE_BLOCK_COPY_KILL_PATH";
+    if let Some(path) = std::env::var_os(PATH_ENV) {
+        let path = std::path::PathBuf::from(path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut w = engine.session();
+        private_copy_start(&mut w);
+        assert_eq!(sql(&mut w, PRIVATE_COLUMN_COPY).affected, 8193);
+        assert_private_copy(&w);
+        if std::env::var_os("MORS_TEST_PRIVATE_BLOCK_COPY_COMMIT").is_some() {
+            sql(&mut w, "COMMIT");
+        }
+        std::fs::write(path.join("ready"), b"ready").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    for committed in [false, true] {
+        let path = r17b_test_path("private-block-copy-kill");
+        let (root, original) = {
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            engine.stop_column_maintenance_for_test();
+            private_copy_source(&mut engine.session());
+            let root = engine
+                .db
+                .begin_read()
+                .unwrap()
+                .column_object_root()
+                .unwrap()
+                .to_path_buf();
+            let original = r17b_mobj_files(&root);
+            (root, original)
+        };
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "engine::column_txn_tests::column_private_block_copy_survives_process_kill",
+            ])
+            .env(PATH_ENV, &path)
+            .stdout(std::process::Stdio::null());
+        if committed {
+            command.env("MORS_TEST_PRIVATE_BLOCK_COPY_COMMIT", "1");
+        }
+        kill_column_create_at_checkpoint(command, &path, false, true);
+        assert!(r17b_mobj_files(&root).len() > original.len());
+        Engine::verify_storage(&path).unwrap();
+        {
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            engine.stop_column_maintenance_for_test();
+            crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+            let result = engine.session().execute(PRIVATE_COLUMN_COUNT, &[], false);
+            if committed {
+                assert_eq!(
+                    result.unwrap().rows,
+                    vec![vec![Cell::Int(8193), Cell::Int(8192)]]
+                );
+                assert!(r17b_mobj_files(&root).len() > original.len());
+            } else {
+                assert_eq!(result.unwrap_err().code, 1146);
+                assert_eq!(r17b_mobj_files(&root), original);
+            }
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }
 
 #[test]
@@ -13508,5 +13831,543 @@ fn column_insert_groups_blocks_without_losing_visibility_or_gc_roots() {
             vec![vec![Cell::Int(n as i64 - 1)]]
         );
     }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+fn kill_column_create_at_checkpoint(
+    mut command: std::process::Command,
+    path: &std::path::Path,
+    rows: bool,
+    after: bool,
+) {
+    if !after {
+        command.env(
+            if rows {
+                "MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH"
+            } else {
+                "MORS_TEST_COLUMN_SQL_EMPTY_BEFORE_COMMIT"
+            },
+            path.join("ready"),
+        );
+    }
+    let mut child = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !path.join("ready").exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child exited before checkpoint"
+        );
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("child checkpoint timeout");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn column_drop_primary_reuses_ordered_blocks_atomically() {
+    use crate::storage::{COLUMN_OUTPUT_KEY_TRACE, column_catalog, column_layout};
+    let path = r17b_test_path("drop-primary-reuse");
+    let alter = "ALTER TABLE t DROP PRIMARY KEY";
+    let data = "SELECT COUNT(*), SUM(k), SUM(v) FROM t";
+    let original = vec![vec![
+        Cell::Int(16384),
+        Cell::Int(134225920),
+        Cell::Int(16384),
+    ]];
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut w = engine.session();
+        let mut r = engine.session();
+        sql(&mut w, "CREATE TABLE t(k INT PRIMARY KEY, v INT)");
+        sql(
+            &mut w,
+            "INSERT INTO t SELECT *,1 FROM generate_series(1,16384) g",
+        );
+        let before = engine.db.begin_read().unwrap();
+        let old_view = View::Read(&before, 0, None);
+        let _access = old_view.column_access();
+        let old = old_view.schema("default.t").unwrap().id.unwrap();
+        let root = before.column_object_root().unwrap();
+        let objects = r17b_mobj_files(root);
+        assert!(!objects.is_empty());
+        sql(&mut r, "BEGIN");
+        let expected = sql(&mut r, data).rows;
+        assert_eq!(expected, original);
+
+        COLUMN_OUTPUT_KEY_TRACE.with(|trace| trace.set(0));
+        sql(&mut w, alter);
+        assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|trace| trace.replace(0)), 0);
+        let after = engine.db.begin_read().unwrap();
+        let new_view = View::Read(&after, 0, None);
+        let _new_access = new_view.column_access();
+        let schema = new_view.schema("default.t").unwrap();
+        assert!(schema.primary.is_empty());
+        assert!(!schema.fields[0].nullable);
+        let new = schema.id.unwrap();
+        assert_ne!(old, new);
+        assert_eq!(
+            column_catalog::catalog_snapshot(&before, 0, old)
+                .unwrap()
+                .block_count,
+            2
+        );
+        assert_eq!(
+            column_catalog::catalog_snapshot(&after, 0, old)
+                .unwrap()
+                .block_count,
+            0
+        );
+        let cat = column_catalog::catalog_snapshot(&after, 0, new).unwrap();
+        let blocks = cat.indexed_blocks().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks.iter().all(column_catalog::BlockMeta::hidden_key));
+        assert_eq!(r17b_mobj_files(root), objects);
+        let read = crate::storage::column_mvcc::ReadView::borrow_snapshot(&after).unwrap();
+        let raw = crate::storage::column_format::sort_key_field(
+            &crate::types::Kind::Uint64,
+            &Cell::UInt(blocks[0].min_row_id.unwrap()),
+        )
+        .unwrap();
+        assert!(
+            column_layout::lookup_located(
+                &read,
+                0,
+                new,
+                u64::MAX,
+                &raw,
+                10,
+                crate::types::MAX_SCAN
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(sql(&mut w, data).rows, expected);
+        sql(&mut w, "UPDATE t SET v=7 WHERE k=1");
+        sql(&mut w, "DELETE FROM t WHERE k=2");
+        sql(&mut w, "INSERT INTO t VALUES (1,9)");
+        assert_eq!(
+            sql(&mut r, "SELECT v FROM t WHERE k=1").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        assert_eq!(sql(&mut r, data).rows, expected);
+        sql(&mut r, "COMMIT");
+        let root = root.to_owned();
+        drop((_access, _new_access));
+        drop((before, after));
+        column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+        assert_eq!(r17b_mobj_files(&root), objects);
+    }
+    Engine::verify_storage(&path).unwrap();
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut r = engine.session();
+        assert_eq!(
+            sql(&mut r, "SELECT v FROM t WHERE k=1 ORDER BY v").rows,
+            vec![vec![Cell::Int(7)], vec![Cell::Int(9)]]
+        );
+        assert!(sql(&mut r, "SELECT v FROM t WHERE k=2").rows.is_empty());
+        assert_eq!(
+            sql(&mut r, "SELECT COUNT(*) FROM t").rows,
+            vec![vec![Cell::Int(16384)]]
+        );
+        assert_eq!(r.execute(alter, &[], false).unwrap_err().code, 1091);
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_drop_primary_survives_process_kill() {
+    use crate::storage::column_catalog;
+    const PATH_ENV: &str = "MORS_TEST_DROP_PRIMARY_KILL_PATH";
+    if let Some(path) = std::env::var_os(PATH_ENV) {
+        let path = std::path::PathBuf::from(path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        sql(&mut engine.session(), "ALTER TABLE t DROP PRIMARY KEY");
+        std::fs::write(path.join("ready"), b"committed").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    for after in [false, true] {
+        let path = r17b_test_path("drop-primary-kill");
+        let old = {
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let mut w = engine.session();
+            sql(&mut w, "CREATE TABLE t(k INT PRIMARY KEY, v INT)");
+            sql(
+                &mut w,
+                "INSERT INTO t SELECT *,1 FROM generate_series(1,8192) g",
+            );
+            let snapshot = engine.db.begin_read().unwrap();
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            view.schema("default.t").unwrap().id.unwrap()
+        };
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "engine::column_txn_tests::column_drop_primary_survives_process_kill",
+            ])
+            .env(PATH_ENV, &path)
+            .stdout(std::process::Stdio::null());
+        kill_column_create_at_checkpoint(command, &path, false, after);
+        let report = Engine::verify_storage(&path).unwrap();
+        assert_eq!(
+            report.format_version == column_catalog::HIDDEN_KEY_FORMAT_VERSION,
+            after
+        );
+        {
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let snapshot = engine.db.begin_read().unwrap();
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            let schema = view.schema("default.t").unwrap();
+            assert_eq!(schema.primary.is_empty(), after);
+            assert_eq!(schema.id != Some(old), after);
+            let old_blocks = column_catalog::catalog_snapshot(&snapshot, 0, old)
+                .unwrap()
+                .block_count;
+            assert_eq!(old_blocks, u64::from(!after));
+            assert_eq!(
+                sql(&mut engine.session(), "SELECT COUNT(*) FROM t").rows,
+                vec![vec![Cell::Int(8192)]]
+            );
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn column_drop_primary_with_row_overrides_uses_copy() {
+    use crate::storage::COLUMN_OUTPUT_KEY_TRACE;
+    let path = r17b_test_path("drop-primary-overrides");
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut w = engine.session();
+    sql(&mut w, "CREATE TABLE t(k INT PRIMARY KEY, v INT)");
+    sql(
+        &mut w,
+        "INSERT INTO t SELECT *,1 FROM generate_series(1,8192) g",
+    );
+    sql(&mut w, "DELETE FROM t WHERE k=2");
+    sql(&mut w, "UPDATE t SET v=7 WHERE k=1");
+    COLUMN_OUTPUT_KEY_TRACE.with(|trace| trace.set(0));
+    sql(&mut w, "ALTER TABLE t DROP PRIMARY KEY");
+    assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|trace| trace.replace(0)), 8191);
+    assert_eq!(
+        sql(&mut w, "SELECT * FROM t WHERE k<4 ORDER BY k").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(7)],
+            vec![Cell::Int(3), Cell::Int(1)]
+        ]
+    );
+    drop((w, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_insert_select_batches_durable_hidden_row_reservations() {
+    let path = r17b_test_path("insert-select-batched-row-ids");
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE src(a INT PRIMARY KEY)");
+    sql(
+        &mut writer,
+        "INSERT INTO src SELECT result FROM generate_series(1,16385) g",
+    );
+    sql(&mut writer, "CREATE TABLE empty_src(a INT)");
+    sql(&mut writer, "CREATE TABLE dst(a INT)");
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "SAVEPOINT before_insert");
+    let count = "SELECT COUNT(*) FROM dst";
+    let copy = "INSERT INTO dst SELECT a FROM src";
+    let series = "INSERT INTO dst SELECT result FROM generate_series(1,16385) g";
+    WriteTransaction::take_column_row_reservations_for_test();
+    assert_eq!(
+        sql(&mut writer, "INSERT INTO dst SELECT a FROM empty_src").affected,
+        0
+    );
+    assert_eq!(WriteTransaction::take_column_row_reservations_for_test(), 0);
+    let reservations = [series, copy].map(|insert| {
+        assert_eq!(sql(&mut writer, insert).affected, 16385);
+        let reservations = WriteTransaction::take_column_row_reservations_for_test();
+        assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(16385)]]);
+        assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(0)]]);
+        sql(&mut writer, "ROLLBACK TO SAVEPOINT before_insert");
+        assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(0)]]);
+        reservations
+    });
+    assert_eq!(reservations, [1, 1], "series and table-copy reservations");
+    sql(&mut writer, "RELEASE SAVEPOINT before_insert");
+    sql(&mut writer, copy);
+    sql(&mut writer, "COMMIT");
+    assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(16385)]]);
+    drop((writer, reader, engine));
+    Engine::verify_storage(&path).unwrap();
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    sql(&mut writer, "INSERT INTO dst VALUES (0)");
+    assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(16386)]]);
+    drop((writer, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_insert_select_direct_copy_into_private_table() {
+    use super::insert_select::MATERIALIZED_INSERT_ROWS;
+
+    let path = r17b_test_path("insert-select-private-copy");
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        sql(&mut writer, "CREATE TABLE src(a INT PRIMARY KEY, b INT)");
+        sql(
+            &mut writer,
+            "INSERT INTO src VALUES (1,NULL),(2,7),(3,7),(4,8)",
+        );
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, "CREATE TABLE dst(x INT, y INT)");
+        let check = "SELECT x,y FROM dst ORDER BY y";
+        let copy = "INSERT INTO dst(y,x) SELECT s.* FROM src AS s";
+        MATERIALIZED_INSERT_ROWS.with(|count| count.set(0));
+        assert_eq!(sql(&mut writer, copy).affected, 4);
+        assert_eq!(MATERIALIZED_INSERT_ROWS.with(|count| count.get()), 0);
+        let rows = vec![
+            vec![Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(7), Cell::Int(2)],
+            vec![Cell::Int(7), Cell::Int(3)],
+            vec![Cell::Int(8), Cell::Int(4)],
+        ];
+        assert_eq!(sql(&mut writer, check).rows, rows);
+        assert_eq!(reader.execute(check, &[], false).unwrap_err().code, 1146);
+        sql(&mut writer, "DROP TABLE dst");
+        sql(&mut writer, "COMMIT");
+        assert_eq!(reader.execute(check, &[], false).unwrap_err().code, 1146);
+        assert_eq!(
+            sql(&mut reader, "SELECT COUNT(*) FROM src").rows,
+            vec![vec![Cell::Int(4)]]
+        );
+    }
+    Engine::verify_storage(&path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_insert_select_direct_copy_uses_bounded_statement_workspace() {
+    use super::insert_select::MATERIALIZED_INSERT_ROWS;
+
+    let path = r17b_test_path("insert-select-direct-copy");
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE src(a INT PRIMARY KEY, b INT)");
+    sql(
+        &mut writer,
+        "INSERT INTO src SELECT result,7 FROM generate_series(1,8192) g",
+    );
+    sql(&mut writer, "CREATE TABLE dst(x INT, y INT)");
+    let copy = "INSERT INTO dst(x,y) SELECT s.b,s.a FROM src AS s";
+    let data = "SELECT COUNT(*), MIN(x), MAX(y) FROM dst";
+    let empty = vec![vec![Cell::Int(0), Cell::Null, Cell::Null]];
+    let copied = vec![vec![Cell::Int(8192), Cell::Int(7), Cell::Int(8192)]];
+
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "SAVEPOINT before_copy");
+    MATERIALIZED_INSERT_ROWS.with(|count| count.set(0));
+    crate::storage::COLUMN_OUTPUT_KEY_TRACE.with(|count| count.set(0));
+    assert_eq!(sql(&mut writer, copy).affected, 8192);
+    assert_eq!(MATERIALIZED_INSERT_ROWS.with(|count| count.get()), 0);
+    assert_eq!(
+        crate::storage::COLUMN_OUTPUT_KEY_TRACE.with(|count| count.get()),
+        0
+    );
+    assert_eq!(sql(&mut writer, data).rows, copied);
+    assert_eq!(sql(&mut reader, data).rows, empty);
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT before_copy");
+    assert_eq!(sql(&mut writer, data).rows, empty);
+    sql(&mut writer, "UPDATE src SET b=9 WHERE a=1");
+    MATERIALIZED_INSERT_ROWS.with(|count| count.set(0));
+    assert_eq!(sql(&mut writer, copy).affected, 8192);
+    assert_eq!(MATERIALIZED_INSERT_ROWS.with(|count| count.get()), 8192);
+    assert_eq!(
+        sql(&mut writer, "SELECT x FROM dst WHERE y=1").rows,
+        vec![vec![Cell::Int(9)]]
+    );
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(sql(&mut reader, data).rows, empty);
+    sql(&mut writer, "BEGIN");
+    assert_eq!(sql(&mut writer, copy).affected, 8192);
+    sql(&mut writer, "COMMIT");
+    assert_eq!(sql(&mut reader, data).rows, copied);
+    drop((writer, reader, engine));
+    Engine::verify_storage(&path).unwrap();
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert_eq!(sql(&mut engine.session(), data).rows, copied);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_insert_select_reuses_assigned_hidden_series_row() {
+    use crate::write::SELECTED_HIDDEN_ROW_PREPARATIONS;
+
+    let path = r17b_test_path("insert-select-assigned-series");
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE dst(a INT NOT NULL, b BIGINT, c VARCHAR(2))",
+    );
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "SAVEPOINT before_insert");
+    SELECTED_HIDDEN_ROW_PREPARATIONS.with(|count| count.set(0));
+    let insert = "INSERT INTO dst(c,b,a) SELECT '甲乙',*,result FROM generate_series(8192,1,-1) g";
+    assert_eq!(sql(&mut writer, insert).affected, 8192);
+    let preparations = SELECTED_HIDDEN_ROW_PREPARATIONS.with(|count| count.replace(0));
+    assert_eq!(
+        sql(&mut writer, "SELECT a,b,c FROM dst WHERE a=8192").rows,
+        vec![vec![
+            Cell::Int(8192),
+            Cell::Int(8192),
+            Cell::Text("甲乙".into())
+        ]]
+    );
+    let count = "SELECT COUNT(*) FROM dst";
+    assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(0)]]);
+    let overflow = "INSERT INTO dst(c,b,a) SELECT '甲乙',*,result FROM generate_series(2147483647,2147483648) g";
+    let error = writer.execute(overflow, &[], false).unwrap_err();
+    assert_eq!(error.code, 1690);
+    assert!(error.message.contains("2147483648"), "{error:?}");
+    assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(8192)]]);
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT before_insert");
+    assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(0)]]);
+    sql(&mut writer, "RELEASE SAVEPOINT before_insert");
+    sql(&mut writer, insert);
+    sql(&mut writer, "COMMIT");
+    assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(8192)]]);
+    drop((writer, reader, engine));
+    Engine::verify_storage(&path).unwrap();
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert_eq!(
+        sql(&mut engine.session(), count).rows,
+        vec![vec![Cell::Int(8192)]]
+    );
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert_eq!(
+        preparations, 0,
+        "proven series uses the borrowed assigned row"
+    );
+}
+
+#[test]
+fn column_sql_commit_dropped_private_append_under_merge_budget() {
+    for corrupt in [false, true] {
+        let path = r17b_test_path(&format!("commit-dropped-append-{corrupt}"));
+        {
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            engine.stop_column_maintenance_for_test();
+            let mut writer = engine.session();
+            let mut reader = engine.session();
+            sql(&mut writer, "BEGIN");
+            sql(&mut writer, "CREATE TABLE t(a INT)");
+            sql(
+                &mut writer,
+                "INSERT INTO t SELECT * FROM generate_series(1,48) g",
+            );
+            sql(&mut writer, "DROP TABLE t");
+            let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {
+                panic!("missing SQL writer")
+            };
+            assert!(tx.sql_private_fragment_count_for_test() > 0);
+            if corrupt {
+                tx.corrupt_sql_private_for_test().unwrap();
+            }
+            let limit = WriteTransaction::set_sql_merge_bytes_for_test(256);
+            let result = writer.execute("COMMIT", &[], false);
+            WriteTransaction::set_sql_merge_bytes_for_test(limit);
+            if corrupt {
+                let error = result.unwrap_err();
+                assert!(error.message.contains("checksum"), "{error:?}");
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(
+                reader
+                    .execute("SELECT * FROM t", &[], false)
+                    .unwrap_err()
+                    .code,
+                1146
+            );
+        }
+        Engine::verify_storage(&path).unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn column_sql_transaction_alter_primary_on_private_spilled_rows() {
+    let path = r17b_test_path("alter-private-primary");
+    {
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, "CREATE TABLE t(a INT, b DECIMAL)");
+        let rows = "SELECT a,b FROM t ORDER BY a";
+        let add = "ALTER TABLE t ADD PRIMARY KEY (b)";
+        let drop = "ALTER TABLE t DROP PRIMARY KEY";
+        sql(
+            &mut writer,
+            "INSERT INTO t VALUES (1,10),(2,20),(3,30),(4,40),(5,10)",
+        );
+        let before = sql(&mut writer, rows).rows;
+        assert_eq!(writer.execute(add, &[], false).unwrap_err().code, 1062);
+        assert_eq!(sql(&mut writer, rows).rows, before);
+        sql(&mut writer, "UPDATE t SET b=50 WHERE a=5");
+        let values = sql(&mut writer, rows).rows;
+        sql(&mut writer, "SAVEPOINT before_primary");
+        assert_eq!(writer.execute(add, &[], false).unwrap_err().code, 1235);
+        sql(&mut writer, "RELEASE SAVEPOINT before_primary");
+        sql(&mut writer, add);
+        assert_eq!(sql(&mut writer, rows).rows, values);
+        let duplicate = "INSERT INTO t VALUES (6,10)";
+        assert_eq!(
+            writer.execute(duplicate, &[], false).unwrap_err().code,
+            1062
+        );
+        assert_eq!(reader.execute(rows, &[], false).unwrap_err().code, 1146);
+        sql(&mut writer, drop);
+        sql(&mut writer, duplicate);
+        let released = sql(&mut writer, rows).rows;
+        assert_eq!(released.len(), 6);
+        sql(&mut writer, "COMMIT");
+        assert_eq!(sql(&mut reader, rows).rows, released);
+    }
+    Engine::verify_storage(&path).unwrap();
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert_eq!(
+        sql(&mut engine.session(), "SELECT COUNT(*) FROM t WHERE b=10").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }

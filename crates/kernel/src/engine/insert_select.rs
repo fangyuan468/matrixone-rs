@@ -401,10 +401,8 @@ impl<'a> ProjectionAssignments<'a> {
         })
     }
 
-    // After binding, only an unmodified series value or an immutable text
-    // literal can occupy each position here. Text assignment is independent
-    // of the row. Target coercion, including integer overflow, still runs
-    // for each row under the caller's statement checkpoint.
+    // After binding, each position here is either an unmodified series
+    // value or an immutable text literal. The caller validates target coercion.
     fn integer_template(
         &self,
         select: &sqlparser::ast::Select,
@@ -483,6 +481,265 @@ impl<'a> ProjectionAssignments<'a> {
     }
 }
 
+fn plain_insert(insert: &Insert) -> bool {
+    !insert.ignore
+        && insert.on.is_none()
+        && !insert.replace_into
+        && !insert.overwrite
+        && insert.or.is_none()
+        && insert.partitioned.is_none()
+        && insert.after_columns.is_empty()
+        && insert.returning.is_none()
+        && insert.insert_alias.is_none()
+}
+
+pub(super) fn stage_direct_copy(
+    session: &Session,
+    command: &Command,
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<Option<Reply>> {
+    let Command::Insert(insert, _) = command else {
+        return Ok(None);
+    };
+    // The source scan must not visit the private write set as the sink grows it.
+    if !plain_insert(insert) || tx.has_column_pending() {
+        return Ok(None);
+    }
+    let Some(query) = source(command) else {
+        return Ok(None);
+    };
+    let Some(select) = derived_query::plain_projection(query) else {
+        return Ok(None);
+    };
+    if !select.projection.iter().all(|item| match item {
+        SelectItem::Wildcard(options) | SelectItem::QualifiedWildcard(_, options) => {
+            *options == Default::default()
+        }
+        SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => matches!(
+            crate::bind::unparenthesized(expr),
+            Expr::Identifier(_) | Expr::CompoundIdentifier(_)
+        ),
+    }) {
+        return Ok(None);
+    }
+    let Ok(source) = crate::sql::relation(&select.from[0]) else {
+        return Ok(None);
+    };
+    let name = crate::schema::table_name(&insert.table_name, context.database)?;
+    crate::write::protect_system_table(view, &name)?;
+    let Ok(source) = crate::schema::table_name(source, context.database) else {
+        return Ok(None);
+    };
+    if view.temporary(&source)?.is_some()
+        || view.temporary(&name)?.is_some()
+        || view.is_snapshot_relation(&source)
+    {
+        return Ok(None);
+    }
+    let Some((tenant, target)) = view.column_table(&name)? else {
+        return Ok(None);
+    };
+    let Ok(Some((owner, input))) = view.column_table(&source) else {
+        return Ok(None);
+    };
+    if tenant != context.tenant
+        || owner != tenant
+        || target.id == input.id
+        || input.view
+        || view.private_new_column_table(&source, owner, &input)?
+        || view.read_key(&source)? != view.key(&source)
+        || view.read_key(&name)? != view.key(&name)
+        || target.view
+        || !target.primary.is_empty()
+        || !target.indexes.is_empty()
+        || !target.foreign_keys.is_empty()
+        || target.sequence.is_some()
+        || target.fields.iter().any(|field| {
+            field.kind != Kind::Int32 || field.auto_increment || field.sequence_slot.is_some()
+        })
+        || !crate::foreign_keys::dependents(view, &name)?.is_empty()
+    {
+        return Ok(None);
+    }
+    let columns = crate::write::insert_columns(insert, &target)?;
+    if columns.len() != target.fields.len() {
+        return Ok(None);
+    }
+    let (_, output) = derived_query::select(session, query, view, context, true)?;
+    if columns.len() != output.fields.len() {
+        return Err(crate::write::value_count(1));
+    }
+    if columns.iter().zip(&output.fields).any(|(&index, source)| {
+        source.kind != Kind::Int32 || (source.nullable && !target.fields[index].nullable)
+    }) {
+        return Ok(None);
+    }
+    let bound = crate::relation_bind::query(query, false)?;
+    let SetExpr::Select(bound) = bound.body.as_ref() else {
+        unreachable!();
+    };
+    let mut positions = Vec::with_capacity(columns.len());
+    for item in &bound.projection {
+        match item {
+            SelectItem::Wildcard(_) => positions.extend(0..input.fields.len()),
+            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                let Expr::Identifier(ident) = crate::bind::unparenthesized(expr) else {
+                    return Ok(None);
+                };
+                if ident.value.starts_with('@') {
+                    return Ok(None);
+                }
+                positions.push(crate::schema::field_index(&input, &ident.value)?);
+            }
+            _ => return Ok(None),
+        }
+    }
+    if positions.len() != columns.len()
+        || positions
+            .iter()
+            .any(|&position| input.fields[position].kind != Kind::Int32)
+    {
+        return Ok(None);
+    }
+    let mut projection = vec![false; input.fields.len()];
+    let mut source_columns = vec![0; positions.len()];
+    for (&position, &column) in positions.iter().zip(&columns) {
+        projection[position] = true;
+        source_columns[column] = position;
+    }
+    let table = target.id.ok_or_else(|| storage("missing table identity"))?;
+    use crate::storage::column_layout::bulk_load::{BulkLoadLimits, BulkLoader};
+    if !source_columns.is_empty()
+        && session.column_copy.borrow().is_none()
+        && tx.column_read_snapshot().column_object_root().is_ok()
+        && view.format_version()? == crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
+        && view.private_new_column_table(&name, tenant, &target)?
+        && tx.history_policies().map_err(storage)?.is_empty()
+    {
+        let limits = BulkLoadLimits::active();
+        // Keep both the staging vectors and a later decoded block within the reader budget.
+        let rows_per_block = limits
+            .max_block_rows
+            .min(limits.max_block_bytes / 64 / (source_columns.len() + 2));
+        if rows_per_block > 0 {
+            let mut loader = BulkLoader::begin_private_copy(tx, tenant, table, target, limits)?;
+            let mut values = vec![Vec::<i64>::new(); source_columns.len()];
+            let mut validity = vec![Vec::<u8>::new(); source_columns.len()];
+            let mut flush = |values: &mut [Vec<i64>], validity: &mut [Vec<u8>]| -> Result<()> {
+                if !values[0].is_empty() {
+                    loader.flush_int32_vectors(values, validity, context.cancel)?;
+                    values.iter_mut().for_each(Vec::clear);
+                    validity.iter_mut().for_each(Vec::clear);
+                }
+                Ok(())
+            };
+            view.for_each_batch(
+                &source,
+                &input,
+                context.cancel,
+                Some(&projection),
+                &|_, _| true,
+                &[],
+                &mut |batch| {
+                    let mut offset = 0;
+                    while offset < batch.rows() {
+                        let start = values[0].len();
+                        let take = (rows_per_block - start).min(batch.rows() - offset);
+                        for ((values, mask), &column) in
+                            values.iter_mut().zip(&mut validity).zip(&source_columns)
+                        {
+                            let (input, bits) = batch
+                                .signed_column_bits(column)
+                                .ok_or_else(|| storage("missing INT copy source vector"))?;
+                            values.extend_from_slice(&input[offset..offset + take]);
+                            let end = start + take;
+                            if start.is_multiple_of(8)
+                                && offset.is_multiple_of(8)
+                                && take.is_multiple_of(8)
+                            {
+                                if let Some(bits) = bits {
+                                    mask.extend(
+                                        (offset / 8..(offset + take) / 8)
+                                            .map(|i| (bits[i / 8] >> (i % 8 * 8)) as u8),
+                                    );
+                                } else {
+                                    mask.resize(end / 8, 0xff);
+                                }
+                            } else {
+                                mask.resize(end.div_ceil(8), 0);
+                                for i in 0..take {
+                                    let at = offset + i;
+                                    if bits.is_none_or(|bits| bits[at / 64] & (1 << (at % 64)) != 0)
+                                    {
+                                        mask[(start + i) / 8] |= 1 << ((start + i) % 8);
+                                    }
+                                }
+                            }
+                        }
+                        offset += take;
+                        if values[0].len() == rows_per_block {
+                            flush(&mut values, &mut validity)?;
+                        }
+                    }
+                    Ok(true)
+                },
+            )?;
+            flush(&mut values, &mut validity)?;
+            let blocks = loader.finish_private_copy(context.cancel)?;
+            let affected = blocks.rows();
+            if affected > 0 {
+                tx.set_private_column_copy(tenant, table, true)
+                    .map_err(storage)?;
+                *session.column_copy.borrow_mut() = Some(blocks);
+            }
+            return Ok(Some(Reply {
+                affected,
+                ..Reply::default()
+            }));
+        }
+    }
+    let index = crate::storage::column_primary_index(&target)?;
+    let mut row = vec![Cell::Null; source_columns.len()];
+    crate::write::stage_assigned_hidden_rows(
+        tx,
+        context.cancel,
+        None,
+        (tenant, table, index),
+        |visit| {
+            view.for_each_batch(
+                &source,
+                &input,
+                context.cancel,
+                Some(&projection),
+                &|_, _| true,
+                &[],
+                &mut |batch| {
+                    for i in 0..batch.rows() {
+                        let source = batch.row(i);
+                        for ((cell, &position), field) in
+                            row.iter_mut().zip(&source_columns).zip(&target.fields)
+                        {
+                            use crate::batch::BatchValue;
+                            *cell = match source.value(position)? {
+                                BatchValue::Int(value) if i32::try_from(value).is_ok() => {
+                                    Cell::Int(value)
+                                }
+                                BatchValue::Null if field.nullable => Cell::Null,
+                                value => crate::schema::coerce(value.into_cell(), field)?,
+                            };
+                        }
+                        visit(&row)?;
+                    }
+                    Ok(true)
+                },
+            )
+        },
+    )
+    .map(Some)
+}
+
 pub(super) fn stage_independent_series(
     session: &Session,
     command: &Command,
@@ -493,16 +750,7 @@ pub(super) fn stage_independent_series(
     let Command::Insert(insert, _) = command else {
         return Ok(None);
     };
-    if insert.ignore
-        || insert.on.is_some()
-        || insert.replace_into
-        || insert.overwrite
-        || insert.or.is_some()
-        || insert.partitioned.is_some()
-        || !insert.after_columns.is_empty()
-        || insert.returning.is_some()
-        || insert.insert_alias.is_some()
-    {
+    if !plain_insert(insert) {
         return Ok(None);
     }
     let Some(query) = source(command) else {
@@ -582,10 +830,10 @@ pub(super) fn stage_independent_series(
     let assignments =
         ProjectionAssignments::bind(select, &columns, &output, &target, context, false)?;
     let (generated, input) = series.plan(context, false)?;
-    let count = generated
-        .as_ref()
-        .and_then(crate::series::Plan::integer_len)
-        .ok_or_else(|| storage("independent INTEGER series did not bind"))?;
+    let Some(generated @ crate::series::Plan::Integer(range)) = generated else {
+        return Err(storage("independent INTEGER series did not bind"));
+    };
+    let count = generated.integer_len().expect("integer series");
     if count == 0 {
         return Ok(None);
     }
@@ -593,25 +841,78 @@ pub(super) fn stage_independent_series(
         .id
         .ok_or_else(|| storage("missing table identity"))?;
     let index = crate::storage::column_primary_index(&column_schema)?;
+    let scope = (tenant, table, index);
+    let template = assignments.integer_template(select, &input, context)?;
+    if let Some((mut template, positions)) = template {
+        // A successful ordinary assignment with a representative value also
+        // validates the constant fields and puts the row in target order.
+        // If any value can fail, let the original per-row path own the error.
+        if generated.integer_fits_i32()
+            || positions
+                .iter()
+                .all(|&pos| target.fields[columns[pos]].kind == Kind::Int)
+        {
+            for &pos in &positions {
+                template[pos] = Cell::Int(0);
+            }
+            let assigned = crate::write::prepare_selected_insert_row(
+                template.clone(),
+                &columns,
+                &columns.iter().copied().collect(),
+                &target,
+                context,
+                0,
+                insert.columns.is_empty(),
+            );
+            if let Ok(mut assigned) = assigned {
+                let positions = positions
+                    .iter()
+                    .map(|&pos| columns[pos])
+                    .collect::<Vec<_>>();
+                return crate::write::stage_assigned_hidden_rows(
+                    tx,
+                    context.cancel,
+                    Some(count),
+                    scope,
+                    |visit| {
+                        range.for_each_value(context.cancel, |value| {
+                            for &pos in &positions {
+                                assigned[pos] = Cell::Int(value);
+                            }
+                            visit(&assigned)?;
+                            Ok(true)
+                        })
+                    },
+                )
+                .map(Some);
+            }
+        }
+        return crate::write::stage_selected_hidden_rows(
+            tx,
+            insert,
+            (&target, &columns),
+            context,
+            count,
+            scope,
+            |visit| {
+                range.for_each_value(context.cancel, |value| {
+                    for &pos in &positions {
+                        template[pos] = Cell::Int(value);
+                    }
+                    visit(template.clone())
+                })
+            },
+        )
+        .map(Some);
+    }
     crate::write::stage_selected_hidden_rows(
         tx,
         insert,
         (&target, &columns),
         context,
         count,
-        (tenant, table, index),
+        scope,
         |visit| {
-            if let Some(crate::series::Plan::Integer(range)) = generated
-                && let Some((mut template, positions)) =
-                    assignments.integer_template(select, &input, context)?
-            {
-                return range.for_each_value(&session.cancel, |value| {
-                    for &pos in &positions {
-                        template[pos] = Cell::Int(value);
-                    }
-                    visit(template.clone())
-                });
-            }
             let (_, actual) = derived_query::execute(
                 session,
                 query,

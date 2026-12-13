@@ -901,23 +901,31 @@ fn union_branches_align_column_types_and_nulls() {
     assert_eq!(reply.columns[0].kind, "int");
     assert_eq!(reply.rows, vec![vec![Cell::Null], vec![Cell::Int(5)]]);
 
-    let statement = "SELECT 1 UNION SELECT 2.5";
-    let prepared = session.execute(statement, &[], true).unwrap();
-    let reply = sql(&mut session, statement);
-    for result in [&prepared, &reply] {
-        assert_eq!(result.columns[0].kind, "decimal");
-        assert_eq!(result.columns[0].length, Some(20));
-        assert_eq!(result.columns[0].scale, Some(1));
+    // MO buildUnion preserves exact fixed-point literals. An exponent
+    // selects the approximate DOUBLE path even with the same value.
+    for (statement, scale, first, second) in [
+        ("SELECT 1 UNION SELECT 2.5", 1, "1.0", "2.5"),
+        (
+            "SELECT 1 UNION SELECT 2.123456789012345678",
+            18,
+            "1.000000000000000000",
+            "2.123456789012345678",
+        ),
+    ] {
+        let prepared = session.execute(statement, &[], true).unwrap();
+        let reply = sql(&mut session, statement);
+        for column in [&prepared.columns[0], &reply.columns[0]] {
+            assert_eq!(column.kind, "decimal");
+            assert_eq!(column.scale, Some(scale));
+        }
+        assert_eq!(
+            reply.rows,
+            vec![
+                vec![Cell::Decimal(first.into())],
+                vec![Cell::Decimal(second.into())],
+            ]
+        );
     }
-    assert!(prepared.rows.is_empty());
-    assert_eq!(
-        reply.rows,
-        vec![
-            vec![Cell::Decimal("1.0".into())],
-            vec![Cell::Decimal("2.5".into())],
-        ]
-    );
-
     let reply = sql(&mut session, "SELECT 1 UNION SELECT 2.5e0");
     assert_eq!(reply.columns[0].kind, "float");
     assert_eq!(

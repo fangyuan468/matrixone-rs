@@ -463,6 +463,15 @@ impl WriteTransaction {
         reference: &crate::column_buffer::FragmentRef,
         max_bytes: usize,
     ) -> Result<Vec<crate::column_buffer::StagedRow>> {
+        let value = self.column_pin_private(reference, max_bytes)?;
+        crate::column_buffer::fragment_rows(&value, reference)
+    }
+
+    pub(super) fn column_pin_private(
+        &self,
+        reference: &crate::column_buffer::FragmentRef,
+        max_bytes: usize,
+    ) -> Result<rocksdb::DBPinnableSlice<'_>> {
         #[cfg(test)]
         super::SQL_COLUMN_MERGE_READS.with(|count| count.set(count.get() + 1));
         if reference.bytes > max_bytes {
@@ -488,9 +497,7 @@ impl WriteTransaction {
                 "private fragment exceeds read budget",
             ));
         }
-        let mut rows = Vec::new();
-        crate::column_buffer::visit_fragment(&value, reference, |row| rows.push(row))?;
-        Ok(rows)
+        Ok(value)
     }
 
     /// Synchronously delete a caller-owned set of fragment identities. An
@@ -677,7 +684,17 @@ const COUNTERS: [&[u8]; 4] = [
     b"\x01format\0column_last_generation_id",
 ];
 
+#[cfg(test)]
+thread_local! {
+    static COLUMN_ROW_RESERVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl WriteTransaction {
+    #[cfg(test)]
+    pub(crate) fn take_column_row_reservations_for_test() -> usize {
+        COLUMN_ROW_RESERVATIONS.with(|count| count.replace(0))
+    }
+
     #[cfg(test)]
     pub(crate) fn corrupt_private_for_test(&self, logical: &[u8], value: &[u8]) -> Result<()> {
         let mut batch = WriteBatchWithTransaction::<true>::default();
@@ -719,13 +736,13 @@ impl WriteTransaction {
     }
 
     pub(crate) fn column_stage_private(&self, logical: &[u8], value: &[u8]) -> Result<()> {
-        if logical.len() != 38 || !logical.starts_with(&[1, 8]) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid private fragment key",
-            ));
-        }
-        let key = physical_key(logical)?;
+        self.column_stage_private_batch(std::iter::once((logical, value)))
+    }
+
+    pub(super) fn column_stage_private_batch<'a>(
+        &self,
+        entries: impl Iterator<Item = (impl AsRef<[u8]>, &'a [u8])>,
+    ) -> Result<()> {
         let mut uncertain = self
             .lease
             .0
@@ -737,18 +754,38 @@ impl WriteTransaction {
                 "column sync outcome unknown; reopen required",
             ));
         }
-        match self.lease.0.db.get(&key).map_err(io::Error::other)? {
-            Some(existing) if existing != value => {
+        let mut batch = WriteBatchWithTransaction::<true>::default();
+        let mut previous = None;
+        for (logical, value) in entries {
+            let logical = logical.as_ref();
+            if logical.len() != 38 || !logical.starts_with(&[1, 8]) {
                 return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "private fragment identity reused with different contents",
+                    io::ErrorKind::InvalidInput,
+                    "invalid private fragment key",
                 ));
             }
-            Some(_) => return Ok(()),
-            None => {}
+            let key = physical_key(logical)?;
+            if previous.as_ref().is_some_and(|old| old >= &key) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unordered private fragment batch",
+                ));
+            }
+            match self.lease.0.db.get(&key).map_err(io::Error::other)? {
+                Some(existing) if existing != value => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "private fragment identity reused with different contents",
+                    ));
+                }
+                Some(_) => {}
+                None => batch.put(&key, value),
+            }
+            previous = Some(key);
         }
-        let mut batch = WriteBatchWithTransaction::<true>::default();
-        batch.put(key, value);
+        if batch.is_empty() {
+            return Ok(());
+        }
         if let Err(error) = self.column_sync(batch) {
             *uncertain = true;
             return Err(error);
@@ -853,6 +890,10 @@ impl WriteTransaction {
             *uncertain = true;
             return Err(error);
         }
+        #[cfg(test)]
+        if kind == 0 {
+            COLUMN_ROW_RESERVATIONS.with(|count| count.set(count.get() + 1));
+        }
         Ok((previous + 1)..=last)
     }
 }
@@ -869,73 +910,81 @@ impl crate::column_buffer::PrivateWrites {
         if self.buffer.len() == 0 {
             return Ok(());
         }
-        if self.fragments.len() + self.retired_fragments.len() >= self.fragment_limit {
+        let piece = self.reserve_fragment(0)?;
+        let mut attempted_commit = false;
+        let reference = self.flush_fragment(piece, |reference, bytes| {
+            if let Err(error) = tx.column_stage_private(&reference.key(), &bytes) {
+                attempted_commit = error.kind() == io::ErrorKind::Other;
+                return Err(error);
+            }
+            #[cfg(test)]
+            if reference.tenant == 0 && reference.table == 0 && reference.generation == 0 {
+                super::test_crash_marker("MORS_TEST_COLUMN_PRIVATE_FRAGMENT_SYNCED")?;
+            }
+            Ok(reference)
+        });
+        match reference {
+            Ok(reference) => self.accept_fragment(reference),
+            Err(error) => {
+                self.pending |= attempted_commit;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn reserve_fragment(&mut self, queued: usize) -> Result<u32> {
+        if self.fragments.len() + self.retired_fragments.len() + queued >= self.fragment_limit {
             return Err(io::Error::other("fragment reference budget exhausted"));
         }
         self.fragments
-            .try_reserve(1)
+            .try_reserve(queued + 1)
             .map_err(|_| io::Error::other("fragment reference allocation failed"))?;
-        let next_piece = self
-            .next_piece
-            .checked_add(1)
-            .ok_or_else(|| crate::column_buffer::invalid("fragment IDs exhausted"))?;
-        let (tenant, table, owner, generation, piece) = (
-            self.tenant,
-            self.table,
-            self.owner,
-            self.generation,
-            self.next_piece,
-        );
-        let max_bytes = self.fragment_bytes;
+        self.next_piece
+            .checked_add(u32::try_from(queued + 1).map_err(io::Error::other)?)
+            .map(|end| end - 1)
+            .ok_or_else(|| crate::column_buffer::invalid("fragment IDs exhausted"))
+    }
+
+    pub(super) fn accept_fragment(&mut self, reference: crate::column_buffer::FragmentRef) {
+        debug_assert_eq!(reference.piece, self.next_piece);
+        self.next_piece += 1;
+        self.fragments.push(reference);
+    }
+
+    pub(super) fn flush_fragment<T>(
+        &mut self,
+        piece: u32,
+        accept: impl FnOnce(crate::column_buffer::FragmentRef, Vec<u8>) -> Result<T>,
+    ) -> Result<T> {
         let mut staged = None;
-        let mut attempted_commit = false;
-        let result = self.buffer.flush(|rows| {
-            let bytes = crate::column_buffer::encode_fragment(rows, max_bytes)?;
-            let first_sequence = rows
+        self.buffer.flush(|rows| {
+            let bytes = crate::column_buffer::encode_fragment(rows, self.fragment_bytes)?;
+            let (first_sequence, last_sequence) = rows
                 .iter()
                 .map(|row| row.sequence)
-                .min()
-                .ok_or_else(|| crate::column_buffer::invalid("empty fragment"))?;
-            let end_sequence = rows
-                .iter()
-                .map(|row| row.sequence)
-                .max()
-                .and_then(|v| v.checked_add(1))
+                .fold((u64::MAX, 0), |(first, last), seq| {
+                    (first.min(seq), last.max(seq))
+                });
+            let end_sequence = last_sequence
+                .checked_add(1)
+                .filter(|end| first_sequence < *end)
                 .ok_or_else(|| crate::column_buffer::invalid("invalid fragment sequence"))?;
             let reference = crate::column_buffer::FragmentRef {
-                tenant,
-                table,
-                owner,
-                generation,
+                tenant: self.tenant,
+                table: self.table,
+                owner: self.owner,
+                generation: self.generation,
                 piece,
                 bytes: bytes.len(),
                 checksum: crc32fast::hash(&bytes),
                 first_sequence,
                 end_sequence,
             };
-            match tx.column_stage_private(&reference.key(), &bytes) {
-                Ok(()) => {}
-                Err(error) => {
-                    attempted_commit = error.kind() == io::ErrorKind::Other;
-                    return Err(error);
-                }
-            }
-            #[cfg(test)]
-            if tenant == 0 && table == 0 && generation == 0 {
-                super::test_crash_marker("MORS_TEST_COLUMN_PRIVATE_FRAGMENT_SYNCED")?;
-            }
-            staged = Some(reference);
-            Ok(())
-        });
-        if let Err(error) = result {
-            self.pending |= attempted_commit;
-            return Err(error);
-        }
-        self.fragments
-            .push(staged.expect("nonempty fragment staged"));
-        self.next_piece = next_piece;
-        self.pending = false;
-        Ok(())
+            staged = Some(accept(reference, bytes)?);
+            Ok::<_, io::Error>(())
+        })?;
+        Ok(staged.expect("nonempty fragment staged"))
     }
 }
 

@@ -187,6 +187,10 @@ impl WriteBuffer {
             + (self.by_id.capacity() + self.by_key.capacity()) * size_of::<usize>()
     }
 
+    pub(crate) fn fragment_encoded_len(&self) -> usize {
+        self.bytes - self.base_bytes() + FRAGMENT_HEADER + FRAGMENT_ROW * self.rows.len()
+    }
+
     pub(crate) fn fragment_bounds(&self) -> Option<([&[u8]; 2], [u64; 2])> {
         let [first_key, last_key] = [*self.by_key.first()?, *self.by_key.last()?];
         let [first_id, last_id] = [*self.by_id.first()?, *self.by_id.last()?];
@@ -358,11 +362,58 @@ pub(crate) fn encode_fragment(rows: &[StagedRow], max_bytes: usize) -> io::Resul
     Ok(out)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct StagedRowRef<'a> {
+    pub(crate) sequence: u64,
+    pub(crate) expected: Option<u64>,
+    pub(crate) row_id: u64,
+    pub(crate) sort_key: &'a [u8],
+    pub(crate) value: Option<&'a [u8]>,
+}
+
+impl StagedRow {
+    pub(crate) fn as_ref(&self) -> StagedRowRef<'_> {
+        StagedRowRef {
+            sequence: self.sequence,
+            expected: self.expected,
+            row_id: self.mutation.row_id,
+            sort_key: &self.mutation.sort_key,
+            value: self.mutation.value.as_deref(),
+        }
+    }
+}
+
+impl From<StagedRowRef<'_>> for StagedRow {
+    fn from(row: StagedRowRef<'_>) -> Self {
+        Self {
+            sequence: row.sequence,
+            expected: row.expected,
+            mutation: Mutation {
+                row_id: row.row_id,
+                sort_key: row.sort_key.into(),
+                value: row.value.map(Into::into),
+            },
+        }
+    }
+}
+
 pub(crate) fn visit_fragment(
     bytes: &[u8],
     reference: &FragmentRef,
     mut visit: impl FnMut(StagedRow),
 ) -> io::Result<()> {
+    for row in fragment_rows(bytes, reference)? {
+        visit(row);
+    }
+    Ok(())
+}
+
+/// Validate the complete record, including the suffix hidden by rollback,
+/// before exposing any row to a reader that may stop at the first match.
+pub(crate) fn fragment_rows<'a, T: From<StagedRowRef<'a>>>(
+    bytes: &'a [u8],
+    reference: &FragmentRef,
+) -> io::Result<Vec<T>> {
     if bytes.len() != reference.bytes
         || crc32fast::hash(bytes) != reference.checksum
         || bytes.len() < FRAGMENT_HEADER
@@ -379,6 +430,9 @@ pub(crate) fn visit_fragment(
     if count > (bytes.len() - FRAGMENT_HEADER) / FRAGMENT_ROW {
         return Err(invalid("invalid private fragment row count"));
     }
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(count)
+        .map_err(|_| io::Error::other("private fragment row allocation failed"))?;
     let mut offset = FRAGMENT_HEADER;
     for _ in 0..count {
         let end = offset
@@ -408,22 +462,20 @@ pub(crate) fn visit_fragment(
             return Err(invalid("private fragment sequence below reference"));
         }
         if sequence < reference.end_sequence {
-            visit(StagedRow {
+            rows.push(T::from(StagedRowRef {
                 sequence,
                 expected,
-                mutation: Mutation {
-                    row_id,
-                    sort_key: bytes[end..key_end].into(),
-                    value: (value_len != u32::MAX).then(|| bytes[key_end..value_end].into()),
-                },
-            });
+                row_id,
+                sort_key: &bytes[end..key_end],
+                value: (value_len != u32::MAX).then_some(&bytes[key_end..value_end]),
+            }));
         }
         offset = value_end;
     }
     if offset != bytes.len() {
         return Err(invalid("trailing private fragment data"));
     }
-    Ok(())
+    Ok(rows)
 }
 
 /// One table in one transaction. The owner must atomically maintain its other
@@ -522,7 +574,7 @@ impl PrivateWrites {
 }
 
 /// Versioned transaction-private row encoding. Fragment checksums cover this payload.
-pub(crate) fn encode_row(row: &crate::types::Row) -> io::Result<Vec<u8>> {
+pub(crate) fn encode_row(row: &[crate::types::Cell]) -> io::Result<Vec<u8>> {
     use crate::types::Cell;
     fn length(out: &mut Vec<u8>, len: usize) -> io::Result<()> {
         out.extend_from_slice(
@@ -532,7 +584,8 @@ pub(crate) fn encode_row(row: &crate::types::Row) -> io::Result<Vec<u8>> {
         );
         Ok(())
     }
-    let mut out = vec![1];
+    let mut out = Vec::with_capacity(5 + row.len() * 9);
+    out.push(1);
     length(&mut out, row.len())?;
     for cell in row {
         match cell {

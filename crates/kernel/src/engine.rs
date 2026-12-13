@@ -463,6 +463,7 @@ pub struct Session {
     privilege_cache_hits: std::cell::Cell<u64>,
     pub(crate) database: String,
     transaction: Option<Transaction>,
+    column_copy: RefCell<Option<crate::storage::column_layout::bulk_load::BulkCommit>>,
     session_transaction_read_only: bool,
     logical_savepoints: Vec<String>,
     temporary: Option<temporary::Temporary>,
@@ -857,6 +858,7 @@ impl Engine {
             privilege_cache_hits: std::cell::Cell::new(0),
             database: "default".into(),
             transaction: None,
+            column_copy: RefCell::new(None),
             session_transaction_read_only: false,
             logical_savepoints: Vec::new(),
             temporary: None,
@@ -2035,7 +2037,11 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn test_write_view(&self) -> Option<View<'_>> {
         match self.transaction.as_ref()? {
-            Transaction::Write(tx) => Some(View::Write(tx, self.tenant, None)),
+            Transaction::Write(tx) => Some(View::Write(
+                tx,
+                self.tenant,
+                crate::storage::ViewLayers::with_column_copy(None, &self.column_copy),
+            )),
             Transaction::Snapshot { .. } | Transaction::Staged(_) => None,
         }
     }
@@ -2171,6 +2177,15 @@ impl Session {
         {
             result = Err(storage(format!("statement checkpoint failed: {error}")));
         }
+        if let Some(Transaction::Write(tx)) = &self.transaction
+            && !tx.has_sql_savepoints()
+            && self.column_copy.borrow().as_ref().is_some_and(|copy| {
+                let (tenant, table) = copy.identity();
+                !tx.private_column_copy(tenant, table)
+            })
+        {
+            self.column_copy.get_mut().take();
+        }
         if let Some(checkpoint) = self.statement_logical_checkpoint.take()
             && result.is_err()
             && let Some(logical) = &self.logical
@@ -2199,6 +2214,7 @@ impl Session {
         if result.as_ref().is_err_and(|e| e.fatal) {
             self.engine.stop();
             self.transaction.take();
+            self.column_copy.get_mut().take();
             self.permit.take();
             self.logical.take();
         }
@@ -2469,7 +2485,8 @@ impl Session {
                 };
                 let no_pending_rows = matches!(&self.transaction, Some(Transaction::Snapshot { .. }))
                     || matches!(&self.transaction, Some(Transaction::Staged(staged)) if staged.writes.is_empty())
-                    || matches!(&self.transaction, Some(Transaction::Write(tx)) if !tx.has_column_pending());
+                    || matches!(&self.transaction, Some(Transaction::Write(tx))
+                        if !tx.has_column_pending() && !tx.has_private_column_copy());
                 match &command {
                     crate::sql::Command::Drop(object, _) | crate::sql::Command::Truncate(object) => {
                         if no_pending_rows { return Ok(false); }
@@ -2491,6 +2508,11 @@ impl Session {
                             Err(error) if error.code == 1146 => return Ok(false),
                             Err(error) => return Err(error),
                         };
+                        if crate::write::private_primary_alter(operations, &schema)
+                            && view.private_new_column_table(&name, self.tenant, &schema)?
+                        {
+                            return Ok(false);
+                        }
                         if let [crate::sql::AlterOperation::AddColumn(field, position)] =
                             &operations[..]
                         {
@@ -3765,7 +3787,10 @@ impl Session {
                             let view = View::Write(
                                 tx,
                                 self.tenant,
-                                crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                                crate::storage::ViewLayers::with_column_copy(
+                                    temporary.as_ref(),
+                                    &self.column_copy,
+                                ),
                             );
                             roles::check(
                                 &view,
@@ -3783,10 +3808,14 @@ impl Session {
                                 &self.cancel,
                             )?;
                         }
+                        self.materialize_column_copy(tx, &command, temporary.as_ref())?;
                         let view = View::Write(
                             tx,
                             self.tenant,
-                            crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                            crate::storage::ViewLayers::with_column_copy(
+                                temporary.as_ref(),
+                                &self.column_copy,
+                            ),
                         );
                         let _view_access = matches!(command, crate::sql::Command::CreateView(..))
                             .then(|| view.column_access())
@@ -3828,6 +3857,11 @@ impl Session {
                         if let Some(reply) = insert_select::stage_independent_series(
                             self, &command, tx, &view, context,
                         )? {
+                            break 'transactional_write Ok(reply);
+                        }
+                        if let Some(reply) =
+                            insert_select::stage_direct_copy(self, &command, tx, &view, context)?
+                        {
                             break 'transactional_write Ok(reply);
                         }
                         let (command, selected_rows) = insert_select::materialize(
@@ -4204,13 +4238,23 @@ impl Session {
                         let mut staged_restore = None;
                         #[cfg(test)]
                         let exec_started = crate::write_phase::enabled().then(Instant::now);
-                        let (reply, dropped) = if exclusive_delete
-                            && !_permit.shared
+                        let replacement = if _permit.shared {
+                            None
+                        } else if exclusive_delete
                             && selected_rows.is_none()
                             && !crate::snapshots::has_snapshot_or_branch(&tx)?
-                            && let Some(reply) =
-                                crate::write::try_whole_delete(&command, &tx, context)?
                         {
+                            crate::write::try_whole_delete(&command, &tx, context)?
+                        } else if self.engine.column_candidate
+                            && let crate::sql::Command::Alter(object, operations) = &command
+                            && matches!(&operations[..], [crate::sql::AlterOperation::DropPrimary])
+                            && !crate::snapshots::has_snapshot_or_branch(&tx)?
+                        {
+                            crate::write::try_drop_column_primary(object, &tx, &view, context)?
+                        } else {
+                            None
+                        };
+                        let (reply, dropped) = if let Some(reply) = replacement {
                             (reply, Vec::new())
                         } else {
                             execute_persistent_write(
@@ -4545,7 +4589,10 @@ impl Session {
                 let view = View::Write(
                     tx,
                     self.tenant,
-                    crate::storage::ViewLayers::temporary(temporary.as_ref()),
+                    crate::storage::ViewLayers::with_column_copy(
+                        temporary.as_ref(),
+                        &self.column_copy,
+                    ),
                 );
                 drop(versions);
                 view.check_tenant()?;
@@ -5225,6 +5272,54 @@ impl Session {
         Ok(versions)
     }
 
+    fn materialize_column_copy(
+        &self,
+        tx: &WriteTransaction,
+        command: &crate::sql::Command,
+        temporary: Option<&ReadTransaction>,
+    ) -> Result<()> {
+        let copy = self.column_copy.borrow();
+        let Some(copy) = copy.as_ref() else {
+            return Ok(());
+        };
+        let (tenant, table) = copy.identity();
+        if !tx.private_column_copy(tenant, table) {
+            return Ok(());
+        }
+        if let crate::sql::Command::Drop(name, _) = command {
+            let name = crate::schema::table_name(name, &self.database)?;
+            let view = View::Write(
+                tx,
+                self.tenant,
+                crate::storage::ViewLayers::temporary(temporary),
+            );
+            let _access = view.column_access();
+            if view.column_table(&name).is_ok_and(|target| {
+                target.is_some_and(|(owner, schema)| owner == tenant && schema.id == Some(table))
+            }) {
+                return Ok(());
+            }
+        }
+        // The statement checkpoint hides the row representation and restores
+        // the object route together if the following statement fails.
+        let mut spill = tx.begin_column_spill_batch();
+        copy.for_each_private_row(None, &self.cancel, |id, row| {
+            tx.stage_hidden_append_row(
+                (tenant, table, u64::MAX),
+                id,
+                &crate::storage::column_format::hidden_sort_key(id),
+                row,
+                &mut spill,
+            )
+            .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+            Ok(true)
+        })?;
+        tx.finish_column_spill_batch(spill)
+            .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+        tx.set_private_column_copy(tenant, table, false)
+            .map_err(storage)
+    }
+
     fn finish_transaction(&mut self, commit: bool) -> Result<()> {
         if commit
             && matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.writes.is_empty())
@@ -5275,7 +5370,23 @@ impl Session {
                                     |_| storage("temporary database versions lock poisoned"),
                                 )?)
                             };
-                        commit_sql_write(*tx, &self.engine, None, None)?;
+                        let copy = self.column_copy.get_mut().take().filter(|copy| {
+                            let (tenant, table) = copy.identity();
+                            tx.private_column_copy(tenant, table)
+                        });
+                        if let Some(copy) = copy {
+                            if tx.has_column_pending() {
+                                return Err(storage("private copy and row writes overlap"));
+                            }
+                            copy.publish(
+                                *tx,
+                                &self.cancel,
+                                |_, _| Ok(()),
+                                || stop_on_unknown(&self.engine),
+                            )?;
+                        } else {
+                            commit_sql_write(*tx, &self.engine, None, None)?;
+                        }
                         if let Some(versions) = &mut versions {
                             for (tenant, name) in &self.dropped_databases {
                                 temporary::record_drop(versions, *tenant, name)?;
@@ -5291,6 +5402,7 @@ impl Session {
                 Some(Transaction::Staged(_)) => Ok(()),
                 Some(Transaction::Snapshot { .. }) | None => Ok(()),
             })();
+        self.column_copy.get_mut().take();
         self.dropped_databases.clear();
         self.logical_savepoints.clear();
         self.statement_logical_checkpoint = None;
@@ -5325,6 +5437,7 @@ impl Drop for Session {
             }
         }
         self.transaction.take();
+        self.column_copy.get_mut().take();
         self.permit.take();
         self.logical.take();
         self.statement_logical_checkpoint = None;

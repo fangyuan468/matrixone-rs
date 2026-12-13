@@ -290,9 +290,7 @@ pub(super) fn independent_source(
     })
 }
 
-pub(super) fn independent_series(
-    query: &Query,
-) -> Option<(&sqlparser::ast::Select, crate::series::Source<'_>)> {
+pub(super) fn plain_projection(query: &Query) -> Option<&sqlparser::ast::Select> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
     };
@@ -309,6 +307,13 @@ pub(super) fn independent_series(
     {
         return None;
     }
+    Some(select)
+}
+
+pub(super) fn independent_series(
+    query: &Query,
+) -> Option<(&sqlparser::ast::Select, crate::series::Source<'_>)> {
+    let select = plain_projection(query)?;
     let series = crate::series::source(&select.from[0]).ok()??;
     Some((select, series))
 }

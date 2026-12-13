@@ -95,6 +95,8 @@ READ COMMITTED 下，自动提交建库按租户和库名锁定。复合主键�
 
 **JSON 修改函数（Implemented）。** `JSON_SET`、`JSON_INSERT` 和 `JSON_REPLACE` 支持多组简单路径及值，按参数顺序执行。修饰路径支持 `last` 和 `last-N`，通配、递归、范围和持久视图定义仍受限。独立 `main` 候选的固定 MO 原件与 Linux 集成结果待登记。见 [ADR 0159](adr/0159-json-valid-and-wildcard-paths.md#2026-12-13-json-修改函数)。
 
+**事务私有批写（Implemented）。** 支持符合条件的无主键、无二级索引列存表直接复制整数列和独立整数序列。已启用格式 89 时，符合条件的本事务新建空表可把同租户已提交源的完整 `INT` 列投影暂存在现有列对象中，保持保存点、回滚、事务内可见性和保留表时的原子提交。兼容工作树在固定 Linux 原件两轮验证了 2,000 万行复制、计数、删表和提交；基于 `main` 的候选独立复验。含索引表批写、一般事务 DDL 与全量兼容继续单列。见 [ADR 0178](adr/0178-rocksdb-column-engine.md#2026-12-13-事务内直接-int-列复制)。
+
 **分组方差与标准差（Implemented）。** 支持总体和样本聚合、别名、`DISTINCT`，以及现有逐行查询的分组、JOIN、HAVING 和 ORDER BY。普通冻件 `0e12f918…` 的 19 项固定 MO 对照通过，隔离官方回放确认 189 处改善。窗口、持久视图、角色改写、持久 BIT 类型和 DECIMAL256 单列。见 [ADR 0188](adr/0188-statistical-aggregates.md)及[同件证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#分组方差与标准差)。
 
 **SLEEP 表达式（Implemented）。** 常规表达式支持按行等待与无符号 `TINYINT` 结果；空源和准备阶段保留无等待，客户端断连沿用会话取消。冻结普通件 `be979b34…` 通过真实客户端、专用原件 64/64、整仓 `make check` 和字节复核。另一个原件的 `SLEEP(15)` 在固定 MO 上也超过 6 秒客户端上限；正式 72 域仍失败。SQL `KILL QUERY`、`DO`、持久视图和角色规则不在本次范围内。见 [ADR 0187](adr/0187-cancellable-sleep-expression.md)和[证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#sleep-的固定-mo-对照)。

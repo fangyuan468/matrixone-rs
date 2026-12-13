@@ -1237,6 +1237,7 @@ pub(crate) struct WriteTransaction {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrivateTableState {
     Created,
+    Copied,
     Dropped,
     // This committed ID was displaced by DDL in this transaction.
     Retired,
@@ -1266,15 +1267,18 @@ struct SqlColumnVersion {
     origin: SqlColumnOrigin,
 }
 
-pub(crate) struct SqlColumnRowPlan(Vec<SqlColumnVersion>);
+// None records a validated private append set whose tables were all dropped.
+pub(crate) struct SqlColumnRowPlan(Option<Vec<SqlColumnVersion>>);
 
 impl SqlColumnRowPlan {
     pub(crate) fn has_mutations(&self) -> bool {
-        self.0.iter().any(|row| {
-            matches!(
-                row.origin,
-                SqlColumnOrigin::Insert | SqlColumnOrigin::Existing(_)
-            )
+        self.0.as_ref().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                matches!(
+                    row.origin,
+                    SqlColumnOrigin::Insert | SqlColumnOrigin::Existing(_)
+                )
+            })
         })
     }
 }
@@ -1301,6 +1305,19 @@ struct ColumnFragmentBounds {
     min_row: u64,
     max_row: u64,
 }
+
+struct EncodedColumnFragment {
+    reference: crate::column_buffer::FragmentRef,
+    bounds: ColumnFragmentBounds,
+    bytes: Vec<u8>,
+}
+
+pub(crate) struct ColumnSpillBatch {
+    pieces: Vec<EncodedColumnFragment>,
+    bytes: usize,
+    preserve_prior_tail: bool,
+}
+
 #[cfg(test)]
 thread_local! {
     static SQL_COLUMN_SPILL_ROWS: Cell<usize> = const { Cell::new(4) };
@@ -1327,6 +1344,7 @@ struct SqlSavepoint {
     column: u64,
     columns: columns::ColumnWrites,
     history: history::Pending,
+    new_column_tables: BTreeMap<(u64, u64), PrivateTableState>,
 }
 struct StatementCheckpoint {
     native: usize,
@@ -1462,7 +1480,41 @@ impl WriteTransaction {
     }
 
     pub(crate) fn is_new_column_table(&self, tenant: u64, table: u64) -> bool {
-        self.new_column_tables.borrow().get(&(tenant, table)) == Some(&PrivateTableState::Created)
+        matches!(
+            self.new_column_tables.borrow().get(&(tenant, table)),
+            Some(PrivateTableState::Created | PrivateTableState::Copied)
+        )
+    }
+
+    pub(crate) fn private_column_copy(&self, tenant: u64, table: u64) -> bool {
+        self.new_column_tables.borrow().get(&(tenant, table)) == Some(&PrivateTableState::Copied)
+    }
+
+    pub(crate) fn has_private_column_copy(&self) -> bool {
+        self.new_column_tables
+            .borrow()
+            .values()
+            .any(|state| *state == PrivateTableState::Copied)
+    }
+
+    pub(crate) fn set_private_column_copy(
+        &self,
+        tenant: u64,
+        table: u64,
+        copied: bool,
+    ) -> Result<()> {
+        let (from, to) = if copied {
+            (PrivateTableState::Created, PrivateTableState::Copied)
+        } else {
+            (PrivateTableState::Copied, PrivateTableState::Created)
+        };
+        let mut tables = self.new_column_tables.borrow_mut();
+        let state = tables
+            .get_mut(&(tenant, table))
+            .filter(|state| **state == from)
+            .ok_or_else(|| io::Error::other("missing private column copy table"))?;
+        *state = to;
+        Ok(())
     }
 
     pub(crate) fn retired_column_table(&self, tenant: u64, table: u64) -> bool {
@@ -1486,7 +1538,9 @@ impl WriteTransaction {
 
     pub(crate) fn drop_new_column_table(&self, tenant: u64, table: u64) -> Result<()> {
         let mut tables = self.new_column_tables.borrow_mut();
-        let Some(state @ PrivateTableState::Created) = tables.get_mut(&(tenant, table)) else {
+        let Some(state @ (PrivateTableState::Created | PrivateTableState::Copied)) =
+            tables.get_mut(&(tenant, table))
+        else {
             return Err(io::Error::other("missing private column table"));
         };
         *state = PrivateTableState::Dropped;
@@ -1552,6 +1606,65 @@ impl WriteTransaction {
         index: u64,
         row: ColumnRowMutation,
     ) -> Result<()> {
+        self.stage_column_row_bytes(
+            (tenant, table, index),
+            row.row_id,
+            row.expected,
+            &row.sort_key,
+            row.row.as_deref(),
+        )
+    }
+
+    pub(crate) fn stage_column_row_bytes(
+        &self,
+        (tenant, table, index): (u64, u64, u64),
+        row_id: u64,
+        expected: Option<u64>,
+        sort_key: &[u8],
+        row: Option<&[crate::types::Cell]>,
+    ) -> Result<()> {
+        self.stage_column_row_buffered(
+            (tenant, table, index),
+            row_id,
+            expected,
+            sort_key,
+            row,
+            None,
+        )
+    }
+
+    pub(crate) fn begin_column_spill_batch(&self) -> ColumnSpillBatch {
+        ColumnSpillBatch {
+            pieces: Vec::new(),
+            bytes: 0,
+            preserve_prior_tail: self
+                .column_pending
+                .borrow()
+                .as_ref()
+                .is_some_and(|pending| pending.writes.buffer.len() != 0),
+        }
+    }
+
+    pub(crate) fn stage_hidden_append_row(
+        &self,
+        scope: (u64, u64, u64),
+        row_id: u64,
+        key: &[u8],
+        row: &[crate::types::Cell],
+        batch: &mut ColumnSpillBatch,
+    ) -> Result<()> {
+        self.stage_column_row_buffered(scope, row_id, None, key, Some(row), Some(batch))
+    }
+
+    fn stage_column_row_buffered(
+        &self,
+        (tenant, table, index): (u64, u64, u64),
+        row_id: u64,
+        expected: Option<u64>,
+        sort_key: &[u8],
+        row: Option<&[crate::types::Cell]>,
+        mut spill: Option<&mut ColumnSpillBatch>,
+    ) -> Result<()> {
         use crate::column_buffer::{BufferError, Mutation, PrivateWrites};
         #[cfg(test)]
         let rows = SQL_COLUMN_SPILL_ROWS.with(Cell::get);
@@ -1580,28 +1693,25 @@ impl WriteTransaction {
             });
         }
         let pending = pending.as_mut().unwrap();
-        let mut key = Vec::with_capacity(24 + row.sort_key.len());
+        let mut key = Vec::with_capacity(24 + sort_key.len());
         key.extend_from_slice(&tenant.to_be_bytes());
         key.extend_from_slice(&table.to_be_bytes());
         key.extend_from_slice(&index.to_be_bytes());
-        key.extend_from_slice(&row.sort_key);
-        let value = row
-            .row
-            .map(|row| crate::column_buffer::encode_row(&row))
-            .transpose()?;
+        key.extend_from_slice(sort_key);
+        let value = row.map(crate::column_buffer::encode_row).transpose()?;
         let mut mutation = Mutation {
-            row_id: row.row_id,
+            row_id,
             sort_key: key.into_boxed_slice(),
             value: value.map(Vec::into_boxed_slice),
         };
         let appended = matches!(pending.append_prefix, SqlColumnAppendPrefix::Appending(previous)
-            if row.row_id > previous && row.expected.is_none() && mutation.value.is_some());
+            if row_id > previous && expected.is_none() && mutation.value.is_some());
         loop {
-            match pending.writes.push_with_expected(mutation, row.expected) {
+            match pending.writes.push_with_expected(mutation, expected) {
                 Ok(sequence) => {
                     if matches!(pending.append_prefix, SqlColumnAppendPrefix::Appending(_)) {
                         pending.append_prefix = if appended {
-                            SqlColumnAppendPrefix::Appending(row.row_id)
+                            SqlColumnAppendPrefix::Appending(row_id)
                         } else {
                             SqlColumnAppendPrefix::OverridesFrom(sequence)
                         };
@@ -1609,7 +1719,7 @@ impl WriteTransaction {
                     break;
                 }
                 Err((BufferError::Full, returned)) if pending.writes.buffer.len() != 0 => {
-                    self.flush_column_pending(pending)?;
+                    self.flush_column_pending(pending, spill.as_deref_mut())?;
                     mutation = returned;
                 }
                 Err((error, _)) => {
@@ -1618,16 +1728,37 @@ impl WriteTransaction {
             }
         }
         if pending.writes.buffer.len() == pending.writes.buffer.row_limit {
-            self.flush_column_pending(pending)?;
+            self.flush_column_pending(pending, spill)?;
         }
         Ok(())
     }
 
-    fn flush_column_pending(&self, pending: &mut SqlColumnPending) -> Result<()> {
+    fn flush_column_pending(
+        &self,
+        pending: &mut SqlColumnPending,
+        spill: Option<&mut ColumnSpillBatch>,
+    ) -> Result<()> {
+        const MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
+        const MAX_BATCH_PIECES: usize = 8;
+        let mut spill = match spill {
+            Some(batch) if !batch.preserve_prior_tail => Some(batch),
+            Some(batch) => {
+                // A spill containing pre-statement rows must survive source errors.
+                batch.preserve_prior_tail = false;
+                None
+            }
+            None => None,
+        };
+        if let Some(batch) = spill.as_deref_mut()
+            && batch.bytes + pending.writes.buffer.fragment_encoded_len() > MAX_BATCH_BYTES
+        {
+            self.sync_column_spill_batch(pending, batch)?;
+        }
         let writes = &mut pending.writes;
+        let queued = spill.as_ref().map_or(0, |batch| batch.pieces.len());
         pending
             .bounds
-            .try_reserve(1)
+            .try_reserve(queued + 1)
             .map_err(|_| io::Error::other("fragment bounds allocation failed"))?;
         let ([min_key, max_key], [min_row, max_row]) = writes
             .buffer
@@ -1642,10 +1773,71 @@ impl WriteTransaction {
         if writes.owner == 0 {
             writes.owner = *self.column_reserve_ids(2, 1)?.start();
         }
-        writes.stage_in(self)?;
+        if let Some(batch) = spill {
+            let piece = writes.reserve_fragment(queued)?;
+            batch
+                .pieces
+                .try_reserve(1)
+                .map_err(|_| io::Error::other("private spill batch allocation failed"))?;
+            let fragment = writes.flush_fragment(piece, |reference, bytes| {
+                Ok(EncodedColumnFragment {
+                    reference,
+                    bounds,
+                    bytes,
+                })
+            })?;
+            debug_assert!(batch.bytes + fragment.bytes.len() <= MAX_BATCH_BYTES);
+            batch.bytes += fragment.bytes.len();
+            batch.pieces.push(fragment);
+            if batch.pieces.len() == MAX_BATCH_PIECES || batch.bytes >= MAX_BATCH_BYTES {
+                self.sync_column_spill_batch(pending, batch)?;
+            }
+        } else {
+            writes.stage_in(self)?;
+            #[cfg(test)]
+            SQL_COLUMN_FRAGMENT_SYNCS.with(|count| count.set(count.get() + 1));
+            pending.bounds.push(bounds);
+        }
+        Ok(())
+    }
+
+    // Queued rows belong to the current independent source statement. A failed
+    // source can drop the queue and roll back the durable groups at its checkpoint.
+    pub(crate) fn finish_column_spill_batch(&self, mut batch: ColumnSpillBatch) -> Result<()> {
+        if batch.pieces.is_empty() {
+            return Ok(());
+        }
+        let mut pending = self.column_pending.borrow_mut();
+        self.sync_column_spill_batch(pending.as_mut().expect("queued column spills"), &mut batch)
+    }
+
+    fn sync_column_spill_batch(
+        &self,
+        pending: &mut SqlColumnPending,
+        batch: &mut ColumnSpillBatch,
+    ) -> Result<()> {
+        if batch.pieces.is_empty() {
+            return Ok(());
+        }
+        if let Err(error) = self.column_stage_private_batch(
+            batch
+                .pieces
+                .iter()
+                .map(|fragment| (fragment.reference.key(), fragment.bytes.as_slice())),
+        ) {
+            pending.writes.pending |= error.kind() == io::ErrorKind::Other;
+            return Err(error);
+        }
         #[cfg(test)]
-        SQL_COLUMN_FRAGMENT_SYNCS.with(|count| count.set(count.get() + 1));
-        pending.bounds.push(bounds);
+        {
+            SQL_COLUMN_FRAGMENT_SYNCS.with(|count| count.set(count.get() + 1));
+            test_crash_marker("MORS_TEST_COLUMN_PRIVATE_FRAGMENT_SYNCED")?;
+        }
+        for fragment in batch.pieces.drain(..) {
+            pending.writes.accept_fragment(fragment.reference);
+            pending.bounds.push(fragment.bounds);
+        }
+        batch.bytes = 0;
         Ok(())
     }
 
@@ -1951,6 +2143,29 @@ impl WriteTransaction {
             .map_err(scan_read_error)
     }
 
+    fn visit_private_rows(
+        &self,
+        writes: &crate::column_buffer::PrivateWrites,
+        check: impl Fn() -> Result<()>,
+        mut emit: impl FnMut(crate::column_buffer::StagedRowRef<'_>) -> Result<bool>,
+    ) -> Result<()> {
+        for reference in &writes.fragments {
+            check()?;
+            let value = self.column_pin_private(reference, writes.fragment_bytes)?;
+            for row in crate::column_buffer::fragment_rows(&value, reference)? {
+                if !emit(row)? {
+                    return Ok(());
+                }
+            }
+        }
+        for row in &writes.buffer.rows {
+            if !emit(row.as_ref())? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn scan_private_column_entries(
         &self,
         cancel: &AtomicBool,
@@ -2017,10 +2232,70 @@ impl WriteTransaction {
     pub(crate) fn plan_sql_column_rows(&self) -> Result<SqlColumnRowPlan> {
         let pending = self.column_pending.borrow();
         let Some(pending) = pending.as_ref() else {
-            return Ok(SqlColumnRowPlan(Vec::new()));
+            return Ok(SqlColumnRowPlan(Some(Vec::new())));
         };
+        if self.validate_dropped_hidden_append(pending)? {
+            return Ok(SqlColumnRowPlan(None));
+        }
         self.merge_sql_column_versions(pending, 0, || Ok(()))
-            .map(SqlColumnRowPlan)
+            .map(|rows| SqlColumnRowPlan(Some(rows)))
+    }
+
+    fn validate_dropped_hidden_append(&self, pending: &SqlColumnPending) -> Result<bool> {
+        let writes = &pending.writes;
+        let Some(first) = writes.fragments.first() else {
+            return Ok(false);
+        };
+        if writes.pending || !matches!(pending.append_prefix, SqlColumnAppendPrefix::Appending(_)) {
+            return Ok(false);
+        }
+        let prefix = &pending.bounds[first.piece as usize].min_key;
+        let (tenant, table, index) = Self::column_row_identity(prefix)?;
+        if index != u64::MAX
+            || self.new_column_tables.borrow().get(&(tenant, table))
+                != Some(&PrivateTableState::Dropped)
+        {
+            return Ok(false);
+        }
+        let prefix = &prefix[..24];
+        if writes.fragments.iter().any(|fragment| {
+            let bounds = &pending.bounds[fragment.piece as usize];
+            !bounds.min_key.starts_with(prefix) || !bounds.max_key.starts_with(prefix)
+        }) || writes
+            .buffer
+            .rows
+            .iter()
+            .any(|row| !row.mutation.sort_key.starts_with(prefix))
+        {
+            return Ok(false);
+        }
+        // A single hidden-key run spills in row-ID order. Validate the stream
+        // and its payloads without allocating a merge entry for discarded rows.
+        let mut previous = 0;
+        self.visit_private_rows(
+            writes,
+            || Ok(()),
+            |row| {
+                let Some(payload) = row.value.filter(|_| row.expected.is_none()) else {
+                    return Err(io::Error::other("invalid append in dropped private table"));
+                };
+                if row.row_id <= previous
+                    || row
+                        .sort_key
+                        .get(..25)
+                        .is_none_or(|key| !key.starts_with(prefix) || key[24] != 1)
+                    || row.sort_key.get(25..) != Some(row.row_id.to_be_bytes().as_slice())
+                {
+                    return Err(io::Error::other(
+                        "invalid hidden row key in dropped private table",
+                    ));
+                }
+                previous = row.row_id;
+                crate::column_buffer::decode_row(payload)?;
+                Ok(true)
+            },
+        )?;
+        Ok(true)
     }
 
     fn merge_sql_column_versions(
@@ -2152,7 +2427,9 @@ impl WriteTransaction {
             return Ok(());
         };
         let writes = &pending.writes;
-        let latest = &plan.0;
+        let Some(latest) = &plan.0 else {
+            return Ok(());
+        };
         let mut emit = |staged: crate::column_buffer::StagedRow| -> Result<()> {
             let Ok(i) = latest.binary_search_by_key(&staged.mutation.row_id, |v| v.id) else {
                 return Err(io::Error::other("missing private row version"));
@@ -2217,6 +2494,7 @@ impl WriteTransaction {
             column: self.column_checkpoint(),
             columns: self.columns.clone(),
             history: self.history.clone(),
+            new_column_tables: self.new_column_tables.borrow().clone(),
         });
         Ok(())
     }
@@ -2230,6 +2508,9 @@ impl WriteTransaction {
         self.rollback_column(point.column)?;
         self.columns.restore(&point.columns);
         self.history.restore(&point.history);
+        self.new_column_tables
+            .borrow_mut()
+            .clone_from(&point.new_column_tables);
         let native = self.native_savepoint()?;
         points[index].native = native;
         points.truncate(index + 1);

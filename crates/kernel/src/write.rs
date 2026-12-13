@@ -17,6 +17,7 @@ use std::{
 #[cfg(test)]
 thread_local! {
     pub(crate) static CANCEL_AFTER_COLUMN_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static SELECTED_HIDDEN_ROW_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn duplicate_database(name: &str) -> Error {
@@ -1192,7 +1193,7 @@ fn insert_assignments(
     Ok(columns)
 }
 
-fn prepare_selected_insert_row(
+pub(crate) fn prepare_selected_insert_row(
     values: Row,
     indices: &[usize],
     selected: &HashSet<usize>,
@@ -1234,65 +1235,81 @@ pub(crate) fn stage_selected_hidden_rows(
     (schema, columns): (&Schema, &[usize]),
     context: EvalContext<'_>,
     count: usize,
-    (tenant, table, index): (u64, u64, u64),
+    scope: (u64, u64, u64),
     source: impl FnOnce(&mut crate::query::RowSink<'_>) -> Result<()>,
 ) -> Result<Reply> {
     let selected = columns.iter().copied().collect::<HashSet<_>>();
+    let mut row_index = 0;
+    stage_assigned_hidden_rows(tx, context.cancel, Some(count), scope, |sink| {
+        source(&mut |values| {
+            check_cancel(context.cancel)?;
+            #[cfg(test)]
+            SELECTED_HIDDEN_ROW_PREPARATIONS.with(|count| count.set(count.get() + 1));
+            let row = prepare_selected_insert_row(
+                values,
+                columns,
+                &selected,
+                schema,
+                context,
+                row_index,
+                insert.columns.is_empty(),
+            )?;
+            sink(&row)?;
+            row_index += 1;
+            Ok(true)
+        })
+    })
+}
+
+pub(crate) fn stage_assigned_hidden_rows(
+    tx: &WriteTransaction,
+    cancel: &AtomicBool,
+    count: Option<usize>,
+    scope: (u64, u64, u64),
+    source: impl FnOnce(&mut dyn FnMut(&[Cell]) -> Result<()>) -> Result<()>,
+) -> Result<Reply> {
+    use crate::storage::column_format::hidden_sort_key;
+    let mut spill = tx.begin_column_spill_batch();
     let mut ids = None::<RangeInclusive<u64>>;
     let mut affected = 0usize;
-    source(&mut |values| {
-        check_cancel(context.cancel)?;
-        let row = prepare_selected_insert_row(
-            values,
-            columns,
-            &selected,
-            schema,
-            context,
-            affected,
-            insert.columns.is_empty(),
-        )?;
-        if affected >= count {
+    source(&mut |row| {
+        check_cancel(cancel)?;
+        if count.is_some_and(|count| affected >= count) {
             return Err(storage(
                 "independent INSERT source row count changed during execution",
             ));
         }
         if ids.as_ref().is_none_or(RangeInclusive::is_empty) {
-            // A late assignment error burns at most one unused reservation.
-            let rows =
-                (count - affected).min(crate::storage::column_layout::bulk_load::BLOCK_MAX_ROWS);
-            ids = Some(crate::object_ids::reserve_column_ids_in(
+            const MIN_WINDOW: usize = crate::storage::column_layout::bulk_load::BLOCK_MAX_ROWS;
+            const PREFERRED_WINDOW: usize = 16 * MIN_WINDOW;
+            // Only the unused suffix of this window is lost on a short source or error.
+            let preferred =
+                count.map_or(PREFERRED_WINDOW, |n| (n - affected).min(PREFERRED_WINDOW));
+            ids = Some(crate::object_ids::reserve_column_id_range(
                 tx,
                 crate::object_ids::ColumnIdKind::Row,
-                rows as u64,
+                preferred.min(MIN_WINDOW) as u64,
+                preferred as u64,
             )?);
         }
         let row_id = ids
             .as_mut()
             .and_then(Iterator::next)
             .ok_or_else(|| storage("missing row identity"))?;
-        let sort_key =
-            crate::storage::column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))?;
-        tx.stage_column_row(
-            tenant,
-            table,
-            index,
-            crate::storage::column_layout::RowMutation {
-                row_id,
-                expected: None,
-                sort_key,
-                row: Some(row),
-            },
-        )
-        .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+        tx.stage_hidden_append_row(scope, row_id, &hidden_sort_key(row_id), row, &mut spill)
+            .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
         affected += 1;
-        Ok(true)
+        Ok(())
     })?;
-    check_cancel(context.cancel)?;
-    if affected != count {
+    check_cancel(cancel)?;
+    if count.is_some_and(|count| affected != count) {
         return Err(storage(
             "independent INSERT source row count changed during execution",
         ));
     }
+    tx.finish_column_spill_batch(spill)
+        .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+    check_cancel(cancel)?;
     Ok(Reply {
         affected: affected as u64,
         ..Default::default()
@@ -2478,6 +2495,92 @@ fn move_column(columns: &mut [usize], from: usize, to: usize) {
     }
 }
 
+pub(crate) fn try_drop_column_primary(
+    object: &ObjectName,
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<Option<Reply>> {
+    use crate::storage::column_catalog as catalog;
+    let name = table_name(object, context.database)?;
+    protect_system_table(view, &name)?;
+    let Some((tenant, old_schema)) = view.column_table(&name)? else {
+        return Ok(None);
+    };
+    let cancel = context.cancel;
+    let old = old_schema
+        .id
+        .ok_or_else(|| storage("missing relation identity"))?;
+    if tenant != context.tenant
+        || old_schema.primary.is_empty()
+        || !old_schema.indexes.is_empty()
+        || !old_schema.foreign_keys.is_empty()
+        || old_schema.sequence.is_some()
+        || old_schema
+            .fields
+            .iter()
+            .any(|f| f.auto_increment || f.sequence_slot.is_some())
+        || tx.has_column_pending()
+        || view.read_key(&name)? != view.key(&name)
+        || tx.history_registered(&view.key(&name)).map_err(storage)?
+        || !tx.history_policies().map_err(storage)?.is_empty()
+    {
+        return Ok(None);
+    }
+    let mut schema = old_schema;
+    schema.primary.clear();
+    let column_schema =
+        catalog::SchemaVersion::new(1, schema.fields.clone(), Vec::new()).map_err(storage)?;
+    let Some(blocks) = catalog::hidden_key_replacement(tx, tenant, old, &column_schema, cancel)?
+    else {
+        return Ok(None);
+    };
+    crate::foreign_keys::validate_dependencies(view, &name, &schema)?;
+    let affected_views =
+        crate::views::altered_column_schemas(view, tenant, &name, &[], &schema, cancel)?;
+    schema.id = None;
+    schema.primary_id = None;
+    let (database, _) = name
+        .split_once('.')
+        .ok_or_else(|| storage("invalid relation name"))?;
+    crate::object_ids::initialize_schema(tx, &view.key(database), &mut schema)?;
+    let new = schema.id.ok_or_else(|| storage("missing table identity"))?;
+    catalog::create(tx, tenant, new, &column_schema).map_err(storage)?;
+    catalog::activate_new_table(tx, tenant, new).map_err(storage)?;
+    for block in &blocks {
+        check_cancel(cancel)?;
+        catalog::share_block_locations(tx, tenant, old, new, block).map_err(storage)?;
+    }
+    catalog::publish(tx, tenant, new, 0, &column_schema, &blocks).map_err(storage)?;
+    catalog::detach(tx, tenant, old).map_err(storage)?;
+    tx.retire_column_table(tenant, old).map_err(storage)?;
+    let data = serde_json::to_vec(&schema).map_err(storage)?;
+    let mut sql_catalog = tx.open_table(CATALOG).map_err(storage)?;
+    sql_catalog
+        .insert(view.key(&name).as_str(), data.as_slice())
+        .map_err(storage)?;
+    for (key, value) in affected_views {
+        sql_catalog
+            .insert(key.as_str(), value.as_slice())
+            .map_err(storage)?;
+    }
+    drop(sql_catalog);
+    check_cancel(cancel)?;
+    #[cfg(test)]
+    crate::ownership::checkpoint("alter_catalog_written")?;
+    Ok(Some(Reply::default()))
+}
+
+pub(crate) fn private_primary_alter(operations: &[AlterOperation], schema: &Schema) -> bool {
+    matches!(
+        operations,
+        [AlterOperation::AddPrimary(_) | AlterOperation::DropPrimary]
+    ) && schema.indexes.is_empty()
+        && schema.foreign_keys.is_empty()
+        && schema.sequence.is_none()
+        && schema.fields.iter().all(|field| !field.auto_increment)
+}
+
 fn alter(
     tx: &WriteTransaction,
     context: EvalContext<'_>,
@@ -2517,7 +2620,44 @@ fn alter(
     } else {
         None
     };
-    let old_rows = if let Some(table) = private_table {
+    let private_rekey = private_table.filter(|_| private_primary_alter(&operations, &old_schema));
+    let old_rows = if let Some(table) = private_rekey {
+        use crate::storage::column_layout::bulk_load::estimate_row_bytes;
+        let index = crate::storage::column_primary_index(&old_schema)?;
+        let mut bytes = 0usize;
+        let mut rows = Vec::new();
+        let key = view.key(&name);
+        tx.scan_private_column_entries(cancel, |tenant, id, row_index, mutation| {
+            if tenant != context.tenant || id != table {
+                return Ok(true);
+            }
+            if row_index != index || mutation.expected.is_some() {
+                return Err(storage("invalid private column row identity"));
+            }
+            if let Some(row) = mutation.row {
+                if row.len() != old_schema.fields.len() {
+                    return Err(storage("row does not match schema"));
+                }
+                let old_key = if old_schema.primary.is_empty() {
+                    row_key(&key, mutation.row_id as i64)
+                } else {
+                    primary_row_key(&key, &old_schema, &row)?
+                };
+                bytes = bytes
+                    .saturating_add(estimate_row_bytes(&row)?)
+                    .saturating_add(old_key.len());
+                if bytes > MAX_SCAN / 2 || rows.len() >= 100_000 {
+                    return Err(Error::resource(
+                        "ALTER TABLE exceeds local-alpha write budget",
+                    ));
+                }
+                rows.push((old_key, row));
+            }
+            Ok(true)
+        })
+        .map_err(crate::rocks::scan_read_error)?;
+        rows
+    } else if let Some(table) = private_table {
         if !matches!(&operations[..], [AlterOperation::AddColumn(_, None)]) {
             return Err(Error::unsupported(
                 "only appending a column to a private table is supported",
@@ -3081,7 +3221,8 @@ fn alter(
         )?;
         required = required.max(3);
     }
-    if private_table.is_none()
+    let append_private = private_table.filter(|_| private_rekey.is_none());
+    if append_private.is_none()
         && let Some((tenant, old_column_schema)) = &column_table
     {
         let old_id = old_column_schema
@@ -3096,7 +3237,7 @@ fn alter(
         &view.key(name.split('.').next().unwrap()),
         &mut schema,
     )?;
-    if let Some(id) = private_table {
+    if let Some(id) = append_private {
         crate::storage::column_catalog::append_private_column(
             tx,
             context.tenant,
@@ -3117,6 +3258,11 @@ fn alter(
         .map_err(storage)?;
         crate::storage::column_catalog::create(tx, *tenant, id, &column_schema).map_err(storage)?;
         crate::storage::column_catalog::activate_new_table(tx, *tenant, id).map_err(storage)?;
+        if let Some(previous) = private_rekey {
+            tx.drop_new_column_table(*tenant, previous)
+                .map_err(storage)?;
+            tx.record_new_column_table(*tenant, id);
+        }
         if !rows.is_empty() {
             let index = crate::storage::column_primary_index(&schema)?;
             let primary_kinds = schema
