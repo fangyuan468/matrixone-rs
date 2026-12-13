@@ -226,7 +226,6 @@ fn data_bytes<T>(v: &VectorData<T>, nested: impl Fn(&T) -> usize) -> usize {
     vec_bytes(&v.values)
         + v.values.iter().map(nested).sum::<usize>()
         + v.validity.as_ref().map_or(0, vec_bytes)
-        + v.legacy_validity.get().map_or(0, vec_bytes)
 }
 fn string_bytes(v: &String) -> usize {
     v.capacity()

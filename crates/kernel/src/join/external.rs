@@ -349,7 +349,7 @@ impl Partitions {
     }
 
     /// Both sides must use the same key representation and hash domain.
-    #[allow(dead_code)] // Shared by the forthcoming correlated lookup plans.
+    #[cfg(test)]
     pub(crate) fn write_key<K: Hash + ?Sized>(
         &mut self,
         right: bool,
@@ -365,7 +365,7 @@ impl Partitions {
         self.write_record_bounded(right, index, RECORD_MAGIC, &encoded)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn read_partition(
         &self,
         right: bool,
@@ -380,7 +380,7 @@ impl Partitions {
         read(partition, cancel, emit)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
         PARTITIONS
     }
@@ -969,6 +969,7 @@ pub(super) fn execute_columns(
     Ok(Some(true))
 }
 
+#[cfg(test)]
 fn read(
     partition: &Partition,
     cancel: &AtomicBool,

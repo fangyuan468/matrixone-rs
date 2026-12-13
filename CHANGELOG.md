@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-13 — 移除主线未用代码
+
+- Changed：移除未接入的 MySQL binlog 协议分支和依赖；三个命令沿用网关的 `1235` / `0A000` 拒绝。移除批处理旧有效性缓存，保留原有编码和 NULL 位图。
+- Changed：移除对比工具未调用的排序函数和空转的 `--mors-storage` 选项；工具仍使用指定的 mors 镜像。构建入口仍接受 `STORAGE=rocks-sql`。JOIN 溢写及列存 ID 的测试辅助接口仅在测试中编译。
+- Fixed 按 MatrixOne 4.2.9 的 MySQL 协议实测修正 `UNION` 回归断言：整数与普通小数合并为 `DECIMAL(20,1)`；科学计数法仍覆盖 `DOUBLE`。
+
 ### 2026-12-13 — JSON 修改、私有片段边界和 JOIN 清理验证
 
 - Added `JSON_SET`、`JSON_INSERT` 和 `JSON_REPLACE` 支持受限 JSON 路径，复用现有事务写回和回滚。持久视图定义仍不接受这些函数。

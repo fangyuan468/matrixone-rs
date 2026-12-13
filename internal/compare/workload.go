@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -381,13 +380,4 @@ func ReturnsRows(sql string) bool {
 		}
 	}
 	return false
-}
-
-func SortedStages(scenarios []Scenario) []int {
-	stages := make([]int, 0, len(scenarios))
-	for _, scenario := range scenarios {
-		stages = append(stages, scenario.Stage)
-	}
-	sort.Ints(stages)
-	return stages
 }

@@ -2,13 +2,11 @@ package server
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"net"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
-	"github.com/go-mysql-org/go-mysql/replication"
 )
 
 func (c *Conn) writeOK(r *mysql.Result) error {
@@ -341,23 +339,6 @@ func (c *Conn) writeFieldValues(fv []mysql.FieldValue) error {
 	return c.WritePacket(data)
 }
 
-// see: https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_replication.html
-func (c *Conn) writeBinlogEvents(s *replication.BinlogStreamer) error {
-	for {
-		ev, err := s.GetEvent(context.Background())
-		if err != nil {
-			return err
-		}
-		data := make([]byte, 4, 4+len(ev.RawData))
-		data = append(data, mysql.OK_HEADER)
-
-		data = append(data, ev.RawData...)
-		if err := c.WritePacket(data); err != nil {
-			return err
-		}
-	}
-}
-
 type noResponse struct{}
 
 func (c *Conn) WriteValue(value any) error {
@@ -379,8 +360,6 @@ func (c *Conn) WriteValue(value any) error {
 		return c.writeFieldList(v, nil)
 	case []mysql.FieldValue:
 		return c.writeFieldValues(v)
-	case *replication.BinlogStreamer:
-		return c.writeBinlogEvents(v)
 	case *Stmt:
 		return c.writePrepare(v)
 	default:

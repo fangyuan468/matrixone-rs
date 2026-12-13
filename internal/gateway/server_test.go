@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -134,6 +135,44 @@ func TestNonLoopbackListenerRequiresOptInAndAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = conn.Close()
+}
+
+func TestUnsupportedBinlogCommandsKeepConnectionUsable(t *testing.T) {
+	var raw net.Conn
+	db, stop := startTestServer(t, t.TempDir(), func(cfg *driver.Config) error {
+		cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+			raw = conn
+			return conn, err
+		}
+		return nil
+	})
+	defer stop()
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []byte{mysql.COM_REGISTER_SLAVE, mysql.COM_BINLOG_DUMP, mysql.COM_BINLOG_DUMP_GTID} {
+		if err := writeAuthPacket(raw, 0, []byte{cmd}); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := readAuthPacket(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reply) < 9 || reply[0] != mysql.ERR_HEADER || binary.LittleEndian.Uint16(reply[1:3]) != 1235 || string(reply[3:9]) != "#0A000" || string(reply[9:]) != "protocol operation is not implemented" {
+			t.Fatalf("command %#x: unexpected response %q", cmd, reply)
+		}
+	}
+	var result int
+	if err := conn.QueryRowContext(ctx, "SELECT 1").Scan(&result); err != nil || result != 1 {
+		t.Fatalf("query after unsupported commands: result=%d err=%v", result, err)
+	}
 }
 
 func TestMySQLClientTransactionsVectorsAndRestart(t *testing.T) {

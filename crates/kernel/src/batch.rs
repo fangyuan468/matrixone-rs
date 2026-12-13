@@ -6,7 +6,6 @@ use crate::types::*;
 use serde::de::{DeserializeSeed, Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::cell::RefCell;
-use std::sync::OnceLock;
 
 pub(crate) const BATCH_ROWS: usize = 1024;
 pub(crate) const BATCH_BYTES: usize = 1024 * 1024;
@@ -29,7 +28,6 @@ impl Default for DecimalValue {
 pub(crate) struct VectorData<T> {
     values: Vec<T>,
     validity: Option<Vec<u64>>,
-    legacy_validity: OnceLock<Vec<bool>>,
 }
 
 impl<T: Default> VectorData<T> {
@@ -37,7 +35,6 @@ impl<T: Default> VectorData<T> {
         Self {
             values: Vec::with_capacity(capacity),
             validity: None,
-            legacy_validity: OnceLock::new(),
         }
     }
 
@@ -56,7 +53,6 @@ impl<T: Default> VectorData<T> {
                 bits[row / 64] &= !(1 << (row % 64));
             }
         }
-        self.legacy_validity.take();
         self.values.push(value.unwrap_or_default());
     }
 
@@ -76,11 +72,6 @@ impl<T> VectorData<T> {
             .is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
     }
 
-    fn bool_validity(&self) -> &[bool] {
-        self.legacy_validity
-            .get_or_init(|| (0..self.values.len()).map(|i| self.is_valid(i)).collect())
-    }
-
     fn truncate(&mut self, len: usize) {
         self.values.truncate(len);
         if let Some(bits) = &mut self.validity {
@@ -90,7 +81,6 @@ impl<T> VectorData<T> {
                 self.validity = None;
             }
         }
-        self.legacy_validity.take();
     }
 
     fn split_off(&mut self, at: usize) -> Self {
@@ -104,7 +94,6 @@ impl<T> VectorData<T> {
         let mut tail = Self {
             values,
             validity: None,
-            legacy_validity: OnceLock::new(),
         };
         if let Some(validity) = validity {
             tail.set_validity(&validity);
@@ -124,7 +113,6 @@ impl<T> VectorData<T> {
             }
             self.validity = Some(bits);
         }
-        self.legacy_validity.take();
     }
 }
 
@@ -156,7 +144,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for VectorData<T> {
         let mut data = Self {
             values: legacy.values,
             validity: None,
-            legacy_validity: OnceLock::new(),
         };
         data.set_validity(&legacy.validity);
         Ok(data)
@@ -1298,16 +1285,6 @@ impl DataBatch {
 
     pub(crate) fn rows(&self) -> usize {
         self.rows
-    }
-
-    #[allow(dead_code)] // Source-compatible legacy interface for other worktrees.
-    pub(crate) fn signed_column(&self, column: usize) -> Option<(&[i64], &[bool])> {
-        match self.columns.get(column) {
-            Some(Vector::Int(data)) if data.values.len() == self.rows => {
-                Some((&data.values, data.bool_validity()))
-            }
-            _ => None,
-        }
     }
 
     pub(crate) fn count_valid(&self, column: usize, selection: &[u32]) -> Option<usize> {
@@ -2696,7 +2673,8 @@ mod fast_scan_tests {
             decoded.truncate(1);
             decoded.push(Some(42));
             assert_eq!(decoded.get(1).unwrap(), Some(&42));
-            assert_eq!(decoded.bool_validity(), &[!nulls.contains(&0), true]);
+            assert_eq!(decoded.is_valid(0), !nulls.contains(&0));
+            assert!(decoded.is_valid(1));
         }
         assert!(
             serde_json::from_str::<VectorData<i64>>(r#"{"values":[1],"validity":[]}"#).is_err()

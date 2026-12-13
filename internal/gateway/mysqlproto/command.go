@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
-	"github.com/go-mysql-org/go-mysql/replication"
 	"github.com/go-mysql-org/go-mysql/stmt"
 	"github.com/go-mysql-org/go-mysql/utils"
 )
@@ -34,14 +33,6 @@ type Handler interface {
 	// handle any other command that is not currently handled by the library,
 	// default implementation for this method will return an ER_UNKNOWN_ERROR
 	HandleOtherCommand(cmd byte, data []byte) error
-}
-
-// ReplicationHandler is for handlers that want to implement the replication protocol
-type ReplicationHandler interface {
-	// handle Replication command
-	HandleRegisterSlave(data []byte) error
-	HandleBinlogDump(pos mysql.Position) (*replication.BinlogStreamer, error)
-	HandleBinlogDumpGTID(gtidSet *mysql.MysqlGTIDSet) (*replication.BinlogStreamer, error)
 }
 
 // HandleCommand is handling commands received by the server
@@ -164,37 +155,6 @@ func (c *Conn) dispatch(data []byte) any {
 			c.UnsetCapability(mysql.CLIENT_MULTI_STATEMENTS)
 		}
 		return nil
-	case mysql.COM_REGISTER_SLAVE:
-		if h, ok := c.h.(ReplicationHandler); ok {
-			return h.HandleRegisterSlave(data)
-		}
-		return c.h.HandleOtherCommand(cmd, data)
-	case mysql.COM_BINLOG_DUMP:
-		if h, ok := c.h.(ReplicationHandler); ok {
-			pos, err := parseBinlogDump(data)
-			if err != nil {
-				return err
-			}
-			s, err := h.HandleBinlogDump(pos)
-			if err != nil {
-				return err
-			}
-			return s
-		}
-		return c.h.HandleOtherCommand(cmd, data)
-	case mysql.COM_BINLOG_DUMP_GTID:
-		if h, ok := c.h.(ReplicationHandler); ok {
-			gtidSet, err := parseBinlogDumpGTID(data)
-			if err != nil {
-				return err
-			}
-			s, err := h.HandleBinlogDumpGTID(gtidSet)
-			if err != nil {
-				return err
-			}
-			return s
-		}
-		return c.h.HandleOtherCommand(cmd, data)
 	default:
 		return c.h.HandleOtherCommand(cmd, data)
 	}
@@ -202,11 +162,6 @@ func (c *Conn) dispatch(data []byte) any {
 
 // EmptyHandler is a mostly empty implementation for demonstration purposes
 type EmptyHandler struct{}
-
-// EmptyReplicationHandler is a empty handler that implements the replication protocol
-type EmptyReplicationHandler struct {
-	EmptyHandler
-}
 
 // UseDB is called for COM_INIT_DB
 func (h EmptyHandler) UseDB(dbName string) error {
@@ -266,24 +221,6 @@ func (h EmptyHandler) HandleStmtClose(context any) error {
 }
 
 //revive:enable:unused-parameter
-
-// HandleRegisterSlave is called for COM_REGISTER_SLAVE
-func (h EmptyReplicationHandler) HandleRegisterSlave(data []byte) error {
-	log.Printf("Received: RegisterSlave: %x", data)
-	return fmt.Errorf("not supported now")
-}
-
-// HandleBinlogDump is called for COM_BINLOG_DUMP (non-GTID)
-func (h EmptyReplicationHandler) HandleBinlogDump(pos mysql.Position) (*replication.BinlogStreamer, error) {
-	log.Printf("Received: BinlogDump: pos=%s", pos.String())
-	return nil, fmt.Errorf("not supported now")
-}
-
-// HandleBinlogDumpGTID is called for COM_BINLOG_DUMP_GTID
-func (h EmptyReplicationHandler) HandleBinlogDumpGTID(gtidSet *mysql.MysqlGTIDSet) (*replication.BinlogStreamer, error) {
-	log.Printf("Received: BinlogDumpGTID: gtidSet=%s", gtidSet.String())
-	return nil, fmt.Errorf("not supported now")
-}
 
 // HandleOtherCommand is called for commands not handled elsewhere
 func (h EmptyHandler) HandleOtherCommand(cmd byte, data []byte) error {

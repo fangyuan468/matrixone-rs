@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -641,18 +640,4 @@ func diskUsage(container, path string, apparent bool) (uint64, error) {
 		return kib * 1024, nil
 	}
 	return kib, nil
-}
-
-func SortedMeasurements(measurements []Measurement) []Measurement {
-	result := append([]Measurement(nil), measurements...)
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].BatchID != result[j].BatchID {
-			return result[i].BatchID < result[j].BatchID
-		}
-		if result[i].Worker != result[j].Worker {
-			return result[i].Worker < result[j].Worker
-		}
-		return result[i].Operation < result[j].Operation
-	})
-	return result
 }

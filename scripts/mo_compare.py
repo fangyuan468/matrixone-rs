@@ -401,7 +401,6 @@ def main():
     parser.add_argument("--workload", type=Path, default=ROOT / "compatibility/workloads/stage103.json")
     parser.add_argument("--compare-binary", type=Path, required=True)
     parser.add_argument("--mors-image", required=True)
-    parser.add_argument("--mors-storage", choices=["rocks-sql"], default="rocks-sql")
     parser.add_argument("--mo-image", default="matrixorigin/matrixone:4.2.8")
     parser.add_argument("--label", required=True)
     parser.add_argument("--output", type=Path, required=True)

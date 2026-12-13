@@ -1,5 +1,7 @@
 //! Transaction-local persistent identities for databases, relations and indexes.
-use crate::kv::{Database, ReadableTable, WriteTransaction};
+#[cfg(test)]
+use crate::kv::Database;
+use crate::kv::{ReadableTable, WriteTransaction};
 use crate::storage::{CATALOG, DATABASE_CREATE_SQL, DATABASE_IDS, DATABASES, FORMAT};
 use crate::types::{Result, Schema, storage};
 use std::collections::BTreeSet;
@@ -10,16 +12,16 @@ const RELATION_HIGH_WATER: &str = "last_relation_id";
 const INDEX_HIGH_WATER: &str = "last_index_id";
 /// Separate persistent namespaces; transaction and maintenance task IDs share
 /// one namespace because both may address private fragments.
-#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) enum ColumnIdKind {
     Row,
     Block,
     Transaction,
+    #[cfg(test)]
     Generation,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn reserve_column_ids(
     db: &Database,
     kind: ColumnIdKind,
@@ -31,7 +33,6 @@ pub(crate) fn reserve_column_ids(
 
 /// Reserves durable identities while retaining the caller's existing lease.
 /// Reservations survive business rollback; an uncertain sync requires reopen.
-#[allow(dead_code)]
 pub(crate) fn reserve_column_ids_in(
     tx: &WriteTransaction,
     kind: ColumnIdKind,
@@ -50,6 +51,7 @@ pub(crate) fn reserve_column_id_range(
         ColumnIdKind::Row => 0,
         ColumnIdKind::Block => 1,
         ColumnIdKind::Transaction => 2,
+        #[cfg(test)]
         ColumnIdKind::Generation => 3,
     };
     tx.column_reserve_ids_up_to(index, count, preferred)

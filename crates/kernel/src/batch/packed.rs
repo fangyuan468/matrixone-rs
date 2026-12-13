@@ -133,7 +133,6 @@ fn values<const N: usize, T>(
     let mut vector = VectorData {
         values,
         validity: None,
-        legacy_validity: Default::default(),
     };
     vector.set_validity(&validity);
     vector
@@ -211,7 +210,6 @@ pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Opt
             let mut vector = VectorData {
                 values: dates,
                 validity: None,
-                legacy_validity: Default::default(),
             };
             vector.set_validity(&validity);
             Vector::Date(DateColumn::Legacy(vector))
