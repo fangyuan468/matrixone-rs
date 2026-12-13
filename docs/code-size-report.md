@@ -524,7 +524,7 @@
 | [internal/kernel/native.go](../internal/kernel/native.go) | 35 |
 | [internal/kernel/native_test.go](../internal/kernel/native_test.go) | 16 |
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 292 |
-| [internal/kernel/rocks_statement_cancel_test.go](../internal/kernel/rocks_statement_cancel_test.go) | 93 |
+| [internal/kernel/rocks_statement_cancel_test.go](../internal/kernel/rocks_statement_cancel_test.go) | 107 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 138 |
 | [scripts/AccountAllProbe.java](../scripts/AccountAllProbe.java) | 108 |
 | [scripts/AccountManagementProbe.java](../scripts/AccountManagementProbe.java) | 69 |
@@ -661,6 +661,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 654 个代码文件，376588 行。
+合计 654 个代码文件，376602 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

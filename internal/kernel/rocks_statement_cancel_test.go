@@ -41,16 +41,6 @@ func TestRocksStatementContextCancellationPreservesTransaction(t *testing.T) {
 	exec("CREATE PITR p FOR TABLE default t RANGE 1 'h'")
 	exec("BEGIN")
 	exec("INSERT INTO prior VALUES(7)")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	_, err = session.Execute(ctx, "UPDATE t SET v=v+1")
-	var native *Error
-	if !errors.As(err, &native) || native.Code != 1317 {
-		t.Fatalf("expected in-flight native cancellation 1317, got %v", err)
-	}
-	if got := exec("SELECT SUM(v) FROM t").Rows; len(got) != 1 || string(got[0][0].Value) != "10000" {
-		t.Fatalf("cancelled write visible in transaction: %+v", got)
-	}
 	reader, err := engine.NewSession()
 	if err != nil {
 		t.Fatal(err)
@@ -58,8 +48,32 @@ func TestRocksStatementContextCancellationPreservesTransaction(t *testing.T) {
 	if _, err := reader.Execute(context.Background(), "SET lock_wait_timeout=1"); err != nil {
 		t.Fatal(err)
 	}
+	// A fast UPDATE may finish before the context timer fires. Keep a
+	// conflicting lock on the final key so completion cannot win that race.
+	// The Rust dense-update fault test also cancels after mutation begins.
+	for _, query := range []string{"BEGIN", "SELECT id FROM t WHERE id=9999 FOR UPDATE"} {
+		if _, err := reader.Execute(context.Background(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	_, err = session.Execute(ctx, "UPDATE t SET v=v+1")
+	var native *Error
+	if !errors.As(err, &native) || native.Code != 1317 {
+		t.Fatalf("expected in-flight native cancellation 1317, got %v", err)
+	}
+	if _, err := reader.Execute(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if got := exec("SELECT SUM(v) FROM t").Rows; len(got) != 1 || string(got[0][0].Value) != "10000" {
+		t.Fatalf("cancelled write visible in transaction: %+v", got)
+	}
 	// The cancelled UPDATE on `t` rolled back its statement lock, while the
 	// prior uncommitted INSERT into `prior(7)` must keep its row lock until COMMIT.
+	if _, err := reader.Execute(context.Background(), "UPDATE t SET v=1 WHERE id=0"); err != nil {
+		t.Fatalf("cancelled statement retained its lock: %v", err)
+	}
 	_, err = reader.Execute(context.Background(), "INSERT INTO prior VALUES(7)")
 	if !errors.As(err, &native) || native.Code != 1205 {
 		t.Fatalf("cancelled statement released transaction lock early: %v", err)
