@@ -1,5 +1,4 @@
 //! Transaction-local SQL changes. No native transaction is held by this module.
-#![allow(dead_code)]
 use std::{
     collections::BTreeMap,
     io,
@@ -89,6 +88,7 @@ impl TxnBudget {
             bytes,
         })
     }
+    #[cfg(test)]
     fn used(&self) -> usize {
         self.local[0].load(Ordering::Acquire)
     }
@@ -150,9 +150,18 @@ struct Entry<T> {
     _charge: Charge,
 }
 enum Undo {
-    Kv(SqlKey, Option<Entry<Option<Payload>>>, Charge),
-    Column(ColumnKey, Option<Entry<ColumnDelta>>, Charge),
-    NewBinding(u64, String, Charge),
+    // The charge is held so its destructor releases the reservation.
+    Kv(
+        SqlKey,
+        Option<Entry<Option<Payload>>>,
+        #[allow(dead_code)] Charge,
+    ),
+    Column(
+        ColumnKey,
+        Option<Entry<ColumnDelta>>,
+        #[allow(dead_code)] Charge,
+    ),
+    NewBinding(u64, String, #[allow(dead_code)] Charge),
 }
 #[derive(Default)]
 pub(crate) struct SqlWriteState {

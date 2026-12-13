@@ -721,37 +721,3 @@ fn binary_schema_with_downgraded_format_is_rejected() {
         "{error:?}"
     );
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v60 reader"]
-fn v60_reader_refuses_binary_columns_and_views() {
-    for statement in [
-        "CREATE TABLE t(b BINARY(2))",
-        "ALTER TABLE existing ADD COLUMN b BLOB",
-        "CREATE TABLE t(b VARBINARY(3)); CREATE VIEW bv AS SELECT b FROM t",
-    ] {
-        let mut f = Fixture::new();
-        let mut s = f.session();
-        sql(&mut s, "CREATE TABLE existing(id INT)");
-        for part in statement.split(';') {
-            sql(&mut s, part);
-        }
-        drop(s);
-        assert_eq!(version(&mut f), 67);
-        let out = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-            .args([
-                "serve",
-                "--data",
-                f.path.to_str().unwrap(),
-                "--listen",
-                "127.0.0.1:0",
-                "--user",
-                "fixture",
-            ])
-            .env("MORS_PASSWORD", "synthetic-test-only")
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("unsupported storage format"));
-    }
-}

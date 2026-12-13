@@ -6,18 +6,12 @@ use crate::types::{Field, Kind, Schema};
 
 mod aggregate;
 mod compile;
-#[cfg(test)]
-pub(crate) mod correlation;
 mod expression;
-#[cfg(test)]
-mod group;
 mod join;
 mod physical;
 pub(crate) mod plan;
 pub(crate) mod route;
 mod scheduler;
-#[cfg(test)]
-mod sort;
 mod spill;
 
 #[derive(Debug, PartialEq)]

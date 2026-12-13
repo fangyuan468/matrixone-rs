@@ -110,6 +110,7 @@ impl WriteBuffer {
         self.next_sequence
     }
 
+    #[cfg(test)]
     pub(crate) fn push(&mut self, mutation: Mutation) -> Result<u64, (BufferError, Mutation)> {
         self.push_with_expected(mutation, None)
     }
@@ -397,6 +398,7 @@ impl From<StagedRowRef<'_>> for StagedRow {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn visit_fragment(
     bytes: &[u8],
     reference: &FragmentRef,
@@ -495,7 +497,6 @@ pub(crate) struct PrivateWrites {
     pub(crate) pending: bool,
 }
 
-#[allow(dead_code)] // The storage adapter is not yet wired into SQL transactions.
 impl PrivateWrites {
     #[allow(clippy::too_many_arguments)] // Independent identity and budget fields are explicit.
     pub(crate) fn new(
@@ -532,12 +533,6 @@ impl PrivateWrites {
             pending: false,
         })
     }
-    pub(crate) fn push(&mut self, mutation: Mutation) -> Result<u64, (BufferError, Mutation)> {
-        if self.pending {
-            return Err((BufferError::StagePending, mutation));
-        }
-        self.buffer.push(mutation)
-    }
     /// expected must identify the original committed row, never an intermediate private write.
     pub(crate) fn push_with_expected(
         &mut self,
@@ -552,6 +547,7 @@ impl PrivateWrites {
     pub(crate) fn savepoint(&self) -> u64 {
         self.buffer.savepoint()
     }
+    #[cfg(test)]
     pub(crate) fn fragments(&self) -> &[FragmentRef] {
         &self.fragments
     }

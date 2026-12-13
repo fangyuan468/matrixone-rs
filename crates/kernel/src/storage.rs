@@ -11,9 +11,6 @@ pub(crate) mod column_layout;
 pub(crate) mod column_mvcc;
 #[path = "storage/column_engine/object.rs"]
 pub(crate) mod column_objects;
-#[allow(dead_code)]
-#[path = "storage/column_engine/write.rs"]
-pub(crate) mod column_write;
 #[path = "storage/snapshot_rows.rs"]
 mod snapshot_rows;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
@@ -131,46 +128,18 @@ fn for_each_column_hot_observed(
     observed: Option<(&std::cell::Cell<u64>, &std::cell::Cell<u64>)>,
     mut emit: impl FnMut(u64, u64, Row, usize) -> Result<bool>,
 ) -> Result<()> {
-    let mut cte_scan = crate::cte_diagnostics::PhysicalScan::start(
-        "legacy",
-        "hot_rows",
-        None,
-        Some(crate::cte_diagnostics::ScanBinding {
-            tenant,
-            table,
-            read_seq: view.read_seq,
-            catalog_root: view.catalog_root,
-            snapshot: std::ptr::from_ref(view.snapshot()) as usize,
-        }),
-    );
-    let result =
-        for_each_column_hot_pages(
-            view,
-            tenant,
-            table,
-            cancel,
-            budget,
-            observed,
-            |row| match row {
-                Some((id, seq, row, bytes)) => {
-                    if let Some(scan) = &mut cte_scan {
-                        scan.rows(1);
-                    }
-                    let result = emit(id, seq, row, bytes);
-                    if matches!(result, Ok(false))
-                        && let Some(scan) = &mut cte_scan
-                    {
-                        scan.stopped();
-                    }
-                    result
-                }
-                None => Ok(true),
-            },
-        );
-    if let Some(scan) = &mut cte_scan {
-        scan.finish(&result);
-    }
-    result
+    for_each_column_hot_pages(
+        view,
+        tenant,
+        table,
+        cancel,
+        budget,
+        observed,
+        |row| match row {
+            Some((id, seq, row, bytes)) => emit(id, seq, row, bytes),
+            None => Ok(true),
+        },
+    )
 }
 
 struct HotScanError(Error);
@@ -1507,11 +1476,6 @@ impl View<'_> {
         output_key: bool,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
-        if point.is_some()
-            && let Some(diagnostic) = crate::scan_diagnostic::current()
-        {
-            diagnostic.begin_route(4);
-        }
         let table = schema
             .id
             .ok_or_else(|| storage("missing column table identity"))?;
@@ -1572,11 +1536,6 @@ impl View<'_> {
             emit((key, row))
         };
         if self.private_new_column_table(name, tenant, schema)? {
-            if point.is_none()
-                && let Some(diagnostic) = crate::scan_diagnostic::current()
-            {
-                diagnostic.begin_route(4);
-            }
             if let Some(copy) = self.private_copy(tenant, table)? {
                 return copy.for_each_private_row(Some(&scan_projection), cancel, |id, row| {
                     visit(Some(id), std::mem::take(row))
@@ -1779,26 +1738,13 @@ impl View<'_> {
         #[cfg(not(test))]
         let _ = trace;
         if !stopped {
-            let diagnostic = if self.is_committed_read() && pending.is_none() {
-                crate::scan_diagnostic::current()
-            } else {
-                None
-            };
-            let candidate_bytes = std::cell::Cell::new(0u64);
-            let delivery_bytes = std::cell::Cell::new(0u64);
-            let mut delivered_rows = 0u64;
-            let started = diagnostic
-                .as_ref()
-                .and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
             let hot = for_each_column_hot_observed(
                 &view,
                 tenant,
                 table,
                 cancel,
                 MAX_SCAN,
-                diagnostic
-                    .as_ref()
-                    .map(|_| (&candidate_bytes, &delivery_bytes)),
+                None,
                 |id, seq, mut row, _| {
                     if row.len() != schema.fields.len() {
                         return Err(storage("invalid hot row width"));
@@ -1811,9 +1757,6 @@ impl View<'_> {
                         }
                         if let Some(row) = private.row {
                             check_column_hot_row(&row, &scan_projection)?;
-                            if diagnostic.is_some() {
-                                delivered_rows = delivered_rows.saturating_add(1);
-                            }
                             stopped = !visit(Some(id), row)?;
                         }
                     } else {
@@ -1823,35 +1766,11 @@ impl View<'_> {
                                 *cell = Cell::Null;
                             }
                         }
-                        if diagnostic.is_some() {
-                            delivered_rows = delivered_rows.saturating_add(1);
-                        }
                         stopped = !visit(Some(id), row)?;
                     }
                     Ok(!stopped)
                 },
             );
-            if let Some(diagnostic) = &diagnostic {
-                diagnostic.record_hot(
-                    candidate_bytes.get().saturating_add(delivery_bytes.get()),
-                    delivered_rows,
-                );
-                let elapsed = started
-                    .zip(crate::scan_diagnostic::thread_cpu_ns())
-                    .map(|(start, end)| end.saturating_sub(start));
-                diagnostic.emit_with(|buffer| {
-                    let cpu = elapsed.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
-                    buffer.write_fmt(format_args!(
-                        "mors_scan query_id={} route=sequential role=hot candidate_bytes={} delivery_bytes={} hot_delivered_rows={} hot_inclusive_cpu_ns={} scan_cpu_ns=NA hot_ns_per_byte=NA status={}",
-                        diagnostic.query_id,
-                        candidate_bytes.get(),
-                        delivery_bytes.get(),
-                        delivered_rows,
-                        cpu,
-                        if hot.is_ok() { "ok" } else { "error" }
-                    ))
-                });
-            }
             hot?;
         }
         if !stopped && let Some(pending) = &pending {
@@ -2747,13 +2666,6 @@ impl View<'_> {
         let Some((tenant, stored_schema)) = self.column_table(name)? else {
             return Ok(None);
         };
-        if let Some(diagnostic) = crate::scan_diagnostic::current() {
-            diagnostic.begin_route(4);
-            diagnostic.emit(format_args!(
-                "mors_scan query_id={} route=parallel_count role=entry",
-                diagnostic.query_id
-            ));
-        }
         let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
         let table = stored_schema
             .id
@@ -2833,13 +2745,6 @@ impl View<'_> {
         let Some((tenant, stored_schema)) = self.column_table(name)? else {
             return Ok(None);
         };
-        if let Some(diagnostic) = crate::scan_diagnostic::current() {
-            diagnostic.begin_route(4);
-            diagnostic.emit(format_args!(
-                "mors_scan query_id={} route=parallel_group_count role=entry",
-                diagnostic.query_id
-            ));
-        }
         let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
         let table = stored_schema
             .id
@@ -2915,10 +2820,6 @@ impl View<'_> {
         let Some(workers) = parallel_workers(if cfg!(test) { 1 } else { 2 }) else {
             return Ok(None);
         };
-        let diagnostic = crate::scan_diagnostic::current();
-        let prepare_started = diagnostic
-            .as_ref()
-            .and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
         let Some((tenant, stored_schema)) = self.column_table(name)? else {
             return Ok(None);
         };
@@ -2930,19 +2831,6 @@ impl View<'_> {
             Ok(inputs) => inputs,
             Err(_) => return Ok(None),
         };
-        if let Some(diagnostic) = &diagnostic {
-            diagnostic.begin_route(1);
-            let elapsed = prepare_started
-                .zip(crate::scan_diagnostic::thread_cpu_ns())
-                .map(|(start, end)| end.saturating_sub(start));
-            diagnostic.emit_with(|buffer| {
-                let cpu = elapsed.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
-                buffer.write_fmt(format_args!(
-                    "mors_scan query_id={} route=legacy role=prepare scan_cpu_ns={} status=ok",
-                    diagnostic.query_id, cpu
-                ))
-            });
-        }
         #[cfg(test)]
         column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 1));
         let Some(mut state) = column_engine_read::parallel_aggregate_cold(
@@ -2962,9 +2850,6 @@ impl View<'_> {
             column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
             return Ok(None);
         };
-        let projection_prepare_started = diagnostic
-            .as_ref()
-            .and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
         let mut projection = vec![false; schema.fields.len()];
         for &column in projection_columns {
             projection[column] = true;
@@ -2974,27 +2859,6 @@ impl View<'_> {
                 *selected |= *required;
             }
         }
-        if let Some(diagnostic) = &diagnostic {
-            let elapsed = projection_prepare_started
-                .zip(crate::scan_diagnostic::thread_cpu_ns())
-                .map(|(start, end)| end.saturating_sub(start));
-            diagnostic.emit_with(|buffer| {
-                let cpu = elapsed.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
-                buffer.write_fmt(format_args!(
-                    "mors_scan query_id={} route=legacy role=projection_prepare scan_cpu_ns={} status=ok",
-                    diagnostic.query_id, cpu
-                ))
-            });
-        }
-        let diagnostic_scan = diagnostic.as_ref().map(|state| state.next_scan());
-        let started = diagnostic
-            .as_ref()
-            .and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
-        let candidate_bytes = std::cell::Cell::new(0u64);
-        let delivery_bytes = std::cell::Cell::new(0u64);
-        let mut hot_rows = 0u64;
-        let mut hot_selected = 0u64;
-        let mut hot_logical_projection = 0u64;
         let mut budget_used = 0usize;
         let mut rows = 0usize;
         let mut scan_hot = |mut filter: Option<&mut RowPredicate<'_>>| {
@@ -3004,13 +2868,8 @@ impl View<'_> {
                 table,
                 cancel,
                 MAX_SCAN / 4,
-                diagnostic
-                    .as_ref()
-                    .map(|_| (&candidate_bytes, &delivery_bytes)),
+                None,
                 |_, _, row, _encoded_bytes| {
-                    if diagnostic.is_some() {
-                        hot_rows = hot_rows.saturating_add(1);
-                    }
                     if row.len() != schema.fields.len() {
                         return Err(storage("invalid hot row width"));
                     }
@@ -3030,18 +2889,6 @@ impl View<'_> {
                     {
                         return Ok(true);
                     }
-                    if diagnostic.is_some() {
-                        hot_selected = hot_selected.saturating_add(1);
-                        for (index, cell) in row.iter().enumerate() {
-                            if projection_columns.contains(&index) {
-                                hot_logical_projection = hot_logical_projection.saturating_add(
-                                    crate::scan_diagnostic::logical_value_bytes(
-                                        crate::batch::BatchValue::from_cell(cell),
-                                    ),
-                                );
-                            }
-                        }
-                    }
                     let mut single = reducer.new_state(MAX_RESULT / 4);
                     reducer.add_row(&mut single, crate::batch::RowRef::Cells(&row))?;
                     reducer.merge(&mut state, single)?;
@@ -3054,43 +2901,6 @@ impl View<'_> {
         } else {
             scan_hot(None)
         };
-        if let Some(diagnostic) = &diagnostic {
-            let elapsed = started
-                .zip(crate::scan_diagnostic::thread_cpu_ns())
-                .map(|(start, end)| end.saturating_sub(start));
-            let status = if hot.is_ok() { "ok" } else { "fallback" };
-            diagnostic.finish_route(
-                candidate_bytes.get().saturating_add(delivery_bytes.get()),
-                hot_rows,
-                hot.is_ok(),
-            );
-            diagnostic.emit_with(|buffer| {
-                let cpu = elapsed.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
-                let scan_cpu = if hot.is_ok()
-                    && hot_rows == 0
-                    && candidate_bytes.get() == 0
-                    && delivery_bytes.get() == 0
-                {
-                    cpu.as_str()
-                } else {
-                    "NA"
-                };
-                buffer.write_fmt(format_args!(
-                    "mors_scan query_id={} scan={} route=legacy role=hot hot_rows={} selected_rows={} hot_bytes={} candidate_bytes={} delivery_bytes={} logical_projection_bytes={} hot_inclusive_cpu_ns={} scan_cpu_ns={} hot_ns_per_byte=NA cycles=NA status={}",
-                    diagnostic.query_id,
-                    diagnostic_scan.unwrap(),
-                    hot_rows,
-                    hot_selected,
-                    candidate_bytes.get().saturating_add(delivery_bytes.get()),
-                    candidate_bytes.get(),
-                    delivery_bytes.get(),
-                    hot_logical_projection,
-                    cpu,
-                    scan_cpu,
-                    status
-                ))
-            });
-        }
         match hot {
             Ok(()) => {
                 #[cfg(test)]
@@ -3102,19 +2912,11 @@ impl View<'_> {
                 if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
                     eprintln!("aggregate hot error: {error:?}");
                 }
+                #[cfg(not(test))]
+                let _ = error;
                 #[cfg(test)]
                 column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
                 check_cancel(cancel)?;
-                crate::cte_diagnostics::parallel_hot_fallback(
-                    crate::cte_diagnostics::ScanBinding {
-                        tenant,
-                        table,
-                        read_seq: view.read_seq,
-                        catalog_root: view.catalog_root,
-                        snapshot: std::ptr::from_ref(view.snapshot()) as usize,
-                    },
-                    error.code,
-                );
                 Ok(None)
             }
         }
@@ -3492,7 +3294,7 @@ impl View<'_> {
         }
         fn scan(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
-            name: &str,
+            _name: &str,
             range: std::ops::Range<&str>,
             BatchScan {
                 schema,
@@ -3502,31 +3304,13 @@ impl View<'_> {
             emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
         ) -> Result<bool> {
             use crate::batch::{BATCH_BYTES, BATCH_ROWS, DataBatch};
-            use std::time::{Duration, Instant};
 
-            let telemetry = crate::batch::telemetry_enabled();
-            let started = telemetry.then(Instant::now);
-            let mut decode_time = Duration::ZERO;
-            let mut emit_time = Duration::ZERO;
-            let mut emit_batch = |batch| {
-                let emitting = telemetry.then(Instant::now);
-                let result = emit(batch);
-                if let Some(emitting) = emitting {
-                    emit_time += emitting.elapsed();
-                }
-                result
-            };
             let mut range = table.range(range).map_err(storage)?.peekable();
             if range.peek().is_none() {
                 return Ok(true);
             }
             let mut accepting = true;
             let mut batch = DataBatch::new(schema, projection)?;
-            let mut batches = 0usize;
-            let mut rows = 0usize;
-            let mut encoded_bytes = 0usize;
-            let mut max_batch_rows = 0usize;
-            let mut max_batch_encoded_bytes = 0usize;
             for entry in range {
                 check_cancel(cancel)?;
                 let (_, value) = entry.map_err(storage)?;
@@ -3534,43 +3318,16 @@ impl View<'_> {
                     && (batch.rows() == BATCH_ROWS
                         || batch.encoded_bytes.saturating_add(value.value().len()) > BATCH_BYTES)
                 {
-                    max_batch_rows = max_batch_rows.max(batch.rows());
-                    max_batch_encoded_bytes = max_batch_encoded_bytes.max(batch.encoded_bytes);
                     let next = DataBatch::new(schema, projection)?;
-                    batches += 1;
-                    if !emit_batch(std::mem::replace(&mut batch, next))? {
+                    if !emit(std::mem::replace(&mut batch, next))? {
                         accepting = false;
                         break;
                     }
                 }
-                let decoding = telemetry.then(Instant::now);
                 crate::batch::decode_into(&mut batch, value.value())?;
-                if let Some(decoding) = decoding {
-                    decode_time += decoding.elapsed();
-                }
-                rows += 1;
-                encoded_bytes = encoded_bytes.saturating_add(value.value().len());
             }
             if batch.rows() > 0 {
-                max_batch_rows = max_batch_rows.max(batch.rows());
-                max_batch_encoded_bytes = max_batch_encoded_bytes.max(batch.encoded_bytes);
-                batches += 1;
-                accepting = emit_batch(batch)?;
-            }
-            if telemetry {
-                let columns = projection.map_or(schema.fields.len(), |projection| {
-                    projection.iter().filter(|&&selected| selected).count()
-                });
-                let total_time = started.unwrap().elapsed();
-                let range_time = total_time.saturating_sub(emit_time);
-                let query_id = crate::batch::telemetry_query_id();
-                eprintln!(
-                    "{{\"event\":\"batch_scan\",\"query_id\":{query_id},\"table\":{name:?},\"batches\":{batches},\"rows\":{rows},\"row_vecs_avoided\":{rows},\"encoded_bytes\":{encoded_bytes},\"columns\":{columns},\"max_batch_rows\":{max_batch_rows},\"max_batch_encoded_bytes\":{max_batch_encoded_bytes},\"batch_row_limit\":{BATCH_ROWS},\"batch_byte_limit\":{BATCH_BYTES},\"json_decode_alloc_ms\":{:.3},\"range_decode_ms\":{:.3},\"downstream_ms\":{:.3},\"scan_total_ms\":{:.3}}}",
-                    decode_time.as_secs_f64() * 1000.0,
-                    range_time.as_secs_f64() * 1000.0,
-                    emit_time.as_secs_f64() * 1000.0,
-                    total_time.as_secs_f64() * 1000.0,
-                );
+                accepting = emit(batch)?;
             }
             Ok(accepting)
         }
@@ -3648,9 +3405,6 @@ impl View<'_> {
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
         if let Some(relation) = self.snapshot_relation(name) {
-            if let Some(diagnostic) = crate::scan_diagnostic::current() {
-                diagnostic.begin_route(4);
-            }
             let point = options
                 .point
                 .map(|value| column_point_value(&relation.schema, value));
@@ -3665,9 +3419,6 @@ impl View<'_> {
             );
         }
         if let Some(temporary) = self.temporary(name)? {
-            if let Some(diagnostic) = crate::scan_diagnostic::current() {
-                diagnostic.begin_route(4);
-            }
             options.reuse = None;
             return temporary.scan_rows(name, cancel, options, prefilter, emit);
         }
@@ -3689,9 +3440,6 @@ impl View<'_> {
                 true,
                 emit,
             );
-        }
-        if let Some(diagnostic) = crate::scan_diagnostic::current() {
-            diagnostic.begin_route(4);
         }
         fn scan(
             table: &impl ReadableTable<&'static str, &'static [u8]>,

@@ -40,6 +40,7 @@ impl Fixture {
             path,
         }
     }
+    #[allow(dead_code)]
     pub fn session(&self) -> Session {
         self.engine.as_ref().unwrap().session()
     }

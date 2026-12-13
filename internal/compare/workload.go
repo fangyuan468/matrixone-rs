@@ -61,13 +61,11 @@ type Statement struct {
 	Index    int
 	SQL      string
 	SHA256   string
-	Source   string
 	Database string
 	Queries  bool
 }
 
 type Plan struct {
-	Workload         Workload
 	Digest           string
 	Inputs           []Input
 	TPCHSetup        []Statement
@@ -96,7 +94,7 @@ func LoadPlan(workloadPath, moSource string) (Plan, error) {
 	if err := validateWorkload(workload); err != nil {
 		return Plan{}, err
 	}
-	plan := Plan{Workload: workload}
+	plan := Plan{}
 	digest := sha256.New()
 	writeDigest := func(path string, content []byte) {
 		_, _ = digest.Write([]byte(path))
@@ -131,7 +129,7 @@ func LoadPlan(workloadPath, moSource string) (Plan, error) {
 		}
 		for _, sql := range statements {
 			official[relative] = append(official[relative], Statement{
-				SQL: sql, SHA256: TextSHA256(sql), Source: relative, Queries: ReturnsRows(sql),
+				SQL: sql, SHA256: TextSHA256(sql), Queries: ReturnsRows(sql),
 			})
 		}
 	}

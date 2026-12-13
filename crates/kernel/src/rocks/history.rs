@@ -472,7 +472,7 @@ fn policies(source: table::Source<'_>) -> Result<Vec<PolicyInfo>> {
 
 impl ReadTransaction {
     /// Latest published history timestamp in this Rocks snapshot, not an external wall-clock sample.
-    #[allow(dead_code)] // Shared with the transaction and history owners when integrated.
+    #[cfg(test)]
     pub(crate) fn history_time(&self) -> Result<Option<HistoryTime>> {
         let clock = self.snapshot.get(CLOCK).map_err(io::Error::other)?;
         let physical = match clock {
@@ -503,7 +503,7 @@ impl ReadTransaction {
 }
 
 impl WriteTransaction {
-    #[allow(dead_code)] // The production pair publisher is not connected yet.
+    #[cfg(test)]
     pub(super) fn pending_history_empty(&self) -> bool {
         self.history.registrations.borrow().is_empty()
             && self.history.policies.borrow().is_empty()
@@ -2077,7 +2077,6 @@ impl WriteTransaction {
 
 impl ReadTransaction {
     /// Read one physical row as of a committed wall-clock nanosecond.
-    #[allow(dead_code)] // Internal owner API until the SQL restore path is implemented.
     pub(crate) fn history_row(
         &self,
         table: &str,

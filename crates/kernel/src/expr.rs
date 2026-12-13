@@ -1906,9 +1906,6 @@ impl CompiledFilter {
                 {
                     return Ok(marks);
                 }
-                if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
-                    eprintln!("batch_mark_fallback reason=unsupported_plan");
-                }
                 Err(Error::resource("batch mark join requires row fallback"))
             }
             _ => (0..batch.rows())

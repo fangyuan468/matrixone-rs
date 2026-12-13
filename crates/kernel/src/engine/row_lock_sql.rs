@@ -28,57 +28,6 @@ impl Candidate {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ReadyUpdate {
-    pub(super) key: Vec<u8>,
-    pub(super) identity: (u64, u64, String),
-}
-
-// Exact equality is required: the ordinary lock classifier also accepts AND
-// ranges, while the DML point lookup only recognizes its own primary_key form.
-pub(super) fn ready_update(
-    session: &Session,
-    command: &crate::sql::Command,
-) -> Result<Option<ReadyUpdate>> {
-    let crate::sql::Command::Update(statement, None, order, _) = command else {
-        return Ok(None);
-    };
-    let Statement::Update {
-        selection: Some(selection),
-        assignments,
-        ..
-    } = statement.as_ref()
-    else {
-        return Ok(None);
-    };
-    if !order.is_empty()
-        || assignments.is_empty()
-        || assignments
-            .iter()
-            .any(|assignment| !ready_expression(&assignment.value))
-        || !matches!(
-            crate::bind::unparenthesized(selection),
-            Expr::BinaryOp {
-                op: BinaryOperator::Eq,
-                ..
-            }
-        )
-    {
-        return Ok(None);
-    }
-    let Some(candidate) = candidate(session, command)? else {
-        return Ok(None);
-    };
-    match candidate.lock {
-        row_locks::Lock::Row(key) if candidate.shared_write && candidate.ready_column => {
-            Ok(candidate
-                .identity
-                .map(|identity| ReadyUpdate { key, identity }))
-        }
-        _ => Ok(None),
-    }
-}
-
 // A ready writer must not evaluate a subquery, session state, volatile
 // function or another expression with effects before joining its peer.
 fn ready_expression(expr: &Expr) -> bool {

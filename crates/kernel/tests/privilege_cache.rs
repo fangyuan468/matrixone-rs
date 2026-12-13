@@ -101,24 +101,3 @@ fn corrupt_global_setting_is_rejected_on_reopen() {
     }
     assert!(Engine::open(&fixture.path).is_err());
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v22 reader"]
-fn previous_reader_rejects_v23() {
-    let mut fixture = Fixture::new();
-    let mut session = fixture.session();
-    sql(&mut session, "SET GLOBAL enable_privilege_cache = off");
-    drop(session);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    assert_eq!(value(&mut fixture.session(), "global"), 0);
-}

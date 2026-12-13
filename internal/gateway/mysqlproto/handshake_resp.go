@@ -2,11 +2,10 @@ package server
 
 import (
 	"bytes"
-	"crypto/tls"
 	"encoding/binary"
+	"fmt"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
-	"github.com/pingcap/errors"
 )
 
 func (c *Conn) readHandshakeResponse() error {
@@ -28,7 +27,7 @@ func (c *Conn) readHandshakeResponse() error {
 		return err
 	}
 
-	if pos, err = c.readPluginName(data, pos); err != nil {
+	if _, err = c.readPluginName(data, pos); err != nil {
 		return err
 	}
 
@@ -40,16 +39,7 @@ func (c *Conn) readHandshakeResponse() error {
 		return nil
 	}
 
-	// read connection attributes
-	if c.capability&mysql.CLIENT_CONNECT_ATTRS > 0 {
-		// readAttributes returns new position for further processing of data
-		_, err = c.readAttributes(data, pos)
-		if err != nil {
-			return err
-		}
-	}
-
-	// try to authenticate the client
+	// Connection attributes are not consulted. They remain in this packet.
 	return c.compareAuthData(c.authPluginName, authData)
 }
 
@@ -72,40 +62,28 @@ func (c *Conn) decodeFirstPart(data []byte) (newData []byte, pos int, err error)
 
 	// check CLIENT_PROTOCOL_41
 	if uint32(binary.LittleEndian.Uint16(data[:2]))&mysql.CLIENT_PROTOCOL_41 == 0 {
-		return nil, 0, errors.New("CLIENT_PROTOCOL_41 compatible client is required")
+		return nil, 0, fmt.Errorf("CLIENT_PROTOCOL_41 compatible client is required")
 	}
 
 	// capability
 	c.capability = binary.LittleEndian.Uint32(data[:4])
 	if c.capability&mysql.CLIENT_SECURE_CONNECTION == 0 {
-		return nil, 0, errors.New("CLIENT_SECURE_CONNECTION compatible client is required")
+		return nil, 0, fmt.Errorf("CLIENT_SECURE_CONNECTION compatible client is required")
 	}
 	pos += 4
 
 	// skip max packet size
 	pos += 4
 
-	// connection's default character set as defined
-	c.charset = data[pos]
+	// skip the connection's default character set
 	pos++
 
 	// skip reserved 23[00]
 	pos += 23
 
-	// is this a SSLRequest packet?
+	// SSLRequest is the capability header alone. This server does not upgrade to TLS.
 	if len(data) == (4 + 4 + 1 + 23) {
-		if c.serverConf.capability&mysql.CLIENT_SSL == 0 {
-			return nil, 0, errors.Errorf("The host '%s' does not support SSL connections", c.RemoteAddr().String())
-		}
-		// switch to TLS
-		tlsConn := tls.Server(c.Conn.Conn, c.serverConf.tlsConfig)
-		if err := tlsConn.Handshake(); err != nil {
-			return nil, 0, err
-		}
-		c.Conn.Conn = tlsConn
-
-		// mysql handshake again
-		return c.readFirstPart()
+		return nil, 0, fmt.Errorf("The host '%s' does not support SSL connections", c.RemoteAddr().String())
 	}
 	return data, pos, nil
 }
@@ -187,36 +165,14 @@ func (c *Conn) readAuthData(data []byte, pos int) (auth []byte, authLen int, new
 		}
 		auth = authData
 		authLen = readBytes
-	} else if c.capability&mysql.CLIENT_SECURE_CONNECTION != 0 {
-		// auth length and auth
+	} else {
+		// CLIENT_SECURE_CONNECTION is required by decodeFirstPart, so the
+		// NUL-terminated legacy auth tail is unreachable.
 		authLen = int(data[pos])
 		pos++
 		auth = data[pos : pos+authLen]
-	} else {
-		authLen = bytes.IndexByte(data[pos:], 0x00)
-		auth = data[pos : pos+authLen]
-		// account for last NUL
-		authLen++
 	}
 	return auth, authLen, pos, nil
-}
-
-// Public Key Retrieval
-// See: https://dev.mysql.com/doc/internals/en/public-key-retrieval.html
-func (c *Conn) handlePublicKeyRetrieval(authData []byte) (bool, error) {
-	// if the client use 'sha256_password' auth method, and request for a public key
-	// we send back a keyfile with Protocol::AuthMoreData
-	if c.authPluginName == mysql.AUTH_SHA256_PASSWORD && len(authData) == 1 && authData[0] == 0x01 {
-		if c.serverConf.capability&mysql.CLIENT_SSL == 0 {
-			return false, errors.New("server does not support SSL: CLIENT_SSL not enabled")
-		}
-		if err := c.writeAuthMoreDataPubkey(); err != nil {
-			return false, err
-		}
-
-		return false, c.handleAuthSwitchResponse()
-	}
-	return true, nil
 }
 
 func (c *Conn) handleAuthMatch() (bool, error) {
@@ -234,48 +190,4 @@ func (c *Conn) handleAuthMatch() (bool, error) {
 		return false, c.handleAuthSwitchResponse()
 	}
 	return true, nil
-}
-
-func (c *Conn) readAttributes(data []byte, pos int) (int, error) {
-	// read length of attribute data
-	attrLen, isNull, skip := mysql.LengthEncodedInt(data[pos:])
-	pos += skip
-	if isNull {
-		return pos, nil
-	}
-
-	if len(data) < pos+int(attrLen) {
-		return pos, errors.New("corrupt attributes data")
-	}
-
-	i := 0
-	attrs := make(map[string]string)
-	var key string
-
-	// read until end of data or NUL for atrribute key/values
-	for {
-		str, isNull, strLen, err := mysql.LengthEncodedString(data[pos:])
-		if err != nil {
-			return -1, err
-		}
-
-		// end of data
-		if isNull {
-			break
-		}
-
-		// reading keys or values
-		if i%2 == 0 {
-			key = string(str)
-		} else {
-			attrs[key] = string(str)
-		}
-
-		pos += strLen
-		i++
-	}
-
-	c.attributes = attrs
-
-	return pos, nil
 }

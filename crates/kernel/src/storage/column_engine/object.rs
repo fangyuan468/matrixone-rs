@@ -96,11 +96,6 @@ pub(crate) fn with_cache_lock_for_test<T>(run: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(test)]
-pub(crate) fn clear_cache_for_test() {
-    *cache().lock().unwrap() = ObjectCache::default();
-}
-
-#[cfg(test)]
 fn cached_object(path: &Path, id: u64, budget: usize) -> io::Result<(Arc<CachedObject>, usize)> {
     cached_object_with_io(path, id, budget, None)
 }
@@ -156,10 +151,8 @@ fn cached_object_with_io(
         }
     })?;
     if let Some(hit) = hit {
-        crate::scan_diagnostic::object_read(|c| c.handle_hits = c.handle_hits.saturating_add(1));
         return Ok((hit, 0));
     }
-    crate::scan_diagnostic::object_read(|c| c.handle_misses = c.handle_misses.saturating_add(1));
     let file = super::column_engine_read::scan_io(io, || File::open(path))?;
     let opened =
         FileIdentity::from_metadata(&super::column_engine_read::scan_io(io, || file.metadata())?);
@@ -169,9 +162,6 @@ fn cached_object_with_io(
     let actual = identity.len;
     let mut header = [0; 32];
     super::column_engine_read::scan_io(io, || file.read_exact_at(&mut header, 0))?;
-    crate::scan_diagnostic::object_read(|c| {
-        c.side_bytes = c.side_bytes.saturating_add(header.len() as u64)
-    });
     let version = u16::from_le_bytes([header[4], header[5]]);
     if &header[..4] != b"MOBJ"
         || !matches!(version, VERSION | OBJECT_VERSION)
@@ -196,9 +186,6 @@ fn cached_object_with_io(
         }
         let mut tail = [0; 32];
         super::column_engine_read::scan_io(io, || file.read_exact_at(&mut tail, actual - FOOTER))?;
-        crate::scan_diagnostic::object_read(|c| {
-            c.side_bytes = c.side_bytes.saturating_add(tail.len() as u64)
-        });
         directory_offset = u64_at(&tail, 8);
         if &tail[..4] != b"MEND"
             || tail[4..6] != OBJECT_VERSION.to_le_bytes()
@@ -229,9 +216,6 @@ fn cached_object_with_io(
         super::column_engine_read::scan_io(io, || {
             file.read_exact_at(&mut directory, directory_offset)
         })?;
-        crate::scan_diagnostic::object_read(|c| {
-            c.side_bytes = c.side_bytes.saturating_add(directory.len() as u64)
-        });
     }
     let entry = Arc::new(CachedObject {
         file,
@@ -746,17 +730,10 @@ impl ColumnObjects {
         )?;
         verify_cached_range_metadata(&object, range, end, directory_used, io)?;
         if object.version == OBJECT_VERSION {
-            crate::scan_diagnostic::object_read(|c| {
-                c.directory_delivery_bytes =
-                    c.directory_delivery_bytes.saturating_add(DIRECTORY_ENTRY)
-            });
             let mut entry = [0; 32];
             super::column_engine_read::scan_io(io, || {
                 object.file.read_exact_at(&mut entry, entry_offset)
             })?;
-            crate::scan_diagnostic::object_read(|c| {
-                c.side_bytes = c.side_bytes.saturating_add(entry.len() as u64)
-            });
             if entry != entry_header(range) {
                 return Err(invalid("object range identity or checksum mismatch"));
             }
@@ -768,9 +745,6 @@ impl ColumnObjects {
                 super::column_engine_read::scan_io(io, || {
                     object.file.read_exact_at(&mut entry, position)
                 })?;
-                crate::scan_diagnostic::object_read(|c| {
-                    c.side_bytes = c.side_bytes.saturating_add(entry.len() as u64)
-                });
                 if entry[12..16] != [0; 4] || u32_at(&entry, 28) != crc32fast::hash(&entry[..28]) {
                     return Err(invalid("invalid object entry header"));
                 }
@@ -803,9 +777,6 @@ impl ColumnObjects {
         super::column_engine_read::scan_io(io, || {
             object.file.read_exact_at(&mut bytes, range.offset)
         })?;
-        crate::scan_diagnostic::object_read(|c| {
-            c.payload_bytes = c.payload_bytes.saturating_add(bytes.len() as u64)
-        });
         #[cfg(test)]
         if FAIL_AFTER_PAYLOAD_ONCE.swap(false, Ordering::AcqRel) {
             return Err(invalid("injected object checksum failure"));
@@ -874,7 +845,6 @@ fn verify_cached_range_metadata(
             if bytes != object_header(range.object_id, count, object.identity.len, object.version) {
                 return Err(invalid("invalid cached object header"));
             }
-            let mut side_bytes = HEADER;
             if let Some(index) = range.directory_index {
                 object
                     .file
@@ -890,11 +860,7 @@ fn verify_cached_range_metadata(
                 if entry != directory_entry(range) {
                     return Err(invalid("invalid cached object directory entry"));
                 }
-                side_bytes += FOOTER + DIRECTORY_ENTRY;
             }
-            crate::scan_diagnostic::object_read(|c| {
-                c.side_bytes = c.side_bytes.saturating_add(side_bytes)
-            });
             Ok(())
         })?;
     }

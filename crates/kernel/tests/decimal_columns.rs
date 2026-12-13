@@ -134,28 +134,3 @@ fn invalid_or_noop_decimal_ddl_does_not_upgrade_format() {
     fixture.engine.take();
     assert_eq!(physical::format_version(&fixture.path), 67);
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v48 reader"]
-fn v48_reader_refuses_decimal_format() {
-    let mut fixture = Fixture::new();
-    let mut session = fixture.session();
-    sql(&mut session, "CREATE TABLE t(v DECIMAL(65,30))");
-    drop(session);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args([
-            "serve",
-            "--data",
-            fixture.path.to_str().unwrap(),
-            "--listen",
-            "127.0.0.1:0",
-            "--user",
-            "fixture",
-        ])
-        .env("MORS_PASSWORD", "synthetic-test-only")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-}

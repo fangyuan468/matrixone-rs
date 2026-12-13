@@ -138,7 +138,7 @@ impl Session {
                     &rows,
                     &self.cancel,
                     Some(&self.engine.stopped),
-                    self.statement_write_timeout(None),
+                    self.statement_write_timeout(),
                     false,
                 )?;
                 self.refresh_read_committed_snapshot()?;
@@ -149,7 +149,7 @@ impl Session {
                     return Ok(Some(current.reply));
                 }
                 logical.rollback_to(checkpoint);
-                if self.statement_write_timeout(None).is_zero() {
+                if self.statement_write_timeout().is_zero() {
                     return Err(Error::new(
                         1205,
                         "HY000",

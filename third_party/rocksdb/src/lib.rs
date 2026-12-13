@@ -139,7 +139,7 @@ pub use crate::{
     snapshot::{Snapshot, SnapshotWithThreadMode},
     sst_file_writer::SstFileWriter,
     transactions::{
-        LateCommitError, OptimisticTransactionDB, OptimisticTransactionOptions, Transaction,
+        OptimisticTransactionDB, OptimisticTransactionOptions, Transaction,
         TransactionDB, TransactionDBOptions, TransactionOptions,
     },
     write_batch::{

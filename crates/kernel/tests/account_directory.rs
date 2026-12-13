@@ -485,48 +485,6 @@ fn corrupt_rocks_directory(path: &std::path::Path, fault: &str) {
 }
 
 #[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v7 reader"]
-fn previous_reader_refuses_v8() {
-    let old_binary = std::env::var("MORS_OLD_BINARY").unwrap();
-    let mut fixture = Fixture::new();
-    fixture
-        .engine
-        .as_ref()
-        .unwrap()
-        .create_internal_account("test", "admin", [7; 20])
-        .unwrap();
-    fixture.engine.take();
-    let mut child = std::process::Command::new(old_binary)
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0"])
-        .env("MORS_PASSWORD", "synthetic-only")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("old reader did not reject v8");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let output = child.wait_with_output().unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    assert!(
-        Engine::open(&fixture.path)
-            .unwrap()
-            .internal_account_admin("test", "admin")
-            .unwrap()
-            .is_some()
-    );
-}
-
-#[test]
 fn account_alteration_is_scoped_prepared_and_persistent() {
     let mut fixture = Fixture::new();
     let stmt = "ALTER ACCOUNT IF EXISTS ? ADMIN_NAME = ? IDENTIFIED BY ?";

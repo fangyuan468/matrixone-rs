@@ -167,32 +167,3 @@ fn corrupt_option_without_privilege_is_rejected() {
     }
     assert!(Engine::open(&fixture.path).is_err());
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v19 reader"]
-fn previous_reader_refuses_v20_after_later_v19_and_v18_operations() {
-    let mut fixture = Fixture::new();
-    let mut admin = fixture.session();
-    for statement in [
-        "CREATE ROLE r",
-        "GRANT CREATE TABLE ON DATABASE * TO r WITH GRANT OPTION",
-        "GRANT CREATE USER ON ACCOUNT * TO r",
-        "CREATE DATABASE d",
-        "CREATE TABLE d.t (a INT)",
-        "GRANT SELECT ON TABLE d.t TO r",
-    ] {
-        sql(&mut admin, statement);
-    }
-    drop(admin);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-}

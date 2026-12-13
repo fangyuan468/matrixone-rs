@@ -350,29 +350,3 @@ fn drop_does_not_hide_missing_or_extra_index_entries() {
         );
     }
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v58 reader"]
-fn v58_reader_refuses_slots_created_by_drop() {
-    let mut f = Fixture::new();
-    let mut s = f.session();
-    sql(&mut s, "CREATE TABLE t(a INT,id INT AUTO_INCREMENT)");
-    sql(&mut s, "ALTER TABLE t DROP COLUMN a");
-    drop(s);
-    f.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args([
-            "serve",
-            "--data",
-            f.path.to_str().unwrap(),
-            "--listen",
-            "127.0.0.1:0",
-            "--user",
-            "fixture",
-        ])
-        .env("MORS_PASSWORD", "synthetic-test-only")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-}

@@ -598,8 +598,6 @@ fn retry_only_proven_budget_failures() {
 
 #[test]
 fn q15_parallel_attempt_and_fallback() {
-    use crate::batch::TEST_CTE_TELEMETRY;
-    use crate::cte_diagnostics::TEST_EVENTS;
     use crate::engine::Engine;
     use crate::storage::View;
     use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
@@ -614,10 +612,7 @@ fn q15_parallel_attempt_and_fallback() {
             .args(["--exact", "storage::column_engine_read::authoritative_tests::q15_parallel_attempt_and_fallback", "--nocapture"])
             .env("MORS_TEST_Q15_RETRY_CHILD", "1")
             .env("MORS_EXEC_ENGINE", "legacy")
-            .env("MORS_SCAN_DIAGNOSTIC", "1")
             .env("MORS_PARALLEL_WORKERS", "2")
-            .env_remove("MORS_BATCH_TELEMETRY")
-            .env_remove("MORS_BATCH_OPERATOR_TRACE")
             .status().unwrap();
         assert!(status.success(), "Q15 evidence child failed: {status}");
         return;
@@ -674,7 +669,6 @@ fn q15_parallel_attempt_and_fallback() {
     drop(catalog);
     drop(tx);
     let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k, s.name, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY s.k";
-    TEST_CTE_TELEMETRY.set(Some(true));
     PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(false));
     let expected = session.execute(statement, &[], false).unwrap();
     println!(
@@ -684,7 +678,6 @@ fn q15_parallel_attempt_and_fallback() {
     PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(true));
     PARALLEL_COUNT_TEST_LIMIT.with(|v| v.set(Some(2)));
     for budget in [None, Some(1)] {
-        TEST_EVENTS.with(|events| events.borrow_mut().clear());
         PARALLEL_OUTCOME.with(|v| v.set(0));
         PARALLEL_GROUP_BUDGET.with(|v| v.set(budget));
         let actual = session.execute(statement, &[], false).unwrap();
@@ -697,48 +690,13 @@ fn q15_parallel_attempt_and_fallback() {
             serde_json::to_string(&actual).unwrap()
         );
         let outcome = PARALLEL_OUTCOME.with(|v| v.get());
-        TEST_EVENTS.with(|events| {
-            let events = events.borrow();
-            for e in events.iter() {
-                println!("q15 budget={budget:?} {e}");
-            }
-            assert!(
-                events
-                    .iter()
-                    .any(|e| e.contains("event=parallel_attempt_start ")
-                        && e.contains("workers=2")),
-                "{events:#?}"
-            );
-            if budget.is_some() {
-                assert_eq!(outcome & 19, 19);
-                assert!(
-                    events
-                        .iter()
-                        .any(|e| e.contains("event=parallel_attempt_terminal ")
-                            && e.contains("status=fallback")
-                            && e.contains("published_rows=0")),
-                    "{events:#?}"
-                );
-                assert!(
-                    events
-                        .iter()
-                        .any(|e| e.contains("event=parallel_sequential_takeover ")),
-                    "{events:#?}"
-                );
-            } else {
-                assert_eq!(outcome & 7, 5);
-                assert!(
-                    events
-                        .iter()
-                        .any(|e| e.contains("event=parallel_attempt_terminal ")
-                            && e.contains("status=ok")),
-                    "{events:#?}"
-                );
-            }
-        });
+        if budget.is_some() {
+            assert_eq!(outcome & 19, 19);
+        } else {
+            assert_eq!(outcome & 7, 5);
+        }
     }
     PARALLEL_GROUP_BUDGET.with(|v| v.set(None));
-    TEST_EVENTS.with(|events| events.borrow_mut().clear());
     PARALLEL_AGGREGATE_ATTEMPTS.with(|v| v.borrow_mut().clear());
     PARALLEL_COUNT_CANCEL.with(|v| v.set(true));
     let error = session.execute(statement, &[], false).unwrap_err();
@@ -747,21 +705,6 @@ fn q15_parallel_attempt_and_fallback() {
     PARALLEL_AGGREGATE_ATTEMPTS.with(|v| {
         let attempts = v.borrow();
         assert_eq!((attempts[0].0, attempts[0].1), (2, 2));
-    });
-    TEST_EVENTS.with(|events| {
-        let events = events.borrow();
-        assert!(
-            events
-                .iter()
-                .any(|e| e.contains("event=parallel_attempt_terminal ")
-                    && e.contains("status=cancelled")
-                    && e.contains("published_rows=0"))
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|e| e.contains("event=parallel_sequential_takeover "))
-        );
     });
     session.cancel.store(false, Ordering::Release);
     // Exercise failures after scan completion with a real cold view and workers.
@@ -818,36 +761,7 @@ fn q15_parallel_attempt_and_fallback() {
     )
     .unwrap();
     for stage in ["validate", "merge", "hot"] {
-        TEST_EVENTS.with(|events| events.borrow_mut().clear());
         PARALLEL_AGGREGATE_ATTEMPTS.with(|v| v.borrow_mut().clear());
-        let query_id = if stage == "hot" {
-            "00000000-0000-4000-8000-000000000001"
-        } else {
-            stage
-        };
-        let scan_guard = crate::scan_diagnostic::StatementGuard::start(query_id);
-        let cte_guard = crate::cte_diagnostics::Statement::start(query_id, true);
-        let binding = crate::cte_diagnostics::CteReference {
-            factor: 1,
-            id: crate::cte_diagnostics::CteId {
-                scope: 0,
-                ordinal: 0,
-            },
-            select_position: None,
-            source_index: 0,
-        };
-        crate::cte_diagnostics::install(vec![binding]);
-        let producer =
-            crate::cte_diagnostics::start_producer(Some(crate::cte_diagnostics::Reference {
-                binding,
-                consumer: "direct",
-            }));
-        let _producer_guard = crate::cte_diagnostics::enter_producer(producer);
-        if stage == "hot" {
-            crate::cte_diagnostics::record("producer_start", || {
-                "producer_run=1 producer_cte=0:0 ordered=true scan_id=unverified".to_owned()
-            });
-        }
         if stage == "hot" {
             let view = View::Read(&tx, 0, None);
             let _access = view.column_access();
@@ -863,19 +777,6 @@ fn q15_parallel_attempt_and_fallback() {
                 .unwrap()
                 .is_none()
             );
-            TEST_EVENTS.with(|events| {
-                let events = events.borrow();
-                assert!(
-                    events
-                        .iter()
-                        .any(|e| e.contains("event=parallel_hot_fallback "))
-                );
-                assert!(
-                    !events
-                        .iter()
-                        .any(|e| e.contains("event=parallel_sequential_takeover "))
-                );
-            });
             view.for_each_batch_filtered(
                 "default.source_rows",
                 &schema,
@@ -909,54 +810,11 @@ fn q15_parallel_attempt_and_fallback() {
             let attempts = v.borrow();
             assert_eq!((attempts[0].0, attempts[0].1), (2, 2));
         });
-        TEST_EVENTS.with(|events| {
-            let events = events.borrow();
-            for event in events.iter() {
-                println!("controlled-{stage} {event}");
-            }
-            if stage == "hot" {
-                assert!(
-                    events
-                        .iter()
-                        .any(|event| event.contains("event=parallel_attempt_terminal ")
-                            && event.contains("status=ok"))
-                );
-                assert!(
-                    events
-                        .iter()
-                        .any(|event| event.contains("event=parallel_sequential_takeover "))
-                );
-            } else {
-                let phase = if stage == "validate" {
-                    "worker_or_validate"
-                } else {
-                    "merge"
-                };
-                assert!(events.iter().any(|event| {
-                    event.contains("event=parallel_attempt_terminal ")
-                        && event.contains("status=fallback")
-                        && event.contains(&format!("phase={phase}"))
-                }));
-                assert!(
-                    !events
-                        .iter()
-                        .any(|event| event.contains("event=parallel_sequential_takeover "))
-                );
-            }
-        });
-        if stage == "hot" {
-            crate::cte_diagnostics::record("producer_terminal", || {
-                "producer_run=1 producer_cte=0:0 status=ok wall_ns=0 cpu_ns=unavailable scan_id=unverified".to_owned()
-            });
-        }
-        cte_guard.finish(true);
-        scan_guard.finish(true);
     }
     drop(read);
     drop(tx);
     PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(false));
     PARALLEL_COUNT_TEST_LIMIT.with(|v| v.set(None));
-    TEST_CTE_TELEMETRY.set(None);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -3266,7 +3124,6 @@ fn rocks_scan_point_private_and_pruned_blocks_share_identity() {
                         wide_calls += 1;
                         Ok(true)
                     })),
-                    None,
                 );
                 if cancel_mode {
                     assert_eq!(result.unwrap_err().code, 1317);

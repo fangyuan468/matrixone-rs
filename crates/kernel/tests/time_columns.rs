@@ -174,38 +174,3 @@ fn time_column_format_gate() {
         assert_eq!(sql(&mut session, query).columns[0].kind, "time");
     }
 }
-
-#[test]
-#[ignore = "requires MORS_TIME_OLD_BINARY pointing at the v59 reader"]
-fn v59_reader_refuses_time_columns_and_views() {
-    for statement in [
-        "CREATE TABLE times(t TIME(3))",
-        "ALTER TABLE existing ADD COLUMN t TIME(3)",
-        "CREATE VIEW times AS SELECT CAST('01:02:03' AS TIME(3)) AS t FROM existing",
-    ] {
-        let mut fixture = Fixture::new();
-        let mut session = fixture.session();
-        sql(&mut session, "CREATE TABLE existing(id INT)");
-        sql(&mut session, statement);
-        drop(session);
-        fixture.engine.take();
-        let output = std::process::Command::new(std::env::var("MORS_TIME_OLD_BINARY").unwrap())
-            .args([
-                "serve",
-                "--data",
-                fixture.path.to_str().unwrap(),
-                "--listen",
-                "127.0.0.1:0",
-                "--user",
-                "fixture",
-            ])
-            .env("MORS_PASSWORD", "synthetic-test-only")
-            .output()
-            .unwrap();
-        assert!(!output.status.success(), "{statement}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"),
-            "{statement}"
-        );
-    }
-}

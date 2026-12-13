@@ -391,11 +391,9 @@ impl ReadTransaction {
             Ok((schema, ticket))
         })
     }
-    #[allow(dead_code)] // Entry point for staged DML.
     pub(crate) fn open_workspace_rows(&self) -> Result<Table<'_, &'static str, &'static [u8]>> {
         self.open_workspace_table(crate::storage::ROWS)
     }
-    #[allow(dead_code)] // Entry point for staged DML.
     pub(crate) fn open_workspace_entries(&self) -> Result<Table<'_, &'static str, u8>> {
         self.open_workspace_table(crate::storage::SECONDARY_ENTRIES)
     }

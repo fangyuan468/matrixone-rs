@@ -434,9 +434,7 @@ export MORS_PASSWORD='<your-local-password>'
 mysql --ssl-mode=DISABLED -h 127.0.0.1 -P 16001 -u local -p default
 ```
 
-首次服务启动会将用户名和密码摘要写入数据目录；之后环境变量不覆盖持久密码，应使用 `ALTER USER` 改密。重启时 `--user` 必须与原用户名一致，`MORS_PASSWORD` 仍须非空。启动会将目录格式升级至至少 v17，首次表数据授权授撤升级至 v18；旧二进制无法读取新格式，升级前应保留一致备份。旧目录若已有与启动用户名同名的系统用户或角色，启动会拒绝升级，须先解决身份冲突。
-
-实验性双槽 WAL 发布默认关闭。服务进程设置 `MORS_PAIRED_WAL=1` 可显式启用；未设置或 `0` 关闭，其他值拒绝启动。仅既有受限 RC 自动提交热行点 UPDATE 有机会配对，其余路径仍同步提交；可另设 `MORS_BATCH_TELEMETRY=1` 输出无行数据的准入候选、普通同步提交及成功双槽 flush 事件。候选数不等于成功配对数，普通同步提交事件还包含内部写入。该开关不改变默认持久性或声明性能收益。
+首次服务启动会将用户名和密码摘要写入数据目录；之后环境变量不覆盖持久密码，应使用 `ALTER USER` 改密。重启时 `--user` 必须与原用户名一致，`MORS_PASSWORD` 仍须非空。启动会将目录格式升级至至少 v17，首次表数据授权授撤升级至 v18；旧二进制无法读取新格式，升级前应保留一致备份。旧目录若已有与启动用户名同名的系统用户或角色，启动会拒绝升级，须先解决身份冲突。写事务按普通同步 WAL 提交。
 
 ```sql
 CREATE TABLE items(id BIGINT PRIMARY KEY, tenant INT, embedding VECF32(2));
@@ -457,34 +455,16 @@ DECIMAL/NUMERIC 已支持精确列值、有限比较和聚合；算术、CAST、
 自增目录包含 mors.rocks 与独立 sequences.rocks，必须一起保留；没有在线备份/复制工具，不支持单独恢复旧序号快照。不能复用 MO 文件，无 MO 数据迁移或通用升级工具。
 仅含 VARCHAR 而从未启用自增的目录不创建 sequences.rocks。
 
-本地当前已验证 macOS arm64；已配置 Linux/macOS CI，但首次远端运行在启动阶段失败，未执行平台测试，见 [CHANGELOG](CHANGELOG.md)。
-
-可复现实验：
-
-```sh
-make experiments MO_SOURCE=/path/to/matrixone
-python3 experiments/service_smoke.py  # 可选，需要 mysql CLI，使用临时独立端口
-make inventory
-```
-
-实测代码、原始结果、召回/延迟、30 次进程强杀及限制见 [实验说明](experiments/README.md)。
-实验使用临时目录和合成数据，不连接现有数据库；不传 `MO_SOURCE` 时跳过上游依赖图调查。
+本地当前已验证 macOS arm64；已配置 Linux/macOS CI，但首次远端运行在启动阶段失败，未执行平台测试，见 [CHANGELOG](CHANGELOG.md)。代码行数用 `make inventory` 写入 `docs/code-size-report.md`。
 
 直接回放固定 MO 源码的原始 case/result（另需 Java 17、Maven、Git）：
 
 ```sh
 make mo-tester
 make mo-regression MO_SOURCE=/path/to/matrixone SCOPE=set/set_transaction.sql LABEL=set-run-001
-python3 scripts/autocommit_probe.py --output target/autocommit-probe-001
-python3 scripts/vector_metric_probe.py --output target/vector-probe-001
-python3 scripts/vector_ops_probe.py --output target/vector-ops-probe-001
-python3 scripts/vector_unary_probe.py --output target/vector-unary-probe-001
-python3 scripts/vector_slice_probe.py --output target/vector-slice-probe-001
-python3 scripts/vector_literal_probe.py --output target/vector-literal-probe-001
 ```
 
 每个 LABEL 唯一，证据保留在 `target/mo-regression/`；runner 使用独立临时服务和原始用例副本。验证多份用例请按[执行手册](docs/development-gates.md)固定同一二进制逐文件回放。`make mo-regression-suite` 按领域运行，分别记录 SQL 差异、上游忽略、阻塞和未执行；套件通过要求清单非空、报告完整并完成实际比对。编排验收证据与兼容性限制见手册第 5 节。
-JDBC 探针可额外传入 `--reference-image matrixorigin/matrixone:4.2.8 --mo-source /path/to/matrixone`；它只使用本机现有镜像创建独立临时容器、随机端口和合成数据，完成后移除。
 
 ## 开发约束
 

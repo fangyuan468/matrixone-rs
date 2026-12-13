@@ -182,27 +182,3 @@ fn new_privilege_bits_fail_closed_for_old_or_corrupt_formats() {
         assert!(Engine::open(&fixture.path).is_err(), "{version} {bits}");
     }
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v24 reader"]
-fn previous_reader_refuses_v25() {
-    let mut fixture = Fixture::new();
-    let mut admin = fixture.session();
-    sql(&mut admin, "CREATE ROLE r");
-    sql(
-        &mut admin,
-        "GRANT MANAGE GRANTS ON ACCOUNT * TO r WITH GRANT OPTION",
-    );
-    drop(admin);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-}

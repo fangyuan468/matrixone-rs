@@ -42,7 +42,6 @@ df -h .
 | SQL、类型、元数据、事务隔离 | Rust 对应测试；真实连接验证值、列类型、错误，涉及可见性时用双会话 | `make check`；第 3 节相关原始 MO 文件及边界补测 |
 | 网关、认证、权限、ABI | 真实 MySQL 客户端测允许和拒绝；ABI 改动核对 C 头、Rust 导出、Go 检查，测生命周期、并发和版本混用 | `make check` 的匹配产物、Go `-race` 和客户路径；变更契约附 ADR |
 | 存储、索引、快照、恢复 | 对应格式、故障注入、回滚、重开与进程强杀；承诺旧读者行为时准备真实旧版本二进制 | `make check`；影响 RESTORE 或共享提交/发布阶段时加下方 16 路专项；记录实际执行及跳过项 |
-| 组件实验或实验 feature | 按[实验说明](../experiments/README.md)确认假设、对照与资源界限 | `make check` 加 `make experiments`，保留 `target/experiments/results.json`；实验数据单列 |
 | 仅改文档 | 核对链接、命令帮助、目标展开及引用的代码事实 | 如实列出已跑项与尚未执行的集成项；文档检查只证明手册本身 |
 
 集成基线在[根 Makefile](../Makefile)：

@@ -328,7 +328,6 @@ pub(super) fn iter<'a>(
 
 /// Physical data accepted by the generation writer. A caller must maintain the
 /// same row/derived-column consistency as ordinary SQL writes.
-#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) enum Family {
     Rows,
@@ -356,13 +355,11 @@ impl Family {
         std::str::from_utf8(suffix).map_err(io::Error::other)
     }
 }
-#[allow(dead_code)]
 pub(crate) struct Change<'a> {
     pub family: Family,
     pub key: &'a str,
     pub value: Option<&'a [u8]>,
 }
-#[allow(dead_code)]
 pub(crate) struct Generation<T: DerefMut<Target = WriteTransaction> = Box<WriteTransaction>> {
     tx: T,
     reference: Reference,
@@ -400,7 +397,6 @@ impl WriteTransaction {
     }
     /// The caller must validate the SQL schema while holding this transaction.
     /// The writer lease remains held until publication or drop.
-    #[allow(dead_code)]
     pub(crate) fn begin_generation(mut self, name: &str) -> Result<Generation> {
         let reference = self.prepare_generation(name)?;
         Ok(Generation {
@@ -523,7 +519,6 @@ impl WriteTransaction {
         Ok(reference)
     }
 }
-#[allow(dead_code)]
 impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
     /// Synchronously seals a bounded write batch. Repeated keys fold in order;
     /// failure leaves the generation unpublished and prevents later publication.
@@ -592,12 +587,6 @@ impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
             "generation_sealed_records={} bytes={bytes} limit={SEGMENT_LIMIT}",
             changes.len()
         );
-        if crate::batch::telemetry_enabled() {
-            eprintln!(
-                "{{\"event\":\"generation_seal\",\"records\":{},\"bytes\":{bytes}}}",
-                changes.len()
-            );
-        }
         Ok(Some(bytes))
     }
     pub(crate) fn get(&self, family: Family, key: &str) -> Result<Option<Vec<u8>>> {
@@ -680,14 +669,6 @@ impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
             return Err(error);
         }
         self.tx.forget_column_hints();
-        if crate::batch::telemetry_enabled() {
-            let batch = self.tx.tx.get_writebatch();
-            eprintln!(
-                "{{\"event\":\"generation_stage\",\"records\":{},\"bytes\":{}}}",
-                batch.len(),
-                batch.size_in_bytes()
-            );
-        }
         #[cfg(test)]
         {
             let batch = self.tx.tx.get_writebatch();

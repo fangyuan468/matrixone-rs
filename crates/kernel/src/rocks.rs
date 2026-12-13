@@ -27,7 +27,6 @@ pub(crate) use column_space::take_column_borrow_cursor_count;
 pub(crate) mod columns;
 pub(crate) mod generation;
 pub(crate) mod history;
-pub(crate) mod pair_admission;
 pub(crate) mod sql_writes;
 mod table;
 mod visibility;
@@ -198,7 +197,6 @@ struct ColumnProtection {
 struct WriterState {
     exclusive: bool,
     shared: usize,
-    pair_sealed: bool,
     #[cfg(test)]
     test_draining: bool,
 }
@@ -240,7 +238,7 @@ impl Database {
             .writing
             .lock()
             .map_err(|_| io::Error::other("writer gate poisoned"))?;
-        if state.test_draining || state.pair_sealed || state.exclusive || state.shared < 2 {
+        if state.test_draining || state.exclusive || state.shared < 2 {
             return Err(io::Error::other("test drain admission unavailable"));
         }
         state.test_draining = true;
@@ -281,7 +279,7 @@ impl Database {
                 .writing
                 .lock()
                 .map_err(|_| io::Error::other("writer gate poisoned"))?;
-            if writers.pair_sealed || writers.exclusive || writers.shared < 2 {
+            if writers.exclusive || writers.shared < 2 {
                 return Err(io::Error::other("test group requires two shared writers"));
             }
             writers.shared += 1;
@@ -290,7 +288,7 @@ impl Database {
             owner,
             _commit: &commit,
             closed: Some(closed),
-            _lease: WriterLease(owner.clone(), true, false, true, None),
+            _lease: WriterLease(owner.clone(), true, false),
         };
         f(&mut group)
     }
@@ -594,9 +592,6 @@ fn service_creation_checkpoint(stage: &str) -> Result<()> {
 }
 
 impl Database {
-    pub(crate) fn is_persistent(&self) -> bool {
-        self.0.persistent
-    }
     // The maintenance worker is dedicated to this role for its entire lifetime.
     pub(crate) fn mark_maintenance_thread() {
         MAINTENANCE_THREAD.with(|value| value.set(true));
@@ -615,6 +610,7 @@ impl Database {
     pub(crate) fn enable_column_candidate(&self) {
         self.0.column_candidate.store(true, Ordering::Release);
     }
+    #[cfg(test)]
     pub(crate) fn column_safe_watermark(&self) -> Result<u64> {
         let _visible = self.0.visibility.read()?;
         let protection = self
@@ -776,7 +772,7 @@ impl Database {
         if guard.test_draining {
             return Ok(None);
         }
-        if guard.pair_sealed || guard.exclusive || guard.shared != 0 {
+        if guard.exclusive || guard.shared != 0 {
             return Ok(None);
         }
         guard.exclusive = true;
@@ -808,8 +804,7 @@ impl Database {
             let draining = guard.test_draining;
             #[cfg(not(test))]
             let draining = false;
-            if !draining && !guard.pair_sealed && !guard.exclusive && (shared || guard.shared == 0)
-            {
+            if !draining && !guard.exclusive && (shared || guard.shared == 0) {
                 if shared {
                     guard.shared += 1;
                 } else {
@@ -868,7 +863,7 @@ impl Database {
                             return true;
                         }
                     }
-                    state.pair_sealed || state.exclusive || (!shared && state.shared != 0)
+                    state.exclusive || (!shared && state.shared != 0)
                 },
             )
             .map_err(|_| io::Error::other("writer gate poisoned"))?;
@@ -887,11 +882,11 @@ impl Database {
             self.0.foreground_writes.fetch_add(1, Ordering::Relaxed);
             self.0.record_foreground_write();
         }
-        let lease = WriterLease(self.0.clone(), shared, foreground, true, None);
-        self.write_from_lease(lease, false)
+        let lease = WriterLease(self.0.clone(), shared, foreground);
+        self.write_from_lease(lease)
     }
 
-    fn write_from_lease(&self, lease: WriterLease, pair: bool) -> Result<WriteTransaction> {
+    fn write_from_lease(&self, lease: WriterLease) -> Result<WriteTransaction> {
         #[cfg(test)]
         let shared = lease.1;
         // Fail the visibility check before creating the native transaction.
@@ -900,12 +895,6 @@ impl Database {
         let test_barrier = TEST_COMMIT_BARRIER.with(|slot| slot.borrow_mut().take());
         #[cfg(test)]
         let test_group = TEST_GROUP_TX.with(Cell::get);
-        #[cfg(test)]
-        if pair && (test_group || test_barrier.is_some()) {
-            return Err(io::Error::other("pair member requires synchronous options"));
-        }
-        #[cfg(not(test))]
-        let _ = pair;
         #[cfg(test)]
         if test_group && (!shared || test_barrier.is_some()) {
             return Err(io::Error::other("test group requires a shared writer"));
@@ -967,12 +956,6 @@ impl Database {
             #[cfg(test)]
             test_closed_reads: RefCell::new(Vec::new()),
         };
-        #[cfg(test)]
-        if pair && pair_admission::FAIL_CONSTRUCTION.with(|flag| flag.replace(false)) {
-            return Err(io::Error::other(
-                "injected pair native construction failure",
-            ));
-        }
         write.refresh_statement_snapshot()?;
         Ok(write)
     }
@@ -1028,22 +1011,12 @@ impl Inner {
             .fetch_max(self.activity_millis(), Ordering::Relaxed);
     }
 }
-// The fourth field records whether this lease owns an admission count. Pair
-// members borrow the counts retained by the final field's sealed pair.
-struct WriterLease(
-    Arc<Inner>,
-    bool,
-    bool,
-    bool,
-    Option<(Arc<pair_admission::PairCore>, usize)>,
-);
+// Fields: database, shared admission, foreground write.
+struct WriterLease(Arc<Inner>, bool, bool);
 impl Drop for WriterLease {
     fn drop(&mut self) {
-        let _pair = &self.4;
         let mut state = self.0.writing.lock().unwrap_or_else(|err| err.into_inner());
-        if !self.3 {
-            // The sealed pair retains both counts until every member is gone.
-        } else if self.1 {
+        if self.1 {
             state.shared -= 1;
         } else {
             state.exclusive = false;
@@ -1104,7 +1077,6 @@ impl Drop for ReadTransaction {
     }
 }
 impl ReadTransaction {
-    #[allow(dead_code)] // Used when staged transactions are connected in the next slice.
     pub(crate) fn with_sql_writes(mut self, writes: Arc<sql_writes::SqlWrites>) -> Self {
         self.sql_writes = Some(writes);
         self
@@ -1583,20 +1555,6 @@ impl WriteTransaction {
 
     pub(crate) fn column_read_snapshot(&self) -> &ReadTransaction {
         &self.column_snapshot
-    }
-
-    /// A paired hot update admits one actual staged mutation, not the merged
-    /// result of multiple writes to the same row.
-    pub(crate) fn has_single_unspilled_column_mutation(&self) -> bool {
-        self.column_pending
-            .borrow()
-            .as_ref()
-            .is_some_and(|pending| {
-                !pending.writes.pending
-                    && pending.writes.fragments.is_empty()
-                    && pending.writes.retired_fragments.is_empty()
-                    && pending.writes.buffer.rows.len() == 1
-            })
     }
 
     pub(crate) fn stage_column_row(
@@ -2671,7 +2629,7 @@ impl WriteTransaction {
         if state.test_draining {
             return Ok(false);
         }
-        if state.pair_sealed || state.exclusive || state.shared != 1 {
+        if state.exclusive || state.shared != 1 {
             return Ok(false);
         }
         state.shared = 0;
@@ -2777,10 +2735,6 @@ impl WriteTransaction {
                 )));
             }
             closed.durable();
-            #[cfg(not(test))]
-            if crate::batch::telemetry_enabled() {
-                eprintln!("paired_wal ordinary_sync_commit=1");
-            }
             Ok(())
         })();
         if matches!(result, Err(CommitFailure::Unknown(_))) {
@@ -2790,7 +2744,7 @@ impl WriteTransaction {
             {
                 assert!(self.lease.0.visibility.read().is_err());
                 let state = self.lease.0.writing.lock().unwrap();
-                assert!(state.exclusive || state.shared > 0 || !self.lease.3);
+                assert!(state.exclusive || state.shared > 0);
                 TEST_UNKNOWN_RETAINED.with(|observed| observed.set(true));
             }
         }

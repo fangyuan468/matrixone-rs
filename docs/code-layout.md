@@ -53,12 +53,10 @@ internal/kernel/
   account_test.go               账号摘要跨语言一致性、查询与并发关闭
   tenant_test.go                内部租户会话跨 Go/C/Rust 隔离、回滚与重启
   recovery_test.go              SQL/native 子进程强杀恢复、损坏头拒绝
-  experiments*.go               可选批量 FFI/取消实验
-api/native/mors.h               正式 C ABI；experiments.h 是隔离实验接口
+api/native/mors.h               正式 C ABI
 crates/bridge/src/
   lib.rs                        版本及能力位导出
   database.rs                   具体句柄表、C 请求/结果所有权、panic 边界
-  experiments.rs                可选 FFI 组件实验
 crates/kernel/src/
   lib.rs                        模块与已验收子集能力位
   batch.rs                      类型化列批、独立 NULL 有效性、JSON 列化解码与批行引用
@@ -149,36 +147,16 @@ scripts/mo_regression_report.py  核对输入/二进制后合并领域与隔离�
 scripts/mo_regression_suite.py   分领域隔离 JVM/引擎、冻结二进制和汇总
 scripts/prepare_mo_tester.py      固定官方工具版本、严格列数补丁和 Java 回归
 scripts/test_mo_regression.py     零执行/部分执行/异常/忽略/超时不能误报通过
-scripts/autocommit_probe.py      隔离服务、可选 MO 容器及 JDBC 自动提交差分
-scripts/admin_role_probe.py      隔离服务和临时 MO 容器的初始管理员角色差分
-scripts/vector_metric_probe.py   隔离服务及可选 MO 容器的向量指标差分
-scripts/vector_ops_probe.py      向量算术/比较差分和本地 smoke
-scripts/vector_unary_probe.py    向量 abs/sqrt、类型推导差分和本地 smoke
-scripts/vector_slice_probe.py    切片差分、旧读取器拒绝与新读取器重启验收
-scripts/vector_literal_probe.py  向量文本及错误的隔离服务差分和本地 smoke
-scripts/vector_hex_probe.py      十六进制向量字面量、事务和参数的隔离服务差分
-scripts/scalar_float_probe.py    FLOAT JDBC 差分、旧读取器与双向 ABI 门禁
 scripts/vector_hex_oracle.go     固定种子生成数值边界并输出 Go 浮点参考结果
-scripts/VectorMetricProbe.java   向量数值、错误与实际 JDBC/wire 元数据探针
-scripts/VectorOpsProbe.java      逐元素/标量运算与比较 JDBC 差分样例
-scripts/VectorUnaryProbe.java    abs/sqrt、混合精度与嵌套表达式 JDBC 样例
-scripts/VectorSliceProbe.java    向量切片、列写入及重启读取 JDBC 样例
-scripts/VectorLiteralProbe.java  向量文本、列写入及预处理错误 JDBC 样例
-scripts/VectorHexProbe.java      十六进制向量文本、写入、回滚和 JDBC 参数样例
-scripts/ScalarFloatProbe.java    FLOAT 写入、计算、事务和 JDBC 字段样例
-scripts/AutocommitProbe.java     JDBC 文本、预处理、事务和跨连接可见性探针
-scripts/AdminRoleProbe.java      JDBC 账号角色、错误身份与权限边界探针
-scripts/CheckConnect.java        临时参考容器 SQL 就绪探针
+scripts/TesterCleanupCheck.java  官方测试器清理检查
 scripts/TesterMetadataCheck.java 列数不同必须返回不相等，保留元数据比较
 upstream/mo-tester-metadata.patch 官方比较器列数越界修补，不修改 case/result
 upstream/mo-tester-builtin-cleanup.patch 官方测试器复用内置库保护清单
-experiments/run.py               组件实验；service_smoke.py 为独立 CLI 验收
-experiments/mysql-auth-probe/     不进入生产构建的摘要认证握手实验
 ```
 
 `target/`、`bin/` 和临时数据库为生成物。测试只使用合成数据，不连接现有 MO。
-`make check` 与 `make experiments` 顺序运行，Go 链接同一 Rust 静态库产物。
-主模块 Go 检查覆盖 `cmd/...` 与 `internal/...`，不遍历 `target/` 中的临时探针；如主模块新增其他 Go 源码目录，须同步扩展 Makefile 中的检查范围。独立实验模块由 `make experiments` 检查。
+`make check` 运行代码清单、Python 测试、Rust 格式与 clippy、workspace 测试、构建和 Go 检查。Go 链接同一 Rust 静态库产物。
+主模块 Go 检查覆盖 `cmd/...` 与 `internal/...`，不遍历 `target/`；如主模块新增其他 Go 源码目录，须同步扩展 Makefile 中的检查范围。
 构建把 Rust archive/头文件摘要加入 cgo flags，使 Go 缓存失效；避免仅修改 Rust 后仍链接或测试旧内核，不清空用户全局缓存。
 
 ## 列式存储代码与 SQL 接线
@@ -188,7 +166,7 @@ experiments/mysql-auth-probe/     不进入生产构建的摘要认证握手实�
 | 职责 | 代码与覆盖范围 |
 |---|---|
 | 格式和键空间 | [format.rs](../crates/kernel/src/storage/column_engine/format.rs) 定义有序键、MCOL 列值、ZoneMap 与 Bloom 编码。[column_space.rs](../crates/kernel/src/rocks/column_space.rs) 在 RocksDB 默认 CF 中隔离该键空间。 |
-| 写入和封存 | [write.rs](../crates/kernel/src/storage/column_engine/write.rs) 管理有界私有片段并借用现有事务写租约。[layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) 管理热行、点查定位、排序封存和候选发布。 |
+| 写入和封存 | [column_space.rs](../crates/kernel/src/rocks/column_space.rs) 在事务写租约下暂存有界私有片段。[layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) 管理热行、点查定位、排序封存和候选发布。 |
 | 投影和扫描 | [read.rs](../crates/kernel/src/storage/column_engine/read.rs) 在同一快照下读取投影列，合并可见热行和删除版本。逐列持久统计与 SQL 谓词绑定待接线。 |
 | 提交和快照 | [mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) 管理提交水位、目录根和原子发布。候选读视图可借用 SQL 已选定的 RocksDB 快照。 |
 | 目录和门禁 | [catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) 管理稳定列 ID、布局代次、块目录和候选启用标记。[object_ids.rs](../crates/kernel/src/object_ids.rs) 在现有事务内预留持久 ID。普通 SQL Engine 最高读取格式 83。 |

@@ -50,7 +50,6 @@ pub(crate) mod protected_databases;
 pub(crate) mod publication;
 mod publication_sql;
 mod query_result;
-mod ready_ingress;
 mod relation_catalog;
 mod role_rules;
 mod role_sql;
@@ -159,7 +158,6 @@ pub struct Engine {
     admin_sessions: Mutex<BTreeMap<u64, usize>>,
     logical_locks: Arc<row_locks::Owner>,
     instance_budget: Arc<crate::rocks::sql_writes::InstanceBudget>,
-    ready_ingress: Arc<ready_ingress::Ingress>,
     write_available: Condvar,
     // Advances before a potentially publishing write permit is released.
     // Snapshot upgrades use it to conservatively detect intervening writes.
@@ -491,10 +489,6 @@ pub struct Session {
 }
 
 impl Engine {
-    /// Opt in to experimental paired WAL publication for eligible autocommit updates.
-    pub fn set_paired_wal_publication(&self, enabled: bool) {
-        self.ready_ingress.opt_in.store(enabled, Ordering::Release);
-    }
     pub fn stop(&self) {
         self.logical_locks.wake_with_flag(&self.stopped);
         let _gate = self
@@ -504,7 +498,6 @@ impl Engine {
         self.write_available.notify_all();
         drop(_gate);
         self.db.wake_sql_writers();
-        self.ready_ingress.wake();
     }
 
     /// Cancel an in-flight session and wake logical lock waiters without taking its mutex.
@@ -517,7 +510,6 @@ impl Engine {
         self.write_available.notify_all();
         drop(_gate);
         self.db.wake_sql_writers();
-        self.ready_ingress.wake();
         self.execution.wake();
     }
     pub fn open(path: &Path) -> Result<Arc<Self>> {
@@ -811,7 +803,6 @@ impl Engine {
             admin_sessions: Mutex::default(),
             logical_locks: Arc::new(row_locks::Owner::new(instance_budget.clone())),
             instance_budget,
-            ready_ingress: Arc::default(),
             write_available: Condvar::new(),
             write_epoch: AtomicU64::new(0),
             cache_epoch: AtomicU64::new(0),
@@ -1912,18 +1903,10 @@ fn commit_sql_write(
     tx: WriteTransaction,
     engine: &Engine,
     cancel: Option<&AtomicBool>,
-    mut pair: Option<(
-        &ready_ingress::Ticket,
-        &Engine,
-        Arc<Mutex<crate::rocks::pair_admission::SealedPair>>,
-    )>,
 ) -> Result<()> {
     let never_cancel = AtomicBool::new(false);
     let signal = cancel.unwrap_or(&never_cancel);
     if let Some(append) = stage_hidden_append(&tx, signal)? {
-        if let Some((ticket, _, _)) = &pair {
-            ticket.decline_pair();
-        }
         return append.publish(tx, engine, signal);
     }
     let plan = tx.plan_sql_column_rows().map_err(column_preflight_error)?;
@@ -1931,9 +1914,6 @@ fn commit_sql_write(
         // A net-empty write set must still pass row decoding before native commit.
         tx.visit_sql_column_rows(&plan, |_, _, _, _| Ok(()))
             .map_err(column_preflight_error)?;
-        if let Some((ticket, _, _)) = pair {
-            ticket.decline_pair();
-        }
         #[cfg(test)]
         if let Some(path) = std::env::var_os("MORS_TEST_COLUMN_SQL_EMPTY_BEFORE_COMMIT") {
             std::fs::write(path, b"ready").map_err(storage)?;
@@ -1953,14 +1933,6 @@ fn commit_sql_write(
             }
         };
     }
-    // A lone slot remains reversible before rendezvous. Private fragments or
-    // multiple staged rows are ordinary writes, not storage corruption.
-    if pair.is_some() && !tx.has_single_unspilled_column_mutation() {
-        if let Some((ticket, _, _)) = &pair {
-            ticket.decline_pair();
-        }
-        pair = None;
-    }
     let id = *crate::object_ids::reserve_column_ids_in(
         &tx,
         crate::object_ids::ColumnIdKind::Transaction,
@@ -1978,14 +1950,6 @@ fn commit_sql_write(
         }
         Ok(())
     })?;
-    let (tx, id) = if let Some((ticket, engine, seal)) = pair {
-        match ticket.publish(engine, tx, id, seal)? {
-            Some(pair) => pair,
-            None => return Ok(()),
-        }
-    } else {
-        (tx, id)
-    };
     let apply =
         |tx: &WriteTransaction, seq| apply_cancellable_sql_column_rows(tx, &plan, seq, cancel);
     #[cfg(test)]
@@ -2123,17 +2087,9 @@ impl Session {
                 "engine stopped; reopen and reconcile after storage failure",
             ));
         }
-        #[cfg(test)]
-        let _write_phase = crate::write_phase::statement();
         let query_id = self.begin_query_result()?;
         self.statement_deadline =
             Instant::now().checked_add(Duration::from_secs(self.lock_wait_timeout));
-        let _query_telemetry = crate::batch::QueryTelemetry::start(&query_id);
-        let cte_enabled = !prepare && crate::batch::cte_telemetry_enabled();
-        let scan_diagnostic =
-            crate::scan_diagnostic::StatementGuard::start_with_cte(&query_id, cte_enabled);
-        let join_diagnostic = crate::join::diagnostic::Statement::start(&query_id);
-        let cte_diagnostics = crate::cte_diagnostics::Statement::start(&query_id, cte_enabled);
         let mut result = crate::sql::executable_comment_sql(sql, prepare).and_then(|normalized| {
             let Some(normalized) = normalized else {
                 check_cancel(&self.cancel)?;
@@ -2218,9 +2174,6 @@ impl Session {
             self.permit.take();
             self.logical.take();
         }
-        join_diagnostic.finish(result.is_ok());
-        cte_diagnostics.finish(result.is_ok());
-        scan_diagnostic.finish(result.is_ok());
         result
     }
     fn execute_inner(
@@ -2287,15 +2240,6 @@ impl Session {
                 })?,
                 None,
             )
-        } else if !prepare && crate::batch::cte_telemetry_enabled() {
-            let (command, ctes, references) = crate::sql::compile_with_cte_diagnostics(
-                sql,
-                params,
-                prepare,
-                self.engine.execution.captures_read_ctes(),
-            )?;
-            crate::cte_diagnostics::install(references);
-            (command, ctes)
         } else if self.engine.execution.captures_read_ctes() {
             crate::sql::compile_with_ctes(sql, params, prepare)?
         } else {
@@ -2415,8 +2359,6 @@ impl Session {
             })?;
         }
         // This guard covers the entire normal SQL execution, including commit.
-        let mut ready_ticket = None;
-        let mut paired_write = None;
         let mut filtered_write = None;
         let mut statement_logical = None;
         // Snapshot writes take the global lock in write_with_policy. Under
@@ -2627,82 +2569,34 @@ impl Session {
                     self.promote_staged_exclusive()?;
                 }
                 if self.isolation == TransactionIsolation::ReadCommitted {
-                    if self.engine.ready_ingress.enabled()
-                        && self.engine.db.is_persistent()
-                        && self.autocommit
-                        && self.transaction.is_none()
-                        && let Some(ready) = row_lock_sql::ready_update(self, &command)?
+                    if self.autocommit && self.transaction.is_none() {
+                        match row_lock_sql::pin_autocommit_update(self, &mut command)? {
+                            row_lock_sql::UpdatePin::Empty => {
+                                return Ok(Reply {
+                                    affected: 0,
+                                    ..Reply::default()
+                                });
+                            }
+                            row_lock_sql::UpdatePin::Pinned => {}
+                            row_lock_sql::UpdatePin::Skip => {}
+                        }
+                    }
+                    let candidate = row_lock_sql::candidate(self, &command)?;
+                    exclusive_delete &= candidate.is_none();
+                    if self.transaction.is_none()
+                        && candidate
+                            .as_ref()
+                            .is_some_and(|value| value.filtered_rows.is_some())
                     {
-                        if crate::batch::telemetry_enabled() {
-                            eprintln!("paired_wal ready_candidate=1");
-                        }
-                        #[cfg(test)]
-                        let logical_started = crate::write_phase::enabled().then(Instant::now);
-                        ready_ticket = self.engine.ready_ingress.enter(
-                            ready.key,
-                            Some(ready.identity),
-                            sql.len(),
-                            self.cancel.clone(),
-                            &self.engine.stopped,
-                            self.statement_write_timeout(None),
-                        )?;
-                        #[cfg(test)]
-                        if let Some(started) = logical_started {
-                            crate::write_phase::add_logical(started.elapsed());
-                        }
-                    }
-                    if let Some(ticket) = &ready_ticket {
-                        paired_write = self.ready_pair_write(&command, ticket)?;
-                    }
-                    if paired_write.is_some() {
-                        statement_shared = true;
+                        filtered_write = candidate;
                     } else {
-                        if self.autocommit && self.transaction.is_none() {
-                            #[cfg(test)]
-                            let pin_started = crate::write_phase::enabled().then(Instant::now);
-                            match row_lock_sql::pin_autocommit_update(self, &mut command)? {
-                                row_lock_sql::UpdatePin::Empty => {
-                                    return Ok(Reply {
-                                        affected: 0,
-                                        ..Reply::default()
-                                    });
-                                }
-                                row_lock_sql::UpdatePin::Pinned => {
-                                    #[cfg(test)]
-                                    if let Some(started) = pin_started {
-                                        crate::write_phase::add_exec(started.elapsed());
-                                    }
-                                }
-                                row_lock_sql::UpdatePin::Skip => {}
-                            }
-                        }
-                        #[cfg(test)]
-                        let logical_started = crate::write_phase::enabled().then(Instant::now);
-                        let candidate = row_lock_sql::candidate(self, &command)?;
-                        exclusive_delete &= candidate.is_none();
-                        if self.transaction.is_none()
-                            && candidate
-                                .as_ref()
-                                .is_some_and(|value| value.filtered_rows.is_some())
-                        {
-                            filtered_write = candidate;
+                        let (logical, shared) =
+                            self.acquire_sql_lock(&command, candidate.as_ref(), true)?;
+                        statement_shared = shared;
+                        if self.transaction.is_some() {
+                            self.logical = Some(logical);
                         } else {
-                            let (logical, shared) = self.acquire_sql_lock(
-                                &command,
-                                candidate.as_ref(),
-                                true,
-                                ready_ticket.as_ref(),
-                            )?;
-                            statement_shared = shared;
-                            if self.transaction.is_some() {
-                                self.logical = Some(logical);
-                            } else {
-                                statement_logical = Some(logical);
-                            }
-                        }
-                        #[cfg(test)]
-                        if let Some(started) = logical_started {
-                            crate::write_phase::add_logical(started.elapsed());
+                            statement_logical = Some(logical);
                         }
                     }
                 }
@@ -2736,7 +2630,7 @@ impl Session {
                 if locked_reply.is_none() {
                     let candidate = row_lock_sql::candidate(self, &command)?;
                     let (logical, _) =
-                        self.acquire_sql_lock(&command, candidate.as_ref(), false, None)?;
+                        self.acquire_sql_lock(&command, candidate.as_ref(), false)?;
                     self.logical = Some(logical);
                 }
                 Ok(())
@@ -3332,27 +3226,6 @@ impl Session {
                             self.check_ctes(cte_checks, &view, context)?;
                             None
                         };
-                        #[cfg(test)]
-                        W4_P1D1_CHECKED.with(|slot| {
-                            *slot.borrow_mut() = _checked_read_ctes.as_ref().map(|checked| {
-                                let references =
-                                    checked.parsed.references.iter().map(|r| r.id).collect();
-                                let inputs = checked
-                                    .parsed
-                                    .declarations
-                                    .iter()
-                                    .map(|d| {
-                                        checked
-                                            .input(d.id)
-                                            .expect("checked declaration identity")
-                                            .0
-                                            .to_string()
-                                    })
-                                    .collect();
-                                let schemas = checked.schemas.clone();
-                                (references, inputs, schemas)
-                            });
-                        });
                         let subqueries = if prepare {
                             subquery::Execution::new(self, &view, context)
                         } else {
@@ -3920,48 +3793,22 @@ impl Session {
                     }
                 } else {
                     // Drop the native transaction before releasing the write permit on error.
-                    let is_pair_member = paired_write.is_some();
-                    #[cfg(test)]
-                    let admit_started = crate::write_phase::enabled().then(Instant::now);
-                    let (_permit, tx, pair_seal) = {
-                        let (tx, permit, seal) = if let Some(writer) = paired_write {
-                            #[cfg(test)]
-                            ready_ingress::test_pause(ready_ingress::TestPoint::AfterClaim)?;
-                            if self.engine.stopped.load(Ordering::Acquire) {
-                                return Err(storage(
-                                    "engine stopped; reopen after storage failure",
-                                ));
-                            }
-                            check_cancel(&self.cancel)?;
-                            writer.open(&self.engine.db)?
-                        } else if let Some(candidate) = filtered_write {
-                            let (tx, permit) = self.open_filtered_write(&command, &candidate)?;
-                            (tx, permit, None)
-                        } else if let Some(logical) = statement_logical {
-                            let (tx, permit) = self.engine.write_wait(
-                                &self.cancel,
-                                self.statement_write_timeout(ready_ticket.as_ref()),
-                                logical,
-                                statement_shared,
-                            )?;
-                            (tx, permit, None)
-                        } else {
-                            let (tx, permit) = self.engine.write_with_policy(
-                                self.isolation,
-                                &self.cancel,
-                                self.statement_write_timeout(None),
-                            )?;
-                            (tx, permit, None)
-                        };
-                        (permit, tx, seal)
+                    let (tx, _permit) = if let Some(candidate) = filtered_write {
+                        self.open_filtered_write(&command, &candidate)?
+                    } else if let Some(logical) = statement_logical {
+                        self.engine.write_wait(
+                            &self.cancel,
+                            self.statement_write_timeout(),
+                            logical,
+                            statement_shared,
+                        )?
+                    } else {
+                        self.engine.write_with_policy(
+                            self.isolation,
+                            &self.cancel,
+                            self.statement_write_timeout(),
+                        )?
                     };
-                    #[cfg(test)]
-                    if let Some(started) = admit_started {
-                        crate::write_phase::add_admit(
-                            started.elapsed(),
-                            statement_shared || is_pair_member,
-                        );
-                    }
                     self.invalidate_temporary()?;
                     let temporary = self
                         .temporary
@@ -4236,8 +4083,6 @@ impl Session {
                                     retired: RefCell::default(),
                                 });
                         let mut staged_restore = None;
-                        #[cfg(test)]
-                        let exec_started = crate::write_phase::enabled().then(Instant::now);
                         let replacement = if _permit.shared {
                             None
                         } else if exclusive_delete
@@ -4269,10 +4114,6 @@ impl Session {
                                 Some(&mut staged_restore),
                             )?
                         };
-                        #[cfg(test)]
-                        if let Some(started) = exec_started {
-                            crate::write_phase::add_exec(started.elapsed());
-                        }
                         drop(_column_access);
                         restored_databases = dropped;
                         #[cfg(test)]
@@ -4313,28 +4154,11 @@ impl Session {
                         if staged_restore.is_some() {
                             check_cancel(&self.cancel)?;
                         }
-                        #[cfg(test)]
-                        let commit_started = crate::write_phase::enabled().then(Instant::now);
                         let commit = if let Some(staged) = staged_restore {
                             commit_restore(tx, &self.engine, staged)
                         } else {
-                            commit_sql_write(
-                                tx,
-                                &self.engine,
-                                Some(&self.cancel),
-                                pair_seal.map(|seal| {
-                                    (
-                                        ready_ticket.as_ref().expect("paired ticket"),
-                                        self.engine.as_ref(),
-                                        seal,
-                                    )
-                                }),
-                            )
+                            commit_sql_write(tx, &self.engine, Some(&self.cancel))
                         };
-                        #[cfg(test)]
-                        if let Some(started) = commit_started {
-                            crate::write_phase::add_commit(started.elapsed());
-                        }
                         if let Err(error) = commit {
                             if error.fatal {
                                 self.engine.stop();
@@ -4347,12 +4171,6 @@ impl Session {
                             }
                         }
                         drop(admin_guard);
-                        if is_pair_member {
-                            ready_ticket
-                                .as_mut()
-                                .expect("paired write has a readiness ticket")
-                                .mark_pair_member_committed();
-                        }
                         if let Some(versions) = &mut versions {
                             if let Some(name) = &dropped_database {
                                 temporary::record_drop(versions, self.tenant, name)?;
@@ -4481,8 +4299,6 @@ impl Session {
                 ..context
             };
             for query in checks {
-                #[cfg(test)]
-                W4_P1D1_CHECKS.set(W4_P1D1_CHECKS.get() + 1);
                 derived_query::select(self, query, view, context, true)?;
             }
         }
@@ -4503,8 +4319,6 @@ impl Session {
         };
         let mut schemas = Vec::with_capacity(checks.len());
         for (check, declaration) in checks.iter().zip(&ctes.declarations) {
-            #[cfg(test)]
-            W4_P1D1_CHECKS.set(W4_P1D1_CHECKS.get() + 1);
             let (_, schema) = derived_query::select(self, check, view, context, true)?;
             let input =
                 crate::sql::cte_check_input(declaration.input.clone(), declaration.alias.clone());
@@ -4518,8 +4332,6 @@ impl Session {
                     declaration.input.clone(),
                     declaration.alias.clone(),
                 );
-                #[cfg(test)]
-                W4_P1D1_REBINDS.set(W4_P1D1_REBINDS.get() + 1);
                 let Ok((_, rebound)) = derived_query::select(self, &query, view, context, true)
                 else {
                     return Ok(None);
@@ -4691,40 +4503,11 @@ impl Session {
         Ok(())
     }
 
-    fn ready_pair_write(
-        &self,
-        command: &crate::sql::Command,
-        ticket: &ready_ingress::Ticket,
-    ) -> Result<Option<ready_ingress::PairedWrite>> {
-        #[cfg(test)]
-        ready_ingress::test_pause(ready_ingress::TestPoint::BeforeClaim)?;
-        check_cancel(&self.cancel)?;
-        if row_lock_sql::ready_update(self, command)?
-            .is_none_or(|ready| ready.key != ticket.key || Some(ready.identity) != ticket.identity)
-        {
-            ticket.decline_pair();
-            return Ok(None);
-        }
-        let Some(writer) = ticket.take_pair(&self.engine)? else {
-            return Ok(None);
-        };
-        // The permit owns the logical row lock now. Its binding must still
-        // describe that row before this Session creates a native transaction.
-        if row_lock_sql::ready_update(self, command)?
-            .is_none_or(|ready| ready.key != ticket.key || Some(ready.identity) != ticket.identity)
-        {
-            ticket.decline_pair();
-            return Ok(None);
-        }
-        Ok(Some(writer))
-    }
-
-    fn statement_write_timeout(&self, ticket: Option<&ready_ingress::Ticket>) -> Duration {
-        let remaining = self.statement_deadline.map_or_else(
+    fn statement_write_timeout(&self) -> Duration {
+        self.statement_deadline.map_or_else(
             || Duration::from_secs(self.lock_wait_timeout),
             |deadline| deadline.saturating_duration_since(Instant::now()),
-        );
-        ticket.map_or(remaining, |ticket| remaining.min(ticket.remaining()))
+        )
     }
 
     fn supports_staged_dml(&self, command: &crate::sql::Command) -> Result<bool> {
@@ -4844,16 +4627,14 @@ impl Session {
         if !matches!(self.transaction, Some(Transaction::Staged(_))) {
             self.statement_logical_checkpoint.get_or_insert(checkpoint);
         }
-        let logical = self.acquire_logical_lock(
-            row_locks::Lock::Exclusive,
-            self.statement_write_timeout(None),
-        )?;
+        let logical =
+            self.acquire_logical_lock(row_locks::Lock::Exclusive, self.statement_write_timeout())?;
         let result = (|| {
             self.refresh_read_committed_snapshot()?;
             let (permit, tx) = {
                 let (tx, permit) = self.engine.write_wait(
                     &self.cancel,
-                    self.statement_write_timeout(None),
+                    self.statement_write_timeout(),
                     logical.clone(),
                     false,
                 )?;
@@ -4880,10 +4661,9 @@ impl Session {
         command: &crate::sql::Command,
         candidate: Option<&row_lock_sql::Candidate>,
         for_write: bool,
-        ticket: Option<&ready_ingress::Ticket>,
     ) -> Result<(Arc<row_locks::Transaction>, bool)> {
         self.staged_statement_checkpoint()?;
-        let timeout = self.statement_write_timeout(ticket);
+        let timeout = self.statement_write_timeout();
         let shared = candidate.is_some_and(|value| value.shared_write);
         let upgrade =
             for_write && !shared && self.permit.as_ref().is_some_and(|permit| permit.shared);
@@ -4933,7 +4713,7 @@ impl Session {
                     &candidate.index_locks,
                     &self.cancel,
                     Some(&self.engine.stopped),
-                    self.statement_write_timeout(ticket),
+                    self.statement_write_timeout(),
                     self.permit.is_some()
                         || matches!(self.transaction, Some(Transaction::Write(_))),
                 )?;
@@ -4968,7 +4748,7 @@ impl Session {
         let mut keys = initial.filtered_rows.clone();
         loop {
             let logical = self.logical_lock_owner()?;
-            let timeout = self.statement_write_timeout(None);
+            let timeout = self.statement_write_timeout();
             if let Some(keys) = &keys {
                 logical.acquire_many(
                     keys,
@@ -4989,7 +4769,7 @@ impl Session {
             let (mut permit, tx) = {
                 let (tx, permit) = self.engine.write_wait(
                     &self.cancel,
-                    self.statement_write_timeout(None),
+                    self.statement_write_timeout(),
                     logical,
                     false,
                 )?;
@@ -5015,7 +4795,7 @@ impl Session {
             // Drop the transaction and its permit before waiting for new keys.
             drop(tx);
             drop(permit);
-            if self.statement_write_timeout(None).is_zero() {
+            if self.statement_write_timeout().is_zero() {
                 return Err(Error::new(
                     1205,
                     "HY000",
@@ -5038,7 +4818,7 @@ impl Session {
             loop {
                 check_cancel(&self.cancel)?;
                 check_cancel(&self.engine.stopped)?;
-                let timeout = self.statement_write_timeout(None);
+                let timeout = self.statement_write_timeout();
                 let nowait = self.permit.is_some();
                 if let Some(rows) = &next {
                     logical.acquire_many(
@@ -5072,7 +4852,7 @@ impl Session {
                     return Ok(());
                 }
                 logical.rollback_to(checkpoint);
-                if self.statement_write_timeout(None).is_zero() {
+                if self.statement_write_timeout().is_zero() {
                     return Err(Error::new(
                         1205,
                         "HY000",
@@ -5150,11 +4930,10 @@ impl Session {
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
             Some(Transaction::Staged(_)) | Some(Transaction::Write(_)) | None => return Ok(()),
         };
-        #[allow(unused_mut)]
         let (tx, mut permit) = self.engine.write_with_policy(
             self.isolation,
             &self.cancel,
-            self.statement_write_timeout(None),
+            self.statement_write_timeout(),
         )?;
         {
             // This native transaction is discarded without issuing writes.
@@ -5207,7 +4986,7 @@ impl Session {
             let (tx, permit) = if let Some(logical) = &self.logical {
                 self.engine.write_wait(
                     &self.cancel,
-                    self.statement_write_timeout(None),
+                    self.statement_write_timeout(),
                     Arc::clone(logical),
                     shared,
                 )?
@@ -5215,7 +4994,7 @@ impl Session {
                 self.engine.write_with_policy(
                     self.isolation,
                     &self.cancel,
-                    self.statement_write_timeout(None),
+                    self.statement_write_timeout(),
                 )?
             };
             (Some(permit), tx)
@@ -5332,7 +5111,7 @@ impl Session {
             let (permit, tx) = {
                 let (tx, permit) = self.engine.write_wait(
                     &self.cancel,
-                    self.statement_write_timeout(None),
+                    self.statement_write_timeout(),
                     logical,
                     false,
                 )?;
@@ -5345,7 +5124,7 @@ impl Session {
                 })?;
             }
             self.transaction.take();
-            let result = commit_sql_write(tx, &self.engine, None, None);
+            let result = commit_sql_write(tx, &self.engine, None);
             if result.as_ref().is_err_and(|error| error.fatal) {
                 self.engine.stop();
             }
@@ -5385,7 +5164,7 @@ impl Session {
                                 || stop_on_unknown(&self.engine),
                             )?;
                         } else {
-                            commit_sql_write(*tx, &self.engine, None, None)?;
+                            commit_sql_write(*tx, &self.engine, None)?;
                         }
                         if let Some(versions) = &mut versions {
                             for (tenant, name) in &self.dropped_databases {
@@ -5445,20 +5224,6 @@ impl Drop for Session {
 }
 
 #[cfg(test)]
-type W4P1d1Checked = (
-    Vec<crate::sql::CteId>,
-    Vec<String>,
-    Vec<crate::types::Schema>,
-);
-
-#[cfg(test)]
-thread_local! {
-    static W4_P1D1_CHECKED: std::cell::RefCell<Option<W4P1d1Checked>> = const { std::cell::RefCell::new(None) };
-    static W4_P1D1_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static W4_P1D1_REBINDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
 std::thread_local! {
     static FAIL_FIRST_WRITE_CHECKPOINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -5486,8 +5251,6 @@ mod data_branch_tests;
 mod namespace_tests;
 #[cfg(test)]
 mod service_initialization_tests;
-#[cfg(test)]
-mod w4_p1d1_tests;
 #[cfg(test)]
 mod write_checkpoint_failure_tests;
 

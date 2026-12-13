@@ -111,69 +111,6 @@ pub(crate) struct ScanMetrics {
     pub(crate) cold_blocks_pruned: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TypedScanDiagnostic {
-    pub(crate) cold_blocks: u64,
-    pub(crate) pruned_blocks: u64,
-    pub(crate) invisible_blocks: u64,
-    pub(crate) repeated_payload_bytes: u64,
-    pub(crate) predicate_bytes: u64,
-    pub(crate) projection_bytes: u64,
-    pub(crate) visibility_bytes: u64,
-    pub(crate) hot_bytes: u64,
-    pub(crate) object_bytes: u64,
-    pub(crate) inline_bytes: u64,
-    pub(crate) location_bytes: u64,
-    pub(crate) decoded_cache_requests: u64,
-    pub(crate) decoded_cache_value_bytes: u64,
-    pub(crate) logical_projection_bytes: u64,
-    pub(crate) decode_cpu_ns: Option<u64>,
-}
-
-impl Default for TypedScanDiagnostic {
-    fn default() -> Self {
-        Self {
-            cold_blocks: 0,
-            pruned_blocks: 0,
-            invisible_blocks: 0,
-            repeated_payload_bytes: 0,
-            predicate_bytes: 0,
-            projection_bytes: 0,
-            visibility_bytes: 0,
-            hot_bytes: 0,
-            object_bytes: 0,
-            inline_bytes: 0,
-            location_bytes: 0,
-            decoded_cache_requests: 0,
-            decoded_cache_value_bytes: 0,
-            logical_projection_bytes: 0,
-            decode_cpu_ns: Some(0),
-        }
-    }
-}
-
-struct TypedDecodeTimer<'a> {
-    start: Option<u64>,
-    metrics: &'a std::sync::Mutex<TypedScanDiagnostic>,
-}
-
-impl Drop for TypedDecodeTimer<'_> {
-    fn drop(&mut self) {
-        let elapsed = self
-            .start
-            .zip(crate::scan_diagnostic::thread_cpu_ns())
-            .map(|(start, end)| end.saturating_sub(start));
-        let mut metrics = self
-            .metrics
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        metrics.decode_cpu_ns = metrics
-            .decode_cpu_ns
-            .zip(elapsed)
-            .map(|(total, elapsed)| total.saturating_add(elapsed));
-    }
-}
-
 struct ScanMetricsState {
     metrics: ScanMetrics,
     seen_columns: Vec<(u64, u32)>,
@@ -278,6 +215,7 @@ impl Morsel<'_> {
         matches!(self.kind, MorselKind::Hot { .. })
     }
 
+    #[cfg(test)]
     pub(crate) fn cold_block_id(&self) -> Option<u64> {
         match &self.kind {
             MorselKind::Cold { block, .. } => Some(block.meta.block_id),
@@ -297,7 +235,9 @@ impl Morsel<'_> {
 pub(crate) struct DecodedChunk {
     morsel_id: u64,
     chunk: crate::batch::DataChunk,
+    #[cfg_attr(not(test), allow(dead_code))]
     read_bytes: ReadBytes,
+    #[cfg_attr(not(test), allow(dead_code))]
     is_hot: bool,
 }
 
@@ -319,10 +259,12 @@ impl DecodedChunk {
         &mut self.chunk
     }
 
+    #[cfg(test)]
     pub(crate) fn read_bytes(&self) -> ReadBytes {
         self.read_bytes
     }
 
+    #[cfg(test)]
     pub(crate) fn is_hot(&self) -> bool {
         self.is_hot
     }
@@ -352,13 +294,10 @@ pub(crate) struct ScanSource<'a> {
     prune_predicates: Vec<PrunePredicate>,
     budget: crate::batch::lease::Budget,
     metrics: std::sync::Mutex<ScanMetricsState>,
-    diagnostic: Option<std::sync::Mutex<TypedScanDiagnostic>>,
 }
 
 struct ChargedInput {
     bytes: Vec<u8>,
-    object: bool,
-    location_bytes: usize,
     _ticket: crate::batch::lease::Reservation,
 }
 
@@ -394,7 +333,6 @@ fn read_column_budgeted(
     reference: &super::column_catalog::ColumnRef,
     budget: &crate::batch::lease::Budget,
     io: Option<&ScanIo<'_>>,
-    diagnostic: bool,
 ) -> Result<ChargedInput> {
     let bytes = usize::try_from(reference.bytes)
         .map_err(|_| crate::types::Error::resource("column payload size overflow"))?;
@@ -408,7 +346,6 @@ fn read_column_budgeted(
         .checked_add(2048 + super::column_objects::MAX_READ_DIRECTORY_BYTES)
         .ok_or_else(|| crate::types::Error::resource("column read budget overflow"))?;
     let _location_ticket = budget.reserve(temporary)?;
-    let observed = std::cell::Cell::new((false, 0));
     let payload = super::column_catalog::read_column_with_io_observed(
         snapshot,
         tenant,
@@ -417,14 +354,10 @@ fn read_column_budgeted(
         reference,
         usize::MAX,
         io,
-        Some(&observed),
-        diagnostic,
     )
     .map_err(scan_read_error)?;
     Ok(ChargedInput {
         bytes: payload,
-        object: observed.get().0,
-        location_bytes: observed.get().1,
         _ticket: ticket,
     })
 }
@@ -505,28 +438,7 @@ impl<'a> ScanSource<'a> {
                 seen_columns: Vec::new(),
                 seen_ticket: budget.reserve(0)?,
             }),
-            diagnostic: crate::scan_diagnostic::current()
-                .map(|_| std::sync::Mutex::new(TypedScanDiagnostic::default())),
         })
-    }
-
-    fn diagnostic_update(&self, update: impl FnOnce(&mut TypedScanDiagnostic)) {
-        if let Some(diagnostic) = &self.diagnostic {
-            update(&mut diagnostic.lock().unwrap_or_else(|error| error.into_inner()));
-        }
-    }
-
-    fn decode_timer(&self) -> Option<TypedDecodeTimer<'_>> {
-        self.diagnostic.as_ref().map(|metrics| TypedDecodeTimer {
-            start: crate::scan_diagnostic::thread_cpu_ns(),
-            metrics,
-        })
-    }
-
-    pub(crate) fn diagnostic_metrics(&self) -> Option<TypedScanDiagnostic> {
-        self.diagnostic
-            .as_ref()
-            .map(|state| *state.lock().unwrap_or_else(|error| error.into_inner()))
     }
 
     #[cfg(test)]
@@ -569,9 +481,6 @@ impl<'a> ScanSource<'a> {
     }
 
     pub(crate) fn record_pruned_block(&self) {
-        self.diagnostic_update(|counters| {
-            counters.pruned_blocks = counters.pruned_blocks.saturating_add(1);
-        });
         let mut metrics = self.metrics.lock().unwrap();
         metrics.metrics.cold_blocks_pruned = metrics.metrics.cold_blocks_pruned.saturating_add(1);
     }
@@ -602,7 +511,6 @@ impl<'a> ScanSource<'a> {
                 seen_columns: Vec::new(),
                 seen_ticket: budget.reserve(0)?,
             }),
-            diagnostic: None,
         })
     }
 
@@ -625,9 +533,6 @@ impl<'a> ScanSource<'a> {
             ..
         } = self;
         let (tenant, table) = (*tenant, *table);
-        self.diagnostic_update(|counters| {
-            counters.cold_blocks = counters.cold_blocks.saturating_add(1)
-        });
         let scratch_bytes = (block.rows as usize)
             .checked_mul(std::mem::size_of::<BaseVersion>() + std::mem::size_of::<u32>())
             .ok_or_else(|| crate::types::Error::resource("morsel scratch overflow"))?;
@@ -651,38 +556,13 @@ impl<'a> ScanSource<'a> {
                 reference,
                 budget,
                 io,
-                self.diagnostic.is_some(),
             )?;
-            self.diagnostic_update(|counters| {
-                let origin = if input.object {
-                    &mut counters.object_bytes
-                } else {
-                    &mut counters.inline_bytes
-                };
-                *origin = origin.saturating_add(input.bytes.len() as u64);
-                counters.location_bytes = counters
-                    .location_bytes
-                    .saturating_add(input.location_bytes as u64);
-            });
-            self.diagnostic_update(|counters| {
-                counters.visibility_bytes = counters
-                    .visibility_bytes
-                    .saturating_add(input.bytes.len() as u64)
-            });
-            let repeated = self.metrics.lock().unwrap().record_column(
+            self.metrics.lock().unwrap().record_column(
                 block.block_id,
                 col_id,
                 input.bytes.len(),
             )?;
-            if repeated {
-                self.diagnostic_update(|c| {
-                    c.repeated_payload_bytes = c
-                        .repeated_payload_bytes
-                        .saturating_add(input.bytes.len() as u64)
-                });
-            }
             let (col, ticket) = {
-                let _decode_timer = self.decode_timer();
                 format::decode_fixed_span(
                     &Kind::Uint64,
                     block.schema_version,
@@ -741,7 +621,6 @@ impl<'a> ScanSource<'a> {
         drop((coverage, coverage_ticket));
         drop(base);
         if visible.is_empty() {
-            self.diagnostic_update(|c| c.invisible_blocks = c.invisible_blocks.saturating_add(1));
             return Ok(true);
         }
         let cache_bytes = self
@@ -793,45 +672,33 @@ impl<'a> ScanSource<'a> {
         } = self;
         let (tenant, table) = (*tenant, *table);
         use super::column_layout as layout;
-        layout::visit_hot_rows_with_io(
-            view,
-            tenant,
-            table,
-            budget,
-            cancel,
-            io,
-            self.diagnostic.is_some(),
-            |row, bytes| {
-                self.diagnostic_update(|counters| {
-                    counters.hot_bytes = counters.hot_bytes.saturating_add(bytes as u64)
-                });
-                let decoded = row.iter().try_fold(0usize, |sum, cell| {
-                    sum.checked_add(cell_decoded_bytes(cell)?)
-                        .ok_or_else(|| crate::types::Error::resource("hot metric overflow"))
-                })?;
-                {
-                    let mut metrics = self.metrics.lock().unwrap();
-                    metrics.metrics.compressed_bytes = metrics
-                        .metrics
-                        .compressed_bytes
-                        .saturating_add(bytes as u64);
-                    metrics.metrics.decoded_bytes =
-                        metrics.metrics.decoded_bytes.saturating_add(decoded as u64);
-                }
-                self.deliver(
-                    MorselKind::Hot {
-                        rows: std::slice::from_ref(row),
-                    },
-                    1,
-                    ReadBytes {
-                        compressed: bytes as u64,
-                        decoded: decoded as u64,
-                    },
-                    cancel,
-                    &mut |morsel| visit(morsel, io),
-                )
-            },
-        )
+        layout::visit_hot_rows_with_io(view, tenant, table, budget, cancel, io, |row, bytes| {
+            let decoded = row.iter().try_fold(0usize, |sum, cell| {
+                sum.checked_add(cell_decoded_bytes(cell)?)
+                    .ok_or_else(|| crate::types::Error::resource("hot metric overflow"))
+            })?;
+            {
+                let mut metrics = self.metrics.lock().unwrap();
+                metrics.metrics.compressed_bytes = metrics
+                    .metrics
+                    .compressed_bytes
+                    .saturating_add(bytes as u64);
+                metrics.metrics.decoded_bytes =
+                    metrics.metrics.decoded_bytes.saturating_add(decoded as u64);
+            }
+            self.deliver(
+                MorselKind::Hot {
+                    rows: std::slice::from_ref(row),
+                },
+                1,
+                ReadBytes {
+                    compressed: bytes as u64,
+                    decoded: decoded as u64,
+                },
+                cancel,
+                &mut |morsel| visit(morsel, io),
+            )
+        })
     }
 
     fn deliver(
@@ -867,7 +734,7 @@ impl<'a> ScanSource<'a> {
         &self,
         block: &super::column_catalog::BlockMeta,
         col_idx: usize,
-        early: bool,
+        _early: bool,
         cancel: &AtomicBool,
         io: Option<&ScanIo<'_>>,
     ) -> Result<CachedColumn> {
@@ -889,40 +756,13 @@ impl<'a> ScanSource<'a> {
             reference,
             &self.budget,
             io,
-            self.diagnostic.is_some(),
         )?;
-        self.diagnostic_update(|counters| {
-            let origin = if input.object {
-                &mut counters.object_bytes
-            } else {
-                &mut counters.inline_bytes
-            };
-            *origin = origin.saturating_add(input.bytes.len() as u64);
-            counters.location_bytes = counters
-                .location_bytes
-                .saturating_add(input.location_bytes as u64);
-        });
-        self.diagnostic_update(|counters| {
-            let value = if early {
-                &mut counters.predicate_bytes
-            } else {
-                &mut counters.projection_bytes
-            };
-            *value = value.saturating_add(input.bytes.len() as u64);
-        });
-        {
-            let mut metrics = self.metrics.lock().unwrap();
-            if metrics.record_column(block.block_id, col_id, input.bytes.len())? {
-                self.diagnostic_update(|c| {
-                    c.repeated_payload_bytes = c
-                        .repeated_payload_bytes
-                        .saturating_add(input.bytes.len() as u64)
-                });
-            }
-        }
+        self.metrics
+            .lock()
+            .unwrap()
+            .record_column(block.block_id, col_id, input.bytes.len())?;
         if is_fixed_span_kind(&field.kind) {
             let (values_value, ticket_value) = {
-                let _decode_timer = self.decode_timer();
                 format::decode_fixed_span(
                     &field.kind,
                     block.schema_version,
@@ -976,7 +816,6 @@ impl<'a> ScanSource<'a> {
         let ticket = self.budget.reserve(decoded_bound)?;
         check_cancel(cancel)?;
         let values = {
-            let _decode_timer = self.decode_timer();
             if field.kind.is_text() {
                 ColdValues::Text(format::decode_text_column_bounded(
                     &field.kind,
@@ -1155,7 +994,6 @@ impl<'a> ScanSource<'a> {
                     }
                     check_cancel(cancel)?;
                     let cached = &mut state.columns[col_idx];
-                    let reused = cached.is_some() && self.diagnostic.is_some();
                     if cached.is_none() {
                         *cached = Some(self.read_projection_column(
                             &block.meta,
@@ -1164,14 +1002,8 @@ impl<'a> ScanSource<'a> {
                             cancel,
                             io,
                         )?);
-                    } else {
-                        self.diagnostic_update(|counters| {
-                            counters.decoded_cache_requests =
-                                counters.decoded_cache_requests.saturating_add(1)
-                        });
                     }
                     let values = &cached.as_ref().unwrap().values;
-                    let trace_diag = self.diagnostic.is_some();
                     match values {
                         ColdValues::Fixed(col) => {
                             let mut date_bytes = 0usize;
@@ -1197,35 +1029,6 @@ impl<'a> ScanSource<'a> {
                                     continue;
                                 }
                                 let value = col.value(offset as usize)?;
-                                if trace_diag && sel.is_some() {
-                                    self.diagnostic_update(|c| {
-                                        c.logical_projection_bytes =
-                                            c.logical_projection_bytes.saturating_add(
-                                                crate::scan_diagnostic::logical_value_bytes(value),
-                                            )
-                                    });
-                                }
-                                if reused {
-                                    use crate::batch::BatchValue;
-                                    let bytes = match value {
-                                        BatchValue::Null => 0,
-                                        BatchValue::Date(text) => text.len(),
-                                        BatchValue::DateDays(_) => 4,
-                                        BatchValue::Decimal(_)
-                                            if matches!(
-                                                col,
-                                                crate::batch::CompactFixedColumn::Decimal128(..)
-                                            ) =>
-                                        {
-                                            16
-                                        }
-                                        _ => 8,
-                                    };
-                                    self.diagnostic_update(|c| {
-                                        c.decoded_cache_value_bytes =
-                                            c.decoded_cache_value_bytes.saturating_add(bytes as u64)
-                                    });
-                                }
                                 batch.push_projected_fixed(col_idx, value)?;
                             }
                         }
@@ -1249,20 +1052,6 @@ impl<'a> ScanSource<'a> {
                                     continue;
                                 }
                                 let value = col.get(offset as usize)?;
-                                if trace_diag && sel.is_some() {
-                                    self.diagnostic_update(|c| {
-                                        c.logical_projection_bytes = c
-                                            .logical_projection_bytes
-                                            .saturating_add(value.map_or(0, str::len) as u64)
-                                    });
-                                }
-                                if reused {
-                                    self.diagnostic_update(|c| {
-                                        c.decoded_cache_value_bytes = c
-                                            .decoded_cache_value_bytes
-                                            .saturating_add(value.map_or(0, str::len) as u64)
-                                    });
-                                }
                                 batch.push_projected_text(col_idx, value)?;
                             }
                         }
@@ -1289,43 +1078,6 @@ impl<'a> ScanSource<'a> {
                                 let cell = col
                                     .get(offset as usize)
                                     .ok_or_else(|| corrupt("column offset out of bounds"))?;
-                                if trace_diag && sel.is_some() {
-                                    self.diagnostic_update(|c| {
-                                        c.logical_projection_bytes =
-                                            c.logical_projection_bytes.saturating_add(
-                                                crate::scan_diagnostic::logical_value_bytes(
-                                                    crate::batch::BatchValue::from_cell(cell),
-                                                ),
-                                            )
-                                    });
-                                }
-                                if reused {
-                                    use crate::types::Cell;
-                                    let bytes = match cell {
-                                        Cell::Int(_)
-                                        | Cell::UInt(_)
-                                        | Cell::Float(_)
-                                        | Cell::Time(_) => 8,
-                                        Cell::Decimal(v)
-                                        | Cell::Date(v)
-                                        | Cell::DateTime(v)
-                                        | Cell::Timestamp(v)
-                                        | Cell::Json(v)
-                                        | Cell::Text(v) => v.len(),
-                                        Cell::Binary(v) => v.len(),
-                                        Cell::Vector(v) => {
-                                            v.len().saturating_mul(std::mem::size_of::<f32>())
-                                        }
-                                        Cell::Vector64(v) => {
-                                            v.len().saturating_mul(std::mem::size_of::<f64>())
-                                        }
-                                        _ => 0,
-                                    };
-                                    self.diagnostic_update(|c| {
-                                        c.decoded_cache_value_bytes =
-                                            c.decoded_cache_value_bytes.saturating_add(bytes as u64)
-                                    });
-                                }
                                 batch.push_projected_value(col_idx, cell)?;
                             }
                         }
@@ -1348,16 +1100,6 @@ impl<'a> ScanSource<'a> {
                                 continue;
                             }
                             let size = cell_payload(&row[col_idx])?;
-                            if sel.is_some() {
-                                self.diagnostic_update(|c| {
-                                    c.logical_projection_bytes =
-                                        c.logical_projection_bytes.saturating_add(
-                                            crate::scan_diagnostic::logical_value_bytes(
-                                                crate::batch::BatchValue::from_cell(&row[col_idx]),
-                                            ),
-                                        )
-                                });
-                            }
                             reserve_payload(size)?;
                             batch.push_projected_value(col_idx, &row[col_idx])?;
                         }
@@ -1574,7 +1316,6 @@ impl PrunePredicate {
         compatible && super::column_format::sort_key_field(kind, value).is_ok()
     }
     /// Use only a unique entry for the exact column and snapshot schema.
-    #[allow(dead_code)]
     pub(crate) fn may_match_block(
         &self,
         block: &super::column_catalog::BlockMeta,
@@ -1607,7 +1348,6 @@ impl PrunePredicate {
     /// no column identity and must not be passed here without such a contract.
     /// Missing, invalid, wrong-row-count or unsupported statistics retain the block.
     /// Column identity and kind cannot be inferred from the encoded bytes.
-    #[allow(dead_code)]
     pub(crate) fn may_match(&self, rows: u32, encoded_stats: Option<&[u8]>) -> bool {
         use super::column_format as format;
         let Some(stats) = encoded_stats.and_then(|s| format::decode_stats(s, rows).ok()) else {
@@ -1832,18 +1572,6 @@ impl ScanColumn {
         }
     }
 
-    fn decoded_value_bytes(&self) -> Option<u64> {
-        match self {
-            Self::Fixed(values) => Some(values.decoded_value_bytes() as u64),
-            Self::Text(values) => (0..values.len()).try_fold(0u64, |sum, index| {
-                Some(sum.saturating_add(values.get(index).ok()?.map_or(0, str::len) as u64))
-            }),
-            Self::Cells(values) => values.iter().try_fold(0u64, |sum, value| {
-                Some(sum.saturating_add(cell_decoded_bytes(value).ok()? as u64))
-            }),
-        }
-    }
-
     fn cell(&self, offset: usize) -> Result<crate::types::Cell> {
         Ok(match self {
             Self::Cells(values) => values[offset].clone(),
@@ -1899,14 +1627,6 @@ impl ScanColumn {
             Self::Cells(values) => {
                 let value = &values[offset];
                 batch.push_projected_value(column, value)?;
-                if let Some(total) = logical {
-                    add_scan_count(
-                        total,
-                        crate::scan_diagnostic::logical_value_bytes(
-                            crate::batch::BatchValue::from_cell(value),
-                        ),
-                    );
-                }
             }
             Self::Text(values) => {
                 let value = values.get(offset)?;
@@ -1918,9 +1638,6 @@ impl ScanColumn {
             Self::Fixed(values) => {
                 let value = values.value(offset)?;
                 batch.push_projected_fixed(column, value)?;
-                if let Some(total) = logical {
-                    add_scan_count(total, crate::scan_diagnostic::logical_value_bytes(value));
-                }
             }
         }
         Ok(())
@@ -1953,7 +1670,7 @@ pub(crate) struct ScanRequest<'a> {
 /// coverage/deltas for this snapshot, including those whose old block is pruned.
 /// Versions moved into this layout must be removed from the delta input by the
 /// location owner; equal-version relocation is not a replacement.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn scan(
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -1994,125 +1711,12 @@ pub(crate) fn scan_rows(
     request: ScanRowsRequest<'_>,
     may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
-    mut emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
 ) -> Result<ReadTrace> {
-    let diagnostic = crate::scan_diagnostic::current();
-    if let Some(diagnostic) = &diagnostic {
-        diagnostic.begin_route(4);
-    }
-    let scan = diagnostic.as_ref().map(|state| state.next_scan());
-    let mut cte_scan = crate::cte_diagnostics::PhysicalScan::start(
-        "legacy",
-        "cold_batches",
-        scan,
-        Some(crate::cte_diagnostics::ScanBinding {
-            tenant,
-            table,
-            read_seq: view.read_seq,
-            catalog_root: view.catalog_root,
-            snapshot: std::ptr::from_ref(view.snapshot()) as usize,
-        }),
-    );
-    let counters = LegacyScanCounters {
-        decode_cpu_ns: std::cell::Cell::new(Some(0)),
-        decoded_bytes: std::cell::Cell::new(Some(0)),
-        ..LegacyScanCounters::default()
-    };
-    let objects = crate::scan_diagnostic::ObjectReadGuard::start(diagnostic.is_some());
-    let started = diagnostic
-        .as_ref()
-        .and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
-    let downstream_cpu = std::cell::Cell::new(Some(0u64));
-    let result = scan_rows_impl(
-        view,
-        tenant,
-        table,
-        request,
-        may_match,
-        predicate,
-        |batch, identities| {
-            if let Some(scan) = &mut cte_scan {
-                scan.rows(identities.len());
-            }
-            let start = diagnostic
-                .as_ref()
-                .and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
-            let result = emit(batch, identities);
-            if matches!(result, Ok(false))
-                && let Some(scan) = &mut cte_scan
-            {
-                scan.stopped();
-            }
-            if diagnostic.is_some() {
-                downstream_cpu.set(
-                    start
-                        .zip(crate::scan_diagnostic::thread_cpu_ns())
-                        .zip(downstream_cpu.get())
-                        .map(|((start, end), total)| {
-                            total.saturating_add(end.saturating_sub(start))
-                        }),
-                );
-            }
-            result
-        },
+    scan_rows_impl(
+        view, tenant, table, request, may_match, predicate, emit, None, None, None, None, None,
         None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        diagnostic.as_ref().map(|_| &counters),
-    );
-    if let Some(scan) = &mut cte_scan {
-        scan.finish(&result);
-    }
-    if let Some(diagnostic) = diagnostic {
-        diagnostic.finish_route(0, 0, result.is_ok());
-        let cpu = started
-            .zip(crate::scan_diagnostic::thread_cpu_ns())
-            .zip(downstream_cpu.get())
-            .map(|((start, end), downstream)| end.saturating_sub(start).saturating_sub(downstream));
-        diagnostic.emit_with(|buffer| {
-            let cpu = cpu.map_or_else(|| "NA".to_owned(), |value| value.to_string());
-            let decode = counters
-                .decode_cpu_ns
-                .get()
-                .map_or_else(|| "NA".to_owned(), |value| value.to_string());
-            let decoded = counters
-                .decoded_bytes
-                .get()
-                .map_or_else(|| "NA".to_owned(), |value| value.to_string());
-            let objects = objects.snapshot();
-            let status = if result.is_ok() { "ok" } else { "error" };
-            buffer.write_fmt(format_args!(
-                "mors_scan query_id={} scan={} route=sequential role=cold status={} scan_cpu_ns={} cycles=NA decode_cpu_ns={} decoded_bytes={} blocks={} pruned={} visible_rows={} selected_rows={} logical_projection_bytes={} predicate_bytes={} projection_bytes={} visibility_bytes={} location_bytes={} object_bytes={} inline_bytes={} object_side_bytes={} object_payload_read_bytes={} inline_payload_read_bytes={} object_handle_hits={} object_handle_misses={} directory_delivery_bytes={}",
-                diagnostic.query_id,
-                scan.unwrap(),
-                status,
-                cpu,
-                decode,
-                decoded,
-                counters.blocks_seen.get(),
-                counters.blocks_pruned.get(),
-                counters.visible_rows.get(),
-                counters.selected_rows.get(),
-                counters.logical_projection_bytes.get(),
-                counters.predicate_bytes.get(),
-                counters.projection_bytes.get(),
-                counters.visibility_bytes.get(),
-                counters.location_bytes.get(),
-                counters.object_bytes.get(),
-                counters.inline_bytes.get(),
-                objects.side_bytes,
-                objects.payload_bytes,
-                objects.inline_payload_bytes,
-                objects.handle_hits,
-                objects.handle_misses,
-                objects.directory_delivery_bytes
-            ))
-        });
-    }
-    result
+    )
 }
 
 /// Like `scan_rows`, but split output before exceeding the byte target and
@@ -2130,9 +1734,6 @@ pub(crate) fn scan_rows_bounded(
     batch_bytes: usize,
     wide: &mut WideRowVisitor<'_>,
 ) -> Result<ReadTrace> {
-    if let Some(diagnostic) = crate::scan_diagnostic::current() {
-        diagnostic.begin_route(4);
-    }
     if !request.private.is_empty() || !request.scan.inputs.deltas.is_empty() {
         return Err(corrupt(
             "bounded column probe requires coverage-only inputs",
@@ -2152,13 +1753,11 @@ pub(crate) fn scan_rows_bounded(
         None,
         None,
         Some((batch_bytes, wide)),
-        None,
     )
 }
 
 /// Scan one named root using its committed directory and frozen private rows.
 #[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // SQL binding is implemented in the next slice.
 pub(crate) fn scan_rows_bounded_at(
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -2191,7 +1790,6 @@ pub(crate) fn scan_rows_bounded_at(
 /// Read a root created by the same SQL writer. Only the freeze records and a
 /// newly created table's empty catalog come from the writer's private state.
 #[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // SQL binding is implemented in the next slice.
 pub(crate) fn scan_staged_named_rows_bounded(
     writer: &crate::kv::WriteTransaction,
     tenant: u64,
@@ -2388,47 +1986,7 @@ fn scan_named_rows_bounded(
         None,
         Some(read_seq),
         Some((batch_bytes, wide)),
-        None,
     )
-}
-
-#[derive(Default)]
-struct LegacyScanCounters {
-    blocks_seen: std::cell::Cell<u64>,
-    blocks_pruned: std::cell::Cell<u64>,
-    visible_rows: std::cell::Cell<u64>,
-    selected_rows: std::cell::Cell<u64>,
-    delivered_batches: std::cell::Cell<u64>,
-    logical_projection_bytes: std::cell::Cell<u64>,
-    predicate_bytes: std::cell::Cell<u64>,
-    projection_bytes: std::cell::Cell<u64>,
-    visibility_bytes: std::cell::Cell<u64>,
-    budget_overhead_bytes: std::cell::Cell<u64>,
-    location_bytes: std::cell::Cell<u64>,
-    object_bytes: std::cell::Cell<u64>,
-    inline_bytes: std::cell::Cell<u64>,
-    decode_cpu_ns: std::cell::Cell<Option<u64>>,
-    decoded_bytes: std::cell::Cell<Option<u64>>,
-}
-
-struct LegacyDecodeTimer<'a> {
-    start: Option<u64>,
-    total: &'a std::cell::Cell<Option<u64>>,
-}
-
-impl Drop for LegacyDecodeTimer<'_> {
-    fn drop(&mut self) {
-        let elapsed = self
-            .start
-            .zip(crate::scan_diagnostic::thread_cpu_ns())
-            .map(|(start, end)| end.saturating_sub(start));
-        self.total.set(
-            self.total
-                .get()
-                .zip(elapsed)
-                .map(|(total, elapsed)| total.saturating_add(elapsed)),
-        );
-    }
 }
 
 fn add_scan_count(counter: &std::cell::Cell<u64>, amount: u64) {
@@ -2450,7 +2008,6 @@ fn scan_rows_impl(
     cold_predicate: Option<&ColdPredicate<'_>>,
     historical_seq: Option<u64>,
     mut bounded: Option<(usize, &mut WideRowVisitor<'_>)>,
-    diagnostic: Option<&LegacyScanCounters>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
     use crate::batch::{BATCH_ROWS, DataBatch};
@@ -2551,23 +2108,14 @@ fn scan_rows_impl(
         }
         #[cfg(test)]
         crate::exec_guard::record_block_seen();
-        if let Some(counters) = diagnostic {
-            add_scan_count(&counters.blocks_seen, 1);
-        }
         if !may_match(&block)? {
             #[cfg(test)]
             if !crate::exec_guard::block_pruning_disabled() {
-                if let Some(counters) = diagnostic {
-                    add_scan_count(&counters.blocks_pruned, 1);
-                }
                 crate::exec_guard::record_block_pruned();
                 continue;
             }
             #[cfg(not(test))]
             {
-                if let Some(counters) = diagnostic {
-                    add_scan_count(&counters.blocks_pruned, 1);
-                }
                 continue;
             }
         }
@@ -2594,7 +2142,6 @@ fn scan_rows_impl(
             let remaining = budget
                 .checked_sub(used)
                 .ok_or_else(|| crate::types::Error::resource("column scan budget exceeded"))?;
-            let object = std::cell::Cell::new((false, 0));
             let column_result = catalog::read_column_accounted_observed(
                 view.snapshot(),
                 tenant,
@@ -2602,7 +2149,6 @@ fn scan_rows_impl(
                 block.block_id,
                 reference,
                 remaining,
-                diagnostic.map(|_| &object),
             )
             .map_err(|error| {
                 if error.kind() == std::io::ErrorKind::InvalidInput
@@ -2613,36 +2159,7 @@ fn scan_rows_impl(
                     storage(error)
                 }
             });
-            if let Some(counters) = diagnostic {
-                add_scan_count(&counters.location_bytes, object.get().1 as u64);
-            }
             let (bytes, overhead) = column_result?;
-            if let Some(counters) = diagnostic {
-                add_scan_count(
-                    if object.get().0 {
-                        &counters.object_bytes
-                    } else {
-                        &counters.inline_bytes
-                    },
-                    bytes.len() as u64,
-                );
-                let is_internal = id == format::ROW_ID_COLUMN || id == format::BEGIN_SEQ_COLUMN;
-                let predicate = catalog
-                    .schema
-                    .columns
-                    .iter()
-                    .position(|column| column.id == id)
-                    .is_some_and(|index| predicate_columns[index]);
-                let counter = if is_internal {
-                    &counters.visibility_bytes
-                } else if predicate {
-                    &counters.predicate_bytes
-                } else {
-                    &counters.projection_bytes
-                };
-                add_scan_count(counter, bytes.len() as u64);
-                add_scan_count(&counters.budget_overhead_bytes, overhead as u64);
-            }
             #[cfg(test)]
             {
                 trace.column_bytes = trace.column_bytes.saturating_add(bytes.len());
@@ -2672,10 +2189,6 @@ fn scan_rows_impl(
                 return Err(crate::types::Error::resource("column scan budget exceeded"));
             }
             let values = {
-                let _decode = diagnostic.map(|counters| LegacyDecodeTimer {
-                    start: crate::scan_diagnostic::thread_cpu_ns(),
-                    total: &counters.decode_cpu_ns,
-                });
                 if kind.is_text() {
                     ScanColumn::Text(format::decode_text_column_bounded(
                         kind,
@@ -2699,15 +2212,6 @@ fn scan_rows_impl(
                     )?)
                 }
             };
-            if let Some(counters) = diagnostic {
-                counters.decoded_bytes.set(
-                    counters
-                        .decoded_bytes
-                        .get()
-                        .zip(values.decoded_value_bytes())
-                        .map(|(total, bytes)| total.saturating_add(bytes)),
-                );
-            }
             if values.len() != block.rows as usize {
                 return Err(corrupt("column row count mismatch"));
             }
@@ -2747,9 +2251,6 @@ fn scan_rows_impl(
             let id = base[*offset as usize].row_id;
             !is_private(id) && target.is_none_or(|wanted| wanted == id)
         });
-        if let Some(counters) = diagnostic {
-            add_scan_count(&counters.visible_rows, selected.len() as u64);
-        }
         let mut columns: Vec<Option<ScanColumn>> = (0..schema.fields.len()).map(|_| None).collect();
         for (i, required) in predicate_columns.iter().enumerate() {
             if *required && !selected.is_empty() {
@@ -2778,9 +2279,6 @@ fn scan_rows_impl(
             if matches {
                 filtered.push(ordinal as u32);
             }
-        }
-        if let Some(counters) = diagnostic {
-            add_scan_count(&counters.selected_rows, filtered.len() as u64);
         }
         for (i, required) in projection.iter().enumerate() {
             if *required && columns[i].is_none() && !filtered.is_empty() {
@@ -2858,12 +2356,10 @@ fn scan_rows_impl(
             )?;
             for (i, required) in projection.iter().enumerate() {
                 if *required {
-                    columns[i].as_ref().unwrap().append(
-                        &mut batch,
-                        i,
-                        offset as usize,
-                        diagnostic.map(|c| &c.logical_projection_bytes),
-                    )?;
+                    columns[i]
+                        .as_ref()
+                        .unwrap()
+                        .append(&mut batch, i, offset as usize, None)?;
                 }
             }
             batch.finish_projected_row();
@@ -3328,7 +2824,6 @@ fn parallel_count_cold_attempt(
                             None,
                             None,
                             None,
-                        None,
 )
                         .map(|trace| (counts, batches, trace, std::thread::current().id()));
                         #[cfg(test)]
@@ -3575,7 +3070,6 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                             None,
                             None,
                             None,
-                        None,
 )
                         .map(|_| state);
                         #[cfg(test)]
@@ -3666,22 +3160,8 @@ pub(crate) fn parallel_aggregate_cold<
     reducer: &R,
     predicate: Option<&P>,
 ) -> Result<Option<R::State>> {
-    let diagnostic = crate::scan_diagnostic::current();
-    let scan_id = diagnostic.as_ref().map(|state| state.next_scan());
-    let mut attempt = 0u64;
-    let binding = crate::cte_diagnostics::ScanBinding {
-        tenant,
-        table,
-        read_seq: view.read_seq,
-        catalog_root: view.catalog_root,
-        snapshot: std::ptr::from_ref(view.snapshot()) as usize,
-    };
     retry_with_fewer_workers(workers, |workers, retry| {
-        attempt = attempt.saturating_add(1);
-        let mut cte_producer = None;
-        let mut failure_phase = "prepare";
-        let mut failure_code = 0;
-        let result = parallel_aggregate_cold_attempt(
+        parallel_aggregate_cold_attempt(
             view,
             tenant,
             table,
@@ -3693,49 +3173,7 @@ pub(crate) fn parallel_aggregate_cold<
             reducer,
             predicate,
             retry,
-            diagnostic
-                .as_deref()
-                .zip(scan_id)
-                .map(|(state, scan)| (state, scan, attempt)),
-            &mut cte_producer,
-            &mut failure_phase,
-            &mut failure_code,
-        );
-        let status = match &result {
-            Ok(Some(_)) => "ok",
-            Ok(None) if *retry && workers > 2 => "retry",
-            Ok(None) => "fallback",
-            Err(error) if error.code == 1317 => "cancelled",
-            Err(_) => "error",
-        };
-        if let (Some(producer), Some(scan)) = (cte_producer, scan_id) {
-            crate::cte_diagnostics::parallel_terminal(
-                producer,
-                scan,
-                attempt,
-                status,
-                if status == "ok" {
-                    "none"
-                } else {
-                    failure_phase
-                },
-                result
-                    .as_ref()
-                    .err()
-                    .map_or(failure_code, |error| error.code),
-                binding,
-            );
-        }
-        if let (Some(diagnostic), Some(scan)) = (&diagnostic, scan_id) {
-            if status != "ok" {
-                diagnostic.failed_or_retried();
-            }
-            diagnostic.emit(format_args!(
-                "mors_scan query_id={} scan={} attempt={} route=legacy role=attempt workers={} status={}",
-                diagnostic.query_id, scan, attempt, workers, status
-            ));
-        }
-        result
+        )
     })
 }
 
@@ -3755,50 +3193,12 @@ fn parallel_aggregate_cold_attempt<
     reducer: &R,
     predicate: Option<&P>,
     retry: &mut bool,
-    diagnostic: Option<(&crate::scan_diagnostic::Statement, u64, u64)>,
-    cte_producer: &mut Option<crate::cte_diagnostics::Producer>,
-    failure_phase: &mut &'static str,
-    failure_code: &mut u16,
 ) -> Result<Option<R::State>> {
     #[cfg(test)]
     use std::sync::{Mutex, atomic::AtomicUsize};
     use std::sync::{atomic::Ordering, mpsc};
-    struct CoordinatorScan<'a> {
-        diagnostic: Option<(&'a crate::scan_diagnostic::Statement, u64, u64)>,
-        cpu: std::cell::Cell<Option<u64>>,
-    }
-    impl CoordinatorScan<'_> {
-        fn span(&self) -> Option<LegacyDecodeTimer<'_>> {
-            self.diagnostic.map(|_| LegacyDecodeTimer {
-                start: crate::scan_diagnostic::thread_cpu_ns(),
-                total: &self.cpu,
-            })
-        }
-    }
-    impl Drop for CoordinatorScan<'_> {
-        fn drop(&mut self) {
-            if let Some((statement, scan, attempt)) = self.diagnostic {
-                statement.emit_with(|buffer| {
-                    let cpu = self
-                        .cpu
-                        .get()
-                        .map_or_else(|| "NA".to_string(), |ns| ns.to_string());
-                    buffer.write_fmt(format_args!(
-                        "mors_scan query_id={} scan={} attempt={} route=legacy role=coordinator scan_cpu_ns={} cycles=NA",
-                        statement.query_id, scan, attempt, cpu
-                    ))
-                });
-            }
-        }
-    }
-    let coordinator_scan = CoordinatorScan {
-        diagnostic,
-        cpu: std::cell::Cell::new(Some(0)),
-    };
-    let catalog_result = {
-        let _timer = coordinator_scan.span();
-        super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table)
-    };
+    let catalog_result =
+        { super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table) };
     let catalog = match catalog_result {
         Ok(catalog) => catalog,
         Err(_) => {
@@ -3816,26 +3216,8 @@ fn parallel_aggregate_cold_attempt<
     if catalog.block_count < 8 {
         return Ok(None);
     }
-    if let Some((_, scan, attempt)) = diagnostic {
-        *cte_producer = crate::cte_diagnostics::parallel_start(
-            scan,
-            attempt,
-            workers,
-            crate::cte_diagnostics::ScanBinding {
-                tenant,
-                table,
-                read_seq: view.read_seq,
-                catalog_root: view.catalog_root,
-                snapshot: std::ptr::from_ref(view.snapshot()) as usize,
-            },
-        );
-    }
-    let mut pages = {
-        let _timer = coordinator_scan.span();
-        catalog.block_pages()
-    };
+    let mut pages = { catalog.block_pages() };
     let mut total = reducer.new_state(crate::types::MAX_RESULT / 4);
-    let prepare_timer = coordinator_scan.span();
     let mut projection = vec![false; schema.fields.len()];
     for &column in projection_columns {
         if column >= projection.len() {
@@ -3850,7 +3232,6 @@ fn parallel_aggregate_cold_attempt<
     let prune = predicate.map_or_else(Vec::new, |predicate| {
         super::bind_column_prune(predicate.prune(), schema, &catalog.schema)
     });
-    drop(prepare_timer);
     // Coverage reserves 1/16, metadata reserves 1/8, final and worker states
     // together reserve MAX_RESULT/2 (1/8 of MAX_SCAN), leaving 5/8 (10 MiB)
     // for concurrent scan scratch and worker-local predicate evaluation
@@ -3914,7 +3295,6 @@ fn parallel_aggregate_cold_attempt<
             #[cfg(test)]
             spawned.fetch_add(1, Ordering::Relaxed);
             scope.spawn(move || {
-                let mut processed_rows = 0u64;
                 while let Ok((_index, block)) = rx.recv() {
                     if stop.load(Ordering::Acquire) {
                         if result_tx.send(None).is_err() {
@@ -3944,14 +3324,6 @@ fn parallel_aggregate_cold_attempt<
                     crate::exec_guard::reset_stats();
                     #[cfg(test)]
                     let mut batches = 0usize;
-                    let scan_counters = LegacyScanCounters {
-                        decode_cpu_ns: std::cell::Cell::new(Some(0)),
-                        decoded_bytes: std::cell::Cell::new(Some(0)),
-                        ..LegacyScanCounters::default()
-                    };
-                    let object_reads = crate::scan_diagnostic::ObjectReadGuard::start(diagnostic.is_some());
-                    let started = diagnostic.and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
-                    let reducer_cpu = std::cell::Cell::new(Some(0u64));
                     let mut scan = |mut filter: Option<&mut super::RowPredicate<'_>>| {
                         let cold_filter = |row: &ScanRow<'_>| predicate.unwrap().matches_cold(row);
                         scan_rows_impl(
@@ -3988,30 +3360,16 @@ fn parallel_aggregate_cold_attempt<
                                 if cancel_on_worker {
                                     cancel.store(true, Ordering::Release);
                                 }
-                                let reducer_started = diagnostic.and_then(|_| crate::scan_diagnostic::thread_cpu_ns());
-                                let reduced = (|| {
+                                (|| {
                                     for index in 0..batch.rows() {
                                         scan_checkpoint(cancel, Some(stop))?;
                                         reducer.add_row(
                                             &mut state,
                                             crate::batch::RowRef::Batch(batch.row(index)),
                                         )?;
-                                        if diagnostic.is_some() {
-                                            processed_rows = processed_rows.saturating_add(1);
-                                        }
                                     }
                                     Ok(true)
-                                })();
-                                if reduced.is_ok() && diagnostic.is_some() {
-                                    add_scan_count(&scan_counters.delivered_batches, 1);
-                                }
-                                if diagnostic.is_some() {
-                                    reducer_cpu.set(reducer_started
-                                        .zip(crate::scan_diagnostic::thread_cpu_ns())
-                                        .zip(reducer_cpu.get())
-                                        .map(|((start, end), sum)| sum.saturating_add(end.saturating_sub(start))));
-                                }
-                                reduced
+                                })()
                             },
                             Some(&block),
                             Some(catalog),
@@ -4019,7 +3377,6 @@ fn parallel_aggregate_cold_attempt<
                             predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
                             None,
                             None,
-                        diagnostic.map(|_| &scan_counters),
 )
                     };
                     let scan_result = if let Some(predicate) = predicate {
@@ -4027,36 +3384,12 @@ fn parallel_aggregate_cold_attempt<
                     } else {
                         scan(None)
                     };
-                    if let Some((diagnostic, scan_id, attempt)) = diagnostic {
-                        let objects = object_reads.snapshot();
-                        let cpu = started.zip(crate::scan_diagnostic::thread_cpu_ns())
-                            .zip(reducer_cpu.get())
-                            .map(|((start, end), reducer)| end.saturating_sub(start).saturating_sub(reducer));
-                        diagnostic.emit_with(|buffer| {
-                            let cpu = cpu.map_or_else(|| "NA".to_string(), |ns| ns.to_string());
-                            let status = if scan_result.is_ok() { "ok" } else { "error" };
-                            let decode_cpu = scan_counters.decode_cpu_ns.get().map_or_else(|| "NA".to_string(), |ns| ns.to_string());
-                            let decoded = scan_counters.decoded_bytes.get().map_or_else(|| "NA".to_string(), |bytes| bytes.to_string());
-                            buffer.write_fmt(format_args!("mors_scan query_id={} scan={} attempt={} route=legacy worker={} block={} scan_cpu_ns={} cycles=NA decode_cpu_ns={} decoded_bytes={} status={} blocks={} pruned={} visible_rows={} selected_rows={} delivered_batches={} repeated_payload_bytes=0 encoded_cache_delivery_bytes=0 logical_projection_bytes={} predicate_bytes={} projection_bytes={} visibility_bytes={} location_bytes={} budget_overhead_bytes={} object_bytes={} inline_bytes={} object_side_bytes={} object_payload_read_bytes={} inline_payload_read_bytes={} object_handle_hits={} object_handle_misses={} directory_delivery_bytes={}",
-                                diagnostic.query_id, scan_id, attempt, _worker, block.block_id, cpu, decode_cpu, decoded, status,
-                                scan_counters.blocks_seen.get(), scan_counters.blocks_pruned.get(), scan_counters.visible_rows.get(), scan_counters.selected_rows.get(), scan_counters.delivered_batches.get(), scan_counters.logical_projection_bytes.get(),
-                                scan_counters.predicate_bytes.get(), scan_counters.projection_bytes.get(), scan_counters.visibility_bytes.get(), scan_counters.location_bytes.get(), scan_counters.budget_overhead_bytes.get(),
-                                scan_counters.object_bytes.get(), scan_counters.inline_bytes.get(), objects.side_bytes, objects.payload_bytes, objects.inline_payload_bytes, objects.handle_hits, objects.handle_misses, objects.directory_delivery_bytes))
-                        });
-                    }
-                    let (result, phase) = match scan_result {
-                        Err(error) => (Err(error), "scan"),
-                        Ok(_) => (reducer
+                    let result = match scan_result {
+                        Err(error) => Err(error),
+                        Ok(_) => reducer
                             .validate(&state, &mut || scan_checkpoint(cancel, Some(stop)))
-                            .map(|()| state), "validate"),
+                            .map(|()| state),
                     };
-                    if let Some((diagnostic, scan, attempt)) = diagnostic {
-                        let code = result.as_ref().err().map_or(0, |error| error.code);
-                        diagnostic.emit(format_args!(
-                            "mors_scan query_id={} scan={} attempt={} route=legacy role=worker_result worker_id={} block_id={} phase={} error_code={} processed_rows={}",
-                            diagnostic.query_id, scan, attempt, _worker, block.block_id, phase, code, processed_rows
-                        ));
-                    }
                     #[cfg(test)]
                     if let Err(error) = &result && std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
                         eprintln!("aggregate diagnostic workers={workers} scan_budget={worker_budget} group_budget={group_budget} block={} rows={} encoded_bytes={} index={_index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
@@ -4091,12 +3424,6 @@ fn parallel_aggregate_cold_attempt<
                         break;
                     }
                 }
-                if let Some((diagnostic, scan, attempt)) = diagnostic {
-                    diagnostic.emit(format_args!(
-                        "mors_scan query_id={} scan={} attempt={} route=legacy role=worker_exit worker_id={} processed_rows={}",
-                        diagnostic.query_id, scan, attempt, _worker, processed_rows
-                    ));
-                }
                 #[cfg(test)]
                 exited.fetch_add(1, Ordering::Relaxed);
             });
@@ -4106,7 +3433,6 @@ fn parallel_aggregate_cold_attempt<
             let mut blocks = Vec::new();
             let mut metadata_bytes = 0usize;
             for _ in 0..workers {
-                let _timer = coordinator_scan.span();
                 let page = match pages.next_page(1) {
                     Ok(page) => page,
                     Err(error) => {
@@ -4161,7 +3487,6 @@ fn parallel_aggregate_cold_attempt<
                 force_reorder_wave.store(force_reorder_enabled && count >= 2, Ordering::Release);
             }
             {
-                let _timer = coordinator_scan.span();
                 for (index, block) in blocks.into_iter().enumerate() {
                     jobs[index]
                         .send((index, block))
@@ -4205,13 +3530,6 @@ fn parallel_aggregate_cold_attempt<
                 PARALLEL_COUNT_THREADS.with(|slot| slot.set(slot.get().max(max_threads)));
             }
             if stop.load(Ordering::Acquire) {
-                *failure_phase = "worker_or_validate";
-                *failure_code = results
-                    .iter()
-                    .flatten()
-                    .filter_map(|result| result.as_ref().err())
-                    .find(|error| error.message != "parallel scan stopped")
-                    .map_or(0, |error| error.code);
                 check_cancel(cancel)?;
                 *retry = retryable_parallel_errors(&results);
                 return Ok(None);
@@ -4226,8 +3544,6 @@ fn parallel_aggregate_cold_attempt<
                     return Ok(None);
                 };
                 if let Err(error) = reducer.merge(&mut total, state) {
-                    *failure_phase = "merge";
-                    *failure_code = error.code;
                     #[cfg(test)]
                     if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
                         eprintln!("aggregate merge error: {error:?}");
@@ -4284,9 +3600,6 @@ thread_local! {
 #[cfg(test)]
 #[path = "read_authoritative_tests.rs"]
 mod authoritative_tests;
-#[cfg(test)]
-#[path = "read_join_diag_tests.rs"]
-mod join_diag_tests;
 #[cfg(test)]
 #[path = "read_rocks_scan_tests.rs"]
 mod rocks_scan_tests;

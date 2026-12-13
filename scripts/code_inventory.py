@@ -56,14 +56,9 @@ BENCHMARK_STRING_RE = re.compile(
 )
 
 
-# Module-level `#![allow(dead_code)]` / `#![allow(unused)]` still present on this
-# baseline. Remove a path in the same change that deletes its attribute. Never add one.
-LEGACY_MODULE_ALLOW_FILES = frozenset({
-    "crates/kernel/src/rocks/sql_writes.rs",
-    "crates/kernel/src/storage/column_engine/catalog.rs",
-    "crates/kernel/src/storage/column_engine/layout.rs",
-    "crates/kernel/src/storage/column_engine/mvcc.rs",
-})
+# Module-level `#![allow(dead_code)]` / `#![allow(unused)]` has no remaining
+# baseline. Never add a path.
+LEGACY_MODULE_ALLOW_FILES = frozenset()
 
 
 def is_kernel_production_rs(name: str) -> bool:

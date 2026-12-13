@@ -1732,13 +1732,6 @@ fn plan_search(
             return Ok(None);
         };
         candidates.sort_by(|a, b| a.key.cmp(&b.key));
-        if crate::batch::telemetry_enabled() {
-            eprintln!(
-                "mors_ivfflat_prefilter keys={} candidates={} exact=true",
-                keys.len(),
-                candidates.len()
-            );
-        }
         return Ok(Some(Search {
             keys: candidates
                 .into_iter()
@@ -1808,17 +1801,6 @@ fn plan_search(
         )?,
     };
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
-    if crate::batch::telemetry_enabled() {
-        eprintln!(
-            "mors_ivfflat_ann mode={rank:?} probes={} selected_lists={} membership_keys={} range_predicates={} candidate_limit={} candidates={}",
-            probes,
-            selected.len(),
-            prefilter.as_ref().map_or(0, BTreeSet::len),
-            ranges.len(),
-            limit,
-            candidates.len()
-        );
-    }
     Ok(Some(Search {
         keys: candidates
             .into_iter()

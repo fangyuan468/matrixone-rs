@@ -8,7 +8,6 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/stmt"
-	"github.com/pingcap/errors"
 )
 
 var (
@@ -26,14 +25,6 @@ type Stmt struct {
 
 	// PreparedStmt contains common fields shared with client.Stmt for proxy passthrough
 	stmt.PreparedStmt
-}
-
-func (s *Stmt) Rest(params int, columns int, context any) {
-	s.Params = params
-	s.Columns = columns
-	s.Context = context
-	s.paramTypes = nil
-	s.ResetParams()
 }
 
 func (s *Stmt) ResetParams() {
@@ -64,14 +55,10 @@ func (c *Conn) writePrepare(s *Stmt) error {
 	if s.Params > 0 {
 		for i := 0; i < s.Params; i++ {
 			data = data[0:4]
-			if s.RawParamFields != nil && i < len(s.RawParamFields) {
-				data = append(data, s.RawParamFields[i]...)
-			} else {
-				data = append(data, paramFieldData...)
-			}
+			data = append(data, paramFieldData...)
 
 			if err := c.WritePacket(data); err != nil {
-				return errors.Trace(err)
+				return err
 			}
 		}
 
@@ -90,7 +77,7 @@ func (c *Conn) writePrepare(s *Stmt) error {
 			}
 
 			if err := c.WritePacket(data); err != nil {
-				return errors.Trace(err)
+				return err
 			}
 		}
 
@@ -167,14 +154,14 @@ func (c *Conn) handleStmtExecute(data []byte) (*mysql.Result, error) {
 			return nil, mysql.ErrMalformPacket
 		}
 		if err := c.bindStmtArgs(s, nullBitmaps, s.paramTypes, data[pos:]); err != nil {
-			return nil, errors.Trace(err)
+			return nil, err
 		}
 	}
 
 	var r *mysql.Result
 	var err error
 	if r, err = c.h.HandleStmtExecute(s.Context, s.Query, s.Args); err != nil {
-		return nil, errors.Trace(err)
+		return nil, err
 	}
 
 	s.ResetParams()
@@ -313,7 +300,7 @@ func (c *Conn) bindStmtArgs(s *Stmt, nullBitmap, paramTypes, paramValues []byte)
 			v, isNull, n, err = mysql.LengthEncodedString(paramValues[pos:])
 			pos += n
 			if err != nil {
-				return errors.Trace(err)
+				return err
 			}
 
 			if !isNull {
@@ -323,7 +310,7 @@ func (c *Conn) bindStmtArgs(s *Stmt, nullBitmap, paramTypes, paramValues []byte)
 			args[i] = nil
 			continue
 		default:
-			return errors.Errorf("Stmt Unknown FieldType %d", tp)
+			return fmt.Errorf("Stmt Unknown FieldType %d", tp)
 		}
 	}
 	return nil

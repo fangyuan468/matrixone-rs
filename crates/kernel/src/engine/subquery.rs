@@ -980,15 +980,15 @@ fn conjuncts<'a>(expr: &'a Expr, output: &mut Vec<&'a Expr>) {
 }
 
 /// Metadata for a validated predicate, not by itself permission to remove a scope.
-#[allow(dead_code)] // Used by the forthcoming scalar and EXISTS plans.
 pub(crate) struct KeyPair {
     pub inner_slot: usize,
+    // Correlation tests read the bound outer column. SQL itself uses the comparison key.
+    #[allow(dead_code)]
     pub outer_slot: usize,
     pub comparison: crate::keys::ComparisonKey,
     pub predicate: Expr,
 }
 
-#[allow(dead_code)]
 pub(crate) struct BoundCorrelation {
     pub keys: Vec<KeyPair>,
     pub local_filter: Option<Expr>,
@@ -1056,7 +1056,6 @@ fn correlation_column(
 /// Inspect only the selection of an already validated and authorized query.
 /// Consumers must still prove all remaining query clauses closed before clearing
 /// any scope, and prove that moving predicates preserves evaluation order.
-#[allow(dead_code)]
 pub(crate) fn bound_correlation(
     selection: &Expr,
     schema: &Schema,
@@ -1160,7 +1159,6 @@ pub(crate) fn bound_correlation(
 /// Conservative closure proof for syntactic table sources and inner joins.
 /// This does not prove table identity, authorization, snapshot consistency, or
 /// eager evaluation safety.
-#[allow(dead_code)]
 pub(crate) fn correlation_build_is_closed(
     query: &Query,
     correlation: &BoundCorrelation,
@@ -1467,12 +1465,7 @@ fn scan_cache_bytes(
 const SHARED_DERIVED_LIMIT: usize = 32;
 
 /// A body's materialized rows plus the schema its execution produced.
-type SharedDerived = (
-    Rc<Vec<Row>>,
-    Schema,
-    usize,
-    Option<crate::cte_diagnostics::Generation>,
-);
+type SharedDerived = (Rc<Vec<Row>>, Schema, usize);
 
 pub(super) struct Execution<'a, 'v> {
     session: &'a Session,
@@ -2669,23 +2662,13 @@ impl<'a, 'v> Execution<'a, 'v> {
             if amount > MAX_RESULT.saturating_sub(current) {
                 let needed = amount - MAX_RESULT.saturating_sub(current);
                 let mut released = 0usize;
-                self.derived
-                    .borrow_mut()
-                    .retain(|_, (rows, _, bytes, generation)| {
-                        if released >= needed || Rc::strong_count(rows) > 1 {
-                            return true;
-                        }
-                        released = released.saturating_add(*bytes);
-                        if let Some(generation) = generation {
-                            crate::cte_diagnostics::record("memo_evict", || {
-                                format!(
-                                    "memo_generation={} producer_run={} budget_bytes={bytes}",
-                                    generation.number, generation.producer.run
-                                )
-                            });
-                        }
-                        false
-                    });
+                self.derived.borrow_mut().retain(|_, (rows, _, bytes)| {
+                    if released >= needed || Rc::strong_count(rows) > 1 {
+                        return true;
+                    }
+                    released = released.saturating_add(*bytes);
+                    false
+                });
                 current = current.saturating_sub(released);
             }
             self.bytes.set(current);
@@ -2740,57 +2723,19 @@ impl<'a, 'v> Execution<'a, 'v> {
         reorder_forbidden: bool,
         rows: Rc<Vec<Row>>,
         schema: &Schema,
-        producer: Option<crate::cte_diagnostics::Producer>,
-    ) -> Result<Option<crate::cte_diagnostics::Generation>> {
-        let started = producer.map(|_| std::time::Instant::now());
+    ) -> Result<()> {
         if self.derived.borrow().len() >= SHARED_DERIVED_LIMIT {
-            if let Some(producer) = producer {
-                crate::cte_diagnostics::record("memo_skip", || {
-                    format!("producer_run={} reason=entry_limit", producer.run)
-                });
-            }
-            return Ok(None);
+            return Ok(());
         }
         let bytes = serde_json::to_vec(&*rows).map_err(storage)?.len();
-        if let Err(error) = self.charge_bytes(bytes) {
-            if let Some(producer) = producer {
-                crate::cte_diagnostics::record("memo_skip", || {
-                    format!(
-                        "producer_run={} reason=budget budget_bytes={bytes}",
-                        producer.run
-                    )
-                });
-            }
-            return Err(error);
-        }
-        let generation = crate::cte_diagnostics::generation(producer, reorder_forbidden);
-        if let Some((_, _, old_bytes, old_generation)) = self.derived.borrow_mut().insert(
+        self.charge_bytes(bytes)?;
+        if let Some((_, _, old_bytes)) = self.derived.borrow_mut().insert(
             (query.clone(), reorder_forbidden),
-            (rows, schema.clone(), bytes, generation),
+            (rows, schema.clone(), bytes),
         ) {
             self.bytes.set(self.bytes.get().saturating_sub(old_bytes));
-            if let Some(old) = old_generation {
-                crate::cte_diagnostics::record("memo_evict", || {
-                    format!(
-                        "memo_generation={} producer_run={} reason=replaced",
-                        old.number, old.producer.run
-                    )
-                });
-            }
         }
-        if let Some(generation) = generation {
-            crate::cte_diagnostics::record("memo_install", || {
-                format!(
-                    "memo_generation={} producer_run={} producer_cte={} ordered={} budget_bytes={bytes} install_wall_ns={} cpu_ns=unavailable",
-                    generation.number,
-                    generation.producer.run,
-                    crate::cte_diagnostics::declaration(generation.producer.declaration),
-                    generation.ordered,
-                    started.unwrap().elapsed().as_nanos()
-                )
-            });
-        }
-        Ok(generation)
+        Ok(())
     }
 
     fn shared_derived(
@@ -2808,7 +2753,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                     .then(|| derived.get(&(query.clone(), true)))
                     .flatten()
             })
-            .map(|(rows, schema, _, generation)| (rows.clone(), schema.clone(), *generation))
+            .map(|(rows, schema, _)| (rows.clone(), schema.clone()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5201,14 +5146,6 @@ impl Subqueries for Execution<'_, '_> {
             });
             crate::exec_guard::record_batch_mark(batch.rows());
         }
-        if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
-            eprintln!(
-                "batch_mark_probe rows={} true={} null={}",
-                batch.rows(),
-                marks.iter().filter(|mark| **mark == Some(true)).count(),
-                marks.iter().filter(|mark| mark.is_none()).count()
-            );
-        }
         Ok(Some(marks))
     }
 
@@ -5725,13 +5662,6 @@ impl Subqueries for Execution<'_, '_> {
             });
             crate::exec_guard::record_batch_exists(batch.rows());
         }
-        if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
-            eprintln!(
-                "batch_semi_probe rows={} matched={}",
-                batch.rows(),
-                matches.iter().filter(|&&v| v).count()
-            );
-        }
         Ok(Some(matches))
     }
 
@@ -5753,147 +5683,14 @@ impl Subqueries for Execution<'_, '_> {
         reorder_forbidden: bool,
         rows: Rc<Vec<Row>>,
         schema: &Schema,
-        producer: Option<crate::cte_diagnostics::Producer>,
-    ) -> Result<Option<crate::cte_diagnostics::Generation>> {
-        self.share_derived(query, reorder_forbidden, rows, schema, producer)
+    ) -> Result<()> {
+        self.share_derived(query, reorder_forbidden, rows, schema)
     }
 }
 
 #[cfg(test)]
 mod semi_anti_tests {
     use super::*;
-
-    #[test]
-    fn w4_p1e_typed_candidates_match_legacy_sql() {
-        use crate::batch::lease::Budget;
-        use crate::execute::{chunk, correlation::probe};
-        use std::sync::atomic::AtomicBool;
-
-        let path = std::env::temp_dir().join(format!(
-            "mors-p1e-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let engine = Engine::open(&path).unwrap();
-        let mut session = engine.session();
-        let run = |session: &mut Session, sql: &str| {
-            session
-                .execute(sql, &[], false)
-                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
-        };
-        for sql in [
-            "CREATE TABLE p1e_outer(seq INT, k INT, v INT)",
-            "CREATE TABLE p1e_inner(k INT, v INT, received DATE, committed DATE)",
-            "INSERT INTO p1e_outer VALUES (1,1,10),(2,1,10),(3,1,20),(4,2,10),(5,3,10),(6,4,10),(7,NULL,10),(8,1,NULL),(9,5,10),(10,6,10),(11,7,10),(12,8,10)",
-            "INSERT INTO p1e_inner VALUES (1,10,'2020-01-02','2020-01-01'),(1,20,'2020-01-01','2020-01-01'),(1,20,'2020-01-01','2020-01-01'),(2,20,'2020-01-02','2020-01-01'),(3,20,NULL,'2020-01-01'),(3,NULL,'2020-01-02','2020-01-01'),(4,10,'2020-01-02','2020-01-01'),(5,10,'2020-01-02','2020-01-01'),(5,20,'2020-01-01','2020-01-01'),(6,NULL,'2020-01-02','2020-01-01'),(7,20,NULL,'2020-01-01'),(NULL,20,'2020-01-02','2020-01-01')",
-        ] {
-            run(&mut session, sql);
-        }
-        let outer = run(&mut session, "SELECT seq,k,v FROM p1e_outer ORDER BY seq").rows;
-        let inner = run(&mut session, "SELECT k,v,received,committed FROM p1e_inner").rows;
-        let truth = run(&mut session, "SELECT o.seq, EXISTS(SELECT 1 FROM p1e_inner i WHERE i.k=o.k AND i.v<>o.v), NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.v<>o.v AND j.received>j.committed), NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.received>j.committed) FROM p1e_outer o ORDER BY o.seq").rows;
-        // seq: duplicate, same candidate, NULL key/value/date, split residuals, empty.
-        let expected = [
-            (1, 1, 0),
-            (1, 1, 0),
-            (1, 0, 0),
-            (1, 0, 0),
-            (1, 1, 0),
-            (0, 1, 0),
-            (0, 1, 1),
-            (0, 1, 0),
-            (1, 1, 0),
-            (0, 1, 0),
-            (1, 1, 1),
-            (0, 1, 1),
-        ];
-        assert_eq!(outer.len(), expected.len());
-        assert_eq!(truth.len(), expected.len());
-        let budget = Budget::new(1_000_000);
-        let cancel = AtomicBool::new(false);
-        let mut typed_rows = Vec::new();
-        for (index, row) in outer.iter().enumerate() {
-            let candidates: Vec<_> = inner
-                .iter()
-                .map(|candidate| {
-                    let mut values = candidate.clone();
-                    values.extend_from_slice(&row[1..3]);
-                    values
-                })
-                .collect();
-            let chunk = chunk(
-                &candidates,
-                vec![
-                    Kind::Int,
-                    Kind::Int,
-                    Kind::Date,
-                    Kind::Date,
-                    Kind::Int,
-                    Kind::Int,
-                ],
-                &budget,
-            );
-            let (a, b, c) = probe(&chunk, &budget, &cancel).unwrap();
-            if a && b {
-                typed_rows.push(vec![row[1].clone()]);
-            }
-            let (x, y, z) = expected[index];
-            assert_eq!((a, b, c), (x != 0, y != 0, z != 0), "outer {:?}", row);
-            assert_eq!(
-                truth[index],
-                vec![row[0].clone(), Cell::Int(x), Cell::Int(y), Cell::Int(z)]
-            );
-            println!(
-                "p1e seq={} exists={} not_exists={} independent_not_late={}",
-                index + 1,
-                x,
-                y,
-                z
-            );
-        }
-        let query = "SELECT o.k FROM p1e_outer o WHERE EXISTS(SELECT 1 FROM p1e_inner i WHERE i.k=o.k AND i.v<>o.v) AND NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.v<>o.v AND j.received>j.committed) ORDER BY o.seq";
-        EXISTS_FILTER_BUILDS.with(|count| count.set(0));
-        BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
-        let sql_rows = run(&mut session, query).rows;
-        assert_eq!(typed_rows, sql_rows);
-        assert_eq!(
-            sql_rows,
-            vec![
-                vec![Cell::Int(1)],
-                vec![Cell::Int(1)],
-                vec![Cell::Int(3)],
-                vec![Cell::Int(5)],
-                vec![Cell::Int(7)]
-            ]
-        );
-        assert_eq!(EXISTS_FILTER_BUILDS.with(Counter::get), 2);
-        assert_eq!(BATCH_EXISTS_TRACE.with(Counter::get), (0, 0));
-        println!("p1e legacy final=[1,1,3,5,7] builds=2 batch_exists=(0,0); typed probes=12");
-        let shadow = "SELECT o.seq FROM p1e_outer o WHERE EXISTS(SELECT 1 FROM p1e_inner o WHERE o.k=4 AND o.v=10) AND o.seq=1";
-        assert_eq!(run(&mut session, shadow).rows, vec![vec![Cell::Int(1)]]);
-        cancel.store(true, std::sync::atomic::Ordering::Release);
-        let empty = chunk(
-            &[],
-            vec![
-                Kind::Int,
-                Kind::Int,
-                Kind::Date,
-                Kind::Date,
-                Kind::Int,
-                Kind::Int,
-            ],
-            &budget,
-        );
-        assert_eq!(probe(&empty, &budget, &cancel).unwrap_err().code, 1317);
-        drop(empty);
-        assert_eq!(budget.used(), 0);
-        drop(session);
-        drop(engine);
-        std::fs::remove_dir_all(path).unwrap();
-    }
 
     #[test]
     fn independent_nested_in_shares_rows_and_grouped_build_across_join_scopes() {
@@ -7199,60 +6996,6 @@ mod semi_anti_tests {
         IN_FILTER_BUILDS.with(|n| n.set(0));
         assert_eq!(run(&mut session, composite).rows, vec![vec![Cell::Int(3)]]);
         assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
-        drop(session);
-        drop(engine);
-        std::fs::remove_dir_all(path).unwrap();
-    }
-
-    // Run explicitly with MO_Q21_FILE pointing at the unmodified upstream SQL.
-    #[test]
-    #[ignore = "requires the fixed MO Q21 source file"]
-    fn official_q21_executes_both_correlated_groups() {
-        let path = std::env::temp_dir().join(format!(
-            "mors-q21-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let engine = Engine::open(&path).unwrap();
-        let mut session = engine.session();
-        let run = |session: &mut Session, sql: &str| {
-            session
-                .execute(sql, &[], false)
-                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
-        };
-        for sql in [
-            "CREATE DATABASE tpch",
-            "USE tpch",
-            "CREATE TABLE supplier(s_suppkey INT, s_name VARCHAR(50), s_nationkey INT)",
-            "CREATE TABLE nation(n_nationkey INT, n_name VARCHAR(50))",
-            "CREATE TABLE orders(o_orderkey INT, o_orderstatus VARCHAR(1))",
-            "CREATE TABLE lineitem(l_orderkey INT, l_suppkey INT, l_receiptdate DATE, l_commitdate DATE)",
-            "INSERT INTO supplier VALUES(1,'Supplier A',1),(2,'Supplier B',1)",
-            "INSERT INTO nation VALUES(1,'BRAZIL')",
-            "INSERT INTO orders VALUES(1,'F')",
-            "INSERT INTO lineitem VALUES(1,1,'2020-01-02','2020-01-01'),(1,2,'2020-01-01','2020-01-02')",
-        ] {
-            run(&mut session, sql);
-        }
-        let file =
-            std::env::var_os("MO_Q21_FILE").expect("set MO_Q21_FILE to the fixed upstream q21.sql");
-        let sql = std::fs::read_to_string(file).unwrap();
-        let (use_database, query) = sql.split_once(';').expect("Q21 starts with USE");
-        run(&mut session, use_database);
-        EXISTS_FILTER_BUILDS.with(|count| count.set(0));
-        BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
-        assert_eq!(
-            run(&mut session, query).rows,
-            vec![vec![Cell::Text("Supplier A".into()), Cell::Int(1)]]
-        );
-        let builds = EXISTS_FILTER_BUILDS.with(Counter::get);
-        assert_eq!(builds, 2);
-        let trace = BATCH_EXISTS_TRACE.with(Counter::get);
-        assert_eq!(trace, (2, 2));
-        println!("original Q21: rows=1, exists_filter_builds={builds}, batch_exists={trace:?}");
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();

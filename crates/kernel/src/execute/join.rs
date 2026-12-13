@@ -1640,7 +1640,7 @@ mod tests {
     }
 
     #[test]
-    fn w4_p1f2_reserved_budget_is_not_observed_capacity() {
+    fn reserved_budget_is_not_observed_capacity() {
         let budget = Budget::new(64);
         let mut bytes = Buffer::<u8>::empty(&budget).unwrap();
         let mut peak = 0;

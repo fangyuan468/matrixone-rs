@@ -1,5 +1,18 @@
 # Changelog
 
+### 2026-12-14 — 拆除实验、配对提交与 W4 诊断
+
+- Changed：删除 `experiments` feature、`make experiments`、实验 bin，以及可选依赖 `rusqlite` 和 `usearch`。`AGENTS.md` 采用 `main` 的开发规则，并去掉已经不存在的 `make experiments` 半句。模块级 `#![allow(dead_code)]` 白名单清空为 `frozenset()`。
+- Changed：删除配对提交（`pair_admission`、`ready_ingress`，以及 `WriterLease` 上的配对计数字段）。同步删除只服务该路径的 RocksDB `commit_without_sync`、锁计数和不等待锁垫片。普通写租约和同步提交保留。
+- Changed：删除 W4 内部诊断，包括扫描、CTE、JOIN 和批处理遥测环境变量、诊断模块和只为诊断服务的单测。默认 SQL 结果路径不变。JOIN 构建上限仍是 128 MiB 常量。`MORS_EXEC_ENGINE` 保留。
+- Changed：删除只覆盖旧开发库二进制的忽略测试、写路径手工采样，以及依赖外部 Q21 文件的忽略测试。三条非点更新行锁回归并入 `engine/row_locks.rs`。崩溃注入和集成测试的子进程入口保留。
+- Changed：删除未接入的 Q9 分组与排序实验、关联实验、列块私有写模块和语句阶段采样。网关协议包删除服务端未调用的 caching_sha2 全量认证、TLS 证书生成和客户端连接构造；测试用的空 Handler 留在测试文件。`pingcap/errors` 与 `pingcap/tidb/pkg/parser` 改为间接依赖。
+- Changed：`compatibility/results/` 与 `experiments/results/` 的静态快照不再入库。历史 CHANGELOG 条目不改写，其中指向这些快照的链接不再对应文件。
+- Changed：按删除后的源码重写 `docs/code-size-report.md`，当前清单 540 个文件。
+- Changed：加载崩溃测试不再等待已删除的 `generation_seal` 和 `column_scan` 诊断输出。强杀前确认数据目录已经增长，SQL 计数、求和、更新和重启断言保留。
+- Validation：隔离 Linux 容器 `mors-cleanup-mo-capability` 中，仓库 `target/release` 指向 `CARGO_TARGET_DIR=/cargo-target` 的产物后，`make check` 退出码 0。Python 54 项通过。`cargo test --workspace --locked` 的 180 个完整测试目标合计 2010 通过、45 忽略、0 失败。`go test -race -count=1 ./cmd/... ./internal/...` 通过。`./bin/mors version` 返回 kernel 0.0.1、abi 15.3、feature_bits 31。随后 `make restore-wire-crash` 退出码 0，`TestRocksRestoreWireCrash` 的 28 个子测试通过。最后普通 `make build` 退出码 0。
+- Limits：不读取旧磁盘格式。诊断环境变量不再被读取，不能用来打开扫描或 JOIN 事件。加载崩溃测试不再从诊断日志断言列扫描块数。
+
 ### 2026-12-13 — 开发方向与模块级死代码门禁
 
 - Changed：`AGENTS.md` 固定对外只对齐 MatrixOne 可观察行为。存储只留 RocksDB 热层加本地不可变 MOBJ 冷列块，执行只沿 `execute/` 向量化列批；单机契约达标前不启动分布式。开发阶段不维护旧磁盘格式兼容。

@@ -212,12 +212,7 @@ class ModuleAllowGuardTests(unittest.TestCase):
         self.assertFalse(is_kernel_production_rs("crates/kernel/src/bin/storage_lab.rs"))
 
     def test_allowlist_is_exactly_the_legacy_four(self):
-        self.assertEqual(LEGACY_MODULE_ALLOW_FILES, {
-            "crates/kernel/src/rocks/sql_writes.rs",
-            "crates/kernel/src/storage/column_engine/catalog.rs",
-            "crates/kernel/src/storage/column_engine/layout.rs",
-            "crates/kernel/src/storage/column_engine/mvcc.rs",
-        })
+        self.assertEqual(LEGACY_MODULE_ALLOW_FILES, frozenset())
 
     def test_item_level_comments_strings_and_narrower_lints_pass(self):
         source = r'''
@@ -243,16 +238,22 @@ fn used() -> usize { TEXT.len() + RAW.len() }
                 "#![allow(unused)]\nfn helper() {}\n",
         }, allowlist=set()), [])
 
-    def test_allowlisted_attribute_passes_and_a_fifth_file_fails(self):
+    def test_default_allowlist_rejects_former_legacy_files(self):
+        self.assertEqual(LEGACY_MODULE_ALLOW_FILES, frozenset())
+        former = [
+            "crates/kernel/src/rocks/sql_writes.rs",
+            "crates/kernel/src/storage/column_engine/catalog.rs",
+            "crates/kernel/src/storage/column_engine/layout.rs",
+            "crates/kernel/src/storage/column_engine/mvcc.rs",
+        ]
         sources = {
             path: "#![allow(dead_code)]\nfn kept() {}\n"
-            for path in LEGACY_MODULE_ALLOW_FILES
+            for path in former
         }
         sources["crates/bridge/src/extra.rs"] = "#![allow(unused)]\nfn extra() {}\n"
         failures = check_production_module_allows(sources)
-        self.assertEqual(len(failures), 1, failures)
-        self.assertIn("crates/bridge/src/extra.rs:1:", failures[0])
-        self.assertIn("allow(unused)", failures[0])
+        self.assertEqual(len(failures), len(sources), failures)
+        self.assertTrue(all("forbidden module-level allow(" in failure for failure in failures), failures)
 
     def test_rejects_new_kernel_bridge_bin_and_inner_module_allows(self):
         cases = {
@@ -307,6 +308,7 @@ fn used() -> usize { TEXT.len() + RAW.len() }
         self.assertIn("not a current production source", missing[0])
 
     def test_tracked_tree_matches_shrinking_allowlist(self):
+        self.assertEqual(LEGACY_MODULE_ALLOW_FILES, frozenset())
         sources = {
             name: text
             for name, text in read_tracked_sources().items()

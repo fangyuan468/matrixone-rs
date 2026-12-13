@@ -695,7 +695,6 @@ fn w4_p1f_q6_visibility_io_releases_metrics_lock() {
     let view = View::Read(&snapshot, 0, None);
     let budget = Budget::new(8 * 1024 * 1024);
     let cancel = AtomicBool::new(false);
-    let _diagnostic = crate::scan_diagnostic::StatementGuard::start("q6-visibility-lock");
     view.with_scan(
         "default.items",
         &ScanSpec::default(),
@@ -817,10 +816,6 @@ fn w4_p1f_q6_visibility_io_releases_metrics_lock() {
                     after.decoded_bytes - before.decoded_bytes,
                     visibility.decoded
                 );
-                if let Some(diagnostic) = source.diagnostic_metrics() {
-                    assert_eq!(diagnostic.visibility_bytes, visibility.compressed * 2);
-                    assert_eq!(diagnostic.repeated_payload_bytes, visibility.compressed);
-                }
                 Ok(())
             })
         },
@@ -931,7 +926,6 @@ fn w4_p1b1_cold_hot_switch_and_late_projection() {
         batch_rows: 5,
         ..ScanSpec::default()
     };
-    let _diagnostic = crate::scan_diagnostic::StatementGuard::start("p1f-window-test");
     view.with_scan("default.items", &spec, &budget, &cancel, |source| {
         source.for_each_morsel(&cancel, |morsel| {
             if morsel.is_hot() {
@@ -1076,15 +1070,15 @@ fn w4_p1b1_cold_hot_switch_and_late_projection() {
             pred.chunk_mut().select(sel)?;
             let proj =
                 source.decode(morsel, &proj_mask, Some(pred.morsel_selection()), &cancel)?;
-            if !morsel.is_hot()
-                && pred.chunk().selected().len() != 0
-                && source.diagnostic_metrics().is_some()
-            {
+            if !morsel.is_hot() && pred.chunk().selected().len() != 0 {
                 let before = source.metrics().compressed_bytes;
-                let cache_before = source.diagnostic_metrics().unwrap().decoded_cache_requests;
-                let _overlap = source.decode(morsel, &pred_mask, Some(pred.morsel_selection()), &cancel)?;
+                let _overlap = source.decode(
+                    morsel,
+                    &pred_mask,
+                    Some(pred.morsel_selection()),
+                    &cancel,
+                )?;
                 assert_eq!(source.metrics().compressed_bytes, before);
-                assert!(source.diagnostic_metrics().unwrap().decoded_cache_requests > cache_before);
             }
             assert_eq!(proj.is_hot(), morsel.is_hot());
             assert_eq!(empty_chunk.read_bytes(), empty_bytes);
@@ -1128,23 +1122,7 @@ fn w4_p1b1_cold_hot_switch_and_late_projection() {
             2
         );
         assert!(retried.compressed_bytes > final_metrics.compressed_bytes);
-        if let Some(diagnostic) = source.diagnostic_metrics() {
-            assert_eq!(
-                diagnostic.repeated_payload_bytes,
-                retried.compressed_bytes - final_metrics.compressed_bytes
-            );
-            assert!(diagnostic.decoded_cache_requests > 0);
-            assert!(diagnostic.decoded_cache_value_bytes > 0);
-            println!(
-                "scan_window_metrics initial_encoded_bytes={} revisited_encoded_bytes={} repeated_payload_bytes={} decoded_cache_requests={} decoded_cache_value_bytes={}",
-                final_metrics.compressed_bytes,
-                retried.compressed_bytes,
-                diagnostic.repeated_payload_bytes,
-                diagnostic.decoded_cache_requests,
-                diagnostic.decoded_cache_value_bytes
-            );
-        }
-        Ok(())
+                Ok(())
     })
     .unwrap();
     assert_eq!(budget.used(), 0);
@@ -1171,25 +1149,6 @@ fn w4_p1b1_cold_hot_switch_and_late_projection() {
     });
     assert_eq!(actual, sql_expected);
     drop(snapshot);
-    if std::env::var_os("MORS_SCAN_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        let mut session = engine.session();
-        session.execute("DELETE FROM items", &[], false).unwrap();
-        let snapshot = db.begin_read().unwrap();
-        let view = View::Read(&snapshot, 0, None);
-        view.with_scan("default.items", &spec, &budget, &cancel, |source| {
-            source.for_each_morsel(&cancel, |_| panic!("deleted block delivered a morsel"))?;
-            let diagnostic = source.diagnostic_metrics().unwrap();
-            assert_eq!(diagnostic.cold_blocks, 1);
-            assert_eq!(diagnostic.invisible_blocks, 1);
-            assert!(diagnostic.visibility_bytes > 0);
-            println!(
-                "scan_invisible_block blocks={} invisible_blocks={} visibility_bytes={}",
-                diagnostic.cold_blocks, diagnostic.invisible_blocks, diagnostic.visibility_bytes
-            );
-            Ok(())
-        })
-        .unwrap();
-    }
     drop(engine);
     let _ = std::fs::remove_dir_all(&path);
 }

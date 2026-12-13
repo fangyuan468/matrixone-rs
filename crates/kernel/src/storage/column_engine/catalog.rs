@@ -1,6 +1,5 @@
 //! Column-engine catalog records. Callers supply the transaction or snapshot
 //! belonging to the SQL transaction owner; this module never commits it.
-#![allow(dead_code)]
 
 use super::column_format::{KeyKind, block_key, column_key, table_prefix};
 use crate::kv::{ReadTransaction, ReadableTable, WriteTransaction};
@@ -488,16 +487,6 @@ fn object_block_key(tenant: u64, table: u64, block: u64) -> Vec<u8> {
     key
 }
 
-#[cfg(test)]
-pub(crate) fn unmark_object_block_for_test(
-    tx: &WriteTransaction,
-    tenant: u64,
-    table: u64,
-    block: u64,
-) -> Result<()> {
-    tx.column_delete(object_block_key(tenant, table, block))
-}
-
 pub(crate) fn mark_object_block(
     tx: &WriteTransaction,
     tenant: u64,
@@ -525,12 +514,14 @@ pub(crate) fn require_legacy_layout(marker: Option<&[u8]>) -> crate::types::Resu
     }
 }
 
+#[cfg(test)]
 pub(crate) enum TableLayout<'a> {
     Rocks,
     Column(CatalogSnapshot<'a>),
 }
 
 /// Resolve the authoritative layout and its catalog using exactly this view.
+#[cfg(test)]
 pub(crate) fn table_layout<'a>(
     view: &'a super::column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -622,6 +613,7 @@ fn schema_key(tenant: u64, table: u64, version: u64) -> Vec<u8> {
     key.extend_from_slice(&version.to_be_bytes());
     key
 }
+#[cfg(test)]
 fn statistics_key(tenant: u64, table: u64, version: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(4);
@@ -672,6 +664,7 @@ impl SchemaVersion {
         self.next_column_id = next;
         Ok(id)
     }
+    #[cfg(test)]
     pub(crate) fn drop_column(&mut self, id: u32) -> Result<()> {
         let position = self
             .columns
@@ -868,6 +861,7 @@ struct PinnedReference {
 
 /// Optimizer estimates only. They are never a substitute for block pruning data.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct TableStatistics {
     pub version: u64,
     pub schema_version: u64,
@@ -878,6 +872,7 @@ pub(crate) struct TableStatistics {
 }
 
 /// Publish immutable statistics alongside the caller's catalog transaction.
+#[cfg(test)]
 pub(crate) fn publish_statistics(
     tx: &WriteTransaction,
     tenant: u64,
@@ -906,6 +901,7 @@ pub(crate) fn publish_statistics(
     tx.column_put(key, value)
 }
 
+#[cfg(test)]
 pub(crate) fn statistics(
     view: &ReadTransaction,
     tenant: u64,
@@ -2402,9 +2398,7 @@ pub(crate) fn read_column_with_io(
     budget: usize,
     io: Option<&super::column_engine_read::ScanIo<'_>>,
 ) -> Result<Vec<u8>> {
-    read_column_with_io_observed(
-        view, tenant, table, block, reference, budget, io, None, false,
-    )
+    read_column_with_io_observed(view, tenant, table, block, reference, budget, io)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2416,8 +2410,6 @@ pub(crate) fn read_column_with_io_observed(
     reference: &ColumnRef,
     budget: usize,
     io: Option<&super::column_engine_read::ScanIo<'_>>,
-    observed: Option<&std::cell::Cell<(bool, usize)>>,
-    diagnostic: bool,
 ) -> Result<Vec<u8>> {
     let size = usize::try_from(reference.bytes)
         .map_err(|_| invalid("column payload length exceeds address space"))?;
@@ -2434,22 +2426,8 @@ pub(crate) fn read_column_with_io_observed(
         .ok_or_else(|| invalid("missing published column location"))?;
     let marker = view.column_get_bounded_with_io(object_block_key(tenant, table, block), 1, io)?;
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
-    if let Some(observed) = observed {
-        observed.set((
-            location.is_some(),
-            marker.as_ref().map_or(0, Vec::len) + if location.is_some() { bytes.len() } else { 0 },
-        ));
-    }
     let payload = match location {
-        None => {
-            if diagnostic {
-                crate::scan_diagnostic::object_read(|c| {
-                    c.inline_payload_bytes =
-                        c.inline_payload_bytes.saturating_add(bytes.len() as u64)
-                });
-            }
-            check_inline_payload(bytes, reference)
-        }
+        None => check_inline_payload(bytes, reference),
         Some(location) => read_object_column_with_io(view, &location, reference, budget, io),
     }?;
     if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
@@ -2470,7 +2448,7 @@ pub(crate) fn read_column_accounted(
     reference: &ColumnRef,
     budget: usize,
 ) -> Result<(Vec<u8>, usize)> {
-    read_column_accounted_observed(view, tenant, table, block, reference, budget, None)
+    read_column_accounted_observed(view, tenant, table, block, reference, budget)
 }
 
 pub(crate) fn read_column_accounted_observed(
@@ -2480,7 +2458,6 @@ pub(crate) fn read_column_accounted_observed(
     block: u64,
     reference: &ColumnRef,
     budget: usize,
-    observed: Option<&std::cell::Cell<(bool, usize)>>,
 ) -> Result<(Vec<u8>, usize)> {
     let exhausted = || io::Error::new(io::ErrorKind::InvalidInput, "column payload exceeds budget");
     if reference.bytes > budget as u64 {
@@ -2505,22 +2482,8 @@ pub(crate) fn read_column_accounted_observed(
     let marker = get(object_block_key(tenant, table, block), budget - bytes.len())?;
     let marker_len = marker.as_ref().map_or(0, Vec::len);
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
-    if let Some(observed) = observed {
-        observed.set((
-            location.is_some(),
-            marker_len + if location.is_some() { bytes.len() } else { 0 },
-        ));
-    }
     let (payload, overhead) = match location {
-        None => {
-            if observed.is_some() {
-                crate::scan_diagnostic::object_read(|c| {
-                    c.inline_payload_bytes =
-                        c.inline_payload_bytes.saturating_add(bytes.len() as u64)
-                });
-            }
-            (check_inline_payload(bytes, reference)?, marker_len)
-        }
+        None => (check_inline_payload(bytes, reference)?, marker_len),
         Some(location) => {
             let overhead = bytes.len() + marker_len;
             if reference.bytes > (budget - overhead) as u64 {
@@ -2758,6 +2721,7 @@ fn inspect_sql_catalog_impl(
 /// Validate the published directory on one snapshot, with bounded pages and
 /// column reads. This is an explicit per-table startup/inspection primitive;
 /// the SQL owner must enumerate tables and call it before enabling the layout.
+#[cfg(test)]
 pub(crate) fn inspect_table(
     view: &ReadTransaction,
     tenant: u64,
@@ -2878,6 +2842,7 @@ fn retention_key(tenant: u64, table: u64) -> Vec<u8> {
     key.push(TABLE_RETENTION);
     key
 }
+#[cfg(test)]
 fn retirement_key(tenant: u64, table: u64, task: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(3);
@@ -3351,6 +3316,7 @@ pub(crate) fn visit_frozen(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn visit_frozen_snapshot(
     view: &ReadTransaction,
     tenant: u64,
@@ -3373,6 +3339,7 @@ pub(crate) fn visit_frozen_snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn visit_frozen_snapshot_checked(
     view: &ReadTransaction,
     tenant: u64,
@@ -3629,6 +3596,7 @@ fn validate_frozen_links(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn clear_frozen(
     tx: &WriteTransaction,
     tenant: u64,
@@ -3759,6 +3727,7 @@ pub(crate) fn put_position_before(
 }
 /// Atomically bind a durable protection to a logical version. A reused name
 /// is idempotent only when its complete root is identical.
+#[cfg(test)]
 pub(crate) fn retain(
     tx: &WriteTransaction,
     tenant: u64,
@@ -3808,6 +3777,7 @@ pub(crate) fn retain(
     tx.column_put(retention_key(tenant, table), encode(&retention)?)
 }
 // A regular root protects all history; otherwise verify the head or retirement chain.
+#[cfg(test)]
 fn history_available(
     view: &ReadTransaction,
     tenant: u64,
@@ -3891,6 +3861,7 @@ fn history_available(
     Ok(generation == head.generation)
 }
 
+#[cfg(test)]
 pub(crate) fn release(
     tx: &WriteTransaction,
     tenant: u64,
@@ -3995,6 +3966,7 @@ pub(crate) fn staged_named_snapshot_read<'a>(
     Ok(NamedSnapshotRead::Staged { writer, new_table })
 }
 
+#[cfg(test)]
 pub(crate) fn load_pinned_catalog<'a>(
     view: &'a ReadTransaction,
     tenant: u64,
@@ -4811,6 +4783,7 @@ fn prune_table_history(
 }
 
 /// Two protected phases commit history pruning before re-marking and unlinking.
+#[cfg(test)]
 pub(crate) fn reclaim_unreachable_objects(db: &crate::kv::Database) -> Result<usize> {
     reclaim_unreachable_objects_mode(db, false)
 }
@@ -4953,6 +4926,7 @@ pub(crate) struct Retirement {
 }
 /// Persist an immutable retirement intent with the same transaction as layout
 /// publication. Its presence alone never authorizes deleting any payload.
+#[cfg(test)]
 pub(crate) fn retire(
     tx: &WriteTransaction,
     tenant: u64,
@@ -4976,6 +4950,7 @@ pub(crate) fn retire(
     }
     tx.column_put(key, encode(entry)?)
 }
+#[cfg(test)]
 pub(crate) fn retirement(
     view: &ReadTransaction,
     tenant: u64,
@@ -4990,6 +4965,7 @@ pub(crate) fn retirement(
 }
 
 /// Read a bounded page of durable retirement intents in task order.
+#[cfg(test)]
 pub(crate) fn retirements(
     view: &ReadTransaction,
     tenant: u64,

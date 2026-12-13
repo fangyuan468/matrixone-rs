@@ -1,3 +1,0 @@
-seed_exit=0
-tables=226
-configuration_rows=290

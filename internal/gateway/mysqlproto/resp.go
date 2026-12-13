@@ -61,7 +61,7 @@ func (c *Conn) writeEOF() error {
 
 	data = append(data, mysql.EOF_HEADER)
 	if c.capability&mysql.CLIENT_PROTOCOL_41 > 0 {
-		data = append(data, byte(c.warnings), byte(c.warnings>>8))
+		data = append(data, 0, 0)
 		data = append(data, byte(c.status), byte(c.status>>8))
 	}
 
@@ -101,30 +101,6 @@ func (c *Conn) readAuthSwitchRequestResponse() ([]byte, error) {
 	return data, nil
 }
 
-func (c *Conn) writeAuthMoreDataPubkey() error {
-	if len(c.serverConf.rsaPublicKeyBytes) == 0 {
-		return errors.New("RSA key not configured; non-TLS connections are not supported for this authentication method")
-	}
-	data := make([]byte, 4)
-	data = append(data, mysql.MORE_DATE_HEADER)
-	data = append(data, c.serverConf.rsaPublicKeyBytes...)
-	return c.WritePacket(data)
-}
-
-func (c *Conn) writeAuthMoreDataFullAuth() error {
-	data := make([]byte, 4)
-	data = append(data, mysql.MORE_DATE_HEADER)
-	data = append(data, mysql.CACHE_SHA2_FULL_AUTH)
-	return c.WritePacket(data)
-}
-
-func (c *Conn) writeAuthMoreDataFastAuth() error {
-	data := make([]byte, 4)
-	data = append(data, mysql.MORE_DATE_HEADER)
-	data = append(data, mysql.CACHE_SHA2_FAST_AUTH)
-	return c.WritePacket(data)
-}
-
 type bufferedResultConn struct {
 	net.Conn
 	writer *bufio.Writer
@@ -135,9 +111,6 @@ func (c *bufferedResultConn) Write(p []byte) (int, error) {
 }
 
 func (c *Conn) writeResultset(r *mysql.Resultset) (err error) {
-	if r.Streaming != mysql.StreamingNone {
-		return c.writeResultsetPackets(r)
-	}
 	// Match MO response batching so legacy borrowed-row readers can consume
 	// a small final row and its EOF before the next socket read.
 	socket := c.Conn.Conn
@@ -153,20 +126,6 @@ func (c *Conn) writeResultset(r *mysql.Resultset) (err error) {
 }
 
 func (c *Conn) writeResultsetPackets(r *mysql.Resultset) error {
-	// for a streaming resultset, that handled rowdata separately in a callback
-	// of type SelectPerRowCallback, we can suffice by ending the stream with
-	// an EOF
-	// when streaming multiple queries, no EOF has to be sent, all results should've
-	// been taken care of already in the user-defined callback
-	if r.StreamingDone {
-		switch r.Streaming {
-		case mysql.StreamingMultiple:
-			return nil
-		case mysql.StreamingSelect:
-			return c.writeEOF()
-		}
-	}
-
 	columnLen := mysql.PutLengthEncodedInt(uint64(len(r.Fields)))
 
 	data := make([]byte, 4, 1024)
@@ -180,123 +139,12 @@ func (c *Conn) writeResultsetPackets(r *mysql.Resultset) error {
 		return err
 	}
 
-	// streaming select resultsets handle rowdata in a separate callback of type
-	// SelectPerRowCallback so we're done here
-	if r.Streaming == mysql.StreamingSelect {
-		return nil
-	}
-
 	for _, v := range r.RowDatas {
 		data = data[0:4]
 		data = append(data, v...)
 		if err := c.WritePacket(data); err != nil {
 			return err
 		}
-	}
-
-	if err := c.writeEOF(); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (c *Conn) writeStreamResultset(sr *mysql.StreamResult) error {
-	// Ensure the stream is closed when we're done, whether successful or not.
-	// This prevents producer goroutines from blocking indefinitely if an error
-	// occurs during row processing.
-	defer sr.Close()
-
-	columnLen := mysql.PutLengthEncodedInt(uint64(len(sr.Fields)))
-	data := make([]byte, 4, 1024)
-	data = append(data, columnLen...)
-	if err := c.WritePacket(data); err != nil {
-		return err
-	}
-
-	if err := c.writeFieldList(sr.Fields, data); err != nil {
-		return err
-	}
-
-	if sr.Binary {
-		return c.writeStreamBinaryRows(sr)
-	}
-	return c.writeStreamTextRows(sr)
-}
-
-// writeStreamTextRows writes rows using text protocol.
-func (c *Conn) writeStreamTextRows(sr *mysql.StreamResult) error {
-	data := make([]byte, 4, 1024)
-	for row := range sr.RowsChan() {
-		data = data[0:4]
-		for _, v := range row {
-			if v == nil {
-				data = append(data, 0xfb) // NULL
-			} else {
-				tv, err := mysql.FormatTextValue(v)
-				if err != nil {
-					return err
-				}
-				data = append(data, mysql.PutLengthEncodedString(tv)...)
-			}
-		}
-		if err := c.WritePacket(data); err != nil {
-			return err
-		}
-	}
-
-	if err := sr.Err(); err != nil {
-		return c.writeError(err)
-	}
-
-	return c.writeEOF()
-}
-
-// writeStreamBinaryRows writes rows using binary protocol.
-func (c *Conn) writeStreamBinaryRows(sr *mysql.StreamResult) error {
-	data := make([]byte, 4, 1024)
-	columnCount := len(sr.Fields)
-	bitmapLen := (columnCount + 7 + 2) >> 3
-
-	for row := range sr.RowsChan() {
-		data = data[0:4]
-		nullBitmap := make([]byte, bitmapLen)
-
-		// Binary row header: 0x00
-		data = append(data, 0x00)
-		// Placeholder for null bitmap
-		data = append(data, nullBitmap...)
-
-		for j, v := range row {
-			if v == nil {
-				// Set null bit: bit position = (column index + 2)
-				nullBitmap[(j+2)/8] |= 1 << (uint(j+2) % 8)
-				continue
-			}
-
-			b, err := mysql.FormatBinaryValue(v)
-			if err != nil {
-				return err
-			}
-
-			// For VAR_STRING type, use length-encoded string
-			if sr.Fields[j].Type == mysql.MYSQL_TYPE_VAR_STRING {
-				data = append(data, mysql.PutLengthEncodedString(b)...)
-			} else {
-				data = append(data, b...)
-			}
-		}
-
-		// Copy null bitmap to the correct position
-		copy(data[5:], nullBitmap)
-
-		if err := c.WritePacket(data); err != nil {
-			return err
-		}
-	}
-
-	if err := sr.Err(); err != nil {
-		return c.writeError(err)
 	}
 
 	return c.writeEOF()
@@ -321,24 +169,6 @@ func (c *Conn) writeFieldList(fs []*mysql.Field, data []byte) error {
 	return nil
 }
 
-func (c *Conn) writeFieldValues(fv []mysql.FieldValue) error {
-	data := make([]byte, 4, 1024)
-	for _, v := range fv {
-		if v.Value() == nil {
-			// NULL value is encoded as 0xfb here
-			data = append(data, []byte{0xfb}...)
-		} else {
-			tv, err := mysql.FormatTextValue(v.Value())
-			if err != nil {
-				return err
-			}
-			data = append(data, mysql.PutLengthEncodedString(tv)...)
-		}
-	}
-
-	return c.WritePacket(data)
-}
-
 type noResponse struct{}
 
 func (c *Conn) WriteValue(value any) error {
@@ -350,16 +180,12 @@ func (c *Conn) WriteValue(value any) error {
 	case nil:
 		return c.writeOK(nil)
 	case *mysql.Result:
-		if v != nil && v.IsStreaming() {
-			return c.writeStreamResultset(v.StreamResult)
-		} else if v != nil && v.HasResultset() {
+		if v != nil && v.HasResultset() {
 			return c.writeResultset(v.Resultset)
 		}
 		return c.writeOK(v)
 	case []*mysql.Field:
 		return c.writeFieldList(v, nil)
-	case []mysql.FieldValue:
-		return c.writeFieldValues(v)
 	case *Stmt:
 		return c.writePrepare(v)
 	default:

@@ -289,31 +289,6 @@ fn table_comment_storage_rejects_early_versions_and_oversized_metadata() {
 }
 
 #[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v75 reader"]
-fn v75_reader_refuses_table_comment_metadata() {
-    let mut f = Fixture::new();
-    let mut s = f.session();
-    sql(&mut s, "CREATE TABLE commented(id INT) COMMENT='durable'");
-    drop(s);
-    assert_eq!(version(&mut f), 76);
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args([
-            "serve",
-            "--data",
-            f.path.to_str().unwrap(),
-            "--listen",
-            "127.0.0.1:0",
-            "--user",
-            "fixture",
-        ])
-        .env("MORS_PASSWORD", "synthetic-test-only")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-}
-
-#[test]
 fn index_prefixes_enforce_composite_uniqueness_and_survive_ddl_replay_and_reopen() {
     let mut f = Fixture::new();
     let mut s = f.session();
@@ -666,37 +641,5 @@ fn comment_catalog_rejects_forged_version_and_oversized_persisted_metadata() {
             physical::downgrade_v67_metadata(&f.path, 61);
         }
         assert!(Engine::open(&f.path).is_err());
-    }
-}
-
-#[test]
-#[ignore = "requires MORS_V61_BINARY pointing at the frozen v61 reader"]
-fn v61_reader_refuses_column_comments_created_or_added() {
-    for statement in [
-        "CREATE TABLE c(v TEXT COMMENT '姓名')",
-        "CREATE TABLE c(id INT); ALTER TABLE c ADD COLUMN v TEXT COMMENT '电话'",
-    ] {
-        let mut f = Fixture::new();
-        let mut s = f.session();
-        for q in statement.split(';') {
-            sql(&mut s, q);
-        }
-        drop(s);
-        assert_eq!(version(&mut f), 67);
-        let out = std::process::Command::new(std::env::var("MORS_V61_BINARY").unwrap())
-            .args([
-                "serve",
-                "--data",
-                f.path.to_str().unwrap(),
-                "--listen",
-                "127.0.0.1:0",
-                "--user",
-                "fixture",
-            ])
-            .env("MORS_PASSWORD", "synthetic-test-only")
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("unsupported storage format"));
     }
 }

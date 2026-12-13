@@ -12,10 +12,12 @@ import (
 	"strings"
 	"syscall"
 
+	"database/sql"
+
 	"github.com/fangyuan468/matrixone-rs/internal/gateway"
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
-	"github.com/go-mysql-org/go-mysql/client"
 	"github.com/go-mysql-org/go-mysql/mysql"
+	driver "github.com/go-sql-driver/mysql"
 )
 
 func main() {
@@ -121,12 +123,18 @@ func runPing(args []string) error {
 	if flags.NArg() != 0 || *listen == "" || *user == "" || password == "" {
 		return errors.New("ping requires --listen, --user and MORS_PASSWORD; positional arguments are not supported")
 	}
-	conn, err := client.Connect(*listen, *user, password, "")
+	cfg := driver.NewConfig()
+	cfg.User = *user
+	cfg.Passwd = password
+	cfg.Net = "tcp"
+	cfg.Addr = *listen
+	cfg.AllowNativePasswords = true
+	db, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	return conn.Ping()
+	defer db.Close()
+	return db.Ping()
 }
 
 func runVerify(args []string) error {

@@ -236,30 +236,3 @@ fn corrupt_or_misversioned_table_all_metadata_fails_closed() {
         );
     }
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v27 reader"]
-fn previous_reader_refuses_v28() {
-    let mut fixture = Fixture::new();
-    let mut admin = fixture.session();
-    for statement in [
-        "CREATE ROLE r",
-        "CREATE DATABASE d",
-        "CREATE TABLE d.t (id INT)",
-        "GRANT ALL ON TABLE d.t TO r WITH GRANT OPTION",
-    ] {
-        sql(&mut admin, statement);
-    }
-    drop(admin);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-}

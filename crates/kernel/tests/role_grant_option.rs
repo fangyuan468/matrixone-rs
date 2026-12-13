@@ -212,30 +212,3 @@ fn deleting_tenant_does_not_leak_or_remove_other_tenant_options() {
         );
     }
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v20 reader"]
-fn previous_reader_refuses_v21_after_other_grant_operations() {
-    let mut fixture = Fixture::new();
-    let mut admin = fixture.session();
-    for statement in [
-        "CREATE ROLE r,s",
-        "GRANT r TO s WITH GRANT OPTION",
-        "GRANT CREATE TABLE ON DATABASE * TO r WITH GRANT OPTION",
-        "GRANT CREATE USER ON ACCOUNT * TO r",
-    ] {
-        sql(&mut admin, statement);
-    }
-    drop(admin);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-}

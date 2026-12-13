@@ -52,14 +52,12 @@ pub(crate) fn equality_key(value: &Cell) -> Result<EqualityKey> {
 
 /// A comparison domain chosen once for both sides of an equality predicate.
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // Consumed by the forthcoming correlated lookup operators.
 pub(crate) enum ComparisonKey {
     Signed,
     Unsigned,
     ExactNumeric,
 }
 
-#[allow(dead_code)] // The row and batch paths must share the same bound domain.
 impl ComparisonKey {
     pub(crate) fn bind(left: &Kind, right: &Kind) -> Option<Self> {
         if !(left.is_integer() || matches!(left, Kind::Decimal(..)))
@@ -92,6 +90,7 @@ impl ComparisonKey {
         Ok(Some(key))
     }
 
+    #[cfg(test)]
     pub(crate) fn encode_row(
         keys: &[Self],
         row: crate::batch::RowRef<'_>,
@@ -111,6 +110,7 @@ impl ComparisonKey {
         Ok(Some(encoded))
     }
 
+    #[cfg(test)]
     pub(crate) fn encode_batch(
         keys: &[Self],
         batch: &crate::batch::DataBatch,

@@ -9,6 +9,7 @@ use std::sync::{
 pub(crate) struct Budget {
     limit: usize,
     used: Arc<AtomicUsize>,
+    #[cfg_attr(not(test), allow(dead_code))]
     peak: Arc<AtomicUsize>,
     parent: Option<Arc<Budget>>,
 }
@@ -32,6 +33,7 @@ impl Budget {
     pub(crate) fn used(&self) -> usize {
         self.used.load(Ordering::SeqCst)
     }
+    #[cfg(test)]
     pub(crate) fn peak(&self) -> usize {
         self.peak.load(Ordering::SeqCst)
     }

@@ -1,6 +1,5 @@
 //! Committed column-engine rows and bounded, guarded relocation into MCOL blocks.
 //! SQL owns key locks, uniqueness, constraints, and allocation of durable IDs.
-#![allow(dead_code)]
 
 #[path = "bulk_load.rs"]
 pub(crate) mod bulk_load;
@@ -986,6 +985,7 @@ impl<'a> RowPublisher<'a> {
 
 /// Call only inside `Publisher::publish_in` with validated schema, uniqueness,
 /// constraints and SQL row/key locks. expected=None is a never-used RowId.
+#[cfg(test)]
 pub(crate) fn commit_row(
     tx: &WriteTransaction,
     tenant: u64,
@@ -1123,362 +1123,6 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
     )?;
     layout.change_token = next_token;
     Ok(())
-}
-
-// Keep the staged transactions with their owners until all preflight work has
-// completed. A Session rendezvous must not consume either transaction merely
-// to discover that the pair cannot use this publication path.
-struct HotPairPlan {
-    table: u64,
-    index: u64,
-    version: Option<u64>,
-    rows: [RowMutation; 2],
-}
-
-#[derive(Debug)]
-pub(crate) enum HotPairPreflightError {
-    Ineligible(&'static str),
-    Storage(io::Error),
-}
-
-impl From<io::Error> for HotPairPreflightError {
-    fn from(error: io::Error) -> Self {
-        Self::Storage(error)
-    }
-}
-
-fn preflight_hot_pair(
-    db: &crate::rocks::Database,
-    seal: &crate::rocks::pair_admission::SealedPair,
-    first: &WriteTransaction,
-    second: &WriteTransaction,
-    tenant: u64,
-    name: &str,
-    ids: [u64; 2],
-) -> std::result::Result<HotPairPlan, HotPairPreflightError> {
-    use HotPairPreflightError::{Ineligible, Storage};
-    let reject = Storage;
-    seal.check_unlocked_native_members(db, first, second)
-        .map_err(reject)?;
-    if ids[0] == 0 || ids[1] == 0 || ids[0] == ids[1] {
-        return Err(reject(invalid("invalid pair transaction identities")));
-    }
-    // The seal excludes other writer leases from before this snapshot through
-    // publication. Auxiliary identity reservations do not change these keys.
-    let snapshot = db.begin_read().map_err(reject)?;
-    let view = mvcc::ReadView::borrow_snapshot(&snapshot).map_err(reject)?;
-    if view
-        .committed_transaction(ids[0])
-        .map_err(reject)?
-        .is_some()
-        || view
-            .committed_transaction(ids[1])
-            .map_err(reject)?
-            .is_some()
-        || view.read_seq.checked_add(2).is_none()
-    {
-        return Err(reject(invalid(
-            "pair transaction identity or watermark conflict",
-        )));
-    }
-    let physical = crate::keys::tenant_key(tenant, name);
-    let schema: crate::types::Schema = {
-        let table = snapshot
-            .open_table(crate::storage::CATALOG)
-            .map_err(reject)?;
-        let value = table
-            .get(physical.as_str())
-            .map_err(reject)?
-            .ok_or_else(|| reject(invalid("missing authoritative table schema")))?;
-        serde_json::from_slice(value.value()).map_err(|error| reject(invalid(error.to_string())))?
-    };
-    let table = schema
-        .id
-        .ok_or_else(|| reject(invalid("missing table identity")))?;
-    let index = schema
-        .primary_id
-        .ok_or_else(|| reject(invalid("missing primary index")))?;
-    if table == 0
-        || index == 0
-        || schema.primary.is_empty()
-        || schema.view
-        || !schema.indexes.is_empty()
-        || !schema.foreign_keys.is_empty()
-        || schema.sequence.is_some()
-        || schema.fields.iter().any(|f| f.auto_increment)
-        || snapshot
-            .column_get(catalog::layout_key(tenant, table))
-            .map_err(reject)?
-            .as_deref()
-            != Some(&[1])
-        || !snapshot.history_policies().map_err(reject)?.is_empty()
-        || first.history_registered(&physical).map_err(reject)?
-        || second.history_registered(&physical).map_err(reject)?
-    {
-        return Err(Ineligible(
-            "table is not eligible for paired hot publication",
-        ));
-    }
-    let catalog = catalog::catalog_snapshot(&snapshot, tenant, table).map_err(reject)?;
-    if catalog.schema.columns.len() != schema.fields.len()
-        || serde_json::to_vec(
-            &catalog
-                .schema
-                .columns
-                .iter()
-                .map(|c| &c.field)
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|e| reject(invalid(e.to_string())))?
-            != serde_json::to_vec(&schema.fields).map_err(|e| reject(invalid(e.to_string())))?
-    {
-        return Err(reject(invalid("column and SQL schema differ")));
-    }
-    let version = snapshot
-        .open_table(crate::storage::FORMAT)
-        .map_err(reject)?
-        .get("version")
-        .map_err(reject)?
-        .map(|v| v.value());
-    if version.is_some_and(|v| v > catalog::HIDDEN_KEY_FORMAT_VERSION) {
-        return Err(reject(invalid("unsupported database format")));
-    }
-    let one = |tx: &WriteTransaction| -> std::result::Result<RowMutation, HotPairPreflightError> {
-        if !tx.has_single_unspilled_column_mutation() {
-            return Err(Ineligible("pair requires one unspilled staged mutation"));
-        }
-        let mut found = None;
-        let mut wrong_relation = false;
-        tx.for_each_column_row(|t, relation, i, row| {
-            if found.is_some() || t != tenant || relation != table || i != index {
-                wrong_relation = true;
-            }
-            found = Some(row);
-            Ok(())
-        })?;
-        if wrong_relation {
-            return Err(Ineligible("pair requires one row in the same table"));
-        }
-        let row = found.ok_or(Ineligible("missing staged row"))?;
-        let values = row
-            .row
-            .as_ref()
-            .ok_or(Ineligible("pair excludes deletes"))?;
-        if values.len() != schema.fields.len() || row.expected.is_none() {
-            return Err(Ineligible("pair requires an existing complete row"));
-        }
-        let mut kinds = Vec::with_capacity(schema.primary.len());
-        let mut keys = Vec::with_capacity(schema.primary.len());
-        let mut primary_columns = BTreeSet::new();
-        for &column in &schema.primary {
-            if !primary_columns.insert(column) || matches!(values.get(column), Some(Cell::Null)) {
-                return Err(Storage(invalid("invalid primary key cells")));
-            }
-            kinds.push(
-                schema
-                    .fields
-                    .get(column)
-                    .ok_or_else(|| Storage(invalid("invalid primary column")))?
-                    .kind
-                    .clone(),
-            );
-            keys.push(
-                values
-                    .get(column)
-                    .ok_or_else(|| Storage(invalid("missing primary cell")))?
-                    .clone(),
-            );
-        }
-        let key = format::sort_key(&kinds, &keys).map_err(|e| Storage(invalid(e.message)))?;
-        if key != row.sort_key
-            || !hot_update_eligible(
-                &view,
-                tenant,
-                table,
-                index,
-                row.row_id,
-                row.expected.unwrap(),
-                &row.sort_key,
-            )?
-        {
-            return Err(Ineligible("pair requires an unchanged hot primary key"));
-        }
-        Ok(row)
-    };
-    let a = one(first)?;
-    let b = one(second)?;
-    if a.row_id == b.row_id || a.sort_key == b.sort_key {
-        return Err(Ineligible("pair keys overlap"));
-    }
-    let current_token = token(
-        snapshot
-            .column_get(token_key(tenant, table))
-            .map_err(reject)?,
-    )
-    .map_err(reject)?;
-    current_token
-        .checked_add(2)
-        .ok_or_else(|| reject(invalid("layout token exhausted")))?;
-    hot_index_enabled(
-        snapshot
-            .column_get(meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]))
-            .map_err(reject)?,
-        current_token,
-    )
-    .map_err(reject)?;
-    for (offset, row) in [(1, &a), (2, &b)] {
-        let seq = view.read_seq + offset;
-        let key = format::row_key(tenant, table, &row.sort_key, row.row_id, seq);
-        if snapshot.column_get(&key).map_err(reject)?.is_some()
-            || snapshot
-                .column_get(format::row_position_key(tenant, table, row.row_id, seq))
-                .map_err(reject)?
-                .is_some()
-        {
-            return Err(reject(invalid("paired row version already exists")));
-        }
-        let hot = HotRow {
-            row_id: row.row_id,
-            begin_seq: seq,
-            sort_key: row.sort_key.clone(),
-            row: row.row.clone(),
-        };
-        match version {
-            Some(
-                catalog::HOT_V2_FORMAT_VERSION
-                | catalog::BLOCK_INDEX_FORMAT_VERSION
-                | catalog::COMPRESSED_MCOL_FORMAT_VERSION
-                | catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-                | catalog::HIDDEN_KEY_FORMAT_VERSION,
-            ) => {
-                encode_hot(&hot).map_err(reject)?;
-            }
-            _ => {
-                encode(&hot).map_err(reject)?;
-            }
-        }
-        encode(&Position::Hot { key }).map_err(reject)?;
-        encode(&Head {
-            begin_seq: seq,
-            sort_key: row.sort_key.clone(),
-            deleted: false,
-            blocks: Vec::new(),
-        })
-        .map_err(reject)?;
-    }
-    Ok(HotPairPlan {
-        table,
-        index,
-        version,
-        rows: [a, b],
-    })
-}
-
-/// A preflight failure returns both staged transactions. Only `Ineligible`
-/// may be considered for synchronous fallback; storage errors must propagate.
-/// Once the native owner takes the transactions, even a rejected commit cannot
-/// be replayed here.
-pub(crate) enum HotPairAttemptError {
-    Preflight {
-        error: HotPairPreflightError,
-        transactions: Box<(WriteTransaction, WriteTransaction)>,
-    },
-    Commit(crate::rocks::pair_admission::PairCommitError),
-}
-
-/// Publish two already-staged hot updates from one sealed writer pair. The
-/// caller retains the SQL key and constraint locks through this call.
-pub(crate) fn publish_hot_pair(
-    db: &crate::rocks::Database,
-    seal: &crate::rocks::pair_admission::SealedPair,
-    first: WriteTransaction,
-    second: WriteTransaction,
-    tenant: u64,
-    name: &str,
-    ids: [u64; 2],
-) -> std::result::Result<(u64, u64), crate::rocks::pair_admission::PairCommitError> {
-    use crate::rocks::pair_admission::PairCommitError;
-    try_publish_hot_pair(db, seal, first, second, tenant, name, ids).map_err(|error| match error {
-        HotPairAttemptError::Preflight {
-            error,
-            transactions,
-        } => {
-            drop(transactions);
-            PairCommitError::Rejected(match error {
-                HotPairPreflightError::Ineligible(reason) => invalid(reason),
-                HotPairPreflightError::Storage(error) => error,
-            })
-        }
-        HotPairAttemptError::Commit(error) => error,
-    })
-}
-
-/// Returns staged transactions only when no native owner has taken either one.
-pub(crate) fn try_publish_hot_pair(
-    db: &crate::rocks::Database,
-    seal: &crate::rocks::pair_admission::SealedPair,
-    first: WriteTransaction,
-    second: WriteTransaction,
-    tenant: u64,
-    name: &str,
-    ids: [u64; 2],
-) -> std::result::Result<(u64, u64), HotPairAttemptError> {
-    let HotPairPlan {
-        table,
-        index,
-        version,
-        rows: [a, b],
-    } = match preflight_hot_pair(db, seal, &first, &second, tenant, name, ids) {
-        Ok(plan) => plan,
-        Err(error) => {
-            return Err(HotPairAttemptError::Preflight {
-                error,
-                transactions: Box::new((first, second)),
-            });
-        }
-    };
-    let prepare =
-        |columns: &crate::rocks::pair_admission::PairColumns<'_>, id, row: RowMutation| {
-            mvcc::Publisher::prepare_columns(columns, id, None, None, None, |columns, seq| {
-                let token = token(columns.lock(&token_key(tenant, table))?)?;
-                let head: Option<Head> = columns
-                    .lock(&head_key(tenant, table, row.row_id))?
-                    .map(|bytes| decode(&bytes))
-                    .transpose()?;
-                if head
-                    .as_ref()
-                    .is_none_or(|h| h.deleted || !h.blocks.is_empty() || h.sort_key != row.sort_key)
-                {
-                    return Err(invalid("paired hot row changed"));
-                }
-                let mut layout = RowPublicationLayout::new(token);
-                commit_row_with_head(
-                    columns,
-                    (tenant, table, Some(index)),
-                    seq,
-                    row,
-                    &mut layout,
-                    head,
-                    || Ok(version),
-                )?;
-                layout.flush(columns, tenant, table)
-            })
-            .and_then(|(seq, fresh)| {
-                if fresh {
-                    Ok(seq)
-                } else {
-                    Err(invalid("pair transaction already published"))
-                }
-            })
-        };
-    seal.commit_pair(
-        db,
-        first,
-        second,
-        |columns| prepare(&columns, ids[0], a),
-        |columns| prepare(&columns, ids[1], b),
-    )
-    .map_err(HotPairAttemptError::Commit)
 }
 
 fn page_all(
@@ -2211,6 +1855,7 @@ fn lookup_primary_index_only_at(
 /// Lookup using the named root and its frozen private rows. A private result
 /// has no committed begin sequence; its payload belongs to the frozen root.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn lookup_at(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2673,6 +2318,7 @@ pub(crate) fn hot_row(
     hot_row_with_bytes(view, tenant, table, row, seq).map(|(row, _)| row)
 }
 
+#[cfg(test)]
 pub(crate) fn hot_row_with_bytes(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2683,6 +2329,7 @@ pub(crate) fn hot_row_with_bytes(
     hot_row_with_bytes_observed(view, tenant, table, row, seq, None)
 }
 
+#[cfg(test)]
 pub(crate) fn hot_row_with_bytes_observed(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2701,6 +2348,7 @@ pub(crate) fn hot_row_with_bytes_observed(
 /// `false` permits the caller to use the synchronous path; it is not a lock or
 /// a latest-state check. The caller must establish that the staged new key is
 /// also `sort_key` and revalidate before publishing.
+#[cfg(test)]
 fn hot_update_eligible(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -2834,7 +2482,7 @@ fn read_hot_key_observed(
 /// Complete, bounded inputs for `column_engine_read::scan`. Physical relocation
 /// is resolved by the position index from this same snapshot, so a block version
 /// is never also emitted as a hot delta. The limits include metadata records.
-#[allow(dead_code)] // Bounded all-at-once interface retained for low-level callers and tests.
+#[cfg(test)]
 pub(crate) fn scan_inputs(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -3014,7 +2662,7 @@ pub(crate) fn visit_hot_rows(
     cancel: &std::sync::atomic::AtomicBool,
     mut visit: impl FnMut(&Row, usize) -> crate::types::Result<bool>,
 ) -> crate::types::Result<()> {
-    visit_hot_rows_with_io(view, tenant, table, budget, cancel, None, false, &mut visit)
+    visit_hot_rows_with_io(view, tenant, table, budget, cancel, None, &mut visit)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3025,7 +2673,6 @@ pub(crate) fn visit_hot_rows_with_io(
     budget: &crate::batch::lease::Budget,
     cancel: &std::sync::atomic::AtomicBool,
     io: Option<&crate::rocks::ScanIo<'_>>,
-    diagnostic: bool,
     mut visit: impl FnMut(&Row, usize) -> crate::types::Result<bool>,
 ) -> crate::types::Result<()> {
     let snapshot = view.snapshot();
@@ -3121,11 +2768,6 @@ pub(crate) fn visit_hot_rows_with_io(
                 return Ok(true);
             };
             payloads.read(&hot_key, io, |bytes| {
-                if diagnostic {
-                    crate::scan_diagnostic::object_read(|c| {
-                        c.hot_payload_bytes = c.hot_payload_bytes.saturating_add(bytes.len() as u64)
-                    });
-                }
                 #[cfg(test)]
                 if FAIL_HOT_BUDGET_ONCE.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     let _ = budget.reserve(usize::MAX)?;
@@ -4558,6 +4200,7 @@ pub(crate) fn try_compact_table(
 /// Locate the newest version visible in this snapshot, including tombstones.
 /// Uses the descending-sequence RowPosition index and examines at most one
 /// record, plus block-indexed blocks whose row_id range covers this row.
+#[cfg(test)]
 pub(crate) fn visible_version(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -4587,6 +4230,7 @@ pub(crate) fn visible_version(
 }
 
 /// Fetch a specific logical row version through its snapshot-local location.
+#[cfg(test)]
 pub(crate) fn read_version(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -4632,6 +4276,7 @@ pub(crate) fn read_version_projected_located(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn read_version_projected_named(
     view: &mvcc::ReadView<'_>,
     tenant: u64,

@@ -12,7 +12,6 @@ mod catalog_query;
 mod column_buffer;
 mod conditional;
 mod context;
-mod cte_diagnostics;
 mod database_privileges;
 mod date;
 mod datetime;
@@ -43,7 +42,6 @@ mod regexp;
 mod relation_bind;
 mod row_identity;
 mod scalar_math;
-mod scan_diagnostic;
 mod schema;
 mod sequences;
 mod series;
@@ -73,8 +71,6 @@ mod vector_ops;
 mod views;
 mod window;
 mod write;
-#[cfg(test)]
-mod write_phase;
 
 #[cfg(test)]
 mod binary_storage_tests;
@@ -84,8 +80,6 @@ mod comment_storage_tests;
 mod exec_guard;
 #[cfg(test)]
 mod exec_guard_tests;
-#[cfg(test)]
-mod oltp_update_probe;
 #[cfg(test)]
 mod text_tests;
 #[cfg(test)]

@@ -12,11 +12,7 @@ use std::{
 
 pub(crate) type SpillBudget = Rc<BudgetCell<usize>>;
 pub(crate) type ExistsFilterPair = (Rc<dyn Any>, Rc<dyn Any>);
-pub(crate) type DerivedRows = (
-    Rc<Vec<Row>>,
-    Schema,
-    Option<crate::cte_diagnostics::Generation>,
-);
+pub(crate) type DerivedRows = (Rc<Vec<Row>>, Schema);
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct OuterColumn {
@@ -444,9 +440,8 @@ pub(crate) trait Subqueries: RelationStatistics {
         _reorder_forbidden: bool,
         _rows: Rc<Vec<Row>>,
         _schema: &Schema,
-        _producer: Option<crate::cte_diagnostics::Producer>,
-    ) -> Result<Option<crate::cte_diagnostics::Generation>> {
-        Ok(None)
+    ) -> Result<()> {
+        Ok(())
     }
 }
 

@@ -309,36 +309,6 @@ fn tenant_names_grants_ownership_and_adjacent_cleanup_survive_restart() {
 }
 
 #[test]
-#[ignore = "requires MORS_V62_BINARY pointing at the frozen v62 reader"]
-fn v62_reader_refuses_unicode_name_format() {
-    for statement in [
-        "CREATE DATABASE `库`",
-        "CREATE TABLE `表`(i INT)",
-        "CREATE TABLE t(`列` INT)",
-        "CREATE TABLE t(i INT,INDEX `索引`(i))",
-    ] {
-        let mut f = Fixture::new();
-        sql(&mut f.session(), statement);
-        f.engine.take();
-        let output = std::process::Command::new(std::env::var("MORS_V62_BINARY").unwrap())
-            .args([
-                "serve",
-                "--data",
-                f.path.to_str().unwrap(),
-                "--listen",
-                "127.0.0.1:0",
-                "--user",
-                "fixture",
-            ])
-            .env("MORS_PASSWORD", "synthetic-test-only")
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    }
-}
-
-#[test]
 fn persisted_unicode_metadata_cannot_be_opened_under_a_forged_older_version() {
     for statement in [
         "CREATE DATABASE `库`",

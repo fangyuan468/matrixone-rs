@@ -44,7 +44,7 @@ func TestNativeVerifiersSupportMultipleIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer("8.0.30-probe", 46, mysql.AUTH_NATIVE_PASSWORD, nil, nil)
+	server := NewServer("8.0.30-probe", 46, mysql.AUTH_NATIVE_PASSWORD)
 	var handlers sync.WaitGroup
 	stopped := make(chan struct{})
 	go func() {

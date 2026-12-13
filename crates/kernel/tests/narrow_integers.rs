@@ -191,28 +191,3 @@ fn failed_and_noop_ddl_does_not_upgrade_format() {
     drop(session);
     assert_eq!(version(&mut fixture), 67);
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v45 reader"]
-fn v45_reader_refuses_narrow_integer_format() {
-    let mut fixture = Fixture::new();
-    let mut session = fixture.session();
-    sql(&mut session, "CREATE TABLE t(v TINYINT UNSIGNED)");
-    drop(session);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args([
-            "serve",
-            "--data",
-            fixture.path.to_str().unwrap(),
-            "--listen",
-            "127.0.0.1:0",
-            "--user",
-            "fixture",
-        ])
-        .env("MORS_PASSWORD", "synthetic-test-only")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-}

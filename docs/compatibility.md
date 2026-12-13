@@ -155,31 +155,17 @@ READ COMMITTED 下，自动提交建库按租户和库名锁定。复合主键�
 
 **S2C 相关子查询去关联、`HashSemi`/`HashAnti` 与 `MORS_EXEC_ENGINE` 默认 `Auto`。** 在 `PhysicalOp` 执行树接入 `HashSemi`、`HashAnti` 与基于全局 `scan_id` 作用域的相关 `EXISTS`/`NOT EXISTS`（含残余谓词）及相关标量聚合（`MIN`/`MAX`/`SUM`/`AVG` 及严格比例算术，跳过 `COUNT`/`COALESCE`/`CASE`）去关联优化；`MORS_EXEC_ENGINE` 未显式设置时默认进入 `auto`（可随时通过 `MORS_EXEC_ENGINE=legacy` 回退），单句预算上限调至 `640 MiB`（共享上限 `1280 MiB`）并将 `AggTable`、扫描流水线及编码探测路径批处理化，实现 Linux ARM64 2C4G TPC-H SF1 22/22 全量物理树执行（`18.010 s`）。`RIGHT`/`FULL OUTER JOIN`、窗口函数 `ROW_NUMBER` 优化与 `SELECT DISTINCT` 外部溢写仍留待后续切片，不支持形态保持回落 `legacy`。
 
-**S3A OLTP 索引更新、`auto` 点查旁路与 `MORS_PAIRED_WAL` 实证收敛。** 规则二级索引等值查询与 DML 行级锁查找支持 `CHAR`/`VARCHAR`/`TEXT` 字面量等值谓词与优先唯一索引匹配，普通非唯一二级索引不阻塞自动提交主键共享行锁；`MORS_EXEC_ENGINE=auto` 下单表主键/主键前缀/二级索引等值查询回流索引路径执行（不再全表扫描）；只读不可变 `block_indexed` 代次启用有界目录缓存并透传块定位以消除重复目录扫描，同时将默认服务并发连接上限 `DefaultMaxConnections` 由 `32` 调整为 `64`（与 `MaxConnections = 64` 对齐）。Linux ARM64 2C4G 实测表明 `MORS_PAIRED_WAL=1` 目前仅对无二级索引且无外键的热行生效、在含二级索引的 `sbtest` 表上成对次数为 `0`，因此维持默认关闭（不扩大事务组提交兼容宣称）。
+**S3A OLTP 索引更新、`auto` 点查旁路与 `MORS_PAIRED_WAL` 实证收敛。** 规则二级索引等值查询与 DML 行级锁查找支持 `CHAR`/`VARCHAR`/`TEXT` 字面量等值谓词与优先唯一索引匹配，普通非唯一二级索引不阻塞自动提交主键共享行锁；`MORS_EXEC_ENGINE=auto` 下单表主键/主键前缀/二级索引等值查询回流索引路径执行（不再全表扫描）；只读不可变 `block_indexed` 代次启用有界目录缓存并透传块定位以消除重复目录扫描，同时将默认服务并发连接上限 `DefaultMaxConnections` 由 `32` 调整为 `64`（与 `MaxConnections = 64` 对齐）。可选双槽 WAL 开关已移除，写事务保持普通同步提交，不扩大事务组提交兼容宣称。
 
 **S1.2 默认列存外键、FULLTEXT 与 IVFFLAT 接线。** 默认列存表已接入表级/列级外键（`RESTRICT`/`NO ACTION`/`CASCADE`/`SET NULL` 及跨冷热行/混合表级联写）、`FULLTEXT` 索引（`default`/`ngram`/`json_value` 与实时 posting 维护）与 `IVFFLAT` 向量索引（有/无主键建表、`CREATE INDEX ... USING ivfflat`、增删改增量维护、`TRUNCATE` 保留质心、`ALTER`/`CLONE` 重建及 Savepoint/重开一致性），均经原生事务与主数据原子提交。`CREATE TABLE ... CLONE` 携带外键、显式事务内建表/生命期 DDL 及历史保护列表的 `ALTER`/`DROP`/历史索引查询仍保持受限。
 
 **W4 P2 S2B 通用物理算子扩展与双轨退场（按能力接入 `auto`/`vector`）。** 在既有 `PhysicalOp` 树基础上补充 `LimitOp`、`SpoolNode`（非递归 CTE/重复派生表一次物化与外排）、`LEFT JOIN`（内存与多级分片外排）、`AVG`/`COUNT(DISTINCT)`、`HAVING`、`SELECT DISTINCT`、聚合组合表达式、`ORDER BY` 隐藏列、`CASE`/`SUBSTRING`/`/`/`DATE +- INTERVAL`/`OR`/`NOT`/`BETWEEN`/`IN`/预编译常量 `LIKE`、`Text`/`Date`/`Decimal` 等值连接及无关联标量/`IN` 子查询，并退场窄 `CteShape`/`ProfitShape` 双轨；单句预算 128 MiB（进程共享 256 MiB）并保留 256 MiB 共享外排上限。仍不包含相关子查询去关联/`HashSemi`/`HashAnti`、`RIGHT`/`FULL OUTER JOIN`、窗口函数，默认 `legacy` 及不支持形态回落既有路径（不扩展既定公开 SQL 兼容宣称）。
 
-**W4 P1-F Q15 并行关联（定向验证中）。** 默认关闭的 CTE 与扫描诊断可关联受支持的冷并行尝试、worker 退出与实际同快照顺序接手；不扩展 SQL 兼容性。消费者真实字节及 legacy 独占 CPU 仍不完整，Linux wire 与冻结 SF1 由调用方验收。
-
-**W4 P1-F 合流（验收中）。** 有界 JOIN、CTE 消费者和扫描计数为默认关闭的内部诊断，不改变对外 SQL 能力。离线归约保留原始数据 SHA 与缺口；双冷块扫描、Q9 实际 allocator、Q15 重试账本、正式冻结 SF1 和完整验收仍待完成。
-
-**W4 P1-F1/F3 复审修复。** Q9 执行跟踪使用非阻塞有界诊断传输，独立执行跟踪带语句标识与传输终态；不扩展 SQL 兼容性。Linux wire 与 P1 合流验收仍待完成。
-
-**W4 P1-F3 内部 CTE 诊断（合流候选）。** `MORS_CTE_TELEMETRY=1` 为受支持的 CTE 记录声明、引用、实际生产与消费事件；默认关闭，不扩展 SQL 兼容性。诊断与扫描共用有界异步输出；按 query ID 校验完整终态、丢弃、序号和 CRC，细则见 [扫描诊断](scan-diagnostic.md)。受支持路径记录物理扫描关联、线程 CPU 与实际消费实例；直接热页、并行重试及实际实读字节仍不完整，Linux 真实服务验收待完成。
-
-**W4 P1-F1 内部扫描诊断。** `MORS_SCAN_DIAGNOSTIC=1` 为受支持的旧并行聚合和 typed 单表 SUM 输出关联语句的内部计数，默认关闭；不扩展 SQL 兼容性。严格冷态比较还须两路同数据、结果相同且均满足各自的冷态资格。混合冷热纯扫描 CPU、纯等待和未完成 I/O 的字节数没有完整度量，不能据此宣称性能收益；独立复审及 Linux 冻结 Q6 由调用方执行。
-
-**W4 P1-F 内部扫描诊断。** `MORS_SCAN_DIAGNOSTIC=1` 为受支持的旧并行聚合和 typed 单表 SUM 输出关联语句的内部计数，默认关闭；增加重读字节、有效交付和零热探测分账，不扩展 SQL 兼容性。严格冷态比较还须两路同数据、结果相同且均满足各自的冷态资格。混合冷热纯扫描 CPU、纯等待和未完成 I/O 的字节数没有完整度量，不能据此宣称性能收益；独立复审及 Linux 冻结 Q6 由调用方执行。
-
-**W4 P1-F2 JOIN 诊断（待集成验收）。** JOIN 事件通过独立语句账本复用有界异步传输；分区帧字节迁至分区事件，完整性与对账合同见 [扫描诊断](scan-diagnostic.md)。 hash 生命周期使用单调时钟及 Linux 线程标识供独立外部分配追踪对账；typed 已成功分配的容量峰值与预算预订峰值分列，legacy 实配峰值仍待外部实测。 `MORS_JOIN_EVENTS=1` 启用独立的内部 JOIN 事件，默认关闭；已有 batch 诊断仍由自己的开关控制。旧哈希表的完整实配及扩容重叠峰值尚不可见，预算和公开容量不能替代。该诊断不扩展 SQL 兼容性声明，覆盖与验收以本轮证据为准。
-
-聚合载体下的根及其直接过滤主键重入共享 `retry_edge`、`carrier_attempt`、`carrier_retry_from` 与 `carrier_delivery_accounting`；`retry_from` 在主键子调用上仍指向主键委派父调用。汇总交付时排除 `delivery_accounting=delegated_to_retry` 的父调用，并按子调用的载体标记排除暂定批尝试。跨分区末批的 `output_stage=emit_final_batch` 属于 invocation，已结算分区的终态不变。
+**W4 内部诊断已删除。** `MORS_SCAN_DIAGNOSTIC`、`MORS_CTE_TELEMETRY`、`MORS_JOIN_EVENTS`、`MORS_JOIN_DIAG`、`MORS_BATCH_TELEMETRY`、`MORS_BATCH_OPERATOR_TRACE`、`MORS_JOIN_BUILD_BYTES`、`MORS_EXEC_ROUTE_TRACE` 以及对应模块已从内核移除，测试构建也不再读取。SQL 结果不因此改变。Hash Join 构建上限仍是代码中的 128 MiB。说明见 [扫描诊断](scan-diagnostic.md)。
 
 **W4 P1-E 相关谓词测试原语。** 测试域中的 Typed 候选槽位逐行复用定长比较与三值逻辑，并与同一临时合成数据的 legacy SQL 比对；Q21 沿既有 SQL 路由执行。该原语未接入生产执行，不扩展 SQL 兼容性或性能声明；最终候选的 Linux SF1 与独立验收由调用方执行。
 
-**W4 P1-D2 共享 CTE 候选。** `auto` 和 `vector` 对已鉴权、同一读视图中的窄 Q15 形态按 D1 声明身份执行一次类型化 producer，封存带 schema 的批次后由标量 MAX 和 supplier 等值连接独立读取；支持已绑定的整数分组键、`DECIMAL(15,2)` 金额乘积、定长日期过滤、无别名的直接列投影和直接绑定到 supplier 键的升序排序。合法重复、NULL 与并列最大值保留；超预算和取消直接报错并回收。`auto` 对未支持形态保留旧路，严格 `vector` 对已识别但无法绑定的候选报不支持；默认 `legacy`、历史读、视图、订阅、临时表、私有写及准备语句沿用原有规则。诊断需同时设置 `MORS_EXEC_ROUTE_TRACE=1` 和 `MORS_BATCH_TELEMETRY=1` 才能用 query ID 关联生产与消费事件。Linux 冻结 Q15 和独立复审待调用方执行，不据合成测试声明性能收益。
+**W4 P1-D2 共享 CTE 候选。** `auto` 和 `vector` 对已鉴权、同一读视图中的窄 Q15 形态按 D1 声明身份执行一次类型化 producer，封存带 schema 的批次后由标量 MAX 和 supplier 等值连接独立读取；支持已绑定的整数分组键、`DECIMAL(15,2)` 金额乘积、定长日期过滤、无别名的直接列投影和直接绑定到 supplier 键的升序排序。合法重复、NULL 与并列最大值保留；超预算和取消直接报错并回收。`auto` 对未支持形态保留旧路，严格 `vector` 对已识别但无法绑定的候选报不支持；默认 `legacy`、历史读、视图、订阅、临时表、私有写及准备语句沿用原有规则。生产与消费不再通过 `MORS_EXEC_ROUTE_TRACE` 或 `MORS_BATCH_TELEMETRY` 输出，这两个开关已删除。Linux 冻结 Q15 和独立复审待调用方执行，不据合成测试声明性能收益。
 
 **W4 P1-D1 内部声明身份。** `auto` 和 `vector` 模式的普通非递归 SELECT 在既有展开中记录声明身份和原始引用，在原读视图检查全部声明。可安全复查的声明保留实际参数绑定输入及其检查结果，相同输入复用检查得到的 schema。默认 `legacy` 使用原编译和检查流程。递归、嵌套 WITH、历史查询、角色重写、视图、CTE UPDATE 和准备语句沿用原有规则。
 
@@ -189,9 +175,9 @@ READ COMMITTED 下，自动提交建库按租户和库名锁定。复合主键�
 
 **W4 P1-C1 内部原语：** 定长整数 JOIN 构建和探测支持复合键、NULL 拒配与整数、定点小数、日期天数及 UTF-8 载荷。生产准入以 C3 的完整计划为准。
 
-**W4 P1-B3 单表执行候选。** 当前 `MORS_EXEC_ENGINE` 默认 `auto`。已鉴权的普通列存单表可用 `auto` 或 `vector` 执行受支持的定长谓词，以及无分组的单列 DECIMAL SUM 或两列 DECIMAL 乘积 SUM。单列求和不开冷块双扫描。准备元数据、角色重写、锁定读、显式 RC 工作区和其他关系使用既有路径。未引用的会话变量不绑定为同名列；主键前缀查找由 `auto` 保留旧路由，`vector` 返回 1235。严格模式对进入该候选形状但缺少算子支持的语句返回 1235。同步存储读取期间协调者让出 CPU 许可；B3 单扫描计费上限 64 MiB、进程共享上限 128 MiB，其他执行路径与 RocksDB 缓存不计入此上限；生产配置、并行边界及验收见 [ADR 0182](adr/0182-vectorized-execution-engine.md#p1-b3-单表路由)。派生查询路由可通过同查询 ID 的诊断确认。
+**W4 P1-B3 单表执行候选。** 当前 `MORS_EXEC_ENGINE` 默认 `auto`。已鉴权的普通列存单表可用 `auto` 或 `vector` 执行受支持的定长谓词，以及无分组的单列 DECIMAL SUM 或两列 DECIMAL 乘积 SUM。单列求和不开冷块双扫描。准备元数据、角色重写、锁定读、显式 RC 工作区和其他关系使用既有路径。未引用的会话变量不绑定为同名列；主键前缀查找由 `auto` 保留旧路由，`vector` 返回 1235。严格模式对进入该候选形状但缺少算子支持的语句返回 1235。同步存储读取期间协调者让出 CPU 许可；B3 单扫描计费上限 64 MiB、进程共享上限 128 MiB，其他执行路径与 RocksDB 缓存不计入此上限；生产配置、并行边界及验收见 [ADR 0182](adr/0182-vectorized-execution-engine.md#p1-b3-单表路由)。派生查询路由不再另写诊断事件。
 
-对可安全局部归并的 Q6 窄 DECIMAL 乘积，存在空闲 CPU 与父账本额度时，同一快照可按相邻冷块双扫描。归并保持窗口顺序。每个扫描者最多 64 MiB，进程共享上限仍为 128 MiB。旧单扫描诊断保留原采集路径。
+对可安全局部归并的 Q6 窄 DECIMAL 乘积，存在空闲 CPU 与父账本额度时，同一快照可按相邻冷块双扫描。归并保持窗口顺序。每个扫描者最多 64 MiB，进程共享上限仍为 128 MiB。单扫描诊断采集已删除。
 
 列 DROP 同事务将旧表头推进到空代次，命名根和其他持久根仍保护历史对象；本轮隔离 RESTORE、GC 和重开验证状态见接续报告。此前已解除绑定的旧表头不自动迁移。V2 RESTORE 使用单 native 事务 256 MiB 序列化写集上限，含提交时 history 和发布元数据；既有 SQL 事务和保存点准入规则继续适用，自治 ID 和序列预留不在此限内。定向资源拒绝验证状态见本轮报告；该上限不代表 RSS 上限，2C4G TPCH 尚未重验。
 
@@ -215,13 +201,7 @@ V1 直接恢复 `default` 库会被拒绝；账号和集群恢复保留当前 `d
 
 **Round 21 JOIN 选侧与溢写移交。** 简单只读 INNER 哈希 JOIN 可使用扫描统计或同快照冷块目录提示选侧。构建子树超限时继续消费该次执行并交给既有外部分区。修复前冻结组合候选本机 `make check` 退出 0，Linux arm64 2C4G SF1 22/22；Q18 9 行 build、0 分区，Q21 397 行 build，Q6 复用 2 个 worker。本次两处 P2 修复的本机回归、cascade、round18、列读取、JOIN 全集及集成测试、格式、盘点和严格 Clippy 通过；Go 服务测试因沙箱禁止监听回环地址失败；本次完整 `make check` 因共享磁盘剩余降至 48 GiB 而中止（退出 130），Linux 未重验。正式三臂性能计时未运行，不宣称耗时收益。见 [ADR 0099](adr/0099-bounded-table-joins.md)。
 
-**Unverified（Round 21 服务接线候选）：** `MORS_PAIRED_WAL=1` 为服务显式启用已有受限双槽发布，默认关闭；`0` 关闭，其他值拒绝启动。仅 RC 自动提交同权威表、不同主键、无二级索引和外键的合格热行单行 UPDATE 可进入；真实服务 wire、进程强杀和修改后门禁待验收，不提升兼容声明。
-
-**Partially confirmed（Round 21 Session 双槽候选）：** 持久列库的 RC 自动提交点 UPDATE 可由嵌入方显式开启同表双槽 WAL 发布；默认关闭，其余路径保持同步。真实 Session 同步边界、取消、逐槽故障及测试子进程同步前后强杀的定向证据见本轮交接；完整门禁及 SQL 服务进程强杀结果以实际日志为准，不提升 MO 兼容声明。以下同轮旧阶段描述保留历史背景，接线状态以本段为准。
-
-**Unverified（Round 21 组合候选）：** 内部存储候选接入封口双成员热行发布，复用 MVCC 与布局规则；生产 SQL 尚未接入双事务发布或外部开关，逐笔同步提交语义不变。组合故障恢复、完整门禁与 Linux 性能均待验证。
-
-**Unverified（续接候选）：** 双槽租约保留槽号，就绪 UPDATE 赋值使用保守的确定性表达式白名单；尚未接入生产 SQL 组发布，其余 SQL 继续原有同步路径。
+**已移除（原 Round 21 双槽候选）：** 服务不再读取 `MORS_PAIRED_WAL`。写事务保持普通同步 WAL 提交，不提升事务组提交兼容声明。
 
 **Unverified（Round 21 WAL 就绪入口）：** 测试构造可在正常 RC 自动提交列式点 UPDATE 的逻辑锁前选择有界就绪组，并尝试预留两项业务行锁、Engine 写许可和 Rocks 写租约；生产没有外部开关，仍逐笔同步。真实 Session 并发测试及完整门禁待执行，不提升兼容或持久性声明。见 [ADR 0174](adr/0174-local-row-locks.md)。
 
@@ -2591,9 +2571,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 
 以上为领域清单，不是完整 SQL/函数枚举。P1/P2 必须从上游测试和真实调用中生成更细的机器可执行清单。
 
-已验证的实验子集见 [实验说明与原始结果](../experiments/README.md)：Go/Rust 批量求和与协作取消；
-redb/SQLite 回滚、稳定读快照和 30 次进程强杀恢复；USearch 128 维 L2 检索、精确基线、租户过滤、保存重载和删除重插；
-redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差分通过，不能将领域状态整体提升为 Verified。
+已结束的 P1 组件实验（批量求和、协作取消、存储对照和向量检索样例）不再保留独立入口或结果目录。那些结果不是 MO SQL 差分通过，不能将领域状态整体提升为 Verified。
 云平台私有控制面不从开源仓库推定存在；如应用依赖对应接口，将其登记为额外待验证外部契约。
 内部节点端口与拓扑不要求照搬，但客户端实际依赖的管理/监控接口不能静默取消。
 

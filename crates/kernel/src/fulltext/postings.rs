@@ -788,15 +788,12 @@ pub(crate) fn candidates(
         }
         let mut rows = BTreeSet::new();
         let mut bytes = 0usize;
-        let mut examined = 0usize;
-        let mut rejected = 0usize;
         for (word, star) in terms {
             let start = format!("{prefix}w/{}", hex(word.as_bytes()));
             let start = if *star { start } else { format!("{start}/") };
             let end = format!("{start}\u{7f}");
             for item in table.range(start.as_str()..end.as_str()).map_err(storage)? {
                 check_cancel(cancel)?;
-                examined += 1;
                 let (key, _) = item.map_err(storage)?;
                 let key = key.value();
                 let suffix = key
@@ -814,7 +811,6 @@ pub(crate) fn candidates(
                 }
                 let row = format!("{table_key}/{}", unhex(row)?);
                 if membership.is_some_and(|keys| !keys.contains(&row)) {
-                    rejected += 1;
                     continue;
                 }
                 bytes = bytes.saturating_add(row.len());
@@ -826,15 +822,6 @@ pub(crate) fn candidates(
                 }
                 rows.insert(row);
             }
-        }
-        if crate::batch::telemetry_enabled() {
-            eprintln!(
-                "fulltext posting membership={} examined={} rejected={} candidates={}",
-                membership.is_some(),
-                examined,
-                rejected,
-                rows.len()
-            );
         }
         Ok(Some(rows.into_iter().collect()))
     }

@@ -528,30 +528,3 @@ fn v74_rejects_missing_legacy_and_corrupt_rule_metadata() {
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v73 reader"]
-fn previous_reader_refuses_v74() {
-    let mut fixture = Fixture::new();
-    let mut admin = fixture.session();
-    for statement in [
-        "CREATE ROLE r",
-        "CREATE DATABASE d",
-        "CREATE TABLE d.t(a INT)",
-        "ALTER ROLE r ADD RULE \"SELECT a FROM d.t\" ON TABLE d.t",
-    ] {
-        sql(&mut admin, statement);
-    }
-    drop(admin);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-}

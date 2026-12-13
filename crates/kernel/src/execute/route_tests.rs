@@ -58,9 +58,6 @@ fn w4_p1d2_order_by_resolves_projection_before_source() {
 
 #[test]
 fn w4_p1f3_column_memo_eviction_rescans() {
-    use crate::batch::TEST_CTE_TELEMETRY;
-    use crate::cte_diagnostics::TEST_EVENTS;
-
     let engine = Engine::open_column_candidate(&test_path("cte-source-rescan")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
@@ -71,54 +68,8 @@ fn w4_p1f3_column_memo_eviction_rescans() {
     );
     let query = "WITH a AS (SELECT k,pad FROM wide) SELECT (SELECT SUM(k) FROM a), OCTET_LENGTH((SELECT REPLACE(REPEAT('a',30000),'a',REPEAT('b',60)))), (SELECT SUM(k+0) FROM a)";
     TEST_MODE.set(Some(Mode::Legacy));
-    TEST_CTE_TELEMETRY.set(Some(false));
     let expected = sql(&mut session, query).rows;
-    TEST_EVENTS.with(|events| events.borrow_mut().clear());
-    TEST_CTE_TELEMETRY.set(Some(true));
     assert_eq!(sql(&mut session, query).rows, expected);
-    TEST_EVENTS.with(|events| {
-        let events = events.borrow();
-        for event in events.iter() {
-            println!("source_scan_rescan {event}");
-        }
-        assert!(
-            events.iter().any(|event| event.contains("event=memo_evict")
-                && event.contains("memo_generation=1")),
-            "{events:#?}"
-        );
-        let starts: Vec<_> = events
-            .iter()
-            .filter(|event| {
-                event.contains("event=source_scan_start ")
-                    && event.contains("producer_cte=0:0 ")
-            })
-            .collect();
-        assert_eq!(starts.len(), 4, "{events:#?}");
-        for (run, id, kind, rows) in [(1, 1, "cold_batches", 0), (1, 2, "hot_rows", 90), (2, 3, "cold_batches", 0), (2, 4, "hot_rows", 90)] {
-            for event_name in ["source_scan_start", "source_scan_terminal"] {
-                let event = events.iter().find(|event| event.contains(&format!("event={event_name} ")) && event.contains(&format!("producer_run={run} producer_cte=0:0 physical_scan_id={id} attempt=1 scan_kind={kind}"))).unwrap_or_else(|| panic!("missing scan event: {events:#?}"));
-                if event_name == "source_scan_terminal" {
-                    assert!(event.contains(&format!(" rows={rows} ")) && event.contains("status=ok"), "{event}");
-                }
-            }
-        }
-        let first = starts
-            .iter()
-            .find(|event| event.contains("producer_run=1 "))
-            .expect("first producer scan");
-        let second = starts
-            .iter()
-            .find(|event| event.contains("producer_run=2 "))
-            .expect("second producer scan");
-        let id = |line: &str| {
-            line.split_whitespace()
-                .find(|field| field.starts_with("physical_scan_id="))
-                .unwrap()
-                .to_owned()
-        };
-        assert_ne!(id(first), id(second), "{events:#?}");
-    });
-    TEST_CTE_TELEMETRY.set(None);
     TEST_MODE.set(None);
 }
 
@@ -452,122 +403,6 @@ fn w4_p1c3_unsupported_derived_sql_records_legacy_only_on_execute() {
     assert_eq!(reply.rows, vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]);
     assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
     TEST_MODE.set(None);
-}
-
-#[test]
-fn w4_p1f_r1_first_cte_initialization() {
-    use std::sync::atomic::Ordering;
-    if std::env::var_os("MORS_P1F_INIT_CHILD").is_none() {
-        let path = test_path("first-cte-stderr");
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "execute::route_tests::w4_p1f_r1_first_cte_initialization",
-                "--nocapture",
-            ])
-            .env("MORS_P1F_INIT_CHILD", "1")
-            .env("MORS_CTE_TELEMETRY", "1")
-            .env_remove("MORS_SCAN_DIAGNOSTIC")
-            .env_remove("MORS_EXEC_ROUTE_TRACE")
-            .env_remove("MORS_BATCH_TELEMETRY")
-            .env_remove("MORS_P1F1_TEST_SINK")
-            .stderr(std::process::Stdio::from(
-                std::fs::File::create(&path).unwrap(),
-            ))
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("first CTE initialization child timed out");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        use std::io::Read;
-        let mut stdout = String::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut stdout)
-            .unwrap();
-        let stderr = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
-        eprintln!("first_cte_child={status}\n{stdout}\n{stderr}");
-        assert!(status.success(), "first CTE child failed: {stderr}");
-        assert!(stdout.contains("first_cte_init_waiters=2 active_cpu=0 typed_ok=2"));
-        return;
-    }
-    crate::batch::TEST_CTE_TELEMETRY.set(Some(false));
-    assert!(!crate::scan_diagnostic::output_initialized_for_test());
-    let engine = Engine::open_column_candidate(&test_path("first-cte")).unwrap();
-    engine.stop_column_maintenance_for_test();
-    let mut setup = engine.session();
-    for statement in [
-        "CREATE TABLE source_rows (k INT, p DECIMAL(15,2), d DECIMAL(15,2), dt DATE)",
-        "CREATE TABLE sellers (k INT, name VARCHAR(50), address VARCHAR(80), phone VARCHAR(25))",
-        "INSERT INTO source_rows VALUES (1,18.00,0.00,'1995-12-01'), (2,NULL,0.00,'1995-12-01')",
-        "INSERT INTO sellers VALUES (1,'one','address','1'), (2,'two','address','2')",
-    ] {
-        sql(&mut setup, statement);
-    }
-    drop(setup);
-    assert!(!crate::scan_diagnostic::output_initialized_for_test());
-    let query = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k, s.name, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY s.k";
-    struct ReleaseInit;
-    impl Drop for ReleaseInit {
-        fn drop(&mut self) {
-            crate::scan_diagnostic::TEST_INIT_HOLD.store(false, Ordering::Release);
-        }
-    }
-    let _release = ReleaseInit;
-    crate::scan_diagnostic::TEST_INIT_HOLD.store(true, Ordering::Release);
-    let (send, recv) = std::sync::mpsc::channel();
-    let mut workers = Vec::new();
-    for _ in 0..2 {
-        let engine = engine.clone();
-        let send = send.clone();
-        workers.push(std::thread::spawn(move || {
-            TEST_MODE.set(Some(Mode::Vector));
-            let mut session = engine.session();
-            let reply = session.execute(query, &[], false);
-            send.send((reply.map(|r| r.rows), LAST_ROUTE.get()))
-                .unwrap();
-        }));
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while crate::scan_diagnostic::TEST_INIT_CALLS.load(Ordering::Acquire) < 2
-        || !crate::scan_diagnostic::TEST_INIT_ENTERED.load(Ordering::Acquire)
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "two initializers did not arrive"
-        );
-        std::thread::yield_now();
-    }
-    assert!(crate::scan_diagnostic::TEST_INIT_ENTERED.load(Ordering::Acquire));
-    assert_eq!(super::scheduler::CpuPool::shared().active_for_test(), 0);
-    assert!(recv.try_recv().is_err());
-    crate::scan_diagnostic::TEST_INIT_HOLD.store(false, Ordering::Release);
-    for _ in 0..2 {
-        let (rows, route) = recv
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .unwrap();
-        assert_eq!(route, Some(Mode::Vector));
-        assert_eq!(rows.unwrap().len(), 1);
-    }
-    for worker in workers {
-        worker.join().unwrap();
-    }
-    assert_eq!(super::scheduler::CpuPool::shared().active_for_test(), 0);
-    assert!(crate::scan_diagnostic::wait_for_output_for_test());
-    println!("first_cte_init_waiters=2 active_cpu=0 typed_ok=2");
 }
 
 #[test]

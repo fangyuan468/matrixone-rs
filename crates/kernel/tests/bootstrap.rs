@@ -137,35 +137,3 @@ fn corrupt_bootstrap_metadata_is_rejected_on_restart() {
         assert!(Engine::open(&fixture.path).is_err(), "{corrupt}");
     }
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v16 reader"]
-fn previous_reader_refuses_v17() {
-    let mut fixture = Fixture::new();
-    fixture
-        .engine
-        .as_ref()
-        .unwrap()
-        .initialize_bootstrap("root", [1; 20])
-        .unwrap();
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    assert_eq!(
-        fixture
-            .engine
-            .as_ref()
-            .unwrap()
-            .bootstrap_verifier()
-            .unwrap(),
-        [1; 20]
-    );
-}

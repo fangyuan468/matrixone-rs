@@ -1209,20 +1209,8 @@ fn read_text<R: BufRead>(
     } else {
         1
     };
-    let started = std::time::Instant::now();
-    let mut read_time = std::time::Duration::ZERO;
-    let mut parse_time = std::time::Duration::ZERO;
-    let mut write_time = std::time::Duration::ZERO;
     let mut next_row = 0usize;
-    let mut read_rows = 0usize;
-    let mut parsed_rows = 0usize;
-    let mut written_rows = 0usize;
-    let mut batches = 0usize;
-    let mut max_batch_rows = 0usize;
-    let mut max_workers = 0usize;
     loop {
-        let reading = std::time::Instant::now();
-        let previous_row = next_row;
         let mut raw = Vec::with_capacity(requested_workers);
         for _ in 0..requested_workers {
             match read_raw_text_batch(&mut reader, source, &mut next_row, row_limit, cancel)? {
@@ -1230,14 +1218,10 @@ fn read_text<R: BufRead>(
                 None => break,
             }
         }
-        read_time += reading.elapsed();
-        read_rows += next_row - previous_row;
         if raw.is_empty() {
             break;
         }
         let actual_workers = raw.len();
-        max_workers = max_workers.max(actual_workers);
-        let parsing = std::time::Instant::now();
         let parsed = if actual_workers == 1 {
             raw.into_iter()
                 .map(|batch| batch.parse(source, columns, strict))
@@ -1258,13 +1242,7 @@ fn read_text<R: BufRead>(
                     .collect::<Result<Vec<_>>>()
             })?
         };
-        parse_time += parsing.elapsed();
-        batches += parsed.len();
-        parsed_rows += parsed.iter().map(Vec::len).sum::<usize>();
         for rows in parsed {
-            max_batch_rows = max_batch_rows.max(rows.len());
-            let count = rows.len();
-            let writing = std::time::Instant::now();
             let rows = if columns.iter().any(|column| column.variable.is_some()) {
                 let mut vars = variables.lock().map_err(|_| object_failure())?;
                 rows.into_iter()
@@ -1286,20 +1264,7 @@ fn read_text<R: BufRead>(
                 rows
             };
             sink(rows)?;
-            write_time += writing.elapsed();
-            written_rows += count;
         }
-    }
-    if crate::batch::telemetry_enabled() {
-        let query_id = crate::batch::telemetry_query_id();
-        eprintln!(
-            "{{\"event\":\"load_text\",\"query_id\":{query_id},\"read_rows\":{read_rows},\"parsed_rows\":{parsed_rows},\"written_rows\":{written_rows},\"batches\":{batches},\"max_batch_rows\":{max_batch_rows},\"batch_row_limit\":{},\"requested_workers\":{requested_workers},\"max_actual_workers\":{max_workers},\"read_ms\":{:.3},\"parse_ms\":{:.3},\"write_ms\":{:.3},\"total_ms\":{:.3}}}",
-            crate::batch::BATCH_ROWS,
-            read_time.as_secs_f64() * 1000.0,
-            parse_time.as_secs_f64() * 1000.0,
-            write_time.as_secs_f64() * 1000.0,
-            started.elapsed().as_secs_f64() * 1000.0,
-        );
     }
     Ok(())
 }

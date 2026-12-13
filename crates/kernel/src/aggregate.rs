@@ -4096,12 +4096,6 @@ impl Plan {
             rows += selection.len();
             Ok(true)
         })?;
-        if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
-            eprintln!(
-                "batch_group batches={batches} rows={rows} groups={}",
-                groups.len()
-            );
-        }
         #[cfg(test)]
         {
             GROUP_BATCH_TRACE.with(|trace| trace.set((batches, rows)));

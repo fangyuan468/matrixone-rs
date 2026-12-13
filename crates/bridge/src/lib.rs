@@ -4,9 +4,6 @@ const ABI_VERSION: u32 = (15 << 16) | 3;
 
 mod database;
 
-#[cfg(feature = "experiments")]
-mod experiments;
-
 /// ABI version is `(major << 16) | minor`. Major mismatches are incompatible.
 #[unsafe(no_mangle)]
 pub extern "C" fn mors_abi_version() -> u32 {

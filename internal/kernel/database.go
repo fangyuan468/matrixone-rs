@@ -114,7 +114,6 @@ func OpenWithTransactionIsolation(path string, isolation string) (*Engine, error
 	return open(path, isolation, false, false)
 }
 
-// OpenService routes persisted layouts; newLayout asserts an empty database.
 type VerifyReport struct {
 	FormatVersion         uint64 `json:"format_version"`
 	ColumnLayout          bool   `json:"column_layout"`
@@ -140,6 +139,7 @@ func Verify(path string) (VerifyReport, error) {
 	return report, err
 }
 
+// OpenService routes persisted layouts; newLayout asserts an empty database.
 func OpenService(path string, isolation string, newLayout bool) (*Engine, error) {
 	return open(path, isolation, true, newLayout)
 }
@@ -325,10 +325,6 @@ func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, er
 	identity := &AccountUser{Session: value.Session}
 	copy(identity.Verifier[:], value.Verifier)
 	return identity, nil
-}
-
-func (e *Engine) NewUserSession(identity UserSessionIdentity) (*Session, error) {
-	return e.newUserSession(identity, false, false)
 }
 
 type sessionOpenReply struct {

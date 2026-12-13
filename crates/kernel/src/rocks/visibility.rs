@@ -57,6 +57,7 @@ impl Visibility {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn close(&self) -> io::Result<Closed<'_>> {
         let gate = self
             .gate
@@ -99,6 +100,7 @@ impl Visibility {
 }
 
 /// Unconfirmed native commits fence the instance before blocked readers wake.
+#[cfg(test)]
 pub(super) struct Closed<'a> {
     visibility: &'a Visibility,
     _gate: std::sync::RwLockWriteGuard<'a, ()>,
@@ -107,15 +109,10 @@ pub(super) struct Closed<'a> {
     entered: bool,
 }
 
+#[cfg(test)]
 impl Closed<'_> {
     pub(super) fn before_native_commit(&mut self) {
         self.entered = true;
-    }
-
-    // Only valid for the first member when the native wrapper confirms it
-    // rejected the transaction without calling RocksDB Commit.
-    pub(super) fn first_native_rejected(&mut self) {
-        self.entered = false;
     }
 
     pub(super) fn durable(mut self) {
@@ -123,6 +120,7 @@ impl Closed<'_> {
     }
 }
 
+#[cfg(test)]
 impl Drop for Closed<'_> {
     fn drop(&mut self) {
         if self.entered && !self.durable {

@@ -3,9 +3,9 @@
 //! Publication consumes the transaction that owns the staged changes. The SQL
 //! session retains its conflict locks until publication returns.
 
-// Integration owns the first production callers and removes this allowance.
-#![allow(dead_code)]
-use crate::kv::{Database, ReadTransaction, ReadableDatabase, WriteTransaction};
+#[cfg(test)]
+use crate::kv::ReadableDatabase;
+use crate::kv::{Database, ReadTransaction, WriteTransaction};
 use std::io;
 
 /// Publication operations are scoped to either an ordinary writer or a
@@ -28,19 +28,8 @@ impl PublicationColumns for WriteTransaction {
     }
 }
 
-impl PublicationColumns for crate::rocks::pair_admission::PairColumns<'_> {
-    fn get(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
-        self.get(key)
-    }
-    fn lock(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
-        self.lock(key)
-    }
-    fn put(&self, key: &[u8], value: &[u8]) -> io::Result<()> {
-        self.put(key, value)
-    }
-}
-
 /// Conservative active physical snapshot watermark, including unbound SQL snapshots.
+#[cfg(test)]
 pub(crate) fn safe_reclamation_watermark(db: &Database) -> io::Result<u64> {
     db.column_safe_watermark()
 }
@@ -121,6 +110,7 @@ impl ReadSnapshot<'_> {
 pub(crate) struct ReadView<'a> {
     snapshot: ReadSnapshot<'a>,
     pub(crate) read_seq: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) catalog_root: u64,
 }
 
@@ -194,6 +184,7 @@ impl<'a> ReadView<'a> {
 
     /// Resolve a transaction result in the same snapshot used to inspect its
     /// published catalog. After an uncertain sync the database must be reopened.
+    #[cfg(test)]
     pub(crate) fn committed_transaction(&self, id: u64) -> io::Result<Option<u64>> {
         let result = read_u64(self.snapshot().column_get(txn_key(id))?)?;
         if result.is_some_and(|seq| seq == 0 || seq > self.read_seq) {
@@ -202,12 +193,14 @@ impl<'a> ReadView<'a> {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub(crate) fn visible(&self, begin: u64, end: Option<u64>) -> bool {
         begin <= self.read_seq && end.is_none_or(|end| self.read_seq < end)
     }
 }
 
 #[derive(Clone, Copy)]
+#[cfg(test)]
 pub(crate) enum Isolation {
     ReadCommitted,
     Snapshot,
@@ -215,12 +208,15 @@ pub(crate) enum Isolation {
 
 /// The caller retains this for the entire SQL transaction. RC views last for
 /// one statement, whereas SI keeps the original physical view and watermark.
+#[cfg(test)]
 pub(crate) struct SessionViews {
     isolation: Isolation,
     snapshot: Option<ReadView<'static>>,
 }
 
+#[cfg(test)]
 impl SessionViews {
+    #[cfg(test)]
     pub(crate) fn begin(publisher: &Publisher<'_>, isolation: Isolation) -> io::Result<Self> {
         let snapshot = match isolation {
             Isolation::Snapshot => Some(publisher.read_view()?),
@@ -232,6 +228,7 @@ impl SessionViews {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn statement<'a>(
         &'a mut self,
         publisher: &Publisher<'_>,
@@ -252,18 +249,21 @@ pub(crate) struct Generation {
 }
 
 pub(crate) enum CommitOutcome {
-    Committed(u64),
+    Committed(#[allow(dead_code)] u64),
     Rejected(io::Error),
     /// A commit error does not prove that RocksDB failed to persist the batch.
     Unknown(io::Error),
 }
 
 pub(crate) struct Publisher<'a> {
+    /// Tests open a publisher to read and publish. Production uses the associated functions.
+    #[allow(dead_code)]
     db: &'a Database,
 }
 
 impl<'a> Publisher<'a> {
     /// Initialize the metadata before any column-engine reader is opened.
+    #[cfg(test)]
     pub(crate) fn open(db: &'a Database) -> io::Result<Self> {
         let tx = db.begin_write()?;
         Self::initialize_in(&tx)?;
@@ -289,6 +289,7 @@ impl<'a> Publisher<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn read_view(&self) -> io::Result<ReadView<'static>> {
         ReadView::from_snapshot(self.db.begin_read()?)
     }
@@ -305,10 +306,12 @@ impl<'a> Publisher<'a> {
     /// After an unknown commit result, reopen the database before resolving
     /// the original transaction ID. An I/O failure can leave a visible
     /// in-memory write without a confirmed WAL sync.
+    #[cfg(test)]
     pub(crate) fn resolve(&self, id: u64) -> io::Result<Option<u64>> {
         self.read_view()?.committed_transaction(id)
     }
 
+    #[cfg(test)]
     pub(crate) fn publish(
         &self,
         id: u64,
@@ -450,6 +453,7 @@ impl<'a> Publisher<'a> {
 
     /// Prepare the durable writes under the caller's existing commit lock.
     /// A prior result leaves the supplied transaction unapplied.
+    #[cfg(test)]
     pub(crate) fn prepare_in(
         tx: &WriteTransaction,
         id: u64,
@@ -461,6 +465,7 @@ impl<'a> Publisher<'a> {
         Self::prepare_columns(tx, id, generation, root, expected_seq, apply)
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_columns<C: PublicationColumns>(
         tx: &C,
         id: u64,

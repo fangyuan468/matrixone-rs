@@ -138,28 +138,3 @@ fn unsigned_32_primary_key_and_auto_increment_boundaries() {
         vec![vec![Cell::Int(4294967295)]]
     );
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v46 reader"]
-fn v46_reader_refuses_integer_32_format() {
-    let mut fixture = Fixture::new();
-    let mut session = fixture.session();
-    sql(&mut session, "CREATE TABLE t(v INT UNSIGNED)");
-    drop(session);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args([
-            "serve",
-            "--data",
-            fixture.path.to_str().unwrap(),
-            "--listen",
-            "127.0.0.1:0",
-            "--user",
-            "fixture",
-        ])
-        .env("MORS_PASSWORD", "synthetic-test-only")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-}

@@ -680,7 +680,7 @@ fn execute_write(
     let (tx, _permit) = session.engine.write_with_policy(
         session.isolation,
         &session.cancel,
-        session.statement_write_timeout(None),
+        session.statement_write_timeout(),
     )?;
     let view = View::Write(&tx, session.tenant, None);
     view.check_tenant()?;

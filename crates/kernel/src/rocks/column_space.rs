@@ -500,18 +500,6 @@ impl WriteTransaction {
         Ok(value)
     }
 
-    /// Synchronously delete a caller-owned set of fragment identities. An
-    /// uncertain result blocks all further auxiliary writes until reopen.
-    #[cfg(test)]
-    pub(crate) fn column_delete_private(
-        &self,
-        references: &[crate::column_buffer::FragmentRef],
-    ) -> Result<()> {
-        delete_private(&self.lease.0, references.iter(), |batch| {
-            self.column_sync(batch)
-        })
-    }
-
     pub(crate) fn column_get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
         self.column_get_bounded(key, usize::MAX)
     }
@@ -700,11 +688,6 @@ impl WriteTransaction {
         let mut batch = WriteBatchWithTransaction::<true>::default();
         batch.put(physical_key(logical)?, value);
         self.column_sync(batch)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fail_next_column_sync_for_test(&self) {
-        self.column_fail_sync.set(1);
     }
 
     #[cfg(test)]

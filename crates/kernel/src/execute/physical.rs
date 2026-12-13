@@ -3752,7 +3752,6 @@ mod tests {
         seal_blocks(&engine, "default.mid", 5);
         seal_blocks(&engine, "default.fact", 10);
 
-        let _stmt = crate::cte_diagnostics::Statement::start("s2a-rf", true);
         assert_auto_matches_legacy(
             &mut session,
             "SELECT f.mid_id, SUM(f.val), COUNT(*) \

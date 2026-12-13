@@ -1539,12 +1539,6 @@ where
             batch_storage && context.candidate_primary_in.is_none() && !ordered_groups;
         #[cfg(test)]
         let parallel_enabled = parallel_enabled && !crate::exec_guard::batch_aggregate_disabled();
-        if crate::batch::telemetry_enabled() && !batch_enabled {
-            let query_id = crate::batch::telemetry_query_id();
-            eprintln!(
-                "{{\"event\":\"batch_fallback\",\"query_id\":{query_id},\"batch_storage\":{batch_storage},\"ordered_groups\":{ordered_groups},\"plan_batch_support\":{plan_batch_support},\"selection_batch_support\":{selection_batch_support}}}"
-            );
-        }
         return json_result_metadata(
             query,
             schema.as_ref(),
@@ -1589,8 +1583,6 @@ where
                         && context.candidate_primary_in.is_none()
                         && context.outer.is_none()
                         && !has_subquery(query)
-                        && !crate::batch::telemetry_enabled()
-                        && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
                         && let Some(selection) = select.selection.as_ref()
                         && let Some(schema_ref) = schema.as_ref()
                         && let Some(predicate) =
@@ -1621,8 +1613,6 @@ where
                     if !batch_enabled
                         && select.selection.is_none()
                         && parallel_enabled
-                        && !crate::batch::telemetry_enabled()
-                        && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
                         && context.outer.is_none()
                         && !has_subquery(query)
                         && let Some(schema_ref) = schema.as_ref()
@@ -1660,13 +1650,7 @@ where
                     if batch_enabled {
                         let name = batch_name.as_ref().unwrap();
                         let schema_ref = schema.as_ref().unwrap();
-                        let telemetry = crate::batch::telemetry_enabled();
-                        let started = telemetry.then(std::time::Instant::now);
-                        let mut filter_time = std::time::Duration::ZERO;
-                        let mut update_time = std::time::Duration::ZERO;
                         let mut input_batches = 0usize;
-                        let mut input_rows = 0usize;
-                        let mut selected_rows = 0usize;
                         let column_prune =
                             batch_selection.as_ref().map_or_else(Vec::new, |filter| {
                                 filter.column_prune(schema_ref, context)
@@ -1678,9 +1662,7 @@ where
                             .and_then(|selection| {
                                 early_scan_predicate(selection, schema_ref, context)
                             });
-                        if !telemetry
-                            && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
-                            && select.selection.is_none()
+                        if select.selection.is_none()
                             && context.outer.is_none()
                             && !has_subquery(query)
                             && let Some(input) =
@@ -1706,9 +1688,7 @@ where
                             }
                             return Ok(());
                         }
-                        if !telemetry
-                            && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
-                            && select.selection.is_none()
+                        if select.selection.is_none()
                             && context.outer.is_none()
                             && !has_subquery(query)
                             && let Some((groups, columns)) = plan.parallel_group_counts(schema_ref)
@@ -1733,9 +1713,7 @@ where
                             }
                             return Ok(());
                         }
-                        if !telemetry
-                            && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
-                            && select.selection.is_none()
+                        if select.selection.is_none()
                             && context.outer.is_none()
                             && !has_subquery(query)
                             && let Some(columns) = plan.parallel_count_columns()
@@ -1822,11 +1800,6 @@ where
                                             .with(|trace| trace.set(trace.get() + 1));
                                         crate::exec_guard::record_batch_agg_fallback();
                                     }
-                                    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
-                                        eprintln!(
-                                            "batch_group_fallback reason=resource_or_unsupported_batch"
-                                        );
-                                    }
                                     // No rows have been emitted. Re-read the same view through
                                     // the existing external aggregate and its spill budget.
                                 }
@@ -1866,8 +1839,6 @@ where
                                         }),
                                         &mut |batch| {
                                             input_batches += 1;
-                                            input_rows += batch.rows();
-                                            let filtering = telemetry.then(std::time::Instant::now);
                                             let selected = if let Some(selection) = &batch_selection
                                             {
                                                 let predicate = EvalContext {
@@ -1882,11 +1853,6 @@ where
                                             } else {
                                                 (0..batch.rows() as u32).collect()
                                             };
-                                            if let Some(filtering) = filtering {
-                                                filter_time += filtering.elapsed();
-                                            }
-                                            selected_rows += selected.len();
-                                            let updating = telemetry.then(std::time::Instant::now);
                                             let mut accepting = true;
                                             for row in selected {
                                                 if !input(crate::batch::RowRef::Batch(
@@ -1895,9 +1861,6 @@ where
                                                     accepting = false;
                                                     break;
                                                 }
-                                            }
-                                            if let Some(updating) = updating {
-                                                update_time += updating.elapsed();
                                             }
                                             if !accepting {
                                                 return Ok(false);
@@ -1912,16 +1875,6 @@ where
                             )?;
                             #[cfg(test)]
                             crate::exec_guard::record_batch_agg_batches(input_batches);
-                            if crate::batch::telemetry_enabled() {
-                                let query_id = crate::batch::telemetry_query_id();
-                                eprintln!(
-                                    "{{\"event\":\"batch_aggregate\",\"query_id\":{query_id},\"table\":{name:?},\"input_batches\":{input_batches},\"input_rows\":{input_rows},\"selected_rows\":{selected_rows},\"output_groups\":{},\"filter_ms\":{:.3},\"aggregate_update_ms\":{:.3},\"aggregate_total_ms\":{:.3}}}",
-                                    rows.len(),
-                                    filter_time.as_secs_f64() * 1000.0,
-                                    update_time.as_secs_f64() * 1000.0,
-                                    started.unwrap().elapsed().as_secs_f64() * 1000.0,
-                                );
-                            }
                             precheck(&rows)?;
                             for row in rows {
                                 if !emit(row)? {

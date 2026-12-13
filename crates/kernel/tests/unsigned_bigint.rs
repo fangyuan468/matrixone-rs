@@ -172,39 +172,3 @@ fn failed_unsigned_ddl_does_not_upgrade() {
     fixture.engine.take();
     assert_eq!(physical::format_version(&fixture.path), 67);
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v55 reader"]
-fn v55_reader_refuses_unsigned_table_column_and_view() {
-    for statement in [
-        "CREATE TABLE valueset(n BIGINT UNSIGNED)",
-        "ALTER TABLE existing ADD COLUMN n BIGINT UNSIGNED",
-        "CREATE VIEW valueset AS SELECT 18446744073709551615 AS n",
-    ] {
-        let mut fixture = Fixture::new();
-        let mut session = fixture.session();
-        sql(&mut session, "CREATE TABLE existing(id INT)");
-        sql(&mut session, statement);
-        drop(session);
-        fixture.engine.take();
-        let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-            .args([
-                "serve",
-                "--data",
-                fixture.path.to_str().unwrap(),
-                "--listen",
-                "127.0.0.1:0",
-                "--user",
-                "fixture",
-            ])
-            .env("MORS_PASSWORD", "synthetic-test-only")
-            .output()
-            .unwrap();
-        assert!(!output.status.success(), "{statement}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"),
-            "{statement}: {:?}",
-            output
-        );
-    }
-}

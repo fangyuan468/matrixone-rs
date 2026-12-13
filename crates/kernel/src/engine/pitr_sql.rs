@@ -411,7 +411,7 @@ pub(super) fn execute(
     let (tx, _permit) = session.engine.write_with_policy(
         session.isolation,
         &session.cancel,
-        session.statement_write_timeout(None),
+        session.statement_write_timeout(),
     )?;
     let temporary = session
         .temporary

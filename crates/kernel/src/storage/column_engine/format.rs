@@ -66,7 +66,6 @@ pub(crate) const TABLE_CHANGE_TOKEN: u8 = 0x07;
 pub(crate) const TABLE_HOT_INDEX_MARKER: u8 = 0x09;
 pub(crate) const TABLE_HOT_INDEX: u8 = 0x0a;
 pub(crate) const TABLE_PINNED_GENERATION: u8 = 0x0b;
-#[allow(dead_code)] // Reserved for the next snapshot implementation slices.
 pub(crate) const TABLE_POSITION_BEFORE: u8 = 0x0c;
 pub(crate) const TABLE_FROZEN_ROW: u8 = 0x0d;
 pub(crate) const TABLE_FROZEN_OVERLAY: u8 = 0x0e;
@@ -110,7 +109,6 @@ pub(crate) fn pinned_generation_key(
     key
 }
 
-#[allow(dead_code)] // Reserved for the next snapshot implementation slices.
 pub(crate) fn position_before_key(
     tenant: u64,
     table: u64,
@@ -175,7 +173,6 @@ pub(crate) fn parse_pinned_generation_key(key: &[u8]) -> Option<(u64, u64, u64, 
     ))
 }
 
-#[allow(dead_code)] // Reserved for the next snapshot implementation slices.
 pub(crate) fn parse_position_before_key(key: &[u8]) -> Option<(u64, u64, u64, u64, u64)> {
     let (tenant, table, suffix) = parse_table_subkey(key, TABLE_POSITION_BEFORE, 24)?;
     Some((
@@ -276,6 +273,7 @@ pub(crate) fn overlay_key(tenant: u64, table: u64, block: u64, offset: u32, seq:
     key.extend_from_slice(&(!seq).to_be_bytes());
     key
 }
+#[cfg(test)]
 pub(crate) fn private_key(
     tenant: u64,
     table: u64,

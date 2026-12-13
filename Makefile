@@ -1,4 +1,4 @@
-.PHONY: build check clean experiments inventory mo-tester mo-regression mo-regression-suite restore-wire-crash
+.PHONY: build check clean inventory mo-tester mo-regression mo-regression-suite restore-wire-crash
 
 # cgo does not track external static archive/header changes in its Go build cache.
 # Tie both the cgo compile and the final Go link to the archive and header digest.
@@ -48,11 +48,3 @@ mo-regression-suite: build
 
 clean:
 	cargo clean
-
-# Optional MO_SOURCE audits the upstream import graph without modifying it.
-experiments:
-	cargo fmt --all -- --check
-	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-	cargo test --workspace --all-features --locked
-	cd experiments/mysql-auth-probe && go run -mod=readonly .
-	python3 experiments/run.py $(if $(MO_SOURCE),--mo-source "$(MO_SOURCE)")

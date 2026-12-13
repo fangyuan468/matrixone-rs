@@ -2259,7 +2259,7 @@ fn named_snapshot_catalog_and_root_survive_process_kill_together() {
 #[test]
 fn column_sql_spills_savepoints_commit_and_cleanup() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "spill-{}-{:?}",
             std::process::id(),
@@ -2380,7 +2380,7 @@ fn column_sql_spills_savepoints_commit_and_cleanup() {
 #[test]
 fn column_sql_spilled_load_composite_keys_and_rollback() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "spill-load-{}-{:?}",
             std::process::id(),
@@ -2497,7 +2497,7 @@ fn column_sql_spilled_insert_then_delete_preserves_watermark() {
 #[test]
 fn column_sql_spill_corruption_rejects_commit_and_cleans_up() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("spill-corrupt-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut writer = engine.session();
@@ -2532,7 +2532,7 @@ fn column_sql_spill_corruption_rejects_commit_and_cleans_up() {
 #[test]
 fn column_sql_spill_inconsistent_original_version_rejects_commit() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("spill-version-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut writer = engine.session();
@@ -2589,7 +2589,7 @@ fn column_sql_spill_inconsistent_original_version_rejects_commit() {
 fn column_sql_spills_more_than_65536_rows() {
     crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(4096);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("spill-large-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut session = engine.session();
@@ -2631,7 +2631,7 @@ fn column_sql_spills_more_than_65536_rows() {
 #[test]
 fn column_sql_row_lock_candidate_admits_point_dml_and_excludes_unsafe_shapes() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "column-lock-{}-{}",
             std::process::id(),
@@ -2678,7 +2678,7 @@ fn column_sql_row_lock_candidate_admits_point_dml_and_excludes_unsafe_shapes() {
 fn column_sql_local_load_transaction_atomicity() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "load-{}-{}",
             std::process::id(),
@@ -3271,7 +3271,7 @@ fn column_insert_select_commit_rollback_and_duplicate() {
 fn column_sql_transaction_update_delete_and_reopen() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "update-{}-{}",
             std::process::id(),
@@ -3403,7 +3403,7 @@ fn column_sql_transaction_update_delete_and_reopen() {
 fn column_sql_transaction_insert_savepoint_and_reopen() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "txn-{}-{}",
             std::process::id(),
@@ -3543,7 +3543,7 @@ fn column_sql_transaction_insert_savepoint_and_reopen() {
 fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "{}-{}",
             std::process::id(),
@@ -3646,7 +3646,7 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "sealed-{}-{}",
             std::process::id(),
@@ -3796,7 +3796,7 @@ fn column_batch_prunes_sealed_blocks_but_keeps_hot_and_private_rows() {
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "batch-prune-{}-{}",
             std::process::id(),
@@ -3920,7 +3920,7 @@ fn column_sql_typed_values_survive_seal_updates_load_and_reopen() {
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "batch-types-{}-{}",
             std::process::id(),
@@ -4041,7 +4041,7 @@ fn column_sql_composite_primary_lookup_mutations_and_reopen() {
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "column-composite-{}-{}",
             std::process::id(),
@@ -4186,7 +4186,7 @@ fn column_sql_join_uses_batch_probe() {
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "column-join-{}-{}",
             std::process::id(),
@@ -4333,7 +4333,7 @@ fn column_sql_join_uses_batch_probe() {
 #[test]
 fn column_join_mixed_unsigned_key_representations() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("column-join-unsigned-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut session = engine.session();
@@ -4385,7 +4385,7 @@ fn column_sql_scalar_primary_types_mutate_and_reopen() {
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("column-primary-types-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut session = engine.session();
@@ -4508,7 +4508,7 @@ fn column_sql_scalar_primary_types_mutate_and_reopen() {
 #[test]
 fn column_sql_uses_existing_authorization() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "auth-{}-{}",
             std::process::id(),
@@ -4582,7 +4582,7 @@ fn column_sql_uses_existing_authorization() {
 #[test]
 fn column_sql_read_snapshots_follow_isolation() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "isolation-{}-{}",
             std::process::id(),
@@ -4637,7 +4637,7 @@ fn column_sql_read_snapshots_follow_isolation() {
 fn column_sql_transaction_failed_publication_reopens_without_rows() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "txn-failure-{}-{}",
             std::process::id(),
@@ -4705,7 +4705,7 @@ fn column_sql_transaction_failed_publication_reopens_without_rows() {
 #[test]
 fn column_sql_logical_and_native_savepoint_lifecycle() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("savepoints-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut a = engine.session();
@@ -4777,7 +4777,7 @@ fn column_sql_logical_and_native_savepoint_lifecycle() {
 #[test]
 fn column_sql_unknown_commit_stops_and_identifies_transaction() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("unknown-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut s = engine.session();
@@ -4808,7 +4808,7 @@ fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
     let _legacy = crate::execute::route::with_legacy_mode();
     use crate::storage::column_format::overlay_key;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("budget-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut s = engine.session();
@@ -4852,7 +4852,7 @@ fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
 #[test]
 fn column_sql_read_prepared_metadata_and_lifecycle() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("sql-entries-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut s = engine.session();
@@ -4962,7 +4962,7 @@ fn column_sql_read_prepared_metadata_and_lifecycle() {
 #[test]
 fn column_sql_explain_select() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!("explain-{}", std::process::id()));
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut s = engine.session();
@@ -5027,7 +5027,7 @@ fn column_sql_explicit_transaction_survives_process_kill() {
     }
     for mode in ["before", "after"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target-r7/sql-test-dbs")
+            .join("../../target/sql-test-dbs")
             .join(format!(
                 "txn-kill-{mode}-{}-{}",
                 std::process::id(),
@@ -5155,7 +5155,7 @@ fn column_sql_committed_rows_survive_process_kill() {
         }
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "kill-{}-{}",
             std::process::id(),
@@ -5208,7 +5208,7 @@ fn column_sql_committed_rows_survive_process_kill() {
 #[test]
 fn column_sql_keeps_existing_row_tables_working() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target-r7/sql-test-dbs")
+        .join("../../target/sql-test-dbs")
         .join(format!(
             "mixed-{}-{}",
             std::process::id(),
@@ -5629,9 +5629,9 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
 
 #[test]
 fn session_writer_stages_private_fragments_under_both_leases() {
+    use crate::column_buffer::{Mutation, PrivateWrites, StagedRow};
     use crate::object_ids::{ColumnIdKind, reserve_column_ids, reserve_column_ids_in};
     use crate::storage::column_format::private_key;
-    use crate::storage::column_write::{Mutation, PrivateWrites, StagedRow};
     use std::mem::size_of;
 
     for (isolation, shared) in [
@@ -5690,19 +5690,25 @@ fn session_writer_stages_private_fragments_under_both_leases() {
             value: Some(Box::from(value)),
         };
         let mut writes = make();
-        writes.push(mutation(b"first")).unwrap();
+        writes.push_with_expected(mutation(b"first"), None).unwrap();
         let savepoint = writes.savepoint();
         tx.begin_statement().unwrap();
         tx.column_put([1, 4, 98], b"rolled back").unwrap();
-        writes.push(mutation(b"discarded")).unwrap();
+        writes
+            .push_with_expected(mutation(b"discarded"), None)
+            .unwrap();
         writes.stage_in(&tx).unwrap();
         let mut retry = make();
-        retry.push(mutation(b"first")).unwrap();
-        retry.push(mutation(b"discarded")).unwrap();
+        retry.push_with_expected(mutation(b"first"), None).unwrap();
+        retry
+            .push_with_expected(mutation(b"discarded"), None)
+            .unwrap();
         retry.stage_in(&tx).unwrap();
         assert_eq!(writes.fragments(), retry.fragments());
         let mut conflict = make();
-        conflict.push(mutation(b"different")).unwrap();
+        conflict
+            .push_with_expected(mutation(b"different"), None)
+            .unwrap();
         assert!(
             conflict
                 .stage_in(&tx)
@@ -5713,7 +5719,7 @@ fn session_writer_stages_private_fragments_under_both_leases() {
         tx.end_statement(true).unwrap();
         writes.rollback(savepoint).unwrap();
         assert!(tx.column_get([1, 4, 98]).unwrap().is_none());
-        writes.push(mutation(b"last")).unwrap();
+        writes.push_with_expected(mutation(b"last"), None).unwrap();
         writes.stage_in(&tx).unwrap();
         let private = private_key(1, 2, owner, generation, 0);
         assert!(before.snapshot().column_get(&private).unwrap().is_none());
@@ -5727,10 +5733,30 @@ fn session_writer_stages_private_fragments_under_both_leases() {
                 .is_none()
         );
         let staged_view = engine.db.begin_read().unwrap();
-        let outcome = Publisher::publish_in(*tx, owner, None, None, |tx, seq| {
-            writes.apply(tx, &staged_view, seq, |tx, _, row| {
-                tx.column_put([1, 4, 99], row.mutation.value.as_deref().unwrap())
-            })
+        let outcome = Publisher::publish_in(*tx, owner, None, None, |tx, _seq| {
+            let mut rows = Vec::new();
+            for reference in writes.fragments() {
+                let bytes = staged_view
+                    .column_get_bounded(reference.key(), reference.bytes)?
+                    .ok_or_else(|| std::io::Error::other("missing private fragment"))?;
+                crate::column_buffer::visit_fragment(&bytes, reference, |row| rows.push(row))?;
+            }
+            rows.extend(writes.buffer.rows.iter().cloned());
+            rows.sort_unstable_by_key(|row| (row.mutation.row_id, row.sequence));
+            rows.dedup_by(|later, first| {
+                if later.mutation.row_id == first.mutation.row_id {
+                    std::mem::swap(later, first);
+                    true
+                } else {
+                    false
+                }
+            });
+            for row in &rows {
+                if let Some(value) = row.mutation.value.as_deref() {
+                    tx.column_put([1, 4, 99], value)?;
+                }
+            }
+            Ok(())
         });
         assert!(matches!(outcome, CommitOutcome::Committed(_)));
         writer.permit.take();

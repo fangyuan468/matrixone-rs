@@ -1,2 +1,0 @@
-database_table=true row_column=false
-driver=1235/0A000

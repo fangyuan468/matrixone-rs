@@ -56,7 +56,7 @@ func ServeWithOptions(ctx context.Context, listener net.Listener, engine *kernel
 	log.Printf("mo-rust local-alpha listening on %s; MO replacement acceptance is incomplete", listener.Addr())
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	conf := server.NewServer("8.0.30-mo-rust-local-alpha", 46, mysql.AUTH_NATIVE_PASSWORD, nil, nil)
+	conf := server.NewServer("8.0.30-mo-rust-local-alpha", 46, mysql.AUTH_NATIVE_PASSWORD)
 	if !options.DisableLocalInfile {
 		if err := conf.SetCapability(mysql.CLIENT_LOCAL_FILES); err != nil {
 			return err

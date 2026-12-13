@@ -5,7 +5,6 @@
 
 
 状态：本地 alpha 已实现，完整数据库能力与目标架构仍待补齐。
-实测代码、参数与范围见 [实验入口](../experiments/README.md)。
 目标：最终替代 MO 的对外能力，同时降低本地运行成本。语言切换本身不是性能证明。
 文件职责见 [代码组织](code-layout.md)，接口见 [原生接口](native-api.md)，实现顺序见 [路线图](roadmap.md)。
 MO 源码复用与现有服务职责见 [专项评估](mo-reuse-and-topology-assessment.md)，部署建议见 [ADR 0002](adr/0002-local-and-cluster-topology.md)。

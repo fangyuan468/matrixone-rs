@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-experiments = ["dep:rusqlite", "dep:usearch"]
 restore-crash-test = []
 
 [dependencies]
@@ -31,7 +30,6 @@ object_store = { version = "=0.14.2", default-features = false, features = ["aws
 parquet = { version = "=60.1.0", default-features = false, features = ["brotli", "flate2-zlib-rs", "json", "lz4", "snap", "zstd"] }
 regex = "=1.13.1"
 regex-syntax = "=0.8.11"
-rusqlite = { version = "=0.41.1", features = ["bundled"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde = { version = "1", features = ["derive"] }
 sha1 = "=0.10.6"
@@ -40,19 +38,3 @@ sqlparser = { version = "=0.53.0", features = ["visitor"] }
 tokio = { version = "=1.49.0", default-features = false, features = ["macros", "net", "rt", "time"] }
 unicode-case-mapping = "=0.5.0"
 unicode-general-category = "=1.1.0"
-usearch = { version = "=2.26.6", optional = true }
-
-[[bin]]
-name = "storage-lab"
-path = "src/bin/storage_lab.rs"
-required-features = ["experiments"]
-
-[[bin]]
-name = "vector-lab"
-path = "src/bin/vector_lab.rs"
-required-features = ["experiments"]
-
-[[bin]]
-name = "account-open-lab"
-path = "src/bin/account_open_lab.rs"
-required-features = ["experiments"]

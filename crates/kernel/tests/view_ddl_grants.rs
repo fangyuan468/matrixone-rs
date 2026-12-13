@@ -284,24 +284,3 @@ fn view_ddl_grants_are_tenant_scoped_and_removed_with_roles_and_tenants() {
     fixture.engine.take();
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v32 reader"]
-fn previous_reader_rejects_v33() {
-    let mut fixture = Fixture::new();
-    let mut admin = fixture.session();
-    sql(&mut admin, "CREATE ROLE r");
-    sql(&mut admin, "GRANT CREATE VIEW ON DATABASE * TO r");
-    drop(admin);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "fixture"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-}

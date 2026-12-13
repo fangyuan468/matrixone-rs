@@ -36,7 +36,6 @@ type Config struct {
 type targetRunner struct {
 	config TargetConfig
 	db     *sql.DB
-	client ClientConfiguration
 }
 
 func WaitReady(ctx context.Context, config Config) error {
@@ -256,7 +255,7 @@ func openTarget(config TargetConfig, client ClientConfiguration, concurrency []i
 	}
 	db.SetMaxOpenConns(maximum)
 	db.SetMaxIdleConns(maximum)
-	return &targetRunner{config: config, db: db, client: client}, nil
+	return &targetRunner{config: config, db: db}, nil
 }
 
 func (runner *targetRunner) waitReady(ctx context.Context) error {

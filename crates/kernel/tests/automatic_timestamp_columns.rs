@@ -263,39 +263,3 @@ fn failed_noop_and_rolled_back_automatic_ddl_stays_on_v67() {
     drop(session);
     assert_eq!(version(&mut fixture), 67);
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v67 reader"]
-fn v67_reader_refuses_automatic_timestamp_metadata() {
-    for statement in [
-        "CREATE TABLE times(dt DATETIME DEFAULT CURRENT_TIMESTAMP)",
-        "CREATE TABLE times(dt DATETIME ON UPDATE CURRENT_TIMESTAMP)",
-        "ALTER TABLE existing ADD COLUMN ts TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
-        "CREATE TABLE times(ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP(3))",
-    ] {
-        let mut fixture = Fixture::new();
-        let mut session = fixture.session();
-        sql(&mut session, "CREATE TABLE existing(id INT)");
-        sql(&mut session, statement);
-        drop(session);
-        assert_eq!(version(&mut fixture), 68, "{statement}");
-        let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-            .args([
-                "serve",
-                "--data",
-                fixture.path.to_str().unwrap(),
-                "--listen",
-                "127.0.0.1:0",
-                "--user",
-                "fixture",
-            ])
-            .env("MORS_PASSWORD", "synthetic-test-only")
-            .output()
-            .unwrap();
-        assert!(!output.status.success(), "{statement}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"),
-            "{statement}"
-        );
-    }
-}

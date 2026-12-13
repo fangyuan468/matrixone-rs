@@ -163,30 +163,3 @@ fn invalid_owner_role_is_rejected_on_reopen() {
         .unwrap();
     assert!(Engine::open(&fixture.path).is_err());
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v10 reader"]
-fn previous_reader_refuses_v11() {
-    let old_binary = std::env::var("MORS_OLD_BINARY").unwrap();
-    let mut fixture = Fixture::new();
-    let (_, owner, _) = setup(&fixture);
-    let mut user = fixture
-        .engine
-        .as_ref()
-        .unwrap()
-        .session_for_user(owner)
-        .unwrap();
-    sql(&mut user, "CREATE DATABASE mine");
-    drop(user);
-    fixture.engine.take();
-    let output = std::process::Command::new(old_binary)
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-}

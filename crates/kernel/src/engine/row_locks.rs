@@ -1298,4 +1298,247 @@ mod tests {
         drop(p2);
         assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
     }
+
+    use crate::engine::{Engine, TransactionIsolation};
+    use std::sync::{Arc, Barrier};
+
+    fn exec(session: &mut crate::engine::Session, sql: &str) {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {} ({})", error.message, error.code));
+    }
+
+    #[test]
+    fn non_point_autocommit_update_locks_matched_row() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-oltp-update-pin-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
+            .expect("open service");
+        let mut session = engine.session();
+        exec(&mut session, "SET lock_wait_timeout=2");
+        exec(
+            &mut session,
+            "CREATE TABLE sbtest (id INT PRIMARY KEY, k INT, c VARCHAR(32), pad VARCHAR(16))",
+        );
+        exec(
+            &mut session,
+            "INSERT INTO sbtest VALUES (1,0,'a','p'),(2,0,'a','p'),(3,0,'b','p'),(4,0,'d','p')",
+        );
+        let missed = session
+            .execute("UPDATE sbtest SET pad='z' WHERE c='missing'", &[], false)
+            .expect("missing update");
+        assert_eq!(missed.affected, 0);
+        exec(&mut session, "UPDATE sbtest SET k=7 WHERE c='a'");
+        let rows = session
+            .execute(
+                "SELECT id, k FROM sbtest WHERE c='a' ORDER BY id",
+                &[],
+                false,
+            )
+            .expect("read multi");
+        assert_eq!(rows.rows.len(), 2);
+        assert_eq!(rows.rows[0][1], crate::types::Cell::Int(7));
+        assert_eq!(rows.rows[1][1], crate::types::Cell::Int(7));
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut workers = Vec::new();
+        for (thread, key) in [(0, "b"), (1, "d")] {
+            let engine = Arc::clone(&engine);
+            let barrier = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                let mut session = engine.session();
+                exec(&mut session, "SET lock_wait_timeout=2");
+                barrier.wait();
+                exec(
+                    &mut session,
+                    &format!("UPDATE sbtest SET pad='t{thread}' WHERE c='{key}'"),
+                );
+            }));
+        }
+        for worker in workers {
+            worker.join().expect("worker panicked");
+        }
+        let pads = session
+            .execute(
+                "SELECT pad FROM sbtest WHERE c IN ('b','d') ORDER BY c",
+                &[],
+                false,
+            )
+            .expect("read pads");
+        assert_eq!(pads.rows[0][0], crate::types::Cell::Text("t0".into()));
+        assert_eq!(pads.rows[1][0], crate::types::Cell::Text("t1".into()));
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let engine = Arc::clone(&engine);
+            let barrier = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                let mut session = engine.session();
+                exec(&mut session, "SET lock_wait_timeout=2");
+                barrier.wait();
+                session
+                    .execute("UPDATE sbtest SET k=k+1 WHERE c='b'", &[], false)
+                    .map(|reply| reply.affected)
+                    .expect("same row update")
+            }));
+        }
+        let affected = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("worker panicked"))
+            .sum::<u64>();
+        assert_eq!(affected, 2);
+        let value = session
+            .execute("SELECT k FROM sbtest WHERE id=3", &[], false)
+            .expect("read k");
+        assert_eq!(value.rows[0][0], crate::types::Cell::Int(2));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn non_point_autocommit_update_pins_negative_primary_keys() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-oltp-update-neg-pk-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
+            .expect("open service");
+        let mut session = engine.session();
+        exec(&mut session, "SET lock_wait_timeout=2");
+        exec(
+            &mut session,
+            "CREATE TABLE sbtest (id BIGINT PRIMARY KEY, k INT, c INT, pad VARCHAR(16))",
+        );
+        exec(
+            &mut session,
+            &format!(
+                "INSERT INTO sbtest VALUES ({},0,-5,'p'),(-1,0,-1,'p')",
+                i64::MIN
+            ),
+        );
+        let barrier = Arc::new(Barrier::new(2));
+        let mut workers = Vec::new();
+        for (thread, c) in [(0, -5), (1, -1)] {
+            let engine = Arc::clone(&engine);
+            let barrier = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                let mut session = engine.session();
+                exec(&mut session, "SET lock_wait_timeout=2");
+                barrier.wait();
+                exec(
+                    &mut session,
+                    &format!("UPDATE sbtest SET k = k + 1, pad = 't{thread}' WHERE c = {c}"),
+                );
+            }));
+        }
+        for worker in workers {
+            worker.join().expect("worker panicked");
+        }
+        let rows = session
+            .execute("SELECT id, k, pad FROM sbtest ORDER BY id", &[], false)
+            .expect("read updated rows");
+        assert_eq!(
+            rows.rows,
+            vec![
+                vec![
+                    crate::types::Cell::Int(i64::MIN),
+                    crate::types::Cell::Int(1),
+                    crate::types::Cell::Text("t0".into()),
+                ],
+                vec![
+                    crate::types::Cell::Int(-1),
+                    crate::types::Cell::Int(1),
+                    crate::types::Cell::Text("t1".into()),
+                ],
+            ]
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn non_pk_indexed_char_update_uses_secondary_index_and_row_locks() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-oltp-update-idx-char-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
+            .expect("open service");
+        let mut session = engine.session();
+        exec(
+            &mut session,
+            "CREATE TABLE sbtest_idx (id INT PRIMARY KEY, k INT, c CHAR(32), pad CHAR(16), INDEX idx_c (c))",
+        );
+        exec(
+            &mut session,
+            "INSERT INTO sbtest_idx VALUES (1,1,'key-one','p'),(2,2,'key-two','p')",
+        );
+        crate::exec_guard::reset_stats();
+        exec(
+            &mut session,
+            "UPDATE sbtest_idx SET pad = 'upd-1' WHERE c = 'key-one'",
+        );
+        assert!(
+            crate::exec_guard::snapshot_stats().secondary_index_lookups >= 1,
+            "expected secondary index lookup on indexed CHAR column update"
+        );
+        let barrier = Arc::new(Barrier::new(2));
+        let mut workers = Vec::new();
+        for (thread, key) in [(0, "key-one"), (1, "key-two")] {
+            let engine = Arc::clone(&engine);
+            let barrier = Arc::clone(&barrier);
+            workers.push(std::thread::spawn(move || {
+                let mut session = engine.session();
+                exec(&mut session, "SET lock_wait_timeout=2");
+                barrier.wait();
+                exec(
+                    &mut session,
+                    &format!(
+                        "UPDATE sbtest_idx SET k = k + 1, pad = 't{thread}' WHERE c = '{key}'"
+                    ),
+                );
+            }));
+        }
+        for worker in workers {
+            worker.join().expect("worker panicked");
+        }
+        let rows = session
+            .execute("SELECT id, k, pad FROM sbtest_idx ORDER BY id", &[], false)
+            .expect("read updated rows");
+        assert_eq!(
+            rows.rows,
+            vec![
+                vec![
+                    crate::types::Cell::Int(1),
+                    crate::types::Cell::Int(2),
+                    crate::types::Cell::Text("t0".into()),
+                ],
+                vec![
+                    crate::types::Cell::Int(2),
+                    crate::types::Cell::Int(3),
+                    crate::types::Cell::Text("t1".into()),
+                ],
+            ]
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&path);
+    }
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -121,7 +120,6 @@ func (c *Conn) dispatch(data []byte) any {
 			return err
 		}
 		if provider, ok := st.Context.(*stmt.PreparedStmt); ok {
-			st.RawParamFields = provider.RawParamFields
 			st.RawColumnFields = provider.RawColumnFields
 		}
 		st.ResetParams()
@@ -158,75 +156,4 @@ func (c *Conn) dispatch(data []byte) any {
 	default:
 		return c.h.HandleOtherCommand(cmd, data)
 	}
-}
-
-// EmptyHandler is a mostly empty implementation for demonstration purposes
-type EmptyHandler struct{}
-
-// UseDB is called for COM_INIT_DB
-func (h EmptyHandler) UseDB(dbName string) error {
-	log.Printf("Received: UseDB %s", dbName)
-	return nil
-}
-
-// HandleQuery is called for COM_QUERY
-func (h EmptyHandler) HandleQuery(query string) (*mysql.Result, error) {
-	log.Printf("Received: Query: %s", query)
-
-	// These two queries are implemented for minimal support for MySQL Shell
-	if query == `SET NAMES 'utf8mb4';` {
-		return nil, nil
-	}
-	if query == `select concat(@@version, ' ', @@version_comment)` {
-		r, err := mysql.BuildSimpleResultset([]string{"concat(@@version, ' ', @@version_comment)"}, [][]any{
-			{"8.0.11"},
-		}, false)
-		if err != nil {
-			return nil, err
-		}
-		return mysql.NewResult(r), nil
-	}
-
-	return nil, fmt.Errorf("not supported now")
-}
-
-// HandleFieldList is called for COM_FIELD_LIST packets
-// Note that COM_FIELD_LIST has been deprecated since MySQL 5.7.11
-// https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_field_list.html
-func (h EmptyHandler) HandleFieldList(table string, fieldWildcard string) ([]*mysql.Field, error) {
-	log.Printf("Received: FieldList: table=%s, fieldWildcard:%s", table, fieldWildcard)
-	return nil, fmt.Errorf("not supported now")
-}
-
-// HandleStmtPrepare is called for COM_STMT_PREPARE
-func (h EmptyHandler) HandleStmtPrepare(query string) (int, int, any, error) {
-	log.Printf("Received: StmtPrepare: %s", query)
-	return 0, 0, nil, fmt.Errorf("not supported now")
-}
-
-// 'context' isn't used but replacing it with `_` would remove important information for who
-// wants to extend this later.
-//revive:disable:unused-parameter
-
-// HandleStmtExecute is called for COM_STMT_EXECUTE
-func (h EmptyHandler) HandleStmtExecute(context any, query string, args []any) (*mysql.Result, error) {
-	log.Printf("Received: StmtExecute: %s (args: %v)", query, args)
-	return nil, fmt.Errorf("not supported now")
-}
-
-// HandleStmtClose is called for COM_STMT_CLOSE
-func (h EmptyHandler) HandleStmtClose(context any) error {
-	log.Println("Received: StmtClose")
-	return nil
-}
-
-//revive:enable:unused-parameter
-
-// HandleOtherCommand is called for commands not handled elsewhere
-func (h EmptyHandler) HandleOtherCommand(cmd byte, data []byte) error {
-	log.Printf("Received: OtherCommand: cmd=%x, data=%x", cmd, data)
-	return mysql.NewError(
-		mysql.ER_UNKNOWN_ERROR,
-		fmt.Sprintf("command %d is not supported now", cmd),
-	)
 }

@@ -819,7 +819,20 @@ struct CteSource {
     id: Option<CteId>,
 }
 
-pub(crate) use crate::cte_diagnostics::{CteId, CteReference};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CteId {
+    pub(crate) scope: usize,
+    pub(crate) ordinal: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // Retained for the D2 planner, not yet used by execution.
+pub(crate) struct CteReference {
+    pub(crate) factor: usize,
+    pub(crate) id: CteId,
+    pub(crate) select_position: Option<(u64, u64)>,
+    pub(crate) source_index: usize,
+}
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)] // Retained for the D2 planner, not yet used by execution.
@@ -1184,7 +1197,7 @@ fn lower_nonrecursive_with(
     checks: Option<&mut Vec<(Query, TableAlias)>>,
     validate: bool,
 ) -> Result<()> {
-    lower_nonrecursive_with_capture(statement, checks, validate, None, None)
+    lower_nonrecursive_with_capture(statement, checks, validate, None)
 }
 
 fn lower_nonrecursive_with_capture(
@@ -1192,7 +1205,6 @@ fn lower_nonrecursive_with_capture(
     mut checks: Option<&mut Vec<(Query, TableAlias)>>,
     validate: bool,
     mut captured: Option<&mut Option<ReadSelectCtes>>,
-    mut diagnostic: Option<&mut Vec<CteReference>>,
 ) -> Result<()> {
     // A view's query has the same declaration scope as a top-level SELECT.
     // Keep the CREATE VIEW wrapper for its own shape check and source text;
@@ -1292,9 +1304,6 @@ fn lower_nonrecursive_with_capture(
         if let Some(checks) = &mut checks {
             checks.push((query.clone(), cte.alias.clone()));
         }
-        if let Some(references) = &mut diagnostic {
-            references.extend_from_slice(&expand.references);
-        }
         let id = CteId { scope: 0, ordinal };
         if capture {
             declarations.push(CteDeclaration {
@@ -1310,7 +1319,7 @@ fn lower_nonrecursive_with_capture(
             CteSource {
                 query,
                 alias: cte.alias.clone(),
-                id: (capture || diagnostic.is_some()).then_some(id),
+                id: capture.then_some(id),
             },
         );
     }
@@ -1330,9 +1339,6 @@ fn lower_nonrecursive_with_capture(
         let mut expand = ExpandCtes::new(&sources);
         if let ControlFlow::Break(error) = VisitMut::visit(query, &mut expand) {
             return Err(error);
-        }
-        if let Some(references) = &mut diagnostic {
-            references.extend_from_slice(&expand.references);
         }
         if let (Some(output), Some(root)) = (captured.as_mut(), original_root) {
             **output = Some(ReadSelectCtes {
@@ -1377,7 +1383,7 @@ pub(crate) fn capture_read_ctes(root: &Query) -> Result<Option<ReadSelectCtes>> 
     }
     let mut statement = Statement::Query(Box::new(root.clone()));
     let mut captured = None;
-    lower_nonrecursive_with_capture(&mut statement, None, true, Some(&mut captured), None)?;
+    lower_nonrecursive_with_capture(&mut statement, None, true, Some(&mut captured))?;
     Ok(captured)
 }
 
@@ -5000,7 +5006,7 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
 }
 
 pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Command> {
-    compile_with_legacy_strings(sql, params, prepare, false, None, None, None)
+    compile_with_legacy_strings(sql, params, prepare, false, None, None)
 }
 
 pub(crate) fn compile_with_ctes(
@@ -5009,29 +5015,8 @@ pub(crate) fn compile_with_ctes(
     prepare: bool,
 ) -> Result<(Command, Option<ReadSelectCtes>)> {
     let mut ctes = None;
-    let command =
-        compile_with_legacy_strings(sql, params, prepare, false, None, Some(&mut ctes), None)?;
+    let command = compile_with_legacy_strings(sql, params, prepare, false, None, Some(&mut ctes))?;
     Ok((command, ctes))
-}
-
-pub(crate) fn compile_with_cte_diagnostics(
-    sql: &str,
-    params: &[Cell],
-    prepare: bool,
-    capture: bool,
-) -> Result<(Command, Option<ReadSelectCtes>, Vec<CteReference>)> {
-    let mut ctes = None;
-    let mut references = Vec::new();
-    let command = compile_with_legacy_strings(
-        sql,
-        params,
-        prepare,
-        false,
-        None,
-        capture.then_some(&mut ctes),
-        Some(&mut references),
-    )?;
-    Ok((command, ctes, references))
 }
 
 pub(crate) fn compile_remapped(
@@ -5041,15 +5026,7 @@ pub(crate) fn compile_remapped(
     database: &str,
     rules: &BTreeMap<String, Query>,
 ) -> Result<Command> {
-    compile_with_legacy_strings(
-        sql,
-        params,
-        prepare,
-        false,
-        Some((database, rules)),
-        None,
-        None,
-    )
+    compile_with_legacy_strings(sql, params, prepare, false, Some((database, rules)), None)
 }
 
 pub(crate) fn apply_rewrites(
@@ -5171,7 +5148,7 @@ pub(crate) fn validate_subquery(query: &Query) -> Result<()> {
 }
 
 pub(crate) fn compile_stored(sql: &str, prepare: bool) -> Result<Command> {
-    compile_with_legacy_strings(sql, &[], prepare, true, None, None, None)
+    compile_with_legacy_strings(sql, &[], prepare, true, None, None)
 }
 
 fn compile_with_legacy_strings(
@@ -5181,7 +5158,6 @@ fn compile_with_legacy_strings(
     legacy: bool,
     rewrites: Option<(&str, &BTreeMap<String, Query>)>,
     captured: Option<&mut Option<ReadSelectCtes>>,
-    mut diagnostic: Option<&mut Vec<CteReference>>,
 ) -> Result<Command> {
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
@@ -5216,14 +5192,6 @@ fn compile_with_legacy_strings(
         reject_native_table_versions(&statement)?;
     }
     validate_select_locks(&statement)?;
-    if prepare
-        || legacy
-        || snapshot_syntax
-        || rewrites.is_some()
-        || !matches!(&statement, Statement::Query(query) if matches!(query.body.as_ref(), SetExpr::Select(_)))
-    {
-        diagnostic = None;
-    }
     let original = if captured.is_some() && !prepare && !legacy && !snapshot_syntax {
         match &statement {
             Statement::Query(query) if query.with.is_some() => Some(statement.clone()),
@@ -5242,19 +5210,13 @@ fn compile_with_legacy_strings(
             retained = capture_read_ctes(query)?;
         }
         if let Some(ctes) = &mut retained {
-            if let Some(references) = &mut diagnostic {
-                for declaration in &ctes.declarations {
-                    references.extend_from_slice(&declaration.references);
-                }
-                references.extend_from_slice(&ctes.references);
-            }
             statement = Statement::Query(Box::new(
                 ctes.expanded
                     .take()
                     .expect("capture retains the lowered query"),
             ));
         } else {
-            lower_nonrecursive_with_capture(&mut statement, None, true, None, diagnostic)?;
+            lower_nonrecursive_with_capture(&mut statement, None, true, None)?;
         }
     }
     if !matches!(statement, Statement::Query(_)) {

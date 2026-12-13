@@ -40,6 +40,7 @@ impl Reservation {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }

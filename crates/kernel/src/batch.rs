@@ -5,7 +5,6 @@ use crate::decimal::FixedDecimal;
 use crate::types::*;
 use serde::de::{DeserializeSeed, Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use std::cell::RefCell;
 
 pub(crate) const BATCH_ROWS: usize = 1024;
 pub(crate) const BATCH_BYTES: usize = 1024 * 1024;
@@ -2059,128 +2058,6 @@ fn push_row(bytes: &[u8], columns: &mut [Vector]) -> RowScan {
         return RowScan::Retry;
     }
     RowScan::Done
-}
-
-pub(crate) fn telemetry_enabled() -> bool {
-    std::env::var_os("MORS_BATCH_TELEMETRY").is_some_and(|value| value == "1")
-}
-
-pub(crate) fn cte_telemetry_enabled() -> bool {
-    #[cfg(test)]
-    if let Some(enabled) = TEST_CTE_TELEMETRY.get() {
-        return enabled;
-    }
-    std::env::var_os("MORS_CTE_TELEMETRY").is_some_and(|value| value == "1")
-}
-
-pub(crate) fn join_events_enabled() -> bool {
-    std::env::var_os("MORS_JOIN_EVENTS").is_some_and(|value| value == "1")
-}
-
-struct QueryContext {
-    id: String,
-    retry: Option<JoinRetryContext>,
-}
-
-#[derive(Clone)]
-pub(crate) struct JoinRetryContext {
-    pub edge: u64,
-    pub carrier: &'static str,
-    pub retry_from: Option<u64>,
-    pub root: std::rc::Rc<std::cell::Cell<Option<u64>>>,
-}
-
-thread_local! {
-    static CURRENT_QUERY_ID: RefCell<Option<QueryContext>> = const { RefCell::new(None) };
-    #[cfg(test)]
-    pub(crate) static TEST_CTE_TELEMETRY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    #[cfg(test)]
-    pub(crate) static TEST_CTE_QUERY_ID_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-pub(crate) struct JoinRetryGuard {
-    previous: Option<Option<JoinRetryContext>>,
-}
-
-impl JoinRetryGuard {
-    pub(crate) fn start(context: JoinRetryContext) -> Self {
-        let previous = CURRENT_QUERY_ID.with(|current| {
-            current
-                .borrow_mut()
-                .as_mut()
-                .map(|query| query.retry.replace(context))
-        });
-        Self { previous }
-    }
-}
-
-impl Drop for JoinRetryGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = self.previous.take() {
-            CURRENT_QUERY_ID.with(|current| {
-                if let Some(query) = current.borrow_mut().as_mut() {
-                    query.retry = previous;
-                }
-            });
-        }
-    }
-}
-
-pub(crate) fn join_retry_context() -> Option<JoinRetryContext> {
-    CURRENT_QUERY_ID.with(|current| current.borrow().as_ref()?.retry.clone())
-}
-
-/// Associates all synchronous storage/execution events with the outer SQL statement.
-pub(crate) struct QueryTelemetry {
-    previous: Option<Option<QueryContext>>,
-}
-
-impl QueryTelemetry {
-    pub(crate) fn start(query_id: &str) -> Self {
-        if !telemetry_enabled()
-            && !cte_telemetry_enabled()
-            && !join_events_enabled()
-            && !std::env::var_os("MORS_EXEC_ROUTE_TRACE").is_some_and(|v| v == "1")
-        {
-            return Self { previous: None };
-        }
-        let previous = CURRENT_QUERY_ID.with(|current| {
-            current.replace(Some(QueryContext {
-                id: query_id.to_owned(),
-                retry: None,
-            }))
-        });
-        Self {
-            previous: Some(previous),
-        }
-    }
-}
-
-impl Drop for QueryTelemetry {
-    fn drop(&mut self) {
-        if let Some(previous) = self.previous.take() {
-            CURRENT_QUERY_ID.with(|current| {
-                current.replace(previous);
-            });
-        }
-    }
-}
-
-#[cfg_attr(test, track_caller)]
-pub(crate) fn telemetry_query_id() -> String {
-    #[cfg(test)]
-    if std::panic::Location::caller()
-        .file()
-        .ends_with("execute/route.rs")
-    {
-        TEST_CTE_QUERY_ID_BUILDS.set(TEST_CTE_QUERY_ID_BUILDS.get() + 1);
-    }
-    CURRENT_QUERY_ID.with(|current| {
-        current
-            .borrow()
-            .as_ref()
-            .map_or_else(|| "null".to_string(), |query| format!("\"{}\"", query.id))
-    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

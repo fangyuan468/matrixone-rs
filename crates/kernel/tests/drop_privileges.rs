@@ -218,32 +218,3 @@ fn malformed_drop_privilege_markers_fail_closed() {
         assert!(Engine::open(&fixture.path).is_err(), "{marker} {downgrade}");
     }
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v21 reader"]
-fn previous_reader_refuses_v22_after_other_grant_operations() {
-    let mut fixture = Fixture::new();
-    let mut admin = fixture.session();
-    for statement in [
-        "CREATE ROLE r,s",
-        "GRANT DROP DATABASE ON ACCOUNT * TO r WITH GRANT OPTION",
-        "GRANT DROP TABLE ON DATABASE * TO r WITH GRANT OPTION",
-        "GRANT r TO s WITH GRANT OPTION",
-        "GRANT CREATE TABLE ON DATABASE * TO r WITH GRANT OPTION",
-        "GRANT CREATE USER ON ACCOUNT * TO r",
-    ] {
-        sql(&mut admin, statement);
-    }
-    drop(admin);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-}

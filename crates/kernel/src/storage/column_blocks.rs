@@ -3,8 +3,6 @@ use super::*;
 use crate::batch::{BATCH_BYTES, DataBatch, decode_into};
 use crate::rocks::columns::{BLOCKS, PAYLOAD, block_end, bucket};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
-
 #[derive(Deserialize, serde::Serialize)]
 struct Header {
     rows: usize,
@@ -223,13 +221,6 @@ fn write_range(
         .insert(start, header.as_slice())
         .map_err(storage)?;
     tx.enable_column_layout().map_err(storage)?;
-    if crate::batch::telemetry_enabled() {
-        eprintln!(
-            "column_seal table={name:?} rows={} source_row_bytes={} derived_bytes={bytes}",
-            batch.rows(),
-            batch.encoded_bytes
-        );
-    }
     Ok(())
 }
 
@@ -342,15 +333,12 @@ pub(crate) fn seal_generation<T: std::ops::DerefMut<Target = crate::rocks::Write
         check_cancel(cancel)?;
         // One WAL sync for the complete block. Oversized derived blocks leave
         // the already sealed authoritative rows available for the row scan.
-        let Some(bytes) = generation.seal_if_fits(&changes).map_err(storage)? else {
+        if generation
+            .seal_if_fits(&changes)
+            .map_err(storage)?
+            .is_none()
+        {
             continue;
-        };
-        if crate::batch::telemetry_enabled() {
-            eprintln!(
-                "column_seal table={name:?} rows={} source_row_bytes={} derived_bytes={bytes}",
-                batch.rows(),
-                batch.encoded_bytes
-            );
         }
     }
     Ok(())
@@ -399,14 +387,6 @@ pub(super) fn scan(
     let end = format!("{name}0");
     let headers = tx.open_table(BLOCKS).map_err(storage)?;
     let payload = tx.open_table(PAYLOAD).map_err(storage)?;
-    let mut blocks = 0usize;
-    let mut pruned_rows = 0usize;
-    let mut projected_bytes = 0usize;
-    let telemetry = crate::batch::telemetry_enabled();
-    let mut read_time = Duration::ZERO;
-    let mut decode_time = Duration::ZERO;
-    let mut gap_time = Duration::ZERO;
-    let mut emit_time = Duration::ZERO;
     for entry in headers
         .range(cursor.as_str()..end.as_str())
         .map_err(storage)?
@@ -435,11 +415,7 @@ pub(super) fn scan(
             return Err(storage("overlapping or out-of-table column range"));
         }
         if cursor.as_str() < prefix {
-            let started = telemetry.then(Instant::now);
             let completed = scan_rows(&cursor, prefix, emit)?;
-            if let Some(started) = started {
-                gap_time += started.elapsed();
-            }
             if !completed {
                 return Ok(());
             }
@@ -447,42 +423,26 @@ pub(super) fn scan(
         // Integer prefixes end in an ASCII hex digit. Its lexical successor
         // excludes every row in this group and often starts the next group.
         cursor = block_end;
-        blocks += 1;
         if !may_match(&header.dates, &header.integers) {
             #[cfg(test)]
             if !crate::exec_guard::block_pruning_disabled() {
-                pruned_rows += header.rows;
                 PRUNED_ROWS.with(|value| value.set(value.get() + header.rows));
                 continue;
             }
             #[cfg(not(test))]
             {
-                pruned_rows += header.rows;
                 continue;
             }
         }
-        let previous_read_time = read_time;
-        let started = telemetry.then(Instant::now);
         let batch = DataBatch::load_columns(schema, projection, header.rows, |index| {
             check_cancel(cancel)?;
-            let started = telemetry.then(Instant::now);
             let value = payload
                 .get(format!("{prefix}/{index}").as_str())
                 .map_err(storage)?;
-            if let Some(started) = started {
-                read_time += started.elapsed();
-            }
             Ok(value
                 .ok_or_else(|| storage("missing persisted batch column"))?
                 .into_bytes())
         })?;
-        if let Some(started) = started {
-            decode_time += started
-                .elapsed()
-                .saturating_sub(read_time - previous_read_time);
-        }
-        projected_bytes += batch.encoded_bytes;
-        let started = telemetry.then(Instant::now);
         let mut completed = true;
         for batch in batch.into_execution_batches() {
             if !emit(batch)? {
@@ -490,30 +450,11 @@ pub(super) fn scan(
                 break;
             }
         }
-        if let Some(started) = started {
-            emit_time += started.elapsed();
-        }
         if !completed {
             return Ok(());
         }
     }
-    let started = telemetry.then(Instant::now);
     scan_rows(&cursor, &end, emit)?;
-    if let Some(started) = started {
-        gap_time += started.elapsed();
-    }
-    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
-        eprintln!("batch_column_scan table={name:?} blocks={blocks} pruned_rows={pruned_rows}");
-    }
-    if telemetry {
-        eprintln!(
-            "column_scan table={name:?} blocks={blocks} pruned_rows={pruned_rows} projected_bytes={projected_bytes} read_ms={:.3} decode_ms={:.3} gap_ms={:.3} emit_ms={:.3}",
-            read_time.as_secs_f64() * 1000.0,
-            decode_time.as_secs_f64() * 1000.0,
-            gap_time.as_secs_f64() * 1000.0,
-            emit_time.as_secs_f64() * 1000.0,
-        );
-    }
     Ok(())
 }
 

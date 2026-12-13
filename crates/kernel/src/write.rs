@@ -2083,11 +2083,6 @@ fn generation_load_rows<T: std::ops::DerefMut<Target = WriteTransaction>>(
     check_cancel(cancel)?;
     crate::storage::column_blocks::seal_generation(generation, &plan.key, &plan.schema, cancel)?;
     check_cancel(cancel)?;
-    if crate::batch::telemetry_enabled() {
-        eprintln!(
-            "{{\"event\":\"load_generation\",\"rows\":{affected},\"sealed_bytes\":{sealed}}}"
-        );
-    }
     Ok(Reply {
         affected,
         ..Default::default()
@@ -4696,7 +4691,6 @@ fn execute_multi_update(
 type InitializeFormat = fn(&WriteTransaction, FormatFeature) -> Result<()>;
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // The session owner connects staged execution in the next slice.
 enum DmlTarget<'a> {
     Native(&'a WriteTransaction),
     Staged(&'a ReadTransaction),
@@ -5127,7 +5121,6 @@ pub(crate) fn execute(
     )
 }
 
-#[allow(dead_code)] // The session owner connects staged execution in the next slice.
 pub(crate) fn execute_staged(
     command: Command,
     snapshot: &ReadTransaction,

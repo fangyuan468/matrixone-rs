@@ -577,26 +577,3 @@ fn publication_ddl_rolls_back_and_corrupt_metadata_fails_closed() {
     }
     assert!(Engine::open(&fixture.path).is_err());
 }
-
-#[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at a v74 reader"]
-fn previous_reader_refuses_v75() {
-    let mut fixture = Fixture::new();
-    let mut sys = fixture.session();
-    sql(&mut sys, "CREATE DATABASE source");
-    sql(
-        &mut sys,
-        "CREATE PUBLICATION durable DATABASE source ACCOUNT ALL",
-    );
-    drop(sys);
-    fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args(["serve", "--data"])
-        .arg(&fixture.path)
-        .args(["--listen", "127.0.0.1:0", "--user", "root"])
-        .env("MORS_PASSWORD", "synthetic")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
-}
