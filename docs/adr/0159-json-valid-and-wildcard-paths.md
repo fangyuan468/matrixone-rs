@@ -28,3 +28,7 @@ Matrixflow 的直接需求是 `workflow.go:2250-2258` 的 `CASE WHEN JSON_VALID(
 集中测试覆盖合法对象/数组/字符串/数字/NULL 文本、非法文本、内部 JSON、三值过滤和分组，以及 Matrixflow 的 CASE/IN、嵌套 IF 和 `messages[*].parts` 原形状。通配测试覆盖单/多匹配、对象与数组通配、缺失键、空数组、越界、部分 JSON null、UNQUOTE、非法路径的普通执行与 PREPARE 一致性。
 
 相邻回归覆盖条件表达式、聚合、PREPARE、LIKE、字符串组合、用户变量和持久视图权限。最终运行全目标 Clippy、release build、inventory 和静态检查；以第 89 块冻结程序采集 `func_json_valid.test`、`func_json_extract.test`、`dtype/json.test` 和 `ddl/json_type.sql` 基线，再用本块同一冻结候选串行回放并逐语句比较成功 SQL 与完整错误块。官方文件未直接覆盖的 Matrixflow 形状由 Rust 参数化测试验收，不能用官方汇总替代。
+
+## 2026-12-13 JSON 修改函数
+
+`JSON_SET`、`JSON_INSERT` 和 `JSON_REPLACE` 接受文档及一组或多组路径和值，输出 JSON。复用 JSON 值构造及路径解析；修改路径支持对象键、数组下标、`last` 和 `last-N`，拒绝通配、递归和范围。路径和值分别限额，最终结果沿用 4 MiB 上限，并检查取消及嵌套深度。先校验路径，再按参数顺序修改表达式的私有值。SQL NULL 与文档内存在的 JSON null 分别处理。表更新沿用语句原子性和事务回滚；持久视图定义仍拒绝这些函数。存储 JSON 编码保持不变。

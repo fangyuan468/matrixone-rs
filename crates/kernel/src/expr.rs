@@ -3734,6 +3734,24 @@ fn eval_uncached(
                     };
                     Ok(Cell::Int(i64::from(length) * factor))
                 }
+                name if let Some(modifier) = crate::json::Modifier::for_function(name) => {
+                    crate::bind::validate_expr_in(expr, schema, context)?;
+                    let document = recurse(values[0])?;
+                    let pairs = values[1..].chunks_exact(2);
+                    modifier.apply(
+                        name,
+                        document,
+                        pairs.clone().map(|pair| recurse(pair[0])),
+                        pairs.map(|pair| {
+                            let arg = pair[1];
+                            let kind = crate::bind::validate_expr_in(arg, schema, context)?;
+                            let boolean =
+                                kind == Kind::Bool || crate::conditional::boolean_expr(arg);
+                            Ok((recurse(arg)?, boolean))
+                        }),
+                        context.cancel,
+                    )
+                }
                 "json_extract" => {
                     crate::json::extract(recurse(values[0])?, recurse(values[1])?, false)
                 }

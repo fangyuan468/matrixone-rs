@@ -25,6 +25,7 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     pub(super) static FAIL_CASCADE_PARTITION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static FAILED_CASCADE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static FAILED_CASCADE_FILES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(super) static COLUMN_TRACE: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
     pub(super) static BUILD_SPILL_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static FAIL_COLUMN_AFTER_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1259,6 +1260,16 @@ pub(super) fn execute(
                     && FAIL_CASCADE_PARTITION.with(|fail| fail.replace(false))
                 {
                     FAILED_CASCADE_BYTES.with(|bytes| bytes.set(partitions.reservation.bytes()));
+                    FAILED_CASCADE_FILES.with(|paths| {
+                        paths.borrow_mut().extend(
+                            partitions
+                                .left
+                                .iter()
+                                .chain(&partitions.right)
+                                .filter(|partition| partition.created)
+                                .map(|partition| partition.path.clone()),
+                        );
+                    });
                     return Err(temporary("injected cascade partition failure"));
                 }
                 Ok(true)

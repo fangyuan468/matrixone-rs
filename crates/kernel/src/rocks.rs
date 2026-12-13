@@ -1629,31 +1629,23 @@ impl WriteTransaction {
             .bounds
             .try_reserve(1)
             .map_err(|_| io::Error::other("fragment bounds allocation failed"))?;
-        let rows = &writes.buffer.rows;
-        fn prefix(row: &crate::column_buffer::StagedRow) -> &[u8] {
-            &row.mutation.sort_key
-        }
-        let min_key = rows
-            .iter()
-            .map(prefix)
-            .min()
-            .ok_or_else(|| io::Error::other("empty column fragment"))?
-            .into();
-        let max_key = rows.iter().map(prefix).max().unwrap().into();
-        let min_row = rows.iter().map(|row| row.mutation.row_id).min().unwrap();
-        let max_row = rows.iter().map(|row| row.mutation.row_id).max().unwrap();
+        let ([min_key, max_key], [min_row, max_row]) = writes
+            .buffer
+            .fragment_bounds()
+            .ok_or_else(|| io::Error::other("empty column fragment"))?;
+        let bounds = ColumnFragmentBounds {
+            min_key: min_key.into(),
+            max_key: max_key.into(),
+            min_row,
+            max_row,
+        };
         if writes.owner == 0 {
             writes.owner = *self.column_reserve_ids(2, 1)?.start();
         }
         writes.stage_in(self)?;
         #[cfg(test)]
         SQL_COLUMN_FRAGMENT_SYNCS.with(|count| count.set(count.get() + 1));
-        pending.bounds.push(ColumnFragmentBounds {
-            min_key,
-            max_key,
-            min_row,
-            max_row,
-        });
+        pending.bounds.push(bounds);
         Ok(())
     }
 

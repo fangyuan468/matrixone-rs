@@ -1337,18 +1337,6 @@ fn inner_cascade_filters_before_external_partition() {
     assert!(total(spill_filtered[0]).0 < total(spill_baseline[0]).0);
     assert!(total(spill_filtered[0]).1 < total(spill_baseline[0]).1);
     println!("DATE spill partitions baseline={spill_baseline:?} filtered={spill_filtered:?}");
-    let partition_files = || {
-        let prefix = format!("mors-join-{}-", std::process::id());
-        let mut names = std::fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name())
-            .filter(|name| name.to_string_lossy().starts_with(&prefix))
-            .collect::<Vec<_>>();
-        names.sort();
-        names
-    };
-    let before = partition_files();
     {
         let _guard = with_knobs(ExecutionKnobs {
             disable_batch_probe: true,
@@ -1356,13 +1344,18 @@ fn inner_cascade_filters_before_external_partition() {
         });
         TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(4096));
         external::FAILED_CASCADE_BYTES.with(|bytes| bytes.set(0));
+        external::FAILED_CASCADE_FILES.with(|paths| paths.borrow_mut().clear());
         external::FAIL_CASCADE_PARTITION.with(|fail| fail.set(true));
         let error = session.execute(date_sql, &[], false).unwrap_err();
         assert!(error.message.contains("injected cascade partition failure"));
         assert!(external::FAILED_CASCADE_BYTES.with(|bytes| bytes.get()) > 0);
         TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
     }
-    assert_eq!(partition_files(), before);
+    let paths = external::FAILED_CASCADE_FILES.with(|paths| paths.take());
+    assert!(!paths.is_empty());
+    for path in paths {
+        assert!(!path.try_exists().unwrap(), "spill remains: {path:?}");
+    }
     assert_eq!(
         execute(&mut session, date_sql, false, 4096).0,
         spill_expected

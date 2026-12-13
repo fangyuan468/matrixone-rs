@@ -1661,6 +1661,14 @@ fn validate_expr_uncached(
         Expr::Function(f) => {
             let values = args(f)?;
             let function_name = f.name.to_string().to_ascii_lowercase();
+            if crate::json::Modifier::for_function(&function_name).is_some() {
+                let kinds = values
+                    .iter()
+                    .map(|expr| validate_expr_with(expr, schema, validation))
+                    .collect::<Result<Vec<_>>>()?;
+                return crate::json::Modifier::result_kind(&kinds)
+                    .ok_or_else(|| function_argument_error(&function_name, &values, &kinds));
+            }
             if crate::json::is_function(&function_name) {
                 return crate::json::validate_function(&function_name, &values, |value| {
                     validate_expr(value, schema)

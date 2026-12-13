@@ -2040,13 +2040,16 @@ pub(crate) fn json_result_metadata(
                 Expr::Identifier(_)
             )
         });
-        let constructor = field.kind == Kind::Json
+        let default_json_width = field.kind == Kind::Json
             && expression.is_some_and(|expr| {
-                matches!(crate::bind::unparenthesized(expr), Expr::Function(f)
-                if crate::json::is_constructor(&f.name.to_string().to_ascii_lowercase()))
+                matches!(crate::bind::unparenthesized(expr), Expr::Function(f) if {
+                    let name = f.name.to_string().to_ascii_lowercase();
+                    crate::json::is_constructor(&name)
+                        || crate::json::Modifier::for_function(&name).is_some()
+                })
             });
         match (&field.kind, direct) {
-            (Kind::Json, false) if !constructor => column.length = Some(u32::MAX as usize),
+            (Kind::Json, false) if !default_json_width => column.length = Some(u32::MAX as usize),
             (Kind::Varchar(length), _) => {
                 column.length = Some(if direct || *length != 65535 {
                     *length

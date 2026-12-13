@@ -121,7 +121,9 @@ pub(crate) fn is_constructor(name: &str) -> bool {
 }
 
 pub(crate) fn is_function(name: &str) -> bool {
-    is_constructor(name) || matches!(name, "json_extract" | "json_unquote" | "json_valid")
+    is_constructor(name)
+        || matches!(name, "json_extract" | "json_unquote" | "json_valid")
+        || Modifier::for_function(name).is_some()
 }
 
 pub(crate) fn validate_function<F>(
@@ -208,6 +210,241 @@ pub(crate) fn valid(value: Cell) -> Result<Cell> {
             serde_json::from_str::<Value>(&text).is_ok(),
         ))),
         _ => Err(Error::unsupported("JSON_VALID requires JSON or text")),
+    }
+}
+
+fn modification_text(value: Cell) -> Result<String> {
+    match value {
+        Cell::Text(text) | Cell::Json(text) | Cell::Decimal(text) => Ok(text),
+        Cell::Int(value) => Ok(value.to_string()),
+        Cell::UInt(value) => Ok(value.to_string()),
+        Cell::Float(value) => Ok(value.to_string()),
+        _ => Err(Error::unsupported("unsupported JSON argument")),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Modifier {
+    Set,
+    Insert,
+    Replace,
+}
+
+impl Modifier {
+    pub(crate) fn result_kind(kinds: &[Kind]) -> Option<Kind> {
+        let text = |kind: &Kind| kind.is_text() || kind.is_number() || *kind == Kind::Bool;
+        let (document, pairs) = kinds.split_first()?;
+        ((*document == Kind::Json || text(document))
+            && !pairs.is_empty()
+            && pairs.len().is_multiple_of(2)
+            && pairs
+                .chunks_exact(2)
+                .all(|pair| text(&pair[0]) && (text(&pair[1]) || pair[1] == Kind::Json)))
+        .then_some(Kind::Json)
+    }
+
+    pub(crate) fn for_function(name: &str) -> Option<Self> {
+        match name {
+            "json_set" => Some(Self::Set),
+            "json_insert" => Some(Self::Insert),
+            "json_replace" => Some(Self::Replace),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn apply(
+        self,
+        name: &str,
+        document: Cell,
+        paths: impl Iterator<Item = Result<Cell>>,
+        values: impl Iterator<Item = Result<(Cell, bool)>>,
+        cancel: &AtomicBool,
+    ) -> Result<Cell> {
+        if document == Cell::Null {
+            return Ok(Cell::Null);
+        }
+        let mut path_budget = MAX_RESULT;
+        let mut parsed = Vec::new();
+        for path in paths {
+            check_cancel(cancel)?;
+            let path = path?;
+            if path == Cell::Null {
+                return Ok(Cell::Null);
+            }
+            let path = modification_text(path)?;
+            let budget_message = "JSON modification paths exceed 4 MiB";
+            charge_modify(&mut path_budget, path.len(), budget_message)?;
+            let segments = parse_segments(&path, true).map_err(|error| {
+                if error.code == 1235 {
+                    Error::new(
+                        20301,
+                        "HY000",
+                        format!("invalid input: invalid json path '{path}'"),
+                    )
+                } else {
+                    error
+                }
+            })?;
+            if segments.iter().any(|segment| match segment {
+                Segment::Key(key) => key == "*",
+                Segment::Multiple | Segment::AnyIndex | Segment::AnyKey => true,
+                Segment::Index(_) | Segment::Last(_) => false,
+            }) {
+                return Err(Error::new(
+                    20203,
+                    "HY000",
+                    format!("invalid argument {name}, bad value invalid path expression"),
+                ));
+            }
+            charge_modify(
+                &mut path_budget,
+                std::mem::size_of_val(segments.as_slice()) + std::mem::size_of::<Vec<Segment>>(),
+                budget_message,
+            )?;
+            parsed.push(segments);
+        }
+
+        let mut value_budget = MAX_RESULT;
+        let budget_message = "JSON modification values exceed 4 MiB";
+        let updates = values
+            .map(|value| {
+                check_cancel(cancel)?;
+                let (value, boolean) = value?;
+                let bytes = match &value {
+                    Cell::Text(text) | Cell::Json(text) | Cell::Decimal(text) => text.len(),
+                    _ => 32,
+                };
+                charge_modify(&mut value_budget, bytes + 2, budget_message)?;
+                let value = json_value(value, boolean)?;
+                let height = modification_height(&value, cancel)?;
+                Ok((value, height))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let document = modification_text(document)?;
+        charge_modify(&mut value_budget, document.len(), budget_message)?;
+        let normalized = normalize_integer_zero(&document);
+        let mut root: Value = serde_json::from_str(&normalized).map_err(|_| {
+            Error::new(
+                20301,
+                "HY000",
+                format!("invalid input: json text {document}"),
+            )
+        })?;
+        modification_height(&root, cancel)?;
+        for (path, (value, height)) in parsed.into_iter().zip(updates) {
+            check_cancel(cancel)?;
+            self.update(&mut root, path, value, height, cancel)?;
+        }
+        if root.is_null() {
+            Ok(Cell::Null)
+        } else {
+            render_value(&root).map(Cell::Json)
+        }
+    }
+
+    fn update(
+        self,
+        root: &mut Value,
+        mut path: Vec<Segment>,
+        value: Value,
+        height: usize,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let Some(last) = path.pop() else {
+            if self != Self::Insert {
+                *root = value;
+            }
+            return Ok(());
+        };
+        let mut parent = root;
+        let mut depth = 0;
+        for segment in &path {
+            let Some((child, descended)) = modification_child(parent, segment) else {
+                return Ok(());
+            };
+            parent = child;
+            depth += usize::from(descended);
+        }
+        if let Some((child, descended)) = modification_child(parent, &last) {
+            if self != Self::Insert {
+                check_modification_depth(depth + usize::from(descended) + height)?;
+                *child = value;
+            }
+            return Ok(());
+        }
+        if self == Self::Replace || parent.is_null() {
+            return Ok(());
+        }
+        match last {
+            Segment::Key(key) => {
+                if let Value::Object(entries) = parent {
+                    check_modification_depth(depth + 1 + height)?;
+                    validate_key(&key)?;
+                    entries.insert(key, value);
+                }
+            }
+            Segment::Index(_) | Segment::Last(_) => {
+                check_modification_depth(depth + 1 + height)?;
+                if let Value::Array(items) = parent {
+                    items.push(value);
+                } else {
+                    let parent_height = modification_height(parent, cancel)?;
+                    check_modification_depth(depth + 1 + parent_height)?;
+                    *parent = Value::Array(vec![std::mem::take(parent), value]);
+                }
+            }
+            _ => unreachable!("only simple paths reach modification"),
+        }
+        Ok(())
+    }
+}
+
+fn charge_modify(remaining: &mut usize, bytes: usize, message: &str) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(bytes)
+        .ok_or_else(|| Error::resource(message))?;
+    Ok(())
+}
+
+fn check_modification_depth(depth: usize) -> Result<()> {
+    // serde_json's default reader accepts at most 127 nested containers.
+    if depth > 127 {
+        return Err(Error::resource("JSON modification exceeds nesting depth"));
+    }
+    Ok(())
+}
+
+fn modification_height(value: &Value, cancel: &AtomicBool) -> Result<usize> {
+    check_cancel(cancel)?;
+    let mut height = 0;
+    match value {
+        Value::Object(entries) => {
+            for (key, value) in entries {
+                validate_key(key)?;
+                height = height.max(modification_height(value, cancel)?);
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                height = height.max(modification_height(value, cancel)?);
+            }
+        }
+        _ => return Ok(0),
+    }
+    Ok(height + 1)
+}
+
+// Return whether the step adds a real level of nesting: object [0] and
+// [last] refer to the object itself.
+fn modification_child<'a>(node: &'a mut Value, segment: &Segment) -> Option<(&'a mut Value, bool)> {
+    match (node, segment) {
+        (object @ Value::Object(_), Segment::Index(0) | Segment::Last(0)) => Some((object, false)),
+        (Value::Object(entries), Segment::Key(key)) => entries.get_mut(key).map(|v| (v, true)),
+        (Value::Array(items), Segment::Index(i)) => items.get_mut(*i).map(|v| (v, true)),
+        (Value::Array(items), Segment::Last(i)) => {
+            items.iter_mut().rev().nth(*i).map(|v| (v, true))
+        }
+        _ => None,
     }
 }
 
@@ -445,6 +682,8 @@ fn json_value(value: Cell, boolean: bool) -> Result<Value> {
 enum Segment {
     Key(String),
     Index(usize),
+    Last(usize),
+    Multiple,
     AnyIndex,
     AnyKey,
 }
@@ -455,25 +694,76 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
 }
 
 fn parse_path(path: &str) -> Result<impl Iterator<Item = Segment>> {
-    let mut rest = path
+    Ok(parse_segments(path, false)?.into_iter())
+}
+
+fn scalar_index(input: &str) -> Result<Segment> {
+    let number = |text: &str| {
+        if text.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(i) = text.parse::<u32>()
+        {
+            return Ok(i as usize);
+        }
+        Err(Error::unsupported("invalid JSON array index"))
+    };
+    let index = |text: &str| match text.trim().strip_prefix("last") {
+        Some("") => Ok(Segment::Last(0)),
+        Some(rest) => {
+            let n = rest
+                .trim_start()
+                .strip_prefix('-')
+                .ok_or_else(|| Error::unsupported("invalid last index"))?;
+            number(n.trim()).map(Segment::Last)
+        }
+        None => number(text.trim()).map(Segment::Index),
+    };
+    if let Some((left, right)) = input.split_once(" to ") {
+        if let (Segment::Last(a), Segment::Last(b)) = (index(left)?, index(right)?)
+            && a < b
+        {
+            return Err(Error::unsupported("invalid JSON range"));
+        }
+        Ok(Segment::Multiple)
+    } else {
+        index(input)
+    }
+}
+
+fn parse_segments(path: &str, scalar: bool) -> Result<Vec<Segment>> {
+    let trim: fn(&str) -> &str = if scalar { str::trim } else { |s| s };
+    let mut rest = trim(path)
         .strip_prefix('$')
         .ok_or_else(|| Error::unsupported("JSON path must start with $"))?;
     let mut segments = Vec::new();
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix('[') {
+    while !trim(rest).is_empty() {
+        rest = trim(rest);
+        if scalar && segments.len() >= MAX_RESULT / std::mem::size_of::<Segment>() {
+            return Err(Error::resource("JSON path exceeds 4 MiB"));
+        }
+        if scalar && let Some(after) = rest.strip_prefix("**") {
+            if trim(after).is_empty() || after.starts_with('*') {
+                return Err(Error::unsupported("invalid recursive JSON path"));
+            }
+            segments.push(Segment::Multiple);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('[') {
             let end = after
                 .find(']')
                 .ok_or_else(|| Error::unsupported("invalid JSON array path"))?;
-            if &after[..end] == "*" {
+            let subscript = trim(&after[..end]);
+            if subscript == "*" {
                 segments.push(Segment::AnyIndex);
+            } else if scalar {
+                segments.push(scalar_index(subscript)?);
             } else {
-                let index = after[..end]
+                let index = subscript
                     .parse()
                     .map_err(|_| Error::unsupported("invalid JSON array index"))?;
                 segments.push(Segment::Index(index));
             }
             rest = &after[end + 1..];
         } else if let Some(after) = rest.strip_prefix('.') {
+            let after = trim(after);
             if after.is_empty() {
                 return Err(Error::unsupported("empty JSON object key"));
             }
@@ -504,15 +794,31 @@ fn parse_path(path: &str) -> Result<impl Iterator<Item = Segment>> {
                 if end == 0 {
                     return Err(Error::unsupported("empty JSON object key"));
                 }
-                (after[..end].to_owned(), &after[end..])
+                let key = trim(&after[..end]);
+                if scalar
+                    && (key.is_empty()
+                        || !key.bytes().enumerate().all(|(i, b)| {
+                            !b.is_ascii()
+                                || b.is_ascii_alphabetic()
+                                || matches!(b, b'_' | b'$')
+                                || (i > 0 && b.is_ascii_digit())
+                        }))
+                {
+                    return Err(Error::unsupported("invalid JSON object key"));
+                }
+                (key.to_owned(), &after[end..])
             };
-            segments.push(Segment::Key(key));
+            segments.push(if scalar && key == "*" {
+                Segment::AnyKey
+            } else {
+                Segment::Key(key)
+            });
             rest = remaining;
         } else {
             return Err(Error::unsupported("invalid JSON path"));
         }
     }
-    Ok(segments.into_iter())
+    Ok(segments)
 }
 
 pub(crate) fn comparison(value: Cell, peer: &Kind) -> Result<Cell> {
@@ -605,17 +911,22 @@ fn normalize_integer_zero(text: &str) -> String {
     output
 }
 
+fn validate_key(key: &str) -> Result<()> {
+    if key.len() > u16::MAX as usize {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!("invalid input: json key {key}"),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_keys(value: &Value) -> Result<()> {
     match value {
         Value::Object(values) => {
             for (key, value) in values {
-                if key.len() > u16::MAX as usize {
-                    return Err(Error::new(
-                        20301,
-                        "HY000",
-                        format!("invalid input: json key {key}"),
-                    ));
-                }
+                validate_key(key)?;
                 validate_keys(value)?;
             }
         }
@@ -680,6 +991,50 @@ fn render(value: &Value, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modification_bounds_depth_paths_values_and_cancellation() {
+        let cancel = AtomicBool::new(false);
+        let apply = |document, path, value, cancel| {
+            Modifier::Set.apply(
+                "json_set",
+                Cell::Text(document),
+                [Ok(Cell::Text(path))].into_iter(),
+                [Ok((value, false))].into_iter(),
+                cancel,
+            )
+        };
+        let insert = |n: usize| Cell::Json(format!("{}0{}", "[".repeat(n), "]".repeat(n)));
+        assert!(apply("{}".into(), "$.x".into(), insert(126), &cancel).is_ok());
+        let error = apply("{}".into(), "$.x".into(), insert(127), &cancel).unwrap_err();
+        assert!(error.message.contains("nesting depth"));
+        let error = apply(
+            "{}".into(),
+            format!("$.\"{}\"", "x".repeat(65536)),
+            Cell::Int(1),
+            &cancel,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, 20301);
+        for (path, value, limit) in [
+            (format!("$.{}", "a".repeat(MAX_RESULT)), Cell::Null, "paths"),
+            ("$".into(), Cell::Text("a".repeat(MAX_RESULT)), "values"),
+            (
+                "$".into(),
+                Cell::Text("\n".repeat(MAX_RESULT / 2)),
+                "result",
+            ),
+        ] {
+            let error = apply("{}".into(), path, value, &cancel).unwrap_err();
+            assert!(
+                error.message.contains(&format!("{limit} exceed")),
+                "{error:?}"
+            );
+        }
+        let cancelled = AtomicBool::new(true);
+        let error = apply("{}".into(), "$.x".into(), Cell::Int(1), &cancelled).unwrap_err();
+        assert_eq!(error.code, 1317);
+    }
 
     #[test]
     fn checksum_bounds_inline_literals_and_cancellation() {

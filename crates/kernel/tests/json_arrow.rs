@@ -496,3 +496,129 @@ fn json_columns_compare_with_text_using_matrixone_cast_semantics() {
             .is_err()
     );
 }
+
+#[test]
+fn json_modify_distinguishes_missing_null_and_sequential_updates() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for (call, expected) in [
+        (
+            r#"json_insert('{"a":null}','$.a',2,'$.b',null)"#,
+            r#"{"a": null, "b": null}"#,
+        ),
+        (
+            r#"json_replace('{"a":null}','$.a',2,'$.b',null)"#,
+            r#"{"a": 2}"#,
+        ),
+        (
+            r#"json_set('{"a":null}','$.a',2,'$.b',null)"#,
+            r#"{"a": 2, "b": null}"#,
+        ),
+        (
+            r#"json_set('{}','$.a',json_array(1),'$.a[4]',true,'$.a[last-1]',1=2,'$.b','[3]')"#,
+            r#"{"a": [false, true], "b": "[3]"}"#,
+        ),
+        (
+            r#"json_set('{"n":null}','$.m.x',2,'$.n[3]',3,'$.n.k',4)"#,
+            r#"{"n": null}"#,
+        ),
+        ("json_set('1','$[0]',2)", "[1, 2]"),
+        ("json_set('{}','$[last]',3)", "3"),
+        ("json_insert('{}','$',4)", "{}"),
+        ("json_replace('null','$',5)", "5"),
+        ("json_insert('[1]','$[last-3]',8)", "[1, 8]"),
+    ] {
+        let reply = sql(&mut s, &format!("select {call}"));
+        assert_eq!(
+            reply.rows,
+            vec![vec![Cell::Json(expected.into())]],
+            "{call}"
+        );
+        assert_eq!(reply.columns[0].kind, "json");
+        assert_eq!(reply.columns[0].length, None);
+    }
+    for name in ["json_set", "json_insert", "json_replace"] {
+        for (args, code) in [
+            ("'{}'", 20203),
+            ("'{}','$.x',1,'$.a'", 20203),
+            ("'bad','?',2", 20301),
+            ("'bad','$',1", 20301),
+            ("'bad','$[*]',1", 20203),
+            ("'{}','$**.a',2", 20203),
+            ("'[]','$[0 to 1]',1", 20203),
+            ("'{}',json_array(),2", 20203),
+        ] {
+            let err = s
+                .execute(&format!("select {name}({args})"), &[], false)
+                .unwrap_err();
+            assert_eq!(err.code, code, "{name}({args}) {err:?}");
+            if args.contains("[*]") {
+                assert_eq!(
+                    err.message,
+                    format!("invalid argument {name}, bad value invalid path expression")
+                );
+            }
+        }
+        for args in [
+            "null,'?',0",
+            "'bad',null,2",
+            "'bad','$.a',1,null,2",
+            "'null','$',null",
+        ] {
+            assert_eq!(
+                sql(&mut s, &format!("select {name}({args})")).rows,
+                vec![vec![Cell::Null]]
+            );
+        }
+    }
+}
+
+#[test]
+fn json_modify_dynamic_paths_are_atomic_and_survive_reopen() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "create table docs(i int primary key,j json,p varchar(32),b boolean)",
+    );
+    sql(
+        &mut s,
+        "insert into docs values (1,'{}','$.x',true),(2,'{}','?',false)",
+    );
+    let update = "update docs set j=json_set(j,p,b)";
+    assert_eq!(s.execute(update, &[], false).unwrap_err().code, 20301);
+    let read = "select j from docs order by i";
+    let empty = vec![vec![Cell::Json("{}".into())]; 2];
+    assert_eq!(sql(&mut s, read).rows, empty);
+    sql(&mut s, "update docs set p='$.y' where i=2");
+    sql(&mut s, "begin");
+    sql(&mut s, update);
+    let updated = vec![
+        vec![Cell::Json(r#"{"x": true}"#.into())],
+        vec![Cell::Json(r#"{"y": false}"#.into())],
+    ];
+    assert_eq!(sql(&mut s, read).rows, updated);
+    sql(&mut s, "rollback");
+    assert_eq!(sql(&mut s, read).rows, empty);
+    let query = "select json_set(j,?,?) from docs where i=1";
+    assert_eq!(s.execute(query, &[], true).unwrap().columns[0].kind, "json");
+    assert_eq!(
+        s.execute(query, &[Cell::Text("$.x".into()), Cell::Int(7)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Json(r#"{"x": 7}"#.into())]]
+    );
+    assert!(
+        s.execute(
+            "create view v as select json_set(j,p,b) as x from docs",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    sql(&mut s, update);
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(mors_kernel::engine::Engine::open(&fixture.path).unwrap());
+    assert_eq!(sql(&mut fixture.session(), read).rows, updated);
+}

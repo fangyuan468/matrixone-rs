@@ -796,7 +796,13 @@ fn schema_inner(
     impl Visitor for NewExpressions {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Function(f) if crate::temporal_conversion::supports(&f.name.to_string().to_ascii_lowercase()) || matches!(f.name.to_string().to_ascii_lowercase().as_str(), "isnull" | "sleep"))
+            let new_function = matches!(expr, Expr::Function(f) if {
+                let name = f.name.to_string().to_ascii_lowercase();
+                crate::temporal_conversion::supports(&name)
+                    || crate::json::Modifier::for_function(&name).is_some()
+                    || matches!(name.as_str(), "isnull" | "sleep")
+            });
+            if new_function
                 || matches!(
                     expr,
                     Expr::TypedString { .. }

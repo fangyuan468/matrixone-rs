@@ -187,6 +187,15 @@ impl WriteBuffer {
             + (self.by_id.capacity() + self.by_key.capacity()) * size_of::<usize>()
     }
 
+    pub(crate) fn fragment_bounds(&self) -> Option<([&[u8]; 2], [u64; 2])> {
+        let [first_key, last_key] = [*self.by_key.first()?, *self.by_key.last()?];
+        let [first_id, last_id] = [*self.by_id.first()?, *self.by_id.last()?];
+        Some((
+            [first_key, last_key].map(|i| self.rows[i].mutation.sort_key.as_ref()),
+            [first_id, last_id].map(|i| self.rows[i].mutation.row_id),
+        ))
+    }
+
     /// The most recent private mutation for a row, including a tombstone.
     /// Persisted fragments must also be consulted by the transaction owner.
     pub(crate) fn get(&self, row_id: u64) -> Option<&StagedRow> {
@@ -678,6 +687,29 @@ pub(crate) fn decode_row(data: &[u8]) -> io::Result<crate::types::Row> {
 mod tests {
     use super::*;
     use crate::types::Cell;
+
+    #[test]
+    fn fragment_bounds_use_both_orders_across_rollback_and_flush() {
+        let mut buffer = WriteBuffer::new(true, 4, 4096).unwrap();
+        assert_eq!(buffer.fragment_bounds(), None);
+        let row = |row_id, key: &[u8]| Mutation {
+            row_id,
+            sort_key: key.into(),
+            value: None,
+        };
+        buffer.push(row(7, b"b")).unwrap();
+        buffer.push(row(3, b"c")).unwrap();
+        let mark = buffer.savepoint();
+        buffer.push(row(8, b"a")).unwrap();
+        buffer.push(row(1, b"c")).unwrap();
+        assert_eq!(buffer.fragment_bounds(), Some(([&b"a"[..], b"c"], [1, 8])));
+        assert!(buffer.flush(|_| Err::<(), _>(())).is_err());
+        assert_eq!(buffer.fragment_bounds(), Some(([&b"a"[..], b"c"], [1, 8])));
+        buffer.rollback(mark).unwrap();
+        assert_eq!(buffer.fragment_bounds(), Some(([&b"b"[..], b"c"], [3, 7])));
+        buffer.flush(|_| Ok::<(), ()>(())).unwrap();
+        assert_eq!(buffer.fragment_bounds(), None);
+    }
 
     #[test]
     fn row_codec_roundtrip_and_rejects_corruption() {
