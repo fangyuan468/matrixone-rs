@@ -63,7 +63,13 @@ fn unicode_name_fault_child() {
     let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
         .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
         .unwrap();
-    sql(&mut s, CASES[case].1);
+    if let Err(error) = s.execute(CASES[case].1, &[], false) {
+        if error.code == 1235 {
+            println!("column-ddl-rejected");
+            return;
+        }
+        panic!("{stage}: {error:?}");
+    }
     let error = s.execute("COMMIT", &[], false).unwrap_err();
     assert!(
         error.message.contains("injected ownership failure"),
@@ -77,6 +83,7 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
         "../../target/unicode-name-faults-{}",
         std::process::id()
     ));
+    let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     for (case, &(setup, _, probe)) in CASES.iter().enumerate() {
         for stage in ["transaction_before_commit", "transaction_after_commit"] {
@@ -131,6 +138,13 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                         break;
                     }
                     if let Some(status) = child.try_wait().unwrap() {
+                        let output = fs::read_to_string(&log).unwrap();
+                        if status.success()
+                            && mode == "crash"
+                            && output.contains("column-ddl-rejected")
+                        {
+                            break;
+                        }
                         if case == 4 && stage == "transaction_before_commit" {
                             eprintln!(
                                 "Unicode case {case} {stage} {mode}: {status}; stdout: {:?}; stderr: {:?}",
@@ -157,7 +171,10 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
-                let committed = stage == "transaction_after_commit";
+                let rejected = fs::read_to_string(&log)
+                    .unwrap()
+                    .contains("column-ddl-rejected");
+                let committed = !rejected && stage == "transaction_after_commit";
                 {
                     let db = crate::storage::open_test_database(&path);
                     let tx = db.begin_read().unwrap();
@@ -190,4 +207,5 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
             }
         }
     }
+    let _ = fs::remove_dir_all(&root);
 }

@@ -10,7 +10,7 @@ use crate::types::{
 };
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{Expr, Ident, ObjectName, Query, SetExpr, TableFactor, TableVersion, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
 #[cfg(test)]
@@ -706,6 +706,26 @@ fn clone_table_with_starts(
         &target_view.key(target_database),
         &mut target_schema,
     )?;
+    // Column catalog is created before the SQL catalog insert. Activation
+    // refuses an identity that the SQL catalog already owns.
+    if tx.column_candidate() {
+        crate::write::validate_column_schema(&target_schema)?;
+        let id = target_schema
+            .id
+            .ok_or_else(|| storage("missing table identity"))?;
+        let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+            1,
+            target_schema.fields.clone(),
+            target_schema.indexes.clone(),
+        )
+        .map_err(storage)?;
+        crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
+        crate::object_ids::reserve_column_ids_in(tx, crate::object_ids::ColumnIdKind::Row, 1)?;
+        crate::storage::column_catalog::create(tx, target_view.tenant(), id, &column_schema)
+            .map_err(storage)?;
+        crate::storage::column_catalog::activate_new_table(tx, target_view.tenant(), id)
+            .map_err(storage)?;
+    }
     let target_key = target_view.key(target);
     if tx
         .open_table(CATALOG)
@@ -721,23 +741,47 @@ fn clone_table_with_starts(
         .map_err(storage)?
         .insert(target_key.as_str(), data.as_slice())
         .map_err(storage)?;
-    crate::storage::clone_rows(source_view, source, tx, target_view, target, cancel)?;
-    crate::indexes::clone(
-        (source_view, source, &source_schema),
-        tx,
-        target_view,
-        target,
-        &target_schema,
-        cancel,
-    )?;
-    crate::ivfflat::clone(
-        (source_view, source, &source_schema),
-        tx,
-        target_view,
-        target,
-        &target_schema,
-        cancel,
-    )?;
+    if tx.column_candidate() {
+        let id = target_schema
+            .id
+            .ok_or_else(|| storage("missing table identity"))?;
+        tx.record_new_column_table(target_view.tenant(), id);
+        // clone_column_data rebuilds secondary and vector indexes from the
+        // copied rows. The row-store clone would publish a second empty copy.
+        crate::write::clone_column_data(
+            crate::write::CloneRelation {
+                view: source_view,
+                name: source,
+            },
+            tx,
+            crate::write::CloneRelation {
+                view: target_view,
+                name: target,
+            },
+            &target_schema,
+            target_view.tenant(),
+            true,
+            cancel,
+        )?;
+    } else {
+        crate::storage::clone_rows(source_view, source, tx, target_view, target, cancel)?;
+        crate::indexes::clone(
+            (source_view, source, &source_schema),
+            tx,
+            target_view,
+            target,
+            &target_schema,
+            cancel,
+        )?;
+        crate::ivfflat::clone(
+            (source_view, source, &source_schema),
+            tx,
+            target_view,
+            target,
+            &target_schema,
+            cancel,
+        )?;
+    }
     if owner.is_some() {
         crate::ownership::record(tx, target_view.tenant(), target, owner)?;
     }
@@ -774,16 +818,48 @@ fn create_branch(
             "data branches of temporary tables are not implemented",
         ));
     }
-    let (source_view, source, parent, snapshot_order) = if let Some(snapshot) = &source.snapshot {
-        let (internal, id, order) =
-            bind_branch_snapshot(view, context.tenant, &source_name, snapshot)?;
-        (view.with_tenant(INTERNAL_TENANT), internal, id, Some(order))
+    let mut snapshot_relations = BTreeMap::new();
+    let (source, parent, snapshot_order, from_v2) = if let Some(snapshot) = &source.snapshot {
+        if let Some(catalog) = v2::load(view, snapshot)? {
+            if catalog.header.scope != v2::Scope::Cluster && catalog.header.owner != context.tenant
+            {
+                return Err(Error::unsupported(
+                    "cross-account snapshot branches are not implemented",
+                ));
+            }
+            let member = v2::lookup_relation(
+                view,
+                context.tenant,
+                context.tenant == 0,
+                snapshot,
+                &source_name,
+            )?
+            .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {source_name}")))?;
+            let id = member.table_id;
+            let order = catalog.header.order;
+            snapshot_relations.insert(
+                source_name.clone(),
+                v2::row_binding(view, snapshot, member)?,
+            );
+            (source_name, id, Some(order), true)
+        } else {
+            let (internal, id, order) =
+                bind_branch_snapshot(view, context.tenant, &source_name, snapshot)?;
+            (internal, id, Some(order), false)
+        }
     } else {
         let id = view
             .schema(&source_name)?
             .id
             .ok_or_else(|| storage("source table has no identity"))?;
-        (view.with_tenant(context.tenant), source_name, id, None)
+        (source_name, id, None, false)
+    };
+    let source_view = if from_v2 {
+        view.with_snapshot_relations(&snapshot_relations)
+    } else if snapshot_order.is_some() {
+        view.with_tenant(INTERNAL_TENANT)
+    } else {
+        view.with_tenant(context.tenant)
     };
     let source_schema = source_view.schema(&source)?;
     if source_schema.view
@@ -986,20 +1062,60 @@ fn compare_branches(
             ));
         }
     }
-    let resolve = |relation: &crate::sql::BranchRelation, name: &str| -> Result<_> {
+    let mut snapshot_relations = BTreeMap::new();
+    let (source_v2, target_v2) = {
+        let mut bind_v2 = |relation: &crate::sql::BranchRelation,
+                           name: &str|
+         -> Result<Option<(String, u64, u64)>> {
+            let Some(snapshot) = &relation.snapshot else {
+                return Ok(None);
+            };
+            let Some(catalog) = v2::load(view, snapshot)? else {
+                return Ok(None);
+            };
+            if catalog.header.scope != v2::Scope::Cluster && catalog.header.owner != context.tenant
+            {
+                return Err(Error::unsupported(
+                    "cross-account snapshot branches are not implemented",
+                ));
+            }
+            let member =
+                v2::lookup_relation(view, context.tenant, context.tenant == 0, snapshot, name)?
+                    .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {name}")))?;
+            let id = member.table_id;
+            let order = catalog.header.order;
+            let key = format!("{snapshot}\n{name}");
+            snapshot_relations.insert(key.clone(), v2::row_binding(view, snapshot, member)?);
+            Ok(Some((key, id, order)))
+        };
+        let source_v2 = bind_v2(source, &source_name)?;
+        let target_v2 = bind_v2(target, &target_name)?;
+        (source_v2, target_v2)
+    };
+    let snapshot_view = view.with_snapshot_relations(&snapshot_relations);
+    let internal_view = view.with_tenant(INTERNAL_TENANT);
+    let tenant_view = view.with_tenant(context.tenant);
+    let resolve = |relation: &crate::sql::BranchRelation,
+                   name: &str,
+                   prepared: Option<(String, u64, u64)>|
+     -> Result<(&View<'_>, String, u64, Option<u64>)> {
+        if let Some((key, id, order)) = prepared {
+            return Ok((&snapshot_view, key, id, Some(order)));
+        }
         if let Some(snapshot) = &relation.snapshot {
             let (name, id, order) = bind_branch_snapshot(view, context.tenant, name, snapshot)?;
-            Ok((view.with_tenant(INTERNAL_TENANT), name, id, Some(order)))
-        } else {
-            let id = view
-                .schema(name)?
-                .id
-                .ok_or_else(|| storage("table has no identity"))?;
-            Ok((view.with_tenant(context.tenant), name.to_owned(), id, None))
+            return Ok((&internal_view, name, id, Some(order)));
         }
+        let id = view
+            .schema(name)?
+            .id
+            .ok_or_else(|| storage("table has no identity"))?;
+        Ok((&tenant_view, name.to_owned(), id, None))
     };
-    let (source_view, source_name, source_id, source_order) = resolve(source, &source_name)?;
-    let (target_view, target_name, target_id, target_order) = resolve(target, &target_name)?;
+    let (source_view, source_name, source_id, source_order) =
+        resolve(source, &source_name, source_v2)?;
+    let (target_view, target_name, target_id, target_order) =
+        resolve(target, &target_name, target_v2)?;
     let src = source_view.schema(&source_name)?;
     let dst = target_view.schema(&target_name)?;
     if src.view
@@ -1115,7 +1231,7 @@ fn compare_branches(
         {
             anchors.push((
                 order,
-                branch_rows(&source_view, &source_name, &src, &mut column_bytes, cancel)?,
+                branch_rows(source_view, &source_name, &src, &mut column_bytes, cancel)?,
             ));
         }
         if target_edges.is_empty()
@@ -1123,7 +1239,7 @@ fn compare_branches(
         {
             anchors.push((
                 order,
-                branch_rows(&target_view, &target_name, &src, &mut column_bytes, cancel)?,
+                branch_rows(target_view, &target_name, &src, &mut column_bytes, cancel)?,
             ));
         }
         anchors
@@ -1134,8 +1250,8 @@ fn compare_branches(
         None
     };
     Ok(BranchComparison {
-        source: branch_rows(&source_view, &source_name, &src, &mut column_bytes, cancel)?,
-        target: branch_rows(&target_view, &target_name, &src, &mut column_bytes, cancel)?,
+        source: branch_rows(source_view, &source_name, &src, &mut column_bytes, cancel)?,
+        target: branch_rows(target_view, &target_name, &src, &mut column_bytes, cancel)?,
         schema: dst,
         base,
     })
@@ -1354,6 +1470,7 @@ fn merge_branch(
         .cloned()
         .collect::<BTreeSet<_>>();
     let mut changes = Vec::new();
+    let mut column_original = HashMap::new();
     let table_key = view.key(&target_name);
     let mut bytes = 0usize;
     for key in keys {
@@ -1411,9 +1528,20 @@ fn merge_branch(
         if bytes > crate::types::MAX_SCAN {
             return Err(Error::resource("write set exceeds 16 MiB"));
         }
+        if let Some(existing) = target_row {
+            column_original.insert(row_key.clone(), existing.clone());
+        }
         changes.push((row_key, value));
     }
-    crate::write::apply_branch_delta(tx, view, target_name, comparison.schema, changes, cancel)?;
+    crate::write::apply_branch_delta(
+        tx,
+        view,
+        target_name,
+        comparison.schema,
+        changes,
+        column_original,
+        cancel,
+    )?;
     Ok(Reply::default())
 }
 
@@ -2190,8 +2318,14 @@ fn restore_v2_row_table(
     >,
 ) -> Result<Reply> {
     check_cancel(cancel)?;
+    if saved.header.scope != v2::Scope::Cluster && saved.header.owner != context.tenant {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: can't restore table from other account's snapshot",
+        ));
+    }
     if saved.header.scope == v2::Scope::Cluster
-        || saved.header.owner != context.tenant
         || !saved
             .accounts
             .iter()
@@ -2316,7 +2450,7 @@ fn restore_v2_row_table(
         ));
     }
     if tx.column_candidate() {
-        crate::write::validate_column_schema(&member.schema, false)?;
+        crate::write::validate_column_schema(&member.schema)?;
     }
     let existing = if database_missing {
         false

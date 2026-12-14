@@ -480,6 +480,16 @@ fn clustered_entries_follow_row_versions_tenant_scope_and_named_snapshots() {
     fixture.engine.take();
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut writer = fixture.session();
+    assert_eq!(
+        sql(&mut writer, "SELECT id FROM app.v ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+            vec![Cell::Int(4)],
+            vec![Cell::Int(5)],
+        ],
+        "committed rows missing after reopen"
+    );
     assert_eq!(nearest(&mut writer, "app.v", "[0]", 2), [5, 4]);
     assert_eq!(
         nearest(&mut writer, "app.v {snapshot='saved'}", "[0]", 2),

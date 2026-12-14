@@ -177,10 +177,19 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	if report, err := kernel.Verify(actual); err != nil || !report.ColumnLayout {
 		t.Fatalf("empty symlink target layout: %+v, %v", report, err)
 	}
-	if legacy, err := kernel.Open(link); err == nil {
-		_ = legacy.Close()
-		t.Fatal("legacy engine accepted a newly initialized service store")
+	reopened, err := kernel.Open(link)
+	if err != nil {
+		t.Fatal(err)
 	}
+	reopenedSession, err := reopened.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopenedSession.Execute(context.Background(), "SELECT id FROM supported"); err != nil {
+		t.Fatalf("column engine rejected a service store: %v", err)
+	}
+	_ = reopenedSession.Close()
+	_ = reopened.Close()
 
 	path := filepath.Join(t.TempDir(), "data")
 	if _, err := openService(path, "REPEATABLE-READ", strings.Repeat("a", 16385), "synthetic"); err == nil {
@@ -246,9 +255,20 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(legacyParent, 0700) })
-	if _, err := openService(legacy, "REPEATABLE-READ", "fixture", "synthetic"); err == nil || !strings.Contains(err.Error(), "unsupported column service storage format") {
-		t.Fatalf("row store opened as column service: %v", err)
+	engine, err = openService(legacy, "REPEATABLE-READ", "fixture", "synthetic")
+	if err != nil {
+		t.Fatalf("service reopen of a column store: %v", err)
 	}
+	session, err = engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := session.Execute(context.Background(), "SELECT v FROM old WHERE id=1")
+	if err != nil || len(result.Rows) != 1 || string(result.Rows[0][0].Value) != `"legacy"` {
+		t.Fatalf("service read of column store: %+v %v", result, err)
+	}
+	_ = session.Close()
+	_ = engine.Close()
 	engine, err = kernel.Open(legacy)
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +279,7 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	result, err := session.Execute(context.Background(), "SELECT v FROM old WHERE id=1")
+	result, err = session.Execute(context.Background(), "SELECT v FROM old WHERE id=1")
 	if err != nil || len(result.Rows) != 1 || string(result.Rows[0][0].Value) != `"legacy"` {
 		t.Fatalf("legacy row: %+v %v", result, err)
 	}

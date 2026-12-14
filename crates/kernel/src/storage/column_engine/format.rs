@@ -2496,6 +2496,7 @@ mod tests {
                 .as_nanos()
         ));
         let engine = crate::engine::Engine::open(&path).unwrap();
+        let _legacy = crate::execute::route::with_legacy_mode();
         let mut session = engine.session();
         let run = |session: &mut crate::engine::Session, sql: &str| {
             session

@@ -4848,10 +4848,13 @@ fn execute_node_impl(
             .and_then(|hash| primary_join_plan(left, right, hash, inputs, sources))
         && sources[primary.target].fulltext_candidates.is_none()
         && let Input::Stored(target_name, false) = &inputs[primary.target]
-        && view.column_table(target_name)?.is_none()
         // Selective target predicates first try a bounded hash build. If that
         // build overflows, its retry uses the same exact primary-key lookups.
+        // Unfiltered column probes stay on the hash build so physical order
+        // still chooses the smaller side. Only the filtered retry point-looks
+        // up a column target, via for_each_primary_prefix below.
         && (!primary.target_filtered || retry_filtered_primary)
+        && (view.column_table(target_name)?.is_none() || retry_filtered_primary)
         && (matches!(mode, Mode::Inner)
             || (matches!(mode, Mode::Left) && primary.target_right)
             || (matches!(mode, Mode::Right) && !primary.target_right))
@@ -5363,16 +5366,12 @@ fn execute_node_impl(
         #[cfg(test)]
         BUILD_ATTEMPT_TRACE
             .with(|trace| trace.borrow_mut().push((node.start, node.end, build_right)));
-        let filtered_primary_fallback = if let Some(primary) = hash
+        let filtered_primary_fallback = hash
             .as_ref()
             .and_then(|plan| primary_join_plan(left, right, plan, inputs, sources))
-            .filter(|primary| primary.target_filtered)
-            && let Input::Stored(name, false) = &inputs[primary.target]
-        {
-            view.column_table(name)?.is_none()
-        } else {
-            false
-        };
+            .is_some_and(|primary| {
+                primary.target_filtered && matches!(inputs[primary.target], Input::Stored(_, false))
+            });
         let second_result = execute_node(
             false,
             build_node,
@@ -5452,8 +5451,7 @@ fn execute_node_impl(
             .as_ref()
             .and_then(|hash| primary_join_plan(left, right, hash, inputs, sources))
         && primary.target_filtered
-        && let Input::Stored(target_name, false) = &inputs[primary.target]
-        && view.column_table(target_name)?.is_none()
+        && let Input::Stored(_, false) = &inputs[primary.target]
     {
         build_rows.clear();
         return execute_node(
@@ -5861,20 +5859,33 @@ fn execute_node_impl(
                     _ => false,
                 }
             });
-            let text_allowance = if text_projection && bounded_projection && !authoritative_probe {
+            // A complete text scan charges its payload. An incomplete sample
+            // on the old row path stays off the batch probe. An authoritative
+            // column probe still charges every materialized row, so a long
+            // table of modest text keeps the vector path.
+            let text_allowance = if text_projection && bounded_projection {
                 let stats = view.scan_stats(name, cancel, crate::batch::BATCH_ROWS * 8)?;
-                stats.complete.then(|| {
-                    usize::try_from(stats.bytes)
-                        .unwrap_or(usize::MAX)
-                        .saturating_mul(2)
-                })
+                if stats.complete {
+                    Some(
+                        usize::try_from(stats.bytes)
+                            .unwrap_or(usize::MAX)
+                            .saturating_mul(2),
+                    )
+                } else if authoritative_probe {
+                    Some(0)
+                } else {
+                    None
+                }
             } else {
                 Some(0)
             };
             let scan_allowance = if authoritative_probe {
-                crate::batch::BATCH_BYTES.saturating_mul(2).saturating_add(
-                    crate::batch::BATCH_ROWS * std::mem::size_of::<Option<&[usize]>>(),
-                )
+                crate::batch::BATCH_BYTES
+                    .saturating_mul(2)
+                    .saturating_add(
+                        crate::batch::BATCH_ROWS * std::mem::size_of::<Option<&[usize]>>(),
+                    )
+                    .saturating_add(text_allowance.unwrap_or(usize::MAX))
             } else {
                 crate::batch::BATCH_BYTES
                     .saturating_add(
@@ -6154,8 +6165,17 @@ fn execute_node_impl(
                     }
                     'probe: for (offset, bucket) in selections[..batch.rows()].iter().enumerate() {
                         let batch_row = batch.row(offset);
+                        // A runtime filter is the build-key membership test.
+                        // Rows it rejects are not probe work. Without a filter,
+                        // every scanned row is probe work, including later
+                        // hash misses. Counting only hash hits hides that cut.
                         if probe_prefilter.is_some() && bucket.is_none() {
                             continue;
+                        }
+                        #[cfg(test)]
+                        {
+                            RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
+                            crate::exec_guard::record_rf_probe_rows(1);
                         }
                         let mut early_probe = None;
                         if authoritative_probe && let Some(predicate) = &compiled_predicate {
@@ -6264,11 +6284,6 @@ fn execute_node_impl(
                             )?)? != Some(true)
                         {
                             continue;
-                        }
-                        #[cfg(test)]
-                        {
-                            RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
-                            crate::exec_guard::record_rf_probe_rows(1);
                         }
                         let mut any = false;
                         for &index in bucket.unwrap_or(&[]) {
@@ -6834,12 +6849,31 @@ fn execute_node_impl(
                     RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
                     crate::exec_guard::record_rf_probe_rows(1);
                 }
+                let probe_budget = build_limit.saturating_sub(build_workspace);
+                let workspace_exceeded = || {
+                    let mut error = Error::resource("join probe workspace exceeds budget");
+                    error.no_batch_retry = true;
+                    error
+                };
+                let key_bytes = probe_columns.iter().fold(0usize, |acc, &col| {
+                    acc.saturating_add(std::mem::size_of::<crate::keys::EqualityKey>())
+                        .saturating_add(crate::aggregate::payload(&probe[col]))
+                });
+                if row_size(&probe).saturating_add(key_bytes) > probe_budget {
+                    return Err(workspace_exceeded());
+                }
                 let mut any = false;
                 if let Some(key) = hash_key(&probe, probe_columns)?
                     && let Some(bucket) = table.get(&key)
                 {
                     for &index in bucket {
                         let build = &build_rows[index];
+                        let pair_workspace = row_size(&probe)
+                            .saturating_mul(2)
+                            .saturating_add(row_size(build));
+                        if pair_workspace > probe_budget {
+                            return Err(workspace_exceeded());
+                        }
                         let (l, r) = if build_right {
                             (&probe, build)
                         } else {
@@ -6860,6 +6894,12 @@ fn execute_node_impl(
                     matches!(mode, Mode::Right)
                 };
                 if !any && unmatched {
+                    let pad_width = if build_right { right.width } else { left.width };
+                    let null_pad_workspace = row_size(&probe)
+                        .saturating_add(pad_width.saturating_mul(std::mem::size_of::<Cell>()));
+                    if null_pad_workspace > probe_budget {
+                        return Err(workspace_exceeded());
+                    }
                     let row = if build_right {
                         let mut row = probe;
                         row.extend(std::iter::repeat_n(Cell::Null, right.width));

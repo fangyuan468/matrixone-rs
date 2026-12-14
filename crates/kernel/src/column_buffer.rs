@@ -238,6 +238,24 @@ impl WriteBuffer {
             .take_while(move |r| r.mutation.sort_key.as_ref() == key)
     }
 
+    /// Drop staged rows whose sort key fails `keep`, then rebuild the indexes.
+    pub(crate) fn retain_sort_keys(&mut self, mut keep: impl FnMut(&[u8]) -> bool) {
+        let before = self.rows.len();
+        self.rows.retain(|row| keep(row.mutation.sort_key.as_ref()));
+        if self.rows.len() == before {
+            return;
+        }
+        self.rebuild_index();
+        self.bytes = self.base_bytes()
+            + self
+                .rows
+                .iter()
+                .map(|row| {
+                    row.mutation.sort_key.len() + row.mutation.value.as_ref().map_or(0, |v| v.len())
+                })
+                .sum::<usize>();
+    }
+
     pub(crate) fn rollback(&mut self, savepoint: u64) -> Result<(), BufferError> {
         if savepoint > self.next_sequence {
             return Err(BufferError::InvalidSavepoint);

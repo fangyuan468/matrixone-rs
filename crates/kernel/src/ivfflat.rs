@@ -1273,6 +1273,47 @@ fn relational_keys(
     Ok((!fallback).then_some(keys))
 }
 
+/// Historical reads cannot use the live IVF entries. A distance ORDER BY that
+/// would have used the index must keep NULL vectors after real distances, so
+/// LIMIT still returns the non-NULL neighbors the index would have returned.
+pub(crate) fn historical_distance_nulls_last(
+    expr: &Expr,
+    projection: &[SelectItem],
+    schema: &Schema,
+) -> bool {
+    let resolved = if let Expr::Identifier(name) = expr {
+        crate::bind::resolve_order_identifier(projection, name)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| expr.clone())
+    } else {
+        crate::bind::expand_select_aliases(
+            expr,
+            projection,
+            Some(schema),
+            crate::bind::SelectAliasMode::BeforeColumns,
+        )
+    };
+    let Some((function, args)) = distance_expression(&resolved) else {
+        return false;
+    };
+    if args.len() != 2 {
+        return false;
+    }
+    let op_type = match function.name.to_string().to_ascii_lowercase().as_str() {
+        "l2_distance" | "l2_distance_sq" => "vector_l2_ops",
+        "inner_product" => "vector_ip_ops",
+        "cosine_distance" => "vector_cosine_ops",
+        _ => return false,
+    };
+    schema.indexes.iter().any(|index| {
+        index.is_ivfflat()
+            && index.op_type == op_type
+            && (indexed_column(args[0], schema) == index.columns.first().copied()
+                || indexed_column(args[1], schema) == index.columns.first().copied())
+    })
+}
+
 fn distance_expression(expression: &Expr) -> Option<(&Function, Vec<&Expr>)> {
     let expression = crate::bind::unparenthesized(expression);
     let Expr::Function(function) = expression else {

@@ -758,15 +758,31 @@ fn legacy_historical_queries_remain_readable_but_cannot_be_saved() {
         sql(&mut session, "SELECT id FROM items {snapshot='first'}").rows,
         vec![vec![Cell::Int(1)]]
     );
-    let error = session
-        .execute(
-            "/* save_result */ SELECT id FROM items {snapshot='first'}",
-            &[],
-            false,
+    assert_eq!(
+        session
+            .execute(
+                "/* save_result */ SELECT id FROM items {snapshot='first'}",
+                &[],
+                false,
+            )
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let id = query_id(&mut session, -1);
+    sql(&mut session, "INSERT INTO items VALUES (2)");
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("SELECT * FROM result_scan('{id}') ORDER BY id")
         )
-        .unwrap_err();
-    assert_eq!(error.code, 1235);
-    assert!(error.message.contains("saving historical snapshot"));
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM items {snapshot='first'}").rows,
+        vec![vec![Cell::Int(1)]]
+    );
 }
 
 #[test]

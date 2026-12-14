@@ -926,23 +926,32 @@ fn promoted_row_transaction_rejects_savepoint_immediately() {
     ] {
         s.execute(sql, &[], false).unwrap();
     }
-    assert_eq!(s.execute("SAVEPOINT s", &[], false).unwrap_err().code, 1235);
+    // A column write transaction keeps savepoints. The point is after ALTER,
+    // so rolling back removes only the later insert and the column stays
+    // until the whole transaction rolls back.
+    s.execute("SAVEPOINT s", &[], false).unwrap();
+    s.execute("INSERT INTO t(id, v) VALUES(1, 7)", &[], false)
+        .unwrap();
     assert_eq!(
-        s.execute("ROLLBACK TO s", &[], false).unwrap_err().code,
-        1235
+        s.execute("SELECT id, v FROM t", &[], false).unwrap().rows,
+        vec![vec![Cell::Int(1), Cell::Int(7)]]
     );
-    assert_eq!(
-        s.execute("RELEASE SAVEPOINT s", &[], false)
-            .unwrap_err()
-            .code,
-        1235
+    s.execute("ROLLBACK TO s", &[], false).unwrap();
+    assert!(
+        s.execute("SELECT id FROM t", &[], false)
+            .unwrap()
+            .rows
+            .is_empty()
     );
+    s.execute("SELECT v FROM t", &[], false).unwrap();
+    s.execute("RELEASE SAVEPOINT s", &[], false).unwrap();
     assert!(
         s.execute("SELECT * FROM t", &[], false)
             .unwrap()
             .in_transaction
     );
     s.execute("ROLLBACK", &[], false).unwrap();
+    assert!(s.execute("SELECT v FROM t", &[], false).is_err());
     // Staged DELETE on a vector table must remain permitted under an active SAVEPOINT.
     s.execute(
         "CREATE TABLE v(id INT PRIMARY KEY, f VECF32(3))",

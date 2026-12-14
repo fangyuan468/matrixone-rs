@@ -76,7 +76,7 @@ func TestSessionLifetimeConcurrencyAndRollback(t *testing.T) {
 	}
 }
 
-func TestServiceMarkerRejectsLegacyOpenBeforeFirstTable(t *testing.T) {
+func TestServiceAndDefaultOpenShareColumnLayout(t *testing.T) {
 	path := t.TempDir()
 	engine, err := OpenService(path, "READ-COMMITTED", false)
 	if err != nil {
@@ -85,9 +85,12 @@ func TestServiceMarkerRejectsLegacyOpenBeforeFirstTable(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if legacy, err := Open(path); err == nil {
-		legacy.Close()
-		t.Fatal("legacy open accepted a column service store")
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 	engine, err = OpenService(path, "READ-COMMITTED", false)
 	if err != nil {

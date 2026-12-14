@@ -688,6 +688,32 @@ pub(crate) fn staged_in_view(view: &View<'_>, name: &str, id: u64) -> Result<boo
     Ok(!bytes.starts_with(b"MSH2") || decode::<Header>(b"MSH2", bytes)?.id != id)
 }
 
+/// Name a cluster member. A tenant namespace created without an account record
+/// still has to be snapshotted; its label is not an account name.
+pub(super) fn labeled_account(
+    view: &View<'_>,
+    tx: &WriteTransaction,
+    tenant: u64,
+    resolve: impl Fn(&View<'_>, u64) -> Result<String>,
+) -> Result<String> {
+    match resolve(view, tenant) {
+        Ok(name) => Ok(name),
+        Err(error)
+            if error.code == 1105
+                && error.message == "publication account does not exist"
+                && tx
+                    .open_table(crate::storage::TENANTS)
+                    .map_err(storage)?
+                    .get(tenant)
+                    .map_err(storage)?
+                    .is_some() =>
+        {
+            Ok(format!("namespace-{tenant}"))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Resolve only membership and tenant/database boundaries. Authorization is the caller's responsibility.
 pub(crate) fn lookup_relation(
     view: &View<'_>,
@@ -1166,10 +1192,11 @@ pub(crate) fn create(
     for tenant in tenants {
         let view = View::Write(tx, tenant, None);
         let _access = view.column_access();
-        let name = (access.account_name)(&view, tenant)?;
+        let name = labeled_account(&view, tx, tenant, access.account_name)?;
         let recovery = if matches!(scope, Scope::Account | Scope::Cluster)
             && tenant != 0
             && tx.column_candidate()
+            && !name.starts_with("namespace-")
         {
             (access.account_recovery)(tx, tenant, &name)?
         } else {

@@ -11,6 +11,7 @@ fn decimal_batch_size_boundaries_match_scalar() {
             .as_nanos()
     ));
     let engine = crate::engine::Engine::open(&path).unwrap();
+    let _legacy = crate::execute::route::with_legacy_mode();
     let mut session = engine.session();
     let run =
         |session: &mut crate::engine::Session, sql: &str| session.execute(sql, &[], false).unwrap();
@@ -49,6 +50,7 @@ fn sql_batch_groups_nullable_composite_keys_and_distinct() {
             .as_nanos()
     ));
     let engine = crate::engine::Engine::open(&path).unwrap();
+    let _legacy = crate::execute::route::with_legacy_mode();
     let mut session = engine.session();
     let run =
         |session: &mut crate::engine::Session, sql: &str| session.execute(sql, &[], false).unwrap();
@@ -149,6 +151,7 @@ fn sql_batch_groups_retry_external_on_state_budget() {
             .as_nanos()
     ));
     let engine = crate::engine::Engine::open(&path).unwrap();
+    let _legacy = crate::execute::route::with_legacy_mode();
     let mut session = engine.session();
     let run =
         |session: &mut crate::engine::Session, sql: &str| session.execute(sql, &[], false).unwrap();

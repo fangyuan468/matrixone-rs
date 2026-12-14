@@ -1916,11 +1916,46 @@ where
             ),
         );
     }
+    // The live IVF index omits NULL vectors. A named snapshot cannot search
+    // that index, so the same ORDER BY keeps NULL distances last.
+    let mut historical_order = None;
+    if historical
+        && let Some(source) = schema.as_ref()
+        && query.order_by.as_ref().is_some_and(|order| {
+            order.exprs.iter().any(|item| {
+                item.nulls_first.is_none()
+                    && item.asc != Some(false)
+                    && crate::ivfflat::historical_distance_nulls_last(
+                        &item.expr,
+                        &select.projection,
+                        source,
+                    )
+            })
+        })
+    {
+        let mut copy = query.clone();
+        if let Some(order) = &mut copy.order_by {
+            for item in &mut order.exprs {
+                if item.nulls_first.is_none()
+                    && item.asc != Some(false)
+                    && crate::ivfflat::historical_distance_nulls_last(
+                        &item.expr,
+                        &select.projection,
+                        source,
+                    )
+                {
+                    item.nulls_first = Some(false);
+                }
+            }
+        }
+        historical_order = Some(copy);
+    }
+    let sorted_query = historical_order.as_ref().unwrap_or(query);
     json_result_metadata(
         query,
         schema.as_ref(),
         select_rows_with(
-            query,
+            sorted_query,
             schema.clone(),
             context,
             cancel,

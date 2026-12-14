@@ -156,13 +156,11 @@ fn tables(db: &Database) -> io::Result<Vec<(u64, u64, Vec<usize>)>> {
         } else {
             0
         };
-        match snapshot
+        if let Some([1]) = snapshot
             .column_get(column_catalog::layout_key(tenant, table))?
             .as_deref()
         {
-            None => {}
-            Some([1]) => tables.push((tenant, table, schema.primary)),
-            Some(_) => return Err(io::Error::other("invalid column layout marker")),
+            tables.push((tenant, table, schema.primary));
         }
     }
     Ok(tables)

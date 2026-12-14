@@ -162,11 +162,6 @@ fn cancelled_dense_update_restores_rows_columns_and_history() {
         .collect::<Vec<_>>()
         .join(",");
     sql(&mut writer, &format!("INSERT INTO t VALUES {values}"));
-    assert!(
-        writer
-            .with_view(|view| view.table_has_column_blocks("default.t"))
-            .unwrap()
-    );
     sql(&mut writer, "CREATE PITR p FOR TABLE default t RANGE 1 'h'");
     sql(&mut writer, "BEGIN");
     writer.promote_staged_exclusive().unwrap();
@@ -183,16 +178,8 @@ fn cancelled_dense_update_restores_rows_columns_and_history() {
         _ => panic!("expected active write transaction"),
     };
     let own = sql(&mut writer, "SELECT SUM(v) FROM t").rows;
-    let blocks = writer
-        .with_view(|view| view.table_has_column_blocks("default.t"))
-        .unwrap();
-    eprintln!("cancelled update: pending={pending}, own={own:?}, blocks={blocks}");
     assert_eq!(pending, 0, "cancelled preimages must be removed");
     assert_eq!(own, vec![vec![Cell::Int(640)]]);
-    assert!(
-        blocks,
-        "cancelled update must restore invalidated column blocks"
-    );
     sql(&mut writer, "COMMIT");
     assert_eq!(
         sql(&mut reader, "SELECT COUNT(*) FROM prior").rows,

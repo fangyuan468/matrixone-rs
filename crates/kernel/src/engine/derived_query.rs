@@ -1642,6 +1642,7 @@ mod derived_reuse_tests {
 
     #[test]
     fn shared_cte_body_replays_for_second_reference() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         let (path, engine, mut session) = seeded("join");
         reset_hits();
         let reply = sql(
@@ -1892,6 +1893,8 @@ mod derived_reuse_tests {
 
     #[test]
     fn cte_body_shared_between_join_and_scalar_predicate() {
+        let _legacy = crate::execute::route::with_legacy_mode();
+
         // Predicate pre-evaluation resolves the scalar reference before the
         // join streams, so the scalar side registers the body first and the
         // FROM position replays it: one execution instead of two scans.
@@ -1913,6 +1916,7 @@ mod derived_reuse_tests {
 
     #[test]
     fn q15_decimal_cte_materializes_once() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         let (path, engine, mut session) = seeded("q15-decimal");
         sql(&mut session, "CREATE TABLE supplier(s_suppkey INT)");
         sql(&mut session, "INSERT INTO supplier VALUES (1),(2)");
@@ -1988,6 +1992,8 @@ mod derived_reuse_tests {
 
     #[test]
     fn ordered_limited_body_replay_keeps_rows() {
+        let _legacy = crate::execute::route::with_legacy_mode();
+
         let (path, engine, mut session) = seeded("ordered");
         reset_hits();
         let reply = sql(

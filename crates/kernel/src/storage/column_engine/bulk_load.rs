@@ -137,6 +137,22 @@ fn checked_mul(a: usize, b: usize) -> Result<usize> {
         .ok_or_else(|| Error::resource("bulk load metadata budget overflow"))
 }
 
+// Same payload the sealed-block reader charges while the decoded columns stay live.
+fn scan_cell_payload(cell: &Cell) -> Result<usize> {
+    match cell {
+        Cell::Decimal(v)
+        | Cell::Date(v)
+        | Cell::DateTime(v)
+        | Cell::Timestamp(v)
+        | Cell::Json(v)
+        | Cell::Text(v) => Ok(v.len()),
+        Cell::Binary(v) => Ok(v.len()),
+        Cell::Vector(v) => checked_mul(v.len(), std::mem::size_of::<f32>()),
+        Cell::Vector64(v) => checked_mul(v.len(), std::mem::size_of::<f64>()),
+        _ => Ok(0),
+    }
+}
+
 fn block_meta_memory_bytes(meta: &catalog::BlockMeta) -> Result<usize> {
     let mut total = std::mem::size_of::<catalog::BlockMeta>();
     total = checked_add(
@@ -334,6 +350,8 @@ impl Drop for UnpublishedObjects {
 }
 
 const BLOCKS_PER_OBJECT: usize = 8;
+// Published object location (JSON + catalog header + marker). Above the widest u64 fields.
+const SCAN_LOCATION_OVERHEAD: usize = 256;
 
 struct EncodedBlock {
     meta: catalog::BlockMeta,
@@ -1474,14 +1492,36 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         let mut payload_bytes = 0usize;
         let mut statistics_bytes = 0usize;
         // A block must fit the reader's decoded-column budget as well as the
-        // object budget. In particular, encoded text may expand substantially
-        // when the primary-key columns are decoded together for lookup.
+        // object budget. Decoded columns stay live while the output batch is
+        // charged, so both have to fit together.
         let read_budget = self.limits.max_block_bytes.min(crate::types::MAX_SCAN);
+        let stored_cols = checked_add(self.catalog_schema.columns.len(), 2)?;
+        let siblings = if sorted.len() >= BLOCK_MAX_ROWS / 2 {
+            BLOCKS_PER_OBJECT
+        } else {
+            1
+        };
+        // The reader subtracts the object directory once, then charges it again
+        // inside every column together with the published location record.
+        let directory = checked_add(checked_mul(checked_mul(stored_cols, siblings)?, 40)?, 64)?;
+        let column_overhead = checked_add(SCAN_LOCATION_OVERHEAD, directory)?;
         let hidden_cost = checked_mul(
             sorted.len(),
             checked_mul(2, checked_add(std::mem::size_of::<Cell>(), 24)?)?,
         )?;
-        let mut decoded_cost = checked_add(hidden_cost, 128)?;
+        let identity = checked_mul(
+            sorted.len(),
+            std::mem::size_of::<super::super::column_engine_read::BaseVersion>()
+                + 2 * std::mem::size_of::<u32>()
+                + std::mem::size_of::<super::super::column_engine_read::RowIdentity>(),
+        )?;
+        let mut decoded_cost = checked_add(hidden_cost, checked_add(identity, 128)?)?;
+        decoded_cost = checked_add(decoded_cost, checked_mul(stored_cols, column_overhead)?)?;
+        let scan_budget = read_budget.saturating_sub(directory);
+        let mut output_body = checked_mul(
+            sorted.len(),
+            2 * std::mem::size_of::<super::super::column_engine_read::RowIdentity>(),
+        )?;
         for (i, col) in self.catalog_schema.columns.iter().enumerate() {
             let mut values = Vec::with_capacity(sorted.len());
             for (_, row) in sorted {
@@ -1509,7 +1549,19 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
                 checked_add(checked_mul(uncompressed, 2)?, encoded.bytes.len())?,
             )?;
             decoded_cost = checked_add(decoded_cost, cost)?;
-            if decoded_cost > read_budget {
+            let mut payloads = 0usize;
+            for cell in &values {
+                payloads = checked_add(payloads, scan_cell_payload(cell)?)?;
+            }
+            output_body = checked_add(
+                output_body,
+                checked_add(
+                    checked_mul(sorted.len(), std::mem::size_of::<Cell>())?,
+                    payloads,
+                )?,
+            )?;
+            let output = checked_mul(2, output_body)?;
+            if decoded_cost.saturating_add(output) > scan_budget {
                 return Ok(None);
             }
             let stats = format::encode_stats(&encoded.stats)?;

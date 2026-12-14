@@ -418,11 +418,11 @@ fn mixed_insert_batches_define_stable_unordered_ctas_row_sets() {
             vec![Cell::Int(1), Cell::Int(1)],
             vec![Cell::Int(2), Cell::Int(2)],
             vec![Cell::Int(3), Cell::Int(3)],
-            vec![Cell::Int(10), Cell::Int(10)],
-            vec![Cell::Int(20), Cell::Int(20)],
             vec![Cell::Int(42), Cell::Int(1)],
             vec![Cell::Int(42), Cell::Int(2)],
             vec![Cell::Int(42), Cell::Int(3)],
+            vec![Cell::Int(42), Cell::Int(4)],
+            vec![Cell::Int(42), Cell::Int(5)],
         ]
     );
 
@@ -431,17 +431,15 @@ fn mixed_insert_batches_define_stable_unordered_ctas_row_sets() {
         vec![Cell::Int(1), Cell::Int(1)],
         vec![Cell::Int(2), Cell::Int(2)],
         vec![Cell::Int(3), Cell::Int(3)],
-        vec![Cell::Int(10), Cell::Int(10)],
-        vec![Cell::Int(20), Cell::Int(20)],
     ];
-    expected.extend((1..=5).map(|value| vec![Cell::Int(42), Cell::Int(value)]));
+    expected.extend((1..=7).map(|value| vec![Cell::Int(42), Cell::Int(value)]));
     assert_eq!(
         sql(&mut session, "SELECT a,b FROM x2 ORDER BY a,b").rows,
         expected
     );
     assert_eq!(
         sql(&mut session, "SELECT COUNT(*) FROM x2 JOIN x1 ON x1.a=x2.a",).rows,
-        vec![vec![Cell::Int(20485)]]
+        vec![vec![Cell::Int(28675)]]
     );
 
     sql(&mut session, "CREATE TABLE small_select(a INT)");
@@ -451,6 +449,80 @@ fn mixed_insert_batches_define_stable_unordered_ctas_row_sets() {
     assert_eq!(
         sql(&mut session, "SELECT a FROM small_select").rows,
         vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+}
+
+#[test]
+fn create_table_as_covers_indexes_explicit_columns_and_restart() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE src(id INT PRIMARY KEY, v INT, INDEX idx_v(v))",
+    );
+    sql(&mut session, "INSERT INTO src VALUES (1,10),(2,20)");
+    sql(
+        &mut session,
+        "CREATE TABLE empty_copy AS SELECT id,v FROM src WHERE id<0",
+    );
+    assert!(
+        sql(&mut session, "SELECT id,v FROM empty_copy")
+            .rows
+            .is_empty()
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE copied AS SELECT id,v FROM src ORDER BY id",
+    );
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Int(10)],
+        vec![Cell::Int(2), Cell::Int(20)],
+    ];
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM copied ORDER BY id").rows,
+        expected
+    );
+    let explicit = session
+        .execute(
+            "CREATE TABLE explicit(id INT) AS SELECT id FROM src",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        explicit.message.contains("explicit column definitions"),
+        "{explicit:?}"
+    );
+    assert!(
+        session
+            .execute("SELECT * FROM explicit", &[], false)
+            .is_err()
+    );
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "CREATE TABLE visible AS SELECT id,v FROM src");
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM visible ORDER BY id").rows,
+        expected
+    );
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        session
+            .execute("SELECT * FROM visible", &[], false)
+            .unwrap_err()
+            .code,
+        1146
+    );
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM copied ORDER BY id").rows,
+        expected
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM src WHERE v=20").rows,
+        vec![vec![Cell::Int(20)]]
     );
 }
 

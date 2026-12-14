@@ -64,7 +64,15 @@ fn fault_child() {
         Ok("drop_view") => "DROP VIEW mine.v",
         _ => "CREATE DATABASE owned",
     };
-    assert!(user.execute(statement, &[], false).is_err());
+    let object = std::env::var("MORS_TEST_OWNERSHIP_OBJECT").unwrap_or_default();
+    let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
+        .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
+        .unwrap_or_default();
+    let result = user.execute(statement, &[], false);
+    assert!(
+        result.is_err(),
+        "ownership statement succeeded: object={object} stage={stage} {result:?}"
+    );
 }
 
 #[test]

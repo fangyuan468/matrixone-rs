@@ -462,6 +462,10 @@ pub struct Session {
     pub(crate) database: String,
     transaction: Option<Transaction>,
     column_copy: RefCell<Option<crate::storage::column_layout::bulk_load::BulkCommit>>,
+    // Column RESTORE stages object files in the statement, then keeps them
+    // until COMMIT publishes that write transaction. Statement failure drops
+    // only the local guard; ROLLBACK drops this vec.
+    pending_restore: Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>,
     session_transaction_read_only: bool,
     logical_savepoints: Vec<String>,
     temporary: Option<temporary::Temporary>,
@@ -519,10 +523,10 @@ impl Engine {
         path: &Path,
         default_isolation: TransactionIsolation,
     ) -> Result<Arc<Self>> {
-        Self::open_configured(path, default_isolation, false, false)
+        Self::open_configured(path, default_isolation, true, false)
     }
 
-    /// Open the explicitly selected, experimental authoritative column layout.
+    /// Open the column layout. `open` and `open_with_isolation` use this layout too.
     pub fn open_column_candidate(path: &Path) -> Result<Arc<Self>> {
         Self::open_configured(path, TransactionIsolation::Snapshot, true, false)
     }
@@ -777,6 +781,7 @@ impl Engine {
             database: "default".into(),
             transaction: None,
             column_copy: RefCell::new(None),
+            pending_restore: Vec::new(),
             session_transaction_read_only: false,
             logical_savepoints: Vec::new(),
             temporary: None,
@@ -2100,6 +2105,7 @@ impl Session {
         self.statement_deadline = None;
         if result.as_ref().is_err_and(|e| e.fatal) {
             self.engine.stop();
+            self.pending_restore.clear();
             self.transaction.take();
             self.column_copy.get_mut().take();
             self.permit.take();
@@ -2211,10 +2217,12 @@ impl Session {
                 "DATA BRANCH requires autocommit without an explicit transaction or prepared statement",
             ));
         }
+        // A clean transaction, including one opened by BEGIN, reads one
+        // committed snapshot. DIFF has no defined result once this transaction
+        // has its own uncommitted writes.
         if !prepare
-            && self.engine.column_candidate
-            && self.transaction.is_some()
             && matches!(command, crate::sql::Command::DiffDataBranch { .. })
+            && self.transaction_has_pending_writes()
         {
             return Err(Error::new(
                 20101,
@@ -2305,10 +2313,7 @@ impl Session {
             && let crate::sql::Command::Create(create, options, inferred, wide_start, _) = &command
             && !create.temporary
         {
-            if create.query.is_some()
-                || create.like.is_some()
-                || create.clone.is_some()
-                || inferred.is_some()
+            if inferred.is_some()
                 || wide_start.is_some()
                 || create.auto_increment_offset.is_some()
                 || create.constraints.iter().any(|constraint| {
@@ -2362,11 +2367,42 @@ impl Session {
                         if !tx.has_column_pending() && !tx.has_private_column_copy());
                 match &command {
                     crate::sql::Command::Drop(object, _) | crate::sql::Command::Truncate(object) => {
-                        if no_pending_rows { return Ok(false); }
+                        if no_pending_rows {
+                            return Ok(false);
+                        }
                         let name = crate::schema::table_name(object, &self.database)?;
                         match view.column_table(&name) {
                             Ok(Some((_, schema))) => {
-                                Ok(!view.private_new_column_table(&name, self.tenant, &schema)?)
+                                if view.private_new_column_table(&name, self.tenant, &schema)? {
+                                    return Ok(false);
+                                }
+                                // A PITR-registered drop rolls back with the
+                                // transaction. Other published drops discard that
+                                // table's pending rows. TRUNCATE, and any drop
+                                // while a private column copy is active, stay
+                                // autocommit-only.
+                                if matches!(command, crate::sql::Command::Drop(..))
+                                    && let Some(Transaction::Write(tx)) = &self.transaction
+                                    && tx
+                                        .history_registered(&view.key(&name))
+                                        .map_err(crate::types::storage)?
+                                {
+                                    return Ok(false);
+                                }
+                                // Pending writes on this published table can be
+                                // discarded with the drop. A live private column
+                                // copy, and TRUNCATE of a published table, stay
+                                // autocommit-only.
+                                if matches!(command, crate::sql::Command::Drop(..))
+                                    && !matches!(
+                                        &self.transaction,
+                                        Some(Transaction::Write(tx))
+                                            if tx.has_private_column_copy()
+                                    )
+                                {
+                                    return Ok(false);
+                                }
+                                Ok(true)
                             }
                             Ok(None) => Ok(false),
                             Err(error) if error.code == 1146 => Ok(false),
@@ -2413,7 +2449,7 @@ impl Session {
                                 return Ok(false);
                             }
                         }
-                        Ok(true)
+                        Ok(false)
                     }
                     crate::sql::Command::DropMany(objects, _) => {
                         for object in objects {
@@ -2423,17 +2459,7 @@ impl Session {
                         }
                         Ok(false)
                     }
-                    crate::sql::Command::DropDatabase(name, _) => {
-                        if no_pending_rows {
-                            return Ok(false);
-                        }
-                        for table in view.tables(name)? {
-                            if is_column(&format!("{name}.{table}"))? {
-                                return Ok(true);
-                            }
-                        }
-                        Ok(false)
-                    }
+                    crate::sql::Command::DropDatabase(_, _) => Ok(false),
                     _ => unreachable!(),
                 }
             })?;
@@ -2653,6 +2679,9 @@ impl Session {
             _ => None,
         };
         let mut restored_databases = Vec::new();
+        // Lives outside the write-transaction borrow. A failed statement drops
+        // it here, which deletes only this statement's unpublished objects.
+        let mut transaction_restore = None;
         let mut result = match command {
             crate::sql::Command::Begin(access_mode) => {
                 if prepare {
@@ -2688,6 +2717,11 @@ impl Session {
                 if prepare {
                     return Err(Error::unsupported(
                         "transaction commands cannot be prepared",
+                    ));
+                }
+                if !self.pending_restore.is_empty() {
+                    return Err(Error::unsupported(
+                        "SAVEPOINT is not supported while a column snapshot restore is pending",
                     ));
                 }
                 if (self.engine.column_candidate
@@ -3716,7 +3750,7 @@ impl Session {
                             &self.engine.sequences,
                             &creator,
                             None,
-                            None,
+                            Some(&mut transaction_restore),
                         )?;
                         restored_databases = dropped;
                         Ok(reply)
@@ -4176,6 +4210,9 @@ impl Session {
             if drops_current {
                 self.database.clear();
             }
+            if let Some(staged) = transaction_restore.take() {
+                self.pending_restore.extend(staged);
+            }
             reply.in_transaction = self.transaction.is_some();
         }
         result
@@ -4404,6 +4441,20 @@ impl Session {
         View::Read(&tx, self.tenant, None).check_tenant()?;
         self.transaction = Some(Transaction::Snapshot { tx, write_epoch });
         Ok(())
+    }
+
+    fn transaction_has_pending_writes(&self) -> bool {
+        if !self.pending_restore.is_empty() || self.column_copy.borrow().is_some() {
+            return true;
+        }
+        match &self.transaction {
+            Some(Transaction::Staged(staged)) => !staged.writes.is_empty(),
+            // Entering a native write transaction happens only for a write
+            // statement. Later statements still see that uncommitted work
+            // after the column buffer has been flushed into the transaction.
+            Some(Transaction::Write(_)) => true,
+            Some(Transaction::Snapshot { .. }) | None => false,
+        }
     }
 
     fn begin_transaction(&mut self, _read_only: bool) -> Result<()> {
@@ -5068,6 +5119,7 @@ impl Session {
             (|| match self.transaction.take() {
                 Some(Transaction::Write(tx)) => {
                     if commit {
+                        let pending = std::mem::take(&mut self.pending_restore);
                         #[cfg(test)]
                         crate::ownership::checkpoint("transaction_before_commit")?;
                         let mut versions =
@@ -5083,7 +5135,7 @@ impl Session {
                             tx.private_column_copy(tenant, table)
                         });
                         if let Some(copy) = copy {
-                            if tx.has_column_pending() {
+                            if tx.has_column_pending() || !pending.is_empty() {
                                 return Err(storage("private copy and row writes overlap"));
                             }
                             copy.publish(
@@ -5092,6 +5144,8 @@ impl Session {
                                 |_, _| Ok(()),
                                 || stop_on_unknown(&self.engine),
                             )?;
+                        } else if !pending.is_empty() {
+                            commit_restore(*tx, &self.engine, pending)?;
                         } else {
                             commit_sql_write(*tx, &self.engine, None)?;
                         }
@@ -5104,6 +5158,7 @@ impl Session {
                         crate::ownership::checkpoint("transaction_after_commit")?;
                         Ok(())
                     } else {
+                        self.pending_restore.clear();
                         tx.abort().map_err(storage)
                     }
                 }
@@ -5144,6 +5199,7 @@ impl Drop for Session {
                 admins.remove(&self.tenant);
             }
         }
+        self.pending_restore.clear();
         self.transaction.take();
         self.column_copy.get_mut().take();
         self.permit.take();
@@ -5190,6 +5246,8 @@ mod s3b_tests {
 
     #[test]
     fn sql_select_distinct_spills_ordered_and_unordered_when_memory_tight() {
+        let _legacy = crate::execute::route::with_legacy_mode();
+
         struct ForceDistinct;
         impl ForceDistinct {
             fn new(distinct_mem: usize, spill: usize) -> Self {

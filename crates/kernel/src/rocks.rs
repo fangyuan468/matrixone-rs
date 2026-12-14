@@ -1253,6 +1253,16 @@ pub(crate) struct ColumnAppendScope {
     pub(crate) identity: (u64, u64, u64),
 }
 
+fn pending_column_relation(key: &[u8]) -> io::Result<(u64, u64)> {
+    if key.len() < 16 {
+        return Err(io::Error::other("invalid pending column key"));
+    }
+    Ok((
+        u64::from_be_bytes(key[0..8].try_into().unwrap()),
+        u64::from_be_bytes(key[8..16].try_into().unwrap()),
+    ))
+}
+
 struct SqlColumnPending {
     writes: crate::column_buffer::PrivateWrites,
     owner: Arc<Inner>,
@@ -1486,8 +1496,100 @@ impl WriteTransaction {
         self.new_column_tables.borrow().get(&(tenant, table)) == Some(&PrivateTableState::Retired)
     }
 
+    pub(crate) fn discard_column_pending_if_only(&self, tenant: u64, table: u64) -> Result<()> {
+        self.discard_column_pending_for(&[(tenant, table)])
+    }
+
+    /// Drop unpublished column rows when every one of them belongs to a table
+    /// this statement is dropping. Pending rows of any other table stay put.
+    pub(crate) fn discard_column_pending_for(&self, tables: &[(u64, u64)]) -> Result<()> {
+        match self.pending_column_relations()? {
+            None => Ok(()),
+            Some(relations) if relations.iter().all(|item| tables.contains(item)) => {
+                *self.column_pending.borrow_mut() = None;
+                Ok(())
+            }
+            // Pending rows belong to tables this statement is not retiring.
+            Some(relations) if relations.iter().all(|item| !tables.contains(item)) => Ok(()),
+            Some(_) => Err(io::Error::other(
+                "cannot retire a committed table with pending column writes",
+            )),
+        }
+    }
+
+    fn pending_column_relations(&self) -> Result<Option<Vec<(u64, u64)>>> {
+        let (fragments, fragment_bytes, mut relations) = {
+            let pending = self.column_pending.borrow();
+            let Some(state) = pending.as_ref() else {
+                return Ok(None);
+            };
+            if state.writes.pending {
+                return Err(io::Error::other(
+                    "fragment commit outcome must be resolved before drop",
+                ));
+            }
+            let mut relations = Vec::new();
+            for row in &state.writes.buffer.rows {
+                relations.push(pending_column_relation(&row.mutation.sort_key)?);
+            }
+            (
+                state.writes.fragments.clone(),
+                state.writes.fragment_bytes,
+                relations,
+            )
+        };
+        for reference in &fragments {
+            for row in self.column_read_private(reference, fragment_bytes)? {
+                relations.push(pending_column_relation(&row.mutation.sort_key)?);
+            }
+        }
+        if relations.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(relations))
+        }
+    }
+
+    /// Drop this table's unpublished mutations so a replacement identity can
+    /// be retired and staged. Fragments that already contain the table stay
+    /// intact and the caller gets an error instead of a partial rewrite.
+    pub(crate) fn forget_column_pending_table(&self, tenant: u64, table: u64) -> Result<()> {
+        let empty = {
+            let mut slot = self.column_pending.borrow_mut();
+            let Some(pending) = slot.as_mut() else {
+                return Ok(());
+            };
+            let mut prefix = [0u8; 16];
+            prefix[..8].copy_from_slice(&tenant.to_be_bytes());
+            prefix[8..].copy_from_slice(&table.to_be_bytes());
+            for bounds in &pending.bounds {
+                let min = pending_column_relation(&bounds.min_key)?;
+                let max = pending_column_relation(&bounds.max_key)?;
+                let spans = bounds.min_key.as_ref() < prefix.as_slice()
+                    && bounds.max_key.as_ref() >= prefix.as_slice();
+                if min == (tenant, table) || max == (tenant, table) || spans {
+                    return Err(io::Error::other(
+                        "cannot reshape a table whose pending rows already spilled",
+                    ));
+                }
+            }
+            pending
+                .writes
+                .buffer
+                .retain_sort_keys(|key| !key.starts_with(&prefix));
+            pending.writes.buffer.len() == 0 && pending.writes.fragments.is_empty()
+        };
+        if empty {
+            *self.column_pending.borrow_mut() = None;
+        }
+        Ok(())
+    }
+
     pub(crate) fn retire_column_table(&self, tenant: u64, table: u64) -> Result<()> {
-        if self.has_column_pending() {
+        if self
+            .pending_column_relations()?
+            .is_some_and(|relations| relations.contains(&(tenant, table)))
+        {
             return Err(io::Error::other(
                 "cannot retire a committed table with pending column writes",
             ));
@@ -1799,6 +1901,14 @@ impl WriteTransaction {
             .is_some_and(|pending| {
                 pending.writes.buffer.len() != 0 || !pending.writes.fragments.is_empty()
             })
+    }
+
+    /// Bytes still sitting in the unflushed column buffer. Flushed fragments
+    /// are already inside the native transaction and show up in `logical_bytes`.
+    pub(crate) fn column_pending_bytes(&self) -> u64 {
+        self.column_pending.borrow().as_ref().map_or(0, |pending| {
+            pending.writes.buffer.fragment_encoded_len() as u64
+        })
     }
 
     /// Find one row without materializing the transaction's full write set.

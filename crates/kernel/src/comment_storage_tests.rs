@@ -33,11 +33,17 @@ fn comment_storage_fault_child() {
         .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
         .unwrap();
     let error = if transaction && stage.starts_with("transaction_") {
-        sql(&mut s, statement);
-        s.execute("COMMIT", &[], false).unwrap_err()
+        match s.execute(statement, &[], false) {
+            Err(error) => error,
+            Ok(_) => s.execute("COMMIT", &[], false).unwrap_err(),
+        }
     } else {
         s.execute(statement, &[], false).unwrap_err()
     };
+    if transaction && error.code == 1235 {
+        println!("column-ddl-rejected");
+        return;
+    }
     assert!(
         error.message.contains("injected ownership failure"),
         "{error:?}"
@@ -50,6 +56,7 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
         "../../target/comment-storage-faults-{}",
         std::process::id()
     ));
+    let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     for op in ["create", "table", "prefix", "add"] {
         for transaction in [false, true] {
@@ -142,11 +149,14 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                             break;
                         }
                         if let Some(status) = child.try_wait().unwrap() {
-                            assert!(
-                                mode == "fail" && status.success(),
-                                "{op} {stage}: {}",
-                                fs::read_to_string(&log).unwrap()
-                            );
+                            let output = fs::read_to_string(&log).unwrap();
+                            if status.success()
+                                && mode == "crash"
+                                && output.contains("column-ddl-rejected")
+                            {
+                                break;
+                            }
+                            assert!(mode == "fail" && status.success(), "{op} {stage}: {output}");
                             break;
                         }
                         if Instant::now() >= deadline {
@@ -156,7 +166,10 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                         }
                         thread::sleep(Duration::from_millis(10));
                     }
-                    let committed = stage.ends_with("after_commit");
+                    let rejected = fs::read_to_string(&log)
+                        .unwrap()
+                        .contains("column-ddl-rejected");
+                    let committed = !rejected && stage.ends_with("after_commit");
                     let engine = Engine::open(&path).unwrap();
                     let mut s = engine.session();
                     if matches!(op, "create" | "table" | "prefix") && !committed {
@@ -247,4 +260,5 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
             }
         }
     }
+    let _ = fs::remove_dir_all(&root);
 }

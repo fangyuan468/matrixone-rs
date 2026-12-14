@@ -497,7 +497,11 @@ pub(crate) fn require_legacy_layout(marker: Option<&[u8]>) -> crate::types::Resu
         Some([1]) => Err(crate::types::Error::unsupported(
             "SQL access to authoritative column tables is not implemented",
         )),
-        Some(_) => Err(crate::types::storage(
+        // One damaged table must not stop the engine. Callers keep serving
+        // every other relation.
+        Some(_) => Err(crate::types::Error::new(
+            1105,
+            "HY000",
             "unknown or damaged table layout marker",
         )),
     }
@@ -1701,6 +1705,175 @@ pub(crate) fn detach(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<(
     publish(tx, tenant, table, head.generation, &schema, &[])
 }
 
+/// Rows published into this transaction but not yet committed. The read
+/// snapshot cannot see those catalog puts; object files are already on disk.
+pub(crate) fn for_each_unpublished_sql_row(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    schema: &crate::types::Schema,
+    point: Option<&[crate::types::Cell]>,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut visit: impl FnMut(u64, crate::types::Row) -> crate::types::Result<bool>,
+) -> crate::types::Result<()> {
+    use super::column_format::{self as format, ROW_ID_COLUMN};
+    use crate::types::{Cell, check_cancel, storage};
+
+    let Some(head_bytes) = tx.column_get(head_key(tenant, table)).map_err(storage)? else {
+        return Ok(());
+    };
+    let head: Head = decode(&head_bytes).map_err(storage)?;
+    if head.block_count == 0 {
+        return Ok(());
+    }
+    let catalog: SchemaVersion =
+        load_tx(tx, &schema_key(tenant, table, head.schema_version)).map_err(storage)?;
+    if catalog.columns.len() != schema.fields.len()
+        || catalog
+            .columns
+            .iter()
+            .zip(&schema.fields)
+            .any(|(column, field)| {
+                column.field.name != field.name || column.field.kind != field.kind
+            })
+    {
+        return Err(storage("column scan schema mismatch"));
+    }
+    let point_key = match point {
+        Some(values) if !schema.primary.is_empty() => {
+            let kinds = schema
+                .primary
+                .iter()
+                .map(|&index| schema.fields[index].kind.clone())
+                .collect::<Vec<_>>();
+            Some(format::sort_key(&kinds, values)?)
+        }
+        _ => None,
+    };
+    let mut prefix = table_prefix(KeyKind::Block, tenant, table);
+    prefix.extend_from_slice(&head.generation.to_be_bytes());
+    let mut records = Vec::new();
+    tx.column_visit_own(&prefix, |key, value| {
+        if records.len() as u64 >= head.block_count {
+            return Err(invalid("unpublished block directory is incomplete"));
+        }
+        let id = key
+            .strip_prefix(prefix.as_slice())
+            .and_then(|suffix| suffix.try_into().ok())
+            .map(u64::from_be_bytes)
+            .ok_or_else(|| invalid("invalid block directory key"))?;
+        records.push((id, value.to_vec()));
+        Ok(true)
+    })
+    .map_err(storage)?;
+    if records.len() as u64 != head.block_count {
+        return Err(storage("unpublished block directory is incomplete"));
+    }
+    for (id, bytes) in records {
+        check_cancel(cancel)?;
+        let block = decode_block(&bytes).map_err(storage)?;
+        if block.block_id != id || block.schema_version != catalog.version {
+            return Err(storage("unpublished block identity mismatch"));
+        }
+        let mut columns = Vec::with_capacity(schema.fields.len());
+        for column in &catalog.columns {
+            let reference = block
+                .columns
+                .iter()
+                .find(|reference| reference.column_id == column.id)
+                .ok_or_else(|| storage("missing unpublished column"))?;
+            let payload = read_column_from_writer(tx, tenant, table, block.block_id, reference)
+                .map_err(storage)?;
+            let cells = format::decode_column_bounded(
+                &column.field.kind,
+                block.schema_version,
+                &payload,
+                crate::types::MAX_SCAN,
+            )?;
+            if cells.len() != block.rows as usize {
+                return Err(storage("unpublished column row count mismatch"));
+            }
+            columns.push(cells);
+        }
+        let row_ids = block
+            .columns
+            .iter()
+            .find(|reference| reference.column_id == ROW_ID_COLUMN)
+            .map(|reference| {
+                read_column_from_writer(tx, tenant, table, block.block_id, reference)
+                    .map_err(storage)
+                    .and_then(|payload| {
+                        format::decode_column_bounded(
+                            &crate::types::Kind::Uint64,
+                            block.schema_version,
+                            &payload,
+                            crate::types::MAX_SCAN,
+                        )
+                    })
+            })
+            .transpose()?;
+        if row_ids
+            .as_ref()
+            .is_some_and(|ids| ids.len() != block.rows as usize)
+        {
+            return Err(storage("unpublished row identity count mismatch"));
+        }
+        for offset in 0..block.rows as usize {
+            check_cancel(cancel)?;
+            let mut row = Vec::with_capacity(schema.fields.len());
+            for cells in &columns {
+                row.push(cells[offset].clone());
+            }
+            if let Some(want) = &point_key {
+                let kinds = schema
+                    .primary
+                    .iter()
+                    .map(|&index| schema.fields[index].kind.clone())
+                    .collect::<Vec<_>>();
+                let values = schema
+                    .primary
+                    .iter()
+                    .map(|&index| row[index].clone())
+                    .collect::<Vec<_>>();
+                if format::sort_key(&kinds, &values)?.as_slice() != want.as_slice() {
+                    continue;
+                }
+            }
+            let row_id = match row_ids.as_ref().map(|ids| &ids[offset]) {
+                Some(Cell::UInt(id)) => *id,
+                Some(_) => return Err(storage("unpublished row identity is not an integer")),
+                None if block.rows == 1 => block
+                    .min_row_id
+                    .ok_or_else(|| storage("missing unpublished row identity"))?,
+                None => return Err(storage("missing unpublished row identity")),
+            };
+            if !visit(row_id, row)? {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_column_from_writer(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    reference: &ColumnRef,
+) -> Result<Vec<u8>> {
+    let bytes = tx
+        .column_get(column_key(tenant, table, block, reference.column_id))?
+        .ok_or_else(|| invalid("missing published column location"))?;
+    let marker = tx.column_get(object_block_key(tenant, table, block))?;
+    match resolve_location(marker.as_deref(), &bytes, block, reference)? {
+        None => check_inline_payload(bytes, reference),
+        Some(location) => {
+            read_object_column(tx.column_read_snapshot(), &location, reference, usize::MAX)
+        }
+    }
+}
+
 /// Resolve the table root and schema. Block metadata and column data are read on demand.
 pub(crate) fn catalog_snapshot(
     view: &ReadTransaction,
@@ -2167,11 +2340,13 @@ pub(crate) fn validate_private_new_table(
     let schema: SchemaVersion = load_tx(tx, &schema_key(tenant, table, head.schema_version))?;
     schema.validate()?;
     let expected = SchemaVersion::new(1, sql_schema.fields.clone(), sql_schema.indexes.clone())?;
+    // A same-transaction restore publishes blocks into this private table.
+    // The committed snapshot above is still empty; only an unpublished head
+    // may advance the generation.
     if head.schema_version != 1
-        || head.generation != 0
-        || head.block_count != 0
-        || head.block_indexed_count != 0
         || encode(&schema)? != encode(&expected)?
+        || head.block_indexed_count > head.block_count
+        || (head.generation == 0 && (head.block_count != 0 || head.block_indexed_count != 0))
     {
         return Err(invalid("private column table catalog mismatch"));
     }

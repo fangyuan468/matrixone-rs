@@ -105,16 +105,26 @@ pub(super) fn execute(
         Command::RestoreDatabase {
             account, database, ..
         } => {
+            if source_view.virtual_system_database(database)? {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    format!("internal error: can't restore db: {database}"),
+                ));
+            }
             let current = (access.account_name)(source_view, context.tenant)?;
-            if !account.is_empty() && *account != current {
-                return Err(Error::unsupported(
-                    "V2 database restore from another account",
+            if (!account.is_empty() && *account != current)
+                || (saved.header.scope != v2::Scope::Cluster
+                    && saved.header.owner != context.tenant)
+            {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: can't restore database from other account's snapshot",
                 ));
             }
             if saved.header.scope == v2::Scope::Table
                 || (saved.header.scope == v2::Scope::Cluster && context.tenant != 0)
-                || (saved.header.scope != v2::Scope::Cluster
-                    && saved.header.owner != context.tenant)
             {
                 return Err(Error::unsupported(
                     "V2 snapshot cannot restore this database",
@@ -146,6 +156,24 @@ pub(super) fn execute(
                 return Err(Error::unsupported(
                     "V2 account restore requires an accessible account or cluster snapshot",
                 ));
+            }
+            if saved.header.scope == v2::Scope::Account {
+                let snapshot_account = saved
+                    .accounts
+                    .iter()
+                    .find(|a| a.tenant == saved.header.owner)
+                    .map(|a| a.name.as_str())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("sys");
+                if snapshot_account != account.as_str() {
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        format!(
+                            "internal error: accountName({account}) does not match snapshot.accountName({snapshot_account})"
+                        ),
+                    ));
+                }
             }
             let source = saved
                 .accounts
@@ -185,7 +213,7 @@ pub(super) fn execute(
                 .collect::<BTreeSet<_>>();
             for id in source_tenants(tx, Scope::Cluster, 0)? {
                 check_cancel(cancel)?;
-                let name = (access.account_name)(source_view, id)?;
+                let name = v2::labeled_account(source_view, tx, id, access.account_name)?;
                 if historical.contains(name.as_str()) {
                     continue;
                 }
@@ -213,7 +241,15 @@ pub(super) fn execute(
     for source in accounts {
         check_cancel(cancel)?;
         let live = (access.account_tenant)(source_view, &source.name)?;
-        if live == Some(source.tenant) {
+        let namespace = live.is_none()
+            && source.name == format!("namespace-{}", source.tenant)
+            && tx
+                .open_table(crate::storage::TENANTS)
+                .map_err(storage)?
+                .get(source.tenant)
+                .map_err(storage)?
+                .is_some();
+        if live == Some(source.tenant) || namespace {
             targets.push((source.tenant, source.tenant, None, None));
             continue;
         }
@@ -568,7 +604,7 @@ pub(super) fn execute(
             let qualified = format!("{}.{}", member.database, member.table);
             let schema = crate::schema::create_like_schema(member.schema.clone(), &qualified)?;
             if tx.column_candidate() {
-                crate::write::validate_column_schema(&schema, false)?;
+                crate::write::validate_column_schema(&schema)?;
                 crate::storage::column_catalog::SchemaVersion::new(
                     1,
                     member.schema.fields.clone(),

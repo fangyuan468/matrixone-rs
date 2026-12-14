@@ -1029,18 +1029,22 @@ fn rocks_indexed_scoring_does_not_decode_unmatched_base_rows() {
             .unwrap()
         };
         let db = open();
-        let key = db
+        let keys = db
             .iterator(IteratorMode::Start)
-            .find_map(|entry| {
+            .filter_map(|entry| {
                 let (key, value) = entry.unwrap();
-                if !key.starts_with(b"\x01rows_v1\0") {
-                    return None;
-                }
-                let row: Vec<Cell> = serde_json::from_slice(&value).ok()?;
-                (row.first() == Some(&Cell::Int(2))).then_some(key)
+                (key.starts_with(b"\x05column/")
+                    && value.windows(4).any(|window| window == b"blue"))
+                .then(|| key.to_vec())
             })
-            .unwrap();
-        db.put(key, b"invalid row").unwrap();
+            .collect::<Vec<_>>();
+        assert!(
+            !keys.is_empty(),
+            "column payload for the unmatched blue row was not found"
+        );
+        for key in &keys {
+            db.put(key, b"invalid row").unwrap();
+        }
         drop(db);
         fixture.engine = Some(Engine::open(&fixture.path).unwrap());
         let mut s = fixture.session();

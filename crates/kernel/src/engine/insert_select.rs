@@ -105,7 +105,7 @@ pub(super) fn materialize(
         };
         let stream_text = !prepare
             && matches!(load.source, crate::load::LoadSource::Text(_))
-            && (session.transaction.is_none() || transactional_generation)
+            && (session.transaction.is_none() || transactional_generation || column_target)
             && view.temporary(&target)?.is_none()
             && target_schema.foreign_keys.is_empty()
             && crate::foreign_keys::dependents(view, &target)?.is_empty();

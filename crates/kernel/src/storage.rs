@@ -66,6 +66,38 @@ fn check_column_hot_row(row: &[Cell], projection: &[bool]) -> Result<usize> {
     Ok(cost)
 }
 
+/// Lower bound of live unsealed row heads. Callers use it only when no sealed
+/// block exists, so a sealed row is not counted twice.
+fn live_hot_row_hint(
+    snapshot: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    cancel: &AtomicBool,
+) -> Result<u64> {
+    const CAP: u64 = 16_384;
+    let mut prefix = column_format::table_prefix(column_format::KeyKind::Table, tenant, table);
+    prefix.push(column_format::TABLE_ROW_HEAD);
+    let mut rows = 0u64;
+    snapshot.column_visit_from_with_io(&prefix, &prefix, None, |key, value| {
+        check_cancel(cancel)?;
+        if key.len() == prefix.len() + 8 && !hot_head_deleted(value) {
+            rows = rows.saturating_add(1);
+        }
+        Ok(rows < CAP)
+    })?;
+    Ok(rows)
+}
+
+fn hot_head_deleted(bytes: &[u8]) -> bool {
+    if bytes.len() < 10 || &bytes[..6] != b"MLAY\x02\x00" {
+        return true;
+    }
+    serde_json::from_slice::<serde_json::Value>(&bytes[10..])
+        .ok()
+        .and_then(|value| value.get("deleted").and_then(|deleted| deleted.as_bool()))
+        .unwrap_or(true)
+}
+
 pub(crate) enum ColumnProbeDelivery {
     Batch(crate::batch::DataBatch),
     Wide(Row),
@@ -931,7 +963,7 @@ impl ColumnPending<'_> {
         let Self::Sql(writes) = self else {
             return Ok(());
         };
-        let (_, columns, _, _charge) = writes.snapshot_state().map_err(storage)?;
+        let columns = writes.column_entries();
         for (key, delta) in columns {
             if key.tenant != tenant || key.table != table {
                 continue;
@@ -1108,13 +1140,11 @@ impl View<'_> {
     }
 
     fn column_allowed(&self) -> bool {
+        // Every engine opens the column layout. SQL sees those tables without a
+        // per-call opt-in; damaged markers still fail closed.
         match self {
-            Self::Read(tx, _, _) => {
-                tx.column_candidate() && tx.column_access.load(Ordering::Acquire)
-            }
-            Self::Write(tx, _, _) => {
-                tx.column_candidate() && tx.column_access.load(Ordering::Acquire)
-            }
+            Self::Read(tx, _, _) => tx.column_candidate(),
+            Self::Write(tx, _, _) => tx.column_candidate(),
         }
     }
 
@@ -1475,6 +1505,8 @@ impl View<'_> {
                     visit(Some(id), std::mem::take(row))
                 });
             }
+            let mut stopped = false;
+            let mut point_hit = false;
             if let Some(ColumnPending::Native(tx)) = &pending {
                 if let Some(values) = point {
                     let kinds = schema
@@ -1491,21 +1523,43 @@ impl View<'_> {
                             return Err(storage("private new table has committed row identity"));
                         }
                         if let Some(value) = row.row {
-                            visit(Some(row.row_id), value)?;
+                            point_hit = true;
+                            stopped = !visit(Some(row.row_id), value)?;
                         }
                     }
                 } else {
                     tx.scan_private_column_rows(cancel, |t, relation, row| {
-                        if t != tenant || relation != table {
-                            return Ok(true);
+                        if stopped || t != tenant || relation != table {
+                            return Ok(!stopped);
                         }
                         if row.expected.is_some() {
                             return Err(storage("private new table has committed row identity"));
                         }
-                        row.row
-                            .map_or(Ok(true), |value| visit(Some(row.row_id), value))
+                        row.row.map_or(Ok(true), |value| {
+                            let keep = visit(Some(row.row_id), value)?;
+                            stopped = !keep;
+                            Ok(keep)
+                        })
                     })?;
                 }
+            }
+            if !stopped && !point_hit {
+                let Self::Write(tx, _, _) = self else {
+                    return Ok(());
+                };
+                column_catalog::for_each_unpublished_sql_row(
+                    tx,
+                    tenant,
+                    table,
+                    schema,
+                    point,
+                    cancel,
+                    |id, row| {
+                        let keep = visit(Some(id), row)?;
+                        stopped = !keep;
+                        Ok(keep)
+                    },
+                )?;
             }
             return Ok(());
         }
@@ -1833,6 +1887,11 @@ impl View<'_> {
             .is_some()
         {
             self.database_exists(name.split('.').next().unwrap())?;
+            // The session store is column-only. Opt in for this read snapshot so
+            // schema and row access share the caller's temporary transaction.
+            if tx.column_candidate() {
+                tx.column_access.store(true, Ordering::Release);
+            }
             Ok(Some(View::Read(tx, tenant, None)))
         } else {
             Ok(None)
@@ -2226,8 +2285,25 @@ impl View<'_> {
         name: &str,
         cancel: &AtomicBool,
     ) -> Result<Option<u64>> {
-        if !matches!(self, Self::Read(..)) {
+        let Self::Read(snapshot, _, _) = self else {
             return Ok(None);
+        };
+        let Some((tenant, schema)) = self.column_table(name)? else {
+            return Ok(None);
+        };
+        let table = schema
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        let catalog = column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
+        // An incomplete directory is not a count. A sealed table keeps its
+        // block hint; an all-hot table uses live heads instead of the 1024 guess.
+        const MAX_HINT_BLOCKS: u64 = 4096;
+        if catalog.block_count > MAX_HINT_BLOCKS {
+            return Ok(None);
+        }
+        if catalog.block_count == 0 {
+            let hot = live_hot_row_hint(snapshot, tenant, table, cancel)?;
+            return Ok((hot > 0).then_some(hot));
         }
         self.cold_rows_hint(name, cancel)
     }
@@ -4326,6 +4402,505 @@ pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str, lane: RowIdLane) -
         }
         None => Ok(first),
     }
+}
+
+fn history_tenant(table: &str) -> Result<u64> {
+    if let Some(rest) = table.strip_prefix('\u{1}') {
+        let (id, _) = rest
+            .split_once('/')
+            .ok_or_else(|| storage("invalid history table"))?;
+        u64::from_str_radix(id, 16).map_err(storage)
+    } else {
+        Ok(0)
+    }
+}
+
+fn history_key_bits(table: &str, row_key: &str) -> Result<u64> {
+    let encoded = row_key
+        .strip_prefix(&format!("{table}/"))
+        .ok_or_else(|| storage("invalid history row key"))?;
+    if encoded.len() != 16 || !encoded.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(storage("unsupported history row key"));
+    }
+    Ok(u64::from_str_radix(encoded, 16).map_err(storage)? ^ (1 << 63))
+}
+
+fn history_sort_key(schema: &Schema, row_id: u64, row: &[Cell]) -> Result<Vec<u8>> {
+    if schema.primary.is_empty() {
+        return column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id));
+    }
+    let kinds = schema
+        .primary
+        .iter()
+        .map(|&index| schema.fields[index].kind.clone())
+        .collect::<Vec<_>>();
+    let values = schema
+        .primary
+        .iter()
+        .map(|&index| {
+            row.get(index)
+                .cloned()
+                .ok_or_else(|| storage("invalid history primary"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    column_format::sort_key(&kinds, &values)
+}
+
+fn history_logical_key(table: &str, schema: &Schema, row_id: u64, row: &[Cell]) -> Result<String> {
+    if schema.primary.is_empty() {
+        Ok(row_key(table, row_id as i64))
+    } else {
+        primary_row_key(table, schema, row)
+    }
+}
+
+pub(crate) fn is_column_history_table(tx: &WriteTransaction, table: &str, id: u64) -> Result<bool> {
+    if !tx.column_candidate() {
+        return Ok(false);
+    }
+    let marker = tx
+        .column_get(column_catalog::layout_key(history_tenant(table)?, id))
+        .map_err(storage)?;
+    Ok(marker.as_deref() == Some(&[1]))
+}
+
+/// Current column row for a history key, using the caller's schema. The SQL
+/// catalog may already be gone after DROP.
+pub(crate) fn column_visible_history_row(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    row_key: &str,
+) -> Result<Option<Vec<u8>>> {
+    if !tx.column_candidate() {
+        return Ok(None);
+    }
+    let Some(id) = schema.id else {
+        return Ok(None);
+    };
+    let tenant = history_tenant(table)?;
+    let marker = tx
+        .column_get(column_catalog::layout_key(tenant, id))
+        .map_err(storage)?;
+    if marker.as_deref() != Some(&[1]) {
+        return Ok(None);
+    }
+    let index = column_primary_index(schema)?;
+    let sort_key = if schema.primary.is_empty() {
+        column_format::sort_key_field(
+            &Kind::Uint64,
+            &Cell::UInt(history_key_bits(table, row_key)?),
+        )?
+    } else {
+        let kind = schema
+            .single_primary()
+            .and_then(|column| schema.fields.get(column))
+            .map(|field| field.kind.clone())
+            .ok_or_else(|| storage("invalid history primary"))?;
+        let bits = history_key_bits(table, row_key)?;
+        let cell = if kind == Kind::Uint64 {
+            Cell::UInt(bits ^ (1 << 63))
+        } else if kind.is_integer() {
+            Cell::Int(bits as i64)
+        } else {
+            return Err(storage("unsupported history primary"));
+        };
+        column_format::sort_key_field(&kind, &cell)?
+    };
+    let view =
+        column_mvcc::ReadView::borrow_snapshot(tx.column_read_snapshot()).map_err(storage)?;
+    let Some((row_id, seq)) =
+        column_layout::lookup(&view, tenant, id, index, &sort_key, 100_000, MAX_SCAN)
+            .map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    let Some(row) =
+        column_layout::read_version_projected(&view, tenant, id, row_id, seq, MAX_SCAN, None)
+            .map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::to_vec(&row).map_err(storage)?))
+}
+
+/// Current column row encoded as the PITR JSON value when it is not in `rows_v1`.
+pub(crate) fn column_history_value(
+    tx: &ReadTransaction,
+    table: &str,
+    row_key: &str,
+) -> Result<Option<Vec<u8>>> {
+    // Layout marker `[1]` is the durable column identity. A raw reopen does
+    // not set the process-local column_candidate flag, and PITR still has to
+    // read the current column row when `rows_v1` has no image.
+    let Some(bytes) = tx
+        .open_table(CATALOG)
+        .map_err(storage)?
+        .get(table)
+        .map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    let schema: Schema = serde_json::from_slice(bytes.value()).map_err(storage)?;
+    let Some(id) = schema.id else {
+        return Ok(None);
+    };
+    let tenant = history_tenant(table)?;
+    let marker = tx
+        .column_get(column_catalog::layout_key(tenant, id))
+        .map_err(storage)?;
+    if marker.as_deref() != Some(&[1]) {
+        return Ok(None);
+    }
+    let index = column_primary_index(&schema)?;
+    let sort_key = if schema.primary.is_empty() {
+        column_format::sort_key_field(
+            &Kind::Uint64,
+            &Cell::UInt(history_key_bits(table, row_key)?),
+        )?
+    } else {
+        let kind = schema
+            .single_primary()
+            .and_then(|column| schema.fields.get(column))
+            .map(|field| field.kind.clone())
+            .ok_or_else(|| storage("invalid history primary"))?;
+        let bits = history_key_bits(table, row_key)?;
+        let cell = if kind == Kind::Uint64 {
+            // `row_key` stores `primary_id`, which xors a uint64 with the sign bit.
+            Cell::UInt(bits ^ (1 << 63))
+        } else if kind.is_integer() {
+            Cell::Int(bits as i64)
+        } else {
+            return Err(storage("unsupported history primary"));
+        };
+        column_format::sort_key_field(&kind, &cell)?
+    };
+    let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
+    let Some((row_id, seq)) =
+        column_layout::lookup(&view, tenant, id, index, &sort_key, 100_000, MAX_SCAN)
+            .map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    let Some(row) =
+        column_layout::read_version_projected(&view, tenant, id, row_id, seq, MAX_SCAN, None)
+            .map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::to_vec(&row).map_err(storage)?))
+}
+
+/// Walk committed hot rows and sealed coverage. Private overlays are excluded,
+/// matching the PITR snapshot that supplies historical preimages.
+fn for_each_visible_column_row(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    mut visit: impl FnMut(u64, u64, Row) -> Result<()>,
+) -> Result<()> {
+    let table_id = schema
+        .id
+        .ok_or_else(|| storage("missing history table identity"))?;
+    let tenant = history_tenant(table)?;
+    let view =
+        column_mvcc::ReadView::borrow_snapshot(tx.column_read_snapshot()).map_err(storage)?;
+    let cancel = AtomicBool::new(false);
+    for_each_column_hot(&view, tenant, table_id, &cancel, |row_id, seq, row| {
+        visit(row_id, seq, row)?;
+        Ok(true)
+    })?;
+    let inputs = column_layout::scan_coverage(&view, tenant, table_id, 100_000, MAX_SCAN)
+        .map_err(storage)?;
+    if inputs.coverage.is_empty() {
+        return Ok(());
+    }
+    let projection = vec![true; schema.fields.len()];
+    let predicate_columns = vec![false; schema.fields.len()];
+    let mut sealed = Vec::new();
+    column_engine_read::scan_rows(
+        &view,
+        tenant,
+        table_id,
+        column_engine_read::ScanRowsRequest {
+            scan: column_engine_read::ScanRequest {
+                schema,
+                projection: &projection,
+                predicate_columns: &predicate_columns,
+                inputs: &inputs,
+                budget: MAX_SCAN,
+                cancel: &cancel,
+            },
+            private: &[],
+            target: None,
+        },
+        |_| Ok(true),
+        |_| Ok(true),
+        |_, identities| {
+            for identity in identities {
+                let Some(seq) = identity.begin_seq else {
+                    return Err(storage("uncommitted column history row"));
+                };
+                sealed.push((identity.row_id, seq));
+            }
+            Ok(true)
+        },
+    )?;
+    for (row_id, seq) in sealed {
+        let Some(row) = column_layout::read_version_projected(
+            &view, tenant, table_id, row_id, seq, MAX_SCAN, None,
+        )
+        .map_err(storage)?
+        else {
+            return Err(storage("missing sealed history row"));
+        };
+        visit(row_id, seq, row)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_column_history_keys(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    keys: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    // A changed row is already in the version log and still visible in the
+    // current column scan. That overlap is one identity. Only a key repeated
+    // inside this scan is corrupt.
+    let mut live = std::collections::BTreeSet::new();
+    for_each_visible_column_row(tx, table, schema, |row_id, _, row| {
+        let key = history_logical_key(table, schema, row_id, &row)?;
+        if !live.insert(key.clone()) {
+            return Err(storage("duplicate column history identity"));
+        }
+        keys.insert(key);
+        if keys.len() > MAX_SCAN / 64 {
+            return Err(storage("PITR restore exceeds row budget"));
+        }
+        Ok(())
+    })
+}
+
+struct RestoredColumnWrite<'a> {
+    tenant: u64,
+    table_id: u64,
+    index: u64,
+    row_id: u64,
+    expected: Option<u64>,
+    sort_key: Vec<u8>,
+    row: Option<Row>,
+    logical_key: &'a str,
+    old: Option<&'a [u8]>,
+}
+
+fn stage_restored_column_row(
+    tx: &WriteTransaction,
+    write: RestoredColumnWrite<'_>,
+    on_row: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    let RestoredColumnWrite {
+        tenant,
+        table_id,
+        index,
+        row_id,
+        expected,
+        sort_key,
+        row,
+        logical_key,
+        old,
+    } = write;
+    let new_bytes = match &row {
+        Some(row) => Some(serde_json::to_vec(row).map_err(storage)?),
+        None => None,
+    };
+    tx.history_write(
+        true,
+        b"\x01rows_v1\0",
+        logical_key.as_bytes(),
+        old,
+        new_bytes.as_deref(),
+    )
+    .map_err(storage)?;
+    tx.stage_column_row(
+        tenant,
+        table_id,
+        index,
+        crate::rocks::ColumnRowMutation {
+            row_id,
+            expected,
+            sort_key,
+            row,
+        },
+    )
+    .map_err(storage)?;
+    on_row()
+}
+
+/// Rewrite one history-protected column table to the restored logical rows.
+pub(crate) fn restore_column_history(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    desired: &[(String, Option<Vec<u8>>)],
+    // Callers own row-id allocation and the per-row fault point. Naming those
+    // modules here would cycle storage with object_ids and ownership.
+    reserve_rows: &mut dyn FnMut(u64) -> Result<std::ops::RangeInclusive<u64>>,
+    on_row: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    let table_id = schema
+        .id
+        .ok_or_else(|| storage("missing history table identity"))?;
+    let tenant = history_tenant(table)?;
+    let index = column_primary_index(schema)?;
+    let mut current: std::collections::BTreeMap<String, (u64, u64, Vec<u8>, Row)> =
+        std::collections::BTreeMap::new();
+    for_each_visible_column_row(tx, table, schema, |row_id, seq, row| {
+        let key = history_logical_key(table, schema, row_id, &row)?;
+        let sort_key = history_sort_key(schema, row_id, &row)?;
+        if current.insert(key, (row_id, seq, sort_key, row)).is_some() {
+            return Err(storage("duplicate column history identity"));
+        }
+        Ok(())
+    })?;
+    let mut wanted = std::collections::BTreeMap::<&str, Option<Row>>::new();
+    for (key, value) in desired {
+        let row = match value {
+            Some(bytes) => Some(serde_json::from_slice(bytes).map_err(storage)?),
+            None => None,
+        };
+        wanted.insert(key.as_str(), row);
+    }
+    // A hidden RowId is the history key. Restore it in place, including a
+    // deleted head, so a later restore still sees one identity. Primary-key
+    // tables allocate a fresh RowId because the key is the primary value.
+    let mut pending_inserts = Vec::new();
+    for (key, value) in desired {
+        if current.contains_key(key) {
+            continue;
+        }
+        let Some(bytes) = value else {
+            continue;
+        };
+        let row: Row = serde_json::from_slice(bytes).map_err(storage)?;
+        let reuse = if schema.primary.is_empty() {
+            let historical = column_hidden_row_id(table, key)?;
+            let expected =
+                column_layout::row_head_seq(tx, tenant, table_id, historical).map_err(storage)?;
+            Some((historical, expected))
+        } else {
+            None
+        };
+        pending_inserts.push((key.as_str(), row, reuse));
+    }
+    let inserts = pending_inserts
+        .iter()
+        .filter(|(_, _, reuse)| reuse.is_none())
+        .count() as u64;
+    let mut fresh = if inserts == 0 {
+        None
+    } else {
+        Some(reserve_rows(inserts)?)
+    }
+    .into_iter()
+    .flatten();
+    for (key, (row_id, seq, sort_key, row)) in &current {
+        match wanted.get(key.as_str()) {
+            Some(Some(restored)) if restored == row => {}
+            Some(Some(restored)) => {
+                let sort_key = history_sort_key(schema, *row_id, restored)?;
+                let old = serde_json::to_vec(row).map_err(storage)?;
+                stage_restored_column_row(
+                    tx,
+                    RestoredColumnWrite {
+                        tenant,
+                        table_id,
+                        index,
+                        row_id: *row_id,
+                        expected: Some(*seq),
+                        sort_key,
+                        row: Some(restored.clone()),
+                        logical_key: key,
+                        old: Some(&old),
+                    },
+                    on_row,
+                )?;
+            }
+            Some(None) | None => {
+                let old = serde_json::to_vec(row).map_err(storage)?;
+                stage_restored_column_row(
+                    tx,
+                    RestoredColumnWrite {
+                        tenant,
+                        table_id,
+                        index,
+                        row_id: *row_id,
+                        expected: Some(*seq),
+                        sort_key: sort_key.clone(),
+                        row: None,
+                        logical_key: key,
+                        old: Some(&old),
+                    },
+                    on_row,
+                )?;
+            }
+        }
+    }
+    for (key, row, reuse) in pending_inserts {
+        let (row_id, expected, sort_key) = if let Some((row_id, expected)) = reuse {
+            let sort_key = column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))?;
+            (row_id, expected, sort_key)
+        } else {
+            let row_id = fresh
+                .next()
+                .ok_or_else(|| storage("missing row identity"))?;
+            let sort_key = if schema.primary.is_empty() {
+                column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))?
+            } else {
+                history_sort_key(schema, row_id, &row)?
+            };
+            (row_id, None, sort_key)
+        };
+        stage_restored_column_row(
+            tx,
+            RestoredColumnWrite {
+                tenant,
+                table_id,
+                index,
+                row_id,
+                expected,
+                sort_key,
+                row: Some(row),
+                logical_key: key,
+                old: None,
+            },
+            on_row,
+        )?;
+    }
+    Ok(())
+}
+
+/// Record a delete preimage for every visible column row. Column DROP does not
+/// walk `rows_v1`, so without this the version log misses rows that were never
+/// updated after insert.
+pub(crate) fn archive_column_drop_history(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+) -> Result<()> {
+    for_each_visible_column_row(tx, table, schema, |row_id, _, row| {
+        let key = history_logical_key(table, schema, row_id, &row)?;
+        let old = serde_json::to_vec(&row).map_err(storage)?;
+        tx.history_write(
+            true,
+            b"\x01rows_v1\0",
+            key.as_bytes(),
+            Some(old.as_slice()),
+            None,
+        )
+        .map_err(storage)?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

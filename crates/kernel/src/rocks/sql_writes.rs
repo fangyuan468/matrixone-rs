@@ -361,6 +361,16 @@ impl SqlWrites {
         s.undo.push(Undo::NewBinding(tenant, name, undo));
         Ok(())
     }
+    /// Copy the live column map without reserving more workspace. A full
+    /// transaction still has to answer `SELECT` after the next write is refused.
+    pub(crate) fn column_entries(&self) -> Vec<(ColumnKey, ColumnDelta)> {
+        let state = self.state.lock().unwrap();
+        state
+            .columns
+            .iter()
+            .map(|(key, entry)| (key.clone(), entry.value.clone()))
+            .collect()
+    }
     pub(crate) fn checkpoint(&self) -> usize {
         self.state.lock().unwrap().undo.len()
     }
@@ -405,6 +415,7 @@ impl SqlWrites {
         let s = self.state.lock().unwrap();
         s.kv.is_empty() && s.columns.is_empty()
     }
+    #[cfg(test)]
     #[allow(clippy::type_complexity)]
     pub(crate) fn snapshot_state(
         &self,

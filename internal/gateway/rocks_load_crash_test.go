@@ -125,11 +125,14 @@ func TestRocksLoadServerCrashBeforeAndAfterPublish(t *testing.T) {
 		<-loading // Hold EOF until the server is killed.
 	}()
 	dbDir := filepath.Join(root, "db")
-	baseline := dirBytes(dbDir)
+	storeBytes := func() int64 {
+		return dirBytes(dbDir) + dirBytes(dbDir+".objects")
+	}
+	baseline := storeBytes()
 	deadline := time.Now().Add(20 * time.Second)
-	for dirBytes(dbDir) < baseline+(2<<20) {
+	for storeBytes() < baseline+(256<<10) {
 		if time.Now().After(deadline) {
-			t.Fatalf("database did not grow by a sealed segment before timeout (baseline=%d now=%d)", baseline, dirBytes(dbDir))
+			t.Fatalf("database did not grow before timeout (baseline=%d now=%d)", baseline, storeBytes())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

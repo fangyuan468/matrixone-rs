@@ -108,7 +108,8 @@ impl DecimalSum {
 
     /// An error terminates the aggregate; the caller must discard it.
     pub(super) fn push_value(&mut self, value: BatchValue<'_>) -> Result<()> {
-        if value.is_null() {
+        // Fast evaluation can wrap a SQL NULL as Cell::Null instead of BatchValue::Null.
+        if value.is_null() || matches!(value, BatchValue::Cell(Cell::Null)) {
             return Ok(());
         }
         if self.scratch_checked

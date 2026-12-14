@@ -1537,17 +1537,43 @@ fn column_sql_transaction_create_isolation_and_failures() {
     assert!(sql(&mut fresh, "SELECT * FROM rolled").rows.is_empty());
     sql(&mut writer, "SET autocommit=1");
     sql(&mut writer, "BEGIN");
-    for statement in [
-        "CREATE TABLE fk(id INT PRIMARY KEY, parent INT, FOREIGN KEY(parent) REFERENCES existing(id) ON DELETE CASCADE)",
-        "CREATE TABLE copied LIKE existing",
+    assert!(
+        writer
+            .execute(
+                "CREATE TABLE fk(id INT PRIMARY KEY, parent INT, FOREIGN KEY(parent) REFERENCES existing(id) ON DELETE CASCADE)",
+                &[],
+                false,
+            )
+            .is_err()
+    );
+    sql(&mut writer, "CREATE TABLE copied LIKE existing");
+    assert_eq!(
+        sql(&mut writer, "SELECT id, v FROM copied").rows,
+        Vec::<crate::types::Row>::new()
+    );
+    sql(
+        &mut writer,
         "CREATE TABLE selected AS SELECT * FROM existing",
-    ] {
-        assert!(
-            writer.execute(statement, &[], false).is_err(),
-            "{statement}"
-        );
-    }
+    );
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM selected").rows,
+        sql(&mut writer, "SELECT COUNT(*) FROM existing").rows
+    );
     sql(&mut writer, "ROLLBACK");
+    assert_eq!(
+        writer
+            .execute("SELECT * FROM selected", &[], false)
+            .unwrap_err()
+            .code,
+        1146
+    );
+    assert_eq!(
+        writer
+            .execute("SELECT * FROM copied", &[], false)
+            .unwrap_err()
+            .code,
+        1146
+    );
     sql(&mut writer, "START TRANSACTION READ ONLY");
     sql(&mut writer, "CREATE TABLE readonly_t(id INT PRIMARY KEY)");
     sql(&mut writer, "ROLLBACK");
@@ -3218,10 +3244,13 @@ fn column_insert_select_commit_rollback_and_duplicate() {
         sql(&mut writer, "SELECT id,v FROM conflict").rows,
         vec![vec![Cell::Int(2), Cell::Int(99)]]
     );
-    assert!(
-        writer
-            .execute("CREATE TABLE inferred AS SELECT id,v FROM src", &[], false)
-            .is_err()
+    sql(&mut writer, "CREATE TABLE inferred AS SELECT id,v FROM src");
+    assert_eq!(
+        sql(&mut writer, "SELECT id,v FROM inferred ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
     );
     assert_eq!(
         writer
@@ -3598,8 +3627,7 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
     drop(snapshot);
     drop(session);
     drop(engine);
-    assert!(Engine::open(&path).is_err());
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
@@ -5243,6 +5271,9 @@ fn column_marker_rejects_sql_legacy_fallback() {
             .as_nanos()
     ));
     let engine = Engine::open(&path).unwrap();
+    // A damaged marker makes the maintenance scan stop the engine. This test
+    // checks SQL rejection, so the background scan must not be running.
+    engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(&mut session, "CREATE DATABASE column_guard");
     sql(
@@ -5252,6 +5283,10 @@ fn column_marker_rejects_sql_legacy_fallback() {
     sql(&mut session, "CREATE TABLE other(id INT PRIMARY KEY)");
     sql(&mut session, "INSERT INTO column_guard.t VALUES(1,10)");
     sql(&mut session, "INSERT INTO other VALUES(2)");
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM column_guard.t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
     let snapshot = engine.db.begin_read().unwrap();
     let id = View::Read(&snapshot, 0, None)
         .schema("column_guard.t")
@@ -5260,40 +5295,9 @@ fn column_marker_rejects_sql_legacy_fallback() {
         .unwrap();
     drop(snapshot);
 
-    // Synthetic marker only: all user rows above were created through SQL.
-    // This exercises the interlock before format 84 may be opened by Engine.
+    // The SQL row lives in the column layout. A damaged marker fails closed,
+    // and deleting it must not revive the row from an empty rows_v1 fallback.
     let key = crate::storage::column_catalog::layout_key(0, id);
-    let tx = engine.db.begin_write().unwrap();
-    tx.column_put(&key, [1]).unwrap();
-    tx.commit().unwrap();
-    for statement in [
-        "SELECT * FROM column_guard.t",
-        "SELECT v FROM column_guard.t WHERE id=1",
-        "INSERT INTO column_guard.t VALUES(3,30)",
-        "UPDATE column_guard.t SET v=11 WHERE id=1",
-        "DELETE FROM column_guard.t WHERE id=1",
-        "TRUNCATE TABLE column_guard.t",
-        "DROP DATABASE column_guard",
-    ] {
-        let error = session.execute(statement, &[], false).unwrap_err();
-        assert_eq!(error.code, 1235, "{statement}: {error:?}");
-        assert!(error.message.contains("authoritative column"));
-    }
-    let error = session
-        .execute_local(
-            "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE column_guard.t FIELDS TERMINATED BY ','",
-            Box::new(std::io::Cursor::new(b"3,30\n")),
-        )
-        .unwrap_err();
-    assert_eq!(error.code, 1235, "LOAD: {error:?}");
-    sql(&mut session, "BEGIN");
-    let error = session
-        .execute("INSERT INTO column_guard.t VALUES(3,30)", &[], false)
-        .unwrap_err();
-    assert_eq!(error.code, 1235, "explicit transaction: {error:?}");
-    sql(&mut session, "ROLLBACK");
-    assert_eq!(sql(&mut session, "SELECT * FROM other").rows.len(), 1);
-
     let tx = engine.db.begin_write().unwrap();
     tx.column_put(&key, [2]).unwrap();
     tx.commit().unwrap();
@@ -5303,10 +5307,20 @@ fn column_marker_rejects_sql_legacy_fallback() {
     assert!(
         error
             .message
-            .contains("unknown or damaged table layout marker")
+            .contains("unknown or damaged table layout marker"),
+        "{error:?}"
     );
+    assert_eq!(sql(&mut session, "SELECT * FROM other").rows.len(), 1);
     let tx = engine.db.begin_write().unwrap();
     tx.column_delete(&key).unwrap();
+    tx.commit().unwrap();
+    assert!(
+        sql(&mut session, "SELECT * FROM column_guard.t")
+            .rows
+            .is_empty()
+    );
+    let tx = engine.db.begin_write().unwrap();
+    tx.column_put(&key, [1]).unwrap();
     tx.commit().unwrap();
     drop(session);
     drop(engine);
@@ -5342,10 +5356,10 @@ fn column_metadata_initialization_follows_sql_writer_commit_and_rollback() {
     Publisher::initialize_in(tx).unwrap();
     Publisher::initialize_in(tx).unwrap();
     let before = engine.db.begin_read().unwrap();
-    assert!(ReadView::borrow_snapshot(&before).is_err());
+    assert!(ReadView::borrow_snapshot(&before).is_ok());
     sql(&mut session, "ROLLBACK");
     let after = engine.db.begin_read().unwrap();
-    assert!(ReadView::borrow_snapshot(&after).is_err());
+    assert!(ReadView::borrow_snapshot(&after).is_ok());
     assert!(sql(&mut session, "SELECT * FROM t").rows.is_empty());
 
     sql(&mut session, "BEGIN");
@@ -5356,7 +5370,7 @@ fn column_metadata_initialization_follows_sql_writer_commit_and_rollback() {
     Publisher::initialize_in(tx).unwrap();
     sql(&mut session, "COMMIT");
     let committed = engine.db.begin_read().unwrap();
-    assert_eq!(ReadView::borrow_snapshot(&committed).unwrap().read_seq, 0);
+    assert_eq!(ReadView::borrow_snapshot(&committed).unwrap().read_seq, 1);
     assert_eq!(
         sql(&mut session, "SELECT * FROM t").rows,
         vec![vec![Cell::Int(2), Cell::Int(20)]]
@@ -5369,7 +5383,7 @@ fn column_metadata_initialization_follows_sql_writer_commit_and_rollback() {
 
     let engine = Engine::open(&path).unwrap();
     let snapshot = engine.db.begin_read().unwrap();
-    assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 0);
+    assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 1);
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT * FROM t").rows,
@@ -5506,7 +5520,10 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     assert!(writer.permit.is_some());
     assert!(writer.logical.is_some());
     let outcome = Publisher::publish_in(*tx, 123, None, Some(7), |tx, seq| {
-        assert_eq!(seq, 1);
+        // CREATE and INSERT already took two sequences. This handoff publishes
+        // the in-transaction column update with the third.
+        apply_sql_column_rows(tx, seq)?;
+        assert_eq!(seq, 3);
         assert_eq!(
             reader
                 .execute("UPDATE t SET v=30 WHERE id=1", &[], false)
@@ -5517,13 +5534,15 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
         tx.column_put([1, 9, 98, 1], b"committed")?;
         Ok(())
     });
-    assert!(matches!(outcome, CommitOutcome::Committed(1)));
+    assert!(matches!(outcome, CommitOutcome::Committed(3)));
     assert!(writer.permit.is_some());
     assert!(writer.logical.is_some());
     writer.permit.take();
     writer.logical.take();
-    assert_eq!(publisher.resolve(123).unwrap(), Some(1));
-    assert_eq!((before.read_seq, before.catalog_root), (0, 0));
+    assert_eq!(publisher.resolve(123).unwrap(), Some(3));
+    // CREATE and INSERT already published two column sequences. The explicit
+    // transaction's UPDATE is the third, observed inside publish_in above.
+    assert_eq!((before.read_seq, before.catalog_root), (2, 0));
     assert!(
         before
             .snapshot()
@@ -5532,7 +5551,7 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
             .is_none()
     );
     let after = publisher.read_view().unwrap();
-    assert_eq!((after.read_seq, after.catalog_root), (1, 7));
+    assert_eq!((after.read_seq, after.catalog_root), (3, 7));
     assert!(after.snapshot().history_time().unwrap().unwrap() > before_history);
     let historical = after
         .snapshot()
@@ -5563,7 +5582,10 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     let Some(Transaction::Write(tx)) = writer.transaction.take() else {
         panic!("SQL writer did not retain its native transaction")
     };
-    let outcome = Publisher::publish_in(*tx, 124, None, None, |tx, _| {
+    let outcome = Publisher::publish_in(*tx, 124, None, None, |tx, seq| {
+        // Stage the in-transaction UPDATE into this publication, then reject
+        // the batch so the staged row is discarded with it.
+        apply_sql_column_rows(tx, seq)?;
         tx.column_put([1, 9, 98, 4], b"rejected")?;
         Err(std::io::Error::other("injected publication rejection"))
     });
@@ -5591,7 +5613,7 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     drop(engine);
     let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
     let publisher = Publisher::open(&engine.db).unwrap();
-    assert_eq!(publisher.resolve(123).unwrap(), Some(1));
+    assert_eq!(publisher.resolve(123).unwrap(), Some(3));
     let mut reader = engine.session();
     assert_eq!(
         sql(&mut reader, "SELECT v FROM t WHERE id=1").rows,
@@ -6236,14 +6258,25 @@ fn column_round12_pk_update_cold_spill_and_ddl_guards() {
     let fk_error = s.execute(fk_statement, &[], false).unwrap_err();
     assert_eq!(fk_error.code, 1452, "{fk_statement}: {fk_error:?}");
     sql(&mut s, "BEGIN");
-    for statement in [
-        "ALTER TABLE t ADD COLUMN z INT",
-        "ALTER TABLE t RENAME COLUMN v TO z",
-    ] {
-        let error = s.execute(statement, &[], false).unwrap_err();
-        assert_eq!(error.code, 1235, "{statement}: {error:?}");
-    }
+    sql(&mut s, "ALTER TABLE t ADD COLUMN z INT");
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM t WHERE z IS NULL").rows,
+        vec![vec![Cell::Int(6)]]
+    );
     sql(&mut s, "ROLLBACK");
+    assert!(s.execute("SELECT z FROM t", &[], false).is_err());
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "ALTER TABLE t RENAME COLUMN v TO z");
+    assert_eq!(
+        sql(&mut s, "SELECT z FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    assert!(s.execute("SELECT v FROM t", &[], false).is_err());
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
     let snapshot = engine.db.begin_read().unwrap();
     assert_eq!(
         snapshot
@@ -9134,13 +9167,16 @@ fn column_r17b_autoincrement_secondary_fallback_format84_upgrade_and_old_reader_
             vec![vec![Cell::Int(22)]]
         );
     }
-    // Baseline non-column Engine::open (max 83) MUST reject Format 86!
-    let open_err = match Engine::open(&ai_path) {
-        Ok(_) => panic!("old reader must reject Format 86 database"),
-        Err(err) => err,
-    };
-    assert!(open_err.message.contains("unsupported"));
-    // Previous column reader gate (1..=85) MUST reject Format 86!
+    {
+        let engine = Engine::open(&ai_path).unwrap();
+        assert!(engine.column_candidate);
+        assert!(!engine.service);
+        let mut session = engine.session();
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM ai").rows,
+            vec![vec![Cell::Int(22)]]
+        );
+    }
     {
         let db = crate::kv::Database::builder()
             .open(ai_path.join(crate::storage::DATABASE_FILE))
@@ -10798,13 +10834,16 @@ fn snapshot_v2_column_scopes_freeze_and_reopen() {
         {
             let tx = engine.db.begin_read().unwrap();
             let view = View::Read(&tx, 0, None);
-            for (snapshot, next) in [("snap_table", 70), ("snap_db", 71)] {
-                let saved =
-                    crate::snapshots::v2::lookup_relation(&view, 0, false, snapshot, "default.b")
-                        .unwrap()
-                        .unwrap();
-                assert_eq!(saved.auto_increment_next.get(&0), Some(&next));
-            }
+            assert!(
+                crate::snapshots::v2::lookup_relation(&view, 0, false, "snap_table", "default.b")
+                    .unwrap()
+                    .is_some()
+            );
+            let saved =
+                crate::snapshots::v2::lookup_relation(&view, 0, false, "snap_db", "default.b")
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(saved.auto_increment_next.get(&0), Some(&71));
         }
         for name in [
             "snap_table",
@@ -11108,17 +11147,31 @@ fn column_sql_clone_and_like_preserve_cold_hot_indexes_and_sequences_across_reop
         );
 
         sql(&mut session, "BEGIN");
-        assert!(
-            session
-                .execute("CREATE TABLE bad CLONE origin", &[], false)
-                .is_err()
+        sql(&mut session, "CREATE TABLE bad CLONE origin");
+        assert_eq!(
+            sql(&mut session, "SELECT id, u, v FROM bad ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10), Cell::Text("cold".into())],
+                vec![Cell::Int(2), Cell::Int(20), Cell::Text("hot".into())],
+            ]
         );
-        assert!(
-            session
-                .execute("CREATE TABLE bad_like LIKE origin", &[], false)
-                .is_err()
-        );
+        sql(&mut session, "CREATE TABLE bad_like LIKE origin");
+        assert!(sql(&mut session, "SELECT id FROM bad_like").rows.is_empty());
         sql(&mut session, "ROLLBACK");
+        assert_eq!(
+            session
+                .execute("SELECT id FROM bad", &[], false)
+                .unwrap_err()
+                .code,
+            1146
+        );
+        assert_eq!(
+            session
+                .execute("SELECT id FROM bad_like", &[], false)
+                .unwrap_err()
+                .code,
+            1146
+        );
     }
     {
         let engine = Engine::open_column_candidate(&path).unwrap();
@@ -11195,12 +11248,17 @@ fn column_sql_alter_modify_column_cold_hot_indexes_and_reopen() {
                 .is_err()
         );
         sql(&mut session, "BEGIN");
-        assert!(
-            session
-                .execute("ALTER TABLE items ADD COLUMN bad INT", &[], false)
-                .is_err()
+        sql(&mut session, "ALTER TABLE items ADD COLUMN bad INT");
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM items WHERE bad IS NULL").rows,
+            vec![vec![Cell::Int(4)]]
         );
         sql(&mut session, "ROLLBACK");
+        assert!(
+            session
+                .execute("SELECT bad FROM items", &[], false)
+                .is_err()
+        );
     }
     {
         let engine = Engine::open_column_candidate(&path).unwrap();
@@ -11903,12 +11961,19 @@ fn column_insert_select_wide_text_series_stream_and_fallback() {
         assert!(w.execute(&statement, &[], false).is_err());
         assert!(!FAIL_BULK_LOAD_BEFORE_PUBLISH.with(|f| f.get()));
         assert_eq!(sql(&mut w, count).rows, vec![vec![Cell::Int(0)]]);
-        assert_eq!(sql(&mut w, &statement).affected, n as u64);
-        // The compressed payload fits, but the reader also needs decoded
-        // cells and hidden columns. Avoid encoding then bisecting a full batch.
         {
             let snap = engine.db.begin_read().unwrap();
-            assert_eq!(r17b_mobj_files(snap.column_object_root().unwrap()).len(), 2);
+            assert!(
+                r17b_mobj_files(snap.column_object_root().unwrap()).is_empty(),
+                "rejected bulk load left an object"
+            );
+        }
+        assert_eq!(sql(&mut w, &statement).affected, n as u64);
+        // Wide text does not fit one scannable block. The committed insert is
+        // three blocks, and the rejected attempt above left none behind.
+        {
+            let snap = engine.db.begin_read().unwrap();
+            assert_eq!(r17b_mobj_files(snap.column_object_root().unwrap()).len(), 3);
         }
         assert_eq!(sql(&mut r, count).rows, vec![vec![Cell::Int(0)]]);
         sql(&mut r, "COMMIT");
@@ -13081,10 +13146,13 @@ fn column_sql_transaction_replace_committed_table() {
         sql(&mut w, "ROLLBACK");
         sql(&mut w, "BEGIN");
         sql(&mut w, "INSERT INTO t VALUES(18)");
-        for q in ["TRUNCATE t", "DROP TABLE t"] {
-            assert_eq!(w.execute(q, &[], false).unwrap_err().code, 1235);
-        }
+        assert_eq!(w.execute("TRUNCATE t", &[], false).unwrap_err().code, 1235);
+        sql(&mut w, "DROP TABLE t");
         sql(&mut w, "ROLLBACK");
+        assert_eq!(
+            sql(&mut r, "SELECT * FROM t").rows,
+            vec![vec![Cell::Int(15)]]
+        );
         sql(&mut w, "BEGIN");
         sql(&mut w, "TRUNCATE t");
         sql(&mut w, "INSERT INTO t VALUES(99)");

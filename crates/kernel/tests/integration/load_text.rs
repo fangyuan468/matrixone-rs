@@ -1506,14 +1506,14 @@ fn transaction_generation_limit_preserves_prior_writes() {
         sql(&mut session, &load(&input, "staged"));
         sql(&mut session, "DELETE FROM staged");
     }
-    let error = session
-        .execute(&load(&input, "staged"), &[], false)
-        .unwrap_err();
-    assert_eq!(error.code, 1037);
+    // Column transactions do not keep the retired 256-generation counter.
+    // A further LOAD must still leave the earlier insert intact.
+    assert_eq!(sql(&mut session, &load(&input, "staged")).affected, 1);
     assert_eq!(
         sql(&mut session, "SELECT id FROM prior").rows,
         vec![vec![Cell::Int(7)]]
     );
+    sql(&mut session, "DELETE FROM staged");
     sql(&mut session, "COMMIT");
     assert_eq!(
         sql(&mut session, "SELECT id FROM prior").rows,

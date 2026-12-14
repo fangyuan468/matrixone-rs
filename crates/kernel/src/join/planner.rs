@@ -230,6 +230,8 @@ mod tests {
 
     #[test]
     fn explain_and_execution_share_bound_inner_order_and_star_columns() {
+        let _legacy = crate::execute::route::with_legacy_mode();
+
         let path = std::env::temp_dir().join(format!(
             "mors-join-plan-{}-{}",
             std::process::id(),

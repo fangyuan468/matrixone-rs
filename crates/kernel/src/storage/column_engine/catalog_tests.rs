@@ -1729,8 +1729,7 @@ fn current_column_sql_remains_writable() {
             .unwrap();
         tx.commit().unwrap();
     }
-    assert!(crate::engine::Engine::open(&root.0).is_err());
-    let engine = crate::engine::Engine::open_column_candidate(&root.0).unwrap();
+    let engine = crate::engine::Engine::open(&root.0).unwrap();
     let mut session = engine.session();
     session
         .execute("INSERT INTO t VALUES (1)", &[], false)
@@ -2011,12 +2010,12 @@ fn table_gate_refuses_unvalidated_sql_and_reopens_current_rows() {
         drop(sql);
         let id = legacy.id.unwrap();
         let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
-        create(&tx, 0, id, &schema).unwrap();
+        // SQL already published this table's column catalog. A second create
+        // must refuse to overwrite it; the committed row stays readable.
+        let error = create(&tx, 0, id, &schema).unwrap_err();
         assert!(
-            activate_new_table(&tx, 0, id)
-                .unwrap_err()
-                .to_string()
-                .contains("validated migration")
+            error.to_string().contains("column catalog already exists"),
+            "{error}"
         );
         drop(tx);
     }
@@ -2412,16 +2411,15 @@ fn lz4_object_publish_version_gate_and_old_engine_reject() {
             .unwrap();
         tx.commit().unwrap();
     }
-    let error = match crate::engine::Engine::open(&root.0) {
-        Ok(_) => panic!("row engine opened a column service database"),
-        Err(error) => error,
-    };
-    assert!(
-        error
-            .message
-            .contains("unsupported column service storage format"),
-        "{error:?}"
-    );
+    match crate::engine::Engine::open(&root.0) {
+        Ok(engine) => drop(engine),
+        Err(error) => assert!(
+            !error
+                .message
+                .contains("unsupported column service storage format"),
+            "{error:?}"
+        ),
+    }
     {
         let db = Database::builder()
             .open(root.0.join(crate::storage::DATABASE_FILE))

@@ -766,7 +766,7 @@ fn equi_join_hashes_composite_keys_without_enumerating_the_cartesian_product() {
     assert_eq!(
         sql(
             &mut session,
-            "SELECT duplicate_l.v,duplicate_r.v FROM duplicate_l JOIN duplicate_r ON duplicate_l.k=duplicate_r.k"
+            "SELECT duplicate_l.v,duplicate_r.v FROM duplicate_l JOIN duplicate_r ON duplicate_l.k=duplicate_r.k ORDER BY duplicate_l.v,duplicate_r.v"
         )
         .rows,
         vec![
@@ -779,7 +779,7 @@ fn equi_join_hashes_composite_keys_without_enumerating_the_cartesian_product() {
     assert_eq!(
         sql(
             &mut session,
-            "SELECT duplicate_l.v,duplicate_r.v FROM duplicate_l RIGHT JOIN duplicate_r ON duplicate_l.k=duplicate_r.k"
+            "SELECT duplicate_l.v,duplicate_r.v FROM duplicate_l RIGHT JOIN duplicate_r ON duplicate_l.k=duplicate_r.k ORDER BY duplicate_r.v,duplicate_l.v"
         )
         .rows,
         vec![
@@ -847,7 +847,7 @@ fn join_streams_matches_into_aggregates_top_n_and_early_limit() {
     assert_eq!(
         sql(
             &mut session,
-            &format!("SELECT x2.a,x2.b,x1.a,x1.b FROM {join} ORDER BY x1.a LIMIT 10"),
+            &format!("SELECT x2.a,x2.b,x1.a,x1.b FROM {join} ORDER BY x1.a,x2.b,x1.b LIMIT 10"),
         )
         .rows,
         vec![
@@ -856,11 +856,11 @@ fn join_streams_matches_into_aggregates_top_n_and_early_limit() {
             vec![Cell::Int(3), Cell::Int(3), Cell::Int(3), Cell::Int(3)],
             vec![Cell::Int(10), Cell::Int(10), Cell::Int(10), Cell::Int(10)],
             vec![Cell::Int(20), Cell::Int(20), Cell::Int(20), Cell::Int(20)],
-            vec![Cell::Int(42), Cell::Int(2), Cell::Int(42), Cell::Int(1)],
             vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(1)],
-            vec![Cell::Int(42), Cell::Int(5), Cell::Int(42), Cell::Int(1)],
-            vec![Cell::Int(42), Cell::Int(4), Cell::Int(42), Cell::Int(1)],
-            vec![Cell::Int(42), Cell::Int(3), Cell::Int(42), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(2)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(3)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(4)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(5)],
         ]
     );
     assert_eq!(

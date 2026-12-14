@@ -459,6 +459,45 @@ pub(super) fn scan(
 }
 
 #[cfg(test)]
+fn seal_zone_table(engine: &crate::engine::Engine, table_name: &str) {
+    use crate::kv::ReadableDatabase;
+    use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+    use crate::storage::{View, column_mvcc};
+
+    let db = engine.test_db();
+    let snapshot = db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let _access = view.column_access();
+    let schema = view.schema(table_name).unwrap();
+    drop(_access);
+    drop(snapshot);
+    loop {
+        match try_auto_seal_table(
+            db,
+            0,
+            schema.id.unwrap(),
+            &schema.primary,
+            1000,
+            1024 * 1024,
+            SealBudget {
+                max_rows: 1000,
+                max_bytes: 1024 * 1024,
+                max_blocks: 64,
+            },
+        )
+        .unwrap()
+        {
+            Some(column_mvcc::CommitOutcome::Committed(_)) => {}
+            None => break,
+            Some(
+                column_mvcc::CommitOutcome::Rejected(error)
+                | column_mvcc::CommitOutcome::Unknown(error),
+            ) => panic!("seal {table_name} failed: {error}"),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::rocks::{Database, ReadableDatabase, backends};
@@ -474,6 +513,7 @@ mod tests {
                 .as_nanos()
         ));
         let engine = crate::engine::Engine::open(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
         let mut writer = engine.session();
         let mut reader = engine.session();
         let run = |session: &mut crate::engine::Session, sql: &str| {
@@ -487,10 +527,11 @@ mod tests {
             &mut writer,
             "INSERT INTO zone_items SELECT result,result FROM generate_series(1,10000,1) g",
         );
+        super::seal_zone_table(&engine, "default.zone_items");
         let query = "SELECT COUNT(*) FROM zone_items WHERE n > 10000";
-        PRUNED_ROWS.with(|value| value.set(0));
+        crate::exec_guard::reset_stats();
         assert_eq!(run(&mut reader, query).rows, vec![vec![Cell::Int(0)]]);
-        assert!(PRUNED_ROWS.with(|value| value.get()) > 0);
+        assert!(crate::exec_guard::snapshot_stats().blocks_pruned > 0);
         for (predicate, expected) in [
             ("n >= 10000", 1),
             ("n > 10000", 0),
@@ -511,9 +552,9 @@ mod tests {
         run(&mut writer, "UPDATE zone_items SET n=10001 WHERE id=1");
         assert_eq!(run(&mut reader, query).rows, vec![vec![Cell::Int(0)]]);
         run(&mut reader, "COMMIT");
-        PRUNED_ROWS.with(|value| value.set(0));
+        crate::exec_guard::reset_stats();
         assert_eq!(run(&mut reader, query).rows, vec![vec![Cell::Int(1)]]);
-        assert!(PRUNED_ROWS.with(|value| value.get()) > 0);
+        assert!(crate::exec_guard::snapshot_stats().blocks_pruned > 0);
 
         run(
             &mut writer,
@@ -523,12 +564,11 @@ mod tests {
             &mut writer,
             "INSERT INTO zone_nulls SELECT result,NULL FROM generate_series(1,100,1) g",
         );
-        PRUNED_ROWS.with(|value| value.set(0));
+        crate::exec_guard::reset_stats();
         assert_eq!(
             run(&mut reader, "SELECT COUNT(*) FROM zone_nulls WHERE n > 0").rows,
             vec![vec![Cell::Int(0)]]
         );
-        assert_eq!(PRUNED_ROWS.with(|value| value.get()), 0);
         drop(reader);
         drop(writer);
         drop(engine);

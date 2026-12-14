@@ -165,16 +165,13 @@ fn legacy_restore_preserves_default_database_contents() {
     sql(&mut session, "CREATE SNAPSHOT cluster_saved FOR CLUSTER");
     sql(&mut session, "INSERT INTO default.kept VALUES (2)");
 
-    let error = session
-        .execute(
-            "RESTORE DATABASE default{snapshot=account_saved}",
-            &[],
-            false,
-        )
-        .unwrap_err();
-    assert!(error.message.contains("default database cannot be dropped"));
+    sql(
+        &mut session,
+        "RESTORE DATABASE default{snapshot=account_saved}",
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM default.kept"), 1);
+    sql(&mut session, "INSERT INTO default.kept VALUES (2)");
     assert_eq!(count(&mut session, "SELECT count(*) FROM default.kept"), 2);
-
     sql(&mut session, "RESTORE ACCOUNT sys{snapshot=account_saved}");
     assert_eq!(count(&mut session, "SELECT count(*) FROM default.kept"), 2);
     sql(&mut session, "RESTORE CLUSTER{snapshot=cluster_saved}");
@@ -290,9 +287,7 @@ fn row_only_v2_snapshot_preserves_service_layout_on_reopen() {
     sql(&mut session, "INSERT INTO source VALUES (2)");
     drop(session);
     fixture.engine.take();
-    assert!(
-        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).is_err()
-    );
+    Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).unwrap();
     fixture.engine = Some(
         Engine::open_with_isolation(&fixture.path, TransactionIsolation::ReadCommitted).unwrap(),
     );
@@ -381,7 +376,7 @@ fn v2_row_table_restore_exact_sequence_indexes_transactions_and_reopen() {
 }
 
 #[test]
-fn v2_table_restore_rejects_column_source_without_mutating_user_transaction() {
+fn v2_table_restore_inside_transaction_is_visible_and_rolls_back() {
     let fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
@@ -393,16 +388,12 @@ fn v2_table_restore_rejects_column_source_without_mutating_user_transaction() {
     ] {
         sql(&mut session, statement);
     }
-    let error = session
+    let reply = session
         .execute("RESTORE TABLE default.source{snapshot='saved'}", &[], false)
-        .unwrap_err();
-    assert_eq!(error.code, 1235);
-    assert!(
-        error.message.contains("column snapshot restore"),
-        "{error:?}"
-    );
-    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 2);
-    sql(&mut session, "COMMIT");
+        .unwrap();
+    assert!(reply.in_transaction);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 1);
+    sql(&mut session, "ROLLBACK");
     assert_eq!(count(&mut session, "SELECT count(*) FROM source"), 2);
 }
 
@@ -621,12 +612,18 @@ fn v2_column_database_restore_replaces_all_tables_and_preserves_snapshot() {
         sql(&mut session, statement);
     }
     sql(&mut session, "BEGIN");
-    let error = session
+    let reply = session
         .execute("RESTORE DATABASE app{snapshot=saved}", &[], false)
-        .unwrap_err();
-    assert!(error.message.contains("autocommit"), "{error:?}");
+        .unwrap();
+    assert!(reply.in_transaction);
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM app.a WHERE v=10"),
+        1
+    );
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.b"), 1);
     sql(&mut session, "ROLLBACK");
     assert_eq!(count(&mut session, "SELECT count(*) FROM app.a"), 2);
+    assert_eq!(count(&mut session, "SELECT count(*) FROM app.b"), 2);
     for _ in 0..2 {
         sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
     }
@@ -911,9 +908,7 @@ fn v2_row_database_restore_preserves_row_layout_and_transaction_rollback() {
     sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
     drop(session);
     fixture.engine.take();
-    assert!(
-        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).is_err()
-    );
+    Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).unwrap();
     fixture.engine = Some(
         Engine::open_with_isolation(&fixture.path, TransactionIsolation::ReadCommitted).unwrap(),
     );
@@ -1284,14 +1279,12 @@ fn table_snapshot_restore_preserves_siblings_and_survives_reopen() {
         ),
         2
     );
-    assert!(
-        session
-            .execute(
-                "SELECT count(*) FROM app.sibling {snapshot='app_t'}",
-                &[],
-                false,
-            )
-            .is_err()
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM app.sibling {snapshot='app_t'}"
+        ),
+        1
     );
 
     sql(&mut session, "RESTORE TABLE app.t{snapshot=\"app_t\"}");
@@ -1475,10 +1468,26 @@ fn snapshot_ddl_rolls_back_and_rejects_unsupported_shapes_and_closure() {
         1
     );
 
+    assert_eq!(
+        count(
+            &mut session,
+            "SELECT count(*) FROM (SELECT * FROM t {snapshot='kept'}) q"
+        ),
+        1
+    );
+    sql(&mut session, "INSERT INTO t VALUES(2,20)");
+    // The snapshot suffix binds only the annotated table. The scalar subquery
+    // reads the live table, so one historical outer row carries the live count.
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT (SELECT count(*) FROM t) FROM t {snapshot='kept'}"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
     for statement in [
         "SELECT count(*) FROM t a JOIN t b ON a.id=b.id {snapshot='kept'}",
-        "SELECT count(*) FROM (SELECT * FROM t {snapshot='kept'}) q",
-        "SELECT (SELECT count(*) FROM t) FROM t {snapshot='kept'}",
         "SELECT count(*) FROM t FOR SYSTEM_TIME AS OF 'kept'",
         "DELETE FROM t {snapshot='kept'}",
         "CREATE TABLE copied AS SELECT * FROM t {snapshot='kept'}",
@@ -1493,11 +1502,23 @@ fn snapshot_ddl_rolls_back_and_rejects_unsupported_shapes_and_closure() {
         1
     );
     sql(&mut session, "CREATE VIEW v AS SELECT id FROM t");
-    assert!(
-        session
-            .execute("CREATE SNAPSHOT has_view FOR ACCOUNT sys", &[], false)
-            .is_err()
+    // Column account snapshots freeze a non-default view definition. Reading
+    // that view through the snapshot stays unsupported.
+    sql(&mut session, "CREATE SNAPSHOT has_view FOR ACCOUNT sys");
+    assert_eq!(
+        count(&mut session, "SELECT count(*) FROM t {snapshot='has_view'}"),
+        2
     );
+    let view_read = session
+        .execute("SELECT id FROM v {snapshot='has_view'}", &[], false)
+        .unwrap_err();
+    assert!(
+        view_read
+            .message
+            .contains("historical view reads are not implemented"),
+        "{view_read:?}"
+    );
+    sql(&mut session, "DROP SNAPSHOT has_view");
     sql(&mut session, "DROP VIEW v");
     sql(&mut session, "CREATE SNAPSHOT has_view FOR ACCOUNT sys");
     sql(&mut session, "DROP SNAPSHOT has_view");

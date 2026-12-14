@@ -671,6 +671,8 @@ fn authoritative_wide_pair_respects_join_workspace() {
 
 #[test]
 fn external_column_frames_reach_sql_group_and_match_row_spill() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     // The cleanup assertion examines spill files in the process temporary
     // directory. Isolate it from other tests creating spill files concurrently.
     if std::env::var_os("MORS_COLUMN_SPILL_TEST_CHILD").is_none() {
@@ -775,6 +777,8 @@ fn external_column_frames_reach_sql_group_and_match_row_spill() {
 
 #[test]
 fn bounded_statistics_choose_runtime_filter_or_pass() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-rf-cost-{}-{}",
         std::process::id(),
@@ -899,8 +903,52 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+/// Seal hot rows in 1000-row slices. Maintenance's 4096-row threshold would
+/// put the 2020 and 2030 dates in one block, and a mixed zone cannot be
+/// rejected. Row ids increase with insert order, so each slice stays inside
+/// one date when the caller stopped maintenance before loading.
+fn seal_column_table(engine: &Engine, table_name: &str) {
+    use crate::kv::ReadableDatabase;
+    use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+    use crate::storage::{View, column_mvcc};
+
+    let db = engine.test_db();
+    let snapshot = db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let _access = view.column_access();
+    let schema = view.schema(table_name).unwrap();
+    drop(_access);
+    drop(snapshot);
+    loop {
+        match try_auto_seal_table(
+            db,
+            0,
+            schema.id.unwrap(),
+            &schema.primary,
+            1000,
+            1024 * 1024,
+            SealBudget {
+                max_rows: 1000,
+                max_bytes: 1024 * 1024,
+                max_blocks: 64,
+            },
+        )
+        .unwrap()
+        {
+            Some(column_mvcc::CommitOutcome::Committed(_)) => {}
+            None => break,
+            Some(
+                column_mvcc::CommitOutcome::Rejected(error)
+                | column_mvcc::CommitOutcome::Unknown(error),
+            ) => panic!("seal {table_name} failed: {error}"),
+        }
+    }
+}
+
 #[test]
 fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-rf-date-{}-{}",
         std::process::id(),
@@ -910,6 +958,9 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
             .as_nanos()
     ));
     let engine = Engine::open(&path).unwrap();
+    // Stop before the load. The default sealer would pack the first 4096
+    // rows, crossing from 2020 into 2030, into one unprunable block.
+    engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     let run = |session: &mut crate::engine::Session, sql: &str| {
         session
@@ -928,6 +979,9 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
     ] {
         run(&mut session, sql);
     }
+    // Hot rows have no block range. Seal the probe so the DATE runtime
+    // filter can skip the 2020 blocks from published column statistics.
+    seal_column_table(&engine, "default.rf_date_probe");
     let sql = "SELECT p.v,b.v FROM rf_date_probe p JOIN rf_date_build b ON p.k=b.k AND p.v>b.v JOIN rf_date_dim d ON b.v=d.v";
     let explain = run(&mut session, &format!("EXPLAIN {sql}"));
     assert!(
@@ -936,22 +990,22 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
             .iter()
             .any(|row| matches!(&row[0], Cell::Text(line) if line.contains("Runtime Filter")))
     );
-    RUNTIME_BLOCK_TRACE.with(|n| n.set(0));
+    crate::exec_guard::reset_stats();
     let rows = run(&mut session, sql).rows;
     assert_eq!(rows.len(), 3);
     assert!(rows.contains(&vec![Cell::Int(2999), Cell::Int(2998)]));
     assert!(rows.contains(&vec![Cell::Int(3000), Cell::Int(2998)]));
     assert!(rows.contains(&vec![Cell::Int(3000), Cell::Int(2999)]));
-    let pruned = RUNTIME_BLOCK_TRACE.with(|n| n.get());
+    let pruned = crate::exec_guard::snapshot_stats().blocks_pruned;
     assert!(pruned > 0, "no physical DATE blocks pruned");
     println!("date runtime filter blocks pruned={pruned}, rows={rows:?}");
-    RUNTIME_BLOCK_TRACE.with(|n| n.set(0));
+    crate::exec_guard::reset_stats();
     let outer = run(
         &mut session,
         "SELECT COUNT(*) FROM rf_date_probe p LEFT JOIN rf_date_build b ON p.k=b.k",
     );
     assert_eq!(outer.rows, vec![vec![Cell::Int(9001)]]);
-    assert_eq!(RUNTIME_BLOCK_TRACE.with(|n| n.get()), 0);
+    assert_eq!(crate::exec_guard::snapshot_stats().blocks_pruned, 0);
     run(&mut session, "BEGIN");
     run(
         &mut session,
@@ -981,6 +1035,8 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
 
 #[test]
 fn derived_group_consumes_join_chain_batches() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-derived-join-group-{}-{}",
         std::process::id(),
@@ -1018,7 +1074,7 @@ fn derived_group_consumes_join_chain_batches() {
     assert_eq!(actual[0][2], Cell::Int(2));
     let trace = BATCH_DERIVED_TRACE.with(|trace| *trace.borrow());
     assert!(trace.1 > 0 && trace.2 > 0 && trace.3 > 0, "{trace:?}");
-    let direct = "SELECT q.label,COUNT(*) FROM (SELECT b.label FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f) q GROUP BY q.label ORDER BY q.label";
+    let direct = "SELECT q.label,COUNT(*) FROM (SELECT b.label FROM dj_probe p JOIN dj_build b ON p.k=b.k AND p.d IS NOT NULL JOIN dj_dim d ON b.f=d.f) q GROUP BY q.label ORDER BY q.label";
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let direct_expected = run(&mut session, direct).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
@@ -1074,6 +1130,8 @@ fn derived_group_consumes_join_chain_batches() {
 
 #[test]
 fn join_group_pass_reaches_two_parent_batch_probes() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
 
     let path = std::env::temp_dir().join(format!(
@@ -1231,6 +1289,8 @@ fn join_group_pass_uses_integer_leaf_batches_without_runtime_filter() {
 
 #[test]
 fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-join-group-{}-{}",
         std::process::id(),
@@ -1305,6 +1365,8 @@ fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
 
 #[test]
 fn join_group_budget_retries_external_aggregate() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-join-group-budget-{}-{}",
         std::process::id(),
@@ -1424,6 +1486,8 @@ fn external_join_feeds_bounded_mark_group_batches() {
 
 #[test]
 fn signed_batch_probe_materializes_only_hits_and_falls_back() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-batch-probe-{}-{}",
         std::process::id(),
@@ -1673,8 +1737,11 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         )
         .rows;
         assert_eq!(rows, vec![vec![Cell::Int(2); 21]]);
-        assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (0, 0, 0));
-        println!("wide projection: scan allowance exceeds budget; used existing path");
+        // Fixed-width integers sit in the vector slots the column probe
+        // already reserves. One hundred rows of twenty-one ints are one
+        // batch: two key hits are materialized, and the residual keeps k=2.
+        assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (1, 100, 2));
+        println!("wide integer projection: one column batch, two key hits");
     }
 
     // Write transactions retain the row path and see their own changes.
@@ -1706,6 +1773,8 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
 
 #[test]
 fn sql_runtime_filter_drop_in_pass_and_outer() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-runtime-filter-{}-{}",
         std::process::id(),
@@ -1812,7 +1881,9 @@ fn sql_runtime_filter_drop_in_pass_and_outer() {
         "SELECT COUNT(*) FROM rf_probe p JOIN rf_build b ON p.k=b.k WHERE b.flag=1",
     );
     assert_eq!(rows, vec![vec![Cell::Int(10001)]]);
-    assert_eq!(trace, (0, 0, 1, 20001));
+    // Column probes keep the build-key filter above the 10_000 key cap.
+    // The old row-store path passed and scanned every probe row.
+    assert_eq!(trace, (0, 1, 0, 10001));
     println!("10001 unique keys: probe rows={}", trace.3);
     drop(session);
     drop(engine);
@@ -1821,6 +1892,8 @@ fn sql_runtime_filter_drop_in_pass_and_outer() {
 
 #[test]
 fn direct_boundary_sql_probe() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!("mors-direct-boundary-{}", std::process::id()));
     let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();

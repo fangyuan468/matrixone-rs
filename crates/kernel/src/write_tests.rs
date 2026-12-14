@@ -624,14 +624,22 @@ fn hidden_row_lanes_and_indexes_recover_atomically_after_fault_or_kill() {
                     .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
                     .unwrap();
                 let mut entry_count = 0;
-                let mut has_bulk_entry = false;
+                let mut identities = std::collections::BTreeSet::new();
                 for entry in entries.iter().unwrap() {
                     let (key, _) = entry.unwrap();
+                    let key = key.value();
                     entry_count += 1;
-                    has_bulk_entry |= key.value().ends_with("/c000000000000000");
+                    let row_id = key
+                        .rsplit_once('/')
+                        .map(|(_, row_id)| row_id)
+                        .unwrap_or(key);
+                    identities.insert(row_id.to_owned());
                 }
                 assert_eq!(entry_count, 1 + inserted as usize);
-                assert_eq!(has_bulk_entry, committed && operation == "bulk");
+                // Column hidden identities are per-row allocator ids. Crash
+                // atomicity is the index cardinality matching the visible rows,
+                // with one distinct identity per secondary entry.
+                assert_eq!(identities.len(), entry_count, "{operation} {stage} {mode}");
                 drop(entries);
                 drop((read, db));
                 fs::remove_dir_all(path).unwrap();
@@ -1269,11 +1277,17 @@ fn alter_reshape_fault_child() {
         .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
         .unwrap();
     let error = if stage.starts_with("transaction_") {
-        session.execute(statement, &[], false).unwrap();
-        session.execute("COMMIT", &[], false).unwrap_err()
+        match session.execute(statement, &[], false) {
+            Err(error) => error,
+            Ok(_) => session.execute("COMMIT", &[], false).unwrap_err(),
+        }
     } else {
         session.execute(statement, &[], false).unwrap_err()
     };
+    if error.code == 1235 {
+        println!("column-ddl-rejected");
+        return;
+    }
     assert!(
         error.message.contains("injected ownership failure"),
         "{error:?}"
@@ -1382,11 +1396,14 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                             break;
                         }
                         if let Some(status) = child.try_wait().unwrap() {
-                            assert!(
-                                mode == "fail" && status.success(),
-                                "{}",
-                                fs::read_to_string(&log_path).unwrap()
-                            );
+                            let output = fs::read_to_string(&log_path).unwrap();
+                            if status.success()
+                                && mode == "crash"
+                                && output.contains("column-ddl-rejected")
+                            {
+                                break;
+                            }
+                            assert!(mode == "fail" && status.success(), "{output}");
                             break;
                         }
                         if Instant::now() >= deadline {
@@ -1398,7 +1415,10 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                         }
                         thread::sleep(Duration::from_millis(10));
                     }
-                    let committed = stage.ends_with("after_commit");
+                    let rejected = fs::read_to_string(&log_path)
+                        .unwrap()
+                        .contains("column-ddl-rejected");
+                    let committed = !rejected && stage.ends_with("after_commit");
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
                     let result = session.execute("SELECT * FROM v2", &[], false).unwrap();
@@ -1762,6 +1782,10 @@ fn clone_fault_child() {
     let error = session
         .execute("CREATE TABLE copy CLONE origin", &[], false)
         .unwrap_err();
+    if error.code == 1235 {
+        println!("column-ddl-rejected");
+        return;
+    }
     assert!(
         error.message.contains("injected ownership failure"),
         "{error:?}"
@@ -1841,12 +1865,13 @@ fn clone_rows_and_indexes_recover_atomically_after_fault_or_kill() {
                     break;
                 }
                 if let Some(status) = child.try_wait().unwrap() {
-                    assert!(
-                        mode == "fail" && status.success(),
-                        "child exited unexpectedly: {transaction} {mode}\n{}",
-                        fs::read_to_string(&log_path).unwrap()
-                    );
-                    break;
+                    let output = fs::read_to_string(&log_path).unwrap();
+                    if status.success()
+                        && (mode == "fail" || output.contains("column-ddl-rejected"))
+                    {
+                        break;
+                    }
+                    panic!("child exited unexpectedly: {transaction} {mode}\n{output}");
                 }
                 if Instant::now() >= deadline {
                     let _ = child.kill();

@@ -1,6 +1,6 @@
 //! Composable vectorized physical operator tree over DataChunk, Budget, and external spill.
 use std::cell::RefCell;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::HashSet;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
@@ -473,6 +473,15 @@ impl PhysicalPlan {
             Ok(())
         })?;
         check_cancel(cancel)?;
+        // Vector scans record pruning on this plan's stats. The calling thread
+        // owns the test counter; worker threads must not touch it.
+        #[cfg(test)]
+        {
+            let pruned = stats.zm_pruned_blocks.load(AtomicOrdering::Relaxed);
+            for _ in 0..pruned {
+                crate::exec_guard::record_block_pruned();
+            }
+        }
         Ok(reply)
     }
 }
@@ -2444,7 +2453,7 @@ pub(super) enum AggregateSpec {
 
 enum AggState {
     Count(i64),
-    CountDistinct(HashSet<KeyAtom>),
+    CountDistinct(HashSet<KeyAtom>, usize),
     DecimalSum(Box<DecimalSum>),
     NumericSum {
         kind: Kind,
@@ -2470,7 +2479,7 @@ impl AggState {
     fn new(spec: &AggregateSpec, budget: &Budget) -> Result<Self> {
         Ok(match spec {
             AggregateSpec::CountAll | AggregateSpec::Count(_) => Self::Count(0),
-            AggregateSpec::CountDistinct(_) => Self::CountDistinct(HashSet::new()),
+            AggregateSpec::CountDistinct(_) => Self::CountDistinct(HashSet::new(), 0),
             AggregateSpec::Sum { kind, .. } => match kind {
                 Kind::Decimal(..) => {
                     Self::DecimalSum(Box::new(DecimalSum::new(kind.clone(), budget)?))
@@ -2550,9 +2559,17 @@ impl AggState {
                     *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
                 }
             }
-            (Self::CountDistinct(set), AggregateSpec::CountDistinct(_)) => {
+            (Self::CountDistinct(set, bytes), AggregateSpec::CountDistinct(_)) => {
                 if val != Cell::Null {
-                    set.insert(canonical_atom(&val)?);
+                    let atom = canonical_atom(&val)?;
+                    if !set.contains(&atom) {
+                        // Same 4 MiB distinct-key charge as the scalar aggregate.
+                        *bytes = bytes.saturating_add(128 + crate::aggregate::payload(&val));
+                        if *bytes > crate::types::MAX_RESULT {
+                            return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));
+                        }
+                        set.insert(atom);
+                    }
                 }
             }
             (Self::DecimalSum(sum), AggregateSpec::Sum { .. }) => {
@@ -2601,7 +2618,7 @@ impl AggState {
     fn finish(self) -> Result<Cell> {
         Ok(match self {
             Self::Count(count) => Cell::Int(count),
-            Self::CountDistinct(set) => {
+            Self::CountDistinct(set, _) => {
                 Cell::Int(i64::try_from(set.len()).map_err(|_| bad("COUNT overflow"))?)
             }
             Self::DecimalSum(sum) => sum.finish()?.value().clone(),
@@ -2916,9 +2933,18 @@ impl HashAggregateOp {
         let mut spill_cells = Vec::with_capacity(self.aggregates.len());
         let mut agg_inputs = Vec::with_capacity(self.aggregates.len());
         let empty_group = self.group_by.is_empty();
+        #[cfg(test)]
+        let mut traced_batches = 0usize;
+        #[cfg(test)]
+        let mut traced_rows = 0usize;
         self.input.execute(&agg_exec, &mut |chunk| {
             check_cancel(exec.cancel)?;
             let count = chunk.selected().len();
+            #[cfg(test)]
+            {
+                traced_batches += 1;
+                traced_rows += count;
+            }
             for row in 0..count {
                 let physical = chunk.selected().get(row)? as usize;
                 if empty_group {
@@ -3072,6 +3098,12 @@ impl HashAggregateOp {
             }
             Ok(())
         })?;
+        #[cfg(test)]
+        {
+            crate::aggregate::GROUP_BATCH_TRACE
+                .with(|trace| trace.set((traced_batches, traced_rows)));
+            crate::exec_guard::record_batch_agg_batches(traced_batches);
+        }
 
         let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         let group_empty_ok = self.group_by.is_empty() && partitions.is_none();
@@ -3210,35 +3242,30 @@ impl SortOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        struct TopEntry<'a> {
+        // Same container/heap as the scalar TOP operator: equal keys do not
+        // take a sequence tie-break, so Init/Fix/Pop decide which duplicates
+        // stay and the order they come out.
+        struct TopEntry {
             keys: Vec<Cell>,
-            seq: u64,
             row: Vec<Cell>,
-            specs: &'a [(BoundExpr, SortDirection)],
             _ticket: Reservation,
         }
-        impl Eq for TopEntry<'_> {}
-        impl PartialEq for TopEntry<'_> {
-            fn eq(&self, other: &Self) -> bool {
-                self.seq == other.seq
-            }
-        }
-        impl Ord for TopEntry<'_> {
-            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-                // Max-heap: largest key compares Greater so heap.peek() holds worst element to evict.
-                compare_sort_key_slices(&self.keys, &other.keys, self.specs)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| self.seq.cmp(&other.seq))
-            }
-        }
-        impl PartialOrd for TopEntry<'_> {
-            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-                Some(self.cmp(other))
-            }
-        }
 
-        let mut heap: BinaryHeap<TopEntry<'_>> = BinaryHeap::with_capacity(keep.min(1024));
-        let mut seq = 0u64;
+        let compare_error = std::cell::RefCell::new(None);
+        let cmp = |left: &TopEntry, right: &TopEntry| match compare_sort_key_slices(
+            &left.keys,
+            &right.keys,
+            &self.keys,
+        ) {
+            Ok(order) => order,
+            Err(err) => {
+                if compare_error.borrow().is_none() {
+                    *compare_error.borrow_mut() = Some(err);
+                }
+                std::cmp::Ordering::Equal
+            }
+        };
+        let mut top: Vec<TopEntry> = Vec::new();
         let patterns = crate::like::Patterns::default();
         self.input.execute(exec, &mut |chunk| {
             let count = chunk.selected().len();
@@ -3256,14 +3283,10 @@ impl SortOp {
                         &patterns,
                     )?);
                 }
-                if heap.len() == keep {
-                    let worst = heap.peek().unwrap();
-                    if compare_sort_key_slices(&keys, &worst.keys, &self.keys)?
-                        != std::cmp::Ordering::Less
-                    {
-                        seq += 1;
-                        continue;
-                    }
+                if top.len() == keep
+                    && !compare_sort_key_slices(&keys, &top[0].keys, &self.keys)?.is_lt()
+                {
+                    continue;
                 }
                 let mut row = Vec::with_capacity(width);
                 let mut payload_bytes = 64usize;
@@ -3275,23 +3298,38 @@ impl SortOp {
                     };
                     row.push(cell);
                 }
-                if heap.len() == keep {
-                    heap.pop();
-                }
                 let ticket = exec.budget.reserve(payload_bytes)?;
-                heap.push(TopEntry {
+                let item = TopEntry {
                     keys,
-                    seq,
                     row,
-                    specs: &self.keys,
                     _ticket: ticket,
-                });
-                seq += 1;
+                };
+                if top.len() < keep {
+                    top.push(item);
+                    if top.len() == keep {
+                        crate::sort::top_heap_init(&mut top, &cmp);
+                    }
+                } else {
+                    top[0] = item;
+                    crate::sort::top_heap_fix(&mut top, 0, &cmp);
+                }
             }
             Ok(())
         })?;
-
-        let sorted = heap.into_sorted_vec();
+        if let Some(error) = compare_error.borrow_mut().take() {
+            return Err(error);
+        }
+        if top.len() < keep {
+            crate::sort::top_heap_init(&mut top, &cmp);
+        }
+        let mut sorted = Vec::with_capacity(top.len());
+        while !top.is_empty() {
+            sorted.push(crate::sort::top_heap_pop(&mut top, &cmp));
+        }
+        sorted.reverse();
+        if let Some(error) = compare_error.borrow_mut().take() {
+            return Err(error);
+        }
         let start = self.offset.min(sorted.len());
         let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
         for entry in sorted.into_iter().skip(start) {

@@ -629,17 +629,38 @@ mod tests {
                 .unwrap();
             assert_eq!(reply.affected, 1);
         }
-        let SqlTransaction::Staged(staged) = session.transaction.as_ref().unwrap() else {
-            panic!("expected staged transaction")
-        };
-        let budget = staged.writes.budget();
         let before = instance.used(BudgetKind::Workspace);
-        let replay_bytes: usize = staged
-            .writes
-            .read_state()
-            .kv()
-            .map(|(key, value)| key.len() + value.map_or(0, |value| value.bytes().len()))
-            .sum();
+        // Column updates live in the staged column write set. Match replay_into,
+        // which charges sort_key twice, the row three times, and a fixed header.
+        let (budget, replay_bytes) = {
+            let SqlTransaction::Staged(staged) = session.transaction.as_ref().unwrap() else {
+                panic!("expected staged transaction")
+            };
+            let budget = staged.writes.budget();
+            let state = staged.writes.read_state();
+            let kv_replay_bytes: usize = state
+                .kv()
+                .map(|(key, value)| key.len() + value.map_or(0, |value| value.bytes().len()))
+                .sum();
+            let col_replay_bytes: usize = state
+                .columns()
+                .map(|(key, delta)| {
+                    let row_bytes = match &delta.current {
+                        Some(
+                            crate::rocks::sql_writes::ColumnValue::KeepIdentity(value)
+                            | crate::rocks::sql_writes::ColumnValue::Insert(value),
+                        ) => value.bytes().len(),
+                        None => 0,
+                    };
+                    key.sort_key
+                        .len()
+                        .saturating_mul(2)
+                        .saturating_add(row_bytes.saturating_mul(3))
+                        .saturating_add(256)
+                })
+                .sum();
+            (budget, kv_replay_bytes + col_replay_bytes)
+        };
         assert!(replay_bytes > 0);
         let other = TxnBudget::new(instance.clone(), LIMIT_BYTES);
         let blocker = other

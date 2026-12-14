@@ -75,6 +75,20 @@ fn token_key(tenant: u64, table: u64) -> Vec<u8> {
 fn head_key(tenant: u64, table: u64, row: u64) -> Vec<u8> {
     meta_key(tenant, table, format::TABLE_ROW_HEAD, &row.to_be_bytes())
 }
+
+/// Sequence of the current head, including a deleted head. `None` means the
+/// RowId has never been published.
+pub(crate) fn row_head_seq(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+) -> Result<Option<u64>> {
+    let Some(bytes) = tx.column_get(head_key(tenant, table, row_id))? else {
+        return Ok(None);
+    };
+    Ok(Some(decode::<Head>(&bytes)?.begin_seq))
+}
 fn hot_index_key(tenant: u64, table: u64, row: u64) -> Vec<u8> {
     meta_key(tenant, table, format::TABLE_HOT_INDEX, &row.to_be_bytes())
 }
@@ -1019,9 +1033,9 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
     {
         return Err(invalid("row version conflict"));
     }
-    if old.as_ref().is_some_and(|h| h.deleted) {
-        return Err(invalid("deleted RowId cannot be reused"));
-    }
+    // A matching expected sequence may resurrect a deleted head. PITR restores
+    // a hidden RowId in place so its history key stays stable. expected=None
+    // still conflicts with any existing head above.
     if row.is_none() && old.is_none() {
         return Err(invalid("cannot delete absent row"));
     }
@@ -2844,6 +2858,7 @@ pub(crate) struct SealCandidate {
     lease: Option<crate::rocks::PendingSeal>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct SealBudget {
     pub(crate) max_rows: usize,
     pub(crate) max_bytes: usize,
@@ -3052,7 +3067,19 @@ pub(crate) fn try_auto_seal_table(
     let block = reserve(crate::object_ids::ColumnIdKind::Block)?;
     let transaction = reserve(crate::object_ids::ColumnIdKind::Transaction)?;
     drop(reservation);
-    let candidate = prepare_seal(&view, tenant, table, block, primary, &rows, budget)?;
+    // Hot rows can encode under the object budget while their decoded columns
+    // plus one output batch do not fit the reader. Shrink until they do.
+    // One row that still does not fit stays hot; the caller keeps running.
+    let mut pending = rows;
+    let candidate = loop {
+        match prepare_seal(&view, tenant, table, block, primary, &pending, budget) {
+            Ok(candidate) => break candidate,
+            Err(error) if seal_exceeds_scan_budget(&error) && pending.len() > 1 => {
+                pending.truncate(pending.len() / 2);
+            }
+            Err(error) => return Err(error),
+        }
+    };
     drop(view);
     let Some(tx) = db.try_begin_write()? else {
         return Ok(None);
@@ -3207,6 +3234,119 @@ type EncodedSeal = (
 );
 type ObservedRows = BTreeMap<u64, (Vec<u8>, Vec<(u64, Vec<u8>)>)>;
 
+fn seal_exceeds_scan_budget(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<crate::types::GenerationBudgetExceeded>())
+        .is_some_and(|exceeded| exceeded.0 == "sealed block exceeds scan budget")
+}
+
+fn scan_cell_payload(cell: &Cell) -> Result<usize> {
+    match cell {
+        Cell::Decimal(v)
+        | Cell::Date(v)
+        | Cell::DateTime(v)
+        | Cell::Timestamp(v)
+        | Cell::Json(v)
+        | Cell::Text(v) => Ok(v.len()),
+        Cell::Binary(v) => Ok(v.len()),
+        Cell::Vector(v) => v
+            .len()
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| invalid("scan payload overflow")),
+        Cell::Vector64(v) => v
+            .len()
+            .checked_mul(std::mem::size_of::<f64>())
+            .ok_or_else(|| invalid("scan payload overflow")),
+        _ => Ok(0),
+    }
+}
+
+/// Reject a block the sealed reader cannot scan. Decode of every column stays
+/// live while one output batch is charged, and that batch resets only every
+/// `BATCH_ROWS`. The object directory is charged once, on the first column.
+fn ensure_sealed_block_scannable(rows: &[HotRow], columns: &[(u32, Vec<u8>)]) -> Result<()> {
+    let nrows = rows.len();
+    if nrows == 0 || columns.is_empty() {
+        return Err(invalid("empty sealed block"));
+    }
+    let budget = crate::types::MAX_SCAN;
+    let identity = nrows
+        .checked_mul(
+            std::mem::size_of::<super::column_engine_read::BaseVersion>()
+                + 2 * std::mem::size_of::<u32>()
+                + std::mem::size_of::<super::column_engine_read::RowIdentity>(),
+        )
+        .ok_or_else(|| invalid("scan budget overflow"))?;
+    let mut used = identity;
+    let directory = columns
+        .len()
+        .checked_mul(40)
+        .and_then(|n| n.checked_add(64))
+        .ok_or_else(|| invalid("scan budget overflow"))?;
+    let reject = || {
+        io::Error::other(crate::types::GenerationBudgetExceeded(
+            "sealed block exceeds scan budget",
+        ))
+    };
+    if used > budget {
+        return Err(reject());
+    }
+    for (index, (_, bytes)) in columns.iter().enumerate() {
+        if bytes.len() < 32 {
+            return Err(invalid("invalid encoded column header"));
+        }
+        let uncompressed = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+        let mut overhead: usize = 257; // published location record plus the one-byte object marker
+        if index == 0 {
+            overhead = overhead
+                .checked_add(directory)
+                .ok_or_else(|| invalid("scan budget overflow"))?;
+        }
+        let cost = nrows
+            .checked_mul(std::mem::size_of::<Cell>())
+            .and_then(|n| uncompressed.checked_mul(2).and_then(|u| n.checked_add(u)))
+            .and_then(|n| n.checked_add(bytes.len()))
+            .and_then(|n| n.checked_add(overhead))
+            .ok_or_else(|| invalid("scan budget overflow"))?;
+        let remaining = budget - used;
+        if cost > remaining {
+            return Err(reject());
+        }
+        used += cost;
+    }
+    let mut start = 0;
+    while start < nrows {
+        let end = (start + crate::batch::BATCH_ROWS).min(nrows);
+        let mut batch_used = 0usize;
+        for row in &rows[start..end] {
+            let cells = row
+                .row
+                .as_ref()
+                .ok_or_else(|| invalid("cannot seal tombstone"))?;
+            let mut cost = 2 * std::mem::size_of::<super::column_engine_read::RowIdentity>();
+            for cell in cells {
+                let payload = scan_cell_payload(cell)?;
+                cost = cost
+                    .checked_add(std::mem::size_of::<Cell>())
+                    .and_then(|n| n.checked_add(payload))
+                    .ok_or_else(|| invalid("scan budget overflow"))?;
+            }
+            let charged = cost
+                .checked_mul(2)
+                .ok_or_else(|| invalid("scan budget overflow"))?;
+            batch_used = batch_used
+                .checked_add(charged)
+                .ok_or_else(|| invalid("scan budget overflow"))?;
+            if batch_used > budget - used {
+                return Err(reject());
+            }
+        }
+        start = end;
+    }
+    Ok(())
+}
+
 /// Encode and persist one nonempty immutable block under a pending-object lease.
 fn encode_sealed_rows(
     view: &mvcc::ReadView<'_>,
@@ -3346,6 +3486,7 @@ fn encode_sealed_rows_with_index(
             "seal object budget exceeded",
         ))
     })?;
+    ensure_sealed_block_scannable(rows, &columns)?;
     let inputs: Vec<_> = columns
         .iter()
         .map(|(id, bytes)| (block, *id, bytes.as_slice()))

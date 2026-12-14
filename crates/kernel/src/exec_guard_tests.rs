@@ -534,6 +534,8 @@ fn column_engine_block_pruning_and_projection_guard() {
 // Layer 3: Runtime Filter + Batch Hash Join Probe + Join Order + EXPLAIN consistency.
 #[test]
 fn runtime_filter_batch_probe_join_order_and_explain_guard() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let dir = TempDirGuard::new("rf-join");
     let engine = Engine::open(&dir.path).unwrap();
     let mut session = engine.session();
@@ -789,6 +791,8 @@ fn runtime_filter_batch_probe_join_order_and_explain_guard() {
 // Layer 4: Subquery decorrelation & batch SEMI / ANTI / MARK probing.
 #[test]
 fn subquery_decorrelation_and_batch_semi_anti_mark_guard() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let dir = TempDirGuard::new("subquery-guard");
     let engine = Engine::open(&dir.path).unwrap();
     let mut session = engine.session();

@@ -548,6 +548,13 @@ impl Route {
         if mode == Mode::Legacy && !cfg!(test) {
             return Ok(None);
         }
+        // The legacy batch aggregate owns the disable knob and its counters.
+        // Leaving this query on the physical plan would ignore that knob.
+        #[cfg(test)]
+        if crate::exec_guard::batch_aggregate_disabled() && crate::aggregate::needed(query) {
+            record(Mode::Legacy, "batch aggregate disabled");
+            return Ok(None);
+        }
         let Some((name, _, _)) = candidate(query) else {
             return self.select_general(query, view, context, cancel, || {
                 crate::query::select_ordered(query, view, context, cancel, true, true, None)

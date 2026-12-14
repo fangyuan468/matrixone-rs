@@ -662,14 +662,20 @@ fn service_marker_routes_and_rejects_invalid_markers() {
     let path = std::env::temp_dir().join(format!("mors-service-marker-{}", std::process::id()));
     let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
     drop(engine);
-    assert_eq!(Engine::open(&path).err().unwrap().code, 1235);
+    let plain = Engine::open(&path).unwrap();
+    assert!(plain.column_candidate);
+    assert!(!plain.service);
+    assert_eq!(plain.default_isolation, TransactionIsolation::Snapshot);
+    drop(plain);
+    let displayed =
+        Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    assert!(displayed.column_candidate);
+    assert!(!displayed.service);
     assert_eq!(
-        Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
-            .err()
-            .unwrap()
-            .code,
-        1235
+        displayed.default_isolation,
+        TransactionIsolation::ReadCommitted
     );
+    drop(displayed);
     drop(Engine::open_column_candidate(&path).unwrap());
     drop(Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap());
     let db = Database::builder()
@@ -696,24 +702,25 @@ fn service_marker_routes_and_rejects_invalid_markers() {
 }
 
 #[test]
-fn row_and_column_databases_share_version_and_reject_each_other() {
-    let row = std::env::temp_dir().join(format!("mors-row-format-{}", std::process::id()));
-    let column = std::env::temp_dir().join(format!("mors-column-format-{}", std::process::id()));
-    drop(Engine::open(&row).unwrap());
-    assert_eq!(
-        Engine::open_column_candidate(&row).err().unwrap().message,
-        "unsupported column service storage format"
-    );
-    assert_eq!(
-        Engine::open_service(&row, TransactionIsolation::Snapshot, false)
-            .err()
-            .unwrap()
-            .message,
-        "unsupported column service storage format"
-    );
-    drop(Engine::open_column_candidate(&column).unwrap());
-    let service = Engine::open_service(&column, TransactionIsolation::Snapshot, false).unwrap();
+fn column_entries_share_version_and_keep_service_isolation() {
+    let path = std::env::temp_dir().join(format!("mors-column-format-{}", std::process::id()));
+    let opened = Engine::open(&path).unwrap();
+    assert!(opened.column_candidate);
+    assert!(!opened.service);
+    assert_eq!(opened.default_isolation, TransactionIsolation::Snapshot);
+    drop(opened);
+    drop(Engine::open_column_candidate(&path).unwrap());
+    let service = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
     assert!(service.column_candidate);
+    assert!(service.service);
+    assert_eq!(
+        service.default_isolation,
+        TransactionIsolation::ReadCommitted
+    );
+    assert_eq!(
+        service.default_display_isolation,
+        TransactionIsolation::Snapshot
+    );
     service
         .session()
         .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
@@ -723,11 +730,7 @@ fn row_and_column_databases_share_version_and_reject_each_other() {
         .execute("INSERT INTO t VALUES(1)", &[], false)
         .unwrap();
     drop(service);
-    assert_eq!(
-        Engine::open(&column).err().unwrap().message,
-        "unsupported column service storage format"
-    );
-    let engine = Engine::open_column_candidate(&column).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert_eq!(
         engine
             .session()
@@ -737,8 +740,7 @@ fn row_and_column_databases_share_version_and_reject_each_other() {
         vec![vec![Cell::Int(1)]]
     );
     drop(engine);
-    std::fs::remove_dir_all(row).unwrap();
-    std::fs::remove_dir_all(column).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1023,13 +1025,13 @@ fn new_database_stamps_version_90_across_restart_snapshot_restore_and_damage() {
         format_u64(&path, "version"),
         Some(crate::storage::STORAGE_FORMAT_VERSION)
     );
-    assert_eq!(format_u64(&path, "column_service"), None);
+    assert_eq!(format_u64(&path, "column_service"), Some(1));
     let report = Engine::verify_storage(&path).unwrap();
     assert_eq!(
         report.format_version,
         crate::storage::STORAGE_FORMAT_VERSION
     );
-    assert!(!report.column_layout);
+    assert!(report.column_layout);
 
     let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();

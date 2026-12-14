@@ -546,7 +546,10 @@ impl BoundExpr {
                 Some(plan),
                 |_, _, _| Err(Error::unsupported("floating arithmetic")),
             )
-            .map(FastRowValue::Cell)
+            .map(|cell| match cell {
+                Cell::Null => FastRowValue::Null,
+                other => FastRowValue::Cell(other),
+            })
         };
         match self {
             Self::Slot { slot, kind } => Self::bounded_fast(
@@ -612,9 +615,10 @@ impl BoundExpr {
                 right_kind,
                 plan,
             ),
-            _ => self
-                .row_with_env(chunk, physical, env, cancel, patterns)
-                .map(FastRowValue::Cell),
+            _ => match self.row_with_env(chunk, physical, env, cancel, patterns)? {
+                Cell::Null => Ok(FastRowValue::Null),
+                cell => Ok(FastRowValue::Cell(cell)),
+            },
         }
     }
     pub(super) fn row_with_env(
@@ -1050,6 +1054,33 @@ pub(super) enum BoundPredicate {
     And(Box<Self>, Box<Self>),
     Or(Box<Self>, Box<Self>),
 }
+/// FLOAT/FLOAT32 compared with a numeric literal uses that float type's
+/// rounding. `0.1` and `0.10000000001` both match a FLOAT32 0.1. A FLOAT
+/// literal such as a bound parameter is narrowed to FLOAT32 the same way.
+/// An integer literal stays exact, so 16777217 does not match stored 16777216.
+/// A FLOAT column is not narrowed: `x = d` keeps double precision.
+fn align_float_compare(cell: &mut Cell, kind: &Kind, other: &Kind, literal: bool) -> Result<()> {
+    if *cell == Cell::Null {
+        return Ok(());
+    }
+    if matches!(kind, Kind::Decimal(..)) && matches!(other, Kind::Float | Kind::Float32) {
+        let taken = std::mem::replace(cell, Cell::Null);
+        *cell = crate::numeric_cast::cast(taken, other)?;
+        return Ok(());
+    }
+    if literal && *kind == Kind::Float && *other == Kind::Float32 {
+        let Cell::Float(value) = cell else {
+            return Ok(());
+        };
+        let rounded = *value as f32;
+        if !rounded.is_finite() {
+            return Err(Error::unsupported("FLOAT comparison literal out of range"));
+        }
+        *value = f64::from(rounded);
+    }
+    Ok(())
+}
+
 impl BoundPredicate {
     pub(super) fn like(expr: Box<BoundExpr>, pattern: String, escape: char, negated: bool) -> Self {
         Self::Like {
@@ -1128,8 +1159,20 @@ impl BoundPredicate {
                 if !same_domain(left.kind(), right.kind()) {
                     return Err(Error::unsupported("comparison outside fixed domain"));
                 }
-                let a = left.row_with_env(chunk, physical, env, cancel, patterns)?;
-                let b = right.row_with_env(chunk, physical, env, cancel, patterns)?;
+                let mut a = left.row_with_env(chunk, physical, env, cancel, patterns)?;
+                let mut b = right.row_with_env(chunk, physical, env, cancel, patterns)?;
+                align_float_compare(
+                    &mut a,
+                    left.kind(),
+                    right.kind(),
+                    matches!(left.as_ref(), BoundExpr::Const(_)),
+                )?;
+                align_float_compare(
+                    &mut b,
+                    right.kind(),
+                    left.kind(),
+                    matches!(right.as_ref(), BoundExpr::Const(_)),
+                )?;
                 if a == Cell::Null || b == Cell::Null {
                     return Ok(None);
                 }
@@ -1173,9 +1216,27 @@ impl BoundPredicate {
                 if !same_domain(expr.kind(), low.kind()) || !same_domain(expr.kind(), high.kind()) {
                     return Err(Error::unsupported("comparison outside fixed domain"));
                 }
-                let v = expr.row_with_env(chunk, physical, env, cancel, patterns)?;
-                let lo = low.row_with_env(chunk, physical, env, cancel, patterns)?;
-                let hi = high.row_with_env(chunk, physical, env, cancel, patterns)?;
+                let mut v = expr.row_with_env(chunk, physical, env, cancel, patterns)?;
+                let mut lo = low.row_with_env(chunk, physical, env, cancel, patterns)?;
+                let mut hi = high.row_with_env(chunk, physical, env, cancel, patterns)?;
+                align_float_compare(
+                    &mut lo,
+                    low.kind(),
+                    expr.kind(),
+                    matches!(low.as_ref(), BoundExpr::Const(_)),
+                )?;
+                align_float_compare(
+                    &mut hi,
+                    high.kind(),
+                    expr.kind(),
+                    matches!(high.as_ref(), BoundExpr::Const(_)),
+                )?;
+                align_float_compare(
+                    &mut v,
+                    expr.kind(),
+                    low.kind(),
+                    matches!(expr.as_ref(), BoundExpr::Const(_)),
+                )?;
                 let ge = if v == Cell::Null || lo == Cell::Null {
                     None
                 } else {

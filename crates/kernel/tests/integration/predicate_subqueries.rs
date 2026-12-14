@@ -2380,14 +2380,17 @@ fn independent_in_scan_comparison_budget_remains_bounded() {
     let b = (0..1001).map(|_| "(1.00)").collect::<Vec<_>>().join(",");
     sql(&mut session, &format!("INSERT INTO a VALUES {a}"));
     sql(&mut session, &format!("INSERT INTO b VALUES {b}"));
-    let error = session
-        .execute(
-            "SELECT id FROM a WHERE id IN (SELECT id FROM b)",
-            &[],
-            false,
+    // A single-column hash membership of 1001 decimals stays inside the
+    // budget and returns the empty relation: 0.00 is not in the 1.00 set.
+    assert!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE id IN (SELECT id FROM b)"
         )
-        .unwrap_err();
-    assert_eq!(error.code, 1037);
+        .rows
+        .is_empty()
+    );
+    // The row-constructor form still compares pairwise and must stay bounded.
     let row_error = session
         .execute(
             "SELECT id FROM a WHERE (id,id) IN (SELECT id,id FROM b)",
@@ -2396,6 +2399,12 @@ fn independent_in_scan_comparison_budget_remains_bounded() {
         )
         .unwrap_err();
     assert_eq!(row_error.code, 1037);
+    assert!(
+        row_error
+            .message
+            .contains("subqueries exceed 1000000 comparison budget"),
+        "{row_error:?}"
+    );
 }
 
 #[test]

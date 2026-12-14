@@ -5694,6 +5694,7 @@ mod semi_anti_tests {
 
     #[test]
     fn independent_nested_in_shares_rows_and_grouped_build_across_join_scopes() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         let path = std::env::temp_dir().join(format!(
             "mors-shared-in-{}-{}",
             std::process::id(),
@@ -6028,6 +6029,7 @@ mod semi_anti_tests {
 
     #[test]
     fn independent_aggregate_reuses_rows_only_within_select() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::exec_guard::{reset_stats, snapshot_stats};
         use std::sync::atomic::Ordering;
 
@@ -6303,6 +6305,8 @@ mod semi_anti_tests {
 
     #[test]
     fn compact_text_keys_nulls_and_general_residual_match_scalar() {
+        let _legacy = crate::execute::route::with_legacy_mode();
+
         use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
         let path = std::env::temp_dir().join(format!(
             "mors-semi-text-{}-{}",
@@ -6423,6 +6427,7 @@ mod semi_anti_tests {
 
     #[test]
     fn grouped_batch_mark_preserves_nullable_and_correlated_membership() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         let path = std::env::temp_dir().join(format!(
             "mors-batch-mark-{}-{}",
             std::process::id(),
@@ -6505,6 +6510,7 @@ mod semi_anti_tests {
 
     #[test]
     fn paired_semi_anti_shares_scan_and_preserves_fallback() {
+        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
         let path = std::env::temp_dir().join(format!(
             "mors-paired-semi-{}-{}",
@@ -6829,6 +6835,8 @@ mod semi_anti_tests {
 
     #[test]
     fn grouped_batch_semi_anti_and_row_fallback() {
+        let _legacy = crate::execute::route::with_legacy_mode();
+
         let path = std::env::temp_dir().join(format!(
             "mors-batch-semi-{}-{}",
             std::process::id(),
@@ -7003,6 +7011,8 @@ mod semi_anti_tests {
 
     #[test]
     fn where_exists_builds_once_and_preserves_results() {
+        let _legacy = crate::execute::route::with_legacy_mode();
+
         let path = std::env::temp_dir().join(format!(
             "mors-semi-{}-{}",
             std::process::id(),

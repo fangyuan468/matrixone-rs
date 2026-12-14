@@ -676,7 +676,11 @@ impl WriteTransaction {
         let mut rows = Vec::new();
         let mut total = 0usize;
         for row in keys {
-            let value = snapshot.history_preimage(id, &row, point)?.flatten();
+            let value = match snapshot.history_preimage(id, &row, point)? {
+                Some(value) => value,
+                None => crate::storage::column_visible_history_row(self, table, &schema, &row)
+                    .map_err(|error| io::Error::other(error.message))?,
+            };
             if let Some(bytes) = value {
                 total = total.saturating_add(row.len() + bytes.len());
                 if total > crate::types::MAX_SCAN {
@@ -1619,6 +1623,16 @@ impl WriteTransaction {
                 }
             }
         }
+        if self.column_candidate()
+            && let Some(table_id) = schema.id
+            && crate::storage::is_column_history_table(self, table, table_id)
+                .map_err(|error| io::Error::other(error.message))?
+        {
+            // Unchanged column rows are not in `rows_v1` or the version log.
+            // Their current values are the baseline, matching a row-store scan.
+            crate::storage::collect_column_history_keys(self, table, &schema, &mut keys)
+                .map_err(|error| io::Error::other(error.message))?;
+        }
         if keys.len() > crate::types::MAX_SCAN / 64 {
             return Err(io::Error::other("PITR restore exceeds row budget"));
         }
@@ -1640,6 +1654,31 @@ impl WriteTransaction {
                 }
             }
             desired.push((row, value));
+        }
+        if self.column_candidate()
+            && let Some(table_id) = schema.id
+            && crate::storage::is_column_history_table(self, table, table_id)
+                .map_err(|error| io::Error::other(error.message))?
+        {
+            return crate::storage::restore_column_history(
+                self,
+                table,
+                &schema,
+                &desired,
+                &mut |count| {
+                    crate::object_ids::reserve_column_ids_in(
+                        self,
+                        crate::object_ids::ColumnIdKind::Row,
+                        count,
+                    )
+                },
+                &mut || {
+                    #[cfg(test)]
+                    crate::ownership::checkpoint("pitr_restore_row")?;
+                    Ok(())
+                },
+            )
+            .map_err(|error| io::Error::other(error.message));
         }
         let mut rows = self.open_table(crate::storage::ROWS)?;
         for (row, value) in desired {
@@ -1689,7 +1728,7 @@ impl WriteTransaction {
         Ok(())
     }
 
-    pub(super) fn history_write(
+    pub(crate) fn history_write(
         &self,
         rows: bool,
         prefix: &[u8],
@@ -1748,6 +1787,19 @@ impl WriteTransaction {
             return Err(io::Error::other("invalid history row key"));
         }
         let rule = decode_rule(&bytes)?;
+        // A rows_v1 insert of a column row has no old bytes in `rows_v1`.
+        // The committed column image is that row's baseline.
+        let column_old = if old.is_none() {
+            let table = std::str::from_utf8(&key_bytes[..separator])
+                .map_err(|_| io::Error::other("invalid history row key"))?;
+            let row = std::str::from_utf8(key_bytes)
+                .map_err(|_| io::Error::other("invalid history row key"))?;
+            crate::storage::column_history_value(self.column_read_snapshot(), table, row)
+                .map_err(|error| io::Error::other(error.message))?
+        } else {
+            None
+        };
+        let old = old.or(column_old.as_deref());
         let key = (rule.id, key_bytes.to_vec());
         if let std::collections::btree_map::Entry::Vacant(entry) =
             self.history.rows.borrow_mut().entry(key.clone())
@@ -2031,9 +2083,15 @@ impl ReadTransaction {
         if let Some(old) = self.history_preimage(id, row, at)? {
             return Ok(old);
         }
-        self.snapshot
+        if let Some(bytes) = self
+            .snapshot
             .get(key(ROW_PREFIX, row.as_bytes()))
-            .map_err(io::Error::other)
+            .map_err(io::Error::other)?
+        {
+            return Ok(Some(bytes));
+        }
+        crate::storage::column_history_value(self, table, row)
+            .map_err(|error| io::Error::other(error.message))
     }
 
     fn history_preimage(

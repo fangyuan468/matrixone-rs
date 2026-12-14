@@ -247,13 +247,13 @@ impl RowOrder {
 // not acquire a sequence-number tie-break: heap.Init/Fix/Pop determine which
 // duplicates remain and their output order. Unbounded sorting above retains
 // the existing sequence order instead of changing the full-sort contract.
-fn top_heap_init(rows: &mut [Item], cmp: &impl Fn(&Item, &Item) -> Ordering) {
+pub(crate) fn top_heap_init<T>(rows: &mut [T], cmp: &impl Fn(&T, &T) -> Ordering) {
     for root in (0..rows.len() / 2).rev() {
         top_heap_down(rows, root, rows.len(), cmp);
     }
 }
 
-fn top_heap_fix(rows: &mut [Item], root: usize, cmp: &impl Fn(&Item, &Item) -> Ordering) {
+pub(crate) fn top_heap_fix<T>(rows: &mut [T], root: usize, cmp: &impl Fn(&T, &T) -> Ordering) {
     if !top_heap_down(rows, root, rows.len(), cmp) {
         let mut child = root;
         while child > 0 {
@@ -267,18 +267,18 @@ fn top_heap_fix(rows: &mut [Item], root: usize, cmp: &impl Fn(&Item, &Item) -> O
     }
 }
 
-fn top_heap_pop(rows: &mut Vec<Item>, cmp: &impl Fn(&Item, &Item) -> Ordering) -> Item {
+pub(crate) fn top_heap_pop<T>(rows: &mut Vec<T>, cmp: &impl Fn(&T, &T) -> Ordering) -> T {
     let remaining = rows.len() - 1;
     rows.swap(0, remaining);
     top_heap_down(rows, 0, remaining, cmp);
     rows.pop().unwrap()
 }
 
-fn top_heap_down(
-    rows: &mut [Item],
+fn top_heap_down<T>(
+    rows: &mut [T],
     mut root: usize,
     len: usize,
-    cmp: &impl Fn(&Item, &Item) -> Ordering,
+    cmp: &impl Fn(&T, &T) -> Ordering,
 ) -> bool {
     let original = root;
     loop {

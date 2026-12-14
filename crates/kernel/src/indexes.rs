@@ -303,12 +303,57 @@ pub(crate) fn prepare_backfill(
     if index.shares_primary() {
         return Ok(None);
     }
-    let mut insert = Vec::with_capacity(rows.len());
     let mut unique = HashSet::new();
+    prepare_backfill_slice(table, schema, index, &rows, &mut unique, cancel)
+}
+
+/// Copy a secondary index in bounded writes. Each batch stays inside the
+/// local-alpha entry and byte caps; uniqueness is tracked across batches.
+pub(crate) fn backfill_chunks(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    index: &Index,
+    rows: &[(String, Row)],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    const CHUNK: usize = 50_000;
+    if !index.is_regular() || index.shares_primary() {
+        return Ok(());
+    }
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let prefix = format!("{table}/{}/", index.name);
+    let end = format!("{prefix}\x7f");
+    if entries
+        .range(prefix.as_str()..end.as_str())
+        .map_err(storage)?
+        .next()
+        .is_some()
+    {
+        return Err(storage("unexpected existing index entries"));
+    }
+    drop(entries);
+    let mut unique = HashSet::new();
+    for chunk in rows.chunks(CHUNK) {
+        let changes = prepare_backfill_slice(table, schema, index, chunk, &mut unique, cancel)?;
+        apply(tx, changes)?;
+    }
+    Ok(())
+}
+
+fn prepare_backfill_slice(
+    table: &str,
+    schema: &Schema,
+    index: &Index,
+    rows: &[(String, Row)],
+    unique: &mut HashSet<String>,
+    cancel: &AtomicBool,
+) -> Result<Option<Changes>> {
+    let mut insert = Vec::with_capacity(rows.len());
     let mut size = 0usize;
     for (key, row) in rows {
         check_cancel(cancel)?;
-        let Some(entry) = entry(table, index, schema, &key, &row)? else {
+        let Some(entry) = entry(table, index, schema, key, row)? else {
             continue;
         };
         size = size.saturating_add(entry.key.len());

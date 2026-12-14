@@ -162,11 +162,6 @@ fn service_column_ddl_reports_the_actual_limitation() {
     ] {
         sql(&mut session, statement);
     }
-    let error = session
-        .execute("CREATE TABLE ctas AS SELECT * FROM parent", &[], false)
-        .unwrap_err();
-    assert!(
-        error.message.contains("CREATE TABLE AS SELECT"),
-        "{error:?}"
-    );
+    sql(&mut session, "CREATE TABLE ctas AS SELECT * FROM parent");
+    assert!(sql(&mut session, "SELECT id FROM ctas").rows.is_empty());
 }

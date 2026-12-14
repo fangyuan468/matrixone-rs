@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-12-14 — 全部入口切到列存，并补齐 CTAS 与临时表
+
+- Changed：`Engine::open` 与 `Engine::open_with_isolation` 新建和打开的库都使用列布局（`column_service = 1`）。`Engine::open_service` 仍使用服务初始化、`HyperClockCache` 和 `READ COMMITTED` 实际隔离；展示隔离级别不变。存储格式版本仍是 90。
+- Added：列存 `CREATE TABLE AS SELECT` 在同一写事务里建表并写入查询结果，覆盖空结果、非空结果、索引来源、显式列定义拒绝、失败回滚、事务内可见和重启读回。`CLONE` 继续走已有列拷贝。
+- Changed：会话临时表使用私有内存 RocksDB 的列布局。热行留在该库内，不启动 `column-maintenance`，也不写本地 `MOBJ`。保存点回滚和 64 MiB 预算仍作用在这份私有库上。删除临时库时清理列目录、热行和索引。
+- Limits：显式事务里的 `CREATE TABLE LIKE` / `CLONE`、带动作的外键，以及 JSON/向量主键，仍不在列存上实现。旧行存代码还在，入口不再创建无列标记的库。无 `column_service = 1` 的格式 90 目录会被拒绝。
+- Validation：容器 `make check-docker` 退出码 0（耗时 12 分 42 秒）。Python 58 项通过；`mors-bridge` 5 通过、1 忽略、0 失败；`mors-kernel --lib` 897 通过、39 忽略、0 失败（271.80 秒）；`mors-kernel --test integration` 1107 通过、2 忽略、0 失败（454.03 秒）；`go test -race`、`go vet` 与 `./bin/mors version` 全部通过。
+
 ### 2026-12-14 — 开发库只保留存储格式 90
 
 - Changed：行存 `Engine::open` 与列存 `Engine::open_service` 共用 `STORAGE_FORMAT_VERSION = 90`。新建空库先写入该版本；列存服务同时写 `column_service = 1`。已有目录的版本不是 90 时，打开和 `verify_storage` 返回 1235，不改写已提交数据。列布局只看该标记。

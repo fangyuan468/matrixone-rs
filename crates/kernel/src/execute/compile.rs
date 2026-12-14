@@ -934,6 +934,29 @@ fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> Option<Expr
     })
 }
 
+/// `IN` constants are matched by canonical atom. A DECIMAL or DOUBLE literal
+/// compared with FLOAT/FLOAT32 must use that float's rounding, or `0.1` misses
+/// the stored single-precision value. Integer literals stay exact.
+fn float_membership_literal(target: &Kind, kind: &Kind, cell: &Cell) -> Option<Cell> {
+    if !matches!(target, Kind::Float | Kind::Float32) || *cell == Cell::Null {
+        return Some(cell.clone());
+    }
+    if matches!(kind, Kind::Decimal(..)) {
+        return crate::numeric_cast::cast(cell.clone(), target).ok();
+    }
+    if *target == Kind::Float32 && *kind == Kind::Float {
+        let Cell::Float(value) = cell else {
+            return Some(cell.clone());
+        };
+        let rounded = *value as f32;
+        if !rounded.is_finite() {
+            return None;
+        }
+        return Some(Cell::Float(f64::from(rounded)));
+    }
+    Some(cell.clone())
+}
+
 fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<TypedScalar> {
     let expr = crate::bind::unparenthesized(expr);
     if matches!(expr, Expr::Value(Value::Null)) {
@@ -1566,8 +1589,15 @@ fn compile_bound_predicate_with_custom(
                     let cell = scalar.value();
                     if *cell == Cell::Null {
                         has_null_const = true;
-                    } else if let Ok(atom) = canonical_atom(cell) {
-                        set.insert(atom);
+                    } else if let Some(cell) =
+                        float_membership_literal(t.kind(), scalar.kind(), cell)
+                    {
+                        match canonical_atom(&cell) {
+                            Ok(atom) => {
+                                set.insert(atom);
+                            }
+                            Err(_) => const_atoms = None,
+                        }
                     } else {
                         const_atoms = None;
                     }
@@ -3873,7 +3903,14 @@ fn bind_select_clauses(
                     Err(_) => return Ok(None),
                 }
             } else {
-                item.expr.clone()
+                // ORDER BY gives select aliases priority inside expressions
+                // such as `b AS a ... ORDER BY a+0`, matching the legacy binder.
+                crate::bind::expand_select_aliases(
+                    &item.expr,
+                    &expanded_items,
+                    None,
+                    crate::bind::SelectAliasMode::BeforeColumns,
+                )
             };
             all_exprs.push(expr);
             order_specs.push((item.asc != Some(false), item.nulls_first));

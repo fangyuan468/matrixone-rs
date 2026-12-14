@@ -603,6 +603,36 @@ impl WriteTransaction {
         reject_private(key.as_ref())?;
         self.physical_delete(physical_key(key.as_ref())?)
     }
+
+    /// Visit this transaction's own column keys, including unpublished puts.
+    /// The snapshot taken at begin_write does not see those puts.
+    pub(crate) fn column_visit_own(
+        &self,
+        prefix: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool>,
+    ) -> Result<()> {
+        let physical = physical_key(prefix)?;
+        let options = column_iterator_options(&physical, &physical);
+        let _visible = self
+            .lease
+            .0
+            .visibility
+            .try_read()
+            .inspect_err(|_| self.poisoned.set(true))?;
+        let iter = self
+            .tx
+            .iterator_opt(IteratorMode::From(&physical, Direction::Forward), options);
+        for item in iter {
+            let (key, value) = item.map_err(io::Error::other)?;
+            if !key.starts_with(&physical) {
+                break;
+            }
+            if !visit(&key[PREFIX.len()..], &value)? {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn reject_private(key: &[u8]) -> Result<()> {

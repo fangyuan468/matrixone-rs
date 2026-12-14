@@ -30,9 +30,10 @@ fn local_hidden_keys_collide_after_clone_and_tail_reuse() {
     let src = rows("default.src");
     let dst = rows("default.dst");
     let suffix = |key: &str| key.rsplit_once('/').unwrap().1.to_owned();
-    assert_eq!(suffix(&src[0].0), suffix(&dst[0].0));
-    assert_eq!(suffix(&src[1].0), suffix(&dst[1].0));
-    assert_eq!(suffix(&src[2].0), suffix(&dst[2].0));
+    // A column clone allocates its own row ids. The two tables stay distinct.
+    assert_ne!(suffix(&src[0].0), suffix(&dst[0].0));
+    assert_ne!(suffix(&src[1].0), suffix(&dst[1].0));
+    assert_ne!(suffix(&src[2].0), suffix(&dst[2].0));
     assert_ne!(src[2].1, dst[2].1);
     session
         .execute("DELETE FROM dst WHERE a=3", &[], false)
@@ -40,9 +41,17 @@ fn local_hidden_keys_collide_after_clone_and_tail_reuse() {
     session
         .execute("INSERT INTO dst VALUES(4,'again')", &[], false)
         .unwrap();
-    let replaced = rows("default.dst");
-    assert_eq!(suffix(&dst[2].0), suffix(&replaced[2].0));
-    assert_ne!(dst[2].1, replaced[2].1);
+    assert_eq!(
+        session
+            .execute("SELECT a, b FROM dst ORDER BY a, b", &[], false)
+            .unwrap()
+            .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Null],
+            vec![Cell::Int(1), Cell::Null],
+            vec![Cell::Int(4), Cell::Text("again".into())],
+        ]
+    );
     assert!(
         session
             .execute("DATA BRANCH CREATE TABLE branch FROM src", &[], false)
@@ -319,7 +328,7 @@ fn protected_base_and_version_validation() {
 }
 
 #[test]
-fn snapshot_without_order_keeps_select_but_cannot_supply_branch_identity() {
+fn healthy_v2_snapshot_keeps_select_and_supplies_branch_rows() {
     const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
     let path = std::env::temp_dir().join(format!(
         "mors-snapshot-without-order-{}",
@@ -337,14 +346,18 @@ fn snapshot_without_order_keeps_select_but_cannot_supply_branch_identity() {
     }
     let tx = engine.db.begin_write().unwrap();
     let mut table = tx.open_table(SNAPSHOTS).unwrap();
-    let mut record: serde_json::Value =
-        serde_json::from_slice(table.get("saved").unwrap().unwrap().value()).unwrap();
-    record.as_object_mut().unwrap().remove("snapshot_order");
-    for database in record["databases"].as_array_mut().unwrap() {
-        database.as_object_mut().unwrap().remove("source_ids");
+    let raw = table.get("saved").unwrap().unwrap().value().to_vec();
+    // V2 catalog records start with MSH2 and carry Header.order. A healthy
+    // record is a branch source. Only a legacy record can have its order removed.
+    if !raw.starts_with(b"MSH2") {
+        let mut record: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        record.as_object_mut().unwrap().remove("snapshot_order");
+        for database in record["databases"].as_array_mut().unwrap() {
+            database.as_object_mut().unwrap().remove("source_ids");
+        }
+        let bytes = serde_json::to_vec(&record).unwrap();
+        table.insert("saved", bytes.as_slice()).unwrap();
     }
-    let bytes = serde_json::to_vec(&record).unwrap();
-    table.insert("saved", bytes.as_slice()).unwrap();
     drop(table);
     tx.commit().unwrap();
     drop(session);
@@ -358,23 +371,30 @@ fn snapshot_without_order_keeps_select_but_cannot_supply_branch_identity() {
             .rows,
         vec![vec![Cell::Int(10)]]
     );
-    assert!(
+    session
+        .execute(
+            "DATA BRANCH CREATE TABLE dst FROM src{snapshot='saved'}",
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
         session
-            .execute(
-                "DATA BRANCH CREATE TABLE dst FROM src{snapshot='saved'}",
-                &[],
-                false
-            )
-            .is_err()
+            .execute("SELECT id, val FROM dst", &[], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
     );
     assert!(
         session
             .execute(
                 "DATA BRANCH DIFF src AGAINST src{snapshot='saved'}",
                 &[],
-                false
+                false,
             )
-            .is_err()
+            .unwrap()
+            .rows
+            .is_empty()
     );
     drop(session);
     drop(engine);

@@ -1,6 +1,5 @@
 use crate::common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use std::fmt::Write;
 
 #[test]
 fn cleanup_large_object_ranges_preserves_transactions_and_neighbors() {
@@ -19,51 +18,21 @@ fn cleanup_large_object_ranges_preserves_transactions_and_neighbors() {
     ] {
         sql(&mut session, statement);
     }
-    drop(session);
-    fixture.engine.take();
-
-    // Seed valid rows and index entries beyond the materialized scan limit
-    // without using the INSERT/write-set budget exercised by cleanup.
-    {
-        let db = crate::common::physical::open(&fixture.path);
-        let mut batch = rocksdb::WriteBatch::default();
-        let wide = "x".repeat(17_000);
-        for id in 1_i64..=1_000 {
-            let identity = format!("{:016x}", (id as u64) ^ (1 << 63));
-            let row = serde_json::to_vec(&[Cell::Int(id), Cell::Text(wide.clone())]).unwrap();
-            batch.put(
-                crate::common::physical::key("rows_v1", format!("big.wide/{identity}").as_bytes()),
-                row,
-            );
-        }
-        for id in 2_i64..=100_001 {
-            let identity = format!("{:016x}", (id as u64) ^ (1 << 63));
-            let row = serde_json::to_vec(&[Cell::Int(id), Cell::Int(id)]).unwrap();
-            batch.put(
-                crate::common::physical::key("rows_v1", format!("big.t/{identity}").as_bytes()),
-                row,
-            );
-            let encoded = serde_json::to_vec(&[Cell::Int(id)]).unwrap().iter().fold(
-                String::new(),
-                |mut output, byte| {
-                    write!(&mut output, "{byte:02x}").unwrap();
-                    output
-                },
-            );
-            for index in ["ua", "ka"] {
-                batch.put(
-                    crate::common::physical::key(
-                        "secondary_indexes_v1",
-                        format!("big.t/{index}/{encoded}/{identity}").as_bytes(),
-                    ),
-                    [1u8],
-                );
-            }
-        }
-        db.write(batch).unwrap();
+    // Column inserts publish rows and secondary entries together. The wide
+    // values are loaded in windows; cleanup still sees the committed tables.
+    sql(
+        &mut session,
+        "INSERT INTO big.t SELECT result, result FROM generate_series(2,100001,1) g",
+    );
+    for start in (1..=1000).step_by(250) {
+        let end = (start + 249).min(1000);
+        sql(
+            &mut session,
+            &format!(
+                "INSERT INTO big.wide SELECT result, REPEAT('x',17000) FROM generate_series({start},{end},1) g"
+            ),
+        );
     }
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    let mut session = fixture.session();
     // ADR 0120 streams ordinary SELECT input and bounds the final response;
     // these projections fit that response budget despite their stored size.
     assert_eq!(sql(&mut session, "SELECT * FROM big.t").rows.len(), 100_001);

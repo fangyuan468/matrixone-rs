@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn grouped_integer_join_selects_column_spill_before_second_leaf() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-build-spill-group-{}-{}",
         std::process::id(),
@@ -141,6 +143,8 @@ fn truncated_cold_leaves_prefer_smaller_physical_input() {
 
 #[test]
 fn date_predicates_retry_unstarted_subtree_and_continue_spill() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-date-retry-{}-{}",
         std::process::id(),
@@ -155,7 +159,7 @@ fn date_predicates_retry_unstarted_subtree_and_continue_spill() {
         "CREATE TABLE date_a(k INT, d DATE)",
         "CREATE TABLE date_b(k INT)",
         "CREATE TABLE date_c(k INT)",
-        "INSERT INTO date_a SELECT 1,DATE '2020-06-01' FROM generate_series(1,40) g",
+        "INSERT INTO date_a SELECT 1,DATE '2020-06-01' FROM generate_series(1,80) g",
         "INSERT INTO date_b VALUES (1)",
         "INSERT INTO date_c SELECT result FROM generate_series(1,1500) g",
     ] {
@@ -168,8 +172,13 @@ fn date_predicates_retry_unstarted_subtree_and_continue_spill() {
     });
     let sql = "SELECT a.k,b.k,c.k FROM date_a a JOIN date_b b ON a.k=b.k JOIN date_c c ON a.k=c.k WHERE a.d BETWEEN DATE '2019-12-31' + INTERVAL 1 DAY AND DATE '2021-01-01' - INTERVAL 1 DAY ORDER BY a.k,b.k,c.k";
     let expected = session.execute(sql, &[], false).unwrap().rows;
-    assert_eq!(expected.len(), 40);
-    for (budget, spills) in [(65536, 0), (8192, 1)] {
+    assert_eq!(expected.len(), 80);
+    // Hot-row counts build the 80-row side first. 65536 fits it; 2048
+    // overflows and spills directly without retrying the 1500-row side.
+    for (budget, direction, spills, child_runs) in [
+        (65536, vec![(0, 3, false)], 0, 1),
+        (2048, vec![(0, 3, false)], 1, 1),
+    ] {
         TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(budget));
         BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow_mut().clear());
         NODE_EXECUTION_TRACE.with(|trace| trace.borrow_mut().clear());
@@ -182,7 +191,7 @@ fn date_predicates_retry_unstarted_subtree_and_continue_spill() {
                 .copied()
                 .filter(|&(start, end, _)| (start, end) == (0, 3))
                 .collect::<Vec<_>>(),
-            [(0, 3, true), (0, 3, false)],
+            direction,
             "{attempts:?}"
         );
         assert_eq!(
@@ -191,7 +200,8 @@ fn date_predicates_retry_unstarted_subtree_and_continue_spill() {
                 .iter()
                 .filter(|&&node| node == (0, 2))
                 .count()),
-            1
+            child_runs,
+            "{attempts:?}"
         );
         assert_eq!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()), spills);
     }
@@ -257,6 +267,8 @@ fn date_predicates_retry_unstarted_subtree_and_continue_spill() {
 
 #[test]
 fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-routed-build-{}-{}",
         std::process::id(),
@@ -430,6 +442,15 @@ fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
     );
     // The first UNION branch is free to reorder, but its materialization
     // must not be replayed into the order-sensitive SUM in the second branch.
+    // Make route_a slightly larger than route_mixed (1103) so the unfiltered
+    // join builds route_mixed and probes route_a in k order (7, 42, 43).
+    session
+        .execute(
+            "INSERT INTO route_a SELECT result+5000,DATE '2020-01-01' FROM generate_series(1,10) g",
+            &[],
+            false,
+        )
+        .unwrap();
     BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow_mut().clear());
     let mixed_inner =
         "SELECT b.v FROM route_a a JOIN route_mixed b ON a.k=b.k JOIN route_three c ON a.k=c.k";
@@ -523,6 +544,8 @@ fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
 
 #[test]
 fn derived_join_does_not_consume_expression_subquery_cache() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-join-subquery-capacity-{}-{}",
         std::process::id(),
@@ -559,6 +582,8 @@ fn derived_join_does_not_consume_expression_subquery_cache() {
 
 #[test]
 fn truncated_leaf_retries_replayable_left_subtree_with_scalar_subquery() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-retry-scalar-{}-{}",
         std::process::id(),
@@ -605,7 +630,8 @@ fn truncated_leaf_retries_replayable_left_subtree_with_scalar_subquery() {
             .copied()
             .filter(|&(start, end, _)| (start, end) == (0, 3))
             .collect::<Vec<_>>(),
-        [(0, 3, true), (0, 3, false)]
+        [(0, 3, false)],
+        "{attempts:?}"
     );
     assert_eq!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()), 0);
     drop(session);
@@ -615,6 +641,8 @@ fn truncated_leaf_retries_replayable_left_subtree_with_scalar_subquery() {
 
 #[test]
 fn independent_in_subtree_build_after_leaf_overflow_and_spill() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-r21-p1-in-build-{}-{}",
         std::process::id(),
@@ -706,11 +734,20 @@ fn independent_in_subtree_build_after_leaf_overflow_and_spill() {
         "{attempts:?}"
     );
     assert_eq!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()), 0);
-    // Other IN predicates and correlated grouped subqueries retain their
-    // previous partition path when the subtree cannot be replayed safely.
-    for sql in [
-        "SELECT a.k,b.v,c.v FROM p1_a a JOIN p1_b b ON a.k=b.k JOIN p1_c c ON a.k=c.k WHERE a.k IN (SELECT k FROM p1_filter) ORDER BY a.k,b.v,c.v",
-        "SELECT a.k,b.v,c.v FROM p1_a a JOIN p1_b b ON a.k=b.k JOIN p1_c c ON a.k=c.k WHERE a.k IN (SELECT f.k FROM p1_filter f WHERE f.k=a.k GROUP BY f.k HAVING SUM(f.v)>2) ORDER BY a.k,b.v,c.v",
+    // Simple independent IN predicates are replayable and pick the 5-row
+    // left side from column row hints; correlated grouped subqueries retain
+    // their previous partition path when the subtree cannot be replayed safely.
+    for (sql, expected_attempts, expected_spills) in [
+        (
+            "SELECT a.k,b.v,c.v FROM p1_a a JOIN p1_b b ON a.k=b.k JOIN p1_c c ON a.k=c.k WHERE a.k IN (SELECT k FROM p1_filter) ORDER BY a.k,b.v,c.v",
+            vec![(0, 3, true)],
+            1,
+        ),
+        (
+            "SELECT a.k,b.v,c.v FROM p1_a a JOIN p1_b b ON a.k=b.k JOIN p1_c c ON a.k=c.k WHERE a.k IN (SELECT f.k FROM p1_filter f WHERE f.k=a.k GROUP BY f.k HAVING SUM(f.v)>2) ORDER BY a.k,b.v,c.v",
+            vec![(0, 3, false)],
+            0,
+        ),
     ] {
         TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
         let expected = session.execute(sql, &[], false).unwrap().rows;
@@ -726,10 +763,14 @@ fn independent_in_subtree_build_after_leaf_overflow_and_spill() {
                 .filter(|&&(start, end, _)| (start, end) == (0, 3))
                 .copied()
                 .collect::<Vec<_>>(),
-            [(0, 3, true)],
+            expected_attempts,
             "{attempts:?}"
         );
-        assert!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()) > 0);
+        assert_eq!(
+            EXTERNAL_JOIN_TRACE.with(|trace| trace.get()),
+            expected_spills,
+            "{attempts:?}"
+        );
     }
     TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
     drop(session);
@@ -739,6 +780,8 @@ fn independent_in_subtree_build_after_leaf_overflow_and_spill() {
 
 #[test]
 fn complete_leaf_is_attempted_without_comparing_truncated_bytes() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-r21-p1-complete-stats-{}-{}",
         std::process::id(),
@@ -794,6 +837,8 @@ fn complete_leaf_is_attempted_without_comparing_truncated_bytes() {
 
 #[test]
 fn bounded_inner_build_retries_and_then_spills() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-build-retry-{}-{}",
         std::process::id(),
@@ -830,7 +875,7 @@ fn bounded_inner_build_retries_and_then_spills() {
     assert_eq!(actual, expected);
     assert_eq!(
         BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow().clone()),
-        [(0, 2, true), (0, 2, false)]
+        [(0, 2, false)]
     );
     assert_eq!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()), 0);
     let nested_sql = "SELECT l.k,r.k FROM retry_small l JOIN retry_dates d ON l.k=d.k JOIN retry_large r ON l.k=r.k WHERE d.day>=DATE '2019-01-01' ORDER BY l.k,r.k";
@@ -848,7 +893,7 @@ fn bounded_inner_build_retries_and_then_spills() {
             .filter(|(start, end, _)| (*start, *end) == (0, 3))
             .collect::<Vec<_>>()
     });
-    assert_eq!(top_attempts, [(0, 3, true), (0, 3, false)]);
+    assert_eq!(top_attempts, [(0, 3, false)], "{top_attempts:?}");
     let reverse_sql = "SELECT l.k,r.k FROM retry_large l JOIN retry_small r ON l.k=r.k WHERE l.k>0 ORDER BY l.k,r.k";
     TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
     let reverse_expected = session.execute(reverse_sql, &[], false).unwrap().rows;
@@ -859,7 +904,7 @@ fn bounded_inner_build_retries_and_then_spills() {
     assert_eq!(reverse_actual, reverse_expected);
     assert_eq!(
         BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow().clone()),
-        [(0, 2, false), (0, 2, true)]
+        [(0, 2, true)]
     );
     assert_eq!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()), 0);
     TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
@@ -871,12 +916,12 @@ fn bounded_inner_build_retries_and_then_spills() {
     assert_eq!(spilled, expected);
     assert_eq!(
         BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow().clone()),
-        [(0, 2, true), (0, 2, false)]
+        [(0, 2, false), (0, 2, true)]
     );
     assert_eq!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()), 1);
     assert_eq!(
         EXTERNAL_COMPLETED_SIDE_TRACE.with(|trace| trace.borrow().clone()),
-        [Some(false)]
+        [Some(true)]
     );
     let date_sql = "SELECT d.k,l.k FROM retry_dates d JOIN retry_large l ON d.k=l.k WHERE d.day BETWEEN DATE '2019-01-01' AND DATE '2021-01-01' AND l.k>0 ORDER BY d.k,l.k";
     let date_expected = session.execute(date_sql, &[], false).unwrap().rows;
@@ -917,6 +962,8 @@ fn bounded_inner_build_retries_and_then_spills() {
 
 #[test]
 fn overflowing_build_subtree_is_partitioned_without_reexecution() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-build-subtree-spill-{}-{}",
         std::process::id(),
@@ -1024,6 +1071,8 @@ fn overflowing_build_subtree_is_partitioned_without_reexecution() {
 
 #[test]
 fn legacy_retry_then_filtered_primary_fallback() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-primary-retry-{}-{}",
         std::process::id(),
@@ -1061,6 +1110,8 @@ fn legacy_retry_then_filtered_primary_fallback() {
 
 #[test]
 fn inner_cascade_filters_before_external_partition() {
+    let _legacy = crate::execute::route::with_legacy_mode();
+
     let path = std::env::temp_dir().join(format!(
         "mors-cascade-{}-{}",
         std::process::id(),
@@ -1290,6 +1341,16 @@ fn inner_cascade_filters_before_external_partition() {
         &mut session,
         "INSERT INTO cascade_keys SELECT result FROM generate_series(1,10001) g",
     );
+    // Keep the left join subtree larger than cascade_keys (10001) so the
+    // planner still selects d as the build side and tests the distinct-key cap.
+    run(
+        &mut session,
+        "INSERT INTO cascade_fact SELECT result+20000,result+20000 FROM generate_series(1,12000) g",
+    );
+    run(
+        &mut session,
+        "INSERT INTO cascade_join SELECT result+20000,DATE '1995-01-01' FROM generate_series(1,12000) g",
+    );
     let (large_baseline, _, _, _, _) = execute(&mut session, sql, true, 8 * 1024 * 1024);
     HASH_BUILD_TRACE.with(|trace| trace.borrow_mut().clear());
     let (large_actual, _, _, _, count) = execute(&mut session, sql, false, 8 * 1024 * 1024);
@@ -1324,55 +1385,49 @@ fn inner_cascade_filters_before_external_partition() {
 #[test]
 fn cascade_keeps_row_primary_lookup_and_allows_column_scan() {
     let _legacy = crate::execute::route::with_legacy_mode();
-    for column in [false, true] {
-        let path = std::env::temp_dir().join(format!(
-            "mors-cascade-primary-{}-{column}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let engine = if column {
-            Engine::open_column_candidate(&path).unwrap()
-        } else {
-            Engine::open(&path).unwrap()
-        };
-        let mut session = engine.session();
-        for sql in [
-            "CREATE TABLE pc_fact(k INT, n INT)",
-            "CREATE TABLE pc_join(n INT PRIMARY KEY, d DATE)",
-            "CREATE TABLE pc_keys(k INT)",
-            "INSERT INTO pc_fact SELECT result,result FROM generate_series(1,2000) g",
-            "INSERT INTO pc_join SELECT result,DATE '1995-01-01' FROM generate_series(1,2000) g",
-            "INSERT INTO pc_keys VALUES(7),(7),(42),(NULL)",
-        ] {
-            session.execute(sql, &[], false).unwrap();
-        }
-        let sql = "SELECT f.k FROM pc_fact f JOIN pc_join j ON f.n=j.n JOIN pc_keys d ON f.k=d.k WHERE j.d BETWEEN DATE '1995-01-01' AND DATE '1996-12-31' ORDER BY f.k";
-        let execute = |session: &mut crate::engine::Session, disabled| {
-            let _guard = with_knobs(ExecutionKnobs {
-                disable_runtime_filter: disabled,
-                disable_batch_probe: true,
-                ..Default::default()
-            });
-            TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(4096));
-            CASCADE_CREATED_TRACE.with(|trace| trace.set(0));
-            let rows = session.execute(sql, &[], false).unwrap().rows;
-            let count = CASCADE_CREATED_TRACE.with(|trace| trace.get());
-            TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
-            (rows, count)
-        };
-        let (expected, _) = execute(&mut session, true);
-        let (actual, count) = execute(&mut session, false);
-        assert_eq!(actual, expected);
-        assert_eq!(
-            actual,
-            vec![vec![Cell::Int(7)], vec![Cell::Int(7)], vec![Cell::Int(42)]]
-        );
-        assert_eq!(count, usize::from(column));
-        drop(session);
-        drop(engine);
-        std::fs::remove_dir_all(path).unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "mors-cascade-primary-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE pc_fact(k INT, n INT)",
+        "CREATE TABLE pc_join(n INT PRIMARY KEY, d DATE)",
+        "CREATE TABLE pc_keys(k INT)",
+        "INSERT INTO pc_fact SELECT result,result FROM generate_series(1,2000) g",
+        "INSERT INTO pc_join SELECT result,DATE '1995-01-01' FROM generate_series(1,2000) g",
+        "INSERT INTO pc_keys VALUES(7),(7),(42),(NULL)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
     }
+    let sql = "SELECT f.k FROM pc_fact f JOIN pc_join j ON f.n=j.n JOIN pc_keys d ON f.k=d.k WHERE j.d BETWEEN DATE '1995-01-01' AND DATE '1996-12-31' ORDER BY f.k";
+    let execute = |session: &mut crate::engine::Session, disabled| {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: disabled,
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(4096));
+        CASCADE_CREATED_TRACE.with(|trace| trace.set(0));
+        let rows = session.execute(sql, &[], false).unwrap().rows;
+        let count = CASCADE_CREATED_TRACE.with(|trace| trace.get());
+        TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+        (rows, count)
+    };
+    let (expected, _) = execute(&mut session, true);
+    let (actual, count) = execute(&mut session, false);
+    assert_eq!(actual, expected);
+    assert_eq!(
+        actual,
+        vec![vec![Cell::Int(7)], vec![Cell::Int(7)], vec![Cell::Int(42)]]
+    );
+    assert_eq!(count, 1);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
 }

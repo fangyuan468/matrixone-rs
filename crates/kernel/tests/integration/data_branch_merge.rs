@@ -929,7 +929,9 @@ fn column_branch_diff_reads_committed_inputs_with_qualified_names_and_table_gran
     assert_eq!(sql(&mut owner, &count).rows, [vec![Cell::Int(4)]]);
     sql(&mut owner, "SET autocommit=0");
     assert_eq!(sql(&mut owner, &count).rows, [vec![Cell::Int(4)]]);
-    assert_eq!(owner.execute(&count, &[], false).unwrap_err().code, 20101);
+    // The first DIFF only pins the committed snapshot. Repeating it in the
+    // same clean transaction still reads that snapshot.
+    assert_eq!(sql(&mut owner, &count).rows, [vec![Cell::Int(4)]]);
     sql(&mut owner, "ROLLBACK");
     assert_eq!(sql(&mut owner, &count).rows, [vec![Cell::Int(4)]]);
     sql(&mut owner, "SET autocommit=1");
@@ -952,23 +954,16 @@ fn column_branch_diff_reads_committed_inputs_with_qualified_names_and_table_gran
         &mut owner,
         "CREATE TABLE other(id INT PRIMARY KEY, n INT, KEY ix(n))",
     );
+    sql(&mut owner, "DATA BRANCH CREATE TABLE child FROM a");
+    let source_rows = sql(&mut owner, "SELECT id, n FROM a ORDER BY id").rows;
     assert_eq!(
-        owner
-            .execute("DATA BRANCH CREATE TABLE child FROM a", &[], false)
-            .unwrap_err()
-            .code,
-        1235
+        sql(&mut owner, "SELECT id, n FROM child ORDER BY id").rows,
+        source_rows
     );
+    sql(&mut owner, "DATA BRANCH MERGE a INTO other");
     assert_eq!(
-        owner
-            .execute("DATA BRANCH MERGE a INTO other", &[], false)
-            .unwrap_err()
-            .code,
-        1235
-    );
-    assert_eq!(
-        sql(&mut owner, "SELECT COUNT(*) FROM other").rows,
-        [vec![Cell::Int(0)]]
+        sql(&mut owner, "SELECT id, n FROM other ORDER BY id").rows,
+        source_rows
     );
     sql(
         &mut owner,

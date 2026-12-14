@@ -31,6 +31,16 @@ fn text(tokens: &[Token], i: &mut usize) -> Result<String> {
     *i += 1;
     Ok(value.clone())
 }
+fn commit_pitr(session: &Session, tx: WriteTransaction) -> Result<()> {
+    // Column restores are staged beside the Rocks history writes. The SQL
+    // publisher is what makes those staged rows visible after commit.
+    if tx.has_column_pending() {
+        return commit_sql_write(tx, &session.engine, Some(&session.cancel));
+    }
+    tx.commit()
+        .map_err(|e| storage(format!("PITR commit outcome unknown: {e}")))
+}
+
 fn timestamp(at: &str) -> Result<u64> {
     let value = chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S%.f")
         .map_err(|_| crate::types::bad("invalid PITR timestamp"))?;
@@ -622,8 +632,7 @@ pub(super) fn execute(
                 )
                 .map_err(invalid)?;
                 check_cancel(&session.cancel)?;
-                tx.commit()
-                    .map_err(|e| storage(format!("PITR commit outcome unknown: {e}")))?;
+                commit_pitr(session, tx)?;
                 return Ok(Some(Reply::default()));
             }
         }
@@ -677,11 +686,37 @@ pub(super) fn execute(
             schema.id = None;
             schema.primary_id = None;
             crate::object_ids::initialize_schema(&tx, &view.key(&database), &mut schema)?;
+            if tx.column_candidate() {
+                crate::write::validate_column_schema(&schema)?;
+                let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
+                let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+                    1,
+                    schema.fields.clone(),
+                    schema.indexes.clone(),
+                )
+                .map_err(storage)?;
+                crate::storage::column_mvcc::Publisher::initialize_in(&tx).map_err(storage)?;
+                crate::object_ids::reserve_column_ids_in(
+                    &tx,
+                    crate::object_ids::ColumnIdKind::Row,
+                    1,
+                )?;
+                crate::storage::column_catalog::create(&tx, session.tenant, id, &column_schema)
+                    .map_err(storage)?;
+                crate::storage::column_catalog::activate_new_table(&tx, session.tenant, id)
+                    .map_err(storage)?;
+            }
             let bytes = serde_json::to_vec(&schema).map_err(storage)?;
             tx.open_table(CATALOG)
                 .map_err(storage)?
                 .insert(physical.as_str(), bytes.as_slice())
                 .map_err(storage)?;
+            if tx.column_candidate() {
+                tx.record_new_column_table(
+                    session.tenant,
+                    schema.id.ok_or_else(|| storage("missing table identity"))?,
+                );
+            }
             crate::ownership::record(
                 &tx,
                 session.tenant,
@@ -690,20 +725,52 @@ pub(super) fn execute(
             )?;
             #[cfg(test)]
             crate::ownership::checkpoint("pitr_restore_dropped_catalog")?;
-            let mut rows = tx.open_table(ROWS).map_err(storage)?;
-            for (row, bytes) in saved.rows {
+            if tx.column_candidate() {
+                let desired = saved
+                    .rows
+                    .iter()
+                    .map(|(key, bytes)| (key.clone(), Some(bytes.clone())))
+                    .collect::<Vec<_>>();
                 check_cancel(&session.cancel)?;
-                rows.insert(row.as_str(), bytes.as_slice())
-                    .map_err(storage)?;
+                crate::storage::restore_column_history(
+                    &tx,
+                    &physical,
+                    &schema,
+                    &desired,
+                    &mut |count| {
+                        crate::object_ids::reserve_column_ids_in(
+                            &tx,
+                            crate::object_ids::ColumnIdKind::Row,
+                            count,
+                        )
+                    },
+                    &mut || {
+                        #[cfg(test)]
+                        crate::ownership::checkpoint("pitr_restore_row")?;
+                        Ok(())
+                    },
+                )?;
                 #[cfg(test)]
-                crate::ownership::checkpoint("pitr_restore_dropped_row")?;
+                {
+                    for _ in &saved.rows {
+                        crate::ownership::checkpoint("pitr_restore_dropped_row")?;
+                    }
+                }
+            } else {
+                let mut rows = tx.open_table(ROWS).map_err(storage)?;
+                for (row, bytes) in saved.rows {
+                    check_cancel(&session.cancel)?;
+                    rows.insert(row.as_str(), bytes.as_slice())
+                        .map_err(storage)?;
+                    #[cfg(test)]
+                    crate::ownership::checkpoint("pitr_restore_dropped_row")?;
+                }
             }
         }
         Err(error) => return Err(error),
     }
     check_cancel(&session.cancel)?;
-    tx.commit()
-        .map_err(|e| storage(format!("PITR commit outcome unknown: {e}")))?;
+    commit_pitr(session, tx)?;
     Ok(Some(Reply::default()))
 }
 
@@ -2063,14 +2130,12 @@ mod tests {
                 if !history_first {
                     sql(&mut s, add_policy);
                 }
-                let rejected = s
-                    .execute(
-                        "CREATE PITR invalid FOR TABLE default imported RANGE 1 'h'",
-                        &[],
-                        false,
-                    )
-                    .unwrap_err();
-                assert!(rejected.message.contains("published generation"));
+                // Column LOAD does not publish a row-store generation, so a table
+                // PITR is allowed on the loaded table.
+                sql(
+                    &mut s,
+                    "CREATE PITR invalid FOR TABLE default imported RANGE 1 'h'",
+                );
                 cut = stamp();
                 sql(
                     &mut s,

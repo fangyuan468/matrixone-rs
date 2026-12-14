@@ -31,8 +31,11 @@ impl Temporary {
             .set_cache_size(256 * 1024)
             .create_with_backend(InMemoryBackend::new())
             .map_err(storage)?;
+        // Hot rows stay in this private RocksDB. There is no maintenance thread
+        // and no on-disk column object root for an in-memory backend.
+        db.enable_column_candidate();
         let tx = db.begin_write().map_err(storage)?;
-        super::initialize_current_metadata(&tx, false, false)?;
+        super::initialize_current_metadata(&tx, true, false)?;
         tx.open_table(TENANTS)
             .map_err(storage)?
             .insert(tenant, 1)
@@ -61,11 +64,27 @@ impl Temporary {
         let tx = self.db.begin_write().map_err(storage)?;
         let start = tenant_key(tenant, &format!("{database}."));
         let end = tenant_key(tenant, &format!("{database}/"));
+        let mut column_tables = Vec::new();
+        {
+            let catalog = tx.open_table(CATALOG).map_err(storage)?;
+            for entry in catalog.iter().map_err(storage)? {
+                let (key, value) = entry.map_err(storage)?;
+                let key = key.value();
+                if key < start.as_str() || key >= end.as_str() {
+                    continue;
+                }
+                let schema: crate::types::Schema =
+                    serde_json::from_slice(value.value()).map_err(storage)?;
+                if let Some(id) = schema.id {
+                    column_tables.push(id);
+                }
+            }
+        }
+        for id in column_tables {
+            crate::storage::column_catalog::detach(&tx, tenant, id).map_err(storage)?;
+            tx.retire_column_table(tenant, id).map_err(storage)?;
+        }
         tx.open_table(CATALOG)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| false)
-            .map_err(storage)?;
-        tx.open_table(ROWS)
             .map_err(storage)?
             .retain_in(start.as_str()..end.as_str(), |_, _| false)
             .map_err(storage)?;
@@ -155,6 +174,8 @@ impl Temporary {
             user: None,
             definer: None,
         };
+        tx.column_access
+            .store(true, std::sync::atomic::Ordering::Release);
         let reply = crate::write::execute(
             (command, selected_rows),
             (&tx, source_view),
@@ -163,15 +184,60 @@ impl Temporary {
             &self.sequences,
             &creator,
         )?;
-        let used = tx.logical_bytes().map_err(storage)?;
+        // Column rows stay in the write buffer until publication. Count them
+        // before the native commit, or a column-only temporary table skips
+        // the session byte budget.
+        let used = tx
+            .logical_bytes()
+            .map_err(storage)?
+            .saturating_add(tx.column_pending_bytes());
         if used > MAX_BYTES {
             return Err(Error::resource(
                 "session temporary storage exceeds 64 MiB page budget",
             ));
         }
         check_cancel(context.cancel)?;
-        tx.commit().map_err(storage)?;
+        commit_temporary(tx, context.cancel)?;
         Ok(reply)
+    }
+}
+
+/// Publish staged column rows into the private column MVCC, then commit.
+/// A bare native commit drops the column buffer, so the next read sees an
+/// empty temporary table.
+fn commit_temporary(
+    tx: crate::rocks::WriteTransaction,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    if !tx.has_column_pending() {
+        return tx.commit().map_err(storage);
+    }
+    let plan = tx.plan_sql_column_rows().map_err(storage)?;
+    if !plan.has_mutations() {
+        tx.visit_sql_column_rows(&plan, |_, _, _, _| Ok(()))
+            .map_err(storage)?;
+        return tx.commit().map_err(storage);
+    }
+    let id = *crate::object_ids::reserve_column_ids_in(
+        &tx,
+        crate::object_ids::ColumnIdKind::Transaction,
+        1,
+    )?
+    .start();
+    let outcome = crate::storage::column_mvcc::Publisher::publish_in_with_unknown(
+        tx,
+        id,
+        None,
+        None,
+        |tx, seq| apply_cancellable_sql_column_rows(tx, &plan, seq, Some(cancel)),
+        || {},
+    );
+    match outcome {
+        crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
+        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(commit_rejected(error)),
+        crate::storage::column_mvcc::CommitOutcome::Unknown(error) => Err(storage(format!(
+            "temporary column commit outcome unknown txn_id={id}: {error}"
+        ))),
     }
 }
 

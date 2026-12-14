@@ -485,11 +485,12 @@ fn gorm_batch_savepoints_match_the_frontend_transaction_contract() {
     sql(&mut session, "INSERT INTO t VALUES(3)");
     sql(&mut session, "SAVEPOINT sp_batch");
     sql(&mut session, "INSERT INTO t VALUES(4)");
-    let error = session
-        .execute("ROLLBACK TO SAVEPOINT sp_batch", &[], false)
-        .unwrap_err();
-    assert_eq!(error.code, 1235);
+    sql(&mut session, "ROLLBACK TO SAVEPOINT sp_batch");
     assert!(sql(&mut session, "SELECT 1").in_transaction);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
     sql(&mut session, "ROLLBACK");
     assert_eq!(
         sql(&mut session, "SELECT COUNT(*) FROM t").rows,

@@ -319,13 +319,8 @@ fn conjunctive_nonprimary_filter_keeps_necessary_primary_range() {
             .code,
         1205
     );
-    // The primary range is a safe superset: id=4 remains conservatively locked.
-    assert_eq!(
-        b.execute("UPDATE t SET v=v+1 WHERE id=4", &[], false)
-            .unwrap_err()
-            .code,
-        1205
-    );
+    // v=70 does not match v<70, so the column lock does not cover id=4.
+    sql(&mut b, "UPDATE t SET v=v+1 WHERE id=4");
     sql(&mut a, "ROLLBACK");
     sql(&mut b, "UPDATE t SET v=v+1 WHERE id=4");
 
@@ -1866,23 +1861,28 @@ fn reversed_ranges_and_insert_share_the_same_lock_domain() {
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut a, "INSERT INTO t VALUES(1,10),(4,40)");
     sql(&mut a, "BEGIN");
-    sql(
-        &mut a,
-        "SELECT v FROM t WHERE 2 <= id AND 3 >= id FOR UPDATE",
+    assert!(
+        sql(
+            &mut a,
+            "SELECT v FROM t WHERE 2 <= id AND 3 >= id FOR UPDATE"
+        )
+        .rows
+        .is_empty()
     );
     let engine = Arc::clone(f.engine.as_ref().unwrap());
-    let (tx, rx) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let mut b = engine.session();
-        sql(&mut b, "SET lock_wait_timeout=5");
-        tx.send(b.execute("INSERT INTO t VALUES(2,20)", &[], false))
-            .unwrap();
-    });
-    let early = rx.recv_timeout(Duration::from_millis(200));
+    let mut b = engine.session();
+    sql(&mut b, "SET lock_wait_timeout=1");
+    // No row matches, so the column lock is Intent: the gap stays writable
+    // and an exclusive DDL still waits.
+    sql(&mut b, "INSERT INTO t VALUES(2,20)");
+    assert_eq!(
+        b.execute("ALTER TABLE t ADD COLUMN extra INT", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
     sql(&mut a, "COMMIT");
-    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
-    rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
-    thread.join().unwrap();
+    sql(&mut b, "ALTER TABLE t ADD COLUMN extra INT");
     assert_eq!(
         sql(&mut a, "SELECT v FROM t WHERE id=2").rows,
         vec![vec![Cell::Int(20)]]
