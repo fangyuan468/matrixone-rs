@@ -18,7 +18,7 @@ fn key(tenant: u64) -> String {
     format!("{PREFIX}{tenant:016x}")
 }
 
-pub(super) fn load(tx: &WriteTransaction, version: u64) -> Result<BTreeMap<u64, bool>> {
+pub(super) fn load(tx: &WriteTransaction) -> Result<BTreeMap<u64, bool>> {
     let format = tx.open_table(FORMAT).map_err(storage)?;
     let mut settings = BTreeMap::new();
     for item in format.range(PREFIX..END).map_err(storage)? {
@@ -27,7 +27,7 @@ pub(super) fn load(tx: &WriteTransaction, version: u64) -> Result<BTreeMap<u64, 
         let tenant = u64::from_str_radix(suffix, 16)
             .map_err(|_| storage("invalid privilege cache tenant"))?;
         let value = value.value();
-        if version < 23 || suffix.len() != 16 || key.value() != self::key(tenant) || value > 1 {
+        if suffix.len() != 16 || key.value() != self::key(tenant) || value > 1 {
             return Err(storage("invalid privilege cache setting"));
         }
         if tenant != 0
@@ -73,11 +73,6 @@ impl Engine {
             format
                 .insert(key(tenant).as_str(), u64::from(enabled))
                 .map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            format.insert("version", version.max(23)).map_err(storage)?;
         }
         #[cfg(test)]
         checkpoint("before_commit")?;

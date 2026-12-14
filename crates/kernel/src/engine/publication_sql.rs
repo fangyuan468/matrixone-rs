@@ -456,7 +456,6 @@ fn check_accounts(view: &View<'_>, publisher: u64, accounts: &PublicationAccount
 }
 
 fn prepare_write(tx: &WriteTransaction) -> Result<()> {
-    initialize_format(tx, crate::storage::FormatFeature::Creator)?;
     crate::indexes::initialize(tx)?;
     crate::ivfflat::initialize(tx)?;
     role_rules::initialize(tx)?;

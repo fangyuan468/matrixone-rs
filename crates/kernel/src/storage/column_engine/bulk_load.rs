@@ -1389,7 +1389,7 @@ impl<T: Borrow<WriteTransaction>> BulkLoader<T> {
         };
         self.objects.track(object_id, lease);
         // Always persist MOBJ v2 for block-indexed Format 86 blocks, even when
-        // upgrading from a Format 84 database in the same transaction.
+        // The same transaction publishes the current column format.
         let pending = large.then_some(&mut self.objects.pending);
         let persisted =
             objects.link_unpublished(object_id, &inputs, object_budget, pending, reserved_file);
@@ -2248,7 +2248,7 @@ mod tests {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", catalog::HOT_V2_FORMAT_VERSION)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         catalog::create(&tx, 1, 2, &cat).unwrap();
         catalog::activate_new_table(&tx, 1, 2).unwrap();
@@ -2333,7 +2333,7 @@ mod tests {
             let tx = db.begin_write().unwrap();
             tx.open_table(crate::storage::FORMAT)
                 .unwrap()
-                .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+                .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
                 .unwrap();
             catalog::create(&tx, 1, table, &cat).unwrap();
             catalog::activate_new_table(&tx, 1, table).unwrap();
@@ -2401,7 +2401,7 @@ mod tests {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         catalog::create(&tx, 1, 2, &cat).unwrap();
         catalog::activate_new_table(&tx, 1, 2).unwrap();
@@ -2463,7 +2463,7 @@ mod tests {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         let cancel = AtomicBool::new(false);
         let mut staged = Vec::new();
@@ -2538,7 +2538,7 @@ mod tests {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         catalog::create(&tx, 1, 2, &cat).unwrap();
         catalog::activate_new_table(&tx, 1, 2).unwrap();
@@ -2635,6 +2635,10 @@ mod tests {
         let cat =
             catalog::SchemaVersion::new(1, schema.fields.clone(), schema.indexes.clone()).unwrap();
         let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+            .unwrap();
         catalog::create(&tx, 1, 2, &cat).unwrap();
         catalog::activate_new_table(&tx, 1, 2).unwrap();
         tx.record_new_column_table(1, 2);
@@ -2687,7 +2691,7 @@ mod tests {
             let tx = db.begin_write().unwrap();
             tx.open_table(crate::storage::FORMAT)
                 .unwrap()
-                .insert("version", catalog::HOT_V2_FORMAT_VERSION)
+                .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
                 .unwrap();
             catalog::create(&tx, 1, 2, &cat).unwrap();
             catalog::activate_new_table(&tx, 1, 2).unwrap();
@@ -3016,7 +3020,7 @@ mod tests {
             let tx = db.begin_write().unwrap();
             tx.open_table(crate::storage::FORMAT)
                 .unwrap()
-                .insert("version", catalog::HOT_V2_FORMAT_VERSION)
+                .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
                 .unwrap();
             catalog::create(&tx, 1, 2, &cat).unwrap();
             catalog::activate_new_table(&tx, 1, 2).unwrap();
@@ -3125,7 +3129,7 @@ mod tests {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", catalog::HOT_V2_FORMAT_VERSION)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         catalog::create(&tx, 1, 2, &cat).unwrap();
         catalog::activate_new_table(&tx, 1, 2).unwrap();
@@ -3193,7 +3197,7 @@ mod tests {
             let tx = db.begin_write().unwrap();
             tx.open_table(crate::storage::FORMAT)
                 .unwrap()
-                .insert("version", catalog::HOT_V2_FORMAT_VERSION)
+                .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
                 .unwrap();
             catalog::create(&tx, 1, 2, &cat).unwrap();
             catalog::activate_new_table(&tx, 1, 2).unwrap();

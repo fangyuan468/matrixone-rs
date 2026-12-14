@@ -4,7 +4,6 @@ use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::{Error, MAX_REQUEST, MAX_SCAN, Result, storage};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u64 = 75;
 pub(crate) const MAX_RECORD: usize = MAX_REQUEST;
 pub(crate) const PUBLICATIONS: TableDefinition<&str, &[u8]> =
     TableDefinition::new("publications_v1");
@@ -228,18 +227,11 @@ pub(crate) fn check_drop_database(
     Ok(())
 }
 
-pub(crate) fn remove_subscription(
-    tx: &WriteTransaction,
-    version: u64,
-    tenant: u64,
-    name: &str,
-) -> Result<()> {
-    if version >= VERSION {
-        tx.open_table(SUBSCRIPTIONS)
-            .map_err(storage)?
-            .remove(subscription_key(tenant, name).as_str())
-            .map_err(storage)?;
-    }
+pub(crate) fn remove_subscription(tx: &WriteTransaction, tenant: u64, name: &str) -> Result<()> {
+    tx.open_table(SUBSCRIPTIONS)
+        .map_err(storage)?
+        .remove(subscription_key(tenant, name).as_str())
+        .map_err(storage)?;
     Ok(())
 }
 

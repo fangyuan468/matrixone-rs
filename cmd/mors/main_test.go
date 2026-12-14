@@ -246,7 +246,10 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(legacyParent, 0700) })
-	engine, err = openService(legacy, "REPEATABLE-READ", "fixture", "synthetic")
+	if _, err := openService(legacy, "REPEATABLE-READ", "fixture", "synthetic"); err == nil || !strings.Contains(err.Error(), "unsupported column service storage format") {
+		t.Fatalf("row store opened as column service: %v", err)
+	}
+	engine, err = kernel.Open(legacy)
 	if err != nil {
 		t.Fatal(err)
 	}

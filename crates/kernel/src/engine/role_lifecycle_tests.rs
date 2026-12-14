@@ -435,7 +435,7 @@ fn extended_user_upgrade_is_atomic_across_failures_and_crashes() {
             let format = tx.open_table(FORMAT).unwrap();
             assert_eq!(
                 format.get("version").unwrap().unwrap().value(),
-                if committed { 32 } else { 31 }
+                crate::storage::STORAGE_FORMAT_VERSION
             );
             drop(format);
             drop(tx);
@@ -1517,12 +1517,12 @@ fn system_catalog_grants_and_reader_gate_commit_atomically() {
                 ] {
                     sql(&mut admin, statement);
                 }
-                let (target, column, minimum) = if object.starts_with("relation_") {
-                    ("mo_tables", "relname", 41)
+                let (target, column) = if object.starts_with("relation_") {
+                    ("mo_tables", "relname")
                 } else if object.starts_with("database_") {
-                    ("mo_database", "datname", 41)
+                    ("mo_database", "datname")
                 } else {
-                    ("mo_role", "role_name", 38)
+                    ("mo_role", "role_name")
                 };
                 if object.ends_with("revoke") {
                     sql(
@@ -1561,8 +1561,8 @@ fn system_catalog_grants_and_reader_gate_commit_atomically() {
                 let format = tx.open_table(FORMAT).unwrap();
                 let version = format.get("version").unwrap().unwrap().value();
                 assert_eq!(
-                    version >= minimum,
-                    object.ends_with("revoke") || committed,
+                    version,
+                    crate::storage::STORAGE_FORMAT_VERSION,
                     "{object} {stage} {mode}"
                 );
                 drop(format);

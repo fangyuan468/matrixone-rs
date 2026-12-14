@@ -278,23 +278,6 @@ fn merge(left: Query, right: Query) -> Query {
     right
 }
 
-fn format_version(view: &View<'_>) -> Result<u64> {
-    match view {
-        View::Read(tx, _, _) => Ok(tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |value| value.value())),
-        View::Write(tx, _, _) => Ok(tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |value| value.value())),
-    }
-}
-
 pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(RULES).map_err(storage)?;
     initialize_grant_times(tx)
@@ -303,45 +286,7 @@ pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
 /// Preserve the pre-v74 deterministic role-ID order when the original grant
 /// timestamps are unavailable. New and changed grants use MO's second precision.
 fn initialize_grant_times(tx: &WriteTransaction) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
-    if version >= 74 {
-        tx.open_table(GRANT_TIMES).map_err(storage)?;
-        return Ok(());
-    }
-    let mut keys = Vec::new();
-    for entry in tx
-        .open_table(roles::MEMBERSHIPS)
-        .map_err(storage)?
-        .iter()
-        .map_err(storage)?
-    {
-        let (key, active) = entry.map_err(storage)?;
-        roles::parse_membership_key(key.value())?;
-        if active.value() {
-            keys.push(key.value().to_owned());
-        }
-    }
-    for entry in tx
-        .open_table(roles::EDGES)
-        .map_err(storage)?
-        .iter()
-        .map_err(storage)?
-    {
-        let (key, _) = entry.map_err(storage)?;
-        roles::parse_membership_key(key.value())?;
-        keys.push(key.value().to_owned());
-    }
-    keys.sort_unstable();
-    keys.dedup();
-    let mut times = tx.open_table(GRANT_TIMES).map_err(storage)?;
-    for key in keys {
-        times.insert(key.as_str(), 0).map_err(storage)?;
-    }
+    tx.open_table(GRANT_TIMES).map_err(storage)?;
     Ok(())
 }
 
@@ -364,9 +309,6 @@ pub(super) fn update_grant(
         granted,
         option,
     } = transition;
-    if format_version(&View::Write(tx, tenant, None))? < 74 {
-        return Ok(());
-    }
     let key = tenant_key(tenant, &format!("{grantee:016x}/{role:016x}"));
     let mut times = tx.open_table(GRANT_TIMES).map_err(storage)?;
     if !granted {
@@ -401,9 +343,6 @@ fn rules_for_role(
     role: u64,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, String)>> {
-    if format_version(view)? < 74 {
-        return Ok(Vec::new());
-    }
     match view {
         View::Read(tx, _, _) => Ok(scan(
             &tx.open_table(RULES).map_err(storage)?,
@@ -432,9 +371,6 @@ pub(super) fn active(
     secondary: bool,
     cancel: &AtomicBool,
 ) -> Result<BTreeMap<String, Query>> {
-    if format_version(view)? < 74 {
-        return Ok(BTreeMap::new());
-    }
     let roles = roles::rewrite_roles(view, identity, secondary, cancel)?;
     let mut result: BTreeMap<String, Query> = BTreeMap::new();
     for role in roles {
@@ -453,9 +389,6 @@ pub(super) fn rows(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, 
     let tenant = match view {
         View::Read(_, tenant, _) | View::Write(_, tenant, _) => *tenant,
     };
-    if format_version(view)? < 74 {
-        return Ok(Vec::new());
-    }
     let records = match view {
         View::Read(tx, _, _) => scan(
             &tx.open_table(RULES).map_err(storage)?,
@@ -541,15 +474,7 @@ impl Engine {
         }
         if let Some(rule) = rule {
             parse_rule(rule)?;
-            initialize_format(&tx, crate::storage::FormatFeature::Creator)?;
             initialize(&tx)?;
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
-            format.insert("version", version.max(74)).map_err(storage)?;
-            drop(format);
             tx.open_table(RULES)
                 .map_err(storage)?
                 .insert(key(tenant, role, rule_name).as_str(), rule)
@@ -630,9 +555,6 @@ pub(super) fn remove_grants(
     grantee: Option<u64>,
     role: Option<u64>,
 ) -> Result<()> {
-    if format_version(&View::Write(tx, tenant, None))? < 74 {
-        return Ok(());
-    }
     let (start, end) = tenant_range(tenant);
     let prefix = grantee.map(|id| tenant_key(tenant, &format!("{id:016x}/")));
     let suffix = role.map(|id| format!("/{id:016x}"));
@@ -679,7 +601,6 @@ fn table_present(tables: &[String], name: &str) -> bool {
 
 pub(super) fn validate(
     tx: &WriteTransaction,
-    version: u64,
     role_ids: &impl ReadableTable<u64, u64>,
     user_ids: &impl ReadableTable<u64, u64>,
     admins: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -689,13 +610,8 @@ pub(super) fn validate(
         .map_err(storage)?
         .map(|table| table.name().to_owned())
         .collect();
-    if (version >= 74) != table_present(&tables, RULES.name())
-        || (version >= 74) != table_present(&tables, GRANT_TIMES.name())
-    {
+    if !(table_present(&tables, RULES.name())) || !(table_present(&tables, GRANT_TIMES.name())) {
         return Err(storage("invalid role rule storage format"));
-    }
-    if version < 74 {
-        return Ok(());
     }
     let mut counts = BTreeMap::<u64, usize>::new();
     let cancel = AtomicBool::new(false);
@@ -738,8 +654,7 @@ pub(super) fn validate(
     for entry in times.iter().map_err(storage)? {
         let (key, _) = entry.map_err(storage)?;
         let (tenant, grantee, role) = roles::parse_membership_key(key.value())?;
-        let account_admin_grant = version >= roles::ACCOUNT_ADMIN_MEMBERSHIP_FORMAT
-            && grantee == roles::ACCOUNT_ADMIN_MEMBERSHIP_ID
+        let account_admin_grant = grantee == roles::ACCOUNT_ADMIN_MEMBERSHIP_ID
             && roles::account_admin_exists(admins, tenant)?;
         let user_grant = (account_admin_grant
             || user_ids.get(grantee).map_err(storage)?.map(|v| v.value()) == Some(tenant))

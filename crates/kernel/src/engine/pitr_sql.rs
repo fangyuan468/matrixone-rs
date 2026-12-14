@@ -687,7 +687,6 @@ pub(super) fn execute(
                 session.tenant,
                 &logical,
                 session.principal.as_ref().map(|p| p.role_id),
-                initialize_format,
             )?;
             #[cfg(test)]
             crate::ownership::checkpoint("pitr_restore_dropped_catalog")?;

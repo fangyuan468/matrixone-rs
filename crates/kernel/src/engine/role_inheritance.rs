@@ -65,15 +65,6 @@ pub(super) fn grantable_roles(
     active: &[u64],
     cancel: &AtomicBool,
 ) -> Result<BTreeSet<u64>> {
-    let version = tx.open_table(FORMAT).map_err(storage)?;
-    if version
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value())
-        < 21
-    {
-        return Ok(BTreeSet::new());
-    }
     let edges = tx.open_table(EDGES).map_err(storage)?;
     let options = tx
         .open_table(super::grant_options::ROLE_OPTIONS)
@@ -117,13 +108,7 @@ pub(super) fn grantable_roles(
 pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
     upgrade_memberships(tx)?;
     tx.open_table(EDGES).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    format.insert("version", version.max(14)).map_err(storage)?;
+
     Ok(())
 }
 
@@ -204,39 +189,19 @@ fn inherited(
     identity: &UserSessionIdentity,
     cancel: &AtomicBool,
 ) -> Result<Vec<(u64, String)>> {
-    fn get(
-        format: &impl ReadableTable<&'static str, u64>,
-        edges: impl FnOnce() -> Result<Vec<(u64, String)>>,
-    ) -> Result<Vec<(u64, String)>> {
-        if format
-            .get("version")
-            .map_err(storage)?
-            .map(|v| v.value())
-            .unwrap_or(1)
-            < 14
-        {
-            Ok(Vec::new())
-        } else {
-            edges()
-        }
-    }
     match view {
-        View::Read(tx, _, _) => get(&tx.open_table(FORMAT).map_err(storage)?, || {
-            walk(
-                &tx.open_table(EDGES).map_err(storage)?,
-                identity.tenant,
-                identity.role_id,
-                cancel,
-            )
-        }),
-        View::Write(tx, _, _) => get(&tx.open_table(FORMAT).map_err(storage)?, || {
-            walk(
-                &tx.open_table(EDGES).map_err(storage)?,
-                identity.tenant,
-                identity.role_id,
-                cancel,
-            )
-        }),
+        View::Read(tx, _, _) => walk(
+            &tx.open_table(EDGES).map_err(storage)?,
+            identity.tenant,
+            identity.role_id,
+            cancel,
+        ),
+        View::Write(tx, _, _) => walk(
+            &tx.open_table(EDGES).map_err(storage)?,
+            identity.tenant,
+            identity.role_id,
+            cancel,
+        ),
     }
 }
 
@@ -247,22 +212,12 @@ fn direct_inherited(
     cancel: &AtomicBool,
 ) -> Result<Vec<(u64, String)>> {
     fn get(
-        format: &impl ReadableTable<&'static str, u64>,
         edges: &impl ReadableTable<&'static str, &'static str>,
         grant_times: Option<&impl ReadableTable<&'static str, u64>>,
         tenant: u64,
         role: u64,
         cancel: &AtomicBool,
     ) -> Result<Vec<(u64, String)>> {
-        if format
-            .get("version")
-            .map_err(storage)?
-            .map(|value| value.value())
-            .unwrap_or(1)
-            < 14
-        {
-            return Ok(Vec::new());
-        }
         let prefix = tenant_key(tenant, &format!("{role:016x}/"));
         let end = tenant_key(tenant, &format!("{role:016x}0"));
         let mut result = Vec::new();
@@ -293,22 +248,11 @@ fn direct_inherited(
     }
     match view {
         View::Read(tx, _, _) => {
-            let version = tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
-            let grant_times = if version >= 74 {
-                Some(
-                    tx.open_table(super::super::role_rules::GRANT_TIMES)
-                        .map_err(storage)?,
-                )
-            } else {
-                None
-            };
+            let grant_times = Some(
+                tx.open_table(super::super::role_rules::GRANT_TIMES)
+                    .map_err(storage)?,
+            );
             get(
-                &tx.open_table(FORMAT).map_err(storage)?,
                 &tx.open_table(EDGES).map_err(storage)?,
                 grant_times.as_ref(),
                 tenant,
@@ -317,22 +261,11 @@ fn direct_inherited(
             )
         }
         View::Write(tx, _, _) => {
-            let version = tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
-            let grant_times = if version >= 74 {
-                Some(
-                    tx.open_table(super::super::role_rules::GRANT_TIMES)
-                        .map_err(storage)?,
-                )
-            } else {
-                None
-            };
+            let grant_times = Some(
+                tx.open_table(super::super::role_rules::GRANT_TIMES)
+                    .map_err(storage)?,
+            );
             get(
-                &tx.open_table(FORMAT).map_err(storage)?,
                 &tx.open_table(EDGES).map_err(storage)?,
                 grant_times.as_ref(),
                 tenant,

@@ -674,14 +674,10 @@ impl<K: Key + 'static, V: Value + 'static> ReadableTable<K, V> for Table<'_, K, 
 }
 pub(crate) trait ReadableTableMetadata {
     fn len(&self) -> Result<u64>;
-    fn is_empty(&self) -> Result<bool>;
 }
 impl<K: Key + 'static, V: Value + 'static> ReadableTableMetadata for Table<'_, K, V> {
     fn len(&self) -> Result<u64> {
         self.iter()?.try_fold(0, |n, i| i.map(|_| n + 1))
-    }
-    fn is_empty(&self) -> Result<bool> {
-        Ok(self.first()?.is_none())
     }
 }
 impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {

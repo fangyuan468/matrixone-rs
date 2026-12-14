@@ -2,7 +2,7 @@
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::schema::{ident, table_name};
 use crate::sql::{Command, relation};
-use crate::storage::{CATALOG, DATABASES, FORMAT, FormatFeature, View, tenant_key};
+use crate::storage::{CATALOG, DATABASES, View, tenant_key};
 use crate::types::{Error, Result, storage};
 use sqlparser::ast::{FromTable, SetExpr, Statement};
 use std::sync::atomic::AtomicBool;
@@ -26,8 +26,8 @@ fn key(tenant: u64, object: &str, role: u64) -> String {
     format!("{}/{role:016x}", tenant_key(tenant, object))
 }
 
-pub(crate) fn valid_marker(value: u8, version: u64) -> bool {
-    value & !15 == 0 && (version >= 72 || value & 8 == 0) && (value & 1 != 0 || value == 8)
+pub(crate) fn valid_marker(value: u8) -> bool {
+    value & !15 == 0 && (value & 1 != 0 || value == 8)
 }
 
 pub(crate) fn creators(
@@ -67,7 +67,7 @@ pub(crate) fn creators(
         }
         let role = u64::from_str_radix(role_hex, 16).map_err(storage)?;
         let marker = marker.value();
-        if format!("{role:016x}") != role_hex || !valid_marker(marker, 72) {
+        if format!("{role:016x}") != role_hex || !valid_marker(marker) {
             return Err(storage("invalid object ownership marker"));
         }
         if marker & 8 == 0 {
@@ -85,7 +85,7 @@ pub(crate) fn creators(
 
 fn has(table: &impl ReadableTable<&'static str, u8>, key: &str, option: bool) -> Result<bool> {
     match table.get(key).map_err(storage)?.map(|v| v.value()) {
-        Some(value) if valid_marker(value, 72) => Ok(value & 1 != 0 && (!option || value & 4 != 0)),
+        Some(value) if valid_marker(value) => Ok(value & 1 != 0 && (!option || value & 4 != 0)),
         None => Ok(false),
         Some(_) => Err(storage("invalid object ownership marker")),
     }
@@ -134,48 +134,22 @@ pub(crate) fn allows(
         Ok(false)
     }
     let found = match view {
-        View::Read(tx, _, _) => {
-            let version = tx.open_table(FORMAT).map_err(storage)?;
-            if version
-                .get("version")
-                .map_err(storage)?
-                .map(|v| v.value())
-                .unwrap_or(1)
-                < 11
-            {
-                false
-            } else {
-                find(
-                    &tx.open_table(OWNERS).map_err(storage)?,
-                    tenant,
-                    scope,
-                    role,
-                    table,
-                    option,
-                )?
-            }
-        }
-        View::Write(tx, _, _) => {
-            let version = tx.open_table(FORMAT).map_err(storage)?;
-            if version
-                .get("version")
-                .map_err(storage)?
-                .map(|v| v.value())
-                .unwrap_or(1)
-                < 11
-            {
-                false
-            } else {
-                find(
-                    &tx.open_table(OWNERS).map_err(storage)?,
-                    tenant,
-                    scope,
-                    role,
-                    table,
-                    option,
-                )?
-            }
-        }
+        View::Read(tx, _, _) => find(
+            &tx.open_table(OWNERS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            table,
+            option,
+        )?,
+        View::Write(tx, _, _) => find(
+            &tx.open_table(OWNERS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            table,
+            option,
+        )?,
     };
     Ok(found)
 }
@@ -223,23 +197,7 @@ pub(crate) fn allows_view(
         }
         Ok(false)
     }
-    let version = match view {
-        View::Read(tx, _, _) => tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value()),
-        View::Write(tx, _, _) => tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value()),
-    };
-    if version < 45 {
-        return Ok(false);
-    }
+
     match view {
         View::Read(tx, _, _) => find(
             &tx.open_table(OWNERS).map_err(storage)?,
@@ -275,14 +233,13 @@ pub(crate) fn owns_view_as_table(
     #[allow(clippy::too_many_arguments)]
     fn check(
         owners: &impl ReadableTable<&'static str, u8>,
-        version: u64,
         tenant: u64,
         scope: &str,
         role: u64,
         option: bool,
         creator: Option<u64>,
     ) -> Result<bool> {
-        if version >= 45 && has(owners, &key(tenant, &format!("@t:{scope}"), role), option)? {
+        if has(owners, &key(tenant, &format!("@t:{scope}"), role), option)? {
             return Ok(true);
         }
         // Pre-v45 creator records are indistinguishable from a TABLE grant to the creator.
@@ -293,40 +250,22 @@ pub(crate) fn owns_view_as_table(
         Ok(false)
     }
     match view {
-        View::Read(tx, _, _) => {
-            let version = tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            check(
-                &tx.open_table(OWNERS).map_err(storage)?,
-                version,
-                tenant,
-                scope,
-                role,
-                option,
-                definition.role,
-            )
-        }
-        View::Write(tx, _, _) => {
-            let version = tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            check(
-                &tx.open_table(OWNERS).map_err(storage)?,
-                version,
-                tenant,
-                scope,
-                role,
-                option,
-                definition.role,
-            )
-        }
+        View::Read(tx, _, _) => check(
+            &tx.open_table(OWNERS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            option,
+            definition.role,
+        ),
+        View::Write(tx, _, _) => check(
+            &tx.open_table(OWNERS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            option,
+            definition.role,
+        ),
     }
 }
 
@@ -387,19 +326,13 @@ fn set_object(
     grant: bool,
     with_option: bool,
 ) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
     let mut owners = tx.open_table(OWNERS).map_err(storage)?;
     let key = key(tenant, object, role);
     let old = owners
         .get(key.as_str())
         .map_err(storage)?
         .map_or(0, |v| v.value());
-    if old != 0 && !valid_marker(old, version) {
+    if old != 0 && !valid_marker(old) {
         return Err(storage("invalid object ownership marker"));
     }
     if grant {
@@ -509,23 +442,15 @@ pub(crate) fn record(
     tenant: u64,
     object: &str,
     role: Option<u64>,
-    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<()> {
     let Some(role) = role else { return Ok(()) };
-    initialize_format(tx, FormatFeature::Creator)?;
     #[cfg(test)]
     checkpoint("before_owner")?;
     tx.open_table(OWNERS)
         .map_err(storage)?
         .insert(key(tenant, object, role).as_str(), 1 | 8)
         .map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    format.insert("version", version.max(72)).map_err(storage)?;
+
     #[cfg(test)]
     checkpoint("after_owner")?;
     Ok(())
@@ -548,16 +473,6 @@ pub(crate) fn checkpoint(stage: &str) -> Result<()> {
 }
 
 fn remove_range(tx: &WriteTransaction, start: &str, end: &str, _cancel: &AtomicBool) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    if version < 11 {
-        return Ok(());
-    }
     // These removals can follow other mutations in an explicit transaction;
     // cancellation cannot return a recoverable error halfway through them.
     tx.open_table(OWNERS)
@@ -608,16 +523,6 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
 
 /// Role IDs are globally unique, so an exact suffix cannot remove another role.
 pub(crate) fn remove_role(tx: &WriteTransaction, role: u64) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    if version < 11 {
-        return Ok(());
-    }
     let suffix = format!("/{role:016x}");
     tx.open_table(OWNERS)
         .map_err(storage)?
@@ -630,7 +535,6 @@ pub(crate) fn validate_catalog(
     tx: &WriteTransaction,
     roles: &impl ReadableTable<u64, u64>,
     tenants: &impl ReadableTable<u64, u8>,
-    version: u64,
 ) -> Result<()> {
     if !tx
         .list_tables()
@@ -659,10 +563,8 @@ pub(crate) fn validate_catalog(
                 return Err(storage("invalid object ownership tenant"));
             }
             (tenant, &rest[17..])
-        } else if version >= 12 {
-            (0, object_key)
         } else {
-            return Err(storage("invalid object ownership tenant"));
+            (0, object_key)
         };
         let view_owner = object.starts_with("@v:");
         let target = object
@@ -672,8 +574,8 @@ pub(crate) fn validate_catalog(
             .unwrap_or(object);
         let table_view_alias =
             object.starts_with("@t:") && target.contains('.') && !target.ends_with(".*");
-        let wildcard = version >= 30
-            && (object == "@d:*" || object == "@t:*" || object == "@v:*" || target.ends_with(".*"));
+        let wildcard =
+            object == "@d:*" || object == "@t:*" || object == "@v:*" || target.ends_with(".*");
         let parts: Vec<_> = target.split('.').collect();
         let valid_name = parts.iter().all(|part| {
             (wildcard && *part == "*") || ident(part).is_ok_and(|normalized| normalized == *part)
@@ -708,10 +610,8 @@ pub(crate) fn validate_catalog(
         let creator = marker & 8 != 0;
         let creator_valid = !creator
             || (!wildcard && !object.starts_with('@') && creators.insert(object_key.to_owned()));
-        let valid_marker = valid_marker(marker, version)
-            && (version >= 30 || marker == 1)
+        let valid_marker = valid_marker(marker)
             && (!matches!(object, "@t:*" | "@v:*") || marker & 2 == 0)
-            && (!(view_owner || table_view_alias) || version >= 45)
             && creator_valid;
         let valid_tenant =
             tenant == 0 || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) == Some(1);
@@ -720,7 +620,7 @@ pub(crate) fn validate_catalog(
             || !valid_name
             || !exists
             || !valid_tenant
-            || !(version >= 30 && role == u64::MAX)
+            || !(role == u64::MAX)
                 && roles.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
         {
             return Err(storage("invalid object ownership metadata"));

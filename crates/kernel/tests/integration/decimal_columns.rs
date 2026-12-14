@@ -102,7 +102,7 @@ fn decimal_values_recovery_and_failure_are_atomic() {
     );
     drop(session);
     fixture.engine.take();
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 67);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(
@@ -128,5 +128,5 @@ fn invalid_or_noop_decimal_ddl_does_not_upgrade_format() {
     );
     drop(session);
     fixture.engine.take();
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 67);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
 }

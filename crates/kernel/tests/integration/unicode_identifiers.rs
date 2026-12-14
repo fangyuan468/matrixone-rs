@@ -178,7 +178,7 @@ fn each_persisted_name_kind_upgrades_and_reopens() {
         }
         assert_eq!(sql(&mut s, query).rows, vec![vec![Cell::Int(1)]]);
         drop(s);
-        assert_eq!(version(&mut f), 67);
+        assert_eq!(version(&mut f), 90);
         f.engine = Some(Engine::open(&f.path).unwrap());
         assert_eq!(sql(&mut f.session(), query).rows, vec![vec![Cell::Int(1)]]);
     }
@@ -210,7 +210,7 @@ fn failed_noop_rolled_back_and_temporary_names_do_not_upgrade_durable_storage() 
         vec![vec![Cell::Int(1)]]
     );
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn persisted_unicode_metadata_cannot_be_opened_under_a_forged_older_version() {
         crate::common::physical::downgrade_v67_metadata(&f.path, 62);
         match Engine::open(&f.path) {
             Ok(_) => panic!("forged version opened: {statement}"),
-            Err(e) => assert!(e.message.contains("requires storage format v63"), "{e:?}"),
+            Err(e) => assert!(e.message.contains("unsupported storage format"), "{e:?}"),
         }
     }
 }

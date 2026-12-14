@@ -84,6 +84,14 @@ fn three_predicates_only_read_wide_column_for_matching_blocks() {
         std::process::id()
     ));
     let db = Database::builder().create(&dir).unwrap();
+    {
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+    }
     let publisher = mvcc::Publisher::open(&db).unwrap();
     let fields: Vec<Field> = [
         ("a", Kind::Int),
@@ -399,6 +407,14 @@ fn bound_statistics_are_conservative_and_use_null_range_and_bloom() {
 fn real_catalog_pruning_projection_and_independent_delta() {
     let dir = std::env::temp_dir().join(format!("mors-column-read-{}", std::process::id()));
     let db = Database::builder().create(&dir).unwrap();
+    {
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+    }
     let publisher = mvcc::Publisher::open(&db).unwrap();
     let mut fields: Vec<Field> = ["k", "v", "unused"]
         .iter()

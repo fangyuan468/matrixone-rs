@@ -25,5 +25,5 @@ fn datetime_noop_or_failed_ddl_does_not_upgrade_format() {
             .is_err()
     );
     drop(session);
-    assert_eq!(version(&mut fixture), 67);
+    assert_eq!(version(&mut fixture), 90);
 }

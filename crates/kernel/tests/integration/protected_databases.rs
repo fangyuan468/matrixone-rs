@@ -231,7 +231,7 @@ fn matrixflow_read_modify_write_is_scoped_durable_and_deleted_with_account() {
             .get(crate::common::physical::key("format", b"version"))
             .unwrap()
             .unwrap();
-        assert_eq!(v, 76u64.to_le_bytes());
+        assert_eq!(v, 90u64.to_le_bytes());
         assert!(
             db.get(crate::common::physical::key(
                 "protected_databases_v1",
@@ -365,9 +365,9 @@ fn empty_assignment_does_not_create_v71_metadata() {
             db.get(crate::common::physical::key("format", b"version"))
                 .unwrap()
                 .unwrap(),
-            1u64.to_le_bytes()
+            90u64.to_le_bytes()
         );
-        assert!(db.get(b"\0protected_databases_v1").unwrap().is_none());
+        assert!(crate::common::physical::keys_in(&db, "protected_databases_v1").is_empty());
     }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     assert_eq!(variable(&mut fixture.session(), "global"), "");

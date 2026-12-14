@@ -140,12 +140,12 @@ fn option_table_in_an_older_format_is_rejected() {
     {
         let db = crate::common::physical::open(&fixture.path);
         let marker = [b"\0".as_slice(), ROLE_OPTIONS.as_bytes()].concat();
-        assert!(db.get(&marker).unwrap().is_none());
+        assert!(db.get(&marker).unwrap().is_some());
         let mut batch = rocksdb::WriteBatch::default();
         batch.put(marker, b"&str:bool");
         batch.put(
             crate::common::physical::key(ROLE_OPTIONS, b"0000000000000002/0000000000000001"),
-            [1u8],
+            [0u8],
         );
         db.write(batch).unwrap();
     }

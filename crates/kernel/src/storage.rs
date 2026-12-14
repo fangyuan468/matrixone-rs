@@ -587,7 +587,7 @@ pub(crate) const DATABASE_IDS: TableDefinition<&str, u64> = TableDefinition::new
 pub(crate) const DATABASE_CREATE_SQL: TableDefinition<u64, &str> =
     TableDefinition::new("database_create_sql_v1");
 pub(crate) const DATABASE_FILE: &str = "mors.rocks";
-pub(crate) const LEGACY_DATABASE_FILE: &str = "mors.redb";
+pub(crate) const STORAGE_FORMAT_VERSION: u64 = 90;
 
 #[cfg(test)]
 pub(crate) fn open_test_database(path: &std::path::Path) -> crate::kv::Database {
@@ -622,25 +622,10 @@ pub(crate) const SYSTEM_STATISTICS_TABLE: &str = "information_schema.statistics"
 pub(crate) const CLONE_BATCH_ROWS: usize = 4096;
 pub(crate) const CLONE_BATCH_BYTES: usize = 1024 * 1024;
 
-pub(crate) enum FormatFeature {
-    PersistedType,
-    Creator,
-    TableMetadata,
-    SnapshotMetadata,
-    BranchMetadata,
-}
-
-pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
-    let databases = tx.open_table(DATABASES).map_err(storage)?;
-    for entry in databases.iter().map_err(storage)? {
-        let (key, _) = entry.map_err(storage)?;
-        if version < 63 && !key.value().is_ascii() {
-            return Err(storage("Unicode database name requires storage format v63"));
-        }
-    }
+pub(crate) fn validate_schema_version(tx: &WriteTransaction) -> Result<()> {
     let catalog = tx.open_table(CATALOG).map_err(storage)?;
     for entry in catalog.iter().map_err(storage)? {
-        let (key, value) = entry.map_err(storage)?;
+        let (_key, value) = entry.map_err(storage)?;
         let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
         let mut primary = Vec::with_capacity(schema.primary.len());
         for &column in &schema.primary {
@@ -658,38 +643,13 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             }
             primary.push(column);
         }
-        if version < 65 && schema.extended_primary_format() {
-            return Err(storage(
-                "string, floating, decimal, binary or composite primary key requires storage format v65",
-            ));
-        }
         if let Some(created_time) = &schema.created_time {
             crate::timestamp::primary(created_time)?;
-        }
-        if version < 67 && schema.created_time.is_some() {
-            return Err(storage(
-                "relation creation metadata requires storage format v67",
-            ));
-        }
-        if !schema.comment.is_empty() && version < 76 {
-            return Err(storage("table comment requires storage format v76"));
         }
         if schema.comment.chars().count() > 2048 {
             return Err(storage("invalid persisted table comment length"));
         }
-        if version < 63
-            && (!key.value().is_ascii()
-                || schema.fields.iter().any(|field| !field.name.is_ascii())
-                || schema.indexes.iter().any(|index| !index.name.is_ascii()))
-        {
-            return Err(storage("Unicode schema name requires storage format v63"));
-        }
         for field in &schema.fields {
-            if field.requires_automatic_timestamp_v68() && version < 68 {
-                return Err(storage(
-                    "automatic timestamp metadata requires storage format v68",
-                ));
-            }
             if let Some(on_update) = &field.on_update
                 && (!matches!(field.kind, Kind::Timestamp(_) | Kind::DateTime(_))
                     || on_update.scale.is_some_and(|scale| scale > 6)
@@ -706,11 +666,6 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             }) {
                 return Err(storage("invalid persisted CURRENT_TIMESTAMP precision"));
             }
-            if field.float_display.is_some() && version < 64 {
-                return Err(storage(
-                    "floating display metadata requires storage format v64",
-                ));
-            }
             if let Some(display) = field.float_display
                 && (!matches!(field.kind, Kind::Float | Kind::Float32)
                     || display.precision > 255
@@ -720,14 +675,8 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             {
                 return Err(storage("invalid persisted floating display metadata"));
             }
-            if !field.comment.is_empty() && version < 62 {
-                return Err(storage("column comment requires storage format v62"));
-            }
             if field.comment.chars().count() > 1024 {
                 return Err(storage("invalid persisted column comment length"));
-            }
-            if field.kind.is_binary() && version < 61 {
-                return Err(storage("binary schema requires storage format v61"));
             }
             if matches!(field.kind, Kind::FixedBinary(n) if n > 255)
                 || matches!(field.kind, Kind::Varbinary(n) if n > 65535)
@@ -736,9 +685,6 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             }
         }
         for index in &schema.indexes {
-            if !index.prefix_lengths.is_empty() && version < 76 {
-                return Err(storage("index prefix requires storage format v76"));
-            }
             let valid_prefixes =
                 index.prefix_lengths.is_empty()
                     || (index.is_regular()
@@ -775,8 +721,7 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                     && index.op_type.is_empty()
                     && index.ivfflat_catalog_ids.is_none()
             } else if index.is_ivfflat() {
-                version >= 69
-                    && !index.unique
+                !index.unique
                     && index.id.is_some()
                     && index.ivfflat_catalog_ids.is_some()
                     && index.lists > 0
@@ -797,25 +742,23 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                 return Err(storage("invalid persisted secondary index options"));
             }
         }
-        if (!schema.foreign_keys.is_empty() && version < 70)
-            || schema.foreign_keys.iter().any(|key| {
-                key.name.is_empty()
-                    || key.columns.is_empty()
-                    || key.columns.len() != key.referred_columns.len()
-                    || key
-                        .columns
-                        .iter()
-                        .any(|&column| column >= schema.fields.len())
-                    || !matches!(
-                        key.on_delete.as_str(),
-                        "RESTRICT" | "NO ACTION" | "CASCADE" | "SET NULL" | "SET DEFAULT"
-                    )
-                    || !matches!(
-                        key.on_update.as_str(),
-                        "RESTRICT" | "NO ACTION" | "CASCADE" | "SET NULL" | "SET DEFAULT"
-                    )
-            })
-        {
+        if schema.foreign_keys.iter().any(|key| {
+            key.name.is_empty()
+                || key.columns.is_empty()
+                || key.columns.len() != key.referred_columns.len()
+                || key
+                    .columns
+                    .iter()
+                    .any(|&column| column >= schema.fields.len())
+                || !matches!(
+                    key.on_delete.as_str(),
+                    "RESTRICT" | "NO ACTION" | "CASCADE" | "SET NULL" | "SET DEFAULT"
+                )
+                || !matches!(
+                    key.on_update.as_str(),
+                    "RESTRICT" | "NO ACTION" | "CASCADE" | "SET NULL" | "SET DEFAULT"
+                )
+        }) {
             return Err(storage("invalid persisted foreign-key metadata"));
         }
     }
@@ -1259,57 +1202,48 @@ impl View<'_> {
         }
         // Keep the reservations through resolution and schema binding, including errors.
         let reservations = std::cell::RefCell::new(Vec::new());
-        let mut version = 1;
-        tx.scan_table_record_with_io(FORMAT, "version", io, |bytes| {
-            version = u64::from_le_bytes(bytes.try_into().unwrap());
-            Ok(())
-        })?;
-        let resolved = if version >= crate::publication_storage::VERSION {
-            // Match read_relation: validate both tables before reading or
-            // charging any subscription records.
-            tx.open_table_with_io(crate::publication_storage::SUBSCRIPTIONS, io)
-                .map_err(crate::rocks::scan_read_error)?;
-            tx.open_table_with_io(crate::publication_storage::PUBLICATIONS, io)
-                .map_err(crate::rocks::scan_read_error)?;
-            let read = |definition, key: String| -> Result<Option<Vec<u8>>> {
-                let mut result = None;
-                tx.scan_table_record_with_io(definition, &key, io, |bytes| {
-                    crate::publication_storage::check_record_size(bytes)?;
-                    let bound = bytes
-                        .len()
-                        .checked_mul(128)
-                        .and_then(|v| v.checked_add(4096))
-                        .ok_or_else(|| Error::resource("publication metadata budget overflow"))?;
-                    let ticket = budget.reserve(bound)?;
-                    result = Some(bytes.to_vec());
-                    reservations.borrow_mut().push(ticket);
-                    Ok(())
-                })?;
-                Ok(result)
-            };
-            crate::publication_storage::resolve_relation_with(
-                self.tenant(),
-                name,
-                |tenant, database| {
-                    read(
-                        crate::publication_storage::SUBSCRIPTIONS,
-                        crate::publication_storage::subscription_key(tenant, database),
-                    )?
-                    .map(|bytes| crate::publication_storage::valid_record(&bytes))
-                    .transpose()
-                },
-                |tenant, publication| {
-                    read(
-                        crate::publication_storage::PUBLICATIONS,
-                        crate::publication_storage::publication_key(tenant, publication),
-                    )?
-                    .map(|bytes| crate::publication_storage::valid_record(&bytes))
-                    .transpose()
-                },
-            )?
-        } else {
-            None
+        // Match read_relation: validate both tables before reading or
+        // charging any subscription records.
+        tx.open_table_with_io(crate::publication_storage::SUBSCRIPTIONS, io)
+            .map_err(crate::rocks::scan_read_error)?;
+        tx.open_table_with_io(crate::publication_storage::PUBLICATIONS, io)
+            .map_err(crate::rocks::scan_read_error)?;
+        let read = |definition, key: String| -> Result<Option<Vec<u8>>> {
+            let mut result = None;
+            tx.scan_table_record_with_io(definition, &key, io, |bytes| {
+                crate::publication_storage::check_record_size(bytes)?;
+                let bound = bytes
+                    .len()
+                    .checked_mul(128)
+                    .and_then(|v| v.checked_add(4096))
+                    .ok_or_else(|| Error::resource("publication metadata budget overflow"))?;
+                let ticket = budget.reserve(bound)?;
+                result = Some(bytes.to_vec());
+                reservations.borrow_mut().push(ticket);
+                Ok(())
+            })?;
+            Ok(result)
         };
+        let resolved = crate::publication_storage::resolve_relation_with(
+            self.tenant(),
+            name,
+            |tenant, database| {
+                read(
+                    crate::publication_storage::SUBSCRIPTIONS,
+                    crate::publication_storage::subscription_key(tenant, database),
+                )?
+                .map(|bytes| crate::publication_storage::valid_record(&bytes))
+                .transpose()
+            },
+            |tenant, publication| {
+                read(
+                    crate::publication_storage::PUBLICATIONS,
+                    crate::publication_storage::publication_key(tenant, publication),
+                )?
+                .map(|bytes| crate::publication_storage::valid_record(&bytes))
+                .transpose()
+            },
+        )?;
         let (tenant, key) = resolved.map_or_else(
             || (self.tenant(), self.key(name)),
             |resolved| (resolved.tenant, tenant_key(resolved.tenant, &resolved.name)),
@@ -1788,7 +1722,8 @@ impl View<'_> {
                     .map_err(storage)?
                     .get("version")
                     .map_err(storage)?
-                    .map_or(1, |value| value.value())
+                    .map(|value| value.value())
+                    .ok_or_else(|| storage("missing storage format version"))?
             };
         }
         Ok(match self {
@@ -1802,9 +1737,6 @@ impl View<'_> {
         tenant: u64,
         database: &str,
     ) -> Result<Option<crate::publication_storage::Subscription>> {
-        if self.format_version()? < crate::publication_storage::VERSION {
-            return Ok(None);
-        }
         match self {
             Self::Read(tx, _, _) => crate::publication_storage::read_subscription(
                 &tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
@@ -1822,9 +1754,6 @@ impl View<'_> {
     }
 
     pub(crate) fn check_drop_database(&self, tenant: u64, database: &str) -> Result<()> {
-        if self.format_version()? < crate::publication_storage::VERSION {
-            return Ok(());
-        }
         match self {
             Self::Read(tx, _, _) => crate::publication_storage::check_drop_database(
                 &tx.open_table(crate::publication_storage::PUBLICATIONS)
@@ -2109,9 +2038,6 @@ impl View<'_> {
             return Err(Error::unsupported(
                 "live table access for a historical relation",
             ));
-        }
-        if self.format_version()? < crate::publication_storage::VERSION {
-            return Ok((self.tenant(), self.key(name)));
         }
         let resolved = match self {
             Self::Read(tx, tenant, _) => crate::publication_storage::resolve_relation(
@@ -3957,9 +3883,6 @@ impl View<'_> {
         tenant: u64,
         database: &str,
     ) -> Result<Option<Vec<String>>> {
-        if self.format_version()? < crate::publication_storage::VERSION {
-            return Ok(None);
-        }
         let publication = match self {
             Self::Read(tx, _, _) => crate::publication_storage::read_active_publication(
                 &tx.open_table(crate::publication_storage::SUBSCRIPTIONS)

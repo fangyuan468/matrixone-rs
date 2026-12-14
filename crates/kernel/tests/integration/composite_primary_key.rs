@@ -484,7 +484,7 @@ fn extended_primary_format_is_monotonic_and_rejects_old_readers() {
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE legacy(id INT PRIMARY KEY)");
     drop(s);
-    assert_eq!(version(&mut fixture), 67);
+    assert_eq!(version(&mut fixture), 90);
     let mut s = fixture.session();
     sql(
         &mut s,
@@ -492,7 +492,7 @@ fn extended_primary_format_is_monotonic_and_rejects_old_readers() {
     );
     sql(&mut s, "INSERT INTO extended VALUES('x',1)");
     drop(s);
-    assert_eq!(version(&mut fixture), 67);
+    assert_eq!(version(&mut fixture), 90);
 
     fixture.engine.take();
     crate::common::physical::downgrade_v67_metadata(&fixture.path, 64);
@@ -501,9 +501,7 @@ fn extended_primary_format_is_monotonic_and_rejects_old_readers() {
         Err(error) => error,
     };
     assert!(
-        error
-            .message
-            .contains("primary key requires storage format v65"),
+        error.message.contains("unsupported storage format"),
         "{error:?}"
     );
 
@@ -515,6 +513,13 @@ fn extended_primary_format_is_monotonic_and_rejects_old_readers() {
         )
         .unwrap();
     }
+    assert!(Engine::open(&fixture.path).is_err());
+    crate::common::physical::open(&fixture.path)
+        .put(
+            crate::common::physical::key("format", b"version"),
+            90u64.to_le_bytes(),
+        )
+        .unwrap();
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut s = fixture.session();
     assert_eq!(

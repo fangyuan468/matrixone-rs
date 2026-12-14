@@ -11,7 +11,14 @@ impl TestDir {
         Self(path)
     }
     fn open(&self) -> Database {
-        Database::builder().create(&self.0).unwrap()
+        let db = Database::builder().create(&self.0).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+        db
     }
 }
 impl Drop for TestDir {
@@ -215,7 +222,7 @@ fn gc_named_roots_are_independent_and_readers_protect_released_generations() {
 }
 
 #[test]
-fn gc_clamps_floor_to_named_root_for_v88_readers() {
+fn gc_clamps_floor_to_named_root() {
     use super::super::column_mvcc::{CommitOutcome, Publisher};
     let root = TestDir::new();
     let db = root.open();
@@ -831,7 +838,7 @@ fn named_pin_survives_publication_reopen_and_shared_release() {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", 87)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         create(&tx, 1, 2, &schema).unwrap();
         let blocks = [stage_with_row_ids(&tx, 9), stage_with_row_ids(&tx, 10)];
@@ -1001,7 +1008,7 @@ fn frozen_delta_is_transactional_and_clearable() {
     let tx = db.begin_write().unwrap();
     tx.open_table(crate::storage::FORMAT)
         .unwrap()
-        .insert("version", 87)
+        .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
         .unwrap();
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     create(&tx, 1, 2, &schema).unwrap();
@@ -1039,7 +1046,7 @@ fn frozen_delta_is_transactional_and_clearable() {
             .unwrap()
             .unwrap()
             .value(),
-        87
+        crate::storage::STORAGE_FORMAT_VERSION
     );
     visit_frozen(
         &tx,
@@ -1086,18 +1093,13 @@ fn frozen_delta_is_transactional_and_clearable() {
 }
 
 #[test]
-fn legacy_named_roots_block_unsafe_upgrade() {
+fn named_snapshot_root_requires_retain_named() {
     let root = TestDir::new();
     let db = root.open();
-    super::super::column_mvcc::Publisher::open(&db).unwrap();
     let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
     let tx = db.begin_write().unwrap();
-    tx.open_table(crate::storage::FORMAT)
-        .unwrap()
-        .insert("version", 87)
-        .unwrap();
     create(&tx, 1, 2, &schema).unwrap();
-    retain(
+    let error = retain(
         &tx,
         1,
         2,
@@ -1107,67 +1109,25 @@ fn legacy_named_roots_block_unsafe_upgrade() {
             read_seq: 0,
         },
     )
-    .unwrap();
-    tx.commit().unwrap();
-    let tx = db.begin_write().unwrap();
-    assert!(pin_generation(&tx, 1, 2, 7, 0).is_err());
-    assert!(
-        write_frozen_row(
-            &tx,
-            1,
-            3,
-            7,
-            FrozenRow {
-                row_id: 1,
-                sort_key: vec![],
-                row: None
-            }
-        )
-        .is_err()
-    );
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("retain_named"));
+    drop(tx);
     assert_eq!(
-        tx.open_table(crate::storage::FORMAT)
+        db.begin_read()
+            .unwrap()
+            .open_table(crate::storage::FORMAT)
             .unwrap()
             .get("version")
             .unwrap()
             .unwrap()
             .value(),
-        87
+        crate::storage::STORAGE_FORMAT_VERSION
     );
 }
 
 #[test]
-fn legacy_named_root_staged_in_same_transaction_blocks_upgrade() {
-    let root = TestDir::new();
-    let db = root.open();
-    super::super::column_mvcc::Publisher::open(&db).unwrap();
-    let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(crate::storage::FORMAT)
-        .unwrap()
-        .insert("version", 87)
-        .unwrap();
-    create(&tx, 1, 2, &schema).unwrap();
-    create(&tx, 1, 3, &schema).unwrap();
-    retain(
-        &tx,
-        1,
-        2,
-        "old",
-        RetentionRoot {
-            kind: RootKind::NamedSnapshot,
-            read_seq: 0,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        pin_generation(&tx, 1, 3, 7, 0).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
-}
-
-#[test]
-fn v88_rejects_truncated_position_before_key() {
+fn truncated_position_before_key_is_rejected() {
     let root = TestDir::new();
     drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
     let db = Database::builder()
@@ -1178,7 +1138,7 @@ fn v88_rejects_truncated_position_before_key() {
     let tx = db.begin_write().unwrap();
     tx.open_table(crate::storage::FORMAT)
         .unwrap()
-        .insert("version", 88)
+        .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
         .unwrap();
     create(&tx, 1, 2, &schema).unwrap();
     let mut key = table_prefix(KeyKind::Table, 1, 2);
@@ -1607,7 +1567,7 @@ fn frozen_overlay_rejects_wrong_row_id_at_slot() {
 }
 
 #[test]
-fn v88_column_inspection_rejects_missing_segments_and_corrupt_roots() {
+fn column_inspection_rejects_missing_segments_and_corrupt_roots() {
     let root = TestDir::new();
     drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
     let store = root.0.join(crate::storage::DATABASE_FILE);
@@ -1627,7 +1587,7 @@ fn v88_column_inspection_rejects_missing_segments_and_corrupt_roots() {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", 87)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         create(&tx, 1, 2, &schema).unwrap();
         let block = stage_with_row_ids(&tx, 9);
@@ -1645,7 +1605,7 @@ fn v88_column_inspection_rejects_missing_segments_and_corrupt_roots() {
                 .unwrap()
                 .unwrap()
                 .value(),
-            87
+            crate::storage::STORAGE_FORMAT_VERSION
         );
         let tx = db.begin_write().unwrap();
         let pinned = pin_generation(&tx, 1, 2, 7, 0).unwrap();
@@ -1750,7 +1710,7 @@ fn v88_column_inspection_rejects_missing_segments_and_corrupt_roots() {
 }
 
 #[test]
-fn v88_column_sql_remains_writable() {
+fn current_column_sql_remains_writable() {
     let root = TestDir::new();
     let engine = crate::engine::Engine::open_column_candidate(&root.0).unwrap();
     engine
@@ -1765,7 +1725,7 @@ fn v88_column_sql_remains_writable() {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", 88)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         tx.commit().unwrap();
     }
@@ -1882,7 +1842,7 @@ fn table_gate_atomic_snapshots_rollback_and_reopen() {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         tx.commit().unwrap();
         let publisher = Publisher::open(&db).unwrap();
@@ -1916,7 +1876,7 @@ fn table_gate_atomic_snapshots_rollback_and_reopen() {
                 .unwrap()
                 .unwrap()
                 .value(),
-            crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+            crate::storage::STORAGE_FORMAT_VERSION
         );
         for key in [
             layout_key(1, 2),
@@ -1965,8 +1925,7 @@ fn table_gate_atomic_snapshots_rollback_and_reopen() {
             .unwrap()
             .unwrap()
             .value();
-        assert_eq!(version, HOT_V2_FORMAT_VERSION);
-        assert!(version > crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION);
+        assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
     }
     {
         let db = root.open();
@@ -2012,14 +1971,14 @@ fn table_gate_refuses_corruption_and_unvalidated_existing_tables() {
     let tx = db.begin_write().unwrap();
     tx.open_table(crate::storage::FORMAT)
         .unwrap()
-        .insert("version", AUTHORITATIVE_FORMAT_VERSION)
+        .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
         .unwrap();
     tx.commit().unwrap();
     assert!(table_layout(&publisher.read_view().unwrap(), 1, 2).is_err());
 }
 
 #[test]
-fn table_gate_legacy_sql_reopen_and_engine_rejects_new_format() {
+fn table_gate_refuses_unvalidated_sql_and_reopens_current_rows() {
     let root = TestDir::new();
     {
         let engine = crate::engine::Engine::open(&root.0).unwrap();
@@ -2060,18 +2019,13 @@ fn table_gate_legacy_sql_reopen_and_engine_rejects_new_format() {
                 .contains("validated migration")
         );
         drop(tx);
-        let tx = db.begin_write().unwrap();
-        tx.open_table(crate::storage::FORMAT)
-            .unwrap()
-            .insert("version", AUTHORITATIVE_FORMAT_VERSION)
-            .unwrap();
-        tx.commit().unwrap();
     }
-    let error = match crate::engine::Engine::open(&root.0) {
-        Ok(_) => panic!("SQL engine accepted an unsupported layout"),
-        Err(error) => error,
-    };
-    assert!(error.message.contains("unsupported storage format"));
+    let engine = crate::engine::Engine::open(&root.0).unwrap();
+    let result = engine
+        .session()
+        .execute("select * from t", &[], false)
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
 }
 
 #[test]
@@ -2085,7 +2039,7 @@ fn table_gate_process_restart_before_and_after_commit() {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", 83)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         tx.commit().unwrap();
         let publisher = Publisher::open(&db).unwrap();
@@ -2140,7 +2094,7 @@ fn table_gate_process_restart_before_and_after_commit() {
             .unwrap()
             .value();
         if mode == "before" {
-            assert_eq!(version, 83);
+            assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
             assert!(matches!(
                 table_layout(&view, 1, 2).unwrap(),
                 TableLayout::Rocks
@@ -2148,7 +2102,7 @@ fn table_gate_process_restart_before_and_after_commit() {
             assert!(view.snapshot().column_get([1, 5, 42]).unwrap().is_none());
             assert_eq!(publisher.resolve(91).unwrap(), None);
         } else {
-            assert_eq!(version, HOT_V2_FORMAT_VERSION);
+            assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
             assert!(matches!(
                 table_layout(&view, 1, 2).unwrap(),
                 TableLayout::Column(_)
@@ -2260,7 +2214,7 @@ fn stage_with_row_ids(tx: &WriteTransaction, id: u64) -> BlockMeta {
 }
 
 #[test]
-fn lz4_inline_publication_upgrades_format_and_rejects_downgrade() {
+fn lz4_inline_publication_reads_current_bytes_and_rejects_other_versions() {
     use crate::types::{Cell, Kind};
     let root = TestDir::new();
     let db = root.open();
@@ -2268,7 +2222,7 @@ fn lz4_inline_publication_upgrades_format_and_rejects_downgrade() {
     let tx = db.begin_write().unwrap();
     tx.open_table(crate::storage::FORMAT)
         .unwrap()
-        .insert("version", HOT_V2_FORMAT_VERSION)
+        .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
         .unwrap();
     create(&tx, 1, 2, &schema).unwrap();
     let mut block = stage(&tx, 9, &[0, 1, 2]);
@@ -2293,18 +2247,18 @@ fn lz4_inline_publication_upgrades_format_and_rejects_downgrade() {
             .unwrap()
             .unwrap()
             .value(),
-        COMPRESSED_MCOL_FORMAT_VERSION
+        crate::storage::STORAGE_FORMAT_VERSION
     );
     inspect_table(&view, 1, 2, 1, crate::types::MAX_SCAN).unwrap();
     drop(view);
     let tx = db.begin_write().unwrap();
     tx.open_table(crate::storage::FORMAT)
         .unwrap()
-        .insert("version", BLOCK_INDEX_FORMAT_VERSION)
+        .insert("version", crate::storage::STORAGE_FORMAT_VERSION + 1)
         .unwrap();
     tx.commit().unwrap();
     let view = db.begin_read().unwrap();
-    assert!(read_column(&view, 1, 2, 9, &block.columns[2], crate::types::MAX_SCAN).is_err());
+    assert!(read_column(&view, 1, 2, 9, &block.columns[2], crate::types::MAX_SCAN).is_ok());
     drop(view);
     let tx = db.begin_write().unwrap();
     assert!(publish(&tx, 1, 2, 1, &schema, std::slice::from_ref(&block)).is_err());
@@ -2348,10 +2302,13 @@ fn lz4_object_publish_version_gate_and_old_engine_reject() {
             .create(root.0.join(crate::storage::DATABASE_FILE))
             .unwrap();
         let tx = db.begin_write().unwrap();
-        tx.open_table(crate::storage::FORMAT)
-            .unwrap()
-            .insert("version", HOT_V2_FORMAT_VERSION)
-            .unwrap();
+        {
+            let mut format = tx.open_table(crate::storage::FORMAT).unwrap();
+            format
+                .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+                .unwrap();
+            format.insert("column_service", 1).unwrap();
+        }
         create(&tx, 0, 2, &schema).unwrap();
         activate_new_table(&tx, 0, 2).unwrap();
         tx.open_table(crate::storage::CATALOG)
@@ -2429,37 +2386,42 @@ fn lz4_object_publish_version_gate_and_old_engine_reject() {
                 .unwrap()
                 .unwrap()
                 .value(),
-            COMPRESSED_MCOL_FORMAT_VERSION
+            crate::storage::STORAGE_FORMAT_VERSION
         );
         checkpoint("before");
         tx.commit().unwrap();
         checkpoint("after");
         drop(view);
         let tx = db.begin_write().unwrap();
-        inspect_sql_catalog(&tx, COMPRESSED_MCOL_FORMAT_VERSION).unwrap();
+        inspect_sql_catalog(&tx, crate::storage::STORAGE_FORMAT_VERSION).unwrap();
         drop(tx);
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", BLOCK_INDEX_FORMAT_VERSION)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         tx.commit().unwrap();
         let view = db.begin_read().unwrap();
-        assert!(read_column(&view, 0, 2, 10, &blocks[1].columns[2], 1024 * 1024).is_err());
+        assert!(read_column(&view, 0, 2, 10, &blocks[1].columns[2], 1024 * 1024).is_ok());
         assert!(read_column(&view, 0, 2, 9, &blocks[0].columns[2], 1024 * 1024).is_ok());
         drop(view);
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", COMPRESSED_MCOL_FORMAT_VERSION)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .unwrap();
         tx.commit().unwrap();
     }
     let error = match crate::engine::Engine::open(&root.0) {
-        Ok(_) => panic!("baseline reader opened format 87"),
+        Ok(_) => panic!("row engine opened a column service database"),
         Err(error) => error,
     };
-    assert!(error.message.contains("unsupported storage format"));
+    assert!(
+        error
+            .message
+            .contains("unsupported column service storage format"),
+        "{error:?}"
+    );
     {
         let db = Database::builder()
             .open(root.0.join(crate::storage::DATABASE_FILE))
@@ -2467,7 +2429,7 @@ fn lz4_object_publish_version_gate_and_old_engine_reject() {
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
             .unwrap()
-            .insert("version", HIDDEN_KEY_FORMAT_VERSION + 1)
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION + 1)
             .unwrap();
         tx.commit().unwrap();
     }
@@ -2513,14 +2475,7 @@ fn lz4_object_publication_sigkill_recovery() {
             .unwrap()
             .unwrap()
             .value();
-        assert_eq!(
-            version,
-            if mode == "after" {
-                COMPRESSED_MCOL_FORMAT_VERSION
-            } else {
-                HOT_V2_FORMAT_VERSION
-            }
-        );
+        assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
         let cat = catalog_snapshot(&view, 0, 2).unwrap();
         assert_eq!(cat.block_count, if mode == "after" { 2 } else { 0 });
         drop(view);
@@ -2597,7 +2552,7 @@ fn lz4_wide_50000_rows_object_measurement() {
     let tx = db.begin_write().unwrap();
     tx.open_table(crate::storage::FORMAT)
         .unwrap()
-        .insert("version", HOT_V2_FORMAT_VERSION)
+        .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
         .unwrap();
     create(&tx, 0, 2, &schema).unwrap();
     mark_object_block(&tx, 0, 2, 42).unwrap();
@@ -2693,7 +2648,7 @@ fn block_index_metadata_defaults_and_validation() {
     block.min_row_id = Some(10);
     tx.open_table(crate::storage::FORMAT)
         .unwrap()
-        .insert("version", HOT_V2_FORMAT_VERSION)
+        .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
         .unwrap();
     create(&tx, 1, 2, &schema).unwrap();
     publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
@@ -2706,7 +2661,7 @@ fn block_index_metadata_defaults_and_validation() {
             .unwrap()
             .unwrap()
             .value(),
-        BLOCK_INDEX_FORMAT_VERSION
+        crate::storage::STORAGE_FORMAT_VERSION
     );
     let cat = catalog_snapshot(&view, 1, 2).unwrap();
     let blocks = cat.block_pages().next_page(4).unwrap();
@@ -2733,16 +2688,11 @@ fn block_index_metadata_defaults_and_validation() {
     let tx = db.begin_write().unwrap();
     set_head_counts_for_test(&tx, 1, 2, 1, 1).unwrap();
     tx.commit().unwrap();
-    // Format gate must fail closed if format version is below 86.
-    let tx = db.begin_write().unwrap();
-    tx.open_table(crate::storage::FORMAT)
-        .unwrap()
-        .insert("version", HOT_V2_FORMAT_VERSION)
-        .unwrap();
-    tx.commit().unwrap();
     let view = db.begin_read().unwrap();
     let cat = catalog_snapshot(&view, 1, 2).unwrap();
-    assert!(cat.block_pages().next_page(4).is_err());
+    let page = cat.block_pages().next_page(4).unwrap();
+    assert_eq!(page.len(), 1);
+    assert!(page[0].block_indexed);
 }
 #[test]
 fn column_key_matches_adr_fixture() {
@@ -3032,7 +2982,7 @@ fn durable_roots_and_retirement_are_atomic_and_idempotent() {
         let db = root.open();
         let tx = db.begin_write().unwrap();
         let protected = RetentionRoot {
-            kind: RootKind::NamedSnapshot,
+            kind: RootKind::Branch,
             read_seq: 8,
         };
         retain(&tx, 1, 2, "snapshot", protected.clone()).unwrap();
@@ -3075,14 +3025,14 @@ fn durable_roots_and_retirement_are_atomic_and_idempotent() {
         let db = root.open();
         let snapshot = db.begin_read().unwrap();
         assert_eq!(
-            retention_snapshot(&snapshot, 1, 2).unwrap().roots["snapshot:snapshot"].read_seq,
+            retention_snapshot(&snapshot, 1, 2).unwrap().roots["branch:snapshot"].read_seq,
             8
         );
         assert_eq!(retirement(&snapshot, 1, 2, 4).unwrap().blocks, vec![9]);
         assert_eq!(retirements(&snapshot, 1, 2, None, 1).unwrap()[0].task, 4);
         assert!(retirements(&snapshot, 1, 2, Some(4), 1).unwrap().is_empty());
         let tx = db.begin_write().unwrap();
-        release(&tx, 1, 2, RootKind::NamedSnapshot, "snapshot").unwrap();
+        release(&tx, 1, 2, RootKind::Branch, "snapshot").unwrap();
         tx.commit().unwrap();
         let current = retention_snapshot(&db.begin_read().unwrap(), 1, 2).unwrap();
         assert_eq!(current.roots.len(), 1);

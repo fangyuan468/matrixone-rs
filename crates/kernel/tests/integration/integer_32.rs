@@ -97,7 +97,7 @@ fn integer_32_bounds_widths_and_catalog_survive_restart() {
     sql(&mut session, "UPDATE old SET v=4294967295");
     drop(session);
     fixture.engine.take();
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 67);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
     fixture.engine = Some(mors_kernel::engine::Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(

@@ -193,7 +193,7 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
     sql(&mut s, "ROLLBACK");
     drop(s);
     f.engine.take();
-    assert_eq!(crate::common::physical::format_version(&f.path), 67);
+    assert_eq!(crate::common::physical::format_version(&f.path), 90);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     sql(&mut s, "ALTER TABLE t ADD COLUMN first_col INT FIRST");
@@ -201,7 +201,7 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
     f.engine.take();
     let original;
     {
-        assert_eq!(crate::common::physical::format_version(&f.path), 67);
+        assert_eq!(crate::common::physical::format_version(&f.path), 90);
         let mut schema = crate::common::physical::catalog_schemas(&f.path)
             .remove("default.t")
             .unwrap();
@@ -234,17 +234,17 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
             Ok(_) => panic!("accepted {corruption} sequence metadata"),
             Err(error) => error,
         };
-        assert!(
-            error
-                .message
-                .contains("invalid auto-increment counter slot"),
-            "{error:?}"
-        );
+        let expected = if corruption == "version" {
+            "unsupported storage format"
+        } else {
+            "invalid auto-increment counter slot"
+        };
+        assert!(error.message.contains(expected), "{corruption}: {error:?}");
         {
             let db = crate::common::physical::open(&f.path);
             db.put(
                 crate::common::physical::key("format", b"version"),
-                59u64.to_le_bytes(),
+                90u64.to_le_bytes(),
             )
             .unwrap();
             db.put(

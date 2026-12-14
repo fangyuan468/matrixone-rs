@@ -11,19 +11,16 @@ fn name_valid(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME && !name.contains([':', '#', '\0'])
 }
 
-fn version(tx: &WriteTransaction) -> Result<u64> {
+fn bootstrap_present(tx: &WriteTransaction) -> Result<bool> {
     Ok(tx
-        .open_table(FORMAT)
+        .list_tables()
         .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1))
+        .any(|table| table.name() == BOOTSTRAP.name()))
 }
 
 pub(super) fn matches(tx: &WriteTransaction, name: &str) -> Result<bool> {
     let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
-    if version(tx)? >= 18 && table.get(UNINITIALIZED).map_err(storage)?.is_some() {
+    if table.get(UNINITIALIZED).map_err(storage)?.is_some() {
         return Ok(false);
     }
     let raw = table
@@ -35,25 +32,19 @@ pub(super) fn matches(tx: &WriteTransaction, name: &str) -> Result<bool> {
 }
 
 pub(super) fn matches_if_present(tx: &WriteTransaction, name: &str) -> Result<bool> {
-    if version(tx)? < 17 {
-        Ok(false)
-    } else {
-        matches(tx, name)
+    if !bootstrap_present(tx)? {
+        return Ok(false);
     }
+    matches(tx, name)
 }
 
 pub(super) fn initialized(tx: &WriteTransaction) -> Result<bool> {
-    let version = version(tx)?;
-    if version < 17 {
+    if !bootstrap_present(tx)? {
         return Ok(false);
     }
-    Ok(version < 18
-        || tx
-            .open_table(BOOTSTRAP)
-            .map_err(storage)?
-            .get(UNINITIALIZED)
-            .map_err(storage)?
-            .is_none())
+    let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
+    Ok(table.get(UNINITIALIZED).map_err(storage)?.is_none()
+        && table.get("name").map_err(storage)?.is_some())
 }
 
 pub(super) fn set_verifier(tx: &WriteTransaction, verifier: &[u8; 20]) -> Result<()> {
@@ -73,7 +64,7 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
         return Err(storage("missing bootstrap metadata"));
     }
     let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
-    if version(tx)? >= 18 && table.get(UNINITIALIZED).map_err(storage)?.is_some() {
+    if table.get(UNINITIALIZED).map_err(storage)?.is_some() {
         if table.len().map_err(storage)? != 1
             || table
                 .get(UNINITIALIZED)
@@ -104,21 +95,15 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-/// Preserve the standalone kernel's uninitialized identity when advancing to v18.
+/// Seed the uninitialized bootstrap sentinel when the table does not exist yet.
 pub(super) fn prepare_v18(tx: &WriteTransaction) -> Result<()> {
-    if version(tx)? < 17 {
-        if tx
-            .list_tables()
-            .map_err(storage)?
-            .any(|table| table.name() == BOOTSTRAP.name())
-        {
-            return Err(storage("unexpected bootstrap metadata in old format"));
-        }
-        tx.open_table(BOOTSTRAP)
-            .map_err(storage)?
-            .insert(UNINITIALIZED, &[1][..])
-            .map_err(storage)?;
+    if bootstrap_present(tx)? {
+        return Ok(());
     }
+    tx.open_table(BOOTSTRAP)
+        .map_err(storage)?
+        .insert(UNINITIALIZED, &[1][..])
+        .map_err(storage)?;
     Ok(())
 }
 
@@ -140,17 +125,14 @@ impl Engine {
             return Err(Error::unsupported("bootstrap user name is invalid"));
         }
         let (tx, _permit) = self.write()?;
-        let current_version = version(&tx)?;
-        let uninitialized = if current_version >= 18 {
-            tx.open_table(BOOTSTRAP)
+        let uninitialized = bootstrap_present(&tx)?
+            && tx
+                .open_table(BOOTSTRAP)
                 .map_err(storage)?
                 .get(UNINITIALIZED)
                 .map_err(storage)?
-                .is_some()
-        } else {
-            false
-        };
-        if current_version >= 17 && !uninitialized {
+                .is_some();
+        if bootstrap_present(&tx)? && !uninitialized {
             let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
             let stored = table
                 .get("name")
@@ -162,14 +144,6 @@ impl Engine {
                 ));
             }
             return Ok(());
-        }
-        if !uninitialized
-            && tx
-                .list_tables()
-                .map_err(storage)?
-                .any(|table| table.name() == BOOTSTRAP.name())
-        {
-            return Err(storage("unexpected bootstrap metadata in old format"));
         }
         roles::initialize_system_catalog(&tx)?;
         if roles::system_name_conflict(&tx, name)? {
@@ -187,10 +161,6 @@ impl Engine {
                 .insert("verifier", verifier.as_slice())
                 .map_err(storage)?;
         }
-        tx.open_table(FORMAT)
-            .map_err(storage)?
-            .insert("version", current_version.max(17))
-            .map_err(storage)?;
         #[cfg(test)]
         super::roles::lifecycle_checkpoint("bootstrap_record")?;
         #[cfg(test)]

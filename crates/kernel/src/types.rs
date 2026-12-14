@@ -526,15 +526,6 @@ pub struct Column {
     pub(crate) metadata: Option<ResultColumnMetadata>,
 }
 impl Field {
-    pub(crate) fn requires_automatic_timestamp_v68(&self) -> bool {
-        self.on_update.is_some()
-            || self.default.as_ref().is_some_and(|default| {
-                default.timestamp_scale.is_some()
-                    || (default.sql == "current_timestamp"
-                        && matches!(self.kind, Kind::DateTime(_)))
-            })
-    }
-
     pub(crate) fn result_column(&self, name: String) -> Column {
         let mut column = Column::new(name, &self.kind);
         if let Some(display) = self.float_display {

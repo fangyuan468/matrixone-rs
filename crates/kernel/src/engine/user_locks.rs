@@ -14,19 +14,7 @@ pub(super) fn user_key(tenant: u64, name: &str) -> String {
     format!("u{tenant:016x}/{name}")
 }
 
-fn version(tx: &ReadTransaction) -> Result<u64> {
-    Ok(tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value()))
-}
-
 fn check(tx: &ReadTransaction, key: &str) -> Result<()> {
-    if version(tx)? < 31 {
-        return Ok(());
-    }
     match tx
         .open_table(LOCKS)
         .map_err(storage)?
@@ -73,52 +61,34 @@ pub(super) fn set(
     Ok(())
 }
 
-pub(super) fn remove_user(
-    tx: &WriteTransaction,
-    version: u64,
-    tenant: u64,
-    name: &str,
-) -> Result<()> {
-    if version >= 31 {
-        tx.open_table(LOCKS)
-            .map_err(storage)?
-            .remove(user_key(tenant, name).as_str())
-            .map_err(storage)?;
-    }
+pub(super) fn remove_user(tx: &WriteTransaction, tenant: u64, name: &str) -> Result<()> {
+    tx.open_table(LOCKS)
+        .map_err(storage)?
+        .remove(user_key(tenant, name).as_str())
+        .map_err(storage)?;
     Ok(())
 }
 
 pub(super) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
+    let start = format!("u{tenant:016x}/");
+    let end = format!("u{tenant:016x}0");
+    tx.open_table(LOCKS)
         .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    if version >= 31 {
-        let start = format!("u{tenant:016x}/");
-        let end = format!("u{tenant:016x}0");
-        tx.open_table(LOCKS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| {
-                cancel.load(Ordering::Acquire)
-            })
-            .map_err(storage)?;
-        check_cancel(cancel)?;
-    }
+        .retain_in(start.as_str()..end.as_str(), |_, _| {
+            cancel.load(Ordering::Acquire)
+        })
+        .map_err(storage)?;
+    check_cancel(cancel)?;
     Ok(())
 }
 
-pub(super) fn validate(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|t| t.name() == LOCKS.name());
-    if (version >= 31) != present {
+    if !present {
         return Err(storage("missing or unexpected user lock metadata"));
-    }
-    if version < 31 {
-        return Ok(());
     }
     let locks = tx.open_table(LOCKS).map_err(storage)?;
     let users = tx.open_table(roles::USERS).map_err(storage)?;

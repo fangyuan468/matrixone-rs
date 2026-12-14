@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const HEADER: u64 = 32;
 const ENTRY: u64 = 32;
-const VERSION: u16 = 1;
+const MCOL_VERSION: u16 = 1;
 const OBJECT_VERSION: u16 = 2;
 const DIRECTORY_ENTRY: u64 = 40;
 const FOOTER: u64 = 32;
@@ -164,7 +164,7 @@ fn cached_object_with_io(
     super::column_engine_read::scan_io(io, || file.read_exact_at(&mut header, 0))?;
     let version = u16::from_le_bytes([header[4], header[5]]);
     if &header[..4] != b"MOBJ"
-        || !matches!(version, VERSION | OBJECT_VERSION)
+        || version != OBJECT_VERSION
         || header[6..8] != [0, 0]
         || u64_at(&header, 8) != id
         || u32_at(&header, 16) == 0
@@ -177,46 +177,42 @@ fn cached_object_with_io(
     if count > actual.saturating_sub(HEADER) / ENTRY {
         return Err(invalid("invalid object entry count"));
     }
-    let mut directory = Vec::new();
-    let mut directory_used = 0;
-    let mut directory_offset = actual;
-    if version == OBJECT_VERSION {
-        if actual < HEADER + FOOTER {
-            return Err(invalid("truncated object footer"));
-        }
-        let mut tail = [0; 32];
-        super::column_engine_read::scan_io(io, || file.read_exact_at(&mut tail, actual - FOOTER))?;
-        directory_offset = u64_at(&tail, 8);
-        if &tail[..4] != b"MEND"
-            || tail[4..6] != OBJECT_VERSION.to_le_bytes()
-            || tail[6..8] != [0; 2]
-            || tail[20..28] != [0; 8]
-            || u64::from(u32_at(&tail, 16)) != count
-            || count > u64::from(MAX_DIRECTORY_ENTRIES)
-            || u32_at(&tail, 28) != crc32fast::hash(&tail[..28])
-            || directory_offset < HEADER
-            || directory_offset
-                .checked_add(count * DIRECTORY_ENTRY)
-                .and_then(|n| n.checked_add(FOOTER))
-                != Some(actual)
-        {
-            return Err(invalid("invalid object footer"));
-        }
-        let size = (count * DIRECTORY_ENTRY) as usize;
-        directory_used = size
-            .checked_add(64)
-            .ok_or_else(|| input("object directory exceeds budget"))?;
-        if directory_used > budget {
-            return Err(input("object directory exceeds budget"));
-        }
-        directory
-            .try_reserve_exact(size)
-            .map_err(|_| input("object directory allocation failed"))?;
-        directory.resize(size, 0);
-        super::column_engine_read::scan_io(io, || {
-            file.read_exact_at(&mut directory, directory_offset)
-        })?;
+    if actual < HEADER + FOOTER {
+        return Err(invalid("truncated object footer"));
     }
+    let mut tail = [0; 32];
+    super::column_engine_read::scan_io(io, || file.read_exact_at(&mut tail, actual - FOOTER))?;
+    let directory_offset = u64_at(&tail, 8);
+    if &tail[..4] != b"MEND"
+        || tail[4..6] != OBJECT_VERSION.to_le_bytes()
+        || tail[6..8] != [0; 2]
+        || tail[20..28] != [0; 8]
+        || u64::from(u32_at(&tail, 16)) != count
+        || count > u64::from(MAX_DIRECTORY_ENTRIES)
+        || u32_at(&tail, 28) != crc32fast::hash(&tail[..28])
+        || directory_offset < HEADER
+        || directory_offset
+            .checked_add(count * DIRECTORY_ENTRY)
+            .and_then(|n| n.checked_add(FOOTER))
+            != Some(actual)
+    {
+        return Err(invalid("invalid object footer"));
+    }
+    let size = (count * DIRECTORY_ENTRY) as usize;
+    let directory_used = size
+        .checked_add(64)
+        .ok_or_else(|| input("object directory exceeds budget"))?;
+    if directory_used > budget {
+        return Err(input("object directory exceeds budget"));
+    }
+    let mut directory = Vec::new();
+    directory
+        .try_reserve_exact(size)
+        .map_err(|_| input("object directory allocation failed"))?;
+    directory.resize(size, 0);
+    super::column_engine_read::scan_io(io, || {
+        file.read_exact_at(&mut directory, directory_offset)
+    })?;
     let entry = Arc::new(CachedObject {
         file,
         identity,
@@ -272,7 +268,7 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
 fn mcol(bytes: &[u8], budget: usize, verify_lz4: bool) -> io::Result<()> {
     if bytes.len() < 32
         || &bytes[..4] != b"MCOL"
-        || bytes[4..6] != VERSION.to_le_bytes()
+        || bytes[4..6] != MCOL_VERSION.to_le_bytes()
         || bytes[9] > 2
         || bytes[10..12] != [0, 0]
     {
@@ -475,7 +471,7 @@ impl ColumnObjects {
         columns: &[(u64, u32, &[u8])],
         budget: usize,
     ) -> io::Result<Vec<ObjectRange>> {
-        let ranges = self.link_version(object_id, columns, budget, OBJECT_VERSION, None, None)?;
+        let ranges = self.link_version(object_id, columns, budget, None, None)?;
         sync_object_directory(&self.root)?;
         Ok(ranges)
     }
@@ -499,26 +495,7 @@ impl ColumnObjects {
         pending: Option<&mut VecDeque<PendingLink>>,
         reserved: Option<File>,
     ) -> io::Result<Vec<ObjectRange>> {
-        self.link_version(
-            object_id,
-            columns,
-            budget,
-            OBJECT_VERSION,
-            pending,
-            reserved,
-        )
-    }
-
-    /// Format 84 must remain readable by the previous column reader.
-    pub(crate) fn persist_v1(
-        &self,
-        object_id: u64,
-        columns: &[(u64, u32, &[u8])],
-        budget: usize,
-    ) -> io::Result<Vec<ObjectRange>> {
-        let ranges = self.link_version(object_id, columns, budget, VERSION, None, None)?;
-        sync_object_directory(&self.root)?;
-        Ok(ranges)
+        self.link_version(object_id, columns, budget, pending, reserved)
     }
 
     fn link_version(
@@ -526,7 +503,6 @@ impl ColumnObjects {
         object_id: u64,
         columns: &[(u64, u32, &[u8])],
         budget: usize,
-        version: u16,
         pending: Option<&mut VecDeque<PendingLink>>,
         reserved: Option<File>,
     ) -> io::Result<Vec<ObjectRange>> {
@@ -546,12 +522,10 @@ impl ColumnObjects {
                 .ok_or_else(|| input("object length overflow"))?;
         }
         let directory_offset = size;
-        if version == OBJECT_VERSION {
-            size = size
-                .checked_add(u64::from(count) * DIRECTORY_ENTRY)
-                .and_then(|n| n.checked_add(FOOTER))
-                .ok_or_else(|| input("object length overflow"))?;
-        }
+        size = size
+            .checked_add(u64::from(count) * DIRECTORY_ENTRY)
+            .and_then(|n| n.checked_add(FOOTER))
+            .ok_or_else(|| input("object length overflow"))?;
         let charged = usize::try_from(size)
             .ok()
             .and_then(|n| n.checked_add(range_bytes))
@@ -577,7 +551,7 @@ impl ColumnObjects {
                 offset,
                 len,
                 checksum: crc32fast::hash(bytes),
-                directory_index: (version == OBJECT_VERSION).then_some(index as u32),
+                directory_index: Some(index as u32),
             });
             offset += len;
         }
@@ -588,7 +562,7 @@ impl ColumnObjects {
             return Err(input("duplicate block and column"));
         }
         ranges.sort_unstable_by_key(|range| range.offset);
-        let header = object_header(object_id, count, size, version);
+        let header = object_header(object_id, count, size, OBJECT_VERSION);
         let (temp, mut file) = if let Some(file) = reserved {
             (None, file)
         } else {
@@ -609,12 +583,10 @@ impl ColumnObjects {
             file.write_all(&entry_header(range))?;
             file.write_all(payload)?;
         }
-        if version == OBJECT_VERSION {
-            for range in &ranges {
-                file.write_all(&directory_entry(range))?;
-            }
-            file.write_all(&footer(directory_offset, count))?;
+        for range in &ranges {
+            file.write_all(&directory_entry(range))?;
         }
+        file.write_all(&footer(directory_offset, count))?;
         file.flush()?;
         file.seek(SeekFrom::Start(0))?;
         compare(&mut file, &header, &ranges, columns, directory_offset)?;
@@ -729,45 +701,15 @@ impl ColumnObjects {
             io,
         )?;
         verify_cached_range_metadata(&object, range, end, directory_used, io)?;
-        if object.version == OBJECT_VERSION {
-            let mut entry = [0; 32];
-            super::column_engine_read::scan_io(io, || {
-                object.file.read_exact_at(&mut entry, entry_offset)
-            })?;
-            if entry != entry_header(range) {
-                return Err(invalid("object range identity or checksum mismatch"));
-            }
-        } else {
-            let mut position = HEADER;
-            let mut found = false;
-            for _ in 0..object.count {
-                let mut entry = [0; 32];
-                super::column_engine_read::scan_io(io, || {
-                    object.file.read_exact_at(&mut entry, position)
-                })?;
-                if entry[12..16] != [0; 4] || u32_at(&entry, 28) != crc32fast::hash(&entry[..28]) {
-                    return Err(invalid("invalid object entry header"));
-                }
-                let payload_offset = position
-                    .checked_add(ENTRY)
-                    .ok_or_else(|| invalid("object entry overflow"))?;
-                let next = payload_offset
-                    .checked_add(u64_at(&entry, 16))
-                    .ok_or_else(|| invalid("object entry overflow"))?;
-                if next > object.identity.len {
-                    return Err(invalid("truncated object entry"));
-                }
-                if position == entry_offset {
-                    if entry != entry_header(range) {
-                        return Err(invalid("object range identity or checksum mismatch"));
-                    }
-                    found = true;
-                }
-                position = next;
-            }
-            if !found || position != object.identity.len {
-                return Err(invalid("object range is not an entry"));
-            }
+        if object.version != OBJECT_VERSION {
+            return Err(invalid("unsupported object version"));
+        }
+        let mut entry = [0; 32];
+        super::column_engine_read::scan_io(io, || {
+            object.file.read_exact_at(&mut entry, entry_offset)
+        })?;
+        if entry != entry_header(range) {
+            return Err(invalid("object range identity or checksum mismatch"));
         }
         let mut bytes = Vec::new();
         bytes
@@ -818,21 +760,20 @@ fn verify_cached_range_metadata(
     if end > object.identity.len {
         return Err(invalid("invalid object range"));
     }
-    if object.version == OBJECT_VERSION {
-        let index = range
-            .directory_index
-            .ok_or_else(|| invalid("missing object directory index"))?;
-        if u64::from(index) >= object.count {
-            return Err(invalid("object directory index out of bounds"));
-        }
-        let slot = index as usize * DIRECTORY_ENTRY as usize;
-        if object.directory[slot..slot + DIRECTORY_ENTRY as usize] != directory_entry(range)
-            || end > object.directory_offset
-        {
-            return Err(invalid("invalid object directory entry or checksum"));
-        }
-    } else if range.directory_index.is_some() {
-        return Err(invalid("unexpected v1 directory index"));
+    if object.version != OBJECT_VERSION {
+        return Err(invalid("unsupported object version"));
+    }
+    let index = range
+        .directory_index
+        .ok_or_else(|| invalid("missing object directory index"))?;
+    if u64::from(index) >= object.count {
+        return Err(invalid("object directory index out of bounds"));
+    }
+    let slot = index as usize * DIRECTORY_ENTRY as usize;
+    if object.directory[slot..slot + DIRECTORY_ENTRY as usize] != directory_entry(range)
+        || end > object.directory_offset
+    {
+        return Err(invalid("invalid object directory entry or checksum"));
     }
 
     // A path stat can retain the same timestamps after a same-size rewrite.
@@ -891,12 +832,13 @@ fn compare(
         part(file, &entry_header(range))?;
         part(file, payload)?;
     }
-    if header[4..6] == OBJECT_VERSION.to_le_bytes() {
-        for range in ranges {
-            part(file, &directory_entry(range))?;
-        }
-        part(file, &footer(directory_offset, ranges.len() as u32))?;
+    if header[4..6] != OBJECT_VERSION.to_le_bytes() {
+        return Err(invalid("unsupported object version"));
     }
+    for range in ranges {
+        part(file, &directory_entry(range))?;
+    }
+    part(file, &footer(directory_offset, ranges.len() as u32))?;
     let mut extra = [0; 1];
     if file.read(&mut extra)? != 0 {
         return Err(invalid("trailing object bytes"));
@@ -938,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_v1_and_rejects_damaged_v2_footer() {
+    fn rejects_v1_object_and_damaged_v2_footer() {
         let dir = TestDir::new();
         let objects = ColumnObjects::open(&dir.0).unwrap();
         let payload = encoded(21);
@@ -951,11 +893,11 @@ mod tests {
             checksum: crc32fast::hash(&payload),
             directory_index: None,
         };
-        let mut v1 = object_header(90, 1, range.offset + range.len, VERSION).to_vec();
+        let mut v1 = object_header(90, 1, range.offset + range.len, 1).to_vec();
         v1.extend_from_slice(&entry_header(&range));
         v1.extend_from_slice(&payload);
         fs::write(objects.path(90), &v1).unwrap();
-        assert_eq!(objects.read(&range, 4096).unwrap(), payload);
+        assert!(objects.read(&range, 4096).is_err());
         let ranges = objects.persist(91, &[(9, 2, &payload)], 4096).unwrap();
         let path = objects.path(91);
         let original = fs::read(&path).unwrap();

@@ -63,7 +63,7 @@ fn column_comments_roundtrip_reopen_and_follow_existing_alter_and_temporary_owne
         Some(&text("电\\'话"))
     );
     drop((s, peer));
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -85,7 +85,7 @@ fn column_comments_roundtrip_reopen_and_follow_existing_alter_and_temporary_owne
     );
     sql(&mut s, "DROP TABLE copied");
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn comment_limits_failures_rollbacks_and_noops_do_not_upgrade_storage() {
     assert_eq!(sql(&mut s, "SHOW COLUMNS FROM existing").rows.len(), 1);
     sql(&mut s, "CREATE TEMPORARY TABLE tmp(v TEXT COMMENT '内存')");
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     sql(
@@ -138,7 +138,7 @@ fn comment_limits_failures_rollbacks_and_noops_do_not_upgrade_storage() {
         ),
     );
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn table_comments_roundtrip_catalogs_like_clone_ctas_alter_and_reopen() {
         vec![vec![text(comment)]]
     );
     drop(s);
-    assert_eq!(version(&mut f), 76);
+    assert_eq!(version(&mut f), 90);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -236,7 +236,7 @@ fn table_comment_limits_noops_and_rollback_do_not_upgrade_storage() {
     sql(&mut s, "ROLLBACK");
     assert!(s.execute("SHOW CREATE TABLE rolled", &[], false).is_err());
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     sql(
@@ -247,7 +247,7 @@ fn table_comment_limits_noops_and_rollback_do_not_upgrade_storage() {
         ),
     );
     drop(s);
-    assert_eq!(version(&mut f), 76);
+    assert_eq!(version(&mut f), 90);
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn table_comment_storage_rejects_early_versions_and_oversized_metadata() {
             Err(error) => error,
         };
         let expected = if corruption == "version" {
-            "table comment requires storage format v76"
+            "unsupported storage format"
         } else {
             "invalid persisted table comment length"
         };
@@ -390,7 +390,7 @@ fn index_prefixes_enforce_composite_uniqueness_and_survive_ddl_replay_and_reopen
         1062
     );
     drop(s);
-    assert_eq!(version(&mut f), 76);
+    assert_eq!(version(&mut f), 90);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -443,7 +443,7 @@ fn index_prefix_backfill_is_atomic_and_create_index_uses_the_same_key_projection
     );
     sql(&mut s, "INSERT INTO backfill VALUES(3,'abdXYZ')");
     drop(s);
-    assert_eq!(version(&mut f), 76);
+    assert_eq!(version(&mut f), 90);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -474,7 +474,7 @@ fn invalid_or_rolled_back_index_prefixes_do_not_upgrade_storage() {
     sql(&mut s, "ROLLBACK");
     assert!(s.execute("SHOW CREATE TABLE rolled", &[], false).is_err());
     drop(s);
-    assert_eq!(version(&mut f), 1);
+    assert_eq!(version(&mut f), 90);
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn index_prefix_storage_rejects_early_versions_and_invalid_metadata() {
             Err(error) => error,
         };
         let expected = if corruption == "version" {
-            "index prefix requires storage format v76"
+            "unsupported storage format"
         } else {
             "invalid persisted secondary index options"
         };

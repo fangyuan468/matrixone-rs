@@ -215,14 +215,14 @@ fn historical_account_without_creation_time_remains_readable_as_null() {
         )
         .unwrap();
     }
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    assert_eq!(
-        sql(
-            &mut fixture.session(),
-            "SELECT status,created_time,comments FROM mo_catalog.mo_account WHERE account_name='first'"
-        )
-        .rows,
-        vec![vec![Cell::Text("open".into()), Cell::Null, Cell::Text(String::new())]]
+    let error = match Engine::open(&fixture.path) {
+        Err(error) => error,
+        Ok(_) => panic!("older account format opened"),
+    };
+    assert_eq!(error.code, 1235);
+    assert!(
+        error.message.contains("unsupported storage format"),
+        "{error:?}"
     );
 }
 

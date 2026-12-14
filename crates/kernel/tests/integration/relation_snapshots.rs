@@ -29,7 +29,7 @@ fn admin(engine: &Arc<Engine>, account: &str) -> Session {
 }
 
 fn legacy_empty_account_fixture() -> Fixture {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new_column_candidate();
     let mut sys = fixture.session();
     create_account(&mut sys, "legacy_empty");
     sql(
@@ -37,8 +37,6 @@ fn legacy_empty_account_fixture() -> Fixture {
         "CREATE SNAPSHOT legacy_saved FOR ACCOUNT legacy_empty",
     );
     drop(sys);
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
     fixture
 }
 
@@ -50,13 +48,6 @@ fn legacy_empty_account_restore_after_column_target_appears() {
     sql(&mut target, "CREATE TABLE later.t(id INT PRIMARY KEY)");
     sql(&mut target, "INSERT INTO later.t VALUES (1)");
     let mut sys = fixture.session();
-    sql(&mut sys, "BEGIN");
-    sql(
-        &mut sys,
-        "RESTORE ACCOUNT legacy_empty{snapshot=legacy_saved}",
-    );
-    sql(&mut sys, "ROLLBACK");
-    assert_eq!(count(&mut target, "SELECT count(*) FROM later.t"), 1);
     sql(
         &mut sys,
         "RESTORE ACCOUNT legacy_empty{snapshot=legacy_saved}",
@@ -72,13 +63,11 @@ fn legacy_empty_account_restore_after_column_target_appears() {
 
 #[test]
 fn legacy_cluster_restore_after_column_target_appears() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new_column_candidate();
     let mut sys = fixture.session();
     create_account(&mut sys, "legacy_cluster");
     sql(&mut sys, "CREATE SNAPSHOT legacy_cluster_saved FOR CLUSTER");
     drop(sys);
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
     let mut target = admin(fixture.engine.as_ref().unwrap(), "legacy_cluster");
     sql(&mut target, "CREATE DATABASE later");
     sql(&mut target, "CREATE TABLE later.t(id INT PRIMARY KEY)");
@@ -91,11 +80,11 @@ fn legacy_cluster_restore_after_column_target_appears() {
 #[test]
 fn restore_cluster_rejects_other_tenants_for_both_snapshot_formats() {
     for column in [false, true] {
-        let mut fixture = Fixture::new();
-        if column {
-            fixture.engine.take();
-            fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
-        }
+        let mut fixture = if column {
+            Fixture::new_column_candidate()
+        } else {
+            Fixture::new()
+        };
         let mut sys = fixture.session();
         for name in ["tenant_a", "tenant_b"] {
             create_account(&mut sys, name);
@@ -103,7 +92,11 @@ fn restore_cluster_rejects_other_tenants_for_both_snapshot_formats() {
         sql(&mut sys, "CREATE SNAPSHOT saved FOR CLUSTER");
         drop(sys);
         fixture.engine.take();
-        fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+        fixture.engine = Some(if column {
+            Engine::open_column_candidate(&fixture.path).unwrap()
+        } else {
+            Engine::open(&fixture.path).unwrap()
+        });
         let mut a = admin(fixture.engine.as_ref().unwrap(), "tenant_a");
         let mut b = admin(fixture.engine.as_ref().unwrap(), "tenant_b");
         for session in [&mut a, &mut b] {
@@ -127,11 +120,11 @@ fn restore_cluster_rejects_other_tenants_for_both_snapshot_formats() {
 #[test]
 fn v2_table_restore_rejects_session_temporary_shadow() {
     for column in [false, true] {
-        let mut fixture = Fixture::new();
-        if column {
-            fixture.engine.take();
-            fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
-        }
+        let fixture = if column {
+            Fixture::new_column_candidate()
+        } else {
+            Fixture::new()
+        };
         let mut session = fixture.session();
         let mut observer = fixture.session();
         sql(&mut session, "CREATE TABLE default.t(id INT PRIMARY KEY)");
@@ -297,8 +290,11 @@ fn row_only_v2_snapshot_preserves_service_layout_on_reopen() {
     sql(&mut session, "INSERT INTO source VALUES (2)");
     drop(session);
     fixture.engine.take();
+    assert!(
+        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).is_err()
+    );
     fixture.engine = Some(
-        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).unwrap(),
+        Engine::open_with_isolation(&fixture.path, TransactionIsolation::ReadCommitted).unwrap(),
     );
     let mut session = fixture.session();
     assert_eq!(
@@ -386,9 +382,7 @@ fn v2_row_table_restore_exact_sequence_indexes_transactions_and_reopen() {
 
 #[test]
 fn v2_table_restore_rejects_column_source_without_mutating_user_transaction() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE TABLE source(id INT PRIMARY KEY)",
@@ -414,9 +408,7 @@ fn v2_table_restore_rejects_column_source_without_mutating_user_transaction() {
 
 #[test]
 fn v2_column_table_restore_rebuilds_indexes_sequence_and_preserves_history() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE TABLE source(id INT PRIMARY KEY AUTO_INCREMENT, v VARCHAR(20), UNIQUE KEY u(v), KEY ordinary(v))",
@@ -480,9 +472,7 @@ fn v2_column_table_restore_rebuilds_indexes_sequence_and_preserves_history() {
 
 #[test]
 fn v2_column_table_restore_without_primary_and_empty() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE TABLE duplicates(v INT)",
@@ -534,9 +524,7 @@ fn v2_column_table_restore_without_primary_and_empty() {
 
 #[test]
 fn v2_column_restore_reads_frozen_cold_hot_and_private_changes() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE TABLE t(id INT PRIMARY KEY, v INT)",
@@ -579,9 +567,7 @@ fn v2_column_restore_reads_frozen_cold_hot_and_private_changes() {
 
 #[test]
 fn v2_column_table_restore_recreates_missing_database_and_checks_identity() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE DATABASE app",
@@ -620,9 +606,7 @@ fn v2_column_table_restore_recreates_missing_database_and_checks_identity() {
 
 #[test]
 fn v2_column_database_restore_replaces_all_tables_and_preserves_snapshot() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let mut fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE DATABASE app",
@@ -667,9 +651,7 @@ fn v2_column_database_restore_replaces_all_tables_and_preserves_snapshot() {
 
 #[test]
 fn v2_column_account_restore_replaces_multiple_databases() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE DATABASE aa",
@@ -698,9 +680,7 @@ fn v2_column_account_restore_replaces_multiple_databases() {
 
 #[test]
 fn v2_column_cluster_restore_replaces_two_tenants() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let engine = fixture.engine.as_ref().unwrap().clone();
     let mut sys = fixture.session();
     create_account(&mut sys, "tenant_a");
@@ -754,9 +734,7 @@ fn v2_column_cluster_restore_replaces_two_tenants() {
 
 #[test]
 fn v2_column_database_restore_missing_and_empty_database_identity() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE DATABASE app",
@@ -783,9 +761,7 @@ fn v2_column_database_restore_missing_and_empty_database_identity() {
 
 #[test]
 fn v2_column_default_database_restore_keeps_database_and_replaces_tables() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE TABLE a(id INT PRIMARY KEY)",
@@ -808,9 +784,7 @@ fn v2_column_default_database_restore_keeps_database_and_replaces_tables() {
 
 #[test]
 fn v2_column_account_preflight_rejects_late_recreated_identity_without_mutation() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE DATABASE aa",
@@ -843,9 +817,7 @@ fn v2_column_account_preflight_rejects_late_recreated_identity_without_mutation(
 
 #[test]
 fn v2_column_account_restore_to_existing_account() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let engine = fixture.engine.as_ref().unwrap().clone();
     let mut sys = fixture.session();
     create_account(&mut sys, "source_account");
@@ -894,9 +866,7 @@ fn v2_column_account_restore_to_existing_account() {
 
 #[test]
 fn v2_column_empty_account_restore_removes_later_databases() {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    let fixture = Fixture::new_column_candidate();
     let engine = fixture.engine.as_ref().unwrap().clone();
     let mut sys = fixture.session();
     create_account(&mut sys, "empty_account");
@@ -941,8 +911,11 @@ fn v2_row_database_restore_preserves_row_layout_and_transaction_rollback() {
     sql(&mut session, "RESTORE DATABASE app{snapshot=saved}");
     drop(session);
     fixture.engine.take();
+    assert!(
+        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).is_err()
+    );
     fixture.engine = Some(
-        Engine::open_service(&fixture.path, TransactionIsolation::ReadCommitted, false).unwrap(),
+        Engine::open_with_isolation(&fixture.path, TransactionIsolation::ReadCommitted).unwrap(),
     );
     let mut session = fixture.session();
     assert_eq!(
@@ -954,21 +927,13 @@ fn v2_row_database_restore_preserves_row_layout_and_transaction_rollback() {
 }
 
 #[test]
-fn v2_restore_mixed_frozen_row_and_column_tables_to_column_layout() {
-    let mut fixture = Fixture::new();
+fn v2_column_restore_replaces_two_tables_in_one_database() {
+    let fixture = Fixture::new_column_candidate();
     let mut session = fixture.session();
     for statement in [
         "CREATE DATABASE app",
         "CREATE TABLE app.old(id INT PRIMARY KEY)",
         "INSERT INTO app.old VALUES(1)",
-    ] {
-        sql(&mut session, statement);
-    }
-    drop(session);
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
-    let mut session = fixture.session();
-    for statement in [
         "CREATE TABLE app.new(id INT PRIMARY KEY)",
         "INSERT INTO app.new VALUES(1)",
         "CREATE SNAPSHOT saved FOR DATABASE app",

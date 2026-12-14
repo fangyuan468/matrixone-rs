@@ -1583,13 +1583,3 @@ fn float32_text(value: &str) -> Result<Cell> {
     let max = f64::from(f32::MAX);
     Ok(Cell::Float(f64::from(number.clamp(-max, max) as f32)))
 }
-
-pub(crate) fn has_variable_vector(row: &Row, schema: &Schema) -> bool {
-    row.iter()
-        .zip(&schema.fields)
-        .any(|(value, field)| match (&field.kind, value) {
-            (Kind::Vector(dimension), Cell::Vector(values)) => values.len() != *dimension,
-            (Kind::Vector64(dimension), Cell::Vector64(values)) => values.len() != *dimension,
-            _ => false,
-        })
-}

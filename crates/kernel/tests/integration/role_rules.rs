@@ -147,7 +147,7 @@ fn ddl_readback_variable_and_role_lifecycle_use_real_rule_storage() {
     );
 
     drop(admin);
-    assert_eq!(format_version(&mut fixture), 74);
+    assert_eq!(format_version(&mut fixture), 90);
     reopen(&mut fixture);
     let mut admin = fixture.session();
     assert_eq!(

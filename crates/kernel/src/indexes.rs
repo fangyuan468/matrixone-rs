@@ -1,6 +1,6 @@
 //! Transactional secondary index entries for supported CREATE TABLE definitions.
 use crate::kv::{ReadableTable, WriteTransaction};
-use crate::storage::{FORMAT, ROWS};
+use crate::storage::ROWS;
 use crate::types::*;
 use std::{
     collections::HashSet,
@@ -8,7 +8,6 @@ use std::{
 };
 
 use crate::storage::SECONDARY_ENTRIES as ENTRIES;
-const VERSION: u64 = 58;
 const MAX_WRITE_ENTRIES: usize = 100_000;
 // At most two deltas per row and index: one MO block's worth of entries.
 const WRITE_BATCH_ROWS: usize = 4096;
@@ -17,37 +16,18 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(ENTRIES).map_err(storage)?;
     #[cfg(test)]
     crate::ownership::checkpoint("index_table_created")?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format
-        .insert("version", version.max(VERSION))
-        .map_err(storage)?;
-    #[cfg(test)]
-    crate::ownership::checkpoint("index_format_written")?;
     Ok(())
 }
 
-pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_version(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|t| t.name() == ENTRIES.name());
-    if present != (version >= VERSION) {
+    if !present {
         return Err(storage("missing or unexpected secondary index metadata"));
     }
     Ok(())
-}
-
-fn version(tx: &WriteTransaction) -> Result<u64> {
-    Ok(tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value()))
 }
 
 struct Entry {
@@ -160,13 +140,9 @@ fn entry(
 
 pub(crate) fn find_unique(
     entries: &impl ReadableTable<&'static str, u8>,
-    format_version: u64,
     table: &str,
     key: &UniqueKey,
 ) -> Result<Vec<String>> {
-    if format_version < VERSION {
-        return Err(storage("index definition predates its storage format"));
-    }
     let end = format!("{}\x7f", key.prefix);
     let mut rows = Vec::new();
     for found in entries
@@ -228,12 +204,6 @@ pub(crate) fn prepare_reshape(
     new_rows: &[(String, Row)],
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
-    if version(tx)? < VERSION {
-        if !old_schema.indexes.is_empty() || !new_schema.indexes.is_empty() {
-            return Err(storage("index definition predates its storage format"));
-        }
-        return Ok(None);
-    }
     let entries = tx.open_table(ENTRIES).map_err(storage)?;
     let mut remove = HashSet::new();
     let mut insert = Vec::new();
@@ -319,18 +289,16 @@ pub(crate) fn prepare_backfill(
     if !index.is_regular() {
         return Ok(None);
     }
-    if version(tx)? >= VERSION {
-        let entries = tx.open_table(ENTRIES).map_err(storage)?;
-        let prefix = format!("{table}/{}/", index.name);
-        let end = format!("{prefix}\x7f");
-        if entries
-            .range(prefix.as_str()..end.as_str())
-            .map_err(storage)?
-            .next()
-            .is_some()
-        {
-            return Err(storage("unexpected existing index entries"));
-        }
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let prefix = format!("{table}/{}/", index.name);
+    let end = format!("{prefix}\x7f");
+    if entries
+        .range(prefix.as_str()..end.as_str())
+        .map_err(storage)?
+        .next()
+        .is_some()
+    {
+        return Err(storage("unexpected existing index entries"));
     }
     if index.shares_primary() {
         return Ok(None);
@@ -385,9 +353,6 @@ pub(crate) fn prepare_column(
         || changes.is_empty()
     {
         return Ok(None);
-    }
-    if version(tx)? < VERSION {
-        return Err(storage("index definition predates its storage format"));
     }
     let regular = if schema.indexes.iter().any(Index::has_secondary_entries) {
         let entries = tx.open_table(ENTRIES).map_err(storage)?;
@@ -465,9 +430,6 @@ pub(crate) fn write_column(
         || changes.is_empty()
     {
         return Ok(());
-    }
-    if version(tx)? < VERSION {
-        return Err(storage("index definition predates its storage format"));
     }
     let ivfflat = prepare_column_ivfflat(tx, table, schema, old_rows, changes, cancel)?;
     if schema.indexes.iter().any(Index::has_secondary_entries) {
@@ -609,9 +571,6 @@ pub(crate) fn verify_whole_delete(
     schema: &Schema,
     cancel: &AtomicBool,
 ) -> Result<u64> {
-    if version(tx)? < VERSION {
-        return Err(storage("index definition predates its storage format"));
-    }
     let table = view.key(name);
     let mut expected = Vec::new();
     let mut bytes = 0;
@@ -792,9 +751,6 @@ pub(crate) fn prepare(
         || changes.is_empty()
     {
         return Ok(None);
-    }
-    if version(tx)? < VERSION {
-        return Err(storage("index definition predates its storage format"));
     }
     let rows = tx.open_table(ROWS).map_err(storage)?;
     let entries = tx.open_table(ENTRIES).map_err(storage)?;
@@ -1022,13 +978,6 @@ pub(crate) fn apply_regular(
     Ok(())
 }
 
-pub(crate) fn validate_regular_format(version: u64, schema: &Schema) -> Result<()> {
-    if schema.indexes.iter().any(|index| index.is_regular()) && version < VERSION {
-        return Err(storage("index definition predates its storage format"));
-    }
-    Ok(())
-}
-
 pub(crate) fn apply_prepared(
     tx: &WriteTransaction,
     prepared: Option<&PreparedWrite>,
@@ -1167,9 +1116,6 @@ fn cleanup_range_impl(
     end: &str,
     preserve_ivfflat_centroids: bool,
 ) -> Result<()> {
-    if version(tx)? < VERSION {
-        return Ok(());
-    }
     tx.open_table(ENTRIES)
         .map_err(storage)?
         .retain_in(start..end, |_, _| false)
@@ -1185,18 +1131,12 @@ pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -
     if index.is_ivfflat() {
         return crate::ivfflat::cleanup_index(tx, table, index);
     }
-    if version(tx)? < VERSION {
-        return Err(storage("index definition predates its storage format"));
-    }
     let start = format!("{table}/{}/", index.name);
     let end = format!("{start}\x7f");
     cleanup_range(tx, &start, &end)
 }
 
 pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
-    if version(tx)? < VERSION {
-        return Ok(());
-    }
     let start = crate::storage::tenant_key(tenant, "");
     let end = format!("\x01{tenant:016x}0");
     tx.open_table(ENTRIES)

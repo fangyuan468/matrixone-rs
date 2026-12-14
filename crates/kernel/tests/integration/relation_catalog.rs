@@ -810,22 +810,20 @@ fn statistics_is_public_but_catalog_joins_keep_source_grants() {
         .unwrap();
     }
 
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    let engine = fixture.engine.as_ref().unwrap();
-    let identity = engine
-        .internal_account_user("sys", "u", Some("r"))
-        .unwrap()
-        .unwrap()
-        .session;
-    let mut user = engine.session_for_user(identity).unwrap();
+    let error = match Engine::open(&fixture.path) {
+        Err(error) => error,
+        Ok(_) => panic!("missing relation identity opened"),
+    };
     assert!(
-        user.execute("SELECT id FROM information_schema.statistics", &[], false,)
-            .is_err()
+        error
+            .message
+            .contains("missing persistent database identity"),
+        "{error:?}"
     );
 }
 
 #[test]
-fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
+fn open_rejects_missing_identity_metadata_without_rewriting_format() {
     let mut fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE DATABASE d");
@@ -851,50 +849,26 @@ fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
             }
             db.put(key, serde_json::to_vec(&schema).unwrap()).unwrap();
         }
-        // Recreate a pre-identity catalog, including its original reader layout.
-        for name in crate::common::physical::keys_in(&db, "database_ids_v1") {
-            let key = crate::common::physical::key("database_ids_v1", name.as_bytes());
-            let id = u64::from_le_bytes(db.get(&key).unwrap().unwrap().try_into().unwrap());
-            db.delete(crate::common::physical::key(
-                "database_create_sql_v1",
-                &id.to_be_bytes(),
-            ))
-            .unwrap();
-            db.delete(key).unwrap();
-        }
-        db.delete(b"\0database_create_sql_v1").unwrap();
-        db.put(b"\0database_ids_v1", b"&str:u64").unwrap();
-        let version = u64::from_le_bytes(
+        u64::from_le_bytes(
             db.get(crate::common::physical::key("format", b"version"))
                 .unwrap()
                 .unwrap()
                 .try_into()
                 .unwrap(),
-        );
-        for name in [b"last_relation_id".as_slice(), b"last_index_id"] {
-            db.delete(crate::common::physical::key("format", name))
-                .unwrap();
-        }
-        version
+        )
     };
-    assert_eq!(version, 67);
-
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    let mut session = fixture.session();
-    let query = "SELECT idx.table_id,tbl.rel_id,idx.database_id,tbl.reldatabase_id FROM mo_catalog.mo_indexes idx JOIN mo_catalog.mo_tables tbl ON idx.table_id=tbl.rel_id WHERE tbl.reldatabase='d' AND tbl.relname='t' AND idx.name='PRIMARY'";
-    let restored = sql(&mut session, query).rows;
-    assert_eq!(restored.len(), 1);
-    assert_eq!(restored[0][0], restored[0][1]);
-    assert_eq!(restored[0][2], restored[0][3]);
-    drop(session);
-    fixture.engine.take();
+    assert_eq!(version, 90);
+    let error = Engine::open(&fixture.path).err().unwrap();
+    assert!(
+        error.message.contains("missing persistent")
+            || error.message.contains("invalid")
+            || error.message.contains("identity"),
+        "{error:?}"
+    );
     assert_eq!(
         crate::common::physical::format_version(&fixture.path),
         version
     );
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    let mut session = fixture.session();
-    assert_eq!(sql(&mut session, query).rows, restored);
 }
 
 #[test]
@@ -1319,20 +1293,13 @@ fn relation_creation_metadata_requires_v67_and_a_valid_timestamp() {
             67u64.to_le_bytes(),
         )
         .unwrap();
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    let mut session = fixture.session();
-    assert_eq!(
-        sql(
-            &mut session,
-            "SELECT view_definition FROM information_schema.views WHERE table_schema='default' AND table_name='v'"
+    assert!(Engine::open(&fixture.path).is_err());
+    crate::common::physical::open(&fixture.path)
+        .put(
+            crate::common::physical::key("format", b"version"),
+            90u64.to_le_bytes(),
         )
-        .rows,
-        vec![vec![Cell::Text(
-            "CREATE VIEW default.v AS SELECT id FROM default.t;".into()
-        )]]
-    );
-    drop(session);
-    fixture.engine.take();
+        .unwrap();
     {
         let db = crate::common::physical::open(&fixture.path);
         let key = crate::common::physical::key("catalog_v1", b"default.t");

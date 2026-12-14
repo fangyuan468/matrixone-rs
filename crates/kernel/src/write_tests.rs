@@ -92,20 +92,13 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
             } else {
                 match (operation, transaction == "auto") {
                     ("create", true) => &[
-                        "index_table_created",
-                        "index_format_written",
                         "index_catalog_written",
                         "index_create_before_commit",
                         "index_create_after_commit",
                     ],
-                    ("create", false) => &[
-                        "index_table_created",
-                        "index_format_written",
-                        "index_catalog_written",
-                    ],
+                    ("create", false) => &["index_catalog_written"],
                     ("backfill", true) => &[
                         "index_table_created",
-                        "index_format_written",
                         "index_backfill_entries_written",
                         "index_backfill_catalog_written",
                         "index_create_before_commit",
@@ -113,7 +106,6 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                     ],
                     ("backfill", false) => &[
                         "index_table_created",
-                        "index_format_written",
                         "index_backfill_entries_written",
                         "index_backfill_catalog_written",
                     ],
@@ -283,7 +275,10 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                         let format = read
                             .open_table(TableDefinition::<&str, u64>::new("format"))
                             .unwrap();
-                        assert_eq!(format.get("version").unwrap().unwrap().value(), 1);
+                        assert_eq!(
+                            format.get("version").unwrap().unwrap().value(),
+                            crate::storage::STORAGE_FORMAT_VERSION
+                        );
                         drop(format);
                         drop((read, db));
                     } else if operation == "backfill" {
@@ -313,7 +308,10 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                         let format = read
                             .open_table(TableDefinition::<&str, u64>::new("format"))
                             .unwrap();
-                        assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
+                        assert_eq!(
+                            format.get("version").unwrap().unwrap().value(),
+                            crate::storage::STORAGE_FORMAT_VERSION
+                        );
                         drop(format);
                         drop((read, db));
                         let engine = Engine::open(&path).unwrap();
@@ -619,7 +617,7 @@ fn hidden_row_lanes_and_indexes_recover_atomically_after_fault_or_kill() {
                         .unwrap()
                         .unwrap()
                         .value(),
-                    67,
+                    crate::storage::STORAGE_FORMAT_VERSION,
                     "hidden row lanes must preserve the creation-metadata format"
                 );
                 let entries = read
@@ -1228,7 +1226,8 @@ fn alter_recovery(kinds: &[&str]) {
                         let format = tx.open_table(crate::storage::FORMAT).unwrap();
                         let version = format.get("version").unwrap().unwrap().value();
                         assert_eq!(
-                            version, 67,
+                            version,
+                            crate::storage::STORAGE_FORMAT_VERSION,
                             "ALTER must preserve the committed creation-metadata format: {kind} {stage} {mode}"
                         );
                     }
@@ -1509,8 +1508,8 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                         .unwrap();
                     assert_eq!(
                         format.get("version").unwrap().unwrap().value(),
-                        67,
-                        "reshape must preserve the committed creation-metadata format: {operation} {stage} {mode}"
+                        crate::storage::STORAGE_FORMAT_VERSION,
+                        "reshape must preserve the committed format: {operation} {stage} {mode}"
                     );
                     drop(format);
                     drop((read, db));
@@ -1518,167 +1517,6 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                 }
             }
         }
-    }
-}
-
-#[test]
-#[ignore = "subprocess fixture for the parent fault-injection test"]
-fn ivfflat_layout_upgrade_child() {
-    let path =
-        std::env::var_os("MORS_TEST_IVFFLAT_UPGRADE_PATH").expect("missing parent test fixture");
-    let engine = crate::engine::Engine::open(std::path::Path::new(&path));
-    if std::env::var_os("MORS_TEST_OWNERSHIP_FAIL").is_some() {
-        assert!(
-            engine
-                .err()
-                .unwrap()
-                .message
-                .contains("ivfflat_layout_before_commit")
-        );
-    } else {
-        let _engine = engine.unwrap();
-        crate::ownership::checkpoint("ivfflat_layout_after_commit").unwrap();
-    }
-}
-
-#[test]
-fn ivfflat_layout_upgrade_is_atomic_at_failure_and_process_death() {
-    use crate::kv::{ReadableDatabase, ReadableTable, TableDefinition};
-    use std::{
-        fs,
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
-
-    const LEGACY_ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entries_v1");
-    const ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entries_v2");
-    const LOCATIONS: TableDefinition<&str, u64> = TableDefinition::new("ivfflat_locations_v2");
-
-    for (mode, stage) in [
-        ("fail", "ivfflat_layout_before_commit"),
-        ("crash", "ivfflat_layout_before_commit"),
-        ("crash", "ivfflat_layout_after_commit"),
-    ] {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "mors-ivfflat-upgrade-{}-{unique}",
-            std::process::id()
-        ));
-        let engine = crate::engine::Engine::open(&path).unwrap();
-        let mut session = engine.session();
-        for statement in [
-            "CREATE TABLE t(id INT PRIMARY KEY, v VECF32(1))",
-            "INSERT INTO t VALUES(1,'[1]'),(2,'[12]'),(3,NULL)",
-            "CREATE INDEX idx USING ivfflat ON t(v) LISTS=2",
-        ] {
-            session.execute(statement, &[], false).unwrap();
-        }
-        drop((session, engine));
-        let db = crate::storage::open_test_database(&path);
-        let tx = db.begin_write().unwrap();
-        let entries = tx.open_table(ENTRIES).unwrap();
-        {
-            let mut legacy = tx.open_table(LEGACY_ENTRIES).unwrap();
-            for entry in entries.iter().unwrap() {
-                let (key, value) = entry.unwrap();
-                let mut parts = key.value().rsplitn(3, '/');
-                let row = parts.next().unwrap();
-                parts.next().unwrap(); // v2 centroid component
-                let scope = parts.next().unwrap();
-                legacy
-                    .insert(format!("{scope}/{row}").as_str(), value.value())
-                    .unwrap();
-            }
-        }
-        drop(entries);
-        tx.delete_table(ENTRIES).unwrap();
-        tx.delete_table(LOCATIONS).unwrap();
-        tx.commit().unwrap();
-        drop(db);
-
-        let log = path.join("child.log");
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "write::tests::ivfflat_layout_upgrade_child",
-                "--nocapture",
-            ])
-            .env("MORS_TEST_IVFFLAT_UPGRADE_PATH", &path)
-            .env(
-                if mode == "fail" {
-                    "MORS_TEST_OWNERSHIP_FAIL"
-                } else {
-                    "MORS_TEST_OWNERSHIP_CRASH"
-                },
-                stage,
-            )
-            .stdout(Stdio::from(fs::File::create(&log).unwrap()))
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let output = fs::read_to_string(&log).unwrap();
-            if mode == "crash" && output.contains(&format!("ownership-checkpoint:{stage}")) {
-                child.kill().unwrap();
-                assert!(!child.wait().unwrap().success());
-                break;
-            }
-            if let Some(status) = child.try_wait().unwrap() {
-                assert!(
-                    mode == "fail" && status.success(),
-                    "{mode} {stage}: {output}"
-                );
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("IVFFLAT migration child timed out: {mode} {stage}: {output}");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        let db = crate::storage::open_test_database(&path);
-        let read = db.begin_read().unwrap();
-        let upgraded = stage.ends_with("after_commit");
-        assert_eq!(read.open_table(LEGACY_ENTRIES).is_ok(), !upgraded);
-        assert_eq!(read.open_table(ENTRIES).is_ok(), upgraded);
-        assert_eq!(read.open_table(LOCATIONS).is_ok(), upgraded);
-        drop((read, db));
-
-        let engine = crate::engine::Engine::open(&path).unwrap();
-        let mut session = engine.session();
-        assert_eq!(
-            session
-                .execute(
-                    "SELECT id FROM t ORDER BY l2_distance(v,'[0]') LIMIT 2",
-                    &[],
-                    false
-                )
-                .unwrap()
-                .rows,
-            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
-        );
-        session
-            .execute("UPDATE t SET v='[0]' WHERE id=2", &[], false)
-            .unwrap();
-        assert_eq!(
-            session
-                .execute(
-                    "SELECT id FROM t ORDER BY l2_distance(v,'[0]') LIMIT 1",
-                    &[],
-                    false
-                )
-                .unwrap()
-                .rows,
-            vec![vec![Cell::Int(2)]]
-        );
-        drop((session, engine));
-        fs::remove_dir_all(&path).unwrap();
     }
 }
 
@@ -1885,11 +1723,7 @@ fn ivfflat_recovers_entries_centroids_and_catalog_after_faults() {
                     .unwrap();
                 assert_eq!(
                     format.get("version").unwrap().unwrap().value(),
-                    if operation == "backfill" && !committed {
-                        67
-                    } else {
-                        69
-                    }
+                    crate::storage::STORAGE_FORMAT_VERSION
                 );
                 drop(format);
                 drop((read, db));

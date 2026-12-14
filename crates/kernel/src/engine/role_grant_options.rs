@@ -6,15 +6,6 @@ pub(in crate::engine) const ROLE_OPTIONS: TableDefinition<&str, bool> =
 pub(in crate::engine) const USER_OPTIONS: TableDefinition<&str, bool> =
     TableDefinition::new("role_membership_grant_options_v1");
 
-fn version(tx: &WriteTransaction) -> Result<u64> {
-    Ok(tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value()))
-}
-
 pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
     inheritance::initialize(tx)?;
     crate::database_privileges::initialize_display(tx)?;
@@ -23,12 +14,6 @@ pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
     crate::account_privileges::initialize(tx)?;
     tx.open_table(ROLE_OPTIONS).map_err(storage)?;
     tx.open_table(USER_OPTIONS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let current = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format.insert("version", current.max(21)).map_err(storage)?;
     Ok(())
 }
 
@@ -40,10 +25,6 @@ pub(super) fn set(
     is_role: bool,
     option: bool,
 ) -> Result<()> {
-    if version(tx)? < 21 {
-        debug_assert!(!option);
-        return Ok(());
-    }
     let table = if is_role { ROLE_OPTIONS } else { USER_OPTIONS };
     let mut options = tx.open_table(table).map_err(storage)?;
     let key = membership_key(tenant, grantee, role);
@@ -73,9 +54,6 @@ fn tenant_range(tenant: u64) -> (String, String) {
 }
 
 pub(super) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Result<()> {
-    if version(tx)? < 21 {
-        return Ok(());
-    }
     let (start, end) = tenant_range(tenant);
     let prefix = tenant_key(tenant, &format!("{role:016x}/"));
     let suffix = format!("/{role:016x}");
@@ -95,9 +73,6 @@ pub(super) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Resu
 }
 
 pub(super) fn remove_user(tx: &WriteTransaction, tenant: u64, user: u64) -> Result<()> {
-    if version(tx)? < 21 {
-        return Ok(());
-    }
     let prefix = tenant_key(tenant, &format!("{user:016x}/"));
     let end = tenant_key(tenant, &format!("{user:016x}0"));
     tx.open_table(USER_OPTIONS)
@@ -125,12 +100,6 @@ pub(super) fn table_present(tables: &[String]) -> bool {
     [ROLE_OPTIONS.name(), USER_OPTIONS.name()]
         .iter()
         .all(|name| tables.iter().any(|table| table == name))
-}
-
-pub(super) fn any_table_present(tables: &[String]) -> bool {
-    [ROLE_OPTIONS.name(), USER_OPTIONS.name()]
-        .iter()
-        .any(|name| tables.iter().any(|table| table == name))
 }
 
 pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {

@@ -63,15 +63,11 @@ fn unicode_name_fault_child() {
     let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
         .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
         .unwrap();
-    let error = if stage == "unicode_name_format_written" {
-        s.execute(CASES[case].1, &[], false).unwrap_err()
-    } else {
-        sql(&mut s, CASES[case].1);
-        s.execute("COMMIT", &[], false).unwrap_err()
-    };
+    sql(&mut s, CASES[case].1);
+    let error = s.execute("COMMIT", &[], false).unwrap_err();
     assert!(
         error.message.contains("injected ownership failure"),
-        "{error:?}"
+        "{stage}: {error:?}"
     );
 }
 
@@ -83,11 +79,7 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
     ));
     fs::create_dir_all(&root).unwrap();
     for (case, &(setup, _, probe)) in CASES.iter().enumerate() {
-        for stage in [
-            "unicode_name_format_written",
-            "transaction_before_commit",
-            "transaction_after_commit",
-        ] {
+        for stage in ["transaction_before_commit", "transaction_after_commit"] {
             for mode in ["fail", "crash"] {
                 let path = root.join(format!("{case}-{stage}-{mode}"));
                 let engine = Engine::open(&path).unwrap();
@@ -176,13 +168,7 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                             .unwrap()
                             .unwrap()
                             .value(),
-                        if !setup.is_empty() || (committed && case != 0) {
-                            67
-                        } else if committed {
-                            63
-                        } else {
-                            1
-                        }
+                        crate::storage::STORAGE_FORMAT_VERSION
                     );
                 }
                 let engine = Engine::open(&path).unwrap();

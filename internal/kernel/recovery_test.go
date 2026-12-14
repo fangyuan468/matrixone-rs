@@ -271,22 +271,3 @@ func TestSQLRejectsDamagedStorageHeader(t *testing.T) {
 		t.Fatalf("expected missing CURRENT to be preserved, stat: %v", err)
 	}
 }
-
-func TestLegacyStorageDirectoryIsPreserved(t *testing.T) {
-	path := t.TempDir()
-	legacy := filepath.Join(path, "mors.redb")
-	data := "legacy store fixture"
-	if err := os.WriteFile(legacy, []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if engine, err := Open(path); err == nil {
-		_ = engine.Close()
-		t.Fatal("legacy directory accepted")
-	}
-	if contents, err := os.ReadFile(legacy); err != nil || string(contents) != data {
-		t.Fatalf("legacy file changed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(path, "mors.rocks")); !os.IsNotExist(err) {
-		t.Fatalf("expected no RocksDB store to be created, stat: %v", err)
-	}
-}

@@ -156,12 +156,7 @@ fn alter_table_grant_bits_require_the_new_format_and_a_grant() {
                 db.get(crate::common::physical::key("format", b"version"))
                     .unwrap()
                     .unwrap(),
-                (if corruption == "old-version" {
-                    39u64
-                } else {
-                    40u64
-                })
-                .to_le_bytes()
+                90u64.to_le_bytes()
             );
             let table = "database_view_grants_v1";
             let keys = crate::common::physical::keys_in(&db, table);
@@ -175,7 +170,14 @@ fn alter_table_grant_bits_require_the_new_format_and_a_grant() {
             )
             .unwrap();
         }
-        assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
+        let opened = Engine::open(&fixture.path);
+        if corruption == "old-version" {
+            if let Err(error) = opened {
+                panic!("{corruption}: {error:?}");
+            }
+        } else {
+            assert!(opened.is_err(), "{corruption}");
+        }
     }
 }
 

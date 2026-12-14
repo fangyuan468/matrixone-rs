@@ -303,21 +303,14 @@ fn protected_base_and_version_validation() {
     drop(value);
     drop(key);
     drop(branches);
-    assert!(
-        crate::snapshots::validate_branches(&tx, crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION)
-            .is_ok()
-    );
-    assert!(crate::snapshots::validate_branches(&tx, 80).is_err());
+    assert!(crate::snapshots::validate_branches(&tx).is_ok());
     record["parent"] = child.into();
     let bytes = serde_json::to_vec(&record).unwrap();
     tx.open_table(BRANCHES)
         .unwrap()
         .insert(child, bytes.as_slice())
         .unwrap();
-    assert!(
-        crate::snapshots::validate_branches(&tx, crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION)
-            .is_err()
-    );
+    assert!(crate::snapshots::validate_branches(&tx).is_err());
     tx.commit().unwrap();
     drop(session);
     drop(engine);
@@ -326,10 +319,10 @@ fn protected_base_and_version_validation() {
 }
 
 #[test]
-fn legacy_snapshot_keeps_select_but_cannot_supply_branch_identity() {
+fn snapshot_without_order_keeps_select_but_cannot_supply_branch_identity() {
     const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
     let path = std::env::temp_dir().join(format!(
-        "mors-legacy-branch-snapshot-{}",
+        "mors-snapshot-without-order-{}",
         std::process::id()
     ));
     std::fs::create_dir(&path).unwrap();
@@ -353,10 +346,6 @@ fn legacy_snapshot_keeps_select_but_cannot_supply_branch_identity() {
     let bytes = serde_json::to_vec(&record).unwrap();
     table.insert("saved", bytes.as_slice()).unwrap();
     drop(table);
-    tx.open_table(FORMAT)
-        .unwrap()
-        .insert("version", 81)
-        .unwrap();
     tx.commit().unwrap();
     drop(session);
     drop(engine);
@@ -393,10 +382,10 @@ fn legacy_snapshot_keeps_select_but_cannot_supply_branch_identity() {
 }
 
 #[test]
-fn legacy_branch_order_is_migrated_and_v83_missing_order_is_rejected() {
+fn missing_branch_clone_order_is_rejected() {
     const BRANCHES: TableDefinition<u64, &[u8]> = TableDefinition::new("data_branches_v1");
     let path =
-        std::env::temp_dir().join(format!("mors-legacy-branch-order-{}", std::process::id()));
+        std::env::temp_dir().join(format!("mors-missing-branch-order-{}", std::process::id()));
     std::fs::create_dir(&path).unwrap();
     let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
@@ -420,31 +409,10 @@ fn legacy_branch_order_is_migrated_and_v83_missing_order_is_rejected() {
         .insert(child, serde_json::to_vec(&record).unwrap().as_slice())
         .unwrap();
     drop(branches);
-    tx.open_table(FORMAT)
-        .unwrap()
-        .insert("version", 81)
-        .unwrap();
     tx.commit().unwrap();
     drop(session);
     drop(engine);
-    let engine = Engine::open(&path).unwrap();
-    let mut session = engine.session();
-    session
-        .execute("CREATE SNAPSHOT saved FOR TABLE default src", &[], false)
-        .unwrap();
-    let tx = engine.db.begin_write().unwrap();
-    let mut branches = tx.open_table(BRANCHES).unwrap();
-    let mut record: serde_json::Value =
-        serde_json::from_slice(branches.get(child).unwrap().unwrap().value()).unwrap();
-    assert_eq!(record["clone_order"].as_u64(), Some(child));
-    record.as_object_mut().unwrap().remove("clone_order");
-    branches
-        .insert(child, serde_json::to_vec(&record).unwrap().as_slice())
-        .unwrap();
-    drop(branches);
-    tx.commit().unwrap();
-    drop(session);
-    drop(engine);
-    assert!(Engine::open(&path).is_err());
+    let error = Engine::open(&path).err().unwrap();
+    assert!(error.message.contains("invalid data branch metadata"));
     std::fs::remove_dir_all(path).unwrap();
 }

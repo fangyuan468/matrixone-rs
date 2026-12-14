@@ -103,7 +103,7 @@ fn char_values_metadata_transactions_and_restart() {
     sql(&mut session, "UPDATE chars SET d='abc' WHERE id=1");
     drop(session);
     fixture.engine.take();
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 67);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(
@@ -131,5 +131,5 @@ fn invalid_and_noop_char_ddl_does_not_upgrade_format() {
     );
     drop(session);
     fixture.engine.take();
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 67);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
 }

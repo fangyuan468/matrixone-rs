@@ -153,7 +153,7 @@ func TestRestoreClusterTenantGateWire(t *testing.T) {
 			execSQL(t, sys, "CREATE SNAPSHOT saved FOR CLUSTER")
 			sys.Close()
 			stop()
-			addr, stop = start(true)
+			addr, stop = start(column)
 			defer stop()
 			sys = connect(addr, "fixture", "fixture-only")
 			defer sys.Close()

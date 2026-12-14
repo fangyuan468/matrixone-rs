@@ -1,7 +1,7 @@
 //! Transactional account/database grants, keyed by tenant, scope and role ID.
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::schema::ident;
-use crate::storage::{DATABASES, FORMAT, View, tenant_key};
+use crate::storage::{DATABASES, View, tenant_key};
 use crate::types::{Result, storage};
 
 pub(crate) const GRANTS: TableDefinition<&str, u8> =
@@ -50,10 +50,6 @@ impl Privilege {
         )
     }
 
-    fn extended_version(self) -> u64 {
-        if self == Self::AlterTable { 40 } else { 33 }
-    }
-
     fn bit(self) -> u8 {
         match self {
             Self::AccountAll => ACCOUNT_ALL,
@@ -91,7 +87,7 @@ fn key(tenant: u64, scope: &str, role: u64) -> String {
     format!("{}/{role:016x}", tenant_key(tenant, scope))
 }
 
-pub(crate) fn marker(scope: &str, value: u8, view: bool, version: u64) -> Result<u8> {
+pub(crate) fn marker(scope: &str, value: u8, view: bool) -> Result<u8> {
     if view {
         if scope == ACCOUNT
             || value == 0
@@ -110,7 +106,7 @@ pub(crate) fn marker(scope: &str, value: u8, view: bool, version: u64) -> Result
             | CREATE_TABLE_OPTION
             | DROP
             | DROP_OPTION
-            | if version >= 73 { SHOW_TABLES_OPTION } else { 0 }
+            | SHOW_TABLES_OPTION
     };
     if value == 0
         || value & !allowed != 0
@@ -125,56 +121,30 @@ pub(crate) fn marker(scope: &str, value: u8, view: bool, version: u64) -> Result
     Ok(value)
 }
 
-fn version(tx: &WriteTransaction) -> Result<u64> {
-    Ok(tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map(|value| value.value())
-        .unwrap_or(1))
-}
-
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(GRANTS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    format.insert("version", version.max(15)).map_err(storage)?;
+
     Ok(())
 }
 
 pub(crate) fn initialize_display(tx: &WriteTransaction) -> Result<()> {
     initialize(tx)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let current = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format.insert("version", current.max(16)).map_err(storage)?;
+
     Ok(())
 }
 
 pub(crate) fn initialize_view(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(VIEW_GRANTS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let current = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format.insert("version", current.max(33)).map_err(storage)?;
+
     Ok(())
 }
 
-pub(crate) fn validate_view_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_view_version(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|table| table.name() == VIEW_GRANTS.name());
-    if present != (version >= 33) {
+    if !present {
         return Err(storage("missing or unexpected view privilege metadata"));
     }
     Ok(())
@@ -190,7 +160,7 @@ pub(crate) fn set(
     with_option: bool,
 ) -> Result<()> {
     let view = privilege.is_extended();
-    let format_version = version(tx)?;
+
     let mut grants = tx
         .open_table(if view { VIEW_GRANTS } else { GRANTS })
         .map_err(storage)?;
@@ -215,7 +185,7 @@ pub(crate) fn set(
                 .map_err(storage)?
                 .map(|v| v.value());
             match alternate_value {
-                Some(value) if marker(other, value, view, format_version)? & bit != 0 => {
+                Some(value) if marker(other, value, view)? & bit != 0 => {
                     if let Some(option) = privilege.option() {
                         let next = if with_option {
                             value | option
@@ -227,7 +197,7 @@ pub(crate) fn set(
                     return Ok(());
                 }
                 Some(value) => {
-                    marker(other, value, view, format_version)?;
+                    marker(other, value, view)?;
                 }
                 None => (),
             }
@@ -236,7 +206,7 @@ pub(crate) fn set(
     let old = grants
         .get(key.as_str())
         .map_err(storage)?
-        .map(|v| marker(scope, v.value(), view, format_version))
+        .map(|v| marker(scope, v.value(), view))
         .transpose()?
         .unwrap_or(0);
     let mut next = if grant { old | bit } else { old & !bit };
@@ -262,52 +232,13 @@ pub(crate) fn can_grant(
     role: u64,
     privilege: Privilege,
 ) -> Result<bool> {
-    if privilege.is_extended() {
-        let current = match view {
-            View::Read(tx, _, _) => tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value()),
-            View::Write(tx, _, _) => tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value()),
-        };
-        if current < privilege.extended_version() {
-            return Ok(false);
-        }
-    }
     fn find(
-        format: &impl ReadableTable<&'static str, u64>,
         grants: &impl ReadableTable<&'static str, u8>,
         tenant: u64,
         scope: &str,
         role: u64,
         privilege: Privilege,
     ) -> Result<bool> {
-        let format_version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        if format_version
-            < if privilege.is_extended() {
-                privilege.extended_version()
-            } else if privilege == Privilege::DatabaseAll {
-                27
-            } else if privilege == Privilege::AccountAll {
-                26
-            } else if privilege.is_drop() {
-                22
-            } else {
-                20
-            }
-        {
-            return Ok(false);
-        }
         let Some(option) = privilege.option() else {
             return Ok(false);
         };
@@ -319,13 +250,7 @@ pub(crate) fn can_grant(
         for scope in scopes {
             let key = key(tenant, scope, role);
             if let Some(value) = grants.get(key.as_str()).map_err(storage)?
-                && marker(
-                    scope,
-                    value.value(),
-                    privilege.is_extended(),
-                    format_version,
-                )? & option
-                    != 0
+                && marker(scope, value.value(), privilege.is_extended())? & option != 0
             {
                 return Ok(true);
             }
@@ -334,7 +259,6 @@ pub(crate) fn can_grant(
     }
     match view {
         View::Read(tx, _, _) => find(
-            &tx.open_table(FORMAT).map_err(storage)?,
             &tx.open_table(if privilege.is_extended() {
                 VIEW_GRANTS
             } else {
@@ -347,7 +271,6 @@ pub(crate) fn can_grant(
             privilege,
         ),
         View::Write(tx, _, _) => find(
-            &tx.open_table(FORMAT).map_err(storage)?,
             &tx.open_table(if privilege.is_extended() {
                 VIEW_GRANTS
             } else {
@@ -369,42 +292,12 @@ pub(crate) fn allows(
     role: u64,
     privilege: Privilege,
 ) -> Result<bool> {
-    fn check(
-        format: &impl ReadableTable<&'static str, u64>,
-        privilege: Privilege,
-        open: impl FnOnce(u64) -> Result<bool>,
-    ) -> Result<bool> {
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        if version
-            < if privilege.is_extended() {
-                privilege.extended_version()
-            } else if privilege == Privilege::DatabaseAll {
-                27
-            } else if privilege == Privilege::AccountAll {
-                26
-            } else if privilege.is_drop() {
-                22
-            } else if privilege == Privilege::CreateTable {
-                15
-            } else {
-                16
-            }
-        {
-            Ok(false)
-        } else {
-            open(version)
-        }
-    }
     fn find(
         grants: &impl ReadableTable<&'static str, u8>,
         tenant: u64,
         db: &str,
         role: u64,
         privilege: Privilege,
-        version: u64,
     ) -> Result<bool> {
         let scopes: &[&str] = if privilege.is_account() {
             &[ACCOUNT]
@@ -419,14 +312,12 @@ pub(crate) fn allows(
                 .map(|v| v.value())
             {
                 Some(value)
-                    if marker(scope, value, privilege.is_extended(), version)?
-                        & privilege.bit()
-                        != 0 =>
+                    if marker(scope, value, privilege.is_extended())? & privilege.bit() != 0 =>
                 {
                     return Ok(true);
                 }
                 Some(value) => {
-                    marker(scope, value, privilege.is_extended(), version)?;
+                    marker(scope, value, privilege.is_extended())?;
                 }
                 None => (),
             }
@@ -434,127 +325,100 @@ pub(crate) fn allows(
         Ok(false)
     }
     match view {
-        View::Read(tx, _, _) => check(
-            &tx.open_table(FORMAT).map_err(storage)?,
+        View::Read(tx, _, _) => find(
+            &tx.open_table(if privilege.is_extended() {
+                VIEW_GRANTS
+            } else {
+                GRANTS
+            })
+            .map_err(storage)?,
+            tenant,
+            database,
+            role,
             privilege,
-            |version| {
-                find(
-                    &tx.open_table(if privilege.is_extended() {
-                        VIEW_GRANTS
-                    } else {
-                        GRANTS
-                    })
-                    .map_err(storage)?,
-                    tenant,
-                    database,
-                    role,
-                    privilege,
-                    version,
-                )
-            },
         ),
-        View::Write(tx, _, _) => check(
-            &tx.open_table(FORMAT).map_err(storage)?,
+        View::Write(tx, _, _) => find(
+            &tx.open_table(if privilege.is_extended() {
+                VIEW_GRANTS
+            } else {
+                GRANTS
+            })
+            .map_err(storage)?,
+            tenant,
+            database,
+            role,
             privilege,
-            |version| {
-                find(
-                    &tx.open_table(if privilege.is_extended() {
-                        VIEW_GRANTS
-                    } else {
-                        GRANTS
-                    })
-                    .map_err(storage)?,
-                    tenant,
-                    database,
-                    role,
-                    privilege,
-                    version,
-                )
-            },
         ),
     }
 }
 
 pub(crate) fn remove_database(tx: &WriteTransaction, tenant: u64, database: &str) -> Result<()> {
-    if version(tx)? >= 15 {
-        let object = tenant_key(tenant, database);
-        tx.open_table(GRANTS)
-            .map_err(storage)?
-            .retain_in(
-                format!("{object}/").as_str()..format!("{object}0").as_str(),
-                |_, _| false,
-            )
-            .map_err(storage)?;
-    }
-    if version(tx)? >= 33 {
-        let object = tenant_key(tenant, database);
-        tx.open_table(VIEW_GRANTS)
-            .map_err(storage)?
-            .retain_in(
-                format!("{object}/").as_str()..format!("{object}0").as_str(),
-                |_, _| false,
-            )
-            .map_err(storage)?;
-    }
+    let object = tenant_key(tenant, database);
+    tx.open_table(GRANTS)
+        .map_err(storage)?
+        .retain_in(
+            format!("{object}/").as_str()..format!("{object}0").as_str(),
+            |_, _| false,
+        )
+        .map_err(storage)?;
+    let object = tenant_key(tenant, database);
+    tx.open_table(VIEW_GRANTS)
+        .map_err(storage)?
+        .retain_in(
+            format!("{object}/").as_str()..format!("{object}0").as_str(),
+            |_, _| false,
+        )
+        .map_err(storage)?;
     Ok(())
 }
 
 pub(crate) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Result<()> {
-    if version(tx)? >= 15 {
-        let (start, end) = if tenant == 0 {
-            ("*".to_owned(), "\u{10ffff}".to_owned())
-        } else {
-            (tenant_key(tenant, ""), format!("\x01{tenant:016x}0"))
-        };
-        let suffix = format!("/{role:016x}");
-        tx.open_table(GRANTS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |name, _| {
-                !name.ends_with(&suffix)
-            })
-            .map_err(storage)?;
-    }
-    if version(tx)? >= 33 {
-        let (start, end) = if tenant == 0 {
-            ("*".to_owned(), "\u{10ffff}".to_owned())
-        } else {
-            (tenant_key(tenant, ""), format!("\x01{tenant:016x}0"))
-        };
-        let suffix = format!("/{role:016x}");
-        tx.open_table(VIEW_GRANTS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |name, _| {
-                !name.ends_with(&suffix)
-            })
-            .map_err(storage)?;
-    }
+    let (start, end) = if tenant == 0 {
+        ("*".to_owned(), "\u{10ffff}".to_owned())
+    } else {
+        (tenant_key(tenant, ""), format!("\x01{tenant:016x}0"))
+    };
+    let suffix = format!("/{role:016x}");
+    tx.open_table(GRANTS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |name, _| {
+            !name.ends_with(&suffix)
+        })
+        .map_err(storage)?;
+    let (start, end) = if tenant == 0 {
+        ("*".to_owned(), "\u{10ffff}".to_owned())
+    } else {
+        (tenant_key(tenant, ""), format!("\x01{tenant:016x}0"))
+    };
+    let suffix = format!("/{role:016x}");
+    tx.open_table(VIEW_GRANTS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |name, _| {
+            !name.ends_with(&suffix)
+        })
+        .map_err(storage)?;
     Ok(())
 }
 
 pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
-    if version(tx)? >= 15 {
-        let start = tenant_key(tenant, "");
-        let end = format!("\x01{tenant:016x}0");
-        tx.open_table(GRANTS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| false)
-            .map_err(storage)?;
-    }
-    if version(tx)? >= 33 {
-        let start = tenant_key(tenant, "");
-        let end = format!("\x01{tenant:016x}0");
-        tx.open_table(VIEW_GRANTS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| false)
-            .map_err(storage)?;
-    }
+    let start = tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    tx.open_table(GRANTS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| false)
+        .map_err(storage)?;
+    let start = tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    tx.open_table(VIEW_GRANTS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| false)
+        .map_err(storage)?;
     Ok(())
 }
 
 pub(crate) fn validate(
     tx: &WriteTransaction,
     role_ids: &impl ReadableTable<u64, u64>,
-    version: u64,
 ) -> Result<()> {
     if !tx
         .list_tables()
@@ -565,9 +429,6 @@ pub(crate) fn validate(
     }
     let databases = tx.open_table(DATABASES).map_err(storage)?;
     for view in [false, true] {
-        if view && version < 33 {
-            continue;
-        }
         let grants = tx
             .open_table(if view { VIEW_GRANTS } else { GRANTS })
             .map_err(storage)?;
@@ -594,7 +455,7 @@ pub(crate) fn validate(
                 .ok_or_else(|| storage("invalid database privilege key"))?;
             let role = u64::from_str_radix(role_hex, 16).map_err(storage)?;
             let marker = marker.value();
-            let valid_scope = (!view && version >= 16 && scope == ACCOUNT)
+            let valid_scope = (!view && scope == ACCOUNT)
                 || scope == "*"
                 || scope == "*.*"
                 || ident(scope).is_ok_and(|name| name == scope);
@@ -612,31 +473,27 @@ pub(crate) fn validate(
                     .map_err(storage)?
                     .is_some_and(|other| other.value() & marker != 0);
             let mut allowed = if view {
-                if version >= 40 { 255 } else { 63 }
-            } else if version < 16 {
-                1
+                255
             } else if scope == ACCOUNT {
                 12
-            } else if version < 20 {
-                3
             } else {
                 3 | CREATE_TABLE_OPTION
             };
-            if !view && version >= 22 {
+            if !view {
                 allowed |= DROP | DROP_OPTION;
             }
-            if !view && version >= 26 && scope == ACCOUNT {
+            if !view && scope == ACCOUNT {
                 allowed |= ACCOUNT_ALL | ACCOUNT_ALL_OPTION;
             }
-            if !view && version >= 27 && scope != ACCOUNT {
+            if !view && scope != ACCOUNT {
                 allowed |= DATABASE_ALL | DATABASE_ALL_OPTION;
             }
-            if !view && version >= 73 && scope != ACCOUNT {
+            if !view && scope != ACCOUNT {
                 allowed |= SHOW_TABLES_OPTION;
             }
             if marker == 0
                 || marker & !allowed != 0
-                || self::marker(scope, marker, view, version).is_err()
+                || self::marker(scope, marker, view).is_err()
                 || role == 0
                 || format!("{role:016x}") != role_hex
                 || !valid_scope

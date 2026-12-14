@@ -1,7 +1,7 @@
 //! Transactional IVFFLAT metadata, entries, construction and candidate search.
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, ReadableTableMetadata, Table, TableDefinition, WriteTransaction};
-use crate::storage::{FORMAT, View};
+use crate::storage::View;
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::*;
@@ -12,10 +12,8 @@ use std::{
 };
 
 const CENTROIDS: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_centroids_v1");
-const LEGACY_ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entries_v1");
 const ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entries_v2");
 const LOCATIONS: TableDefinition<&str, u64> = TableDefinition::new("ivfflat_locations_v2");
-const VERSION: u64 = 69;
 const EMPTY_CENTROID: u64 = 1;
 const MAX_CANDIDATE_LIMIT: u64 = 100_000;
 
@@ -23,40 +21,20 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(CENTROIDS).map_err(storage)?;
     tx.open_table(ENTRIES).map_err(storage)?;
     tx.open_table(LOCATIONS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
-    format
-        .insert("version", version.max(VERSION))
-        .map_err(storage)?;
     Ok(())
 }
 
-fn version(tx: &WriteTransaction) -> Result<u64> {
-    Ok(tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value()))
-}
-
-pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_version(tx: &WriteTransaction) -> Result<()> {
     let tables = tx
         .list_tables()
         .map_err(storage)?
         .map(|table| table.name().to_owned())
         .collect::<HashSet<_>>();
-    let present = tables.contains(CENTROIDS.name());
-    let legacy = tables.contains(LEGACY_ENTRIES.name());
-    let entries = tables.contains(ENTRIES.name());
-    let locations = tables.contains(LOCATIONS.name());
-    match (version >= VERSION, present, legacy, entries, locations) {
-        (false, false, false, false, false) => return Ok(()),
-        (true, true, true, false, false) | (true, true, false, true, true) => {}
-        _ => return Err(storage("missing or unexpected IVFFLAT metadata")),
+    if !tables.contains(CENTROIDS.name())
+        || !tables.contains(ENTRIES.name())
+        || !tables.contains(LOCATIONS.name())
+    {
+        return Err(storage("missing or unexpected IVFFLAT metadata"));
     }
     for value in tx
         .open_table(CENTROIDS)
@@ -68,35 +46,21 @@ pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()
         let centroids: Centroids = serde_json::from_slice(value.value()).map_err(storage)?;
         centroids.validate()?;
     }
-    if legacy {
-        // The caller owns one Immediate startup transaction. The old table is
-        // removed only after every payload and locator has been written.
-        let legacy = tx.open_table(LEGACY_ENTRIES).map_err(storage)?;
-        let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
-        let mut locations = tx.open_table(LOCATIONS).map_err(storage)?;
-        for entry in legacy.iter().map_err(storage)? {
-            let (key, value) = entry.map_err(storage)?;
-            insert_entry(&mut entries, &mut locations, key.value(), value.value())?;
-        }
-        drop(legacy);
-        tx.delete_table(LEGACY_ENTRIES).map_err(storage)?;
-    } else {
-        let entries = tx.open_table(ENTRIES).map_err(storage)?;
-        let locations = tx.open_table(LOCATIONS).map_err(storage)?;
-        if entries.len().map_err(storage)? != locations.len().map_err(storage)? {
-            return Err(storage("IVFFLAT entry and location counts differ"));
-        }
-        for entry in entries.iter().map_err(storage)? {
-            let (key, value) = entry.map_err(storage)?;
-            let (prefix, centroid, row) = split_list_key(key.value())?;
-            if entry_centroid(value.value())? != centroid
-                || locations
-                    .get(format!("{prefix}/{row}").as_str())
-                    .map_err(storage)?
-                    .is_none_or(|location| location.value() != centroid)
-            {
-                return Err(storage("invalid persisted IVFFLAT location"));
-            }
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let locations = tx.open_table(LOCATIONS).map_err(storage)?;
+    if entries.len().map_err(storage)? != locations.len().map_err(storage)? {
+        return Err(storage("IVFFLAT entry and location counts differ"));
+    }
+    for entry in entries.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let (prefix, centroid, row) = split_list_key(key.value())?;
+        if entry_centroid(value.value())? != centroid
+            || locations
+                .get(format!("{prefix}/{row}").as_str())
+                .map_err(storage)?
+                .is_none_or(|location| location.value() != centroid)
+        {
+            return Err(storage("invalid persisted IVFFLAT location"));
         }
     }
     Ok(())
@@ -385,9 +349,6 @@ impl Centroids {
 }
 
 fn load_centroids(tx: &WriteTransaction, table: &str, index: &Index) -> Result<Option<Centroids>> {
-    if version(tx)? < VERSION {
-        return Err(storage("IVFFLAT definition predates its storage format"));
-    }
     let centroids = tx.open_table(CENTROIDS).map_err(storage)?;
     let value = centroids
         .get(centroid_key(table, index)?.as_str())
@@ -626,24 +587,22 @@ pub(crate) fn prepare_backfill(
     cancel: &AtomicBool,
 ) -> Result<Changes> {
     let table_key = view.key(table);
-    if version(tx)? >= VERSION {
-        let prefix = prefix(&table_key, index)?;
-        if tx
-            .open_table(ENTRIES)
+    let prefix = prefix(&table_key, index)?;
+    if tx
+        .open_table(ENTRIES)
+        .map_err(storage)?
+        .range(prefix.as_str()..format!("{prefix}\x7f").as_str())
+        .map_err(storage)?
+        .next()
+        .is_some()
+        || tx
+            .open_table(CENTROIDS)
             .map_err(storage)?
-            .range(prefix.as_str()..format!("{prefix}\x7f").as_str())
+            .get(centroid_key(&table_key, index)?.as_str())
             .map_err(storage)?
-            .next()
             .is_some()
-            || tx
-                .open_table(CENTROIDS)
-                .map_err(storage)?
-                .get(centroid_key(&table_key, index)?.as_str())
-                .map_err(storage)?
-                .is_some()
-        {
-            return Err(storage("unexpected existing IVFFLAT entries"));
-        }
+    {
+        return Err(storage("unexpected existing IVFFLAT entries"));
     }
     let mut rows = Vec::new();
     let mut samples = Vec::new();
@@ -874,9 +833,6 @@ pub(crate) fn clone(
 }
 
 pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -> Result<()> {
-    if version(tx)? < VERSION {
-        return Err(storage("IVFFLAT definition predates its storage format"));
-    }
     let mut change = IndexChanges::new(table, index);
     change.clear_entries = true;
     change.remove_centroids = true;
@@ -894,9 +850,6 @@ pub(crate) fn cleanup_range(
     end: &str,
     preserve_centroids: bool,
 ) -> Result<()> {
-    if version(tx)? < VERSION {
-        return Ok(());
-    }
     if !preserve_centroids {
         tx.open_table(CENTROIDS)
             .map_err(storage)?

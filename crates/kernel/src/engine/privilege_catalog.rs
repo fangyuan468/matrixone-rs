@@ -211,7 +211,6 @@ fn edges(
 fn role_catalog(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     tenant: u64,
-    version: u64,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<BTreeMap<u64, RoleProjection>> {
@@ -224,9 +223,6 @@ fn role_catalog(
             create_database: false,
         },
     );
-    if version < 10 {
-        return Ok(result);
-    }
     let (start, end) = scan_range(tenant);
     let range = if tenant == 0 {
         table.range(start.as_str()..).map_err(storage)?
@@ -242,7 +238,7 @@ fn role_catalog(
                 "privilege catalog scan exceeds local-alpha budget",
             ));
         }
-        let (stored_tenant, name) = roles::parse_key(key.value(), version, false)?;
+        let (stored_tenant, name) = roles::parse_key(key.value(), false)?;
         if stored_tenant != tenant {
             return Err(storage("invalid role catalog tenant"));
         }
@@ -262,14 +258,10 @@ fn role_catalog(
 fn user_catalog(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     tenant: u64,
-    version: u64,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<BTreeMap<u64, roles::User>> {
     let mut result = BTreeMap::new();
-    if version < 10 {
-        return Ok(result);
-    }
     let (start, end) = scan_range(tenant);
     let range = if tenant == 0 {
         table.range(start.as_str()..).map_err(storage)?
@@ -285,7 +277,7 @@ fn user_catalog(
                 "privilege catalog scan exceeds local-alpha budget",
             ));
         }
-        let (stored_tenant, _) = roles::parse_key(key.value(), version, true)?;
+        let (stored_tenant, _) = roles::parse_key(key.value(), true)?;
         if stored_tenant != tenant {
             return Err(storage("invalid user catalog tenant"));
         }
@@ -593,7 +585,6 @@ fn marker_map(records: Vec<Marker>) -> BTreeMap<(String, u64), u8> {
 }
 
 fn account_privilege_rows(
-    version: u64,
     grants: Vec<(u64, u8)>,
     options: Vec<(u64, u8)>,
     roles: &BTreeMap<u64, RoleProjection>,
@@ -611,7 +602,7 @@ fn account_privilege_rows(
     }
     for (&role, &bits) in &grants {
         check_cancel(cancel)?;
-        if bits == 0 || !crate::account_privileges::valid_marker(bits, version) {
+        if bits == 0 || !crate::account_privileges::valid_marker(bits) {
             return Err(storage("invalid account management privilege"));
         }
         if role == roles::PUBLIC_ROLE_ID {
@@ -639,7 +630,6 @@ fn account_privilege_rows(
 fn database_privilege_rows(
     records: Vec<Marker>,
     extended: bool,
-    version: u64,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     tenant: u64,
@@ -651,7 +641,7 @@ fn database_privilege_rows(
     for record in records {
         check_cancel(cancel)?;
         let scope = record.object.as_str();
-        crate::database_privileges::marker(scope, record.value, extended, version)?;
+        crate::database_privileges::marker(scope, record.value, extended)?;
         if !valid_database_scope(scope, !extended)
             || (extended && scope == crate::database_privileges::ACCOUNT)
         {
@@ -722,7 +712,6 @@ fn table_privilege_rows(
     all: Vec<Marker>,
     extended: Vec<Marker>,
     options: Vec<Marker>,
-    version: u64,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -759,7 +748,7 @@ fn table_privilege_rows(
             return Err(storage("invalid table ALL privilege marker"));
         }
         if let Some(&value) = extended.get(&(scope.clone(), role_id))
-            && !crate::table_privileges::valid_extended_marker(&scope, value, version)
+            && !crate::table_privileges::valid_extended_marker(&scope, value)
         {
             return Err(storage("invalid extended table privilege marker"));
         }
@@ -770,8 +759,7 @@ fn table_privilege_rows(
                 crate::table_privileges::extended_privileges(*value)
             });
         if let Some(&value) = options.get(&(scope.clone(), role_id))
-            && (!crate::table_privileges::valid_option_marker(value, version)
-                || value & !available != 0)
+            && (!crate::table_privileges::valid_option_marker(value) || value & !available != 0)
         {
             return Err(storage("invalid table grant option marker"));
         }
@@ -854,7 +842,6 @@ fn table_privilege_rows(
 #[allow(clippy::too_many_arguments)]
 fn view_privilege_rows(
     records: Vec<Marker>,
-    version: u64,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -867,7 +854,7 @@ fn view_privilege_rows(
     for record in records {
         check_cancel(cancel)?;
         if !valid_table_scope(&record.object)
-            || !crate::views::valid_grant(&record.object, record.value, version)
+            || !crate::views::valid_grant(&record.object, record.value)
         {
             return Err(storage("invalid view grant marker"));
         }
@@ -899,7 +886,6 @@ fn view_privilege_rows(
 #[allow(clippy::too_many_arguments)]
 fn ownership_privilege_rows(
     records: Vec<Marker>,
-    version: u64,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -912,7 +898,7 @@ fn ownership_privilege_rows(
     let mut creators = BTreeSet::new();
     for record in records {
         check_cancel(cancel)?;
-        if !crate::ownership::valid_marker(record.value, version) {
+        if !crate::ownership::valid_marker(record.value) {
             return Err(storage("invalid object ownership marker"));
         }
         let creator = record.value & 8 != 0;
@@ -1019,17 +1005,10 @@ fn ownership_privilege_rows(
 macro_rules! role_privilege_snapshot {
     ($tx:expr, $tenant:expr, $cancel:expr) => {{
         let tenant = *$tenant;
-        let version = $tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |value| value.value());
         let mut budget = Budget { bytes: 0, rows: 0 };
         let roles = role_catalog(
             &$tx.open_table(roles::ROLES).map_err(storage)?,
             tenant,
-            version,
             &mut budget,
             $cancel,
         )?;
@@ -1046,174 +1025,133 @@ macro_rules! role_privilege_snapshot {
                 push_privilege(&mut rows, &mut budget, role, "account", 0, 9, "*", false)?;
             }
         }
-        if version >= 19 {
-            let grants = account_markers(
-                &$tx.open_table(crate::account_privileges::GRANTS)
-                    .map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?;
-            let options = if version >= 29 {
-                account_markers(
-                    &$tx.open_table(crate::account_privileges::OPTIONS)
-                        .map_err(storage)?,
-                    tenant,
-                    &mut budget,
-                    $cancel,
-                )?
-            } else {
-                Vec::new()
-            };
-            account_privilege_rows(
-                version,
-                grants,
-                options,
-                &roles,
-                &mut rows,
-                &mut budget,
-                $cancel,
-            )?;
-        }
-        if version >= 15 {
-            let grants = markers(
-                &$tx.open_table(crate::database_privileges::GRANTS)
-                    .map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?;
-            database_privilege_rows(
-                grants,
-                false,
-                version,
-                &databases,
-                &database_ids,
-                tenant,
-                &roles,
-                &mut rows,
-                &mut budget,
-                $cancel,
-            )?;
-        }
-        if version >= 33 {
-            let grants = markers(
-                &$tx.open_table(crate::database_privileges::VIEW_GRANTS)
-                    .map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?;
-            database_privilege_rows(
-                grants,
-                true,
-                version,
-                &databases,
-                &database_ids,
-                tenant,
-                &roles,
-                &mut rows,
-                &mut budget,
-                $cancel,
-            )?;
-        }
-        if version >= 18 {
-            let data = markers(
-                &$tx.open_table(crate::table_privileges::GRANTS)
-                    .map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?;
-            let all = if version >= 28 {
-                markers(
-                    &$tx.open_table(crate::table_privileges::ALL_GRANTS)
-                        .map_err(storage)?,
-                    tenant,
-                    &mut budget,
-                    $cancel,
-                )?
-            } else {
-                Vec::new()
-            };
-            let extended = if version >= 42 {
-                markers(
-                    &$tx.open_table(crate::table_privileges::EXTENDED_GRANTS)
-                        .map_err(storage)?,
-                    tenant,
-                    &mut budget,
-                    $cancel,
-                )?
-            } else {
-                Vec::new()
-            };
-            let options = if version >= 43 {
-                markers(
-                    &$tx.open_table(crate::table_privileges::OPTIONS)
-                        .map_err(storage)?,
-                    tenant,
-                    &mut budget,
-                    $cancel,
-                )?
-            } else {
-                Vec::new()
-            };
-            table_privilege_rows(
-                data,
-                all,
-                extended,
-                options,
-                version,
-                &databases,
-                &database_ids,
-                &catalog,
-                tenant,
-                &roles,
-                &mut rows,
-                &mut budget,
-                $cancel,
-            )?;
-        }
-        if version >= 34 {
-            let grants = markers(
-                &$tx.open_table(crate::views::GRANTS).map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?;
-            view_privilege_rows(
-                grants,
-                version,
-                &databases,
-                &database_ids,
-                &catalog,
-                tenant,
-                &roles,
-                &mut rows,
-                &mut budget,
-                $cancel,
-            )?;
-        }
-        if version >= 11 {
-            let grants = markers(
-                &$tx.open_table(crate::ownership::OWNERS).map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?;
-            ownership_privilege_rows(
-                grants,
-                version,
-                &databases,
-                &database_ids,
-                &catalog,
-                tenant,
-                &roles,
-                &mut rows,
-                &mut budget,
-                $cancel,
-            )?;
-        }
+        let grants = account_markers(
+            &$tx.open_table(crate::account_privileges::GRANTS)
+                .map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        let options = account_markers(
+            &$tx.open_table(crate::account_privileges::OPTIONS)
+                .map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        account_privilege_rows(grants, options, &roles, &mut rows, &mut budget, $cancel)?;
+        let grants = markers(
+            &$tx.open_table(crate::database_privileges::GRANTS)
+                .map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        database_privilege_rows(
+            grants,
+            false,
+            &databases,
+            &database_ids,
+            tenant,
+            &roles,
+            &mut rows,
+            &mut budget,
+            $cancel,
+        )?;
+        let grants = markers(
+            &$tx.open_table(crate::database_privileges::VIEW_GRANTS)
+                .map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        database_privilege_rows(
+            grants,
+            true,
+            &databases,
+            &database_ids,
+            tenant,
+            &roles,
+            &mut rows,
+            &mut budget,
+            $cancel,
+        )?;
+        let data = markers(
+            &$tx.open_table(crate::table_privileges::GRANTS)
+                .map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        let all = markers(
+            &$tx.open_table(crate::table_privileges::ALL_GRANTS)
+                .map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        let extended = markers(
+            &$tx.open_table(crate::table_privileges::EXTENDED_GRANTS)
+                .map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        let options = markers(
+            &$tx.open_table(crate::table_privileges::OPTIONS)
+                .map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        table_privilege_rows(
+            data,
+            all,
+            extended,
+            options,
+            &databases,
+            &database_ids,
+            &catalog,
+            tenant,
+            &roles,
+            &mut rows,
+            &mut budget,
+            $cancel,
+        )?;
+        let grants = markers(
+            &$tx.open_table(crate::views::GRANTS).map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        view_privilege_rows(
+            grants,
+            &databases,
+            &database_ids,
+            &catalog,
+            tenant,
+            &roles,
+            &mut rows,
+            &mut budget,
+            $cancel,
+        )?;
+        let grants = markers(
+            &$tx.open_table(crate::ownership::OWNERS).map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        ownership_privilege_rows(
+            grants,
+            &databases,
+            &database_ids,
+            &catalog,
+            tenant,
+            &roles,
+            &mut rows,
+            &mut budget,
+            $cancel,
+        )?;
         Ok(rows)
     }};
 }
@@ -1228,47 +1166,31 @@ pub(super) fn role_privileges(view: &View<'_>, cancel: &AtomicBool) -> Result<Ve
 macro_rules! user_grant_snapshot {
     ($tx:expr, $tenant:expr, $cancel:expr) => {{
         let tenant = *$tenant;
-        let version = $tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |value| value.value());
         let mut budget = Budget { bytes: 0, rows: 0 };
         let roles = role_catalog(
             &$tx.open_table(roles::ROLES).map_err(storage)?,
             tenant,
-            version,
             &mut budget,
             $cancel,
         )?;
         let users = user_catalog(
             &$tx.open_table(roles::USERS).map_err(storage)?,
             tenant,
-            version,
             &mut budget,
             $cancel,
         )?;
-        let memberships = if version >= 13 {
-            bool_records(
-                &$tx.open_table(roles::MEMBERSHIPS).map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?
-        } else {
-            Vec::new()
-        };
-        let options = if version >= 21 {
-            bool_records(
-                &$tx.open_table(roles::USER_OPTIONS).map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?
-        } else {
-            Vec::new()
-        };
+        let memberships = bool_records(
+            &$tx.open_table(roles::MEMBERSHIPS).map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        let options = bool_records(
+            &$tx.open_table(roles::USER_OPTIONS).map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
         let membership: BTreeMap<(u64, u64), bool> = memberships
             .into_iter()
             .map(|(user, role, value)| ((user, role), value))
@@ -1287,7 +1209,7 @@ macro_rules! user_grant_snapshot {
             by_user.entry(user).or_default().push((role, granted));
         }
         let mut rows = Vec::new();
-        if tenant == 0 && version >= 17 {
+        if tenant == 0 {
             let bootstrap = $tx.open_table(bootstrap::BOOTSTRAP).map_err(storage)?;
             if let Some(name) = bootstrap.get("name").map_err(storage)? {
                 budget.charge(name.value().len())?;
@@ -1295,7 +1217,7 @@ macro_rules! user_grant_snapshot {
                 push_user_grant(&mut rows, &mut budget, 1, 0, false)?;
             }
         }
-        if tenant != 0 && version >= 8 {
+        if tenant != 0 {
             let admins = $tx.open_table(accounts::ADMINS).map_err(storage)?;
             let (start, end) = scan_range(tenant);
             for entry in admins
@@ -1307,9 +1229,7 @@ macro_rules! user_grant_snapshot {
                 budget.charge(key.value().len())?;
                 push_user_grant(&mut rows, &mut budget, 2, 2, true)?;
                 push_user_grant(&mut rows, &mut budget, 1, 2, true)?;
-                if version >= roles::ACCOUNT_ADMIN_MEMBERSHIP_FORMAT
-                    && let Some(explicit) = by_user.get(&roles::ACCOUNT_ADMIN_MEMBERSHIP_ID)
-                {
+                if let Some(explicit) = by_user.get(&roles::ACCOUNT_ADMIN_MEMBERSHIP_ID) {
                     for &(role, granted) in explicit {
                         if granted && let Some(projection) = roles.get(&role) {
                             push_user_grant(
@@ -1388,40 +1308,25 @@ pub(super) fn user_grants(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(S
 macro_rules! role_grant_snapshot {
     ($tx:expr, $tenant:expr, $cancel:expr) => {{
         let tenant = *$tenant;
-        let version = $tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |value| value.value());
         let mut budget = Budget { bytes: 0, rows: 0 };
         let roles = role_catalog(
             &$tx.open_table(roles::ROLES).map_err(storage)?,
             tenant,
-            version,
             &mut budget,
             $cancel,
         )?;
-        let edges = if version >= 14 {
-            edges(
-                &$tx.open_table(roles::EDGES).map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?
-        } else {
-            Vec::new()
-        };
-        let options = if version >= 21 {
-            bool_records(
-                &$tx.open_table(roles::ROLE_OPTIONS).map_err(storage)?,
-                tenant,
-                &mut budget,
-                $cancel,
-            )?
-        } else {
-            Vec::new()
-        };
+        let edges = edges(
+            &$tx.open_table(roles::EDGES).map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
+        let options = bool_records(
+            &$tx.open_table(roles::ROLE_OPTIONS).map_err(storage)?,
+            tenant,
+            &mut budget,
+            $cancel,
+        )?;
         let options: BTreeMap<(u64, u64), bool> = options
             .into_iter()
             .map(|(grantee, granted, value)| ((grantee, granted), value))

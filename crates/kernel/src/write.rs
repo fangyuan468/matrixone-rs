@@ -1,11 +1,11 @@
 use crate::context::{EvalContext, OuterColumn, OuterScope};
 use crate::expr::{eval, truth};
 use crate::kv::{ReadTransaction, ReadableTable, WriteTransaction};
-use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
+use crate::schema::{coerce, field_index, schema, table_name};
 use crate::sql::{AlterOperation, Command, relation};
-use crate::storage::{
-    CATALOG, DATABASES, FORMAT, FormatFeature, ROWS, RowIdLane, View, next_row_id, row_key,
-};
+#[cfg(test)]
+use crate::storage::FORMAT;
+use crate::storage::{CATALOG, DATABASES, ROWS, RowIdLane, View, next_row_id, row_key};
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
@@ -989,12 +989,7 @@ impl DuplicateState {
             if let Some(key) = self.unique.get(&unique.prefix) {
                 keys.push(key.clone());
             }
-            for key in crate::indexes::find_unique(
-                &target.tx.entries()?,
-                target.view.format_version()?,
-                target.table,
-                &unique,
-            )? {
+            for key in crate::indexes::find_unique(&target.tx.entries()?, target.table, &unique)? {
                 if !keys.contains(&key) {
                     keys.push(key);
                 }
@@ -1753,7 +1748,6 @@ pub(crate) fn column_bulk_stream_candidate(
             {
                 return Ok(None);
             }
-            crate::indexes::validate_regular_format(view.format_version()?, &plan.schema)?;
             plan.secondary_table = Some(key);
         }
     }
@@ -2262,63 +2256,6 @@ mod foreign_key_tests;
 #[path = "write_tests.rs"]
 mod tests;
 
-fn require_hyphen_format(tx: &WriteTransaction, initialize_format: InitializeFormat) -> Result<()> {
-    initialize_format(tx, FormatFeature::PersistedType)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
-    format.insert("version", version.max(50)).map_err(storage)?;
-    Ok(())
-}
-
-fn require_unicode_name_format(
-    tx: &WriteTransaction,
-    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
-) -> Result<()> {
-    initialize_format(tx, FormatFeature::PersistedType)?;
-    crate::indexes::initialize(tx)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
-    format.insert("version", version.max(63)).map_err(storage)?;
-    #[cfg(test)]
-    crate::ownership::checkpoint("unicode_name_format_written")?;
-    Ok(())
-}
-
-fn altered_field_format(field: &Field) -> u64 {
-    (match field.kind {
-        Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
-        Kind::Time(_) => 60,
-        Kind::Json => 57,
-        Kind::Uint64 => 56,
-        Kind::Bool => 55,
-        Kind::Timestamp(_) => 54,
-        Kind::DateTime(_) => 52,
-        Kind::Date => 51,
-        Kind::Decimal(..) => 49,
-        Kind::Char(_) => 48,
-        Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
-        Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
-        Kind::Float32 => 6,
-        Kind::Varchar(_) => 4,
-        Kind::Vector64(_) => 2,
-        _ => 1,
-    })
-    .max(if field.default.is_some() { 53 } else { 1 })
-    .max(if field.requires_automatic_timestamp_v68() {
-        68
-    } else {
-        1
-    })
-    .max(if field.float_display.is_some() { 64 } else { 1 })
-    .max(if field.comment.is_empty() { 1 } else { 62 })
-}
-
 fn modify_mo_type_name(kind: &Kind) -> &'static str {
     match kind {
         Kind::Bool => "BOOL",
@@ -2583,7 +2520,6 @@ fn alter(
     mut operations: Vec<AlterOperation>,
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
-    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<Reply> {
     let view = View::Write(tx, context.tenant, None);
     let name = table_name(object, context.database)?;
@@ -2690,10 +2626,6 @@ fn alter(
     let mut reshape_indexes = false;
     let mut dropped_column = false;
     let mut dropped_indexes = Vec::new();
-    let mut required = 1u64;
-    let mut hyphen = false;
-    let mut unicode = false;
-
     // MO's COPY planner applies each option to one CopyTableDef. Build the
     // equivalent final mapping before the first write to an explicit transaction.
     for operation in &mut operations {
@@ -2718,7 +2650,6 @@ fn alter(
                 for (old_index, old) in schema.fields.iter_mut().enumerate().skip(index) {
                     if old.auto_increment && old.sequence_slot.is_none() {
                         old.sequence_slot = Some(old_index);
-                        required = required.max(59);
                     }
                 }
                 for (_, row) in &mut rows {
@@ -2732,9 +2663,6 @@ fn alter(
                         },
                     );
                 }
-                required = required.max(altered_field_format(field));
-                hyphen |= field.name.contains('-');
-                unicode |= !field.name.is_ascii();
                 schema.fields.insert(index, field.as_ref().clone());
                 for primary in &mut schema.primary {
                     if *primary >= index {
@@ -2786,9 +2714,6 @@ fn alter(
                     field.sequence_slot = old_field
                         .sequence_slot
                         .or_else(|| (column_position.is_some()).then_some(old_index));
-                    if field.sequence_slot.is_some() {
-                        required = required.max(59);
-                    }
                 }
 
                 schema.fields.remove(old_index);
@@ -2826,9 +2751,6 @@ fn alter(
                     }
                     field.nullable = false;
                 }
-                required = required.max(altered_field_format(field));
-                hyphen |= field.name.contains('-');
-                unicode |= !field.name.is_ascii();
                 rows_changed |= old_field.kind != field.kind
                     || old_field.float_display != field.float_display
                     || old_index != target
@@ -2861,7 +2783,6 @@ fn alter(
                     }
                     index.name = name;
                     schema.indexes.push(index.clone());
-                    required = required.max(59);
                 }
                 if !schema.fields.iter().any(|field| field.auto_increment) {
                     schema.sequence = None;
@@ -2893,7 +2814,6 @@ fn alter(
                 for (old_index, field) in schema.fields.iter_mut().enumerate().skip(index + 1) {
                     if field.auto_increment && field.sequence_slot.is_none() {
                         field.sequence_slot = Some(old_index);
-                        required = required.max(59);
                     }
                 }
                 schema.fields.remove(index);
@@ -2964,8 +2884,6 @@ fn alter(
                 crate::foreign_keys::check_modify(&view, &name, &schema, index)?;
                 schema.fields[index].name = new.clone();
                 schema.fields[index].origin_name = None;
-                hyphen |= new.contains('-');
-                unicode |= !new.is_ascii();
                 position = Some(index);
                 changed = true;
             }
@@ -3005,7 +2923,6 @@ fn alter(
                     &name,
                     false,
                 )?;
-                required = required.max(70);
                 changed = true;
             }
             AlterOperation::DropForeignKey(constraint) => {
@@ -3214,7 +3131,6 @@ fn alter(
             context.auto_increment_offset,
             Some(&starts),
         )?;
-        required = required.max(3);
     }
     let append_private = private_table.filter(|_| private_rekey.is_none());
     if append_private.is_none()
@@ -3298,54 +3214,6 @@ fn alter(
     }
     let data = serde_json::to_vec(&schema).map_err(storage)?;
     check_cancel(cancel)?;
-
-    required = required.max(if schema.extended_primary_format() {
-        65
-    } else {
-        1
-    });
-    required = required.max(if schema.comment.is_empty() { 1 } else { 76 });
-    required = required.max(
-        if schema
-            .indexes
-            .iter()
-            .any(|index| !index.prefix_lengths.is_empty())
-        {
-            76
-        } else {
-            1
-        },
-    );
-    required = required.max(if schema.foreign_keys.is_empty() {
-        1
-    } else {
-        70
-    });
-    if required >= 46 {
-        initialize_format(tx, FormatFeature::PersistedType)?;
-    }
-    if required >= 59 {
-        crate::indexes::initialize(tx)?;
-    }
-    if required >= 76 {
-        initialize_format(tx, FormatFeature::TableMetadata)?;
-    }
-    if required > 1 {
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |value| value.value());
-        format
-            .insert("version", version.max(required))
-            .map_err(storage)?;
-    }
-    if hyphen {
-        require_hyphen_format(tx, initialize_format)?;
-    }
-    if unicode {
-        require_unicode_name_format(tx, initialize_format)?;
-    }
 
     let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
     catalog
@@ -4534,7 +4402,6 @@ fn execute_multi_update(
     let mut roots = Vec::with_capacity(targets.len());
     let mut affected = 0u64;
     let mut changed_bytes = 0usize;
-    let mut requires_variable_vectors = false;
     for UpdateTarget {
         row: target,
         assignments,
@@ -4598,7 +4465,6 @@ fn execute_multi_update(
             if new == old {
                 continue;
             }
-            requires_variable_vectors |= has_variable_vector(&new, &target.schema);
             let bytes = serde_json::to_vec(&new).map_err(storage)?;
             changed_bytes = changed_bytes.saturating_add(bytes.len());
             if changed_bytes > MAX_SCAN {
@@ -4673,22 +4539,12 @@ fn execute_multi_update(
     }
 
     check_cancel(cancel)?;
-    if requires_variable_vectors {
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |value| value.value());
-        format.insert("version", version.max(5)).map_err(storage)?;
-    }
     apply_referential_writes(tx, &view, roots, cancel, None)?;
     Ok(Reply {
         affected,
         ..Default::default()
     })
 }
-
-type InitializeFormat = fn(&WriteTransaction, FormatFeature) -> Result<()>;
 
 #[derive(Clone, Copy)]
 enum DmlTarget<'a> {
@@ -4864,7 +4720,6 @@ fn apply_target_writes(
     let table_key = view.key(&root.name);
     let mut old_rows = root.column_original.clone();
     if column.is_none() {
-        crate::indexes::validate_regular_format(view.format_version()?, &root.schema)?;
         let rows = target.rows()?;
         for (key, _) in &root.changes {
             if let Some(value) = rows.get(key.as_str()).map_err(storage)? {
@@ -5108,7 +4963,6 @@ pub(crate) fn execute(
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<Reply> {
     execute_with_columns(
         (command, selected_rows),
@@ -5116,7 +4970,7 @@ pub(crate) fn execute(
         context,
         cancel,
         sequences,
-        (creator, initialize_format),
+        creator,
         None,
     )
 }
@@ -5143,9 +4997,7 @@ pub(crate) fn execute_staged(
         context,
         cancel,
         sequences,
-        (creator, |_, _| {
-            Err(Error::unsupported("staged format initialization"))
-        }),
+        creator,
         None,
     );
     if result.is_err() {
@@ -5160,7 +5012,7 @@ fn execute_with_columns(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
-    (creator, initialize_format): (&crate::views::Creator, InitializeFormat),
+    creator: &crate::views::Creator,
     pending: Option<&mut PendingColumns>,
 ) -> Result<Reply> {
     let database = context.database;
@@ -5217,7 +5069,7 @@ fn execute_with_columns(
                     context,
                     cancel,
                     sequences,
-                    (creator, initialize_format),
+                    creator,
                     Some(&mut columns),
                 )?;
                 reply.affected = reply.affected.saturating_add(batch.affected);
@@ -5235,7 +5087,6 @@ fn execute_with_columns(
                     cancel,
                     sequences,
                     creator,
-                    initialize_format,
                 );
             }
             return Ok(reply);
@@ -5339,12 +5190,7 @@ fn execute_with_columns(
                     .remove(database_key.as_str())
                     .map_err(storage)?;
                 crate::object_ids::remove_database(tx, &database_key)?;
-                crate::publication_storage::remove_subscription(
-                    tx,
-                    view.format_version()?,
-                    context.tenant,
-                    &name,
-                )?;
+                crate::publication_storage::remove_subscription(tx, context.tenant, &name)?;
                 // Once DDL mutation starts, finish related metadata cleanup before
                 // observing cancellation; otherwise an explicit transaction could
                 // retain grants for a deleted and subsequently recreated object.
@@ -5371,17 +5217,11 @@ fn execute_with_columns(
                     };
                 }
                 let key = view.key(&name);
-                if name.contains('-') {
-                    require_hyphen_format(tx, initialize_format)?;
-                }
-                if !name.is_ascii() {
-                    require_unicode_name_format(tx, initialize_format)?;
-                }
                 let id = crate::object_ids::create_database(tx, &key)?;
                 if let Some(source) = source {
                     crate::object_ids::record_database_sql(tx, id, &source)?;
                 }
-                crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
+                crate::ownership::record(tx, context.tenant, &name, role)?;
                 Ok(Reply {
                     affected: 1,
                     ..Default::default()
@@ -5469,130 +5309,6 @@ fn execute_with_columns(
                     crate::foreign_keys::bind_create(&mut schema, &create, &view, database)?;
                 }
                 let data = serde_json::to_vec(&schema).map_err(storage)?;
-                let required = schema
-                    .fields
-                    .iter()
-                    .map(|f| match f.kind {
-                        Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
-                        Kind::Time(_) => 60,
-                        Kind::Json => 57,
-                        Kind::Uint64 => 56,
-                        Kind::Bool => 55,
-                        Kind::Timestamp(_) => 54,
-                        Kind::DateTime(_) => 52,
-                        Kind::Date => 51,
-                        Kind::Decimal(..) => 49,
-                        Kind::Char(_) => 48,
-                        Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
-                        Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
-                        Kind::Float32 => 6,
-                        Kind::Varchar(_) => 4,
-                        Kind::Vector64(_) => 2,
-                        _ => 1,
-                    })
-                    .max()
-                    .unwrap_or(1)
-                    .max(if schema.sequence.is_some() { 3 } else { 1 })
-                    .max(if schema.created_time.is_some() { 67 } else { 1 })
-                    .max(if schema.comment.is_empty() { 1 } else { 76 })
-                    .max(
-                        if schema
-                            .indexes
-                            .iter()
-                            .any(|index| !index.prefix_lengths.is_empty())
-                        {
-                            76
-                        } else {
-                            1
-                        },
-                    )
-                    .max(
-                        if schema
-                            .fields
-                            .iter()
-                            .any(Field::requires_automatic_timestamp_v68)
-                        {
-                            68
-                        } else {
-                            1
-                        },
-                    )
-                    .max(
-                        if schema
-                            .fields
-                            .iter()
-                            .any(|field| field.float_display.is_some())
-                        {
-                            64
-                        } else {
-                            1
-                        },
-                    )
-                    .max(if schema.fields.iter().any(|f| !f.comment.is_empty()) {
-                        62
-                    } else {
-                        1
-                    })
-                    .max(if schema.indexes.is_empty() { 1 } else { 58 })
-                    .max(if schema.foreign_keys.is_empty() {
-                        1
-                    } else {
-                        70
-                    })
-                    .max(if schema.indexes.iter().any(Index::is_ivfflat) {
-                        69
-                    } else {
-                        1
-                    })
-                    .max(if schema.extended_primary_format() {
-                        65
-                    } else {
-                        1
-                    })
-                    .max(
-                        if schema.fields.iter().any(|field| field.default.is_some()) {
-                            53
-                        } else {
-                            1
-                        },
-                    );
-                if required >= 46 {
-                    initialize_format(tx, FormatFeature::PersistedType)?;
-                }
-                // Every format from v58 onward requires the secondary-index table,
-                // even when this particular schema has no indexes.
-                if required >= 58 {
-                    crate::indexes::initialize(tx)?;
-                }
-                if required >= 69 {
-                    crate::ivfflat::initialize(tx)?;
-                }
-                if required >= 76 {
-                    initialize_format(tx, FormatFeature::TableMetadata)?;
-                }
-                if required > 1 {
-                    // Atomically prevent older readers from opening an unknown value/schema type.
-                    // Existing rows need no rewrite; the minimum reader is never downgraded.
-                    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                    let version = format
-                        .get("version")
-                        .map_err(storage)?
-                        .map(|v| v.value())
-                        .unwrap_or(1);
-                    format
-                        .insert("version", version.max(required))
-                        .map_err(storage)?;
-                }
-                if name.contains('-') || schema.fields.iter().any(|field| field.name.contains('-'))
-                {
-                    require_hyphen_format(tx, initialize_format)?;
-                }
-                if !name.is_ascii()
-                    || schema.fields.iter().any(|field| !field.name.is_ascii())
-                    || schema.indexes.iter().any(|index| !index.name.is_ascii())
-                {
-                    require_unicode_name_format(tx, initialize_format)?;
-                }
                 // CLONE copies raw rows below, bypassing ordinary posting writes.
                 // Its indexes remain scan-only until they are explicitly rebuilt.
                 if !create.temporary
@@ -5602,7 +5318,6 @@ fn execute_with_columns(
                         .iter()
                         .any(|index| index.is_fulltext() && index.parser == "json_value")
                 {
-                    initialize_format(tx, FormatFeature::TableMetadata)?;
                     crate::fulltext::postings::initialize(tx)?;
                     for index in schema
                         .indexes
@@ -5623,7 +5338,6 @@ fn execute_with_columns(
                         schema.indexes.clone(),
                     )
                     .map_err(storage)?;
-                    initialize_format(tx, FormatFeature::BranchMetadata)?;
                     crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
                     crate::object_ids::reserve_column_ids_in(
                         tx,
@@ -5652,7 +5366,7 @@ fn execute_with_columns(
                 if !schema.comment.is_empty() {
                     crate::ownership::checkpoint("table_comment_catalog_written")?;
                 }
-                crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
+                crate::ownership::record(tx, context.tenant, &name, role)?;
                 if tx.column_candidate() && !create.temporary {
                     tx.record_new_column_table(
                         context.tenant,
@@ -5747,7 +5461,6 @@ fn execute_with_columns(
                         &finish,
                         sequences,
                         creator,
-                        initialize_format,
                     )?;
                 }
                 Ok(Reply::default())
@@ -5869,26 +5582,12 @@ fn execute_with_columns(
                 let data = serde_json::to_vec(&schema).map_err(storage)?;
                 check_cancel(cancel)?;
                 // From here, storage errors are fatal and the complete write transaction is discarded.
-                initialize_format(tx, FormatFeature::PersistedType)?;
-                if !index.prefix_lengths.is_empty() {
-                    initialize_format(tx, FormatFeature::TableMetadata)?;
-                    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                    let version = format
-                        .get("version")
-                        .map_err(storage)?
-                        .map_or(1, |value| value.value());
-                    format.insert("version", version.max(76)).map_err(storage)?;
-                }
                 crate::indexes::initialize(tx)?;
                 if posting_changes.is_some() {
-                    initialize_format(tx, FormatFeature::TableMetadata)?;
                     crate::fulltext::postings::initialize(tx)?;
                 }
                 if index.is_ivfflat() {
                     crate::ivfflat::initialize(tx)?;
-                }
-                if schema.indexes.iter().any(|index| !index.name.is_ascii()) {
-                    require_unicode_name_format(tx, initialize_format)?;
                 }
                 if let Some(id) = private_table {
                     crate::storage::column_catalog::set_private_indexes(
@@ -5960,15 +5659,9 @@ fn execute_with_columns(
                 crate::ownership::checkpoint("index_drop_catalog_written")?;
                 Ok(Reply::default())
             }
-            Command::Alter(object, operations) => alter(
-                tx,
-                context,
-                &object,
-                operations,
-                cancel,
-                sequences,
-                initialize_format,
-            ),
+            Command::Alter(object, operations) => {
+                alter(tx, context, &object, operations, cancel, sequences)
+            }
             Command::CreateView(object, query, source) => {
                 crate::relation_bind::validate_view_aliases(&query)?;
                 let name = table_name(&object, database)?;
@@ -6038,64 +5731,7 @@ fn execute_with_columns(
                     bound,
                 };
                 check_cancel(cancel)?;
-                initialize_format(tx, FormatFeature::PersistedType)?;
                 crate::indexes::initialize(tx)?;
-                crate::views::require_metadata_format(tx)?;
-                if definition.bound {
-                    initialize_format(tx, FormatFeature::BranchMetadata)?;
-                    crate::views::require_bound_format(tx)?;
-                }
-                if definition.invoker {
-                    crate::views::require_invoker_format(tx)?;
-                }
-                if !name.is_ascii() || schema.fields.iter().any(|field| !field.name.is_ascii()) {
-                    require_unicode_name_format(tx, initialize_format)?;
-                }
-                if name.contains('-') || schema.fields.iter().any(|field| field.name.contains('-'))
-                {
-                    require_hyphen_format(tx, initialize_format)?;
-                }
-                let temporal_version = schema
-                    .fields
-                    .iter()
-                    .map(|field| match field.kind {
-                        Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
-                        Kind::Time(_) => 60,
-                        Kind::Json => 57,
-                        Kind::Uint64 => 56,
-                        Kind::Bool => 55,
-                        Kind::Timestamp(_) => 54,
-                        Kind::DateTime(_) => 52,
-                        Kind::Date => 51,
-                        _ => 1,
-                    })
-                    .max()
-                    .unwrap_or(1)
-                    .max(
-                        if schema
-                            .fields
-                            .iter()
-                            .any(|field| field.float_display.is_some())
-                        {
-                            64
-                        } else {
-                            1
-                        },
-                    );
-                if temporal_version > 1 {
-                    initialize_format(tx, FormatFeature::PersistedType)?;
-                    if temporal_version >= 58 {
-                        crate::indexes::initialize(tx)?;
-                    }
-                    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                    let version = format
-                        .get("version")
-                        .map_err(storage)?
-                        .map_or(1, |v| v.value());
-                    format
-                        .insert("version", version.max(temporal_version))
-                        .map_err(storage)?;
-                }
                 tx.open_table(CATALOG)
                     .map_err(storage)?
                     .insert(key.as_str(), data.as_slice())
@@ -6105,7 +5741,7 @@ fn execute_with_columns(
                 crate::views::insert(tx, context.tenant, &name, &definition)?;
                 #[cfg(test)]
                 crate::ownership::checkpoint("view_definition_written")?;
-                crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
+                crate::ownership::record(tx, context.tenant, &name, role)?;
                 Ok(Reply::default())
             }
             Command::DropView(object, if_exists) => {
@@ -6252,7 +5888,6 @@ fn execute_with_columns(
                         &cleanup_cancel,
                         sequences,
                         creator,
-                        initialize_format,
                     )?;
                 }
                 Ok(Reply::default())
@@ -6344,7 +5979,6 @@ fn execute_with_columns(
         let mut insert_id = 0;
         let mut fresh_hidden_ids = None;
         let mut matched_update = None;
-        let mut requires_variable_vectors = false;
         match &command {
             Command::Insert(insert, _) => {
                 // The target layout belongs to this statement's view. Only
@@ -6495,7 +6129,6 @@ fn execute_with_columns(
                             return Err(Error::resource("write set exceeds 16 MiB"));
                         }
                     }
-                    requires_variable_vectors |= has_variable_vector(&row, &schema);
                     rows.push(row);
                 }
                 check_cancel(cancel)?;
@@ -6737,7 +6370,6 @@ fn execute_with_columns(
                         if column {
                             column_original.insert(key.clone(), row);
                         }
-                        requires_variable_vectors |= has_variable_vector(&new, &schema);
                         let bytes = serde_json::to_vec(&new).map_err(storage)?;
                         changed_bytes += bytes.len();
                         if changed_bytes > MAX_SCAN {
@@ -6897,15 +6529,6 @@ fn execute_with_columns(
             return Err(Error::resource("write set exceeds 16 MiB"));
         }
         let affected = matched_update.unwrap_or(changes.len() as u64);
-        if requires_variable_vectors {
-            let mut format = target.native()?.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map(|v| v.value())
-                .unwrap_or(1);
-            format.insert("version", version.max(5)).map_err(storage)?;
-        }
         let operation = match &command {
             Command::Insert(_, _) => ReferentialOperation::Insert,
             Command::Update(..) => ReferentialOperation::Update,
@@ -7017,27 +6640,21 @@ mod staged_tests {
             definer: None,
         };
         let sequences = crate::sequences::Sequences::memory();
-        let init = |tx: &WriteTransaction, _: FormatFeature| crate::indexes::initialize(tx);
         {
             let tx = db.begin_write().unwrap();
             tx.open_table(FORMAT)
                 .unwrap()
-                .insert(
-                    "version",
-                    if column {
-                        crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
-                    } else {
-                        1
-                    },
-                )
+                .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
                 .unwrap();
-            tx.open_table(DATABASES)
-                .unwrap()
-                .insert("default", 1)
-                .unwrap();
+            if column {
+                tx.open_table(FORMAT)
+                    .unwrap()
+                    .insert("column_service", 1)
+                    .unwrap();
+            }
             tx.open_table(CATALOG).unwrap();
             tx.open_table(ROWS).unwrap();
-            crate::object_ids::migrate(&tx).unwrap();
+            crate::object_ids::create_database(&tx, "default").unwrap();
             crate::indexes::initialize(&tx).unwrap();
             tx.commit().unwrap();
         }
@@ -7055,7 +6672,6 @@ mod staged_tests {
                 &cancel,
                 &sequences,
                 &creator,
-                init,
             )
             .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
             drop(access);

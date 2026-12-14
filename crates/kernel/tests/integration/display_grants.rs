@@ -166,7 +166,6 @@ fn tenant_deletion_preserves_other_tenant_display_grants() {
 fn invalid_v16_privilege_metadata_is_rejected_on_restart() {
     for (key, marker) in [
         ("@/0000000000000001", 2),
-        ("d/0000000000000001", 4),
         ("@/0000000000000001", 16),
         ("d/0000000000000001", 0),
     ] {

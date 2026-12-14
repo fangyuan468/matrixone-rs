@@ -5,7 +5,7 @@ use super::{
 };
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
-use crate::storage::{FORMAT, View};
+use crate::storage::View;
 use crate::types::{
     Cell, Error, Index, IndexAlgorithm, Kind, MAX_SCAN, Result, Row, Schema, check_cancel, storage,
 };
@@ -17,7 +17,6 @@ use std::{
 };
 
 const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
-const VERSION: u64 = 80;
 
 pub(crate) fn eligible(index: &Index) -> bool {
     index.is_fulltext() && matches!(index.parser.as_str(), "" | "default" | "json_value")
@@ -25,35 +24,18 @@ pub(crate) fn eligible(index: &Index) -> bool {
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(POSTINGS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let old = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format
-        .insert("version", old.max(VERSION))
-        .map_err(storage)?;
     Ok(())
 }
 
-pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_version(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|t| t.name() == POSTINGS.name());
-    if present != (version >= VERSION) {
+    if !present {
         return Err(storage("missing or unexpected fulltext posting metadata"));
     }
     Ok(())
-}
-
-fn version(tx: &WriteTransaction) -> Result<u64> {
-    Ok(tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value()))
 }
 
 fn prefix(table: &str, index: &Index) -> Result<String> {
@@ -270,7 +252,7 @@ pub(crate) fn prepare(
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
     super::json::validate_changes(schema, changes, cancel)?;
-    if !schema.indexes.iter().any(eligible) || version(tx)? < VERSION {
+    if !schema.indexes.iter().any(eligible) {
         return Ok(None);
     }
     let rows = tx.open_table(crate::storage::ROWS).map_err(storage)?;
@@ -291,7 +273,7 @@ pub(crate) fn prepare_column(
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
     super::json::validate_changes(schema, changes, cancel)?;
-    if !schema.indexes.iter().any(eligible) || changes.is_empty() || version(tx)? < VERSION {
+    if !schema.indexes.iter().any(eligible) || changes.is_empty() {
         return Ok(None);
     }
     prepare_with_old(tx, table, schema, changes, cancel, |key| {
@@ -389,17 +371,15 @@ pub(crate) fn apply(tx: &WriteTransaction, changes: Option<&Changes>) -> Result<
 }
 
 pub(crate) fn cleanup_range(tx: &WriteTransaction, start: &str, end: &str) -> Result<()> {
-    if version(tx)? >= VERSION {
-        tx.open_table(POSTINGS)
-            .map_err(storage)?
-            .retain_in(start..end, |_, _| false)
-            .map_err(storage)?;
-    }
+    tx.open_table(POSTINGS)
+        .map_err(storage)?
+        .retain_in(start..end, |_, _| false)
+        .map_err(storage)?;
     Ok(())
 }
 
 pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -> Result<()> {
-    if version(tx)? < VERSION || !eligible(index) || index.id.is_none() {
+    if !eligible(index) || index.id.is_none() {
         return Ok(());
     }
     let start = prefix(table, index)?;
@@ -433,11 +413,7 @@ pub(super) fn documents(
     index: &Index,
     cancel: &AtomicBool,
 ) -> Result<Option<Documents>> {
-    if view.format_version()? < VERSION
-        || view.temporary(table)?.is_some()
-        || !eligible(index)
-        || index.id.is_none()
-    {
+    if view.temporary(table)?.is_some() || !eligible(index) || index.id.is_none() {
         return Ok(None);
     }
     fn read(
@@ -611,7 +587,7 @@ pub(crate) fn candidates(
     else {
         return Ok(None);
     };
-    if view.format_version()? < VERSION || view.temporary(table)?.is_some() {
+    if view.temporary(table)?.is_some() {
         return Ok(None);
     }
     let index = index_for(Some(schema), columns)?;

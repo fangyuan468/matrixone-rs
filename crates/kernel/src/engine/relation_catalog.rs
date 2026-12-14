@@ -51,7 +51,6 @@ fn identity(key: &str) -> Result<(u64, &str)> {
 }
 
 fn active_tenants(
-    version: u64,
     table: Option<&impl ReadableTable<u64, u8>>,
     requested: u64,
     budget: &mut Budget,
@@ -62,22 +61,20 @@ fn active_tenants(
         ids.insert(requested);
     } else {
         ids.insert(0);
-        if version >= 7 {
-            let table = table.ok_or_else(|| storage("missing tenant namespace metadata"))?;
-            for entry in table.iter().map_err(storage)? {
-                check_cancel(cancel)?;
-                let (id, marker) = entry.map_err(storage)?;
-                budget.charge(16)?;
-                if ids.len() >= 100_000 {
-                    return Err(Error::resource(
-                        "relation catalog scan exceeds local-alpha budget",
-                    ));
-                }
-                if marker.value() != 1 || id.value() == 0 {
-                    return Err(storage("invalid tenant namespace metadata"));
-                }
-                ids.insert(id.value());
+        let table = table.ok_or_else(|| storage("missing tenant namespace metadata"))?;
+        for entry in table.iter().map_err(storage)? {
+            check_cancel(cancel)?;
+            let (id, marker) = entry.map_err(storage)?;
+            budget.charge(16)?;
+            if ids.len() >= 100_000 {
+                return Err(Error::resource(
+                    "relation catalog scan exceeds local-alpha budget",
+                ));
             }
+            if marker.value() != 1 || id.value() == 0 {
+                return Err(storage("invalid tenant namespace metadata"));
+            }
+            ids.insert(id.value());
         }
     }
     Ok(ids)
@@ -1761,22 +1758,12 @@ pub(super) enum Relation {
 
 macro_rules! collect {
     ($tx:expr, $tenant:expr, $cancel:expr, $relation:expr, $view:expr, $sequences:expr) => {{
-        let version = $tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        let namespaces = if version >= 7 {
-            Some($tx.open_table(TENANTS).map_err(storage)?)
-        } else {
-            None
-        };
+        let namespaces = Some($tx.open_table(TENANTS).map_err(storage)?);
         let mut budget = Budget { bytes: 0, rows: 0 };
         let mut tenants = if $relation == Relation::InformationTableConstraints {
             BTreeSet::from([*$tenant])
         } else {
-            active_tenants(version, namespaces.as_ref(), *$tenant, &mut budget, $cancel)?
+            active_tenants(namespaces.as_ref(), *$tenant, &mut budget, $cancel)?
         };
         if matches!(
             $relation,
@@ -1793,16 +1780,15 @@ macro_rules! collect {
         let database_ids = $tx
             .open_table(crate::storage::DATABASE_IDS)
             .map_err(storage)?;
-        let creators =
-            if version >= 72 && matches!($relation, Relation::Databases | Relation::Tables) {
-                crate::ownership::creators(
-                    &$tx.open_table(crate::ownership::OWNERS).map_err(storage)?,
-                    *$tenant,
-                    $cancel,
-                )?
-            } else {
-                BTreeMap::new()
-            };
+        let creators = if matches!($relation, Relation::Databases | Relation::Tables) {
+            crate::ownership::creators(
+                &$tx.open_table(crate::ownership::OWNERS).map_err(storage)?,
+                *$tenant,
+                $cancel,
+            )?
+        } else {
+            BTreeMap::new()
+        };
         if $relation == Relation::Databases {
             let sources = $tx
                 .open_table(crate::storage::DATABASE_CREATE_SQL)
@@ -1833,7 +1819,7 @@ macro_rules! collect {
             )
         } else {
             let catalog = $tx.open_table(CATALOG).map_err(storage)?;
-            let users = if $relation == Relation::InformationViews && version >= 10 {
+            let users = if $relation == Relation::InformationViews {
                 Some($tx.open_table(roles::USERS).map_err(storage)?)
             } else {
                 None

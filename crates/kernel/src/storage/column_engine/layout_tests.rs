@@ -28,7 +28,6 @@ fn hot_binary_all_cells_legacy_and_corruption() {
     };
     let bytes = encode_hot(&row).unwrap();
     assert_eq!(decode_hot(&bytes).unwrap(), row);
-    assert_eq!(decode_hot(&encode(&row).unwrap()).unwrap(), row);
     let mut tampered = bytes.clone();
     *tampered.last_mut().unwrap() ^= 1;
     assert!(decode_hot(&tampered).is_err());
@@ -47,10 +46,10 @@ fn hot_binary_all_cells_legacy_and_corruption() {
 }
 
 #[test]
-fn w4_p1b1_hot_stream_reads_legacy_mlay_with_index_and_fallback() {
-    let dir = path("p1b1-legacy-hot");
+fn hot_stream_requires_current_index() {
+    let dir = path("p1b1-hot-index");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -60,39 +59,36 @@ fn w4_p1b1_hot_stream_reads_legacy_mlay_with_index_and_fallback() {
         let change_token = token(view.snapshot().column_get(token_key(1, 2)).unwrap()).unwrap();
         drop(view);
         let tx = db.begin_write().unwrap();
-        tx.column_put(
-            format::row_key(1, 2, &hot.sort_key, 11, seq),
-            encode(&hot).unwrap(),
-        )
-        .unwrap();
         tx.column_delete(meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]))
             .unwrap();
         tx.commit().unwrap();
-        for indexed in [false, true] {
-            if indexed {
-                let tx = db.begin_write().unwrap();
-                tx.column_put(hot_index_key(1, 2, 11), seq.to_be_bytes())
-                    .unwrap();
-                tx.column_put(
-                    meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]),
-                    change_token.to_be_bytes(),
-                )
-                .unwrap();
-                tx.commit().unwrap();
-            }
-            let view = publisher.read_view().unwrap();
-            let budget = crate::batch::lease::Budget::new(1_000_000);
-            let cancel = AtomicBool::new(false);
-            let mut actual = Vec::new();
-            visit_hot_rows(&view, 1, 2, &budget, &cancel, |row, bytes| {
-                assert_eq!(bytes, encode(&hot).unwrap().len());
-                actual.push(row.clone());
-                Ok(true)
-            })
-            .unwrap();
-            assert_eq!(actual, vec![hot.row.clone().unwrap()]);
-            assert_eq!(budget.used(), 0);
-        }
+        let view = publisher.read_view().unwrap();
+        let budget = crate::batch::lease::Budget::new(1_000_000);
+        let cancel = AtomicBool::new(false);
+        let mut actual = Vec::new();
+        visit_hot_rows(&view, 1, 2, &budget, &cancel, |row, bytes| {
+            actual.push((row.clone(), bytes));
+            Ok(true)
+        })
+        .unwrap();
+        assert!(actual.is_empty());
+        let tx = db.begin_write().unwrap();
+        tx.column_put(
+            meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]),
+            change_token.to_be_bytes(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let view = publisher.read_view().unwrap();
+        let mut actual = Vec::new();
+        visit_hot_rows(&view, 1, 2, &budget, &cancel, |row, bytes| {
+            assert_eq!(bytes, encode_hot(&hot).unwrap().len());
+            actual.push(row.clone());
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(actual, vec![hot.row.clone().unwrap()]);
+        assert!(decode_hot(&encode(&hot).unwrap()).is_err());
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -101,7 +97,7 @@ fn w4_p1b1_hot_stream_reads_legacy_mlay_with_index_and_fallback() {
 fn w4_hot_stream_reuses_exact_read_cursors() {
     let dir = path("w4-hot-cursors");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -120,29 +116,44 @@ fn w4_hot_stream_reuses_exact_read_cursors() {
             )
             .unwrap()
         );
-        for (indexed, cursors) in [(true, 3), (false, 2)] {
-            if !indexed {
-                let tx = db.begin_write().unwrap();
-                tx.column_delete(&marker).unwrap();
-                tx.commit().unwrap();
-            }
-            let view = publisher.read_view().unwrap();
-            crate::rocks::take_column_borrow_cursor_count();
-            let mut rows = Vec::new();
-            visit_hot_rows(&view, 1, 2, &budget, &cancel, |row, _| {
-                rows.push(row.clone());
-                Ok(true)
-            })
-            .unwrap();
-            assert_eq!(
-                rows,
-                (1..=8)
-                    .map(|n| vec![Cell::Int((9 - n) % 8), Cell::Int(2 * n)])
-                    .collect::<Vec<_>>()
-            );
-            assert_eq!(budget.used(), 0);
-            assert_eq!(crate::rocks::take_column_borrow_cursor_count(), cursors);
-        }
+        let view = publisher.read_view().unwrap();
+        crate::rocks::take_column_borrow_cursor_count();
+        let mut rows = Vec::new();
+        visit_hot_rows(&view, 1, 2, &budget, &cancel, |row, _| {
+            rows.push(row.clone());
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(
+            rows,
+            (1..=8)
+                .map(|n| vec![Cell::Int((9 - n) % 8), Cell::Int(2 * n)])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(budget.used(), 0);
+        assert_eq!(crate::rocks::take_column_borrow_cursor_count(), 3);
+        let tx = db.begin_write().unwrap();
+        tx.column_delete(&marker).unwrap();
+        tx.commit().unwrap();
+        let view = publisher.read_view().unwrap();
+        crate::rocks::take_column_borrow_cursor_count();
+        let mut rows = Vec::new();
+        visit_hot_rows(&view, 1, 2, &budget, &cancel, |row, _| {
+            rows.push(row.clone());
+            Ok(true)
+        })
+        .unwrap();
+        assert!(rows.is_empty());
+        assert_eq!(crate::rocks::take_column_borrow_cursor_count(), 0);
+        let tx = db.begin_write().unwrap();
+        tx.column_put(
+            &marker,
+            token(view.snapshot().column_get(token_key(1, 2)).unwrap())
+                .unwrap()
+                .to_be_bytes(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
         let first = hot_row(&view, 1, 2, 1, first_seq).unwrap();
         let tx = db.begin_write().unwrap();
         tx.column_delete(format::row_key(1, 2, &first.sort_key, 1, first_seq))
@@ -165,7 +176,7 @@ fn w4_hot_stream_reuses_exact_read_cursors() {
 fn row_publisher_preserves_markers_across_layouts_and_aborts_on_corruption() {
     let dir = path("row-publisher-layouts");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         let marker = |table| meta_key(1, table, format::TABLE_HOT_INDEX_MARKER, &[]);
@@ -243,46 +254,41 @@ fn row_publisher_preserves_markers_across_layouts_and_aborts_on_corruption() {
 }
 
 #[test]
-fn rocks_seal_object_version_obeys_database_gate() {
-    for version in [84, 85] {
-        let dir = path("seal-format");
-        {
-            let db = Database::builder().create(&dir).unwrap();
-            let publisher = mvcc::Publisher::open(&db).unwrap();
-            let (_, cat) = schema();
-            committed(publisher.publish(1, None, None, |tx, _| {
-                tx.open_table(crate::storage::FORMAT)?
-                    .insert("version", version)?;
-                catalog::create(tx, 1, 2, &cat)
-            }));
-            let seq = put(&db, 2, 1, None, 1, Some(10));
-            let view = publisher.read_view().unwrap();
-            let candidate = prepare_seal(
-                &view,
-                1,
-                2,
-                10,
-                &[0],
-                &[(1, seq)],
-                SealBudget {
-                    max_rows: 10,
-                    max_bytes: 65536,
-                    max_blocks: 10,
-                },
-            )
-            .unwrap();
-            let bytes = std::fs::read(
-                view.snapshot()
-                    .column_object_root()
-                    .unwrap()
-                    .join("000000000000000a.mobj"),
-            )
-            .unwrap();
-            assert_eq!(&bytes[4..6], if version == 84 { &[1, 0] } else { &[2, 0] });
-            drop(candidate);
-        }
-        std::fs::remove_dir_all(dir).unwrap();
+fn rocks_seal_object_uses_current_header() {
+    let dir = path("seal-format");
+    {
+        let db = open_current(&dir);
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let (_, cat) = schema();
+        committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+        let seq = put(&db, 2, 1, None, 1, Some(10));
+        let view = publisher.read_view().unwrap();
+        let candidate = prepare_seal(
+            &view,
+            1,
+            2,
+            10,
+            &[0],
+            &[(1, seq)],
+            SealBudget {
+                max_rows: 10,
+                max_bytes: 65536,
+                max_blocks: 10,
+            },
+        )
+        .unwrap();
+        let bytes = std::fs::read(
+            view.snapshot()
+                .column_object_root()
+                .unwrap()
+                .join("000000000000000a.mobj"),
+        )
+        .unwrap();
+        assert_eq!(&bytes[..4], b"MOBJ");
+        assert_eq!(&bytes[4..6], &[2, 0]);
+        drop(candidate);
     }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -290,7 +296,7 @@ fn rocks_gc_protects_unbound_snapshot_roots_and_pending_seals() {
     use crate::kv::ReadableDatabase;
     let dir = path("gc-protection");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -368,20 +374,17 @@ fn rocks_gc_protects_unbound_snapshot_roots_and_pending_seals() {
             2,
             "hold",
             catalog::RetentionRoot {
-                kind: catalog::RootKind::NamedSnapshot,
-                read_seq: 0,
+                kind: catalog::RootKind::Pitr,
+                read_seq: publisher.read_view().unwrap().read_seq,
             },
         )
         .unwrap();
         tx.commit().unwrap();
-        assert_eq!(
-            catalog::try_reclaim_unreachable_objects(&db)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::WouldBlock
-        );
+        for id in [0x0a_u64, 0x14, 0x1e, 0x28] {
+            assert!(root.join(format!("{id:016x}.mobj")).exists());
+        }
         let tx = db.begin_write().unwrap();
-        catalog::release(&tx, 1, 2, catalog::RootKind::NamedSnapshot, "hold").unwrap();
+        catalog::release(&tx, 1, 2, catalog::RootKind::Pitr, "hold").unwrap();
         tx.commit().unwrap();
         // A damaged object marker must not make a live MREF appear inline.
         let marker = meta_key(1, 2, 8, &20u64.to_be_bytes());
@@ -418,46 +421,43 @@ fn rocks_gc_protects_unbound_snapshot_roots_and_pending_seals() {
 }
 
 #[test]
-fn rocks_legacy_table_without_hot_marker_remains_readable_after_reopen() {
-    let dir = path("legacy-hot-index");
-    {
-        let db = Database::builder().create(&dir).unwrap();
+fn rocks_table_without_hot_marker_is_not_scanned() {
+    let dir = path("missing-hot-index");
+    let seq = {
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| {
             catalog::create(tx, 1, 2, &cat)?;
             tx.column_delete(meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]))
         }));
-        put(&db, 2, 1, None, 1, Some(10));
+        let seq = put(&db, 2, 1, None, 1, Some(10));
         let view = publisher.read_view().unwrap();
-        assert_eq!(
-            rows(&view, &schema().0),
-            vec![vec![Cell::Int(1), Cell::Int(10)]]
-        );
-    }
+        assert!(rows(&view, &schema().0).is_empty());
+        assert!(hot_row(&view, 1, 2, 1, seq).is_ok());
+        seq
+    };
     {
         let db = Database::builder().open(&dir).unwrap();
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let view = publisher.read_view().unwrap();
-        assert_eq!(
-            rows(&view, &schema().0),
-            vec![vec![Cell::Int(1), Cell::Int(10)]]
-        );
+        assert!(rows(&view, &schema().0).is_empty());
+        assert!(hot_row(&view, 1, 2, 1, seq).is_ok());
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn rocks_old_writer_invalidates_hot_index_and_scans_history() {
+fn rocks_stale_hot_index_does_not_scan_history() {
     let dir = path("old-writer-index");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
-        put(&db, 2, 1, None, 1, Some(10));
+        let first = put(&db, 2, 1, None, 1, Some(10));
         let marker = meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]);
-        committed(publisher.publish(3, None, None, |tx, seq| {
+        let second = committed(publisher.publish(3, None, None, |tx, seq| {
             let old_marker = tx.column_get(&marker)?.unwrap();
             commit_row(
                 tx,
@@ -475,49 +475,49 @@ fn rocks_old_writer_invalidates_hot_index_and_scans_history() {
             tx.column_delete(hot_index_key(1, 2, 2))?;
             tx.column_put(&marker, old_marker)
         }));
-        put(&db, 4, 3, None, 3, Some(30));
+        let third = put(&db, 4, 3, None, 3, Some(30));
         let view = publisher.read_view().unwrap();
-        assert_eq!(rows(&view, &schema().0).len(), 3);
-        assert_eq!(scan_inputs(&view, 1, 2, 10, 65536).unwrap().deltas.len(), 3);
+        assert!(rows(&view, &schema().0).is_empty());
+        assert!(
+            scan_inputs(&view, 1, 2, 10, 65536)
+                .unwrap()
+                .deltas
+                .is_empty()
+        );
+        assert!(hot_row(&view, 1, 2, 1, first).is_ok());
+        assert!(hot_row(&view, 1, 2, 2, second).is_ok());
+        assert!(hot_row(&view, 1, 2, 3, third).is_ok());
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn rocks_object_root_selects_new_and_existing_legacy_on_reopen() {
-    for legacy in [false, true] {
-        let dir = path(if legacy { "root-legacy" } else { "root-new" });
-        std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("mors.rocks");
-        {
-            let db = Database::builder().create(&db_path).unwrap();
-            if legacy {
-                std::fs::create_dir(db_path.join("column-objects")).unwrap();
-            }
-            drop(db);
-        }
-        let expected = if legacy {
-            db_path.join("column-objects")
-        } else {
-            dir.join("column-objects")
-        };
-        for _ in 0..2 {
-            let db = Database::builder().open(&db_path).unwrap();
-            let view = mvcc::Publisher::open(&db).unwrap().read_view().unwrap();
-            assert_eq!(
-                view.snapshot().create_column_object_root().unwrap(),
-                expected
-            );
-        }
-        std::fs::remove_dir_all(dir).unwrap();
+fn rocks_object_root_is_the_sibling_directory() {
+    let dir = path("root-new");
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("mors.rocks");
+    {
+        let db = open_current(&db_path);
+        std::fs::create_dir(db_path.join("column-objects")).unwrap();
+        drop(db);
     }
+    let expected = dir.join("column-objects");
+    for _ in 0..2 {
+        let db = Database::builder().open(&db_path).unwrap();
+        let view = mvcc::Publisher::open(&db).unwrap().read_view().unwrap();
+        assert_eq!(
+            view.snapshot().create_column_object_root().unwrap(),
+            expected
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn rocks_cold_positions_do_not_consume_hot_scan_budget() {
     let dir = path("cold-budget");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -584,7 +584,7 @@ fn rocks_cold_positions_do_not_consume_hot_scan_budget() {
 fn rocks_seal_rejects_selected_row_deleted_after_preparation() {
     let dir = path("seal-delete-conflict");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -623,7 +623,7 @@ fn rocks_seal_rejects_selected_row_deleted_after_preparation() {
 fn rocks_hot_candidate_pages_exclude_deleted_and_historical_versions() {
     let dir = path("hot-candidate-pages");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -653,6 +653,16 @@ fn rocks_hot_candidate_pages_exclude_deleted_and_historical_versions() {
                 Some(&consumed),
             )
             .unwrap();
+            if legacy {
+                assert!(first_page.rows.is_empty());
+                assert!(
+                    select_hot_candidates(&view, 1, 2, None, 1, 65536)
+                        .unwrap()
+                        .rows
+                        .is_empty()
+                );
+                continue;
+            }
             assert_eq!(first_page.rows, vec![(1, updated)]);
             assert_eq!(consumed.get(), (first_size + last_size) as u64);
             let second_page = select_hot_candidates_observed(
@@ -687,7 +697,7 @@ fn rocks_hot_candidate_pages_exclude_deleted_and_historical_versions() {
 fn streamed_hot_scan_reads_each_live_payload_once() {
     let dir = path("stream-hot-once");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -760,7 +770,7 @@ fn streamed_hot_scan_reads_each_live_payload_once() {
         tx.column_delete(meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]))
             .unwrap();
         tx.commit().unwrap();
-        scan(&publisher.read_view().unwrap(), &[(1, updated)]);
+        scan(&publisher.read_view().unwrap(), &[]);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -791,74 +801,10 @@ fn make_small_blocks(db: &Database, publisher: &mvcc::Publisher<'_>) -> Vec<u64>
     seqs
 }
 #[test]
-fn legacy_named_root_allows_seal_and_compact() {
-    for version in 84..=87 {
-        let dir = path(&format!("legacy-root-moves-{version}"));
-        {
-            let db = Database::builder().create(&dir).unwrap();
-            let publisher = mvcc::Publisher::open(&db).unwrap();
-            let tx = db.begin_write().unwrap();
-            tx.open_table(crate::storage::FORMAT)
-                .unwrap()
-                .insert("version", version)
-                .unwrap();
-            tx.commit().unwrap();
-            let (_, cat) = schema();
-            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
-            make_small_blocks(&db, &publisher);
-            let seq = put(&db, 32, 5, None, 5, Some(50));
-            let tx = db.begin_write().unwrap();
-            assert_eq!(
-                tx.open_table(crate::storage::FORMAT)
-                    .unwrap()
-                    .get("version")
-                    .unwrap()
-                    .unwrap()
-                    .value(),
-                version
-            );
-            catalog::retain(
-                &tx,
-                1,
-                2,
-                "legacy",
-                catalog::RetentionRoot {
-                    kind: catalog::RootKind::NamedSnapshot,
-                    read_seq: 0,
-                },
-            )
-            .unwrap();
-            tx.commit().unwrap();
-            let view = publisher.read_view().unwrap();
-            let candidate =
-                prepare_seal(&view, 1, 2, 50, &[0], &[(5, seq)], compact_budget()).unwrap();
-            drop(view);
-            committed(publish_seal(db.begin_write().unwrap(), 51, 2, candidate));
-            let view = publisher.read_view().unwrap();
-            let candidate = prepare_compact(&view, 1, 2, 52, 2, compact_budget())
-                .unwrap()
-                .unwrap();
-            drop(view);
-            committed(publish_compact(db.begin_write().unwrap(), 53, candidate));
-            let tx = db.begin_read().unwrap();
-            assert_eq!(
-                tx.open_table(crate::storage::FORMAT)
-                    .unwrap()
-                    .get("version")
-                    .unwrap()
-                    .unwrap()
-                    .value(),
-                version
-            );
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-#[test]
 fn point_directory_get_is_constant_for_cold_blocks() {
     let dir = path("point-directory-get");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -940,15 +886,13 @@ fn point_directory_get_is_constant_for_cold_blocks() {
 fn rocks_compact_conflict_snapshot_gc_and_reopen() {
     let dir = path("compact-snapshot");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (mut sql_schema, cat) = schema();
         sql_schema.id = Some(2);
         committed(publisher.publish(1, None, None, |tx, _| {
             catalog::create(tx, 1, 2, &cat)?;
             tx.column_put(catalog::layout_key(1, 2), [1])?;
-            tx.open_table(crate::storage::FORMAT)?
-                .insert("version", 85)?;
             let schema_json = serde_json::to_vec(&sql_schema).map_err(io::Error::other)?;
             tx.open_table(crate::storage::CATALOG)?
                 .insert("\u{1}0000000000000001/default.t", schema_json.as_slice())?;
@@ -1020,7 +964,7 @@ fn rocks_compact_conflict_snapshot_gc_and_reopen() {
         }
     }
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         assert_eq!(
             rows(&publisher.read_view().unwrap(), &schema().0),
@@ -1036,7 +980,7 @@ fn rocks_compact_conflict_snapshot_gc_and_reopen() {
             Some(vec![Cell::Null, Cell::Int(30)])
         );
         let tx = db.begin_write().unwrap();
-        catalog::inspect_sql_catalog(&tx, 85).unwrap();
+        catalog::inspect_sql_catalog(&tx, crate::storage::STORAGE_FORMAT_VERSION).unwrap();
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1044,7 +988,7 @@ fn rocks_compact_conflict_snapshot_gc_and_reopen() {
 fn rocks_compact_all_dead_unlinks_without_new_object() {
     let dir = path("compact-empty");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -1107,6 +1051,16 @@ fn committed(outcome: mvcc::CommitOutcome) -> u64 {
         mvcc::CommitOutcome::Rejected(e) | mvcc::CommitOutcome::Unknown(e) => panic!("{e}"),
     }
 }
+fn open_current(dir: &std::path::Path) -> Database {
+    let db = Database::builder().create(dir).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(crate::storage::FORMAT)
+        .unwrap()
+        .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+        .unwrap();
+    tx.commit().unwrap();
+    db
+}
 fn path(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "mors-layout-{label}-{}-{}",
@@ -1153,7 +1107,7 @@ fn put(
 fn historical_wide_hot_key_reserves_decode_and_physical_key() {
     let dir = path("wide-position-budget");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let field: Field = serde_json::from_value(serde_json::json!({
             "name":"id", "kind":{"Varbinary":32732}, "nullable":false
@@ -1328,7 +1282,7 @@ fn historical_wide_hot_key_reserves_decode_and_physical_key() {
 fn historical_position_copy_reserves_keys_and_decode_before_read() {
     let dir = path("position-copy-budget");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -1463,7 +1417,7 @@ fn historical_position_copy_reserves_keys_and_decode_before_read() {
 fn rocks_hot_update_eligibility_tracks_snapshot_and_old_blocks() {
     let dir = path("hot-update-eligibility");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -1518,7 +1472,7 @@ fn rocks_hot_update_eligibility_tracks_snapshot_and_old_blocks() {
 fn rocks_hot_update_eligibility_fallback_and_corruption() {
     let dir = path("hot-update-corruption");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -1628,7 +1582,7 @@ fn staged_history_reads_frozen_values_without_a_published_table() {
 
     let dir = path("staged-history-empty-baseline");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let tx = db.begin_write().unwrap();
         let (schema, catalog) = schema();
         mvcc::Publisher::initialize_in(&tx).unwrap();
@@ -1722,7 +1676,7 @@ fn named_history_checks_signals_after_cold_window_emit() {
 
     let dir = path("named-history-window-emit");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (schema, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -1845,7 +1799,7 @@ fn named_history_survives_moves_gc_and_reopen() {
     let dir = path("named-history");
     let (cold, hot5, generation, read_seq);
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -1977,7 +1931,7 @@ fn named_history_survives_moves_gc_and_reopen() {
         );
     }
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let view = publisher.read_view().unwrap();
         catalog::inspect_named_roots(view.snapshot()).unwrap();
@@ -2374,7 +2328,7 @@ fn named_history_survives_moves_gc_and_reopen() {
                 offset: 0,
             },
         ] {
-            let db = Database::builder().create(&dir).unwrap();
+            let db = open_current(&dir);
             let tx = db.begin_write().unwrap();
             tx.column_put(
                 &cold_before,
@@ -2383,10 +2337,10 @@ fn named_history_survives_moves_gc_and_reopen() {
             .unwrap();
             tx.commit().unwrap();
             drop(db);
-            let db = Database::builder().create(&dir).unwrap();
+            let db = open_current(&dir);
             assert!(catalog::inspect_named_roots(&db.begin_read().unwrap()).is_err());
         }
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let tx = db.begin_write().unwrap();
         tx.column_put(&cold_before, original).unwrap();
         tx.commit().unwrap();
@@ -2406,7 +2360,7 @@ fn named_history_survives_moves_gc_and_reopen() {
         tx.column_put(&before, b"corrupt").unwrap();
         tx.commit().unwrap();
         drop(db);
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         assert_eq!(
             catalog::inspect_named_roots(&db.begin_read().unwrap())
                 .unwrap_err()
@@ -2423,7 +2377,7 @@ fn compact_publication_process_kill_and_reopen() {
     const ROOT: &str = "MORS_COMPACT_KILL_ROOT";
     if let Ok(mode) = std::env::var(CHILD) {
         let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
-        let db = Database::builder().create(root.join("db")).unwrap();
+        let db = open_current(&root.join("db"));
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -2492,7 +2446,7 @@ fn object_publication_process_kill_and_reopen() {
     const ROOT: &str = "MORS_OBJECT_PUBLICATION_ROOT";
     if let Ok(mode) = std::env::var(CHILD) {
         let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
-        let db = Database::builder().create(root.join("db")).unwrap();
+        let db = open_current(&root.join("db"));
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -2617,7 +2571,7 @@ fn rocks_enabled_layout_preserves_marker_through_writes_seal_and_reopen() {
     let dir = path("history");
     let (schema, cat) = schema();
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let tx = db.begin_write().unwrap();
         committed(mvcc::Publisher::publish_in(tx, 1, None, None, |tx, _| {
@@ -2775,7 +2729,7 @@ fn rocks_enabled_layout_preserves_marker_through_writes_seal_and_reopen() {
 fn rocks_stale_candidate_conflicts_budgets_and_atomic_failure() {
     let dir = path("conflicts");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -2887,7 +2841,7 @@ fn rocks_stale_candidate_conflicts_budgets_and_atomic_failure() {
 fn rocks_seal_ignores_unrelated_writes_and_tracks_only_hot_heads() {
     let dir = path("hot-index");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (sql_schema, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -2965,7 +2919,7 @@ fn rocks_seal_ignores_unrelated_writes_and_tracks_only_hot_heads() {
 fn point_decode_sealed_offsets_preserves_snapshots_updates_and_deletes() {
     let dir = path("point-offset-mvcc");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (_, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
@@ -3058,7 +3012,7 @@ fn rocks_seal_statistics_reopen_prune_update_null_and_rollback() {
         (trace, result)
     };
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
         let a = committed(publisher.publish(2, None, None, |tx, seq| {
@@ -3331,7 +3285,7 @@ fn rocks_seal_statistics_reopen_prune_update_null_and_rollback() {
 fn rocks_no_primary_key_sorts_by_row_id_and_retains_duplicates() {
     let dir = path("no-primary");
     {
-        let db = Database::builder().create(&dir).unwrap();
+        let db = open_current(&dir);
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let (schema, cat) = schema();
         committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));

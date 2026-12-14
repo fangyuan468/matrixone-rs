@@ -547,59 +547,25 @@ impl Engine {
     /// Run exhaustive cold-block CRC32, MCOL/LZ4 decode, row-count, and named-snapshot verification.
     pub fn verify_storage(path: &Path) -> Result<VerifyReport> {
         let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
-        if path
-            .join(crate::storage::LEGACY_DATABASE_FILE)
-            .try_exists()
-            .map_err(storage)?
-        {
-            return Err(storage("data directory belongs to another storage engine"));
-        }
         let store = path.join(crate::storage::DATABASE_FILE);
         let mut builder = Database::builder();
         builder.set_cache_size(rocksdb_cache_bytes);
         let db = builder.open(&store).map_err(storage)?;
         let view = db.begin_read().map_err(storage)?;
-        let format = view.open_table(FORMAT).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        let marker = format
-            .get("column_service")
-            .map_err(storage)?
-            .map(|v| v.value());
-        drop(format);
-        if marker.is_some_and(|v| v != 1) {
-            return Err(storage("invalid column service marker"));
-        }
-        let row_only_v88 = marker.is_none()
-            && version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-            && crate::storage::column_mvcc::gc_watermark(&view)
-                .map_err(storage)?
-                .is_none();
-        let column_layout = marker == Some(1)
-            || !row_only_v88
-                && matches!(
-                    version,
-                    crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
-                        | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
-                        | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
-                        | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
-                        | crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-                        | crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
-                );
-        let maximum = if column_layout {
-            crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
-        } else if row_only_v88 {
-            crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-        } else {
-            crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+        let format = match view.open_table(FORMAT) {
+            Ok(format) => format,
+            Err(error) if missing_format_table(&error) => {
+                return Err(unsupported_storage_format());
+            }
+            Err(error) => return Err(storage(error)),
         };
-        if !(1..=maximum).contains(&version) {
-            return Err(Error::unsupported("unsupported storage format"));
+        let (version, marker) = read_stored_format(&format)?;
+        if version != Some(crate::storage::STORAGE_FORMAT_VERSION) {
+            return Err(unsupported_storage_format());
         }
+        let column_layout = marker == Some(1);
         let mut report = VerifyReport {
-            format_version: version,
+            format_version: crate::storage::STORAGE_FORMAT_VERSION,
             column_layout,
             tables_checked: 0,
             blocks_checked: 0,
@@ -607,17 +573,16 @@ impl Engine {
             named_snapshots_checked: 0,
         };
         if column_layout {
-            let stats =
-                crate::storage::column_catalog::inspect_sql_catalog_full_read(&view, version)
-                    .map_err(storage)?;
+            let stats = crate::storage::column_catalog::inspect_sql_catalog_full_read(
+                &view,
+                crate::storage::STORAGE_FORMAT_VERSION,
+            )
+            .map_err(storage)?;
             report.tables_checked = stats.tables;
             report.blocks_checked = stats.blocks;
             report.columns_checked = stats.columns;
-            if crate::storage::column_catalog::supports_named_snapshots(version) {
-                report.named_snapshots_checked =
-                    crate::storage::column_catalog::inspect_named_roots_full(&view)
-                        .map_err(storage)?;
-            }
+            report.named_snapshots_checked =
+                crate::storage::column_catalog::inspect_named_roots_full(&view).map_err(storage)?;
         }
         Ok(report)
     }
@@ -625,150 +590,112 @@ impl Engine {
     fn open_configured(
         path: &Path,
         default_isolation: TransactionIsolation,
-        mut column_candidate: bool,
+        column_candidate: bool,
         service: bool,
     ) -> Result<Arc<Self>> {
         let execution = crate::execute::route::Route::configured()?;
         std::fs::create_dir_all(path).map_err(storage)?;
         let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
-        if path
-            .join(crate::storage::LEGACY_DATABASE_FILE)
-            .try_exists()
-            .map_err(storage)?
-        {
-            return Err(storage("data directory belongs to another storage engine"));
-        }
         let mut builder = Database::builder();
         builder.set_cache_size(rocksdb_cache_bytes);
         let store = path.join(crate::storage::DATABASE_FILE);
-        let db = if service {
+        let require_empty = service && column_candidate;
+        let want_column = service || column_candidate;
+        let (stored_version, marker) = if store.try_exists().map_err(storage)? {
+            let db = builder.open(&store).map_err(storage)?;
+            let view = db.begin_read().map_err(storage)?;
+            match view.open_table(FORMAT) {
+                Ok(format) => {
+                    let stored = read_stored_format(&format)?;
+                    drop(format);
+                    drop(view);
+                    drop(db);
+                    stored
+                }
+                Err(error) if missing_format_table(&error) => {
+                    drop(view);
+                    drop(db);
+                    (None, None)
+                }
+                Err(error) => return Err(storage(error)),
+            }
+        } else {
+            (None, None)
+        };
+        if let Some(version) = stored_version
+            && version != crate::storage::STORAGE_FORMAT_VERSION
+        {
+            return Err(unsupported_storage_format());
+        }
+        if require_empty && (stored_version.is_some() || marker.is_some()) {
+            return Err(storage("new service database is not empty"));
+        }
+        let column_layout = match (stored_version, marker) {
+            (None, None) => want_column,
+            (Some(_), marker) => marker == Some(1),
+            (None, Some(_)) => {
+                return Err(storage(
+                    "missing storage format metadata in nonempty database",
+                ));
+            }
+        };
+        if stored_version.is_some() && column_layout != want_column {
+            return Err(Error::unsupported(
+                "unsupported column service storage format",
+            ));
+        }
+        if service {
             builder.use_hyper_clock_cache();
+        }
+        let db = if service {
             builder.create_service(&store)
         } else {
             builder.create(&store)
         }
         .map_err(storage)?;
         let tx = db.begin_write().map_err(storage)?;
-        let version;
-        {
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let stored_version = format.get("version").map_err(storage)?.map(|v| v.value());
-            version = stored_version.unwrap_or(if column_candidate || service {
-                crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
-            } else {
-                1
-            });
-            let marker = format
-                .get("column_service")
-                .map_err(storage)?
-                .map(|v| v.value());
-            if marker.is_some_and(|v| v != 1) {
-                return Err(storage("invalid column service marker"));
-            }
-            if marker == Some(1) && !service && !column_candidate {
-                return Err(Error::unsupported(
-                    "unsupported column service storage format",
-                ));
-            }
-            // A V2 snapshot of row tables also uses v88. On an unmarked
-            // database, use the column namespace to distinguish the layouts.
-            let row_only_v88 = !column_candidate
-                && marker.is_none()
-                && version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-                && crate::storage::column_mvcc::gc_watermark(tx.column_read_snapshot())
-                    .map_err(storage)?
-                    .is_none();
-            if service {
-                if column_candidate && (stored_version.is_some() || marker.is_some()) {
-                    return Err(storage("new service database is not empty"));
-                }
-                if stored_version.is_none() && marker.is_none() {
-                    validate_unformatted_service(&tx)?;
-                    column_candidate = true;
-                }
-                if column_candidate {
-                    format.insert("column_service", 1).map_err(storage)?;
-                } else {
-                    column_candidate = marker == Some(1)
-                        || !row_only_v88
-                            && matches!(
-                                version,
-                                crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
-                                    | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
-                                    | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
-                                    | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
-                                    | crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-                                    | crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
-                            );
-                }
-            }
-            let maximum = if column_candidate {
-                crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
-            } else if row_only_v88 {
-                crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-            } else {
-                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
-            };
-            if !(1..=maximum).contains(&version) {
-                return Err(Error::unsupported("unsupported storage format"));
-            }
-            if stored_version.is_none() && column_candidate {
-                validate_unformatted_service(&tx)?;
-                initialize_format(&tx, crate::storage::FormatFeature::BranchMetadata)?;
-            }
-            format.insert("version", version).map_err(storage)?;
+        if stored_version.is_none() {
+            validate_unformatted_service(&tx)?;
+            initialize_current_metadata(&tx, column_layout, true)?;
         }
-        if column_candidate {
-            crate::storage::column_catalog::inspect_sql_catalog(&tx, version).map_err(storage)?;
-            if crate::storage::column_catalog::supports_named_snapshots(version) {
-                crate::storage::column_catalog::inspect_named_roots(tx.column_read_snapshot())
-                    .map_err(storage)?;
-            }
+        if column_layout {
+            crate::storage::column_catalog::inspect_sql_catalog(
+                &tx,
+                crate::storage::STORAGE_FORMAT_VERSION,
+            )
+            .map_err(storage)?;
+            crate::storage::column_catalog::inspect_named_roots(tx.column_read_snapshot())
+                .map_err(storage)?;
             db.enable_column_candidate();
         }
-        crate::account_privileges::validate_options_version(&tx, version)?;
-        crate::table_privileges::validate_extended_version(&tx, version)?;
-        crate::table_privileges::validate_options_version(&tx, version)?;
-        crate::database_privileges::validate_view_version(&tx, version)?;
-        crate::views::validate_version(&tx, version)?;
-        crate::indexes::validate_version(&tx, version)?;
-        crate::ivfflat::validate_version(&tx, version)?;
-        crate::fulltext::postings::validate_version(&tx, version)?;
-        if version >= 7 {
-            validate_tenant_format(&tx, version)?;
-        }
-        if version >= 8 {
-            accounts::validate_directory(&tx, version)?;
-        }
-        if version >= 10 {
-            roles::validate_catalog(&tx, version)?;
-        }
-        if version >= 17 {
-            bootstrap::validate(&tx)?;
-        }
-        user_locks::validate(&tx, version)?;
-        password_policy::validate_catalog(&tx, version)?;
-        login_control::validate(&tx, version)?;
-        password_history::validate(&tx, version)?;
-        protected_databases::validate(&tx, version)?;
-        publication::validate(&tx, version)?;
+        crate::account_privileges::validate_options_version(&tx)?;
+        crate::table_privileges::validate_extended_version(&tx)?;
+        crate::table_privileges::validate_options_version(&tx)?;
+        crate::database_privileges::validate_view_version(&tx)?;
+        crate::views::validate_version(&tx)?;
+        crate::indexes::validate_version(&tx)?;
+        crate::ivfflat::validate_version(&tx)?;
+        crate::fulltext::postings::validate_version(&tx)?;
+        validate_tenant_format(&tx)?;
+        accounts::validate_directory(&tx)?;
+        roles::validate_catalog(&tx)?;
+        bootstrap::validate(&tx)?;
+        user_locks::validate(&tx)?;
+        password_policy::validate_catalog(&tx)?;
+        login_control::validate(&tx)?;
+        password_history::validate(&tx)?;
+        protected_databases::validate(&tx)?;
+        publication::validate(&tx)?;
         crate::snapshots::initialize(&tx)?;
-        crate::snapshots::validate_branches(&tx, version)?;
-        let privilege_cache_globals = privilege_cache::load(&tx, version)?;
-        let protected_databases_globals = protected_databases::load(&tx, version)?;
+        crate::snapshots::validate_branches(&tx)?;
+        let privilege_cache_globals = privilege_cache::load(&tx)?;
+        let protected_databases_globals = protected_databases::load(&tx)?;
         tx.open_table(CATALOG).map_err(storage)?;
-        crate::storage::validate_schema_version(&tx, version)?;
-        crate::sequences::validate_slots(&tx, version)?;
+        crate::storage::validate_schema_version(&tx)?;
+        crate::sequences::validate_slots(&tx)?;
         tx.open_table(ROWS).map_err(storage)?;
-        tx.open_table(DATABASES)
-            .map_err(storage)?
-            .insert("default", 1)
-            .map_err(storage)?;
-        crate::object_ids::migrate(&tx)?;
-        tx.upgrade_no_primary_history().map_err(storage)?;
-        let sequences = Sequences::open(path, crate::sequences::expected(&tx, version)?)?;
-        #[cfg(test)]
-        crate::ownership::checkpoint("ivfflat_layout_before_commit")?;
+        crate::object_ids::validate_identities(&tx)?;
+        let sequences = Sequences::open(path, crate::sequences::expected(&tx)?)?;
         tx.commit().map_err(storage)?;
         db.reclaim_sql_private_fragments().map_err(storage)?;
         crate::rocks::generation::reclaim_unreferenced(&db).map_err(storage)?;
@@ -777,7 +704,7 @@ impl Engine {
         drop(main);
         let db = Arc::new(db);
         let stopped = Arc::new(AtomicBool::new(false));
-        let column_maintenance = if column_candidate {
+        let column_maintenance = if column_layout {
             Some(column_maintenance::Maintenance::start(
                 db.clone(),
                 stopped.clone(),
@@ -796,7 +723,7 @@ impl Engine {
             },
             default_display_isolation: default_isolation,
             service,
-            column_candidate,
+            column_candidate: column_layout,
             execution,
             writing: AtomicBool::new(false),
             write_gate: Mutex::default(),
@@ -899,14 +826,16 @@ impl Engine {
                 .get("version")
                 .map_err(storage)?
                 .map(|value| value.value())
-                .unwrap_or(1);
-            if version >= 9
-                && tenant
-                    <= format
-                        .get("last_account_id")
-                        .map_err(storage)?
-                        .map(|value| value.value())
-                        .unwrap_or(0)
+                .ok_or_else(|| storage("missing storage format version"))?;
+            if version != crate::storage::STORAGE_FORMAT_VERSION {
+                return Err(unsupported_storage_format());
+            }
+            if tenant
+                <= format
+                    .get("last_account_id")
+                    .map_err(storage)?
+                    .map(|value| value.value())
+                    .unwrap_or(0)
             {
                 return Err(Error::unsupported(
                     "retired account tenant IDs cannot be reused",
@@ -924,13 +853,6 @@ impl Engine {
             crate::object_ids::create_database(&tx, &tenant_key(tenant, "default"))?;
             #[cfg(test)]
             namespace_checkpoint("database")?;
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map(|value| value.value())
-                .unwrap_or(1);
-            format.insert("version", version.max(7)).map_err(storage)?;
         }
         #[cfg(test)]
         namespace_checkpoint("before_commit")?;
@@ -950,16 +872,6 @@ impl Engine {
             return Ok(self.new_session(0, Ok(password_policy::current(self, 0)?)));
         }
         let tx = self.db.begin_read().map_err(storage)?;
-        let format = tx.open_table(FORMAT).map_err(storage)?;
-        if format
-            .get("version")
-            .map_err(storage)?
-            .map(|v| v.value())
-            .unwrap_or(1)
-            < 7
-        {
-            return Err(Error::new(1045, "28000", "unknown tenant namespace"));
-        }
         let tenants = tx.open_table(TENANTS).map_err(storage)?;
         match tenants.get(tenant).map_err(storage)?.map(|v| v.value()) {
             Some(1) => {}
@@ -1274,26 +1186,17 @@ pub(crate) fn implicit_definer(view: &View<'_>) -> Result<Option<String>> {
     macro_rules! lookup {
         ($tx:expr, $tenant:expr) => {{
             let tenant = *$tenant;
-            let version = $tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
             if tenant == 0 {
-                if version >= 17
-                    && let Some(name) = $tx
-                        .open_table(bootstrap::BOOTSTRAP)
-                        .map_err(storage)?
-                        .get("name")
-                        .map_err(storage)?
+                if let Some(name) = $tx
+                    .open_table(bootstrap::BOOTSTRAP)
+                    .map_err(storage)?
+                    .get("name")
+                    .map_err(storage)?
                 {
                     let name = std::str::from_utf8(name.value()).map_err(storage)?;
                     return Ok(Some(format!("{name}@localhost")));
                 }
                 Ok(Some("dump@localhost".to_owned()))
-            } else if version < 8 {
-                Ok(None)
             } else {
                 let prefix = tenant_key(tenant, "");
                 let end = format!("\x01{tenant:016x}0");
@@ -1335,49 +1238,73 @@ fn view_creator(
     Ok(creator)
 }
 
-// New persisted schema types and creators advance the same reader gate as
-// identity and view metadata. Prepare every earlier prerequisite in this transaction.
-fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeature) -> Result<()> {
-    use crate::storage::FormatFeature;
+fn unsupported_storage_format() -> Error {
+    Error::unsupported(
+        "unsupported storage format; rebuild the development database for the current format",
+    )
+}
 
-    let creator = matches!(
-        feature,
-        FormatFeature::Creator
-            | FormatFeature::TableMetadata
-            | FormatFeature::SnapshotMetadata
-            | FormatFeature::BranchMetadata
-    );
+fn missing_format_table(error: &std::io::Error) -> bool {
+    error.to_string() == "missing table format"
+}
+
+fn read_stored_format<T>(format: &T) -> Result<(Option<u64>, Option<u64>)>
+where
+    T: crate::kv::ReadableTable<&'static str, u64>,
+{
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map(|value| value.value());
+    let marker = format
+        .get("column_service")
+        .map_err(storage)?
+        .map(|value| value.value());
+    if marker.is_some_and(|value| value != 1) {
+        return Err(storage("invalid column service marker"));
+    }
+    Ok((version, marker))
+}
+
+/// Stamp version 90, then create every metadata table the current format validates.
+fn initialize_current_metadata(
+    tx: &WriteTransaction,
+    column_service: bool,
+    seed_default: bool,
+) -> Result<()> {
+    {
+        let mut format = tx.open_table(FORMAT).map_err(storage)?;
+        if column_service {
+            format.insert("column_service", 1).map_err(storage)?;
+        }
+        format
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+            .map_err(storage)?;
+    }
     roles::prepare_view_objects_format(tx)?;
     login_control::initialize(tx)?;
     password_history::initialize(tx)?;
     crate::table_privileges::initialize_extended(tx)?;
     crate::table_privileges::initialize_options(tx)?;
-    if creator {
-        crate::indexes::initialize(tx)?;
-        crate::ivfflat::initialize(tx)?;
-        protected_databases::initialize(tx)?;
-    }
-    if matches!(
-        feature,
-        FormatFeature::TableMetadata
-            | FormatFeature::SnapshotMetadata
-            | FormatFeature::BranchMetadata
-    ) {
-        // Backfill v74 grant times before the caller advances FORMAT past v76.
-        role_rules::initialize(tx)?;
-        publication::initialize(tx)?;
-    }
-    if matches!(
-        feature,
-        FormatFeature::SnapshotMetadata | FormatFeature::BranchMetadata
-    ) {
-        crate::fulltext::postings::initialize(tx)?;
-        crate::snapshots::initialize_branches(tx)?;
+    crate::indexes::initialize(tx)?;
+    crate::ivfflat::initialize(tx)?;
+    protected_databases::initialize(tx)?;
+    role_rules::initialize(tx)?;
+    publication::initialize(tx)?;
+    crate::fulltext::postings::initialize(tx)?;
+    crate::snapshots::initialize_branches(tx)?;
+    tx.open_table(CATALOG).map_err(storage)?;
+    tx.open_table(ROWS).map_err(storage)?;
+    tx.open_table(DATABASES).map_err(storage)?;
+    tx.open_table(crate::storage::DATABASE_CREATE_SQL)
+        .map_err(storage)?;
+    if seed_default {
+        crate::object_ids::create_database(tx, "default")?;
     }
     Ok(())
 }
 
-fn validate_tenant_format(tx: &WriteTransaction, version: u64) -> Result<()> {
+fn validate_tenant_format(tx: &WriteTransaction) -> Result<()> {
     let tables: Vec<_> = tx
         .list_tables()
         .map_err(storage)?
@@ -1390,7 +1317,6 @@ fn validate_tenant_format(tx: &WriteTransaction, version: u64) -> Result<()> {
     }
     let tenants = tx.open_table(TENANTS).map_err(storage)?;
     let databases = tx.open_table(DATABASES).map_err(storage)?;
-    let mut count = 0;
     for entry in tenants.iter().map_err(storage)? {
         let (id, marker) = entry.map_err(storage)?;
         let id = id.value();
@@ -1404,10 +1330,25 @@ fn validate_tenant_format(tx: &WriteTransaction, version: u64) -> Result<()> {
         {
             return Err(storage("invalid tenant namespace metadata"));
         }
-        count += 1;
     }
-    if count == 0 && version < 9 {
-        return Err(storage("missing tenant namespace marker"));
+    for entry in databases.iter().map_err(storage)? {
+        let (key, _) = entry.map_err(storage)?;
+        let key = key.value();
+        let Some(rest) = key.strip_prefix('\x01') else {
+            continue;
+        };
+        if rest.len() < 17 || rest.as_bytes()[16] != b'/' {
+            continue;
+        }
+        let Ok(id) = u64::from_str_radix(&rest[..16], 16) else {
+            continue;
+        };
+        if id != 0
+            && id != crate::snapshots::INTERNAL_TENANT
+            && tenants.get(id).map_err(storage)?.map(|value| value.value()) != Some(1)
+        {
+            return Err(storage("invalid tenant namespace metadata"));
+        }
     }
     Ok(())
 }
@@ -1470,7 +1411,6 @@ fn execute_persistent_write(
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     account_restore: Option<&crate::snapshots::AccountRestore<'_>>,
     staged_restore: Option<
         &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
@@ -1510,7 +1450,6 @@ fn execute_persistent_write(
             },
             sequences,
             creator,
-            initialize_format,
             cancel,
             staged_restore,
         );
@@ -1522,7 +1461,6 @@ fn execute_persistent_write(
         cancel,
         sequences,
         creator,
-        initialize_format,
     )
     .map(|reply| (reply, Vec::new()))
 }
@@ -1742,13 +1680,6 @@ fn stage_hidden_append(tx: &WriteTransaction, cancel: &AtomicBool) -> Result<Opt
     };
     let scope @ (tenant, table, index) = candidate.identity;
     let view = View::Write(tx, tenant, None);
-    // A write set that fits the normal merge budget must not force a
-    // directory format upgrade solely to take the block fast path.
-    if !candidate.reaches_merge_limit
-        && view.format_version()? != crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
-    {
-        return Ok(None);
-    }
     if tx.column_read_snapshot().column_object_root().is_err()
         || !tx
             .column_read_snapshot()
@@ -3784,7 +3715,6 @@ impl Session {
                             &self.cancel,
                             &self.engine.sequences,
                             &creator,
-                            initialize_format,
                             None,
                             None,
                         )?;
@@ -4109,7 +4039,6 @@ impl Session {
                                 &self.cancel,
                                 &self.engine.sequences,
                                 &creator,
-                                initialize_format,
                                 account_restore.as_ref(),
                                 Some(&mut staged_restore),
                             )?

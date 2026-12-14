@@ -1553,7 +1553,7 @@ fn fulltext_format_gate_rejects_missing_posting_table() {
     drop(s);
     drop(fixture.engine.take());
     {
-        assert_eq!(crate::common::physical::format_version(&fixture.path), 80);
+        assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
         crate::common::physical::delete_table(
             &crate::common::physical::open(&fixture.path),
             "fulltext_postings_v1",

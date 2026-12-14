@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use crate::publication_storage::{
     Budget, MAX_RECORD, PUBLICATIONS, Publication, PublicationAccounts, SUBSCRIPTIONS,
-    Subscription, VERSION, authorized, publication_key, published_table, status, subscription_key,
+    Subscription, authorized, publication_key, published_table, status, subscription_key,
     valid_record,
 };
 use crate::publication_storage::{read_publication, scan_publications, scan_subscriptions};
@@ -37,14 +37,7 @@ fn encode<T: Serialize>(record: &T) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn version(view: &View<'_>) -> Result<u64> {
-    view.format_version()
-}
-
 pub(crate) fn publication(view: &View<'_>, tenant: u64, name: &str) -> Result<Option<Publication>> {
-    if version(view)? < VERSION {
-        return Ok(None);
-    }
     match view {
         View::Read(tx, _, _) => {
             read_publication(&tx.open_table(PUBLICATIONS).map_err(storage)?, tenant, name)
@@ -64,9 +57,6 @@ pub(crate) fn subscription(
 }
 
 fn publications(view: &View<'_>, tenant: Option<u64>) -> Result<Vec<Publication>> {
-    if version(view)? < VERSION {
-        return Ok(Vec::new());
-    }
     match view {
         View::Read(tx, _, _) => {
             scan_publications(&tx.open_table(PUBLICATIONS).map_err(storage)?, tenant)
@@ -78,9 +68,6 @@ fn publications(view: &View<'_>, tenant: Option<u64>) -> Result<Vec<Publication>
 }
 
 fn subscriptions(view: &View<'_>, tenant: Option<u64>) -> Result<Vec<Subscription>> {
-    if version(view)? < VERSION {
-        return Ok(Vec::new());
-    }
     match view {
         View::Read(tx, _, _) => {
             scan_subscriptions(&tx.open_table(SUBSCRIPTIONS).map_err(storage)?, tenant)
@@ -92,9 +79,6 @@ fn subscriptions(view: &View<'_>, tenant: Option<u64>) -> Result<Vec<Subscriptio
 }
 
 fn account_list(view: &View<'_>) -> Result<Vec<(u64, String)>> {
-    if version(view)? < 8 {
-        return Ok(vec![(0, "sys".into())]);
-    }
     macro_rules! collect {
         ($tx:expr) => {{
             let mut accounts = vec![(0, "sys".to_owned())];
@@ -199,14 +183,6 @@ pub(crate) fn reject_write(view: &View<'_>, tenant: u64, database: &str) -> Resu
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(PUBLICATIONS).map_err(storage)?;
     tx.open_table(SUBSCRIPTIONS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let current = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
-    format
-        .insert("version", current.max(VERSION))
-        .map_err(storage)?;
     Ok(())
 }
 
@@ -243,16 +219,6 @@ pub(crate) fn save_subscription(tx: &WriteTransaction, record: &Subscription) ->
 }
 
 pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
-    if tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value())
-        < VERSION
-    {
-        return Ok(());
-    }
     let publication_keys = {
         let table = tx.open_table(PUBLICATIONS).map_err(storage)?;
         let mut keys = Vec::new();
@@ -572,16 +538,14 @@ pub(crate) fn subscription_rows(
     Ok(rows)
 }
 
-pub(crate) fn validate(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate(tx: &WriteTransaction) -> Result<()> {
     let tables = tx
         .list_tables()
         .map_err(storage)?
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     let present = tables.contains(PUBLICATIONS.name()) && tables.contains(SUBSCRIPTIONS.name());
-    if present != (version >= VERSION)
-        || tables.contains(PUBLICATIONS.name()) != tables.contains(SUBSCRIPTIONS.name())
-    {
+    if !present || tables.contains(PUBLICATIONS.name()) != tables.contains(SUBSCRIPTIONS.name()) {
         return Err(storage("invalid publication metadata version"));
     }
     if !present {

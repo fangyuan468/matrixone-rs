@@ -439,6 +439,7 @@ impl WriteTransaction {
     }
 
     /// Enumerate a prefix in the native transaction, including staged writes.
+    #[cfg(test)]
     pub(crate) fn column_keys(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
         let first = physical_key(prefix)?;
         let mut keys = Vec::new();

@@ -145,18 +145,18 @@ fn varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional() {
     drop(s);
     assert_eq!(
         version(&mut f),
-        67,
+        90,
         "failed/no-op DDL must not raise format"
     );
     let mut s = f.session();
     sql(&mut s, "CREATE TABLE v64(v VECF64(2))");
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
     let mut s = f.session();
     sql(&mut s, "CREATE TABLE strings(s VARCHAR(3))");
     sql(&mut s, "INSERT INTO strings VALUES('中🙂文'),(NULL)");
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
     assert!(
         !f.path.join("sequences.rocks").exists(),
         "VARCHAR-only store must remain single-file"
@@ -176,7 +176,7 @@ fn varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional() {
     drop(s);
     assert_eq!(
         version(&mut f),
-        67,
+        90,
         "vector/auto DDL and drops must not downgrade the creation-metadata format"
     );
     let mut s = f.session();

@@ -75,29 +75,27 @@ pub(super) fn show(session: &Session, pattern: Option<&str>) -> Result<Reply> {
                 ),
             );
         }
-        if view.format_version()? >= 8 {
-            let mut scanned = 0usize;
-            for item in snapshot
-                .open_table(ACCOUNTS)
-                .map_err(storage)?
-                .iter()
-                .map_err(storage)?
+        let mut scanned = 0usize;
+        for item in snapshot
+            .open_table(ACCOUNTS)
+            .map_err(storage)?
+            .iter()
+            .map_err(storage)?
+        {
+            check_cancel(cancel)?;
+            let (key, record) = item.map_err(storage)?;
+            scanned = scanned.saturating_add(key.value().len() + record.value().len());
+            if scanned > MAX_SCAN || selected.len() >= 100_000 {
+                return Err(Error::resource("account directory scan exceeds budget"));
+            }
+            let account = decode_account(record.value())?;
+            if (sys || account.tenant == session.tenant)
+                && matches(key.value())?
+                && selected
+                    .insert(account.tenant, (key.value().to_owned(), account))
+                    .is_some()
             {
-                check_cancel(cancel)?;
-                let (key, record) = item.map_err(storage)?;
-                scanned = scanned.saturating_add(key.value().len() + record.value().len());
-                if scanned > MAX_SCAN || selected.len() >= 100_000 {
-                    return Err(Error::resource("account directory scan exceeds budget"));
-                }
-                let account = decode_account(record.value())?;
-                if (sys || account.tenant == session.tenant)
-                    && matches(key.value())?
-                    && selected
-                        .insert(account.tenant, (key.value().to_owned(), account))
-                        .is_some()
-                {
-                    return Err(storage("duplicate account identity"));
-                }
+                return Err(storage("duplicate account identity"));
             }
         }
         if !sys && selected.is_empty() {
@@ -343,16 +341,6 @@ impl Engine {
             return Err(storage("engine stopped; reopen after storage failure"));
         }
         let tx = self.db.begin_read().map_err(storage)?;
-        let format = tx.open_table(FORMAT).map_err(storage)?;
-        if format
-            .get("version")
-            .map_err(storage)?
-            .map(|v| v.value())
-            .unwrap_or(1)
-            < 8
-        {
-            return Ok(None);
-        }
         let accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
         let Some(value) = accounts.get(name).map_err(storage)? else {
             return Ok(None);
@@ -440,7 +428,7 @@ impl Engine {
                     ));
                 }
                 let actor = super::password_policy::actor_name(&tx, 0, None)?;
-                let (found, _) = super::roles::stage_password_change(
+                let found = super::roles::stage_password_change(
                     &tx,
                     account.tenant,
                     user,
@@ -554,15 +542,6 @@ fn stage_drop_account(
         .map_err(storage)?
         .remove(account.tenant)
         .map_err(storage)?;
-    // v9 permits zero tenant/account records; v7/v8 readers reject it.
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    format.insert("version", version.max(9)).map_err(storage)?;
-    drop(format);
     check_cancel(cancel)?;
 
     Ok(())
@@ -617,17 +596,10 @@ fn stage_account(
 ) -> Result<u64> {
     let id = next_account_id(tx, 0)?;
     {
-        super::initialize_format(tx, crate::storage::FormatFeature::TableMetadata)?;
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
         let mut tenants = tx.open_table(TENANTS).map_err(storage)?;
         tenants.insert(id, 1).map_err(storage)?;
         format.insert("last_account_id", id).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map(|value| value.value())
-            .unwrap_or(1);
-        format.insert("version", version.max(76)).map_err(storage)?;
     }
     crate::object_ids::create_database(tx, &tenant_key(id, "default"))?;
     #[cfg(test)]
@@ -837,7 +809,7 @@ pub(super) fn decode_account(bytes: &[u8]) -> Result<Account> {
     Ok(account)
 }
 
-pub(super) fn validate_directory(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
     let tables: Vec<_> = tx
         .list_tables()
         .map_err(storage)?
@@ -893,9 +865,7 @@ pub(super) fn validate_directory(tx: &WriteTransaction, version: u64) -> Result<
             return Err(storage("invalid internal account admin"));
         }
     }
-    if (ids.is_empty().map_err(storage)? && version < 9)
-        || admins.len().map_err(storage)? != ids.len().map_err(storage)?
-    {
+    if admins.len().map_err(storage)? != ids.len().map_err(storage)? {
         return Err(storage("invalid internal account admin count"));
     }
     drop(ids);

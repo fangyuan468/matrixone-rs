@@ -614,7 +614,7 @@ pub(super) fn stage_direct_copy(
     if !source_columns.is_empty()
         && session.column_copy.borrow().is_none()
         && tx.column_read_snapshot().column_object_root().is_ok()
-        && view.format_version()? == crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
+        && view.format_version()? == crate::storage::STORAGE_FORMAT_VERSION
         && view.private_new_column_table(&name, tenant, &target)?
         && tx.history_policies().map_err(storage)?.is_empty()
     {

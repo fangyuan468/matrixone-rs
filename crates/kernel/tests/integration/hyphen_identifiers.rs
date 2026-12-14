@@ -62,7 +62,7 @@ fn persistent_names_upgrade_and_reopen() {
         }
         assert_eq!(sql(&mut session, query).rows, vec![vec![Cell::Int(1)]]);
         drop(session);
-        assert_eq!(version(&mut fixture), 67);
+        assert_eq!(version(&mut fixture), 90);
         fixture.engine = Some(Engine::open(&fixture.path).unwrap());
         assert_eq!(
             sql(&mut fixture.session(), query).rows,
@@ -93,7 +93,7 @@ fn rejected_and_noop_ddl_does_not_upgrade() {
         );
     }
     drop(session);
-    assert_eq!(version(&mut fixture), 67);
+    assert_eq!(version(&mut fixture), 90);
 }
 
 #[test]

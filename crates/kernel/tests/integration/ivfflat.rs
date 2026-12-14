@@ -794,14 +794,7 @@ fn f64_inner_product_and_cosine_indexes_use_their_declared_metrics() {
 
 #[test]
 fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
-    for corruption in [
-        "missing",
-        "downgraded",
-        "centroids",
-        "entry",
-        "locator",
-        "mixed",
-    ] {
+    for corruption in ["missing", "downgraded", "centroids", "entry", "locator"] {
         let mut fixture = Fixture::new();
         let mut session = fixture.session();
         sql(
@@ -820,7 +813,12 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
             Ok(_) => panic!("corrupt IVFFLAT storage opened: {corruption}"),
             Err(error) => error,
         };
-        assert_eq!(error.code, 1105, "{corruption}: {error:?}");
+        let expected = if corruption == "downgraded" {
+            1235
+        } else {
+            1105
+        };
+        assert_eq!(error.code, expected, "{corruption}: {error:?}");
     }
 
     let mut fixture = Fixture::new();
@@ -841,7 +839,7 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
             .get(crate::common::physical::key("format", b"version"))
             .unwrap()
             .unwrap(),
-        1u64.to_le_bytes()
+        90u64.to_le_bytes()
     );
 }
 
@@ -908,10 +906,6 @@ fn corrupt_rocks_index(path: &std::path::Path, corruption: &str) {
                 .unwrap();
             }
             db.delete(b"\0ivfflat_entries_v2").unwrap();
-        }
-        "mixed" => {
-            let marker = db.get(b"\0ivfflat_entries_v2").unwrap().unwrap();
-            db.put(b"\0ivfflat_entries_v1", marker).unwrap();
         }
         "downgraded" => db
             .put(

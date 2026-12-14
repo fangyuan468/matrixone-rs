@@ -30,8 +30,6 @@ const RESTORED_TABLES: TableDefinition<&str, u64> =
 const RESTORED_DATABASES: TableDefinition<&str, &[u8]> =
     TableDefinition::new("snapshot_restored_databases_v2");
 const LAST_ID: &str = "last_snapshot_id";
-pub(crate) const BRANCH_FORMAT_VERSION: u64 = 81;
-pub(crate) const SNAPSHOT_BRANCH_FORMAT_VERSION: u64 = 83;
 pub(crate) const INTERNAL_TENANT: u64 = u64::MAX;
 
 // Creation semantics follow MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
@@ -46,42 +44,13 @@ pub(crate) fn initialize_branches(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-// Before v83 every edge was created from the current table in the same
-// single-writer transaction as its child. Persist that legacy ordering once,
-// so an absent order in a v83 record is never mistaken for a legacy edge.
-fn upgrade_branch_orders(tx: &WriteTransaction, version: u64) -> Result<()> {
-    if version >= SNAPSHOT_BRANCH_FORMAT_VERSION {
-        return Ok(());
-    }
-    let branches = tx.open_table(BRANCHES).map_err(storage)?;
-    let mut legacy = Vec::new();
-    for entry in branches.iter().map_err(storage)? {
-        let (key, value) = entry.map_err(storage)?;
-        let mut branch: Branch = serde_json::from_slice(value.value()).map_err(storage)?;
-        if branch.clone_order.is_some() || branch.child != key.value() {
-            return Err(storage("invalid legacy data branch metadata"));
-        }
-        branch.clone_order = Some(branch.child);
-        legacy.push((branch.child, serde_json::to_vec(&branch).map_err(storage)?));
-    }
-    std::mem::drop(branches);
-    let mut branches = tx.open_table(BRANCHES).map_err(storage)?;
-    for (child, bytes) in legacy {
-        branches.insert(child, bytes.as_slice()).map_err(storage)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_branches(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_branches(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|table| table.name() == BRANCHES.name());
-    if present != (version >= BRANCH_FORMAT_VERSION) {
-        return Err(storage("missing or unexpected data branch metadata"));
-    }
     if !present {
-        return Ok(());
+        return Err(storage("missing or unexpected data branch metadata"));
     }
     let branches = tx.open_table(BRANCHES).map_err(storage)?;
     let databases = tx.open_table(DATABASES).map_err(storage)?;
@@ -96,12 +65,9 @@ pub(crate) fn validate_branches(tx: &WriteTransaction, version: u64) -> Result<(
             || branch.parent >= branch.child
             || branch.child != key.value()
             || branch.protection_id <= branch.child
-            || (version >= SNAPSHOT_BRANCH_FORMAT_VERSION && branch.clone_order.is_none())
-            || branch.clone_order.is_some_and(|order| {
-                version < SNAPSHOT_BRANCH_FORMAT_VERSION
-                    || order <= branch.parent
-                    || order > branch.child
-            })
+            || branch
+                .clone_order
+                .is_none_or(|order| order <= branch.parent || order > branch.child)
             || !protection_ids.insert(branch.protection_id)
             || crate::timestamp::primary(&branch.created_time).is_err()
             || databases
@@ -180,12 +146,6 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     let snapshots = tx.open_table(SNAPSHOTS).map_err(storage)?;
     let databases = tx.open_table(DATABASES).map_err(storage)?;
     let catalog = tx.open_table(CATALOG).map_err(storage)?;
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
     let relation_high_water = tx
         .open_table(FORMAT)
         .map_err(storage)?
@@ -199,9 +159,6 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     for entry in snapshots.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
         if value.value().starts_with(b"MSH2") {
-            if !crate::storage::column_catalog::supports_named_snapshots(version) {
-                return Err(storage("snapshot V2 requires storage format 88"));
-            }
             let view = View::Write(tx, 0, None);
             let catalog =
                 v2::load(&view, key.value())?.ok_or_else(|| storage("missing V2 snapshot"))?;
@@ -214,11 +171,6 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
         }
         let record = decode(value.value())?;
         let mut source_ids_seen = HashSet::new();
-        let modern = record.created_time.is_some()
-            || !record.account_name.is_empty()
-            || record.database.is_some()
-            || record.table.is_some()
-            || record.scope == Scope::Table;
         let valid_scope = match &record.scope {
             Scope::Account => {
                 record.database.is_none()
@@ -245,22 +197,14 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
             || record.id == 0
             || (record.scope == Scope::Cluster && record.owner != 0)
             || !ids.insert(record.id)
-            || (modern && version < 78)
-            || ((record.owner != 0
-                || (record.scope != Scope::Cluster
-                    && !record.account_name.is_empty()
-                    && record.account_name != "sys"))
-                && version < 79)
             || record
                 .created_time
                 .as_ref()
                 .is_some_and(|time| crate::timestamp::primary(time).is_err())
             || !valid_scope
-            || record.snapshot_order.is_some_and(|order| {
-                version < SNAPSHOT_BRANCH_FORMAT_VERSION
-                    || order <= 100
-                    || order > relation_high_water
-            })
+            || record
+                .snapshot_order
+                .is_some_and(|order| order <= 100 || order > relation_high_water)
             || record
                 .databases
                 .iter()
@@ -329,10 +273,8 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     if current < high_water {
         return Err(storage("snapshot ID high-water mark is too small"));
     }
-    if crate::storage::column_catalog::supports_named_snapshots(version) {
-        v2::validate_member_keys(tx, &v2_catalogs)?;
-        v2::validate_roots(tx, &v2_catalogs)?;
-    }
+    v2::validate_member_keys(tx, &v2_catalogs)?;
+    v2::validate_roots(tx, &v2_catalogs)?;
     Ok(())
 }
 
@@ -704,7 +646,6 @@ fn clone_table(
     sequences: &Sequences,
     cancel: &AtomicBool,
     owner: Option<u64>,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
 ) -> Result<()> {
     clone_table_with_starts(
         source_view,
@@ -715,7 +656,6 @@ fn clone_table(
         sequences,
         cancel,
         owner,
-        initialize_format,
         None,
     )
 }
@@ -730,7 +670,6 @@ fn clone_table_with_starts(
     sequences: &Sequences,
     cancel: &AtomicBool,
     owner: Option<u64>,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     frozen_starts: Option<&BTreeMap<usize, u64>>,
 ) -> Result<()> {
     check_cancel(cancel)?;
@@ -800,7 +739,7 @@ fn clone_table_with_starts(
         cancel,
     )?;
     if owner.is_some() {
-        crate::ownership::record(tx, target_view.tenant(), target, owner, initialize_format)?;
+        crate::ownership::record(tx, target_view.tenant(), target, owner)?;
     }
     Ok(())
 }
@@ -814,7 +753,6 @@ fn create_branch(
     source: crate::sql::BranchRelation,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
     let database = context.database;
@@ -870,20 +808,6 @@ fn create_branch(
         ));
     }
     let created_time = creation_time(context)?;
-    initialize_format(tx, crate::storage::FormatFeature::BranchMetadata)?;
-    {
-        let format = tx.open_table(FORMAT).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        std::mem::drop(format);
-        upgrade_branch_orders(tx, version)?;
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        format
-            .insert("version", version.max(SNAPSHOT_BRANCH_FORMAT_VERSION))
-            .map_err(storage)?;
-    }
     let clone_order = match snapshot_order {
         Some(order) => order,
         None => crate::object_ids::reserve_snapshot_order(tx)?,
@@ -897,7 +821,6 @@ fn create_branch(
         sequences,
         cancel,
         creator.role,
-        initialize_format,
     )?;
     #[cfg(test)]
     crate::ownership::checkpoint("branch_after_target")?;
@@ -918,7 +841,6 @@ fn create_branch(
         sequences,
         cancel,
         None,
-        |_, _| Ok(()),
     )?;
     #[cfg(test)]
     crate::ownership::checkpoint("branch_after_protection")?;
@@ -1103,9 +1025,6 @@ fn compare_branches(
     }
 
     let parent_edge = |child: u64| -> Result<Option<Branch>> {
-        if view.format_version()? < BRANCH_FORMAT_VERSION {
-            return Ok(None);
-        }
         macro_rules! lookup {
             ($tx:expr) => {{
                 let table = $tx.open_table(BRANCHES).map_err(storage)?;
@@ -1511,7 +1430,6 @@ fn create(
     if_not_exists: bool,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
     if scope == Scope::Cluster && context.tenant != 0 {
@@ -1634,24 +1552,10 @@ fn create(
             if_not_exists,
             sequences,
             creator,
-            initialize_format,
             cancel,
         );
     }
 
-    initialize_format(tx, crate::storage::FormatFeature::SnapshotMetadata)?;
-    let format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
-    std::mem::drop(format);
-    upgrade_branch_orders(tx, version)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    format
-        .insert("version", version.max(SNAPSHOT_BRANCH_FORMAT_VERSION))
-        .map_err(storage)?;
-    std::mem::drop(format);
     let snapshot_order = crate::object_ids::reserve_snapshot_order(tx)?;
     let id = next_id(tx)?;
     let mut records = Vec::new();
@@ -1682,7 +1586,6 @@ fn create(
                 sequences,
                 cancel,
                 None,
-                |_, _| Ok(()),
             )?;
         }
         records.push(Database {
@@ -1773,7 +1676,6 @@ fn restore_database_copy(
     saved: &str,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<bool> {
     let target = View::Write(tx, context.tenant, None);
@@ -1786,7 +1688,6 @@ fn restore_database_copy(
                 cancel,
                 sequences,
                 creator,
-                initialize_format,
             )?;
             true
         }
@@ -1807,7 +1708,6 @@ fn restore_database_copy(
         cancel,
         sequences,
         creator,
-        initialize_format,
     )?;
     let saved_view = View::Write(tx, INTERNAL_TENANT, None);
     for table in saved_view.tables(saved)? {
@@ -1820,7 +1720,6 @@ fn restore_database_copy(
             sequences,
             cancel,
             creator.role,
-            initialize_format,
         )?;
     }
     Ok(existed)
@@ -1854,7 +1753,6 @@ fn restore_database(
     snapshot: String,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
     let current_account = (catalog.account_name)(source_view, context.tenant)?;
@@ -1908,16 +1806,7 @@ fn restore_database(
         .ok_or_else(|| Error::new(1049, "42000", format!("unknown database {database}")))?
         .internal
         .clone();
-    restore_database_copy(
-        tx,
-        context,
-        &database,
-        &saved,
-        sequences,
-        creator,
-        initialize_format,
-        cancel,
-    )?;
+    restore_database_copy(tx, context, &database, &saved, sequences, creator, cancel)?;
     Ok(Reply::default())
 }
 
@@ -1933,7 +1822,6 @@ fn restore_table(
     snapshot: String,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
     staged_restore: Option<
         &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
@@ -1975,7 +1863,6 @@ fn restore_table(
             saved,
             sequences,
             creator,
-            initialize_format,
             cancel,
             staged_restore,
         );
@@ -2047,7 +1934,6 @@ fn restore_table(
                 cancel,
                 sequences,
                 creator,
-                initialize_format,
             )?;
         }
         Err(error) => return Err(error),
@@ -2068,7 +1954,6 @@ fn restore_table(
                 cancel,
                 sequences,
                 creator,
-                initialize_format,
             )?;
         }
         Err(error) if error.code == 1146 => {}
@@ -2083,7 +1968,6 @@ fn restore_table(
         sequences,
         cancel,
         creator.role,
-        initialize_format,
     )?;
     Ok(Reply::default())
 }
@@ -2096,7 +1980,6 @@ fn stage_column_table_restore(
     member: &v2::SnapshotRelation,
     sequences: &Sequences,
     owner: Option<u64>,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
     budget: &mut RestoreBudget,
 ) -> Result<crate::storage::column_layout::bulk_load::StagedRestoreBlocks> {
@@ -2130,7 +2013,6 @@ fn stage_column_table_restore(
         schema.indexes.clone(),
     )
     .map_err(storage)?;
-    initialize_format(tx, crate::storage::FormatFeature::BranchMetadata)?;
     crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
     crate::object_ids::reserve_column_ids_in(tx, crate::object_ids::ColumnIdKind::Row, 1)?;
     crate::storage::column_catalog::create(tx, target.tenant(), id, &column_schema)
@@ -2142,7 +2024,7 @@ fn stage_column_table_restore(
         .map_err(storage)?
         .insert(table_key.as_str(), data.as_slice())
         .map_err(storage)?;
-    crate::ownership::record(tx, target.tenant(), qualified, owner, initialize_format)?;
+    crate::ownership::record(tx, target.tenant(), qualified, owner)?;
     tx.record_new_column_table(target.tenant(), id);
     let limits = BulkLoadLimits::active();
     let mut loader = BulkLoader::begin_restore(
@@ -2302,7 +2184,6 @@ fn restore_v2_row_table(
     saved: v2::Catalog,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
     staged_restore: Option<
         &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
@@ -2487,7 +2368,6 @@ fn restore_v2_row_table(
             cancel,
             sequences,
             creator,
-            initialize_format,
         )?;
         let current_id = crate::object_ids::database_id(tx, &target.key(database))?;
         let mut marker = [0u8; 16];
@@ -2512,7 +2392,6 @@ fn restore_v2_row_table(
             cancel,
             sequences,
             creator,
-            initialize_format,
         )?;
     }
     if tx.column_candidate() {
@@ -2523,7 +2402,6 @@ fn restore_v2_row_table(
             member,
             sequences,
             creator.role,
-            initialize_format,
             cancel,
             &mut RestoreBudget::default(),
         )?;
@@ -2545,7 +2423,6 @@ fn restore_v2_row_table(
             sequences,
             cancel,
             creator.role,
-            initialize_format,
             Some(&member.auto_increment_next),
         )?;
     } else {
@@ -2575,7 +2452,6 @@ fn restore_account(
     snapshot: String,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     let _column_access = source_view.column_access();
@@ -2669,7 +2545,6 @@ fn restore_account(
             cancel,
             sequences,
             &target_creator,
-            initialize_format,
         )?;
     }
     for database in &record.databases {
@@ -2683,7 +2558,6 @@ fn restore_account(
             &database.internal,
             sequences,
             &target_creator,
-            initialize_format,
             cancel,
         )?;
     }
@@ -2714,7 +2588,6 @@ fn restore_cluster(
     snapshot: String,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     let _column_access = source_view.column_access();
@@ -2772,7 +2645,6 @@ fn restore_cluster(
             cancel,
             sequences,
             creator,
-            initialize_format,
         )?;
     }
     for database in &record.databases {
@@ -2789,7 +2661,6 @@ fn restore_cluster(
             &database.internal,
             sequences,
             creator,
-            initialize_format,
             cancel,
         )?;
     }
@@ -2840,7 +2711,6 @@ pub(crate) fn execute(
     catalog: &CatalogAccess,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
     staged_restore: Option<
         &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
@@ -2869,7 +2739,6 @@ pub(crate) fn execute(
             catalog,
             sequences,
             creator,
-            initialize_format,
             cancel,
             staged_restore,
         );
@@ -2888,7 +2757,6 @@ pub(crate) fn execute(
             source,
             sequences,
             creator,
-            initialize_format,
             cancel,
         )?,
         Command::CreateSnapshot {
@@ -2913,7 +2781,6 @@ pub(crate) fn execute(
                         if_not_exists,
                         sequences,
                         creator,
-                        initialize_format,
                         cancel,
                     )?;
                     return Ok((reply, Vec::new()));
@@ -2931,7 +2798,6 @@ pub(crate) fn execute(
                 if_not_exists,
                 sequences,
                 creator,
-                initialize_format,
                 cancel,
             )?
         }
@@ -2953,7 +2819,6 @@ pub(crate) fn execute(
                 snapshot,
                 sequences,
                 creator,
-                initialize_format,
                 cancel,
             );
         }
@@ -2971,7 +2836,6 @@ pub(crate) fn execute(
             snapshot,
             sequences,
             creator,
-            initialize_format,
             cancel,
         )?,
         Command::RestoreTable {
@@ -2990,7 +2854,6 @@ pub(crate) fn execute(
             snapshot,
             sequences,
             creator,
-            initialize_format,
             cancel,
             staged_restore,
         )?,
@@ -3002,7 +2865,6 @@ pub(crate) fn execute(
                 snapshot,
                 sequences,
                 creator,
-                initialize_format,
                 cancel,
             );
         }

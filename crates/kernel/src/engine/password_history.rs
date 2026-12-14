@@ -136,48 +136,33 @@ pub(super) fn change(
     Ok(())
 }
 
-pub(super) fn remove_user(
-    tx: &WriteTransaction,
-    version: u64,
-    tenant: u64,
-    user: &str,
-) -> Result<()> {
-    if version >= 39 {
-        tx.open_table(HISTORY)
-            .map_err(storage)?
-            .remove(key(tenant, user, false).as_str())
-            .map_err(storage)?;
-    }
+pub(super) fn remove_user(tx: &WriteTransaction, tenant: u64, user: &str) -> Result<()> {
+    tx.open_table(HISTORY)
+        .map_err(storage)?
+        .remove(key(tenant, user, false).as_str())
+        .map_err(storage)?;
     Ok(())
 }
 
 pub(super) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
+    let start = format!("u{tenant:016x}/");
+    let end = format!("u{tenant:016x}0");
+    tx.open_table(HISTORY)
         .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    if version >= 39 {
-        let start = format!("u{tenant:016x}/");
-        let end = format!("u{tenant:016x}0");
-        tx.open_table(HISTORY)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| {
-                cancel.load(Ordering::Acquire)
-            })
-            .map_err(storage)?;
-        check_cancel(cancel)?;
-    }
+        .retain_in(start.as_str()..end.as_str(), |_, _| {
+            cancel.load(Ordering::Acquire)
+        })
+        .map_err(storage)?;
+    check_cancel(cancel)?;
     Ok(())
 }
 
-pub(super) fn validate(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|t| t.name() == HISTORY.name());
-    if present != (version >= 39) {
+    if !present {
         return Err(storage("missing or unexpected password history metadata"));
     }
     if !present {

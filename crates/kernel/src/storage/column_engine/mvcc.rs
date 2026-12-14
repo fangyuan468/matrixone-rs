@@ -1118,6 +1118,14 @@ mod tests {
         };
         {
             let db = Database::builder().create(&dir).unwrap();
+            {
+                let tx = db.begin_write().unwrap();
+                tx.open_table(crate::storage::FORMAT)
+                    .unwrap()
+                    .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+                    .unwrap();
+                tx.commit().unwrap();
+            }
             let publisher = Publisher::open(&db).unwrap();
             let before = publisher.read_view().unwrap();
             let tx = db.begin_write().unwrap();

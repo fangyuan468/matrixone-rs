@@ -19,21 +19,10 @@ const HEADER: usize = 10;
 const SNAPSHOT_HEADER: usize = 14;
 const SNAPSHOT_RECORD_LIMIT: usize = 16 * 1024 * 1024;
 const GC_DELETES: usize = 8192;
-/// Version 83 is the highest version understood by the baseline SQL reader.
-/// SQL startup must stay closed to 84 until every route understands this layout.
-pub(crate) const AUTHORITATIVE_FORMAT_VERSION: u64 = 84;
-pub(crate) const HOT_V2_FORMAT_VERSION: u64 = 85;
-pub(crate) const BLOCK_INDEX_FORMAT_VERSION: u64 = 86;
-pub(crate) const COMPRESSED_MCOL_FORMAT_VERSION: u64 = 87;
-pub(crate) const NAMED_SNAPSHOT_FORMAT_VERSION: u64 = 88;
-pub(crate) const HIDDEN_KEY_FORMAT_VERSION: u64 = 89;
-
-pub(crate) fn supports_named_snapshots(version: u64) -> bool {
-    matches!(
-        version,
-        NAMED_SNAPSHOT_FORMAT_VERSION | HIDDEN_KEY_FORMAT_VERSION
-    )
+fn current_format(version: u64) -> bool {
+    version == crate::storage::STORAGE_FORMAT_VERSION
 }
+
 pub(crate) const ENABLE_MCOL_LZ4_WRITE: bool = true;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -533,17 +522,7 @@ pub(crate) fn table_layout<'a>(
         Some([1]) => {
             let format = snapshot.open_table(crate::storage::FORMAT)?;
             let version = format.get("version")?.map(|v| v.value());
-            if !matches!(
-                version,
-                Some(
-                    AUTHORITATIVE_FORMAT_VERSION
-                        | HOT_V2_FORMAT_VERSION
-                        | BLOCK_INDEX_FORMAT_VERSION
-                        | COMPRESSED_MCOL_FORMAT_VERSION
-                        | NAMED_SNAPSHOT_FORMAT_VERSION
-                        | HIDDEN_KEY_FORMAT_VERSION
-                )
-            ) {
+            if !version.is_some_and(current_format) {
                 return Err(invalid("column layout requires supported database format"));
             }
             Ok(TableLayout::Column(catalog_snapshot(
@@ -585,26 +564,11 @@ pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64)
     if schema.version != head.schema_version || head.generation != 0 || head.block_count != 0 {
         return Err(invalid("new table must start with an empty column catalog"));
     }
-    let mut format = tx.open_table(crate::storage::FORMAT)?;
-    let version = format.get("version")?.map_or(1, |v| v.value());
-    if !(1..=HIDDEN_KEY_FORMAT_VERSION).contains(&version) {
+    let format = tx.open_table(crate::storage::FORMAT)?;
+    let version = format.get("version")?.map(|v| v.value());
+    if !version.is_some_and(current_format) {
         return Err(invalid("unsupported database format"));
     }
-    format.insert(
-        "version",
-        if matches!(
-            version,
-            AUTHORITATIVE_FORMAT_VERSION
-                | BLOCK_INDEX_FORMAT_VERSION
-                | COMPRESSED_MCOL_FORMAT_VERSION
-                | NAMED_SNAPSHOT_FORMAT_VERSION
-                | HIDDEN_KEY_FORMAT_VERSION
-        ) {
-            version
-        } else {
-            HOT_V2_FORMAT_VERSION
-        },
-    )?;
     tx.column_put(marker, [1])
 }
 fn schema_key(tenant: u64, table: u64, version: u64) -> Vec<u8> {
@@ -1014,19 +978,10 @@ impl CatalogSnapshot<'_> {
                 return Err(invalid("unexpected block-indexed block"));
             }
             let version = scan_format_version(self.view, io)?;
-            if block.hidden_key() && version != Some(HIDDEN_KEY_FORMAT_VERSION) {
-                return Err(invalid("hidden key block requires database format 89"));
-            }
-            if !matches!(
-                version,
-                Some(
-                    BLOCK_INDEX_FORMAT_VERSION
-                        | COMPRESSED_MCOL_FORMAT_VERSION
-                        | NAMED_SNAPSHOT_FORMAT_VERSION
-                        | HIDDEN_KEY_FORMAT_VERSION
-                )
-            ) {
-                return Err(invalid("block-indexed layout requires database format 86"));
+            if !version.is_some_and(current_format) {
+                return Err(invalid(
+                    "block-indexed layout requires the current database format",
+                ));
             }
         }
         let schema = if block.schema_version == self.schema.version {
@@ -1529,10 +1484,13 @@ pub(crate) fn publish(
     let current_version = tx
         .open_table(crate::storage::FORMAT)?
         .get("version")?
-        .map_or(1, |v| v.value());
+        .map(|v| v.value())
+        .ok_or_else(|| invalid("missing storage format version"))?;
+    if !current_format(current_version) {
+        return Err(invalid("unsupported database format"));
+    }
     let mut ids = BTreeSet::new();
     let mut block_indexed_count = 0u64;
-    let mut compressed = false;
     for block in blocks {
         if block.block_indexed {
             block_indexed_count += 1;
@@ -1564,48 +1522,19 @@ pub(crate) fn publish(
             ))?;
             let payload = payload.ok_or_else(|| invalid("missing published column location"))?;
             let object = resolve_location(marker.as_deref(), &payload, block.block_id, reference)?;
-            let bytes = match object {
-                None => check_payload(Some(payload), reference)?,
-                Some(location) => read_object_column(
-                    tx.column_read_snapshot(),
-                    &location,
-                    reference,
-                    crate::types::MAX_SCAN,
-                )?,
-            };
-            if bytes.starts_with(b"MCOL") && bytes.get(9) == Some(&2) {
-                if current_version < COMPRESSED_MCOL_FORMAT_VERSION
-                    && tx
-                        .column_get(block_key(tenant, table, head.generation, block.block_id))?
-                        .is_some()
-                {
-                    return Err(invalid("compressed MCOL requires database format 87"));
+            match object {
+                None => {
+                    check_payload(Some(payload), reference)?;
                 }
-                compressed = true;
+                Some(location) => {
+                    read_object_column(
+                        tx.column_read_snapshot(),
+                        &location,
+                        reference,
+                        crate::types::MAX_SCAN,
+                    )?;
+                }
             }
-        }
-    }
-    if block_indexed_count != 0 || compressed {
-        let hidden = blocks.iter().any(BlockMeta::hidden_key);
-        // Format 89 inherits the database-wide frozen-root invariant of 88.
-        // A legacy root may belong to a table outside this publication.
-        if hidden && current_version < NAMED_SNAPSHOT_FORMAT_VERSION {
-            upgrade_snapshot_format(tx)?;
-        }
-        let mut format = tx.open_table(crate::storage::FORMAT)?;
-        let version = format.get("version")?.map_or(1, |v| v.value());
-        if !(1..=HIDDEN_KEY_FORMAT_VERSION).contains(&version) {
-            return Err(invalid("unsupported database format"));
-        }
-        let required = if hidden {
-            HIDDEN_KEY_FORMAT_VERSION
-        } else if compressed {
-            COMPRESSED_MCOL_FORMAT_VERSION
-        } else {
-            BLOCK_INDEX_FORMAT_VERSION
-        };
-        if version < required {
-            format.insert("version", required)?;
         }
     }
     if schema.version != previous.version {
@@ -1850,47 +1779,6 @@ pub(crate) fn catalog_snapshot_for_scan<'a>(
     )
 }
 
-fn has_legacy_named_roots(tx: &WriteTransaction) -> Result<bool> {
-    for key in tx.column_keys(&[1, KeyKind::Table as u8])? {
-        if key.len() != 19 || key[18] != 2 {
-            continue;
-        }
-        let retention: Retention = decode(
-            &tx.column_get(&key)?
-                .ok_or_else(|| invalid("missing retention"))?,
-        )?;
-        if retention
-            .roots
-            .values()
-            .any(|root| root.kind == RootKind::NamedSnapshot)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-pub(crate) fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
-    let mut format = tx.open_table(crate::storage::FORMAT)?;
-    let version = format.get("version")?.map_or(1, |v| v.value());
-    if !(1..=HIDDEN_KEY_FORMAT_VERSION).contains(&version) {
-        return Err(invalid("unsupported database format"));
-    }
-    if version < NAMED_SNAPSHOT_FORMAT_VERSION {
-        if has_legacy_named_roots(tx)? {
-            return Err(invalid(
-                "legacy named root cannot be upgraded without a frozen generation",
-            ));
-        }
-        format.insert("version", NAMED_SNAPSHOT_FORMAT_VERSION)?;
-    }
-    // An empty column database can reach v88 before its first MVCC row.
-    if tx.column_candidate() && format.get("column_service")?.is_none() {
-        format.insert("column_service", 1)?;
-    }
-    Ok(())
-}
-
 fn validate_pin(
     get: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>,
     objects_view: Option<&ReadTransaction>,
@@ -2078,7 +1966,6 @@ pub(crate) fn pin_generation(
         .ok_or_else(|| invalid("missing column schema"))?;
     let mut segment_count = 0u32;
     let mut hash = Sha256::new();
-    upgrade_snapshot_format(tx)?;
     if head.block_count != 0 {
         let view = tx.column_read_snapshot();
         if view.column_get(head_key(tenant, table))?.as_deref() != Some(head_bytes.as_slice()) {
@@ -2430,12 +2317,6 @@ pub(crate) fn read_column_with_io_observed(
         None => check_inline_payload(bytes, reference),
         Some(location) => read_object_column_with_io(view, &location, reference, budget, io),
     }?;
-    if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
-        let version = scan_format_version(view, io)?.unwrap_or(1);
-        if version < COMPRESSED_MCOL_FORMAT_VERSION {
-            return Err(invalid("compressed MCOL requires database format 87"));
-        }
-    }
     Ok(payload)
 }
 
@@ -2494,13 +2375,6 @@ pub(crate) fn read_column_accounted_observed(
             (payload, overhead + directory_used)
         }
     };
-    if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
-        let format = view.open_table(crate::storage::FORMAT)?;
-        let version = format.get("version")?.map_or(1, |v| v.value());
-        if version < COMPRESSED_MCOL_FORMAT_VERSION {
-            return Err(invalid("compressed MCOL requires database format 87"));
-        }
-    }
     Ok((payload, overhead))
 }
 
@@ -2689,15 +2563,7 @@ fn inspect_sql_catalog_impl(
         match snapshot.column_get(layout_key(tenant, table))?.as_deref() {
             None => {}
             Some([1]) => {
-                if !matches!(
-                    version,
-                    AUTHORITATIVE_FORMAT_VERSION
-                        | HOT_V2_FORMAT_VERSION
-                        | BLOCK_INDEX_FORMAT_VERSION
-                        | COMPRESSED_MCOL_FORMAT_VERSION
-                        | NAMED_SNAPSHOT_FORMAT_VERSION
-                        | HIDDEN_KEY_FORMAT_VERSION
-                ) {
+                if !current_format(version) {
                     return Err(invalid("column layout requires supported database format"));
                 }
                 let table_stats = inspect_table_with_mode(
@@ -2981,7 +2847,6 @@ pub(crate) fn retain_named(
         },
     );
     retention.named.insert(snapshot_id, root);
-    upgrade_snapshot_format(tx)?;
     tx.column_put(retention_key(tenant, table), encode(&retention)?)
 }
 
@@ -3132,7 +2997,6 @@ pub(crate) fn write_frozen_row(
     if tx.column_get(&key)?.is_some_and(|old| old != encoded) {
         return Err(invalid("frozen row already differs"));
     }
-    upgrade_snapshot_format(tx)?;
     tx.column_put(key, encoded)?;
     tx.column_put(index_key, encode_snapshot_record(b"MPR1", &index)?)
 }
@@ -3184,7 +3048,6 @@ pub(crate) fn write_frozen_overlay(
     if tx.column_get(&key)?.is_some_and(|old| old != encoded) {
         return Err(invalid("frozen overlay already differs"));
     }
-    upgrade_snapshot_format(tx)?;
     tx.column_put(key, encoded)?;
     tx.column_put(index_key, encode_snapshot_record(b"MPO1", &index)?)
 }
@@ -3714,14 +3577,11 @@ pub(crate) fn put_position_before(
     tx: &WriteTransaction,
     key: Vec<u8>,
     position: Position,
-    legacy_named_root: bool,
+    _legacy_named_root: bool,
 ) -> Result<()> {
     let encoded = encode_position_before(&key, position)?;
     if tx.column_lock(&key)?.is_some_and(|old| old != encoded) {
         return Err(invalid("position before already differs"));
-    }
-    if !legacy_named_root {
-        upgrade_snapshot_format(tx)?;
     }
     tx.column_put(key, encoded)
 }
@@ -3738,12 +3598,7 @@ pub(crate) fn retain(
     if name.is_empty() {
         return Err(invalid("empty retention root name"));
     }
-    if root.kind == RootKind::NamedSnapshot
-        && tx
-            .open_table(crate::storage::FORMAT)?
-            .get("version")?
-            .is_some_and(|version| version.value() >= NAMED_SNAPSHOT_FORMAT_VERSION)
-    {
+    if root.kind == RootKind::NamedSnapshot {
         return Err(invalid("named snapshot roots require retain_named"));
     }
     let mut retention = lock_retention(tx, tenant, table)?;
@@ -4537,11 +4392,6 @@ fn mark_live_and_named(view: &ReadTransaction, budget: usize) -> Result<Reachabi
             .filter(|r| r.kind == RootKind::NamedSnapshot)
             .count()
             != retention.named.len()
-            && view
-                .open_table(crate::storage::FORMAT)?
-                .get("version")?
-                .map_or(1, |v| v.value())
-                < NAMED_SNAPSHOT_FORMAT_VERSION
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,

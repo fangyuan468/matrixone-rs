@@ -8,7 +8,6 @@ use sqlparser::{
 };
 
 const SETTINGS: TableDefinition<u64, &str> = TableDefinition::new("protected_databases_v1");
-const VERSION: u64 = 71;
 const VARIABLE: &str = "protected_databases";
 
 fn word(token: Option<&Token>, value: &str) -> bool {
@@ -26,27 +25,9 @@ fn read_table(table: &impl ReadableTable<u64, &'static str>, tenant: u64) -> Res
 pub(super) fn current(view: &View<'_>) -> Result<String> {
     match view {
         View::Read(tx, tenant, _) => {
-            let version = tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
-            if version < VERSION {
-                return Ok(String::new());
-            }
             read_table(&tx.open_table(SETTINGS).map_err(storage)?, *tenant)
         }
         View::Write(tx, tenant, _) => {
-            let version = tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
-            if version < VERSION {
-                return Ok(String::new());
-            }
             read_table(&tx.open_table(SETTINGS).map_err(storage)?, *tenant)
         }
     }
@@ -119,12 +100,12 @@ pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|table| table.name() == SETTINGS.name());
-    if present != (version >= VERSION) {
+    if !present {
         return Err(storage("invalid protected database metadata version"));
     }
     if !present {
@@ -152,11 +133,8 @@ pub(super) fn validate(tx: &WriteTransaction, version: u64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn load(tx: &WriteTransaction, version: u64) -> Result<BTreeMap<u64, String>> {
+pub(super) fn load(tx: &WriteTransaction) -> Result<BTreeMap<u64, String>> {
     let mut globals = BTreeMap::new();
-    if version < VERSION {
-        return Ok(globals);
-    }
     for item in tx
         .open_table(SETTINGS)
         .map_err(storage)?
@@ -170,18 +148,10 @@ pub(super) fn load(tx: &WriteTransaction, version: u64) -> Result<BTreeMap<u64, 
 }
 
 pub(super) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
+    tx.open_table(SETTINGS)
         .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |value| value.value());
-    if version >= VERSION {
-        tx.open_table(SETTINGS)
-            .map_err(storage)?
-            .remove(tenant)
-            .map_err(storage)?;
-    }
+        .remove(tenant)
+        .map_err(storage)?;
     Ok(())
 }
 
@@ -230,23 +200,12 @@ impl Engine {
             }
         }
         View::Write(&tx, tenant, None).check_tenant()?;
-        initialize_format(&tx, crate::storage::FormatFeature::PersistedType)?;
         crate::indexes::initialize(&tx)?;
         crate::ivfflat::initialize(&tx)?;
-        {
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            tx.open_table(SETTINGS)
-                .map_err(storage)?
-                .insert(tenant, value)
-                .map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
-            format
-                .insert("version", version.max(VERSION))
-                .map_err(storage)?;
-        }
+        tx.open_table(SETTINGS)
+            .map_err(storage)?
+            .insert(tenant, value)
+            .map_err(storage)?;
         #[cfg(test)]
         checkpoint("before_commit")?;
         tx.commit().map_err(|error| {

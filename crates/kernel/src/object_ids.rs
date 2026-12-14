@@ -196,9 +196,17 @@ pub(crate) fn initialize_schema(
     Ok(())
 }
 
-/// Backfill pre-ID catalogs without changing row keys, types or the format gate.
-pub(crate) fn migrate(tx: &WriteTransaction) -> Result<()> {
-    tx.open_table(DATABASE_IDS).map_err(storage)?;
+/// Reject a current-format catalog whose identities are missing or inconsistent.
+/// This check never assigns IDs or rewrites the high-water marks.
+pub(crate) fn validate_identities(tx: &WriteTransaction) -> Result<()> {
+    let tables = tx
+        .list_tables()
+        .map_err(storage)?
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    if !tables.contains(DATABASES.name()) || !tables.contains(CATALOG.name()) {
+        return Err(storage("missing database or relation catalog"));
+    }
     let databases = tx
         .open_table(DATABASES)
         .map_err(storage)?
@@ -212,48 +220,51 @@ pub(crate) fn migrate(tx: &WriteTransaction) -> Result<()> {
             Ok(key.value().to_owned())
         })
         .collect::<Result<Vec<_>>>()?;
+    let ids_present = tables.contains(DATABASE_IDS.name());
+    if !databases.is_empty() && !ids_present {
+        return Err(storage("missing persistent database identity"));
+    }
     let mut relations = BTreeSet::new();
     let mut indexes = BTreeSet::new();
     let mut relation_high_water = FIRST_USER_ID;
     let mut index_high_water = FIRST_USER_ID;
-    for key in &databases {
-        let id = tx
-            .open_table(DATABASE_IDS)
-            .map_err(storage)?
-            .get(key.as_str())
-            .map_err(storage)?
-            .map(|value| value.value());
-        if let Some(id) = id {
+    let mut database_ids = BTreeSet::new();
+    if ids_present {
+        let stored = tx.open_table(DATABASE_IDS).map_err(storage)?;
+        for key in &databases {
+            let id = stored
+                .get(key.as_str())
+                .map_err(storage)?
+                .map(|value| value.value())
+                .ok_or_else(|| storage("missing persistent database identity"))?;
             if id <= FIRST_USER_ID || !relations.insert(id) {
                 return Err(storage("invalid or duplicate persistent database identity"));
             }
+            database_ids.insert(key.clone());
             relation_high_water = relation_high_water.max(id);
         }
     }
     let enabled = tx.database_create_sql_enabled().map_err(storage)?;
-    if enabled
-        && !tx
-            .list_tables()
-            .map_err(storage)?
-            .any(|table| table.name() == DATABASE_CREATE_SQL.name())
-    {
+    let sql_present = tables.contains(DATABASE_CREATE_SQL.name());
+    if enabled && !sql_present {
         return Err(storage("missing database creation SQL catalog"));
     }
-    for entry in tx
-        .open_table(DATABASE_CREATE_SQL)
-        .map_err(storage)?
-        .iter()
-        .map_err(storage)?
-    {
-        let (id, source) = entry.map_err(storage)?;
-        if !enabled
-            || !relations.contains(&id.value())
-            || source.value().len() > crate::types::MAX_SQL_REQUEST
+    if sql_present {
+        for entry in tx
+            .open_table(DATABASE_CREATE_SQL)
+            .map_err(storage)?
+            .iter()
+            .map_err(storage)?
         {
-            return Err(storage("invalid database creation SQL catalog"));
+            let (id, source) = entry.map_err(storage)?;
+            if !enabled
+                || !relations.contains(&id.value())
+                || source.value().len() > crate::types::MAX_SQL_REQUEST
+            {
+                return Err(storage("invalid database creation SQL catalog"));
+            }
         }
     }
-    let mut catalog_rows = Vec::new();
     for entry in tx
         .open_table(CATALOG)
         .map_err(storage)?
@@ -262,69 +273,73 @@ pub(crate) fn migrate(tx: &WriteTransaction) -> Result<()> {
     {
         let (key, value) = entry.map_err(storage)?;
         let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
-        if let Some(id) = schema.id {
-            if id <= FIRST_USER_ID || !relations.insert(id) {
-                return Err(storage("invalid or duplicate persistent relation identity"));
-            }
-            relation_high_water = relation_high_water.max(id);
+        let (database, _) = key
+            .value()
+            .split_once('.')
+            .ok_or_else(|| storage("invalid relation catalog key"))?;
+        if !database_ids.contains(database) {
+            return Err(storage("missing persistent database identity"));
         }
-        if let Some(id) = schema.primary_id {
-            if schema.primary.is_empty() || id <= FIRST_USER_ID || !indexes.insert(id) {
+        let Some(id) = schema.id else {
+            return Err(storage("missing persistent relation identity"));
+        };
+        if id <= FIRST_USER_ID || !relations.insert(id) {
+            return Err(storage("invalid or duplicate persistent relation identity"));
+        }
+        relation_high_water = relation_high_water.max(id);
+        let database_id = tx
+            .open_table(DATABASE_IDS)
+            .map_err(storage)?
+            .get(database)
+            .map_err(storage)?
+            .map(|value| value.value());
+        if schema.database_id != database_id {
+            return Err(storage("relation database identity mismatch"));
+        }
+        match (schema.primary.is_empty(), schema.primary_id) {
+            (true, None) => {}
+            (false, Some(id)) if id > FIRST_USER_ID && indexes.insert(id) => {
+                index_high_water = index_high_water.max(id);
+            }
+            _ => {
                 return Err(storage(
                     "invalid or duplicate persistent primary index identity",
                 ));
             }
-            index_high_water = index_high_water.max(id);
         }
         for index in &schema.indexes {
-            if let Some(id) = index.id {
-                if id <= FIRST_USER_ID || !indexes.insert(id) {
-                    return Err(storage("invalid or duplicate persistent index identity"));
-                }
-                index_high_water = index_high_water.max(id);
+            let Some(id) = index.id else {
+                return Err(storage("missing persistent index identity"));
+            };
+            if id <= FIRST_USER_ID || !indexes.insert(id) {
+                return Err(storage("invalid or duplicate persistent index identity"));
             }
-            if let Some(ids) = index.ivfflat_catalog_ids {
-                for id in ids {
-                    if !index.is_ivfflat() || id <= FIRST_USER_ID || !indexes.insert(id) {
-                        return Err(storage("invalid or duplicate IVFFLAT catalog identity"));
+            index_high_water = index_high_water.max(id);
+            match (index.is_ivfflat(), index.ivfflat_catalog_ids) {
+                (true, Some(ids)) => {
+                    for id in ids {
+                        if id <= FIRST_USER_ID || !indexes.insert(id) {
+                            return Err(storage("invalid or duplicate IVFFLAT catalog identity"));
+                        }
+                        index_high_water = index_high_water.max(id);
                     }
-                    index_high_water = index_high_water.max(id);
                 }
+                (false, None) => {}
+                _ => return Err(storage("invalid or duplicate IVFFLAT catalog identity")),
             }
         }
-        catalog_rows.push((key.value().to_owned(), schema));
     }
-    {
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        for (counter, minimum) in [
-            (RELATION_HIGH_WATER, relation_high_water),
-            (INDEX_HIGH_WATER, index_high_water),
-        ] {
-            let current = format
-                .get(counter)
-                .map_err(storage)?
-                .map_or(FIRST_USER_ID, |value| value.value());
-            if current < minimum {
-                return Err(storage("persistent object ID high-water mark is too small"));
-            }
-            format.insert(counter, current).map_err(storage)?;
-        }
-    }
-    for key in databases {
-        ensure_database_id(tx, &key)?;
-    }
-    for (key, mut schema) in catalog_rows {
-        let original = serde_json::to_vec(&schema).map_err(storage)?;
-        let (database, _) = key
-            .split_once('.')
-            .ok_or_else(|| storage("invalid relation catalog key"))?;
-        initialize_schema(tx, database, &mut schema)?;
-        let updated = serde_json::to_vec(&schema).map_err(storage)?;
-        if updated != original {
-            tx.open_table(CATALOG)
-                .map_err(storage)?
-                .insert(key.as_str(), updated.as_slice())
-                .map_err(storage)?;
+    let format = tx.open_table(FORMAT).map_err(storage)?;
+    for (counter, minimum) in [
+        (RELATION_HIGH_WATER, relation_high_water),
+        (INDEX_HIGH_WATER, index_high_water),
+    ] {
+        let current = format
+            .get(counter)
+            .map_err(storage)?
+            .map_or(FIRST_USER_ID, |value| value.value());
+        if current < minimum {
+            return Err(storage("persistent object ID high-water mark is too small"));
         }
     }
     Ok(())

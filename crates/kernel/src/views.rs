@@ -3,7 +3,7 @@ use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::schema::{column_ident, ident, table_name};
 use crate::sql::relation;
-use crate::storage::{CATALOG, FORMAT, View, tenant_key};
+use crate::storage::{CATALOG, View, tenant_key};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
@@ -16,7 +16,6 @@ use std::{
 };
 
 const DEFINITIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("view_definitions_v1");
-pub(crate) const BOUND_FORMAT_VERSION: u64 = 82;
 pub(crate) const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
 
 pub(crate) struct Creator {
@@ -51,36 +50,11 @@ fn is_false(value: &bool) -> bool {
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(DEFINITIONS).map_err(storage)?;
     tx.open_table(GRANTS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format.insert("version", version.max(34)).map_err(storage)?;
+
     Ok(())
 }
 
-pub(crate) fn require_invoker_format(tx: &WriteTransaction) -> Result<()> {
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format.insert("version", version.max(35)).map_err(storage)?;
-    Ok(())
-}
-
-pub(crate) fn require_metadata_format(tx: &WriteTransaction) -> Result<()> {
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format.insert("version", version.max(67)).map_err(storage)?;
-    Ok(())
-}
-
-pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_version(tx: &WriteTransaction) -> Result<()> {
     let tables = tx
         .list_tables()
         .map_err(storage)?
@@ -88,32 +62,18 @@ pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()
         .collect::<Vec<_>>();
     if [DEFINITIONS.name(), GRANTS.name()]
         .into_iter()
-        .any(|name| tables.iter().any(|t| t == name) != (version >= 34))
+        .any(|name| !tables.iter().any(|t| t == name))
     {
         return Err(storage("missing or unexpected view object metadata"));
     }
-    if version >= 34 {
-        for entry in tx
-            .open_table(DEFINITIONS)
-            .map_err(storage)?
-            .iter()
-            .map_err(storage)?
-        {
-            let (_, value) = entry.map_err(storage)?;
-            let definition: Definition = serde_json::from_slice(value.value()).map_err(storage)?;
-            if definition.bound && version < BOUND_FORMAT_VERSION {
-                return Err(storage("bound view requires storage format v82"));
-            }
-            if version < 67
-                && (definition.source.is_some()
-                    || definition.creator.is_some()
-                    || definition.definer.is_some())
-            {
-                return Err(storage(
-                    "view creation metadata requires storage format v67",
-                ));
-            }
-        }
+    for entry in tx
+        .open_table(DEFINITIONS)
+        .map_err(storage)?
+        .iter()
+        .map_err(storage)?
+    {
+        let (_, value) = entry.map_err(storage)?;
+        let _: Definition = serde_json::from_slice(value.value()).map_err(storage)?;
     }
     Ok(())
 }
@@ -406,36 +366,8 @@ pub(crate) fn predicate_subqueries(query: &Query) -> Result<Vec<Query>> {
     Ok(visitor.0)
 }
 
-pub(crate) fn require_bound_format(tx: &WriteTransaction) -> Result<()> {
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format
-        .insert("version", version.max(BOUND_FORMAT_VERSION))
-        .map_err(storage)?;
-    Ok(())
-}
-
-fn version(view: &View<'_>) -> Result<u64> {
-    fn get(table: &impl ReadableTable<&'static str, u64>) -> Result<u64> {
-        Ok(table
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value()))
-    }
-    match view {
-        View::Read(tx, _, _) => get(&tx.open_table(FORMAT).map_err(storage)?),
-        View::Write(tx, _, _) => get(&tx.open_table(FORMAT).map_err(storage)?),
-    }
-}
-
 pub(crate) fn definition(view: &View<'_>, name: &str) -> Result<Option<Definition>> {
     if view.is_snapshot_relation(name) || view.temporary(name)?.is_some() {
-        return Ok(None);
-    }
-    if version(view)? < 34 {
         return Ok(None);
     }
     fn read(
@@ -489,9 +421,6 @@ pub(crate) fn altered_column_schemas(
     final_source: &Schema,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Vec<u8>)>> {
-    if version(view)? < 34 {
-        return Ok(Vec::new());
-    }
     let View::Write(tx, _, _) = view else {
         return Err(storage("ALTER TABLE requires a write transaction"));
     };
@@ -1049,8 +978,8 @@ fn grant_key(tenant: u64, scope: &str, role: u64) -> String {
     format!("{}/{role:016x}", tenant_key(tenant, scope))
 }
 
-pub(crate) fn valid_grant(scope: &str, value: u8, version: u64) -> bool {
-    let mask = if version >= 44 { 7 } else { 3 };
+pub(crate) fn valid_grant(scope: &str, value: u8) -> bool {
+    let mask = 7;
     value & 1 != 0 && value & !mask == 0 && (scope != "*" || value & 2 == 0)
 }
 
@@ -1063,17 +992,13 @@ pub(crate) fn set_grant(
     grant: bool,
     with_option: bool,
 ) -> Result<()> {
-    let version = version(&View::Write(tx, tenant, None))?;
-    if with_option && version < 44 {
-        return Err(storage("view grant option format is not initialized"));
-    }
     let mut grants = tx.open_table(GRANTS).map_err(storage)?;
     let key = grant_key(tenant, scope, role);
     let old = grants
         .get(key.as_str())
         .map_err(storage)?
         .map_or(0, |v| v.value());
-    if old != 0 && !valid_grant(scope, old, version) {
+    if old != 0 && !valid_grant(scope, old) {
         return Err(storage("invalid view grant marker"));
     }
     if grant {
@@ -1107,17 +1032,12 @@ fn grant_allows(
     role: u64,
     require_option: bool,
 ) -> Result<bool> {
-    let version = version(view)?;
-    if version < if require_option { 44 } else { 34 } {
-        return Ok(false);
-    }
     fn find(
         table: &impl ReadableTable<&'static str, u8>,
         tenant: u64,
         scope: &str,
         role: u64,
         require_option: bool,
-        version: u64,
     ) -> Result<bool> {
         let mut scopes = vec![scope.to_owned()];
         if let Some((database, object)) = scope.split_once('.')
@@ -1134,7 +1054,7 @@ fn grant_allows(
                 .map_err(storage)?
             {
                 let value = value.value();
-                if !valid_grant(&candidate, value, version) {
+                if !valid_grant(&candidate, value) {
                     return Err(storage("invalid view grant marker"));
                 }
                 if !require_option || value & 4 != 0 {
@@ -1151,7 +1071,6 @@ fn grant_allows(
             scope,
             role,
             require_option,
-            version,
         ),
         View::Write(tx, _, _) => find(
             &tx.open_table(GRANTS).map_err(storage)?,
@@ -1159,7 +1078,6 @@ fn grant_allows(
             scope,
             role,
             require_option,
-            version,
         ),
     }
 }
@@ -1179,9 +1097,6 @@ pub(crate) fn remove_object(tx: &WriteTransaction, tenant: u64, name: &str) -> R
 }
 
 pub(crate) fn remove_database(tx: &WriteTransaction, tenant: u64, database: &str) -> Result<()> {
-    if version(&View::Write(tx, tenant, None))? < 34 {
-        return Ok(());
-    }
     let start = tenant_key(tenant, &format!("{database}."));
     let end = tenant_key(tenant, &format!("{database}/"));
     tx.open_table(DEFINITIONS)
@@ -1196,9 +1111,6 @@ pub(crate) fn remove_database(tx: &WriteTransaction, tenant: u64, database: &str
 }
 
 pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
-    if version(&View::Write(tx, tenant, None))? < 34 {
-        return Ok(());
-    }
     let start = tenant_key(tenant, "");
     let end = format!("\x01{tenant:016x}0");
     tx.open_table(DEFINITIONS)
@@ -1213,9 +1125,6 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
 }
 
 pub(crate) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Result<()> {
-    if version(&View::Write(tx, tenant, None))? < 34 {
-        return Ok(());
-    }
     let start = if tenant == 0 {
         "\x02".to_owned()
     } else {
@@ -1238,7 +1147,6 @@ pub(crate) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Resu
 
 pub(crate) fn validate_catalog(
     tx: &WriteTransaction,
-    version: u64,
     role_ids: &impl ReadableTable<u64, u64>,
     retired: &impl ReadableTable<u64, u64>,
     tenants: &impl ReadableTable<u64, u8>,
@@ -1291,7 +1199,6 @@ pub(crate) fn validate_catalog(
         };
         let mut fields = HashSet::new();
         if !scope_valid(name, false)
-            || (definition.invoker && version < 35)
             || !schema.view
             || !schema.primary.is_empty()
             || schema.sequence.is_some()
@@ -1357,7 +1264,7 @@ pub(crate) fn validate_catalog(
         };
         if !scope_valid(scope, true)
             || grant_key(tenant, scope, role) != key.value()
-            || !valid_grant(scope, marker.value(), version)
+            || !valid_grant(scope, marker.value())
             || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
             || (scope != "*"
                 && View::Write(tx, tenant, None)

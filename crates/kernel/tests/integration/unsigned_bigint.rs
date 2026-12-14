@@ -81,7 +81,7 @@ fn unsigned_bigint_values_keys_groups_and_restart() {
     sql(&mut session, "CREATE VIEW v AS SELECT n FROM old");
     drop(session);
     fixture.engine.take();
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 67);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(
@@ -166,5 +166,5 @@ fn failed_unsigned_ddl_does_not_upgrade() {
     );
     drop(session);
     fixture.engine.take();
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 67);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
 }

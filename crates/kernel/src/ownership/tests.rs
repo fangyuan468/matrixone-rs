@@ -118,7 +118,6 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         } else if object == "time_view" {
             &[
                 "index_table_created",
-                "index_format_written",
                 "view_catalog_written",
                 "view_definition_written",
                 "before_owner",
@@ -128,8 +127,6 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
             ]
         } else if object == "time_table" {
             &[
-                "index_table_created",
-                "index_format_written",
                 "before_owner",
                 "after_owner",
                 "before_commit",
@@ -555,12 +552,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     let tx = db.begin_read().unwrap();
                     let format = tx.open_table(crate::storage::FORMAT).unwrap();
                     let version = format.get("version").unwrap().unwrap().value();
-                    let expected = if stage == "after_commit" {
-                        previous_version.max(if object == "on_update_table" { 68 } else { 67 })
-                    } else {
-                        previous_version
-                    };
-                    assert_eq!(version, expected, "{object} {stage} {mode}");
+                    assert_eq!(version, previous_version, "{object} {stage} {mode}");
                 }
                 fs::remove_dir_all(path).unwrap();
             }

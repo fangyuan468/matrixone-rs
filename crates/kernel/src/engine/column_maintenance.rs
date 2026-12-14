@@ -324,7 +324,7 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
 mod tests {
     use super::*;
     #[test]
-    fn orphan_sql_private_fragment_survives_v87_gc_and_v88_open() {
+    fn orphan_sql_private_fragment_survives_gc_and_reopen() {
         let path = std::env::temp_dir().join(format!(
             "mors-maintenance-private-{}-{:?}",
             std::process::id(),
@@ -336,10 +336,6 @@ mod tests {
             .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
             .unwrap();
         let tx = engine.db.begin_write().unwrap();
-        tx.open_table(crate::storage::FORMAT)
-            .unwrap()
-            .insert("version", 87)
-            .unwrap();
         let key = crate::column_buffer::FragmentRef {
             tenant: 0,
             table: 0,
@@ -387,12 +383,6 @@ mod tests {
         }
         assert!(!engine.stopped.load(Ordering::Acquire));
         engine.stop_column_maintenance_for_test();
-        let tx = engine.db.begin_write().unwrap();
-        tx.open_table(crate::storage::FORMAT)
-            .unwrap()
-            .insert("version", 88)
-            .unwrap();
-        tx.commit().unwrap();
         drop(engine);
         let engine = Engine::open_column_candidate(&path).unwrap();
         assert!(!engine.stopped.load(Ordering::Acquire));

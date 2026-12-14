@@ -1,7 +1,7 @@
 //! Table data privileges, tied to tenant, role, object and original grant level.
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::schema::ident;
-use crate::storage::{CATALOG, DATABASES, FORMAT, View, tenant_key};
+use crate::storage::{CATALOG, DATABASES, View, tenant_key};
 use crate::types::{Result, check_cancel, storage};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -78,17 +78,13 @@ pub(crate) fn valid_all_marker(scope: &str, value: u8) -> bool {
     value & 1 != 0 && value & !7 == 0 && (scope != "*" || value & 2 == 0)
 }
 
-pub(crate) fn valid_extended_marker(scope: &str, value: u8, version: u64) -> bool {
-    let data: u8 = if version >= 73 { 7 } else { 1 };
+pub(crate) fn valid_extended_marker(scope: &str, value: u8) -> bool {
+    let data: u8 = 7;
     value & !(data | (data << 4)) == 0 && valid_marker(scope, value)
 }
 
-pub(crate) fn valid_option_marker(value: u8, version: u64) -> bool {
-    let extended = if version >= 73 {
-        TRUNCATE | REFERENCE | INDEX
-    } else {
-        TRUNCATE
-    };
+pub(crate) fn valid_option_marker(value: u8) -> bool {
+    let extended = TRUNCATE | REFERENCE | INDEX;
     value != 0 && value & !(15 | extended) == 0
 }
 
@@ -106,48 +102,38 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
 }
 
 pub(crate) fn initialize_all(tx: &WriteTransaction) -> Result<()> {
-    if version(tx)? < 28
-        && tx
-            .list_tables()
-            .map_err(storage)?
-            .any(|table| table.name() == ALL_GRANTS.name())
-    {
-        return Err(storage("unexpected table ALL metadata in old format"));
-    }
     tx.open_table(ALL_GRANTS).map_err(storage)?;
     Ok(())
 }
 
-pub(crate) fn validate_extended_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_extended_version(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|table| table.name() == EXTENDED_GRANTS.name());
-    if present != (version >= 42) {
+    if !present {
         return Err(storage("invalid extended table privilege metadata version"));
     }
     Ok(())
 }
 
 pub(crate) fn initialize_extended(tx: &WriteTransaction) -> Result<()> {
-    validate_extended_version(tx, version(tx)?)?;
     tx.open_table(EXTENDED_GRANTS).map_err(storage)?;
     Ok(())
 }
 
-pub(crate) fn validate_options_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_options_version(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|table| table.name() == OPTIONS.name());
-    if present != (version >= 43) {
+    if !present {
         return Err(storage("invalid table grant option metadata version"));
     }
     Ok(())
 }
 
 pub(crate) fn initialize_options(tx: &WriteTransaction) -> Result<()> {
-    validate_options_version(tx, version(tx)?)?;
     tx.open_table(OPTIONS).map_err(storage)?;
     Ok(())
 }
@@ -197,7 +183,6 @@ pub(crate) fn set(
     grant: bool,
     with_option: bool,
 ) -> Result<()> {
-    let format_version = version(tx)?;
     let data_bits = bits & 15;
     if data_bits != 0 {
         set_bits(tx, GRANTS, tenant, scope, local, role, data_bits, grant)?;
@@ -216,42 +201,40 @@ pub(crate) fn set(
             )?;
         }
     }
-    if format_version >= 43 {
-        let key = key(tenant, scope, role);
-        let data = {
-            let grants = tx.open_table(GRANTS).map_err(storage)?;
-            let value = grants
-                .get(key.as_str())
-                .map_err(storage)?
-                .map_or(0, |v| v.value());
-            value & 15
-        };
-        let extended = {
-            let grants = tx.open_table(EXTENDED_GRANTS).map_err(storage)?;
-            let value = grants
-                .get(key.as_str())
-                .map_err(storage)?
-                .map_or(0, |v| v.value());
-            extended_privileges(value)
-        };
-        let mut options = tx.open_table(OPTIONS).map_err(storage)?;
-        let old = options
+    let key = key(tenant, scope, role);
+    let data = {
+        let grants = tx.open_table(GRANTS).map_err(storage)?;
+        let value = grants
             .get(key.as_str())
             .map_err(storage)?
             .map_or(0, |v| v.value());
-        if old != 0 && !valid_option_marker(old, format_version) {
-            return Err(storage("invalid table grant option marker"));
-        }
-        let updated = if grant {
-            (old & !bits) | if with_option { bits } else { 0 }
-        } else {
-            old
-        } & (data | extended);
-        if updated == 0 {
-            options.remove(key.as_str()).map_err(storage)?;
-        } else {
-            options.insert(key.as_str(), updated).map_err(storage)?;
-        }
+        value & 15
+    };
+    let extended = {
+        let grants = tx.open_table(EXTENDED_GRANTS).map_err(storage)?;
+        let value = grants
+            .get(key.as_str())
+            .map_err(storage)?
+            .map_or(0, |v| v.value());
+        extended_privileges(value)
+    };
+    let mut options = tx.open_table(OPTIONS).map_err(storage)?;
+    let old = options
+        .get(key.as_str())
+        .map_err(storage)?
+        .map_or(0, |v| v.value());
+    if old != 0 && !valid_option_marker(old) {
+        return Err(storage("invalid table grant option marker"));
+    }
+    let updated = if grant {
+        (old & !bits) | if with_option { bits } else { 0 }
+    } else {
+        old
+    } & (data | extended);
+    if updated == 0 {
+        options.remove(key.as_str()).map_err(storage)?;
+    } else {
+        options.insert(key.as_str(), updated).map_err(storage)?;
     }
     Ok(())
 }
@@ -267,7 +250,6 @@ fn set_bits(
     bits: u8,
     grant: bool,
 ) -> Result<()> {
-    let format_version = version(tx)?;
     let mut grants = tx.open_table(table).map_err(storage)?;
     let key = key(tenant, scope, role);
     let old = grants
@@ -275,7 +257,7 @@ fn set_bits(
         .map_err(storage)?
         .map_or(0, |v| v.value());
     let valid = if table.name() == EXTENDED_GRANTS.name() {
-        valid_extended_marker(scope, old, format_version)
+        valid_extended_marker(scope, old)
     } else {
         valid_marker(scope, old)
     };
@@ -305,21 +287,6 @@ fn set_bits(
 }
 
 pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u8) -> Result<bool> {
-    fn find(
-        format: &impl ReadableTable<&'static str, u64>,
-        minimum_version: u64,
-        open: impl FnOnce(u64) -> Result<bool>,
-    ) -> Result<bool> {
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        if version < minimum_version {
-            Ok(false)
-        } else {
-            open(version)
-        }
-    }
     fn check(
         grants: &impl ReadableTable<&'static str, u8>,
         tenant: u64,
@@ -327,7 +294,6 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
         role: u64,
         bit: u8,
         extended: bool,
-        version: u64,
     ) -> Result<bool> {
         let database_scope = match name.split_once('.') {
             Some((database, table)) if table != "*" => Some(format!("{database}.*")),
@@ -343,7 +309,7 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
             {
                 let value = value.value();
                 if !(if extended {
-                    valid_extended_marker(scope, value, version)
+                    valid_extended_marker(scope, value)
                 } else {
                     valid_marker(scope, value)
                 }) {
@@ -365,41 +331,22 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
     let extended = stored_bit.is_some();
     let table = if extended { EXTENDED_GRANTS } else { GRANTS };
     let stored_bit = stored_bit.unwrap_or(bit);
-    let minimum_version = match bit {
-        REFERENCE | INDEX => 73,
-        TRUNCATE => 42,
-        _ => 18,
-    };
     let allowed = match view {
-        View::Read(tx, _, _) => find(
-            &tx.open_table(FORMAT).map_err(storage)?,
-            minimum_version,
-            |version| {
-                check(
-                    &tx.open_table(table).map_err(storage)?,
-                    tenant,
-                    name,
-                    role,
-                    stored_bit,
-                    extended,
-                    version,
-                )
-            },
+        View::Read(tx, _, _) => check(
+            &tx.open_table(table).map_err(storage)?,
+            tenant,
+            name,
+            role,
+            stored_bit,
+            extended,
         ),
-        View::Write(tx, _, _) => find(
-            &tx.open_table(FORMAT).map_err(storage)?,
-            minimum_version,
-            |version| {
-                check(
-                    &tx.open_table(table).map_err(storage)?,
-                    tenant,
-                    name,
-                    role,
-                    stored_bit,
-                    extended,
-                    version,
-                )
-            },
+        View::Write(tx, _, _) => check(
+            &tx.open_table(table).map_err(storage)?,
+            tenant,
+            name,
+            role,
+            stored_bit,
+            extended,
         ),
     }?;
     Ok(allowed || allows_all(view, tenant, name, role, false)?)
@@ -412,27 +359,12 @@ pub(crate) fn allows_option(
     role: u64,
     bit: u8,
 ) -> Result<bool> {
-    fn lookup(
-        format: &impl ReadableTable<&'static str, u64>,
-        open: impl FnOnce(u64) -> Result<bool>,
-    ) -> Result<bool> {
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        if version < 43 {
-            Ok(false)
-        } else {
-            open(version)
-        }
-    }
     fn check(
         options: &impl ReadableTable<&'static str, u8>,
         tenant: u64,
         scope: &str,
         role: u64,
         bit: u8,
-        version: u64,
     ) -> Result<bool> {
         let mut scopes = vec![scope.to_owned()];
         if let Some((database, table)) = scope.split_once('.')
@@ -449,7 +381,7 @@ pub(crate) fn allows_option(
                 .map_err(storage)?
             {
                 let value = value.value();
-                if !valid_option_marker(value, version) {
+                if !valid_option_marker(value) {
                     return Err(storage("invalid table grant option marker"));
                 }
                 if value & bit != 0 {
@@ -460,26 +392,20 @@ pub(crate) fn allows_option(
         Ok(false)
     }
     match view {
-        View::Read(tx, _, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, |version| {
-            check(
-                &tx.open_table(OPTIONS).map_err(storage)?,
-                tenant,
-                scope,
-                role,
-                bit,
-                version,
-            )
-        }),
-        View::Write(tx, _, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, |version| {
-            check(
-                &tx.open_table(OPTIONS).map_err(storage)?,
-                tenant,
-                scope,
-                role,
-                bit,
-                version,
-            )
-        }),
+        View::Read(tx, _, _) => check(
+            &tx.open_table(OPTIONS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            bit,
+        ),
+        View::Write(tx, _, _) => check(
+            &tx.open_table(OPTIONS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            bit,
+        ),
     }
 }
 
@@ -491,20 +417,8 @@ pub(crate) fn allows_all(
     role: u64,
     require_option: bool,
 ) -> Result<bool> {
-    fn check(
-        format: &impl ReadableTable<&'static str, u64>,
-        open: impl FnOnce() -> Result<bool>,
-    ) -> Result<bool> {
-        if format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value())
-            < 28
-        {
-            Ok(false)
-        } else {
-            open()
-        }
+    fn check(open: impl FnOnce() -> Result<bool>) -> Result<bool> {
+        open()
     }
     fn lookup(
         grants: &impl ReadableTable<&'static str, u8>,
@@ -539,7 +453,7 @@ pub(crate) fn allows_all(
         Ok(false)
     }
     match view {
-        View::Read(tx, _, _) => check(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Read(tx, _, _) => check(|| {
             lookup(
                 &tx.open_table(ALL_GRANTS).map_err(storage)?,
                 tenant,
@@ -548,7 +462,7 @@ pub(crate) fn allows_all(
                 require_option,
             )
         }),
-        View::Write(tx, _, _) => check(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Write(tx, _, _) => check(|| {
             lookup(
                 &tx.open_table(ALL_GRANTS).map_err(storage)?,
                 tenant,
@@ -558,15 +472,6 @@ pub(crate) fn allows_all(
             )
         }),
     }
-}
-
-fn version(tx: &WriteTransaction) -> Result<u64> {
-    Ok(tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value()))
 }
 
 fn remove(
@@ -576,18 +481,7 @@ fn remove(
     suffix: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    if version(tx)? < 18 {
-        return Ok(());
-    }
-    let tables = if version(tx)? >= 43 {
-        &[GRANTS, ALL_GRANTS, EXTENDED_GRANTS, OPTIONS][..]
-    } else if version(tx)? >= 42 {
-        &[GRANTS, ALL_GRANTS, EXTENDED_GRANTS][..]
-    } else if version(tx)? >= 28 {
-        &[GRANTS, ALL_GRANTS][..]
-    } else {
-        &[GRANTS][..]
-    };
+    let tables = &[GRANTS, ALL_GRANTS, EXTENDED_GRANTS, OPTIONS][..];
     for table in tables {
         tx.open_table(*table)
             .map_err(storage)?
@@ -656,11 +550,7 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     )
 }
 
-pub(crate) fn validate(
-    tx: &WriteTransaction,
-    roles: &impl ReadableTable<u64, u64>,
-    version: u64,
-) -> Result<()> {
+pub(crate) fn validate(tx: &WriteTransaction, roles: &impl ReadableTable<u64, u64>) -> Result<()> {
     if !tx
         .list_tables()
         .map_err(storage)?
@@ -672,20 +562,12 @@ pub(crate) fn validate(
         .list_tables()
         .map_err(storage)?
         .any(|table| table.name() == ALL_GRANTS.name());
-    if all_present != (version >= 28) {
+    if !all_present {
         return Err(storage("invalid table ALL privilege metadata version"));
     }
     let databases = tx.open_table(DATABASES).map_err(storage)?;
     let catalog = tx.open_table(CATALOG).map_err(storage)?;
-    let tables = if version >= 43 {
-        &[GRANTS, ALL_GRANTS, EXTENDED_GRANTS, OPTIONS][..]
-    } else if version >= 42 {
-        &[GRANTS, ALL_GRANTS, EXTENDED_GRANTS][..]
-    } else if version >= 28 {
-        &[GRANTS, ALL_GRANTS][..]
-    } else {
-        &[GRANTS][..]
-    };
+    let tables = &[GRANTS, ALL_GRANTS, EXTENDED_GRANTS, OPTIONS][..];
     for table in tables {
         let grants = tx.open_table(*table).map_err(storage)?;
         for item in grants.iter().map_err(storage)? {
@@ -738,16 +620,12 @@ pub(crate) fn validate(
                             || (virtual_database
                                 && match scope {
                                     crate::storage::SYSTEM_USER_TABLE => true,
-                                    crate::storage::SYSTEM_ROLE_TABLE => version >= 38,
-                                    crate::storage::SYSTEM_ACCOUNT_TABLE => {
-                                        version >= 38 && tenant == 0
-                                    }
+                                    crate::storage::SYSTEM_ROLE_TABLE => true,
+                                    crate::storage::SYSTEM_ACCOUNT_TABLE => tenant == 0,
                                     crate::storage::SYSTEM_DATABASE_TABLE
                                     | crate::storage::SYSTEM_TABLES_TABLE
-                                    | crate::storage::SYSTEM_COLUMNS_TABLE => {
-                                        version >= 41 && tenant == 0
-                                    }
-                                    crate::storage::SYSTEM_INDEXES_TABLE => version >= 66,
+                                    | crate::storage::SYSTEM_COLUMNS_TABLE => tenant == 0,
+                                    crate::storage::SYSTEM_INDEXES_TABLE => true,
                                     _ => false,
                                 }))
                 }
@@ -765,7 +643,7 @@ pub(crate) fn validate(
                     .get(raw)
                     .map_err(storage)?
                     .map_or(0, |v| extended_privileges(v.value()));
-                valid_option_marker(value.value(), version)
+                valid_option_marker(value.value())
                     && value.value() & !(data_bits | extended_bits) == 0
             } else {
                 true
@@ -774,7 +652,7 @@ pub(crate) fn validate(
                 || !(if table.name() == ALL_GRANTS.name() {
                     valid_all_marker(scope, value.value())
                 } else if table.name() == EXTENDED_GRANTS.name() {
-                    valid_extended_marker(scope, value.value(), version)
+                    valid_extended_marker(scope, value.value())
                 } else if table.name() == OPTIONS.name() {
                     option_valid
                 } else {

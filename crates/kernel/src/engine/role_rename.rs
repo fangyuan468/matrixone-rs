@@ -96,15 +96,6 @@ fn rename_inherited_roles(
     new: &str,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    if version < 14 {
-        return Ok(());
-    }
     let (start, end) = if tenant == 0 {
         ("0".to_owned(), "g".to_owned())
     } else {

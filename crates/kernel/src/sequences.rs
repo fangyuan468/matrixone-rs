@@ -14,7 +14,7 @@ const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
 type Identity = (u64, u64);
 
 /// Reject ambiguous or incorrectly versioned counter identities at open.
-pub(crate) fn validate_slots(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(crate) fn validate_slots(tx: &WriteTransaction) -> Result<()> {
     let catalog = tx.open_table(CATALOG).map_err(storage)?;
     for entry in catalog.iter().map_err(storage)? {
         let (_, data) = entry.map_err(storage)?;
@@ -22,7 +22,7 @@ pub(crate) fn validate_slots(tx: &WriteTransaction, version: u64) -> Result<()> 
         let mut slots = HashSet::new();
         for (index, field) in schema.fields.iter().enumerate() {
             if field.sequence_slot.is_some_and(|slot| {
-                version < 59 || !field.auto_increment || schema.sequence.is_none() || slot >= 64
+                !field.auto_increment || schema.sequence.is_none() || slot >= 64
             }) || (field.auto_increment && !slots.insert(field.sequence_slot.unwrap_or(index)))
             {
                 return Err(storage("invalid auto-increment counter slot"));
@@ -516,10 +516,7 @@ fn unsigned_out_of_range() -> Error {
     )
 }
 
-pub(crate) fn expected(main: &WriteTransaction, version: u64) -> Result<Option<Identity>> {
-    if version < 3 {
-        return Ok(None);
-    }
+pub(crate) fn expected(main: &WriteTransaction) -> Result<Option<Identity>> {
     let format = main.open_table(FORMAT).map_err(storage)?;
     let hi = format
         .get("sequence_id_hi")
@@ -531,7 +528,7 @@ pub(crate) fn expected(main: &WriteTransaction, version: u64) -> Result<Option<I
         .map(|v| v.value());
     match (hi, lo) {
         (Some(hi), Some(lo)) => Ok(Some((hi, lo))),
-        (None, None) if version >= 4 => {
+        (None, None) => {
             // v4 also covers VARCHAR-only stores. Missing identities are only legal
             // when no auto-increment schema requires the autonomous store.
             for entry in main

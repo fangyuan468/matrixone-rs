@@ -225,7 +225,7 @@ fn precision_catalog_alter_and_restart_keep_automatic_metadata() {
         vec![vec![Cell::Int(0), Cell::Int(0), Cell::Int(0)]]
     );
     drop(session);
-    assert_eq!(version(&mut fixture), 68);
+    assert_eq!(version(&mut fixture), 90);
 }
 
 #[test]
@@ -256,5 +256,5 @@ fn failed_noop_and_rolled_back_automatic_ddl_stays_on_v67() {
     );
     sql(&mut session, "ROLLBACK");
     drop(session);
-    assert_eq!(version(&mut fixture), 67);
+    assert_eq!(version(&mut fixture), 90);
 }

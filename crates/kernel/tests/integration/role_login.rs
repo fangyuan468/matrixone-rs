@@ -154,7 +154,7 @@ fn default_role_login_and_revocation_preserve_tenant_boundaries() {
             assert!(!key.starts_with(&format!("\u{1}{a:016x}/")));
         }
     }
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 76);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
 

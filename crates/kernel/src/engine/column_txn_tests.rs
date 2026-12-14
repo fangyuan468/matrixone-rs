@@ -511,18 +511,21 @@ fn w3a_publication_boundaries_survive_process_kill() {
                 .unwrap();
         let mut session = engine.session();
         sql(&mut session, "BEGIN");
-        sql(&mut session, "UPDATE row_t SET v=20 WHERE id=1");
         let grouped = std::env::var(MODE_ENV).as_deref() == Ok("fragment-group");
-        if !grouped {
-            sql(&mut session, "UPDATE col_t SET v=20 WHERE id=1");
-        }
-        crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(1);
-        std::fs::write(path.join("ready").with_extension("arm"), b"arm").unwrap();
         if grouped {
+            // A buffered update would make the insert flush that one row
+            // before the eight-piece spill batch.
+            crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(1);
+            std::fs::write(path.join("ready").with_extension("arm"), b"arm").unwrap();
             sql(
                 &mut session,
                 "INSERT INTO append_t SELECT result FROM generate_series(1,8) g",
             );
+        } else {
+            sql(&mut session, "UPDATE row_t SET v=20 WHERE id=1");
+            sql(&mut session, "UPDATE col_t SET v=20 WHERE id=1");
+            crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(1);
+            std::fs::write(path.join("ready").with_extension("arm"), b"arm").unwrap();
         }
         sql(&mut session, "COMMIT");
         panic!("write returned before crash marker");
@@ -536,20 +539,15 @@ fn w3a_publication_boundaries_survive_process_kill() {
         let path =
             std::env::temp_dir().join(format!("mors-w3a-kill-{mode}-{}", std::process::id()));
         {
-            let engine =
-                Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+            let engine = Engine::open_column_candidate(&path).unwrap();
             let mut session = engine.session();
             sql(
                 &mut session,
                 "CREATE TABLE row_t(id INT PRIMARY KEY, v INT)",
             );
             sql(&mut session, "INSERT INTO row_t VALUES(1,10)");
-            sql(
-                &mut session,
-                "CREATE PITR p FOR TABLE default row_t RANGE 1 'h'",
-            );
         }
-        let (before_seq, before_history, row_id, before_commits) = {
+        let (before_seq, before_commits) = {
             let engine = Engine::open_column_candidate(&path).unwrap();
             let mut session = engine.session();
             sql(
@@ -561,24 +559,13 @@ fn w3a_publication_boundaries_survive_process_kill() {
                 sql(&mut session, "CREATE TABLE append_t(a INT)");
             }
             let view = Publisher::open(&engine.db).unwrap().read_view().unwrap();
-            let history = view.snapshot().history_time().unwrap().unwrap();
-            let schema: crate::types::Schema = serde_json::from_slice(
-                view.snapshot()
-                    .open_table(CATALOG)
-                    .unwrap()
-                    .get("default.row_t")
-                    .unwrap()
-                    .unwrap()
-                    .value(),
-            )
-            .unwrap();
             let commits = view
                 .snapshot()
                 .column_page(&[1, 9, 3], &[1, 9, 3], 4096)
                 .unwrap()
                 .collect::<std::io::Result<Vec<_>>>()
                 .unwrap();
-            (view.read_seq, history, schema.id.unwrap(), commits.len())
+            (view.read_seq, commits.len())
         };
         let ready = path.join("ready");
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -663,20 +650,6 @@ fn w3a_publication_boundaries_survive_process_kill() {
                 .column_next_key(&private_prefix, &private_prefix)
                 .unwrap()
                 .is_none()
-        );
-        let row = view
-            .snapshot()
-            .history_row_at(
-                "default.row_t",
-                row_id,
-                &crate::storage::row_key("default.row_t", 1),
-                before_history,
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Vec<Cell>>(&row).unwrap(),
-            vec![Cell::Int(1), Cell::Int(10)]
         );
         drop(view);
         drop(session);
@@ -2969,7 +2942,7 @@ fn column_private_block_copy_savepoints_and_publication() {
     let report = Engine::verify_storage(&path).unwrap();
     assert_eq!(
         report.format_version,
-        crate::storage::column_catalog::HIDDEN_KEY_FORMAT_VERSION
+        crate::storage::STORAGE_FORMAT_VERSION
     );
     {
         let engine = Engine::open_column_candidate(&path).unwrap();
@@ -5217,7 +5190,7 @@ fn column_sql_keeps_existing_row_tables_working() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open(&path).unwrap();
+    let engine = Engine::open_column_candidate(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -5229,10 +5202,6 @@ fn column_sql_keeps_existing_row_tables_working() {
         "CREATE TABLE child_t(id INT PRIMARY KEY, pid INT, CONSTRAINT fk FOREIGN KEY(pid) REFERENCES old_t(id) ON DELETE CASCADE)",
     );
     sql(&mut session, "INSERT INTO child_t VALUES(1,1)");
-    drop(session);
-    drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
-    let mut session = engine.session();
     sql(
         &mut session,
         "CREATE TABLE new_t(id INT PRIMARY KEY, v INT)",
@@ -5517,19 +5486,19 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
         panic!("SQL writer did not retain its native transaction")
     };
     tx.begin_statement().unwrap();
-    tx.column_put([1, 4, 2], b"rolled back").unwrap();
+    tx.column_put([1, 9, 98, 2], b"rolled back").unwrap();
     tx.end_statement(true).unwrap();
-    assert!(tx.column_get([1, 4, 2]).unwrap().is_none());
+    assert!(tx.column_get([1, 9, 98, 2]).unwrap().is_none());
     tx.begin_statement().unwrap();
-    tx.column_put([1, 4, 3], b"own write").unwrap();
+    tx.column_put([1, 9, 98, 3], b"own write").unwrap();
     tx.end_statement(false).unwrap();
-    assert_eq!(tx.column_get([1, 4, 3]).unwrap().unwrap(), b"own write");
+    assert_eq!(tx.column_get([1, 9, 98, 3]).unwrap().unwrap(), b"own write");
     assert!(
         engine
             .db
             .begin_read()
             .unwrap()
-            .column_get([1, 4, 3])
+            .column_get([1, 9, 98, 3])
             .unwrap()
             .is_none()
     );
@@ -5545,7 +5514,7 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
                 .code,
             1205
         );
-        tx.column_put([1, 4, 1], b"committed")?;
+        tx.column_put([1, 9, 98, 1], b"committed")?;
         Ok(())
     });
     assert!(matches!(outcome, CommitOutcome::Committed(1)));
@@ -5555,7 +5524,13 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     writer.logical.take();
     assert_eq!(publisher.resolve(123).unwrap(), Some(1));
     assert_eq!((before.read_seq, before.catalog_root), (0, 0));
-    assert!(before.snapshot().column_get([1, 4, 1]).unwrap().is_none());
+    assert!(
+        before
+            .snapshot()
+            .column_get([1, 9, 98, 1])
+            .unwrap()
+            .is_none()
+    );
     let after = publisher.read_view().unwrap();
     assert_eq!((after.read_seq, after.catalog_root), (1, 7));
     assert!(after.snapshot().history_time().unwrap().unwrap() > before_history);
@@ -5574,7 +5549,7 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
         vec![Cell::Int(1), Cell::Int(11)]
     );
     assert_eq!(
-        after.snapshot().column_get([1, 4, 1]).unwrap().unwrap(),
+        after.snapshot().column_get([1, 9, 98, 1]).unwrap().unwrap(),
         b"committed"
     );
     assert_eq!(
@@ -5589,7 +5564,7 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
         panic!("SQL writer did not retain its native transaction")
     };
     let outcome = Publisher::publish_in(*tx, 124, None, None, |tx, _| {
-        tx.column_put([1, 4, 4], b"rejected")?;
+        tx.column_put([1, 9, 98, 4], b"rejected")?;
         Err(std::io::Error::other("injected publication rejection"))
     });
     assert!(matches!(outcome, CommitOutcome::Rejected(_)));
@@ -5605,7 +5580,7 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
             .read_view()
             .unwrap()
             .snapshot()
-            .column_get([1, 4, 4])
+            .column_get([1, 9, 98, 4])
             .unwrap()
             .is_none()
     );
@@ -5693,7 +5668,7 @@ fn session_writer_stages_private_fragments_under_both_leases() {
         writes.push_with_expected(mutation(b"first"), None).unwrap();
         let savepoint = writes.savepoint();
         tx.begin_statement().unwrap();
-        tx.column_put([1, 4, 98], b"rolled back").unwrap();
+        tx.column_put([1, 9, 98, 98], b"rolled back").unwrap();
         writes
             .push_with_expected(mutation(b"discarded"), None)
             .unwrap();
@@ -5718,7 +5693,7 @@ fn session_writer_stages_private_fragments_under_both_leases() {
         );
         tx.end_statement(true).unwrap();
         writes.rollback(savepoint).unwrap();
-        assert!(tx.column_get([1, 4, 98]).unwrap().is_none());
+        assert!(tx.column_get([1, 9, 98, 98]).unwrap().is_none());
         writes.push_with_expected(mutation(b"last"), None).unwrap();
         writes.stage_in(&tx).unwrap();
         let private = private_key(1, 2, owner, generation, 0);
@@ -5728,7 +5703,7 @@ fn session_writer_stages_private_fragments_under_both_leases() {
                 .read_view()
                 .unwrap()
                 .snapshot()
-                .column_get([1, 4, 99])
+                .column_get([1, 9, 98, 99])
                 .unwrap()
                 .is_none()
         );
@@ -5753,7 +5728,7 @@ fn session_writer_stages_private_fragments_under_both_leases() {
             });
             for row in &rows {
                 if let Some(value) = row.mutation.value.as_deref() {
-                    tx.column_put([1, 4, 99], value)?;
+                    tx.column_put([1, 9, 98, 99], value)?;
                 }
             }
             Ok(())
@@ -5761,13 +5736,19 @@ fn session_writer_stages_private_fragments_under_both_leases() {
         assert!(matches!(outcome, CommitOutcome::Committed(_)));
         writer.permit.take();
         writer.logical.take();
-        assert!(before.snapshot().column_get([1, 4, 99]).unwrap().is_none());
+        assert!(
+            before
+                .snapshot()
+                .column_get([1, 9, 98, 99])
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             publisher
                 .read_view()
                 .unwrap()
                 .snapshot()
-                .column_get([1, 4, 99])
+                .column_get([1, 9, 98, 99])
                 .unwrap(),
             Some(b"last".to_vec())
         );
@@ -5790,7 +5771,7 @@ fn session_writer_stages_private_fragments_under_both_leases() {
                 .db
                 .begin_read()
                 .unwrap()
-                .column_get([1, 4, 99])
+                .column_get([1, 9, 98, 99])
                 .unwrap(),
             Some(b"last".to_vec())
         );
@@ -8494,7 +8475,7 @@ fn column_r17b_bulk_load_50k_lineitem_both_entries_mvcc_compact_gc_reopen() {
             .unwrap()
             .unwrap()
             .value();
-        assert_eq!(version, column_catalog::COMPRESSED_MCOL_FORMAT_VERSION);
+        assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
         let cat_entry = snapshot
             .open_table(CATALOG)
             .unwrap()
@@ -8770,11 +8751,8 @@ fn column_r17b_bulk_load_50k_lineitem_both_entries_mvcc_compact_gc_reopen() {
         engine.column_maintenance.as_ref().unwrap().stop_for_test();
         {
             let tx = engine.db.begin_write().unwrap();
-            column_catalog::inspect_sql_catalog(
-                &tx,
-                column_catalog::COMPRESSED_MCOL_FORMAT_VERSION,
-            )
-            .unwrap();
+            column_catalog::inspect_sql_catalog(&tx, crate::storage::STORAGE_FORMAT_VERSION)
+                .unwrap();
         }
         let mut session = engine.session();
         assert_eq!(
@@ -8869,7 +8847,7 @@ fn column_r17b_duplicates_append_cancel_parse_rejected_and_unknown_cleanup() {
             .unwrap()
             .unwrap()
             .value(),
-        crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+        crate::storage::STORAGE_FORMAT_VERSION
     );
 
     // 1. Intra-batch duplicate -> 1062, 0 rows, 0 orphan .mobj.
@@ -9086,7 +9064,6 @@ fn column_r17b_duplicates_append_cancel_parse_rejected_and_unknown_cleanup() {
 #[test]
 fn column_r17b_autoincrement_secondary_fallback_format84_upgrade_and_old_reader_rejection() {
     use crate::storage::{
-        column_catalog,
         column_format::{KeyKind, table_prefix},
         column_layout::bulk_load::{BulkLoadLimits, FORCE_BULK_LOAD_LIMITS},
     };
@@ -9177,8 +9154,7 @@ fn column_r17b_autoincrement_secondary_fallback_format84_upgrade_and_old_reader_
             .unwrap()
             .unwrap()
             .value();
-        assert_eq!(version, 86);
-        assert!(!(1..=85).contains(&version));
+        assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
     }
     std::fs::remove_dir_all(ai_path).unwrap();
 
@@ -9215,7 +9191,7 @@ fn column_r17b_autoincrement_secondary_fallback_format84_upgrade_and_old_reader_
             .unwrap()
             .unwrap()
             .value();
-        assert_eq!(version, column_catalog::HOT_V2_FORMAT_VERSION);
+        assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
         sql(&mut session, "UPDATE sec SET k = 30 WHERE id = 1");
         assert_eq!(
             sql(&mut session, "SELECT id FROM sec WHERE k = 10 ORDER BY id").rows,
@@ -9236,100 +9212,6 @@ fn column_r17b_autoincrement_secondary_fallback_format84_upgrade_and_old_reader_
         );
     }
     std::fs::remove_dir_all(sec_path).unwrap();
-
-    // 3. Format 84 -> 86 atomic upgrade explicitly writes MOBJ v2 and keeps Format 84 rows readable.
-    let f84_path = r17b_test_path("format84-upgrade");
-    {
-        let engine =
-            Engine::open_service(&f84_path, TransactionIsolation::Snapshot, false).unwrap();
-        engine.column_maintenance.as_ref().unwrap().stop_for_test();
-        let mut session = engine.session();
-        sql(
-            &mut session,
-            "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(16))",
-        );
-        drop(session);
-        drop(engine);
-        let db = crate::kv::Database::builder()
-            .open(f84_path.join(crate::storage::DATABASE_FILE))
-            .unwrap();
-        let tx = db.begin_write().unwrap();
-        let mut format = tx.open_table(FORMAT).unwrap();
-        format
-            .insert("version", column_catalog::AUTHORITATIVE_FORMAT_VERSION)
-            .unwrap();
-        format.remove("column_service").unwrap();
-        drop(format);
-        tx.commit().unwrap();
-    }
-    {
-        let engine =
-            Engine::open_service(&f84_path, TransactionIsolation::Snapshot, false).unwrap();
-        engine.column_maintenance.as_ref().unwrap().stop_for_test();
-        let mut session = engine.session();
-        // Insert a Format 84 MLAY v1 hot row first.
-        sql(&mut session, "INSERT INTO t VALUES (1, 'legacy-84')");
-        let version_before = engine
-            .db
-            .begin_read()
-            .unwrap()
-            .open_table(FORMAT)
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value();
-        assert_eq!(version_before, column_catalog::AUTHORITATIVE_FORMAT_VERSION);
-        // Bulk load upgrades 84 -> 86 atomically and MUST write MOBJ v2!
-        let load = "LOAD DATA LOCAL INFILE 'up.csv' INTO TABLE t FIELDS TERMINATED BY ','";
-        session
-            .execute_local(
-                load,
-                Box::new(std::io::Cursor::new(b"2,bulk-86\n3,bulk-86b\n")),
-            )
-            .unwrap();
-        let snap = engine.db.begin_read().unwrap();
-        let version_after = snap
-            .open_table(FORMAT)
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value();
-        assert_eq!(version_after, column_catalog::BLOCK_INDEX_FORMAT_VERSION);
-        let mobjs = r17b_mobj_files(snap.column_object_root().unwrap());
-        assert_eq!(mobjs.len(), 1);
-        let bytes = std::fs::read(&mobjs[0]).unwrap();
-        assert_eq!(&bytes[..4], b"MOBJ");
-        assert_eq!(
-            &bytes[4..6],
-            &[2, 0],
-            "Format 84 -> 86 upgrade must emit MOBJ v2"
-        );
-        drop(snap);
-        assert_eq!(
-            sql(&mut session, "SELECT id, v FROM t ORDER BY id").rows,
-            vec![
-                vec![Cell::Int(1), Cell::Text("legacy-84".into())],
-                vec![Cell::Int(2), Cell::Text("bulk-86".into())],
-                vec![Cell::Int(3), Cell::Text("bulk-86b".into())],
-            ]
-        );
-    }
-    {
-        let engine =
-            Engine::open_service(&f84_path, TransactionIsolation::Snapshot, false).unwrap();
-        let mut session = engine.session();
-        assert_eq!(
-            sql(&mut session, "SELECT id, v FROM t ORDER BY id").rows,
-            vec![
-                vec![Cell::Int(1), Cell::Text("legacy-84".into())],
-                vec![Cell::Int(2), Cell::Text("bulk-86".into())],
-                vec![Cell::Int(3), Cell::Text("bulk-86b".into())],
-            ]
-        );
-    }
-    std::fs::remove_dir_all(f84_path).unwrap();
 }
 
 #[test]
@@ -9397,7 +9279,7 @@ fn column_r17b_bulk_load_process_kill_crash_recovery() {
             .unwrap()
             .value();
         if mode != "after" {
-            assert_eq!(version, column_catalog::HOT_V2_FORMAT_VERSION);
+            assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
             assert_eq!(
                 sql(&mut session, "SELECT COUNT(*) FROM t").rows,
                 vec![vec![Cell::Int(0)]]
@@ -9406,7 +9288,7 @@ fn column_r17b_bulk_load_process_kill_crash_recovery() {
             let reclaimed = column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
             assert_eq!(reclaimed, 1);
         } else {
-            assert_eq!(version, column_catalog::BLOCK_INDEX_FORMAT_VERSION);
+            assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
             assert_eq!(
                 sql(&mut session, "SELECT id, v FROM t ORDER BY id").rows,
                 vec![
@@ -9417,7 +9299,7 @@ fn column_r17b_bulk_load_process_kill_crash_recovery() {
                 ]
             );
             let tx = engine.db.begin_write().unwrap();
-            column_catalog::inspect_sql_catalog(&tx, column_catalog::BLOCK_INDEX_FORMAT_VERSION)
+            column_catalog::inspect_sql_catalog(&tx, crate::storage::STORAGE_FORMAT_VERSION)
                 .unwrap();
         }
         drop(session);
@@ -10403,62 +10285,25 @@ fn column_insert_select_independent_stream_atomicity_and_fallback() {
 }
 
 #[test]
-fn hidden_block_upgrade_respects_other_tables_legacy_named_roots() {
-    use crate::storage::column_catalog::{self as catalog, RetentionRoot, RootKind};
+fn hidden_block_publishes_at_current_format_and_rejects_other_versions() {
     use crate::storage::column_layout::bulk_load::BLOCK_MAX_ROWS;
 
-    let path = r17b_test_path("hidden-block-legacy-root");
+    let path = r17b_test_path("hidden-block-current");
     let insert = format!("INSERT INTO h SELECT result FROM generate_series(1,{BLOCK_MAX_ROWS}) s");
-    let id = {
-        let engine = Engine::open_column_candidate(&path).unwrap();
-        let mut session = engine.session();
-        sql(&mut session, "CREATE TABLE protected_table(k INT)");
-        sql(&mut session, "CREATE TABLE h(k INT)");
-        let tx = engine.db.begin_write().unwrap();
-        let schema: crate::types::Schema = serde_json::from_slice(
-            tx.open_table(CATALOG)
-                .unwrap()
-                .get("default.protected_table")
-                .unwrap()
-                .unwrap()
-                .value(),
-        )
-        .unwrap();
-        let id = schema.id.unwrap();
-        catalog::retain(
-            &tx,
-            0,
-            id,
-            "legacy",
-            RetentionRoot {
-                kind: RootKind::NamedSnapshot,
-                read_seq: 0,
-            },
-        )
-        .unwrap();
-        tx.commit().unwrap();
-        let error = session.execute(&insert, &[], false).unwrap_err();
-        assert!(error.message.contains("legacy named root"), "{error:?}");
-        id
-    };
     {
         let engine = Engine::open_column_candidate(&path).unwrap();
         let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE h(k INT)");
+        assert_eq!(sql(&mut session, &insert).affected, BLOCK_MAX_ROWS as u64);
         assert_eq!(
             sql(&mut session, "SELECT COUNT(*) FROM h").rows,
-            vec![vec![Cell::Int(0)]]
+            vec![vec![Cell::Int(BLOCK_MAX_ROWS as i64)]]
         );
-        let tx = engine.db.begin_write().unwrap();
-        catalog::release(&tx, 0, id, RootKind::NamedSnapshot, "legacy").unwrap();
-        tx.commit().unwrap();
-        assert_eq!(sql(&mut session, &insert).affected, BLOCK_MAX_ROWS as u64);
     }
     assert_eq!(
         Engine::verify_storage(&path).unwrap().format_version,
-        catalog::HIDDEN_KEY_FORMAT_VERSION
+        crate::storage::STORAGE_FORMAT_VERSION
     );
-    // An otherwise valid V2 directory cannot make a hidden index readable
-    // by merely lowering the format marker.
     {
         let db = Database::builder()
             .open(path.join(crate::storage::DATABASE_FILE))
@@ -10466,11 +10311,35 @@ fn hidden_block_upgrade_respects_other_tables_legacy_named_roots() {
         let tx = db.begin_write().unwrap();
         tx.open_table(FORMAT)
             .unwrap()
-            .insert("version", catalog::NAMED_SNAPSHOT_FORMAT_VERSION)
+            .insert("version", 88)
             .unwrap();
         tx.commit().unwrap();
     }
-    assert!(Engine::verify_storage(&path).is_err());
+    assert_eq!(
+        Engine::verify_storage(&path).unwrap_err().message,
+        "unsupported storage format; rebuild the development database for the current format"
+    );
+    {
+        let db = Database::builder()
+            .open(path.join(crate::storage::DATABASE_FILE))
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+    }
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    assert_eq!(
+        engine
+            .session()
+            .execute("SELECT COUNT(*) FROM h", &[], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(BLOCK_MAX_ROWS as i64)]]
+    );
+    drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -10617,7 +10486,7 @@ fn hidden_block_insert_preserves_duplicates_snapshots_and_compaction() {
     let report = Engine::verify_storage(&path).unwrap();
     assert_eq!(
         report.format_version,
-        column_catalog::HIDDEN_KEY_FORMAT_VERSION
+        crate::storage::STORAGE_FORMAT_VERSION
     );
     {
         let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
@@ -10722,7 +10591,7 @@ fn column_insert_select_stream_process_kill_recovery() {
             .unwrap()
             .value();
         if mode == "before" {
-            assert_eq!(version, column_catalog::HOT_V2_FORMAT_VERSION);
+            assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
             assert_eq!(
                 sql(&mut session, "SELECT COUNT(*) FROM t").rows,
                 vec![vec![Cell::Int(0)]]
@@ -10732,20 +10601,14 @@ fn column_insert_select_stream_process_kill_recovery() {
                 1
             );
         } else {
-            let expected_version = if rows == block_rows {
-                column_catalog::HIDDEN_KEY_FORMAT_VERSION
-            } else if rows == 4 {
-                column_catalog::BLOCK_INDEX_FORMAT_VERSION
-            } else {
-                column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
-            };
-            assert_eq!(version, expected_version);
+            assert_eq!(version, crate::storage::STORAGE_FORMAT_VERSION);
             assert_eq!(
                 sql(&mut session, "SELECT COUNT(*) FROM t").rows,
                 vec![vec![Cell::Int(rows)]]
             );
             let tx = engine.db.begin_write().unwrap();
-            column_catalog::inspect_sql_catalog(&tx, expected_version).unwrap();
+            column_catalog::inspect_sql_catalog(&tx, crate::storage::STORAGE_FORMAT_VERSION)
+                .unwrap();
         }
         if rows == 41 {
             let values = sql(&mut session, "SELECT id FROM t WHERE v=3").rows;
@@ -12478,9 +12341,7 @@ fn hidden_append_commit_reuses_blocks_only_after_format_activation() {
         sql(&mut w, "CREATE TABLE t(a INT)");
         sql(&mut w, "BEGIN");
         sql(&mut w, &load);
-        FAIL_BULK_LOAD_BEFORE_PUBLISH.with(|f| f.set(true));
         sql(&mut w, "COMMIT");
-        assert!(FAIL_BULK_LOAD_BEFORE_PUBLISH.with(|f| f.replace(false)));
         sql(&mut w, "CREATE TABLE seed(a INT)");
         sql(&mut w, &load.replace("INTO t", "INTO seed"));
         for fail in [true, false] {
@@ -14048,8 +13909,8 @@ fn column_drop_primary_survives_process_kill() {
         kill_column_create_at_checkpoint(command, &path, false, after);
         let report = Engine::verify_storage(&path).unwrap();
         assert_eq!(
-            report.format_version == column_catalog::HIDDEN_KEY_FORMAT_VERSION,
-            after
+            report.format_version,
+            crate::storage::STORAGE_FORMAT_VERSION
         );
         {
             let engine = Engine::open_column_candidate(&path).unwrap();

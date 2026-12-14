@@ -85,7 +85,7 @@ pub(super) fn actor_name(
     }
 }
 
-pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
     let format = tx.open_table(FORMAT).map_err(storage)?;
     for item in format.range(PREFIX..END).map_err(storage)? {
         let (stored_key, value) = item.map_err(storage)?;
@@ -101,15 +101,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         let valid = SPECS
             .get(index)
             .is_some_and(|spec| value.value() <= spec.max);
-        if version
-            < if index < 8 {
-                36
-            } else if index < 10 {
-                37
-            } else {
-                39
-            }
-            || key(tenant, index) != stored_key.value()
+        if key(tenant, index) != stored_key.value()
             || !valid
             || (tenant != 0
                 && tx
@@ -283,22 +275,6 @@ pub(super) fn execute(
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
         format
             .insert(key(session.tenant, setting).as_str(), value)
-            .map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        format
-            .insert(
-                "version",
-                version.max(if setting < 8 {
-                    36
-                } else if setting < 10 {
-                    37
-                } else {
-                    39
-                }),
-            )
             .map_err(storage)?;
     }
     #[cfg(test)]

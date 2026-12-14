@@ -241,13 +241,7 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                             .unwrap()
                             .unwrap()
                             .value(),
-                        if matches!(op, "create" | "table" | "prefix") && !committed {
-                            1
-                        } else if matches!(op, "table" | "prefix") && committed {
-                            76
-                        } else {
-                            67
-                        }
+                        crate::storage::STORAGE_FORMAT_VERSION
                     );
                 }
             }

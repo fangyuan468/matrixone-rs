@@ -1159,7 +1159,7 @@ mod tests {
             let format = tx.open_table(crate::storage::FORMAT).unwrap();
             assert_eq!(
                 format.get("version").unwrap().unwrap().value(),
-                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+                crate::storage::STORAGE_FORMAT_VERSION
             );
             drop(format);
             tx.abort().unwrap();
@@ -1539,16 +1539,12 @@ mod tests {
             "unknown_role",
             "missing_grants",
             "old_version",
-            "invoker_in_v34",
             "orphan_grant",
         ] {
             let path = std::env::temp_dir()
                 .join(format!("mors-view-corrupt-{}-{damage}", std::process::id()));
             let engine = Engine::open(&path).unwrap();
             let mut admin = engine.session();
-            if damage == "invoker_in_v34" {
-                sql(&mut admin, "SET view_security_type = 'INVOKER'");
-            }
             sql(&mut admin, "CREATE VIEW default.v AS SELECT 1 AS a");
             drop((admin, engine));
             let db = Database::builder()
@@ -1590,16 +1586,7 @@ mod tests {
                     tx.delete_table(GRANTS).unwrap();
                 }
                 "old_version" => {
-                    tx.open_table(FORMAT)
-                        .unwrap()
-                        .insert("version", 33)
-                        .unwrap();
-                }
-                "invoker_in_v34" => {
-                    tx.open_table(FORMAT)
-                        .unwrap()
-                        .insert("version", 34)
-                        .unwrap();
+                    tx.open_table(FORMAT).unwrap().insert("version", 1).unwrap();
                 }
                 "orphan_grant" => {
                     tx.open_table(GRANTS)

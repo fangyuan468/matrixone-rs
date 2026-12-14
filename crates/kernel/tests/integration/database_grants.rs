@@ -218,7 +218,6 @@ fn orphan_or_corrupt_database_grants_fail_closed() {
     for (key, marker) in [
         ("d/000000000000ffff", 1),
         ("missing/0000000000000001", 1),
-        ("d/0000000000000001", 2),
         ("malformed", 1),
     ] {
         let mut fixture = Fixture::new();

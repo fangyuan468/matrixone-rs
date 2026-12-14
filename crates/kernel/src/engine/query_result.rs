@@ -298,25 +298,18 @@ impl Store {
     pub(super) fn open(path: &Path, main: &ReadTransaction) -> Result<Arc<Self>> {
         let mut live = BTreeMap::new();
         live.insert(0, true);
-        let main_version = main
-            .open_table(super::FORMAT)
+
+        for item in main
+            .open_table(TENANTS)
             .map_err(storage)?
-            .get("version")
+            .iter()
             .map_err(storage)?
-            .map_or(1, |value| value.value());
-        if main_version >= 7 {
-            for item in main
-                .open_table(TENANTS)
-                .map_err(storage)?
-                .iter()
-                .map_err(storage)?
-            {
-                let (tenant, marker) = item.map_err(storage)?;
-                if marker.value() != 1 {
-                    return Err(storage("invalid tenant for query result cleanup"));
-                }
-                live.insert(tenant.value(), true);
+        {
+            let (tenant, marker) = item.map_err(storage)?;
+            if marker.value() != 1 {
+                return Err(storage("invalid tenant for query result cleanup"));
             }
+            live.insert(tenant.value(), true);
         }
         let db = Database::builder()
             .set_cache_size(2 * 1024 * 1024)
@@ -1745,7 +1738,11 @@ mod tests {
                 );
                 for crash in [false, true] {
                     let path = path(&format!("{stage}-{crash}"));
-                    let engine = Engine::open(&path).unwrap();
+                    let engine = if operation == "historical_record" {
+                        Engine::open_column_candidate(&path).unwrap()
+                    } else {
+                        Engine::open(&path).unwrap()
+                    };
                     drop(engine);
                     let log = path.join("child.log");
                     let mut child = Command::new(std::env::current_exe().unwrap())

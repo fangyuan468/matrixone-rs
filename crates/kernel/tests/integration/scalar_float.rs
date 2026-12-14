@@ -238,17 +238,17 @@ fn float32_format_upgrade_is_transactional_and_monotonic() {
     );
     sql(&mut s, "CREATE TABLE IF NOT EXISTS legacy(x FLOAT)");
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
     let mut s = f.session();
     sql(&mut s, "CREATE TABLE f(x FLOAT)");
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
     assert!(!f.path.join("sequences.rocks").exists());
     let mut s = f.session();
     sql(&mut s, "DROP TABLE f");
     sql(&mut s, "CREATE TABLE v(v VECF64(1))");
     drop(s);
-    assert_eq!(version(&mut f), 67);
+    assert_eq!(version(&mut f), 90);
     f.engine.take();
     crate::common::physical::open(&f.path)
         .put(

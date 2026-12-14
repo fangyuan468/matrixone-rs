@@ -2753,6 +2753,14 @@ fn many_object_blocks_stream_under_per_block_budget() {
             .as_nanos()
     ));
     let db = Database::builder().create(&dir).unwrap();
+    {
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+    }
     let publisher = mvcc::Publisher::open(&db).unwrap();
     let field: Field =
         serde_json::from_value(serde_json::json!({"name":"v","kind":"Int","nullable":false}))
@@ -2972,6 +2980,14 @@ fn rocks_scan_point_private_and_pruned_blocks_share_identity() {
     ));
     {
         let db = Database::builder().create(&dir).unwrap();
+        {
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
+                .unwrap();
+            tx.commit().unwrap();
+        }
         let publisher = mvcc::Publisher::open(&db).unwrap();
         let fields: Vec<Field> = ["k", "v"]
             .into_iter()

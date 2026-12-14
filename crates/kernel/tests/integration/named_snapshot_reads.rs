@@ -2,10 +2,7 @@ use crate::common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
 
 fn column_fixture() -> Fixture {
-    let mut fixture = Fixture::new();
-    fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
-    fixture
+    Fixture::new_column_candidate()
 }
 
 #[test]

@@ -44,12 +44,7 @@ pub(super) fn roles(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
     macro_rules! collect {
         ($tx:expr, $tenant:expr) => {{
             let tenant = *$tenant;
-            let version = $tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
+
             let mut names = vec![
                 (
                     if tenant == 0 {
@@ -63,20 +58,14 @@ pub(super) fn roles(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                 ("public".to_owned(), false),
             ];
             let mut bytes = names.iter().map(|(name, _)| name.len()).sum();
-            if version >= 10 {
-                append_names(
-                    &$tx.open_table(roles::ROLES).map_err(storage)?,
-                    tenant,
-                    &mut names,
-                    &mut bytes,
-                    cancel,
-                )?;
-            }
-            let catalog = if version >= 10 {
-                Some($tx.open_table(roles::ROLES).map_err(storage)?)
-            } else {
-                None
-            };
+            append_names(
+                &$tx.open_table(roles::ROLES).map_err(storage)?,
+                tenant,
+                &mut names,
+                &mut bytes,
+                cancel,
+            )?;
+            let catalog = Some($tx.open_table(roles::ROLES).map_err(storage)?);
             names
                 .into_iter()
                 .map(|(name, _)| {
@@ -112,28 +101,16 @@ pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(Stri
     view.check_system_table_visibility(crate::storage::SYSTEM_ACCOUNT_TABLE)?;
     macro_rules! collect {
         ($tx:expr) => {{
-            let version = $tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
             let mut names = vec![("sys".to_owned(), false)];
             let mut bytes = "sys".len() + "system account".len();
-            if version >= 8 {
-                append_names(
-                    &$tx.open_table(accounts::ACCOUNTS).map_err(storage)?,
-                    0,
-                    &mut names,
-                    &mut bytes,
-                    cancel,
-                )?;
-            }
-            let catalog = if version >= 8 {
-                Some($tx.open_table(accounts::ACCOUNTS).map_err(storage)?)
-            } else {
-                None
-            };
+            append_names(
+                &$tx.open_table(accounts::ACCOUNTS).map_err(storage)?,
+                0,
+                &mut names,
+                &mut bytes,
+                cancel,
+            )?;
+            let catalog = Some($tx.open_table(accounts::ACCOUNTS).map_err(storage)?);
             names
                 .into_iter()
                 .map(|(name, _)| {
@@ -195,15 +172,10 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
     macro_rules! collect {
         ($tx:expr, $tenant:expr) => {{
             let tenant = *$tenant;
-            let version = $tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
+
             let mut names = Vec::new();
             let mut bytes = 0usize;
-            if tenant == 0 && version >= 17 {
+            if tenant == 0 {
                 let bootstrap = $tx.open_table(bootstrap::BOOTSTRAP).map_err(storage)?;
                 if let Some(name) = bootstrap.get("name").map_err(storage)? {
                     let name = std::str::from_utf8(name.value()).map_err(storage)?;
@@ -211,7 +183,7 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                     names.push((name.to_owned(), true));
                 }
             }
-            if tenant != 0 && version >= 8 {
+            if tenant != 0 {
                 append_names(
                     &$tx.open_table(accounts::ADMINS).map_err(storage)?,
                     tenant,
@@ -220,30 +192,16 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                     cancel,
                 )?;
             }
-            if version >= 10 {
-                append_names(
-                    &$tx.open_table(roles::USERS).map_err(storage)?,
-                    tenant,
-                    &mut names,
-                    &mut bytes,
-                    cancel,
-                )?;
-            }
-            let locks = if version >= 31 {
-                Some($tx.open_table(user_locks::LOCKS).map_err(storage)?)
-            } else {
-                None
-            };
-            let attempts = if version >= 37 {
-                Some($tx.open_table(login_control::ATTEMPTS).map_err(storage)?)
-            } else {
-                None
-            };
-            let users = if version >= 10 {
-                Some($tx.open_table(roles::USERS).map_err(storage)?)
-            } else {
-                None
-            };
+            append_names(
+                &$tx.open_table(roles::USERS).map_err(storage)?,
+                tenant,
+                &mut names,
+                &mut bytes,
+                cancel,
+            )?;
+            let locks = Some($tx.open_table(user_locks::LOCKS).map_err(storage)?);
+            let attempts = Some($tx.open_table(login_control::ATTEMPTS).map_err(storage)?);
+            let users = Some($tx.open_table(roles::USERS).map_err(storage)?);
             let mut seen = BTreeSet::new();
             let mut rows = Vec::with_capacity(names.len());
             for (name, bootstrap) in names {

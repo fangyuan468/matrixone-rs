@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-14 — 开发库只保留存储格式 90
+
+- Changed：行存 `Engine::open` 与列存 `Engine::open_service` 共用 `STORAGE_FORMAT_VERSION = 90`。新建空库先写入该版本；列存服务同时写 `column_service = 1`。已有目录的版本不是 90 时，打开和 `verify_storage` 返回 1235，不改写已提交数据。列布局只看该标记。
+- Removed：删除 v1–v89 的版本区间兼容、`FormatFeature` 增量升级、运行时 `version.max(N)`，以及 `ivfflat_entries_v1`、`mors.redb`、旧对象目录、`MLAY v1`、`MOBJ v1` 和列存 v84–v89 的原地迁移。新库直接写当前 `MLAY v2` 与 `MOBJ v2`。旧行存本体留到下一步。
+- Validation：容器 `make check-docker` 退出码 0，墙钟 455.28 秒。内核库测试 897 通过、0 失败、39 忽略（275.98 秒），集成测试 1106 通过、0 失败、2 忽略（141.01 秒），Python 58 项通过，`go test -race` 通过。`make restore-wire-crash` 退出码 0，28 条强杀恢复路径通过（16.80 秒）。随后 `make build` 退出码 0，发布桥接库编译 2 分 21 秒，墙钟 143.51 秒。格式门禁覆盖版本 1、83、89、91 的拒绝，以及新建库版本 90 的重启、快照、恢复和损坏拒绝。
+- Limits：不读取、不升级旧开发库。序号 sidecar 与查询结果 sidecar 自己的记录版本不变。
+
 ### 2026-12-14 — 加快 make check 的链接和容器验证
 
 - Changed：`crates/kernel/tests/` 的 176 个独立集成测试并入一个测试 crate。入口是 `tests/integration.rs`，各文件在 `tests/integration/` 下用 `#[path]` 声明。子进程测试用 `spawned_test_name(concat!(module_path!(), "::..."))` 去掉 crate 根前缀。没有删除或跳过测试。

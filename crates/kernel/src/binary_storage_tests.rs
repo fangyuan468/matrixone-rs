@@ -51,15 +51,11 @@ fn binary_catalog_rows_and_indexes_recover_atomically_after_fault_or_kill() {
         for transaction in [false, true] {
             let stages: &[&str] = match (op, transaction) {
                 ("create", false) => &[
-                    "index_table_created",
-                    "index_format_written",
                     "index_catalog_written",
                     "index_create_before_commit",
                     "index_create_after_commit",
                 ],
                 ("create", true) => &[
-                    "index_table_created",
-                    "index_format_written",
                     "index_catalog_written",
                     "transaction_before_commit",
                     "transaction_after_commit",
@@ -208,7 +204,7 @@ fn binary_catalog_rows_and_indexes_recover_atomically_after_fault_or_kill() {
                         let format = tx.open_table(crate::storage::FORMAT).unwrap();
                         assert_eq!(
                             format.get("version").unwrap().unwrap().value(),
-                            if op == "create" && !committed { 1 } else { 67 }
+                            crate::storage::STORAGE_FORMAT_VERSION
                         );
                     }
                     fs::remove_dir_all(path).unwrap();

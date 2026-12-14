@@ -297,7 +297,7 @@ fn account_admin_role_grants_are_atomic_durable_and_scoped() {
     for key in crate::common::physical::table_keys::<bool>(&fixture.path, "role_memberships_v1") {
         assert!(!key.starts_with(&format!("\u{1}{a:016x}/")));
     }
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 77);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
 
@@ -370,22 +370,12 @@ fn legacy_exhausted_ids_cannot_collide_with_public() {
             u64::MAX.to_le_bytes(),
         )
         .unwrap();
-    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-    let engine = fixture.engine.as_ref().unwrap();
+    let error = match Engine::open(&fixture.path) {
+        Err(error) => error,
+        Ok(_) => panic!("exhausted public role id opened"),
+    };
     assert!(
-        engine
-            .internal_account_user("sys", "u", None)
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        engine
-            .internal_account_user("sys", "u", Some("public"))
-            .is_err()
-    );
-    let mut sys = fixture.session();
-    assert!(
-        sys.execute("CREATE USER x IDENTIFIED BY 'synthetic'", &[], false)
-            .is_err()
+        error.message.contains("invalid public role ID reservation"),
+        "{error:?}"
     );
 }

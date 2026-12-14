@@ -49,14 +49,14 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let payload = serde_json::to_vec(value).map_err(|e| invalid(e.to_string()))?;
-    let mut out = b"MLAY\x01\x00".to_vec();
+    let mut out = b"MLAY\x02\x00".to_vec();
     out.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
     out.extend_from_slice(&payload);
     Ok(out)
 }
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     if bytes.len() < 10
-        || &bytes[..6] != b"MLAY\x01\x00"
+        || &bytes[..6] != b"MLAY\x02\x00"
         || crc32fast::hash(&bytes[10..]) != u32::from_le_bytes(bytes[6..10].try_into().unwrap())
     {
         return Err(invalid("invalid layout record version or checksum"));
@@ -199,9 +199,6 @@ fn encode_hot(row: &HotRow) -> Result<Vec<u8>> {
 }
 
 fn decode_hot(data: &[u8]) -> Result<HotRow> {
-    if data.starts_with(b"MLAY\x01\x00") {
-        return decode(data);
-    }
     if data.len() < 10
         || &data[..6] != b"MLAY\x02\x00"
         || crc32fast::hash(&data[10..]) != u32::from_le_bytes(data[6..10].try_into().unwrap())
@@ -1078,18 +1075,10 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
             version
         }
     };
-    let encoded = match version {
-        Some(
-            catalog::HOT_V2_FORMAT_VERSION
-            | catalog::BLOCK_INDEX_FORMAT_VERSION
-            | catalog::COMPRESSED_MCOL_FORMAT_VERSION
-            | catalog::NAMED_SNAPSHOT_FORMAT_VERSION
-            | catalog::HIDDEN_KEY_FORMAT_VERSION,
-        ) => encode_hot(&hot)?,
-        Some(version) if version <= catalog::AUTHORITATIVE_FORMAT_VERSION => encode(&hot)?,
-        None => encode(&hot)?,
-        _ => return Err(invalid("unsupported hot row database format")),
-    };
+    if version != Some(crate::storage::STORAGE_FORMAT_VERSION) {
+        return Err(invalid("unsupported hot row database format"));
+    }
+    let encoded = encode_hot(&hot)?;
     tx.put(&rk, &encoded)?;
     tx.put(&pk, &encode(&Position::Hot { key: rk })?)?;
     let next_token = layout
@@ -2495,39 +2484,27 @@ pub(crate) fn scan_inputs(
             .column_get(meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]))?,
         token(view.snapshot().column_get(token_key(tenant, table))?)?,
     )?;
-    let prefix = if indexed {
-        meta_key(tenant, table, format::TABLE_HOT_INDEX, &[])
-    } else {
-        format::table_prefix(format::KeyKind::RowPosition, tenant, table)
-    };
+    if !indexed {
+        return scan_coverage(view, tenant, table, max_items, max_bytes);
+    }
+    let prefix = meta_key(tenant, table, format::TABLE_HOT_INDEX, &[]);
     let positions = page_all(view, &prefix, max_items, max_bytes)?;
     let mut latest = BTreeMap::<u64, (u64, Position)>::new();
     for (key, bytes) in positions {
         let suffix = &key[prefix.len()..];
-        if indexed {
-            if suffix.len() != 8 || bytes.len() != 8 {
-                return Err(invalid("invalid hot index record"));
-            }
-            let id = u64::from_be_bytes(suffix.try_into().unwrap());
-            let seq = u64::from_be_bytes(bytes.as_slice().try_into().unwrap());
-            if seq == 0 || seq > view.read_seq {
-                return Err(invalid("invalid hot index sequence"));
-            }
-            let pos = position(view, tenant, table, id, seq)?;
-            if !matches!(pos, Position::Hot { .. }) {
-                return Err(invalid("hot index points to sealed version"));
-            }
-            latest.insert(id, (seq, pos));
-            continue;
+        if suffix.len() != 8 || bytes.len() != 8 {
+            return Err(invalid("invalid hot index record"));
         }
-        if suffix.len() != 16 {
-            return Err(invalid("invalid row position key"));
+        let id = u64::from_be_bytes(suffix.try_into().unwrap());
+        let seq = u64::from_be_bytes(bytes.as_slice().try_into().unwrap());
+        if seq == 0 || seq > view.read_seq {
+            return Err(invalid("invalid hot index sequence"));
         }
-        let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
-        let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
-        if seq <= view.read_seq && latest.get(&id).is_none_or(|(s, _)| seq > *s) {
-            latest.insert(id, (seq, decode(&bytes)?));
+        let pos = position(view, tenant, table, id, seq)?;
+        if !matches!(pos, Position::Hot { .. }) {
+            return Err(invalid("hot index points to sealed version"));
         }
+        latest.insert(id, (seq, pos));
     }
     let mut inputs = ScanInputs::default();
     let mut hot_bytes = 0usize;
@@ -2692,11 +2669,10 @@ pub(crate) fn visit_hot_rows_with_io(
         .map_err(crate::types::storage)?,
     )
     .map_err(crate::types::storage)?;
-    let prefix = if indexed {
-        meta_key(tenant, table, format::TABLE_HOT_INDEX, &[])
-    } else {
-        format::table_prefix(format::KeyKind::RowPosition, tenant, table)
-    };
+    if !indexed {
+        return Ok(());
+    }
+    let prefix = meta_key(tenant, table, format::TABLE_HOT_INDEX, &[]);
     let cursor = |prefix: &[u8]| {
         snapshot
             .column_borrow_cursor(prefix)
@@ -2712,24 +2688,12 @@ pub(crate) fn visit_hot_rows_with_io(
     snapshot.column_visit_from_with_io(&prefix, &prefix, io, |key, value| {
         crate::types::check_cancel(cancel)?;
         let suffix = &key[prefix.len()..];
-        let (id, seq) = if indexed {
-            if suffix.len() != 8 || value.len() != 8 {
-                return Err(crate::types::storage("invalid hot index record"));
-            }
-            (
-                u64::from_be_bytes(suffix.try_into().unwrap()),
-                u64::from_be_bytes(value.try_into().unwrap()),
-            )
-        } else {
-            if suffix.len() != 16 {
-                return Err(crate::types::storage("invalid row position key"));
-            }
-            (
-                u64::from_be_bytes(suffix[..8].try_into().unwrap()),
-                !u64::from_be_bytes(suffix[8..].try_into().unwrap()),
-            )
-        };
-        if indexed && (seq == 0 || seq > view.read_seq) {
+        if suffix.len() != 8 || value.len() != 8 {
+            return Err(crate::types::storage("invalid hot index record"));
+        }
+        let id = u64::from_be_bytes(suffix.try_into().unwrap());
+        let seq = u64::from_be_bytes(value.try_into().unwrap());
+        if seq == 0 || seq > view.read_seq {
             return Err(crate::types::storage("invalid hot index sequence"));
         }
         let metadata_bound = |len: usize| {
@@ -2737,22 +2701,14 @@ pub(crate) fn visit_hot_rows_with_io(
                 .and_then(|n| n.checked_add(1024))
                 .ok_or_else(|| crate::types::Error::resource("hot metadata budget overflow"))
         };
-        let (pos_value, pos_ticket) = if indexed {
-            let pos_key = format::row_position_key(tenant, table, id, seq);
-            positions.read(&pos_key, io, |bytes| {
-                let ticket = budget.reserve(metadata_bound(bytes.len())?)?;
-                Ok((
-                    decode::<Position>(bytes).map_err(crate::types::storage)?,
-                    ticket,
-                ))
-            })?
-        } else {
-            let ticket = budget.reserve(metadata_bound(value.len())?)?;
-            (
-                decode::<Position>(value).map_err(crate::types::storage)?,
+        let pos_key = format::row_position_key(tenant, table, id, seq);
+        let (pos_value, pos_ticket) = positions.read(&pos_key, io, |bytes| {
+            let ticket = budget.reserve(metadata_bound(bytes.len())?)?;
+            Ok((
+                decode::<Position>(bytes).map_err(crate::types::storage)?,
                 ticket,
-            )
-        };
+            ))
+        })?;
         let _pos_ticket = pos_ticket;
         let pos = pos_value;
         heads.read(&head_key(tenant, table, id), io, |bytes| {
@@ -2762,10 +2718,7 @@ pub(crate) fn visit_hot_rows_with_io(
                 return Ok(true);
             }
             let Position::Hot { key: hot_key } = pos else {
-                if indexed {
-                    return Err(crate::types::storage("hot index points to sealed version"));
-                }
-                return Ok(true);
+                return Err(crate::types::storage("hot index points to sealed version"));
             };
             payloads.read(&hot_key, io, |bytes| {
                 #[cfg(test)]
@@ -2965,11 +2918,10 @@ pub(super) fn visit_hot_candidate_page<E: From<io::Error>>(
             .column_get(meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]))?,
         token(view.snapshot().column_get(token_key(tenant, table))?)?,
     )?;
-    let prefix = if indexed {
-        meta_key(tenant, table, format::TABLE_HOT_INDEX, &[])
-    } else {
-        format::table_prefix(format::KeyKind::RowPosition, tenant, table)
-    };
+    if !indexed {
+        return Ok(None);
+    }
+    let prefix = meta_key(tenant, table, format::TABLE_HOT_INDEX, &[]);
     let mut start = match after {
         Some(key) if key.starts_with(&prefix) => {
             let mut start = key.to_vec();
@@ -2996,29 +2948,23 @@ pub(super) fn visit_hot_candidate_page<E: From<io::Error>>(
             let suffix = key
                 .strip_prefix(prefix.as_slice())
                 .ok_or_else(|| invalid("invalid candidate key"))?;
-            let (id, seq, pos) = if indexed {
-                if suffix.len() != 8 || value.len() != 8 {
-                    return Err(invalid("invalid hot index record").into());
-                }
-                let id = u64::from_be_bytes(suffix.try_into().unwrap());
-                let seq = u64::from_be_bytes((&*value).try_into().unwrap());
-                if seq == 0 || seq > view.read_seq {
-                    return Err(invalid("invalid hot index sequence").into());
-                }
-                (id, seq, position(view, tenant, table, id, seq)?)
-            } else {
-                if suffix.len() != 16 {
-                    return Err(invalid("invalid row position key").into());
-                }
-                let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
-                let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
-                (id, seq, decode(&value)?)
-            };
+            if suffix.len() != 8 || value.len() != 8 {
+                return Err(invalid("invalid hot index record").into());
+            }
+            let id = u64::from_be_bytes(suffix.try_into().unwrap());
+            let seq = u64::from_be_bytes((&*value).try_into().unwrap());
+            if seq == 0 || seq > view.read_seq {
+                return Err(invalid("invalid hot index sequence").into());
+            }
+            let pos = position(view, tenant, table, id, seq)?;
             examined += 1;
+            // Compact MLAY v2 payloads are smaller than the JSON head. The
+            // page budget limits delivered rows, not this metadata read.
+            let head_limit = max_bytes.max(1 << 20);
             let head: Head = decode(
                 &view
                     .snapshot()
-                    .column_get_bounded(head_key(tenant, table, id), max_bytes)?
+                    .column_get_bounded(head_key(tenant, table, id), head_limit)?
                     .ok_or_else(|| invalid("missing row head"))?,
             )?;
             if head.begin_seq == seq && !head.deleted {
@@ -3036,7 +2982,7 @@ pub(super) fn visit_hot_candidate_page<E: From<io::Error>>(
                     if !visit(row, size)? {
                         return Ok(None);
                     }
-                } else if indexed {
+                } else {
                     return Err(invalid("hot index points to sealed version").into());
                 }
             }
@@ -3407,16 +3353,7 @@ fn encode_sealed_rows_with_index(
     let lease = view.snapshot().pending_column_seal(block);
     let objects =
         super::column_objects::ColumnObjects::open(view.snapshot().create_column_object_root()?)?;
-    let version = view
-        .snapshot()
-        .open_table(crate::storage::FORMAT)?
-        .get("version")?
-        .map(|v| v.value());
-    let ranges = if !block_indexed && version == Some(catalog::AUTHORITATIVE_FORMAT_VERSION) {
-        objects.persist_v1(block, &inputs, object_budget)?
-    } else {
-        objects.persist(block, &inputs, object_budget)?
-    };
+    let ranges = objects.persist(block, &inputs, object_budget)?;
     if ranges.len() != columns.len() {
         return Err(invalid("object range count mismatch"));
     }

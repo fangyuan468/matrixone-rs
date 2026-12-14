@@ -84,7 +84,6 @@ pub(super) fn execute(
     access: &CatalogAccess,
     sequences: &Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
     staged_restore: Option<
         &mut Option<Vec<crate::storage::column_layout::bulk_load::StagedRestoreBlocks>>,
@@ -245,7 +244,7 @@ pub(super) fn execute(
     // Perform both changes under the same writer as the catalog replacement.
     let cluster = matches!(command, Command::RestoreCluster { .. });
     let mut published: BTreeMap<u64, Vec<pubs::Publication>> = BTreeMap::new();
-    if tx.column_candidate() && source_view.format_version()? >= pubs::VERSION {
+    if tx.column_candidate() {
         for record in
             pubs::scan_publications(&tx.open_table(pubs::PUBLICATIONS).map_err(storage)?, None)?
         {
@@ -665,7 +664,6 @@ pub(super) fn execute(
                         cancel,
                         sequences,
                         &target_creator,
-                        initialize_format,
                     )?;
                 }
             } else {
@@ -676,7 +674,6 @@ pub(super) fn execute(
                     cancel,
                     sequences,
                     &target_creator,
-                    initialize_format,
                 )?;
             }
             if !single_database {
@@ -695,7 +692,6 @@ pub(super) fn execute(
                     cancel,
                     sequences,
                     &target_creator,
-                    initialize_format,
                 )?;
             }
             let current = crate::object_ids::database_id(tx, &target.key(&db.name))?;
@@ -760,7 +756,6 @@ pub(super) fn execute(
                 cancel,
                 sequences,
                 &principal,
-                initialize_format,
             )?;
             let rebound = target.schema(&qualified)?;
             if !rebound.view
@@ -779,7 +774,6 @@ pub(super) fn execute(
                 member,
                 sequences,
                 owner,
-                initialize_format,
                 cancel,
                 &mut budget,
             )?;
@@ -800,7 +794,6 @@ pub(super) fn execute(
                 sequences,
                 cancel,
                 owner,
-                initialize_format,
                 Some(&member.auto_increment_next),
             )?;
         } else {

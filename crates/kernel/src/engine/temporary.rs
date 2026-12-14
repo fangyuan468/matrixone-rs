@@ -32,16 +32,12 @@ impl Temporary {
             .create_with_backend(InMemoryBackend::new())
             .map_err(storage)?;
         let tx = db.begin_write().map_err(storage)?;
-        tx.open_table(CATALOG).map_err(storage)?;
-        tx.open_table(ROWS).map_err(storage)?;
-        tx.open_table(DATABASES).map_err(storage)?;
+        super::initialize_current_metadata(&tx, false, false)?;
         tx.open_table(TENANTS)
             .map_err(storage)?
             .insert(tenant, 1)
             .map_err(storage)?;
-        initialize_format(&tx, crate::storage::FormatFeature::PersistedType)?;
-        crate::indexes::initialize(&tx)?;
-        crate::object_ids::migrate(&tx)?;
+        crate::object_ids::validate_identities(&tx)?;
         tx.commit().map_err(storage)?;
         Ok(Self {
             db,
@@ -166,7 +162,6 @@ impl Temporary {
             context.cancel,
             &self.sequences,
             &creator,
-            initialize_format,
         )?;
         let used = tx.logical_bytes().map_err(storage)?;
         if used > MAX_BYTES {

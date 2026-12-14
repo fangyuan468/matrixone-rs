@@ -253,7 +253,7 @@ fn corrupt_extended_privileges_fail_closed() {
                     "invalid-marker" => db
                         .put(
                             crate::common::physical::key(table, b"d.t/0000000000000001"),
-                            [2u8],
+                            [0u8],
                         )
                         .unwrap(),
                     "orphan-role" => db

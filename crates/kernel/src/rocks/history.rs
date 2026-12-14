@@ -783,92 +783,6 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
 }
 
 impl WriteTransaction {
-    /// Upgrade previously skipped no-primary tables before sessions can write.
-    /// The newly registered tables start at this transaction's commit, not at
-    /// the older policy time, because their earlier mutations were not recorded.
-    pub(crate) fn upgrade_no_primary_history(&self) -> Result<()> {
-        let marker = self
-            .tx
-            .get(b"\0rows_v1")
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("missing row layout"))?;
-        if marker.ends_with(LAYOUT_SUFFIX_V7) {
-            return Ok(());
-        }
-        let policies = policy_entries(table::Source::Write(self))?;
-        if policies.is_empty() {
-            return Ok(());
-        }
-        let tables = self.catalog_tables()?;
-        let catalog_bytes = tables.iter().try_fold(0usize, |total, (name, schema)| {
-            let bytes = serde_json::to_vec(schema).map_err(io::Error::other)?;
-            Ok::<_, io::Error>(total.saturating_add(name.len()).saturating_add(bytes.len()))
-        })?;
-        let mut checks = 0usize;
-        let mut scan_bytes = 0usize;
-        for (physical, schema) in &tables {
-            if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                break;
-            }
-            if !schema.primary.is_empty() || schema.view || self.history_registered(physical)? {
-                continue;
-            }
-            let mut covered = false;
-            for (_, policy) in &policies {
-                checks = checks.saturating_add(1);
-                if checks > crate::types::MAX_SCAN / 64 {
-                    return Err(io::Error::other("PITR upgrade exceeds matching budget"));
-                }
-                covered |= covers(policy, physical, schema)?;
-            }
-            if !covered {
-                continue;
-            }
-            // validate_shape scans the catalog for inbound references. Bound
-            // the aggregate work instead of applying only a per-table limit.
-            scan_bytes = scan_bytes.saturating_add(catalog_bytes);
-            if scan_bytes > crate::types::MAX_SCAN {
-                return Err(io::Error::other("PITR upgrade exceeds catalog scan budget"));
-            }
-            if let Err(error) = validate_shape(self, physical, schema) {
-                if error.kind() == io::ErrorKind::Unsupported {
-                    continue;
-                }
-                return Err(error);
-            }
-            if generation::published(self, physical)? {
-                continue;
-            }
-            self.ensure_table_history(
-                physical,
-                schema
-                    .id
-                    .ok_or_else(|| io::Error::other("missing history table identity"))?,
-            )?;
-            #[cfg(test)]
-            crate::ownership::checkpoint("pitr_upgrade_rule")
-                .map_err(|error| io::Error::other(error.message))?;
-        }
-        let marker = self
-            .tx
-            .get(b"\0rows_v1")
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("missing row layout"))?;
-        self.physical_put(
-            b"\0rows_v1",
-            [base_layout(&marker), LAYOUT_SUFFIX_V7].concat(),
-        )?;
-        #[cfg(test)]
-        crate::ownership::checkpoint("pitr_upgrade_marker")
-            .map_err(|error| io::Error::other(error.message))?;
-        for (policy_key, policy) in policies {
-            if policy.level == "database" {
-                self.history.catalog_baselines.borrow_mut().push(policy_key);
-            }
-        }
-        Ok(())
-    }
-
     fn enable_hierarchy(&self) -> Result<()> {
         self.enable_policy_directory()?;
         let marker = self
@@ -2307,315 +2221,33 @@ mod tests {
                 .map_err(io::Error::other)?;
             tx.commit()?;
         }
-        let before = now()?;
-        let id;
-        let baseline;
-        {
-            let engine = Engine::open(&root).unwrap();
-            drop(engine);
-            let db = Database::builder().open(root.join("mors.rocks"))?;
-            let read = db.begin_read()?;
-            let rule = decode_rule(
-                &read
-                    .snapshot
-                    .get(key(RULE, b"default.t"))
-                    .map_err(io::Error::other)?
-                    .unwrap(),
-            )?;
-            id = rule.id;
-            baseline = rule.baseline;
-            assert!(baseline >= before);
-            assert!(
-                read.history_row("default.t", id, &row_key("default.t", 1), before)
-                    .is_err()
-            );
-            assert!(
-                read.snapshot
-                    .get(b"\0rows_v1")
-                    .map_err(io::Error::other)?
-                    .unwrap()
-                    .ends_with(LAYOUT_SUFFIX_V7)
-            );
-        }
         {
             let engine = Engine::open(&root).unwrap();
             let mut session = engine.session();
-            let before_sql = chrono::DateTime::from_timestamp(
-                (before / 1_000_000_000) as i64,
-                (before % 1_000_000_000) as u32,
-            )
-            .unwrap()
-            .format("%Y-%m-%d %H:%M:%S%.9f")
-            .to_string();
-            let error = session
-                .execute(
-                    &format!("RESTORE ACCOUNT sys DATABASE default FROM PITR p '{before_sql}'"),
-                    &[],
-                    false,
-                )
-                .unwrap_err();
-            assert!(error.message.contains("catalog baseline"), "{error:?}");
-            session.execute("DELETE FROM t", &[], false).unwrap();
-        }
-        {
-            let db = Database::builder().open(root.join("mors.rocks"))?;
-            let read = db.begin_read()?;
-            let value = read
-                .history_row("default.t", id, &row_key("default.t", 1), baseline + 1)?
-                .unwrap();
             assert_eq!(
-                serde_json::from_slice::<crate::types::Row>(&value).map_err(io::Error::other)?,
-                vec![Cell::Int(7)]
-            );
-            let value = read
-                .history_row("default.t", id, &row_key("default.t", 2), baseline + 1)?
-                .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<crate::types::Row>(&value).map_err(io::Error::other)?,
-                vec![Cell::Int(7)]
+                session
+                    .execute("SELECT v FROM t ORDER BY v", &[], false)
+                    .unwrap()
+                    .rows,
+                vec![vec![Cell::Int(7)], vec![Cell::Int(7)]]
             );
         }
+        let db = Database::builder().open(root.join("mors.rocks"))?;
+        let read = db.begin_read()?;
+        assert!(
+            read.snapshot
+                .get(key(RULE, b"default.t"))
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert!(
+            read.snapshot
+                .get(b"\0rows_v1")
+                .map_err(io::Error::other)?
+                .unwrap()
+                .ends_with(LAYOUT_SUFFIX_V5)
+        );
         std::fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "subprocess fixture for the parent fault-injection test"]
-    fn upgrade_fault_child() {
-        let path =
-            std::env::var("MORS_TEST_PITR_UPGRADE_PATH").expect("missing parent test fixture");
-        let error = Engine::open(std::path::Path::new(&path))
-            .err()
-            .expect("upgrade must fail");
-        assert!(error.message.contains("injected ownership failure"));
-    }
-
-    #[test]
-    #[ignore = "subprocess fixture for the parent fault-injection test"]
-    fn upgrade_catalog_fault_child() {
-        let path =
-            std::env::var("MORS_TEST_PITR_UPGRADE_PATH").expect("missing parent test fixture");
-        let engine = Engine::open(std::path::Path::new(&path)).unwrap();
-        let mut session = engine.session();
-        let error = session
-            .execute("CREATE TABLE c(v INT)", &[], false)
-            .unwrap_err();
-        assert!(error.message.contains("injected ownership failure"));
-    }
-
-    #[test]
-    fn legacy_no_primary_upgrade_failure_and_kill_are_atomic() -> Result<()> {
-        use std::{
-            process::{Command, Stdio},
-            time::{Duration, Instant},
-        };
-        for stage in [
-            "pitr_upgrade_rule",
-            "pitr_upgrade_marker",
-            "pitr_catalog_baseline_staged",
-        ] {
-            for mode in ["fail", "crash"] {
-                let root = std::env::temp_dir().join(format!(
-                    "mors-pitr-upgrade-fault-{}-{stage}-{mode}-{}",
-                    std::process::id(),
-                    now()?
-                ));
-                {
-                    let engine = Engine::open(&root).unwrap();
-                    let mut s = engine.session();
-                    s.execute("CREATE TABLE a(v INT)", &[], false).unwrap();
-                    s.execute("CREATE TABLE b(v INT)", &[], false).unwrap();
-                    s.execute("INSERT INTO a VALUES(7),(7)", &[], false)
-                        .unwrap();
-                    s.execute("INSERT INTO b VALUES(8)", &[], false).unwrap();
-                    s.execute("CREATE PITR p FOR DATABASE default RANGE 1 'h'", &[], false)
-                        .unwrap();
-                }
-                let data = root.join("mors.rocks");
-                {
-                    let db = Database::builder().open(&data)?;
-                    let tx = db.begin_write()?;
-                    for table in [b"default.a".as_slice(), b"default.b".as_slice()] {
-                        tx.tx.delete(key(RULE, table)).map_err(io::Error::other)?;
-                    }
-                    tx.tx
-                        .delete(key(CATALOG_BASELINE, b"p"))
-                        .map_err(io::Error::other)?;
-                    tx.tx
-                        .put(b"\0rows_v1", b"&str:&[u8]+pitr-v5")
-                        .map_err(io::Error::other)?;
-                    tx.commit()?;
-                }
-                let log = root.join("child.log");
-                let mut child = Command::new(std::env::current_exe()?)
-                    .args([
-                        "--ignored",
-                        "--exact",
-                        "rocks::history::tests::upgrade_fault_child",
-                        "--nocapture",
-                    ])
-                    .env("MORS_TEST_PITR_UPGRADE_PATH", &root)
-                    .env(
-                        if mode == "fail" {
-                            "MORS_TEST_OWNERSHIP_FAIL"
-                        } else {
-                            "MORS_TEST_OWNERSHIP_CRASH"
-                        },
-                        stage,
-                    )
-                    .stdout(Stdio::from(std::fs::File::create(&log)?))
-                    .spawn()?;
-                let deadline = Instant::now() + Duration::from_secs(15);
-                loop {
-                    if mode == "crash"
-                        && std::fs::read_to_string(&log)?
-                            .contains(&format!("ownership-checkpoint:{stage}"))
-                    {
-                        child.kill()?;
-                        child.wait()?;
-                        break;
-                    }
-                    if let Some(status) = child.try_wait()? {
-                        assert!(
-                            mode == "fail" && status.success(),
-                            "{}",
-                            std::fs::read_to_string(&log)?
-                        );
-                        break;
-                    }
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        panic!("PITR upgrade child timed out");
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                {
-                    let db = Database::builder().open(&data)?;
-                    let read = db.begin_read()?;
-                    assert_eq!(
-                        read.snapshot
-                            .get(b"\0rows_v1")
-                            .map_err(io::Error::other)?
-                            .unwrap()
-                            .as_slice(),
-                        b"&str:&[u8]+pitr-v5"
-                    );
-                    for table in [b"default.a".as_slice(), b"default.b".as_slice()] {
-                        assert!(
-                            read.snapshot
-                                .get(key(RULE, table))
-                                .map_err(io::Error::other)?
-                                .is_none()
-                        );
-                    }
-                    assert!(
-                        read.snapshot
-                            .get(key(CATALOG_BASELINE, b"p"))
-                            .map_err(io::Error::other)?
-                            .is_none()
-                    );
-                }
-                drop(Engine::open(&root).unwrap());
-                {
-                    let db = Database::builder().open(&data)?;
-                    let read = db.begin_read()?;
-                    assert!(
-                        read.snapshot
-                            .get(b"\0rows_v1")
-                            .map_err(io::Error::other)?
-                            .unwrap()
-                            .ends_with(LAYOUT_SUFFIX_V7)
-                    );
-                    for table in [b"default.a".as_slice(), b"default.b".as_slice()] {
-                        assert!(
-                            read.snapshot
-                                .get(key(RULE, table))
-                                .map_err(io::Error::other)?
-                                .is_some()
-                        );
-                    }
-                    assert!(
-                        read.snapshot
-                            .get(key(CATALOG_BASELINE, b"p"))
-                            .map_err(io::Error::other)?
-                            .is_some()
-                    );
-                }
-                if stage == "pitr_catalog_baseline_staged" && mode == "fail" {
-                    for catalog_mode in ["fail", "crash"] {
-                        let log = root.join(format!("catalog-{catalog_mode}.log"));
-                        let mut child = Command::new(std::env::current_exe()?)
-                            .args([
-                                "--ignored",
-                                "--exact",
-                                "rocks::history::tests::upgrade_catalog_fault_child",
-                                "--nocapture",
-                            ])
-                            .env("MORS_TEST_PITR_UPGRADE_PATH", &root)
-                            .env(
-                                if catalog_mode == "fail" {
-                                    "MORS_TEST_OWNERSHIP_FAIL"
-                                } else {
-                                    "MORS_TEST_OWNERSHIP_CRASH"
-                                },
-                                "pitr_catalog_staged",
-                            )
-                            .stdout(Stdio::from(std::fs::File::create(&log)?))
-                            .spawn()?;
-                        let deadline = Instant::now() + Duration::from_secs(15);
-                        loop {
-                            if catalog_mode == "crash"
-                                && std::fs::read_to_string(&log)?
-                                    .contains("ownership-checkpoint:pitr_catalog_staged")
-                            {
-                                child.kill()?;
-                                child.wait()?;
-                                break;
-                            }
-                            if let Some(status) = child.try_wait()? {
-                                assert!(
-                                    catalog_mode == "fail" && status.success(),
-                                    "{}",
-                                    std::fs::read_to_string(&log)?
-                                );
-                                break;
-                            }
-                            if Instant::now() >= deadline {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                panic!("PITR catalog child timed out");
-                            }
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
-                        let db = Database::builder().open(&data)?;
-                        let read = db.begin_read()?;
-                        assert!(
-                            read.snapshot
-                                .get(key(CATALOG_PREFIX, b"default.c"))
-                                .map_err(io::Error::other)?
-                                .is_none()
-                        );
-                        let prefix = [CATALOG_VERSION, b"default.c\0"].concat();
-                        assert!(
-                            read.snapshot
-                                .iterator(IteratorMode::From(&prefix, rocksdb::Direction::Forward))
-                                .next()
-                                .transpose()
-                                .map_err(io::Error::other)?
-                                .is_none_or(|(key, _)| !key.starts_with(&prefix))
-                        );
-                        assert!(
-                            read.snapshot
-                                .get(key(CATALOG_BASELINE, b"p"))
-                                .map_err(io::Error::other)?
-                                .is_some()
-                        );
-                    }
-                }
-                std::fs::remove_dir_all(root)?;
-            }
-        }
         Ok(())
     }
 
@@ -2931,7 +2563,7 @@ mod tests {
             let tx = db.begin_read()?;
             assert_eq!(
                 tx.snapshot.get(b"\0rows_v1").unwrap().unwrap().as_slice(),
-                b"&str:&[u8]+pitr-v7"
+                b"&str:&[u8]+pitr-v4"
             );
         }
         std::fs::remove_dir_all(root)?;

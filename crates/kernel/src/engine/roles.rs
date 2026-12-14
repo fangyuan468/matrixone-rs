@@ -27,7 +27,6 @@ pub(super) const PUBLIC_ROLE_ID: u64 = u64::MAX;
 // Ordinary principal IDs start at 1. Reserve 0 for the single initial admin
 // of a non-system tenant; the external catalog still exposes that admin as 2.
 pub(super) const ACCOUNT_ADMIN_MEMBERSHIP_ID: u64 = 0;
-pub(super) const ACCOUNT_ADMIN_MEMBERSHIP_FORMAT: u64 = 77;
 const MAX_RECORD: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -65,16 +64,14 @@ impl RoleSubject {
     }
 }
 
-fn role_subject(view: &View<'_>, user: &str, version: u64) -> Result<Option<RoleSubject>> {
+fn role_subject(view: &View<'_>, user: &str) -> Result<Option<RoleSubject>> {
     let table = |definition| match view {
         View::Read(tx, _, _) => tx.open_table(definition).map_err(storage),
         View::Write(tx, _, _) => tx.open_table(definition).map_err(storage),
     };
     let tenant = view.tenant();
     let key = tenant_key(tenant, user);
-    if version >= 10
-        && let Some(value) = table(USERS)?.get(key.as_str()).map_err(storage)?
-    {
+    if let Some(value) = table(USERS)?.get(key.as_str()).map_err(storage)? {
         let record: User = decode(value.value())?;
         return Ok(Some(RoleSubject {
             id: record.id,
@@ -82,7 +79,7 @@ fn role_subject(view: &View<'_>, user: &str, version: u64) -> Result<Option<Role
             verifier: record.verifier,
         }));
     }
-    if tenant == 0 || version < 8 {
+    if tenant == 0 {
         return Ok(None);
     }
     let admins = table(accounts::ADMINS)?;
@@ -405,15 +402,7 @@ fn check_role_grants(
         return Err(denied());
     }
     check(&view, identity, false, secondary, cancel)?;
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    if version < 21 {
-        return Err(denied());
-    }
+
     let mut active = vec![identity.role_id];
     if secondary {
         active.extend(
@@ -492,16 +481,6 @@ fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
         tx.open_table(RETIRED_ROLES).map_err(storage)?;
     } else {
         View::Write(tx, tenant, None).check_tenant()?;
-        let version = tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map(|v| v.value())
-            .unwrap_or(1);
-        if version < 8 {
-            return Err(Error::unsupported("roles require an existing account"));
-        }
         let start = tenant_key(tenant, "");
         let end = format!("\x01{tenant:016x}0");
         if tx
@@ -523,14 +502,6 @@ fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
     if format.get("last_principal_id").map_err(storage)?.is_none() {
         format.insert("last_principal_id", 0).map_err(storage)?;
     }
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    format
-        .insert("version", version.max(if tenant == 0 { 12 } else { 10 }))
-        .map_err(storage)?;
     Ok(())
 }
 
@@ -549,12 +520,7 @@ fn prepare_account_options_format(tx: &WriteTransaction) -> Result<()> {
     prepare_privilege_cache_format(tx)?;
     crate::table_privileges::initialize_all(tx)?;
     crate::account_privileges::initialize_options(tx)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    format.insert("version", version.max(29)).map_err(storage)?;
+
     Ok(())
 }
 
@@ -602,18 +568,11 @@ pub(super) fn stage_password_change(
     password: &str,
     ordinary_actor: bool,
     actor_name: &str,
-) -> Result<(bool, u64)> {
+) -> Result<bool> {
     let policy = super::password_policy::read(&View::Write(tx, tenant, None))?;
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map(|value| value.value())
-        .unwrap_or(1);
     let key = tenant_key(tenant, name);
     let mut found = false;
-    if tenant == 0 && version >= 17 && super::bootstrap::matches(tx, name)? {
+    if tenant == 0 && super::bootstrap::matches(tx, name)? {
         if ordinary_actor {
             return Err(denied());
         }
@@ -622,7 +581,7 @@ pub(super) fn stage_password_change(
         super::bootstrap::set_verifier(tx, &verifier)?;
         found = true;
     }
-    if tenant != 0 && version >= 8 {
+    if tenant != 0 {
         let mut admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
         if admins.get(key.as_str()).map_err(storage)?.is_some() {
             if ordinary_actor {
@@ -636,7 +595,7 @@ pub(super) fn stage_password_change(
             found = true;
         }
     }
-    if !found && version >= if tenant == 0 { 12 } else { 10 } {
+    if !found {
         let mut users = tx.open_table(USERS).map_err(storage)?;
         let record = users
             .get(key.as_str())
@@ -654,7 +613,7 @@ pub(super) fn stage_password_change(
             found = true;
         }
     }
-    Ok((found, version))
+    Ok(found)
 }
 
 pub(super) fn commit(tx: WriteTransaction) -> Result<()> {
@@ -676,13 +635,7 @@ fn upgrade_memberships(tx: &WriteTransaction) -> Result<()> {
     crate::ownership::initialize(tx)?;
     tx.open_table(RETIRED_ROLES).map_err(storage)?;
     tx.open_table(MEMBERSHIPS).map_err(storage)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    format.insert("version", version.max(13)).map_err(storage)?;
+
     Ok(())
 }
 
@@ -798,38 +751,27 @@ impl Engine {
             actor,
             crate::account_privileges::Privilege::AlterUser,
         )?;
-        let version = tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
+
         let key = tenant_key(tenant, name);
-        let bootstrap = tenant == 0 && version >= 17 && super::bootstrap::matches(&tx, name)?;
+        let bootstrap = tenant == 0 && super::bootstrap::matches(&tx, name)?;
         let admin = tenant != 0
-            && version >= 8
             && tx
                 .open_table(accounts::ADMINS)
                 .map_err(storage)?
                 .get(key.as_str())
                 .map_err(storage)?
                 .is_some();
-        let user = version >= if tenant == 0 { 12 } else { 10 }
-            && tx
-                .open_table(USERS)
-                .map_err(storage)?
-                .get(key.as_str())
-                .map_err(storage)?
-                .is_some();
+        let user = tx
+            .open_table(USERS)
+            .map_err(storage)?
+            .get(key.as_str())
+            .map_err(storage)?
+            .is_some();
         if (bootstrap || admin) && actor.is_some() {
             return Err(denied());
         }
         if !bootstrap && !admin && !user {
-            return if if_exists && tenant == 0 && version < 17 {
-                Err(Error::unsupported(
-                    "ALTER USER IF EXISTS for an unknown system user is not implemented",
-                ))
-            } else if if_exists {
+            return if if_exists {
                 Ok(())
             } else {
                 Err(Error::new(
@@ -841,19 +783,9 @@ impl Engine {
                 ))
             };
         }
-        if !locked && version < 31 {
-            return Ok(());
-        }
-        if version < 31 {
-            prepare_account_options_format(&tx)?;
-            tx.open_table(FORMAT)
-                .map_err(storage)?
-                .insert("version", 31)
-                .map_err(storage)?;
-        }
         super::user_locks::set(&tx, tenant, name, bootstrap, locked)?;
         if !locked {
-            super::login_control::remove_user(&tx, version, tenant, name, bootstrap)?;
+            super::login_control::remove_user(&tx, tenant, name, bootstrap)?;
         }
         #[cfg(test)]
         lifecycle_checkpoint("user_lock_record")?;
@@ -901,7 +833,7 @@ impl Engine {
             crate::account_privileges::Privilege::AlterUser,
         )?;
         let actor_name = super::password_policy::actor_name(&tx, tenant, actor)?;
-        let (found, version) = stage_password_change(
+        let found = stage_password_change(
             &tx,
             tenant,
             name,
@@ -911,13 +843,7 @@ impl Engine {
             &actor_name,
         )?;
         if !found {
-            return if if_exists && tenant == 0 && version < 17 {
-                // The bootstrap user lives outside this catalog. A missing
-                // name may denote that user, so success would lie about its password.
-                Err(Error::unsupported(
-                    "ALTER USER IF EXISTS for an unknown system user is not implemented",
-                ))
-            } else if if_exists {
+            return if if_exists {
                 Ok(())
             } else {
                 Err(Error::new(
@@ -1140,23 +1066,11 @@ impl Engine {
             if !valid_name(name) {
                 prepare_account_options_format(&tx)?;
                 super::user_locks::initialize(&tx)?;
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                format.insert("version", version.max(32)).map_err(storage)?;
             }
             if host.is_some() {
                 prepare_view_objects_format(&tx)?;
                 super::login_control::initialize(&tx)?;
                 super::password_history::initialize(&tx)?;
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                format.insert("version", version.max(39)).map_err(storage)?;
             }
             let user = User {
                 id: next_id(&tx)?,
@@ -1359,15 +1273,6 @@ impl Engine {
         if minimum >= 24 {
             prepare_privilege_cache_format(&tx)?;
         }
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        format
-            .insert("version", version.max(minimum))
-            .map_err(storage)?;
-        drop(format);
         if with_option {
             prepare_account_options_format(&tx)?;
         }
@@ -1500,12 +1405,6 @@ impl Engine {
                     prepare_view_objects_format(&tx)?;
                     super::login_control::initialize(&tx)?;
                     super::password_history::initialize(&tx)?;
-                    let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                    let version = format
-                        .get("version")
-                        .map_err(storage)?
-                        .map_or(1, |v| v.value());
-                    format.insert("version", version.max(40)).map_err(storage)?;
                 }
             } else if matches!(
                 privilege,
@@ -1513,47 +1412,13 @@ impl Engine {
                     | crate::database_privileges::Privilege::DatabaseAll
             ) {
                 prepare_privilege_cache_format(&tx)?;
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                let minimum = if privilege == crate::database_privileges::Privilege::DatabaseAll {
-                    27
-                } else {
-                    26
-                };
-                format
-                    .insert("version", version.max(minimum))
-                    .map_err(storage)?;
             } else if privilege.is_drop() {
                 grant_options::initialize(&tx)?;
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                format.insert("version", version.max(22)).map_err(storage)?;
             } else if with_option {
                 crate::database_privileges::initialize_display(&tx)?;
                 super::bootstrap::prepare_v18(&tx)?;
                 crate::table_privileges::initialize(&tx)?;
                 crate::account_privileges::initialize(&tx)?;
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                format.insert("version", version.max(20)).map_err(storage)?;
-            }
-            if with_option && privilege == crate::database_privileges::Privilege::ShowTables {
-                super::initialize_format(&tx, crate::storage::FormatFeature::Creator)?;
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                format.insert("version", version.max(73)).map_err(storage)?;
             }
         }
         for id in role_ids {
@@ -1653,20 +1518,6 @@ impl Engine {
             crate::table_privileges::initialize(&tx)?;
             crate::account_privileges::initialize(&tx)?;
         }
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        let minimum = match privilege {
-            crate::account_privileges::Privilege::ManageGrants => 25,
-            crate::account_privileges::Privilege::AlterRole => 24,
-            _ => 19,
-        };
-        format
-            .insert("version", version.max(minimum))
-            .map_err(storage)?;
-        drop(format);
         if with_option && privilege != crate::account_privileges::Privilege::ManageGrants {
             prepare_account_options_format(&tx)?;
         }
@@ -1873,21 +1724,6 @@ impl Engine {
         } else {
             prepare_account_options_format(&tx)?;
         }
-        {
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            let minimum = if object == OwnershipObject::View || table_view_alias {
-                45
-            } else {
-                30
-            };
-            format
-                .insert("version", version.max(minimum))
-                .map_err(storage)?;
-        }
         for id in ids {
             check_cancel(cancel)?;
             if object == OwnershipObject::View || table_view_alias {
@@ -2047,21 +1883,6 @@ impl Engine {
             if scope == crate::storage::SYSTEM_INDEXES_TABLE {
                 crate::indexes::initialize(&tx)?;
             }
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            let required = if scope == crate::storage::SYSTEM_INDEXES_TABLE {
-                66
-            } else if shared_catalog {
-                41
-            } else {
-                38
-            };
-            format
-                .insert("version", version.max(required))
-                .map_err(storage)?;
         }
         if is_view {
             prepare_view_objects_format(&tx)?;
@@ -2070,12 +1891,6 @@ impl Engine {
                 super::password_history::initialize(&tx)?;
                 crate::table_privileges::initialize_extended(&tx)?;
                 crate::table_privileges::initialize_options(&tx)?;
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                format.insert("version", version.max(44)).map_err(storage)?;
             }
             for id in ids {
                 check_cancel(cancel)?;
@@ -2095,22 +1910,9 @@ impl Engine {
         crate::database_privileges::initialize_display(&tx)?;
         super::bootstrap::prepare_v18(&tx)?;
         crate::table_privileges::initialize(&tx)?;
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map_or(1, |v| v.value());
-        format.insert("version", version.max(18)).map_err(storage)?;
-        drop(format);
         if bits == crate::table_privileges::ALL {
             prepare_privilege_cache_format(&tx)?;
             crate::table_privileges::initialize_all(&tx)?;
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            format.insert("version", version.max(28)).map_err(storage)?;
         }
         if bits
             & (crate::table_privileges::TRUNCATE
@@ -2126,27 +1928,6 @@ impl Engine {
             if with_option && bits != crate::table_privileges::ALL {
                 crate::table_privileges::initialize_options(&tx)?;
             }
-            let required = if bits
-                & (crate::table_privileges::REFERENCE | crate::table_privileges::INDEX)
-                != 0
-            {
-                73
-            } else if with_option {
-                43
-            } else {
-                42
-            };
-            if required >= 73 {
-                super::initialize_format(&tx, crate::storage::FormatFeature::Creator)?;
-            }
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            format
-                .insert("version", version.max(required))
-                .map_err(storage)?;
         }
         for id in ids {
             check_cancel(cancel)?;
@@ -2278,20 +2059,6 @@ impl Engine {
             return Ok(());
         }
         upgrade_memberships(&tx)?;
-        if targets
-            .iter()
-            .any(|target| matches!(target, Target::User(ACCOUNT_ADMIN_MEMBERSHIP_ID)))
-        {
-            super::initialize_format(&tx, crate::storage::FormatFeature::TableMetadata)?;
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |value| value.value());
-            format
-                .insert("version", version.max(ACCOUNT_ADMIN_MEMBERSHIP_FORMAT))
-                .map_err(storage)?;
-        }
         let has_role_targets = targets
             .iter()
             .any(|target| matches!(target, Target::Role(..)));
@@ -2414,13 +2181,7 @@ impl Engine {
                 crate::account_privileges::Privilege::DropUser
             },
         )?;
-        let version = tx
-            .open_table(FORMAT)
-            .map_err(storage)?
-            .get("version")
-            .map_err(storage)?
-            .map(|v| v.value())
-            .unwrap_or(1);
+
         let table = if is_role { ROLES } else { USERS };
         let mut changed = false;
         for name in names {
@@ -2445,15 +2206,12 @@ impl Engine {
                 ));
             }
             let key = tenant_key(tenant, name);
-            let value = if version >= 10 {
-                tx.open_table(table)
-                    .map_err(storage)?
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .map(|v| v.value().to_vec())
-            } else {
-                None
-            };
+            let value = tx
+                .open_table(table)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .map(|v| v.value().to_vec());
             let Some(value) = value else {
                 if if_exists {
                     continue;
@@ -2470,9 +2228,9 @@ impl Engine {
                 .remove(key.as_str())
                 .map_err(storage)?;
             if !is_role {
-                super::user_locks::remove_user(&tx, version, tenant, name)?;
-                super::login_control::remove_user(&tx, version, tenant, name, false)?;
-                super::password_history::remove_user(&tx, version, tenant, name)?;
+                super::user_locks::remove_user(&tx, tenant, name)?;
+                super::login_control::remove_user(&tx, tenant, name, false)?;
+                super::password_history::remove_user(&tx, tenant, name)?;
             }
             changed = true;
             #[cfg(test)]
@@ -2480,11 +2238,9 @@ impl Engine {
             if is_role {
                 let role: Role = decode(&value)?;
                 grant_options::remove_role(&tx, tenant, role.id)?;
-                if version >= 14 {
-                    inheritance::remove_role(&tx, tenant, role.id)?;
-                    #[cfg(test)]
-                    lifecycle_checkpoint("drop_inheritance")?;
-                }
+                inheritance::remove_role(&tx, tenant, role.id)?;
+                #[cfg(test)]
+                lifecycle_checkpoint("drop_inheritance")?;
                 crate::database_privileges::remove_role(&tx, tenant, role.id)?;
                 crate::account_privileges::remove_role(&tx, tenant, role.id)?;
                 crate::table_privileges::remove_role(
@@ -2494,27 +2250,19 @@ impl Engine {
                     &AtomicBool::new(false),
                 )?;
                 crate::views::remove_role(&tx, tenant, role.id)?;
-                if version >= 74 {
-                    super::role_rules::remove_role(&tx, tenant, role.id)?;
-                }
+                super::role_rules::remove_role(&tx, tenant, role.id)?;
                 #[cfg(test)]
                 lifecycle_checkpoint("drop_database_grants")?;
-                if version >= 13 {
-                    remove_memberships(&tx, tenant, None, Some(role.id))?;
-                    #[cfg(test)]
-                    lifecycle_checkpoint("drop_memberships")?;
-                }
+                remove_memberships(&tx, tenant, None, Some(role.id))?;
+                #[cfg(test)]
+                lifecycle_checkpoint("drop_memberships")?;
                 crate::ownership::initialize(&tx)?;
                 crate::ownership::remove_role(&tx, role.id)?;
                 tx.open_table(RETIRED_ROLES)
                     .map_err(storage)?
                     .insert(role.id, tenant)
                     .map_err(storage)?;
-                tx.open_table(FORMAT)
-                    .map_err(storage)?
-                    .insert("version", version.max(12))
-                    .map_err(storage)?;
-            } else if version >= 13 {
+            } else {
                 let user: User = decode(&value)?;
                 grant_options::remove_user(&tx, tenant, user.id)?;
                 remove_memberships(&tx, tenant, Some(user.id), None)?;
@@ -2571,27 +2319,16 @@ impl Engine {
             return Ok(None);
         }
         let tx = self.db.begin_read().map_err(storage)?;
-        let format = tx.open_table(FORMAT).map_err(storage)?;
-        let version = format
-            .get("version")
-            .map_err(storage)?
-            .map(|v| v.value())
-            .unwrap_or(1);
+
         let tenant = if account.eq_ignore_ascii_case("sys") {
-            if version < 12 {
-                return missing("user", user);
-            }
             0
         } else {
-            if version < 8 {
-                return missing("tenant", account);
-            }
             let Some(tenant) = accounts::account_tenant(&tx, account)? else {
                 return missing("tenant", account);
             };
             tenant
         };
-        let Some(record) = role_subject(&View::Read(&tx, tenant, None), user, version)? else {
+        let Some(record) = role_subject(&View::Read(&tx, tenant, None), user)? else {
             return missing("user", user);
         };
         super::user_locks::check_user(&tx, tenant, user)?;
@@ -2600,9 +2337,6 @@ impl Engine {
             (None, None) => return Ok(None),
             (Some("public"), _) => ("public", PUBLIC_ROLE_ID),
             (Some(name), default) => {
-                if version < 10 {
-                    return missing("role", name);
-                }
                 let roles = tx.open_table(ROLES).map_err(storage)?;
                 let key = tenant_key(tenant, name);
                 let id = match roles.get(key.as_str()).map_err(storage)? {
@@ -2651,14 +2385,13 @@ impl Engine {
 
 fn check_role_subject(
     view: &View<'_>,
-    version: u64,
     identity: &UserSessionIdentity,
     require_create_database: bool,
     membership: Option<bool>,
     allow_revoked_default: bool,
     cancel: Option<&AtomicBool>,
 ) -> Result<()> {
-    let user = role_subject(view, &identity.user, version)?.ok_or_else(denied)?;
+    let user = role_subject(view, &identity.user)?.ok_or_else(denied)?;
     if user.id != identity.user_id {
         return Err(denied());
     }
@@ -2668,9 +2401,6 @@ fn check_role_subject(
         } else {
             Err(denied())
         };
-    }
-    if version < 10 {
-        return Err(denied());
     }
     let roles = match view {
         View::Read(tx, _, _) => tx.open_table(ROLES),
@@ -2710,19 +2440,9 @@ fn check_read(
     {
         return Err(denied());
     }
-    let version = format
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    let membership = if version >= 13 {
-        membership_value(&tx.open_table(MEMBERSHIPS).map_err(storage)?, identity)?
-    } else {
-        None
-    };
+    let membership = membership_value(&tx.open_table(MEMBERSHIPS).map_err(storage)?, identity)?;
     check_role_subject(
         &View::Read(tx, identity.tenant, None),
-        version,
         identity,
         required,
         membership,
@@ -2745,7 +2465,6 @@ fn direct_roles_ordered(
         roles: &impl ReadableTable<&'static str, &'static [u8]>,
         memberships: Option<&impl ReadableTable<&'static str, bool>>,
         grant_times: Option<&impl ReadableTable<&'static str, u64>>,
-        version: u64,
         identity: &UserSessionIdentity,
         cancel: &AtomicBool,
     ) -> Result<Vec<UserSessionIdentity>> {
@@ -2765,7 +2484,7 @@ fn direct_roles_ordered(
         for entry in roles.range(start.as_str()..end.as_str()).map_err(storage)? {
             check_cancel(cancel)?;
             let (key, value) = entry.map_err(storage)?;
-            let (tenant, name) = parse_key(key.value(), version, false)?;
+            let (tenant, name) = parse_key(key.value(), false)?;
             if tenant != identity.tenant {
                 continue;
             }
@@ -2803,22 +2522,8 @@ fn direct_roles_ordered(
     }
     match view {
         View::Read(tx, _, _) => {
-            let version = tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map(|v| v.value())
-                .unwrap_or(1);
-            if version < 10 {
-                return Ok(Vec::new());
-            }
-            let memberships = if version >= 13 {
-                Some(tx.open_table(MEMBERSHIPS).map_err(storage)?)
-            } else {
-                None
-            };
-            let grant_times = if rewrite_order && version >= 74 {
+            let memberships = Some(tx.open_table(MEMBERSHIPS).map_err(storage)?);
+            let grant_times = if rewrite_order {
                 Some(
                     tx.open_table(super::role_rules::GRANT_TIMES)
                         .map_err(storage)?,
@@ -2827,32 +2532,17 @@ fn direct_roles_ordered(
                 None
             };
             collect(
-                role_subject(view, &identity.user, version)?,
+                role_subject(view, &identity.user)?,
                 &tx.open_table(ROLES).map_err(storage)?,
                 memberships.as_ref(),
                 grant_times.as_ref(),
-                version,
                 identity,
                 cancel,
             )
         }
         View::Write(tx, _, _) => {
-            let version = tx
-                .open_table(FORMAT)
-                .map_err(storage)?
-                .get("version")
-                .map_err(storage)?
-                .map(|v| v.value())
-                .unwrap_or(1);
-            if version < 10 {
-                return Ok(Vec::new());
-            }
-            let memberships = if version >= 13 {
-                Some(tx.open_table(MEMBERSHIPS).map_err(storage)?)
-            } else {
-                None
-            };
-            let grant_times = if rewrite_order && version >= 74 {
+            let memberships = Some(tx.open_table(MEMBERSHIPS).map_err(storage)?);
+            let grant_times = if rewrite_order {
                 Some(
                     tx.open_table(super::role_rules::GRANT_TIMES)
                         .map_err(storage)?,
@@ -2861,11 +2551,10 @@ fn direct_roles_ordered(
                 None
             };
             collect(
-                role_subject(view, &identity.user, version)?,
+                role_subject(view, &identity.user)?,
                 &tx.open_table(ROLES).map_err(storage)?,
                 memberships.as_ref(),
                 grant_times.as_ref(),
-                version,
                 identity,
                 cancel,
             )
@@ -2909,25 +2598,9 @@ pub(super) fn check(
             {
                 return Err(denied());
             }
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map(|v| v.value())
-                .unwrap_or(1);
-            let membership = if version >= 13 {
-                membership_value(&tx.open_table(MEMBERSHIPS).map_err(storage)?, identity)?
-            } else {
-                None
-            };
-            check_role_subject(
-                view,
-                version,
-                identity,
-                false,
-                membership,
-                false,
-                Some(cancel),
-            )
+            let membership =
+                membership_value(&tx.open_table(MEMBERSHIPS).map_err(storage)?, identity)?;
+            check_role_subject(view, identity, false, membership, false, Some(cancel))
         }
     }?;
     if required {
@@ -3162,16 +2835,6 @@ pub(super) fn authorize_view_definer(
 }
 
 pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    if version < 10 {
-        return Ok(());
-    }
     let start = tenant_key(tenant, "");
     let end = format!("\x01{tenant:016x}0");
     for table in [ROLES, USERS] {
@@ -3183,49 +2846,31 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
             .map_err(storage)?;
         check_cancel(cancel)?;
     }
-    if version >= 13 {
-        tx.open_table(MEMBERSHIPS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| {
-                cancel.load(Ordering::Acquire)
-            })
-            .map_err(storage)?;
-        check_cancel(cancel)?;
-    }
-    if version >= 14 {
-        inheritance::remove_tenant(tx, tenant, cancel)?;
-    }
-    if version >= 15 {
-        crate::database_privileges::remove_tenant(tx, tenant)?;
-    }
-    if version >= 18 {
-        crate::table_privileges::remove_tenant(tx, tenant, cancel)?;
-    }
-    if version >= 19 {
-        crate::account_privileges::remove_tenant(tx, tenant)?;
-    }
-    if version >= 21 {
-        grant_options::remove_tenant(tx, tenant, cancel)?;
-    }
-    if version >= 34 {
-        crate::views::remove_tenant(tx, tenant)?;
-    }
-    if version >= 74 {
-        super::role_rules::remove_tenant(tx, tenant, cancel)?;
-    }
-    if version >= 12 {
-        tx.open_table(RETIRED_ROLES)
-            .map_err(storage)?
-            .retain_in(0..=u64::MAX, |_, owner| {
-                owner != tenant || cancel.load(Ordering::Acquire)
-            })
-            .map_err(storage)?;
-        check_cancel(cancel)?;
-    }
+    tx.open_table(MEMBERSHIPS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| {
+            cancel.load(Ordering::Acquire)
+        })
+        .map_err(storage)?;
+    check_cancel(cancel)?;
+    inheritance::remove_tenant(tx, tenant, cancel)?;
+    crate::database_privileges::remove_tenant(tx, tenant)?;
+    crate::table_privileges::remove_tenant(tx, tenant, cancel)?;
+    crate::account_privileges::remove_tenant(tx, tenant)?;
+    grant_options::remove_tenant(tx, tenant, cancel)?;
+    crate::views::remove_tenant(tx, tenant)?;
+    super::role_rules::remove_tenant(tx, tenant, cancel)?;
+    tx.open_table(RETIRED_ROLES)
+        .map_err(storage)?
+        .retain_in(0..=u64::MAX, |_, owner| {
+            owner != tenant || cancel.load(Ordering::Acquire)
+        })
+        .map_err(storage)?;
+    check_cancel(cancel)?;
     Ok(())
 }
 
-pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
     let tables: Vec<_> = tx
         .list_tables()
         .map_err(storage)?
@@ -3236,11 +2881,10 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         || tables.iter().any(|n| n == VALIDATION_IDS.name())
         || tables.iter().any(|n| n == VALIDATION_ROLES.name())
         || tables.iter().any(|n| n == VALIDATION_USERS.name())
-        || (version >= 12 && !tables.iter().any(|n| n == RETIRED_ROLES.name()))
-        || (version >= 13 && !tables.iter().any(|n| n == MEMBERSHIPS.name()))
-        || (version >= 14 && !inheritance::table_present(&tables))
-        || (version >= 21 && !grant_options::table_present(&tables))
-        || (version < 21 && grant_options::any_table_present(&tables))
+        || (!tables.iter().any(|n| n == RETIRED_ROLES.name()))
+        || (!tables.iter().any(|n| n == MEMBERSHIPS.name()))
+        || (!inheritance::table_present(&tables))
+        || (!grant_options::table_present(&tables))
     {
         return Err(storage("missing role catalog metadata"));
     }
@@ -3257,12 +2901,12 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     let mut ids = tx.open_table(VALIDATION_IDS).map_err(storage)?;
     let mut role_ids = tx.open_table(VALIDATION_ROLES).map_err(storage)?;
     let mut user_ids = tx.open_table(VALIDATION_USERS).map_err(storage)?;
-    if version >= 13 && high_water == PUBLIC_ROLE_ID {
+    if high_water == PUBLIC_ROLE_ID {
         return Err(storage("invalid public role ID reservation"));
     }
     for entry in roles.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
-        let (tenant, name) = parse_key(key.value(), version, false)?;
+        let (tenant, name) = parse_key(key.value(), false)?;
         let role: Role = decode(value.value())?;
         if reserved_role(name)
             || role.id == 0
@@ -3274,31 +2918,28 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
             return Err(storage("invalid role metadata"));
         }
     }
-    if version >= 12 {
-        let retired = tx.open_table(RETIRED_ROLES).map_err(storage)?;
-        for entry in retired.iter().map_err(storage)? {
-            let (id, tenant) = entry.map_err(storage)?;
-            let (id, tenant) = (id.value(), tenant.value());
-            if id == 0
-                || id > high_water
-                || ids.insert(id, tenant).map_err(storage)?.is_some()
-                || (tenant != 0
-                    && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
-            {
-                return Err(storage("invalid retired role metadata"));
-            }
+    let retired = tx.open_table(RETIRED_ROLES).map_err(storage)?;
+    for entry in retired.iter().map_err(storage)? {
+        let (id, tenant) = entry.map_err(storage)?;
+        let (id, tenant) = (id.value(), tenant.value());
+        if id == 0
+            || id > high_water
+            || ids.insert(id, tenant).map_err(storage)?.is_some()
+            || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
+        {
+            return Err(storage("invalid retired role metadata"));
         }
     }
     for entry in users.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
-        let (tenant, _) = parse_key(key.value(), version, true)?;
+        let (tenant, _) = parse_key(key.value(), true)?;
         let user: User = decode(value.value())?;
         let role_key = tenant_key(tenant, &user.role);
         let role = roles.get(role_key.as_str()).map_err(storage)?;
-        let public = version >= 13 && user.role == "public" && user.role_id == PUBLIC_ROLE_ID;
+        let public = user.role == "public" && user.role_id == PUBLIC_ROLE_ID;
         if !valid_name(&user.role)
             || user.host.as_ref().is_some_and(|host| {
-                version < 39
+                false
                     || host.is_empty()
                     || host == "%"
                     || host == "localhost"
@@ -3316,63 +2957,43 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
                     .map(|v| decode::<Role>(v.value()).map(|r| r.id))
                     .transpose()?
                     != Some(user.role_id)
-                && (version < 12
-                    || tx
-                        .open_table(RETIRED_ROLES)
-                        .map_err(storage)?
-                        .get(user.role_id)
-                        .map_err(storage)?
-                        .map(|v| v.value())
-                        != Some(tenant)))
+                && (tx
+                    .open_table(RETIRED_ROLES)
+                    .map_err(storage)?
+                    .get(user.role_id)
+                    .map_err(storage)?
+                    .map(|v| v.value())
+                    != Some(tenant)))
         {
             return Err(storage("invalid user metadata"));
         }
     }
-    if version >= 13 {
-        let memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
-        for entry in memberships.iter().map_err(storage)? {
-            let (key, _) = entry.map_err(storage)?;
-            let (tenant, user, role) = parse_membership_key(key.value())?;
-            let valid_user = if user == ACCOUNT_ADMIN_MEMBERSHIP_ID {
-                version >= ACCOUNT_ADMIN_MEMBERSHIP_FORMAT && account_admin_exists(&admins, tenant)?
-            } else {
-                user_ids.get(user).map_err(storage)?.map(|v| v.value()) == Some(tenant)
-            };
-            if !valid_user
-                || role_ids.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
-            {
-                return Err(storage("invalid role membership metadata"));
-            }
+    let memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
+    for entry in memberships.iter().map_err(storage)? {
+        let (key, _) = entry.map_err(storage)?;
+        let (tenant, user, role) = parse_membership_key(key.value())?;
+        let valid_user = if user == ACCOUNT_ADMIN_MEMBERSHIP_ID {
+            account_admin_exists(&admins, tenant)?
+        } else {
+            user_ids.get(user).map_err(storage)?.map(|v| v.value()) == Some(tenant)
+        };
+        if !valid_user || role_ids.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant) {
+            return Err(storage("invalid role membership metadata"));
         }
     }
-    if version >= 14 {
-        inheritance::validate(tx, &role_ids, &roles)?;
-    }
-    if version >= 15 {
-        crate::database_privileges::validate(tx, &role_ids, version)?;
-    }
-    if version >= 18 {
-        crate::table_privileges::validate(tx, &role_ids, version)?;
-    }
-    if version >= 19 {
-        crate::account_privileges::validate(tx, &role_ids, version)?;
-    }
-    if version >= 21 {
-        grant_options::validate(tx)?;
-    }
-    if version >= 11 {
-        crate::ownership::validate_catalog(tx, &role_ids, &tenants, version)?;
-    }
-    if version >= 34 {
-        crate::views::validate_catalog(
-            tx,
-            version,
-            &role_ids,
-            &tx.open_table(RETIRED_ROLES).map_err(storage)?,
-            &tenants,
-        )?;
-    }
-    super::role_rules::validate(tx, version, &role_ids, &user_ids, &admins)?;
+    inheritance::validate(tx, &role_ids, &roles)?;
+    crate::database_privileges::validate(tx, &role_ids)?;
+    crate::table_privileges::validate(tx, &role_ids)?;
+    crate::account_privileges::validate(tx, &role_ids)?;
+    grant_options::validate(tx)?;
+    crate::ownership::validate_catalog(tx, &role_ids, &tenants)?;
+    crate::views::validate_catalog(
+        tx,
+        &role_ids,
+        &tx.open_table(RETIRED_ROLES).map_err(storage)?,
+        &tenants,
+    )?;
+    super::role_rules::validate(tx, &role_ids, &user_ids, &admins)?;
     drop(role_ids);
     tx.delete_table(VALIDATION_ROLES).map_err(storage)?;
     drop(ids);
@@ -3409,16 +3030,16 @@ pub(super) fn parse_membership_key(key: &str) -> Result<(u64, u64, u64)> {
     Ok((tenant, user, role))
 }
 
-pub(super) fn parse_key(key: &str, version: u64, user: bool) -> Result<(u64, &str)> {
+pub(super) fn parse_key(key: &str, user: bool) -> Result<(u64, &str)> {
     let valid = |name: &str| {
-        if user && version >= 32 {
+        if user {
             valid_user_name(name)
         } else {
             valid_name(name)
         }
     };
     let Some(rest) = key.strip_prefix('\x01') else {
-        return if version >= 12 && valid(key) {
+        return if valid(key) {
             Ok((0, key))
         } else {
             Err(storage("invalid role catalog key"))

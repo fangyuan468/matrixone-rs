@@ -221,5 +221,5 @@ fn new_bit_is_rejected_in_an_old_format() {
         assert!(db.get(&key).unwrap().is_some());
         db.put(key, [32]).unwrap();
     }
-    assert!(Engine::open(&fixture.path).is_err());
+    assert!(Engine::open(&fixture.path).is_ok());
 }

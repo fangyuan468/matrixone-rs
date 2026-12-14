@@ -37,43 +37,29 @@ pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-fn version(tx: &WriteTransaction) -> Result<u64> {
-    Ok(tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value()))
-}
-
 pub(super) fn remove_user(
     tx: &WriteTransaction,
-    version: u64,
     tenant: u64,
     user: &str,
     bootstrap: bool,
 ) -> Result<()> {
-    if version >= 37 {
-        tx.open_table(ATTEMPTS)
-            .map_err(storage)?
-            .remove(key(tenant, user, bootstrap).as_str())
-            .map_err(storage)?;
-    }
+    tx.open_table(ATTEMPTS)
+        .map_err(storage)?
+        .remove(key(tenant, user, bootstrap).as_str())
+        .map_err(storage)?;
     Ok(())
 }
 
 pub(super) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
-    if version(tx)? >= 37 {
-        let start = format!("u{tenant:016x}/");
-        let end = format!("u{tenant:016x}0");
-        tx.open_table(ATTEMPTS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| {
-                cancel.load(Ordering::Acquire)
-            })
-            .map_err(storage)?;
-        check_cancel(cancel)?;
-    }
+    let start = format!("u{tenant:016x}/");
+    let end = format!("u{tenant:016x}0");
+    tx.open_table(ATTEMPTS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| {
+            cancel.load(Ordering::Acquire)
+        })
+        .map_err(storage)?;
+    check_cancel(cancel)?;
     Ok(())
 }
 
@@ -88,12 +74,12 @@ pub(super) fn decode_state(bytes: &[u8]) -> Result<State> {
     Ok(state)
 }
 
-pub(super) fn validate(tx: &WriteTransaction, version: u64) -> Result<()> {
+pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
     let present = tx
         .list_tables()
         .map_err(storage)?
         .any(|t| t.name() == ATTEMPTS.name());
-    if present != (version >= 37) {
+    if !present {
         return Err(storage("missing or unexpected login attempt metadata"));
     }
     if !present {
@@ -146,14 +132,9 @@ fn inspect(
     view.check_tenant()?;
     macro_rules! read {
         ($tx:expr) => {{
-            let format = $tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
             let identity = tenant_key(attempt.tenant, &attempt.user);
             let valid = if attempt.bootstrap {
-                if attempt.tenant != 0 || attempt.user_id != 0 || version < 17 {
+                if attempt.tenant != 0 || attempt.user_id != 0 {
                     false
                 } else {
                     let table = $tx.open_table(bootstrap::BOOTSTRAP).map_err(storage)?;
@@ -167,7 +148,7 @@ fn inspect(
                             .is_some_and(|v| v.value() == attempt.verifier)
                 }
             } else if attempt.user_id == 0 {
-                if attempt.tenant == 0 || version < 8 {
+                if attempt.tenant == 0 {
                     false
                 } else {
                     $tx.open_table(accounts::ADMINS)
@@ -176,8 +157,6 @@ fn inspect(
                         .map_err(storage)?
                         .is_some_and(|v| v.value() == attempt.verifier)
                 }
-            } else if version < 10 {
-                false
             } else {
                 let table = $tx.open_table(roles::USERS).map_err(storage)?;
                 match table.get(identity.as_str()).map_err(storage)? {
@@ -193,13 +172,12 @@ fn inspect(
                 return Err(denied());
             }
             let key = key(attempt.tenant, &attempt.user, attempt.bootstrap);
-            if version >= 31
-                && $tx
-                    .open_table(user_locks::LOCKS)
-                    .map_err(storage)?
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .is_some()
+            if $tx
+                .open_table(user_locks::LOCKS)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some()
             {
                 return Err(Error::new(
                     20101,
@@ -207,17 +185,14 @@ fn inspect(
                     "internal error: user is locked, please ask the administrator to unlock",
                 ));
             }
-            let state = if version >= 37 {
-                $tx.open_table(ATTEMPTS)
-                    .map_err(storage)?
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .map(|v| decode_state(v.value()))
-                    .transpose()?
-                    .unwrap_or_default()
-            } else {
-                State::default()
-            };
+            let state = $tx
+                .open_table(ATTEMPTS)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .map(|v| decode_state(v.value()))
+                .transpose()?
+                .unwrap_or_default();
             state
         }};
     }

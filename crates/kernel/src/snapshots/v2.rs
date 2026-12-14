@@ -3,7 +3,9 @@
 use super::SNAPSHOTS;
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::publication_storage::{self as pubs, Publication};
-use crate::storage::{FORMAT, View};
+#[cfg(test)]
+use crate::storage::FORMAT;
+use crate::storage::View;
 use crate::types::{Error, Result, Schema, storage};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -512,15 +514,6 @@ fn encoded(catalog: &Catalog) -> Result<(Vec<Entry>, Vec<Entry>, Vec<Entry>)> {
 /// Stage a complete catalog in the caller's write transaction. The caller must
 /// stage and validate all column roots before publishing this header.
 pub(crate) fn write_catalog(tx: &WriteTransaction, mut catalog: Catalog) -> Result<()> {
-    if tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .is_none_or(|v| !crate::storage::column_catalog::supports_named_snapshots(v.value()))
-    {
-        return Err(storage("snapshot V2 requires storage format 88"));
-    }
     let (accounts, databases, tables) = encoded(&catalog)?;
     let h = &mut catalog.header;
     h.account_count = accounts.len() as u64;
@@ -1085,7 +1078,6 @@ pub(crate) fn create(
     if_not_exists: bool,
     sequences: &crate::sequences::Sequences,
     creator: &crate::views::Creator,
-    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<crate::types::Reply> {
     use crate::sql::SnapshotTarget;
@@ -1158,7 +1150,7 @@ pub(crate) fn create(
     let mut target_table_id = None;
     let include_publications = scope == Scope::Cluster && tx.column_candidate();
     let mut publications: BTreeMap<u64, Vec<Publication>> = BTreeMap::new();
-    if include_publications && source_view.format_version()? >= pubs::VERSION {
+    if include_publications {
         for record in
             pubs::scan_publications(&tx.open_table(pubs::PUBLICATIONS).map_err(storage)?, None)?
         {
@@ -1253,15 +1245,7 @@ pub(crate) fn create(
     if !publications.is_empty() {
         return Err(storage("unbound cluster publication owner"));
     }
-    initialize_format(tx, crate::storage::FormatFeature::SnapshotMetadata)?;
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map_or(1, |v| v.value());
-    super::upgrade_branch_orders(tx, version)?;
-    cat::upgrade_snapshot_format(tx).map_err(storage)?;
+
     let order = crate::object_ids::reserve_snapshot_order(tx)?;
     let id = super::next_id(tx)?;
     let column_tables = planned
@@ -1323,7 +1307,6 @@ pub(crate) fn create(
                 sequences,
                 cancel,
                 creator.role,
-                |_, _| Ok(()),
             )?;
             RelationStorage::LegacyCopy { relation }
         };
@@ -1569,7 +1552,7 @@ mod tests {
                 let tx = db.begin_write().unwrap();
                 tx.open_table(FORMAT)
                     .unwrap()
-                    .insert("version", 88)
+                    .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
                     .unwrap();
                 write_catalog(&tx, catalog(scope)).unwrap();
                 let view = View::Write(&tx, 0, None);

@@ -24,6 +24,9 @@ impl Fixture {
     pub fn new_column_service(isolation: TransactionIsolation) -> Self {
         Self::open(|path| Engine::open_service(path, isolation, false).unwrap())
     }
+    pub fn new_column_candidate() -> Self {
+        Self::open(|path| Engine::open_column_candidate(path).unwrap())
+    }
     fn open(open: impl FnOnce(&std::path::Path) -> Arc<Engine>) -> Self {
         let path = std::env::temp_dir().join(format!(
             "mors-sql-{}-{}-{}",
