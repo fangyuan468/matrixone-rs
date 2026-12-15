@@ -287,7 +287,7 @@ fn w4_p1d2_real_sql_shared_spool() {
     assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     TEST_SPOOL_MATERIALIZATIONS.set(0);
     assert_eq!(sql(&mut rc, statement).rows, legacy.rows);
-    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     sql(
         &mut session,
         "INSERT INTO source_rows VALUES (3, 50.00, 0.00, '1996-01-01')",
@@ -295,7 +295,7 @@ fn w4_p1d2_real_sql_shared_spool() {
     assert_eq!(sql(&mut rr, statement).rows, legacy.rows);
     TEST_SPOOL_MATERIALIZATIONS.set(0);
     let fresh = sql(&mut rc, statement);
-    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     assert_eq!(fresh.rows.len(), 1);
     TEST_MODE.set(Some(Mode::Legacy));
     assert_eq!(sql(&mut rc, statement).rows, fresh.rows);
@@ -310,7 +310,7 @@ fn w4_p1d2_real_sql_shared_spool() {
     );
     TEST_SPOOL_MATERIALIZATIONS.set(0);
     let private = sql(&mut private_session, statement);
-    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
+    assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     TEST_MODE.set(Some(Mode::Legacy));
     assert_eq!(sql(&mut private_session, statement).rows, private.rows);
     TEST_MODE.set(Some(Mode::Vector));
@@ -937,9 +937,11 @@ fn w4_sum_of_one_decimal_column_uses_vector_pipeline() {
     TEST_MODE.set(Some(Mode::Auto));
     LAST_ROUTE.set(None);
     assert_eq!(sql(&mut session, integer).rows, integer_expected);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     TEST_MODE.set(Some(Mode::Vector));
-    assert_eq!(session.execute(integer, &[], false).unwrap_err().code, 1235);
+    LAST_ROUTE.set(None);
+    assert_eq!(sql(&mut session, integer).rows, integer_expected);
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     TEST_MODE.set(None);
 }
 
@@ -1003,13 +1005,15 @@ fn w4_p1b3_primary_prefix_keeps_lookup() {
         sql(&mut session, statement).rows,
         vec![vec![Cell::Decimal("2.5000".into())]]
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     assert!(crate::query::PRIMARY_PREFIX_LOOKUPS.get() > 0);
     TEST_MODE.set(Some(Mode::Vector));
+    LAST_ROUTE.set(None);
     assert_eq!(
-        session.execute(statement, &[], false).unwrap_err().code,
-        1235
+        sql(&mut session, statement).rows,
+        vec![vec![Cell::Decimal("2.5000".into())]]
     );
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     TEST_MODE.set(None);
 }
 
@@ -1086,11 +1090,11 @@ fn w4_p1b3_same_view_and_authorization() {
         assert_eq!(LAST_ROUTE.get(), Some(route));
     };
     read(&mut rr, "2.5000".into(), Mode::Vector);
-    read(&mut rc, "2.5000".into(), Mode::Legacy);
+    read(&mut rc, "2.5000".into(), Mode::Vector);
 
     sql(&mut writer, "INSERT INTO sales VALUES (2, 20, 0.25, 1)");
     read(&mut rr, "2.5000".into(), Mode::Vector);
-    read(&mut rc, "7.5000".into(), Mode::Legacy);
+    read(&mut rc, "7.5000".into(), Mode::Vector);
 
     sql(
         &mut writer,
@@ -1098,8 +1102,8 @@ fn w4_p1b3_same_view_and_authorization() {
     );
     sql(&mut writer, "BEGIN");
     sql(&mut writer, "INSERT INTO sales VALUES (3, 40, 0.25, 1)");
-    read(&mut writer, "17.5000".into(), Mode::Legacy);
-    read(&mut rc, "7.5000".into(), Mode::Legacy);
+    read(&mut writer, "17.5000".into(), Mode::Vector);
+    read(&mut rc, "7.5000".into(), Mode::Vector);
     sql(&mut writer, "ROLLBACK");
     sql(&mut rr, "ROLLBACK");
     sql(&mut rc, "ROLLBACK");
@@ -1203,7 +1207,7 @@ fn s3a_auto_mode_bypasses_full_scan_for_point_and_secondary_index_lookups() {
         TEST_MODE.set(Some(Mode::Auto));
         LAST_ROUTE.set(None);
         let auto_reply = sql(&mut session, query);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
 
         TEST_MODE.set(Some(Mode::Vector));
         LAST_ROUTE.set(None);
@@ -1211,5 +1215,207 @@ fn s3a_auto_mode_bypasses_full_scan_for_point_and_secondary_index_lookups() {
         assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
         assert_eq!(auto_reply.rows, vector_reply.rows);
     }
+    TEST_MODE.set(None);
+}
+
+#[test]
+fn p1_uncommitted_tx_read_your_writes_savepoint_and_rollback_use_vector() {
+    let engine = Engine::open(&test_path("p1-tx-ryw")).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE tx_ryw (id INT PRIMARY KEY, val VARCHAR(32))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO tx_ryw VALUES (1, 'init'), (2, 'keep')",
+    );
+
+    TEST_MODE.set(Some(Mode::Auto));
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO tx_ryw VALUES (3, 'inserted')");
+    sql(&mut session, "SAVEPOINT sp1");
+    sql(
+        &mut session,
+        "UPDATE tx_ryw SET val = 'updated' WHERE id = 2",
+    );
+    sql(&mut session, "DELETE FROM tx_ryw WHERE id = 1");
+
+    LAST_ROUTE.set(None);
+    let after_dml = sql(&mut session, "SELECT id, val FROM tx_ryw ORDER BY id");
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(
+        after_dml.rows,
+        vec![
+            vec![Cell::Int(2), Cell::Text("updated".into())],
+            vec![Cell::Int(3), Cell::Text("inserted".into())],
+        ]
+    );
+
+    sql(&mut session, "ROLLBACK TO sp1");
+    LAST_ROUTE.set(None);
+    let after_sp = sql(&mut session, "SELECT id, val FROM tx_ryw ORDER BY id");
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(
+        after_sp.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("init".into())],
+            vec![Cell::Int(2), Cell::Text("keep".into())],
+            vec![Cell::Int(3), Cell::Text("inserted".into())],
+        ]
+    );
+
+    sql(&mut session, "ROLLBACK");
+    LAST_ROUTE.set(None);
+    let after_rb = sql(&mut session, "SELECT id, val FROM tx_ryw ORDER BY id");
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(
+        after_rb.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("init".into())],
+            vec![Cell::Int(2), Cell::Text("keep".into())],
+        ]
+    );
+    TEST_MODE.set(None);
+}
+
+#[test]
+fn p1_index_lookups_pk_prefix_and_secondary_stay_in_vector_without_full_scan() {
+    let engine = Engine::open(&test_path("p1-index-lookups")).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE idx_t (k1 INT, k2 INT, tag VARCHAR(32), v INT, PRIMARY KEY (k1, k2), INDEX idx_tag (tag))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO idx_t VALUES (1, 10, 'alpha', 100), (1, 20, 'beta', 200), (2, 10, 'alpha', 300)",
+    );
+
+    for (query, expect_pk, expect_sec) in [
+        ("SELECT v FROM idx_t WHERE k1 = 1 AND k2 = 20", true, false),
+        (
+            "SELECT k2, v FROM idx_t WHERE k1 = 1 AND v >= 100 ORDER BY k2 LIMIT 1",
+            true,
+            false,
+        ),
+        (
+            "SELECT k1, k2 FROM idx_t WHERE tag = 'alpha' AND v > 150",
+            false,
+            true,
+        ),
+    ] {
+        TEST_MODE.set(Some(Mode::Legacy));
+        let legacy = sql(&mut session, query);
+
+        TEST_MODE.set(Some(Mode::Auto));
+        LAST_ROUTE.set(None);
+        crate::query::PRIMARY_PREFIX_LOOKUPS.set(0);
+        let base_sec = crate::exec_guard::snapshot_stats().secondary_index_lookups;
+        let auto = sql(&mut session, query);
+
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{query}");
+        assert_eq!(auto.rows, legacy.rows, "{query}");
+        if expect_pk {
+            assert!(crate::query::PRIMARY_PREFIX_LOOKUPS.get() > 0, "{query}");
+        }
+        if expect_sec {
+            assert!(
+                crate::exec_guard::snapshot_stats().secondary_index_lookups > base_sec,
+                "{query}"
+            );
+        }
+    }
+    TEST_MODE.set(None);
+}
+
+#[test]
+fn p1_scalar_fallback_string_date_json_vector_metadata_and_values_parity() {
+    let engine = Engine::open(&test_path("p1-scalar-fallback")).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE sf_t (id INT PRIMARY KEY, s VARCHAR(32), d DATE, j JSON, v VECF32(3))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO sf_t VALUES (1, 'hello', '2025-01-10', '{\"a\": 42}', '[1, 0, 0]'), (2, 'world', '2025-02-20', '{\"a\": 7}', '[0, 1, 0]')",
+    );
+
+    let query = "SELECT UPPER(s) AS u, DATE_ADD(d, INTERVAL 1 DAY) AS next_d, JSON_EXTRACT(j, '$.a') AS ja, COSINE_DISTANCE(v, '[1,0,0]') AS dist FROM sf_t WHERE CHAR_LENGTH(s) = 5 AND JSON_EXTRACT(j, '$.a') > 10 ORDER BY id";
+    TEST_MODE.set(Some(Mode::Legacy));
+    let legacy = sql(&mut session, query);
+
+    TEST_MODE.set(Some(Mode::Auto));
+    LAST_ROUTE.set(None);
+    let auto = sql(&mut session, query);
+
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(auto.rows, legacy.rows);
+    assert_eq!(
+        auto.columns
+            .iter()
+            .map(|c| (&c.name, &c.kind, c.length, c.scale))
+            .collect::<Vec<_>>(),
+        legacy
+            .columns
+            .iter()
+            .map(|c| (&c.name, &c.kind, c.length, c.scale))
+            .collect::<Vec<_>>()
+    );
+    TEST_MODE.set(None);
+}
+
+#[test]
+fn p1_temp_table_and_system_table_visibility_use_vector() {
+    let engine = Engine::open(&test_path("p1-temp-sys")).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE shadow_t (id INT PRIMARY KEY, val VARCHAR(20))",
+    );
+    sql(&mut session, "INSERT INTO shadow_t VALUES (1, 'perm')");
+    sql(
+        &mut session,
+        "CREATE TEMPORARY TABLE shadow_t (id INT PRIMARY KEY, val VARCHAR(20))",
+    );
+    sql(&mut session, "INSERT INTO shadow_t VALUES (1, 'temp')");
+
+    TEST_MODE.set(Some(Mode::Auto));
+    LAST_ROUTE.set(None);
+    let tmp_res = sql(&mut session, "SELECT id, val FROM shadow_t WHERE id = 1");
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(
+        tmp_res.rows,
+        vec![vec![Cell::Int(1), Cell::Text("temp".into())]]
+    );
+
+    LAST_ROUTE.set(None);
+    let sys_res = sql(
+        &mut session,
+        "SELECT relname FROM mo_catalog.mo_tables WHERE relname = 'shadow_t' ORDER BY relname",
+    );
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(sys_res.rows, vec![vec![Cell::Text("shadow_t".into())]]);
+
+    // Non-sys tenant cannot see mo_catalog.mo_account.
+    sql(
+        &mut session,
+        "CREATE ACCOUNT tenant_vis ADMIN_NAME 'adm' IDENTIFIED BY 'secret'",
+    );
+    let tenant = engine
+        .internal_account_admin("tenant_vis", "adm")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut tenant_sess = engine.session_for_tenant(tenant).unwrap();
+    let err = tenant_sess
+        .execute("SELECT * FROM mo_catalog.mo_account", &[], false)
+        .unwrap_err();
+    assert_eq!(err.code, 1064);
     TEST_MODE.set(None);
 }

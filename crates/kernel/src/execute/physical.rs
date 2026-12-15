@@ -23,7 +23,9 @@ use crate::{
         BatchValue, DataBatch, DataChunk, SelectionVector, SlotId,
         lease::{Budget, Reservation},
     },
+    context::EvalContext,
     query::ParallelPredicate,
+    sequences::Sequences,
     sort::{SortDirection, compare_sort_values},
     storage::{
         View,
@@ -238,6 +240,7 @@ impl RuntimeFilterTable {
 
 pub(super) struct ExecContext<'a, 'b, 'c> {
     pub(super) view: &'a View<'a>,
+    pub(super) sequences: Option<&'a Sequences>,
     pub(super) budget: &'a Budget,
     pub(super) cancel: &'a AtomicBool,
     pub(super) coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
@@ -251,6 +254,7 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
     fn without_limit_stop(&self) -> ExecContext<'_, 'b, 'c> {
         ExecContext {
             view: self.view,
+            sequences: self.sequences,
             budget: self.budget,
             cancel: self.cancel,
             coordinator: self.coordinator,
@@ -264,6 +268,7 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
     fn with_limit_stop<'s>(&'s self, limit_stop: &'s AtomicBool) -> ExecContext<'s, 'b, 'c> {
         ExecContext {
             view: self.view,
+            sequences: self.sequences,
             budget: self.budget,
             cancel: self.cancel,
             coordinator: self.coordinator,
@@ -284,9 +289,12 @@ pub(super) struct PhysicalPlan {
 }
 
 impl PhysicalPlan {
+    #[allow(clippy::too_many_arguments)]
     fn eval_subqueries<'b, 'c>(
         &self,
         view: &View<'_>,
+        sequences: Option<&Sequences>,
+        context: Option<EvalContext<'_>>,
         budget: &Budget,
         cancel: &AtomicBool,
         coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
@@ -294,18 +302,37 @@ impl PhysicalPlan {
     ) -> Result<(Vec<Cell>, Vec<SubquerySet>)> {
         let mut scalar_values = Vec::with_capacity(self.scalar_subqueries.len());
         for sub in &self.scalar_subqueries {
-            scalar_values.push(sub.evaluate_scalar(view, budget, cancel, coordinator, stats)?);
+            scalar_values.push(sub.evaluate_scalar(
+                view,
+                sequences,
+                context,
+                budget,
+                cancel,
+                coordinator,
+                stats,
+            )?);
         }
         let mut in_sets = Vec::with_capacity(self.in_subqueries.len());
         for sub in &self.in_subqueries {
-            in_sets.push(sub.evaluate_in_list(view, budget, cancel, coordinator, stats)?);
+            in_sets.push(sub.evaluate_in_list(
+                view,
+                sequences,
+                context,
+                budget,
+                cancel,
+                coordinator,
+                stats,
+            )?);
         }
         Ok((scalar_values, in_sets))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_scalar<'b, 'c>(
         &self,
         view: &View<'_>,
+        sequences: Option<&Sequences>,
+        context: Option<EvalContext<'_>>,
         budget: &Budget,
         cancel: &AtomicBool,
         coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
@@ -319,10 +346,11 @@ impl PhysicalPlan {
             ));
         }
         let (scalar_values, in_sets) =
-            self.eval_subqueries(view, budget, cancel, coordinator, stats)?;
+            self.eval_subqueries(view, sequences, context, budget, cancel, coordinator, stats)?;
         let runtime_filters = RuntimeFilterTable::new();
         let exec = ExecContext {
             view,
+            sequences,
             budget,
             cancel,
             coordinator,
@@ -332,6 +360,7 @@ impl PhysicalPlan {
                 division_by_zero_is_error: self.division_by_zero_is_error,
                 scalar_subqueries: &scalar_values,
                 in_subqueries: &in_sets,
+                context,
             },
             limit_stop: None,
         };
@@ -367,9 +396,12 @@ impl PhysicalPlan {
         Ok(result.unwrap_or(Cell::Null))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_in_list<'b, 'c>(
         &self,
         view: &View<'_>,
+        sequences: Option<&Sequences>,
+        context: Option<EvalContext<'_>>,
         budget: &Budget,
         cancel: &AtomicBool,
         coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
@@ -383,10 +415,11 @@ impl PhysicalPlan {
             ));
         }
         let (scalar_values, in_sets) =
-            self.eval_subqueries(view, budget, cancel, coordinator, stats)?;
+            self.eval_subqueries(view, sequences, context, budget, cancel, coordinator, stats)?;
         let runtime_filters = RuntimeFilterTable::new();
         let exec = ExecContext {
             view,
+            sequences,
             budget,
             cancel,
             coordinator,
@@ -396,6 +429,7 @@ impl PhysicalPlan {
                 division_by_zero_is_error: self.division_by_zero_is_error,
                 scalar_subqueries: &scalar_values,
                 in_subqueries: &in_sets,
+                context,
             },
             limit_stop: None,
         };
@@ -432,21 +466,32 @@ impl PhysicalPlan {
         Ok(SubquerySet { values, has_null })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn run(
         &self,
         mut reply: Reply,
         view: &View<'_>,
+        sequences: Option<&Sequences>,
+        context: Option<EvalContext<'_>>,
         budget: &Budget,
         cancel: &AtomicBool,
         coordinator: &mut Coordinator<'_>,
         stats: &ExecutionStats,
     ) -> Result<Reply> {
         let coordinator = RefCell::new(coordinator);
-        let (scalar_values, in_sets) =
-            self.eval_subqueries(view, budget, cancel, &coordinator, stats)?;
+        let (scalar_values, in_sets) = self.eval_subqueries(
+            view,
+            sequences,
+            context,
+            budget,
+            cancel,
+            &coordinator,
+            stats,
+        )?;
         let runtime_filters = RuntimeFilterTable::new();
         let exec = ExecContext {
             view,
+            sequences,
             budget,
             cancel,
             coordinator: &coordinator,
@@ -456,6 +501,7 @@ impl PhysicalPlan {
                 division_by_zero_is_error: self.division_by_zero_is_error,
                 scalar_subqueries: &scalar_values,
                 in_subqueries: &in_sets,
+                context,
             },
             limit_stop: None,
         };
@@ -538,14 +584,25 @@ fn is_limit_stopped(exec: &ExecContext<'_, '_, '_>) -> bool {
         .is_some_and(|stop| stop.load(AtomicOrdering::Relaxed))
 }
 
+pub(super) enum ScanLookup {
+    PrimaryPrefix(Vec<Cell>),
+    SecondaryIndex {
+        index: Box<crate::types::Index>,
+        values: Vec<Cell>,
+        sorted_int_pk: bool,
+    },
+}
+
 pub(super) struct ScanOp {
     pub(super) scan_id: usize,
     pub(super) table: String,
+    pub(super) schema: Schema,
     pub(super) early: ColumnMask,
     pub(super) late: Option<ColumnMask>,
     pub(super) predicate: Option<ParallelPredicate>,
     pub(super) prune: Vec<(usize, PruneOp)>,
     pub(super) output_sources: Vec<(bool, usize)>,
+    pub(super) lookup: Option<ScanLookup>,
 }
 
 #[derive(Clone, Copy)]
@@ -555,7 +612,197 @@ struct MorselScanCtx<'a> {
     stats: &'a ExecutionStats,
 }
 
+fn cell_payload_bytes(cell: &Cell) -> usize {
+    match cell {
+        Cell::Decimal(s)
+        | Cell::Date(s)
+        | Cell::DateTime(s)
+        | Cell::Timestamp(s)
+        | Cell::Text(s)
+        | Cell::Json(s) => s.len(),
+        Cell::Binary(b) => b.len(),
+        Cell::Vector(v) => v.len() * std::mem::size_of::<f32>(),
+        Cell::Vector64(v) => v.len() * std::mem::size_of::<f64>(),
+        _ => 0,
+    }
+}
+
 impl ScanOp {
+    fn filter_chunk(
+        &self,
+        chunk: &mut DataChunk,
+        rf_checks: &[(usize, bool, Arc<KeyRangeBloom>)],
+        ctx: MorselScanCtx<'_>,
+    ) -> Result<bool> {
+        let count = chunk.selected().len();
+        if count == 0 {
+            return Ok(false);
+        }
+        if self.predicate.is_none() && rf_checks.is_empty() {
+            return Ok(true);
+        }
+        check_cancel(ctx.cancel)?;
+        let _ticket = ctx.budget.reserve(count * std::mem::size_of::<u32>())?;
+        let mut rows = Vec::with_capacity(count);
+        for row in 0..count {
+            if let Some(predicate) = &self.predicate {
+                let ok = predicate.matches_values(true, |column| {
+                    chunk.value(
+                        SlotId(column.try_into().map_err(|_| bad("invalid filter slot"))?),
+                        row,
+                    )
+                })?;
+                if !ok {
+                    continue;
+                }
+            }
+            let mut rf_ok = true;
+            for (col, unsigned, bloom) in rf_checks {
+                let val = chunk.value(SlotId(*col as u16), row)?;
+                let matched = match (val, *unsigned) {
+                    (BatchValue::Int(v), false) => bloom.may_contain(i128::from(v)),
+                    (BatchValue::UInt(v), true) => bloom.may_contain(i128::from(v)),
+                    (BatchValue::Null, _) => false,
+                    _ => true,
+                };
+                if !matched {
+                    ctx.stats
+                        .rf_pruned_rows
+                        .fetch_add(1, AtomicOrdering::Relaxed);
+                    rf_ok = false;
+                    break;
+                }
+            }
+            if rf_ok {
+                rows.push(u32::try_from(row).map_err(|_| bad("selection too large"))?);
+            }
+        }
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        let selected = SelectionVector::from_indices(ctx.budget, &rows)?;
+        chunk.select(selected)?;
+        Ok(true)
+    }
+
+    fn needed_mask(&self) -> Vec<bool> {
+        let early = self.early.as_slice();
+        let late = self.late.as_ref().map(|m| m.as_slice());
+        (0..self.schema.fields.len())
+            .map(|i| {
+                early.get(i).copied().unwrap_or(false)
+                    || late.is_some_and(|l| l.get(i).copied().unwrap_or(false))
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flush_row_batch(
+        &self,
+        batch: DataBatch,
+        selected_cols: usize,
+        payload_bytes: usize,
+        rf_checks: &[(usize, bool, Arc<KeyRangeBloom>)],
+        flat_sources: &[(bool, usize)],
+        ctx: MorselScanCtx<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        if batch.rows() == 0 {
+            return Ok(());
+        }
+        let bound = DataBatch::scan_allocation_bound(
+            &self.schema,
+            selected_cols,
+            batch.rows(),
+            payload_bytes,
+        )?;
+        let ticket = ctx.budget.reserve(bound)?;
+        let mut chunk = DataChunk::from_batch(batch, ticket)?;
+        if self.filter_chunk(&mut chunk, rf_checks, ctx)? {
+            let projected = chunk.project_selected_from(None, flat_sources)?;
+            sink(projected)?;
+        }
+        Ok(())
+    }
+
+    fn emit_row_stream(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        needed_mask: &[bool],
+        rf_checks: &[(usize, bool, Arc<KeyRangeBloom>)],
+        ctx: MorselScanCtx<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+        drive: impl FnOnce(&mut dyn FnMut(crate::types::Row) -> Result<bool>) -> Result<()>,
+    ) -> Result<()> {
+        let selected_cols = needed_mask.iter().filter(|&&v| v).count();
+        let flush_rows = if exec.limit_stop.is_some() {
+            1
+        } else {
+            crate::batch::BATCH_ROWS
+        };
+        let flat_sources: Vec<(bool, usize)> = self
+            .output_sources
+            .iter()
+            .map(|&(_, col)| (false, col))
+            .collect();
+        let mut batch = DataBatch::new_empty(&self.schema, Some(needed_mask))?;
+        let mut payload_bytes = 0usize;
+        let mut flush_err: Option<Error> = None;
+
+        drive(&mut |row| {
+            check_cancel(ctx.cancel)?;
+            if is_limit_stopped(exec) {
+                return Ok(false);
+            }
+            if row.len() != self.schema.fields.len() {
+                return Err(bad("scan row width mismatch"));
+            }
+            for (col, cell) in row.iter().enumerate() {
+                if needed_mask[col] {
+                    payload_bytes = payload_bytes.saturating_add(cell_payload_bytes(cell));
+                    batch.push_projected_value(col, cell)?;
+                }
+            }
+            batch.finish_projected_row();
+            if batch.rows() >= flush_rows {
+                let full = std::mem::replace(
+                    &mut batch,
+                    DataBatch::new_empty(&self.schema, Some(needed_mask))?,
+                );
+                let bytes = std::mem::take(&mut payload_bytes);
+                if let Err(err) = self.flush_row_batch(
+                    full,
+                    selected_cols,
+                    bytes,
+                    rf_checks,
+                    &flat_sources,
+                    ctx,
+                    sink,
+                ) {
+                    flush_err = Some(err);
+                    return Ok(false);
+                }
+            }
+            Ok(!is_limit_stopped(exec))
+        })?;
+
+        if let Some(err) = flush_err {
+            return Err(err);
+        }
+        if !is_limit_stopped(exec) {
+            self.flush_row_batch(
+                batch,
+                selected_cols,
+                payload_bytes,
+                rf_checks,
+                &flat_sources,
+                ctx,
+                sink,
+            )?;
+        }
+        Ok(())
+    }
+
     fn scan_morsel(
         &self,
         source: &ScanSource<'_>,
@@ -566,53 +813,8 @@ impl ScanOp {
     ) -> Result<Option<DataChunk>> {
         check_cancel(ctx.cancel)?;
         let mut early = source.decode_with_io(morsel, &self.early, None, ctx.cancel, io)?;
-        let count = early.chunk().selected().len();
-        if count == 0 {
+        if !self.filter_chunk(early.chunk_mut(), rf_checks, ctx)? {
             return Ok(None);
-        }
-
-        if self.predicate.is_some() || !rf_checks.is_empty() {
-            check_cancel(ctx.cancel)?;
-            let _ticket = ctx.budget.reserve(count * std::mem::size_of::<u32>())?;
-            let mut rows = Vec::with_capacity(count);
-            for row in 0..count {
-                if let Some(predicate) = &self.predicate {
-                    let ok = predicate.matches_values(true, |column| {
-                        early.chunk().value(
-                            SlotId(column.try_into().map_err(|_| bad("invalid filter slot"))?),
-                            row,
-                        )
-                    })?;
-                    if !ok {
-                        continue;
-                    }
-                }
-                let mut rf_ok = true;
-                for (col, unsigned, bloom) in rf_checks {
-                    let val = early.chunk().value(SlotId(*col as u16), row)?;
-                    let matched = match (val, *unsigned) {
-                        (BatchValue::Int(v), false) => bloom.may_contain(i128::from(v)),
-                        (BatchValue::UInt(v), true) => bloom.may_contain(i128::from(v)),
-                        (BatchValue::Null, _) => false,
-                        _ => true,
-                    };
-                    if !matched {
-                        ctx.stats
-                            .rf_pruned_rows
-                            .fetch_add(1, AtomicOrdering::Relaxed);
-                        rf_ok = false;
-                        break;
-                    }
-                }
-                if rf_ok {
-                    rows.push(u32::try_from(row).map_err(|_| bad("selection too large"))?);
-                }
-            }
-            if rows.is_empty() {
-                return Ok(None);
-            }
-            let selected = SelectionVector::from_indices(ctx.budget, &rows)?;
-            early.chunk_mut().select(selected)?;
         }
 
         let out = if let Some(late_mask) = &self.late {
@@ -657,14 +859,97 @@ impl ScanOp {
                 rf_checks.push((*col, *kind == Kind::Uint64, filter.clone()));
             }
         }
-        let spec = ScanSpec {
-            batch_rows: crate::batch::BATCH_ROWS,
-            prune,
-        };
         let scan_ctx = MorselScanCtx {
             budget: exec.budget,
             cancel: exec.cancel,
             stats: exec.stats,
+        };
+
+        if exec.view.virtual_system_table(&self.table)?.is_some() {
+            let sequences = exec.sequences.ok_or_else(|| {
+                Error::unsupported("virtual system table scan requires engine sequences")
+            })?;
+            let rows =
+                crate::engine::virtual_system_rows(exec.view, &self.table, sequences, exec.cancel)?
+                    .unwrap_or_default();
+            let needed = self.needed_mask();
+            return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
+                for (_, row) in rows {
+                    if !emit(row)? {
+                        break;
+                    }
+                }
+                Ok(())
+            });
+        }
+
+        let temp_view = exec.view.temporary(&self.table)?;
+        let active_view = temp_view.as_ref().unwrap_or(exec.view);
+
+        if let Some(lookup) = &self.lookup {
+            let needed = self.needed_mask();
+            return match lookup {
+                ScanLookup::PrimaryPrefix(values) => {
+                    #[cfg(test)]
+                    crate::query::PRIMARY_PREFIX_LOOKUPS.with(|count| count.set(count.get() + 1));
+                    self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
+                        active_view.for_each_primary_prefix_values(
+                            &self.table,
+                            &self.schema,
+                            values,
+                            exec.cancel,
+                            Some(&needed),
+                            emit,
+                        )
+                    })
+                }
+                ScanLookup::SecondaryIndex {
+                    index,
+                    values,
+                    sorted_int_pk,
+                } => {
+                    let keys = crate::storage::lookup(
+                        active_view,
+                        &self.table,
+                        &self.schema,
+                        index,
+                        values,
+                        exec.cancel,
+                    )?;
+                    if *sorted_int_pk {
+                        let rows = active_view.sorted_index_rows(&self.table, keys, exec.cancel)?;
+                        self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
+                            for (_, row) in rows {
+                                if !emit(row)? {
+                                    break;
+                                }
+                            }
+                            Ok(())
+                        })
+                    } else {
+                        self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
+                            active_view.for_each_row_by_key(
+                                &self.table,
+                                keys,
+                                exec.cancel,
+                                &mut |(_, row)| emit(row),
+                            )
+                        })
+                    }
+                }
+            };
+        }
+
+        if !active_view.is_committed_read() {
+            let needed = self.needed_mask();
+            return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
+                active_view.scan_column_rows(&self.table, exec.cancel, Some(&needed), &prune, emit)
+            });
+        }
+
+        let spec = ScanSpec {
+            batch_rows: crate::batch::BATCH_ROWS,
+            prune,
         };
 
         let outer_io =
@@ -1084,6 +1369,8 @@ impl SpoolNode {
         let mut rec = Vec::new();
         let (scalar_values, in_sets) = self.plan.eval_subqueries(
             exec.view,
+            exec.sequences,
+            exec.eval_env.context,
             exec.budget,
             exec.cancel,
             exec.coordinator,
@@ -1092,6 +1379,7 @@ impl SpoolNode {
         let runtime_filters = RuntimeFilterTable::new();
         let build_exec = ExecContext {
             view: exec.view,
+            sequences: exec.sequences,
             budget: exec.budget,
             cancel: exec.cancel,
             coordinator: exec.coordinator,
@@ -1101,6 +1389,7 @@ impl SpoolNode {
                 division_by_zero_is_error: self.plan.division_by_zero_is_error,
                 scalar_subqueries: &scalar_values,
                 in_subqueries: &in_sets,
+                context: exec.eval_env.context,
             },
             limit_stop: None,
         };

@@ -1,20 +1,22 @@
 //! General SQL SELECT compilation into a composable PhysicalOp tree.
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use sqlparser::ast::{
     BinaryOperator, DataType, DateTimeField, Distinct, DuplicateTreatment, Expr, FunctionArg,
     FunctionArgExpr, FunctionArguments, GroupByExpr, Ident, JoinConstraint, JoinOperator, Query,
-    Select, SelectItem, SetExpr, TableFactor, UnaryOperator, Value,
+    Select, SelectItem, SetExpr, TableFactor, UnaryOperator, Value, visit_expressions,
+    visit_expressions_mut,
 };
 
 use super::{
-    expression::{BoundExpr, BoundPredicate, canonical_atom},
+    expression::{BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, canonical_atom},
     join::KeyLayout,
     physical::{
         AggregateSpec, FilterOp, HashAggregateOp, HashJoinOp, JoinOutputSlot, JoinType, LimitOp,
-        PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, ScanOp, SortOp, SpoolNode,
+        PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, ScanLookup, ScanOp, SortOp, SpoolNode,
     },
 };
 use crate::{
@@ -27,7 +29,7 @@ use crate::{
         View,
         column_engine_read::{ColumnMask, PruneOp},
     },
-    types::{Cell, Kind, Result, Schema},
+    types::{Cell, Column, Kind, Result, Schema},
 };
 
 const SCALAR_PLACEHOLDER_PREFIX: &str = "__mors_scalar_";
@@ -39,6 +41,7 @@ struct SharedCompile {
     derived_counts: Vec<(Query, usize)>,
     spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,
     next_scan_id: usize,
+    force_rows_hint: bool,
 }
 
 impl SharedCompile {
@@ -49,61 +52,81 @@ impl SharedCompile {
     }
 
     fn count_in_expr(&mut self, expr: &Expr) {
-        match crate::bind::unparenthesized(expr) {
-            Expr::Subquery(q)
-            | Expr::InSubquery { subquery: q, .. }
-            | Expr::Exists { subquery: q, .. } => {
-                self.count_in_query(q);
-            }
-            Expr::UnaryOp { expr, .. }
-            | Expr::IsNull(expr)
-            | Expr::IsNotNull(expr)
-            | Expr::Extract { expr, .. } => self.count_in_expr(expr),
-            Expr::BinaryOp { left, right, .. } => {
-                self.count_in_expr(left);
-                self.count_in_expr(right);
-            }
-            Expr::Between {
-                expr, low, high, ..
-            } => {
-                self.count_in_expr(expr);
-                self.count_in_expr(low);
-                self.count_in_expr(high);
-            }
-            Expr::InList { expr, list, .. } => {
-                self.count_in_expr(expr);
-                for item in list {
-                    self.count_in_expr(item);
+        let mut stack = vec![expr];
+        while let Some(cur) = stack.pop() {
+            match crate::bind::unparenthesized(cur) {
+                Expr::Subquery(q)
+                | Expr::InSubquery { subquery: q, .. }
+                | Expr::Exists { subquery: q, .. } => {
+                    self.count_in_query(q);
                 }
-            }
-            Expr::Like { expr, .. } | Expr::Substring { expr, .. } => self.count_in_expr(expr),
-            Expr::Case {
-                operand,
-                conditions,
-                results,
-                else_result,
-            } => {
-                if let Some(op) = operand {
-                    self.count_in_expr(op);
+                Expr::UnaryOp { expr, .. }
+                | Expr::IsNull(expr)
+                | Expr::IsNotNull(expr)
+                | Expr::Extract { expr, .. } => stack.push(expr),
+                Expr::BinaryOp { left, right, .. } => {
+                    stack.push(right);
+                    stack.push(left);
                 }
-                for (c, r) in conditions.iter().zip(results) {
-                    self.count_in_expr(c);
-                    self.count_in_expr(r);
+                Expr::Between {
+                    expr, low, high, ..
+                } => {
+                    stack.push(high);
+                    stack.push(low);
+                    stack.push(expr);
                 }
-                if let Some(e) = else_result {
-                    self.count_in_expr(e);
+                Expr::InList { expr, list, .. } => {
+                    for item in list {
+                        stack.push(item);
+                    }
+                    stack.push(expr);
                 }
-            }
-            Expr::Function(f) => {
-                if let FunctionArguments::List(args) = &f.args {
-                    for arg in &args.args {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                            self.count_in_expr(e);
+                Expr::Like { expr, pattern, .. } => {
+                    stack.push(pattern);
+                    stack.push(expr);
+                }
+                Expr::Substring {
+                    expr,
+                    substring_from,
+                    substring_for,
+                    ..
+                } => {
+                    if let Some(l) = substring_for {
+                        stack.push(l);
+                    }
+                    if let Some(f) = substring_from {
+                        stack.push(f);
+                    }
+                    stack.push(expr);
+                }
+                Expr::Case {
+                    operand,
+                    conditions,
+                    results,
+                    else_result,
+                } => {
+                    if let Some(e) = else_result {
+                        stack.push(e);
+                    }
+                    for (c, r) in conditions.iter().zip(results) {
+                        stack.push(r);
+                        stack.push(c);
+                    }
+                    if let Some(op) = operand {
+                        stack.push(op);
+                    }
+                }
+                Expr::Function(f) => {
+                    if let FunctionArguments::List(args) = &f.args {
+                        for arg in &args.args {
+                            if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
+                                stack.push(e);
+                            }
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -424,7 +447,7 @@ fn detach_subqueries(expr: &mut Expr, scope: &mut SubqueryScope<'_>) -> Result<O
     match expr {
         Expr::Nested(inner) => detach_subqueries(inner, scope),
         Expr::Subquery(subquery) => {
-            let Some((plan, schema, _)) = compile_select_with_state(
+            let Some((plan, schema, _, _)) = compile_select_with_state(
                 subquery,
                 scope.shared,
                 scope.view,
@@ -453,7 +476,7 @@ fn detach_subqueries(expr: &mut Expr, scope: &mut SubqueryScope<'_>) -> Result<O
             if detach_subqueries(target, scope)?.is_none() {
                 return Ok(None);
             }
-            let Some((plan, schema, _)) = compile_select_with_state(
+            let Some((plan, schema, _, _)) = compile_select_with_state(
                 subquery,
                 scope.shared,
                 scope.view,
@@ -666,24 +689,9 @@ fn collect_slots_with(
     out: &mut BTreeSet<usize>,
     mut outer_out: Option<&mut BTreeSet<usize>>,
 ) -> bool {
-    if placeholder_index(expr, SCALAR_PLACEHOLDER_PREFIX).is_some()
-        || placeholder_index(expr, INSUB_PLACEHOLDER_PREFIX).is_some()
-    {
-        return true;
-    }
-    if let Some((f, args)) = simple_function_args(expr) {
-        if is_distinct_function(f).is_none() {
-            return false;
-        }
-        return args.iter().all(|arg| match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => true,
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {
-                collect_slots_with(e, out, outer_out.as_deref_mut())
-            }
-            _ => false,
-        });
-    }
-    match crate::bind::unparenthesized(expr) {
+    let flow = visit_expressions(expr, |node| match node {
+        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. } => ControlFlow::Break(()),
+        Expr::Function(f) if f.over.is_some() => ControlFlow::Break(()),
         Expr::Identifier(id) => {
             if let Some(index) = id
                 .value
@@ -691,7 +699,7 @@ fn collect_slots_with(
                 .and_then(|s| s.parse::<usize>().ok())
             {
                 out.insert(index);
-                true
+                ControlFlow::Continue(())
             } else if let Some(outer_set) = outer_out.as_deref_mut()
                 && let Some(index) = id
                     .value
@@ -699,79 +707,23 @@ fn collect_slots_with(
                     .and_then(|s| s.parse::<usize>().ok())
             {
                 outer_set.insert(index);
-                true
+                ControlFlow::Continue(())
+            } else if id.value.starts_with('@') {
+                ControlFlow::Continue(())
             } else {
-                false
+                ControlFlow::Break(())
             }
         }
-        Expr::Value(_) | Expr::TypedString { .. } => true,
-        Expr::Interval(interval) => !expr_has_column_or_subquery(&interval.value),
-        Expr::UnaryOp { expr, .. } => collect_slots_with(expr, out, outer_out),
-        Expr::BinaryOp { left, right, .. } => {
-            collect_slots_with(left, out, outer_out.as_deref_mut())
-                && collect_slots_with(right, out, outer_out)
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            collect_slots_with(expr, out, outer_out.as_deref_mut())
-                && collect_slots_with(low, out, outer_out.as_deref_mut())
-                && collect_slots_with(high, out, outer_out)
-        }
-        Expr::IsNull(expr) | Expr::IsNotNull(expr) | Expr::Extract { expr, .. } => {
-            collect_slots_with(expr, out, outer_out)
-        }
-        Expr::Like { expr, pattern, .. } => {
-            collect_slots_with(expr, out, outer_out)
-                && matches!(
-                    crate::bind::unparenthesized(pattern),
-                    Expr::Value(Value::SingleQuotedString(_))
-                )
-        }
-        Expr::InList { expr, list, .. } => {
-            collect_slots_with(expr, out, outer_out.as_deref_mut())
-                && list
-                    .iter()
-                    .all(|e| collect_slots_with(e, out, outer_out.as_deref_mut()))
-        }
-        Expr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            collect_slots_with(expr, out, outer_out.as_deref_mut())
-                && substring_from
-                    .as_deref()
-                    .is_some_and(|e| collect_slots_with(e, out, outer_out.as_deref_mut()))
-                && substring_for
-                    .as_deref()
-                    .is_none_or(|e| collect_slots_with(e, out, outer_out))
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            operand
-                .as_deref()
-                .is_none_or(|e| collect_slots_with(e, out, outer_out.as_deref_mut()))
-                && conditions
-                    .iter()
-                    .all(|c| collect_slots_with(c, out, outer_out.as_deref_mut()))
-                && results
-                    .iter()
-                    .all(|r| collect_slots_with(r, out, outer_out.as_deref_mut()))
-                && else_result
-                    .as_deref()
-                    .is_none_or(|e| collect_slots_with(e, out, outer_out))
-        }
-        _ => false,
-    }
+        _ => ControlFlow::Continue(()),
+    });
+    flow.is_continue()
 }
 
-fn supported_column_kind(kind: &Kind) -> bool {
+fn supported_column_kind(_kind: &Kind) -> bool {
+    true
+}
+
+fn supported_key_kind(kind: &Kind) -> bool {
     kind.is_integer()
         || matches!(
             kind,
@@ -960,7 +912,7 @@ fn float_membership_literal(target: &Kind, kind: &Kind, cell: &Cell) -> Option<C
 fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<TypedScalar> {
     let expr = crate::bind::unparenthesized(expr);
     if matches!(expr, Expr::Value(Value::Null)) {
-        return TypedScalar::new(expected.cloned().unwrap_or(Kind::Int), Cell::Null).ok();
+        return TypedScalar::new(expected.cloned().unwrap_or(Kind::Bool), Cell::Null).ok();
     }
     if let Expr::TypedString { data_type, value } = expr {
         if matches!(data_type, DataType::Date) {
@@ -987,7 +939,14 @@ fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<TypedScalar> {
             .ok()?;
             return TypedScalar::new(Kind::Date, cell).ok();
         }
-        return TypedScalar::new(Kind::Text, Cell::Text(s.clone())).ok();
+        let kind = if expected.is_some() {
+            Kind::Text
+        } else if s.is_empty() {
+            Kind::Char(0)
+        } else {
+            Kind::Varchar(s.chars().count())
+        };
+        return TypedScalar::new(kind, Cell::Text(s.clone())).ok();
     }
     if let Some(kind) = crate::decimal::arithmetic_literal(expr).ok().flatten() {
         let cell = crate::decimal::arithmetic_literal_value(expr)
@@ -1058,7 +1017,148 @@ fn compile_bound_expr(
     compile_bound_expr_with_custom(expr, slot_lookup, expected_kind, cenv, None)
 }
 
+fn compile_scalar_fallback(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundExpr> {
+    if contains_aggregate(expr) || crate::expr::contains_sleep(expr) {
+        return None;
+    }
+    let mut rewritten = expr.clone();
+    let mut sources: Vec<FallbackSource> = Vec::new();
+    let mut kinds: Vec<Kind> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut chunk_slots: HashMap<u16, String> = HashMap::new();
+    let mut sub_slots: HashMap<usize, String> = HashMap::new();
+
+    let flow = visit_expressions_mut(&mut rewritten, |node| {
+        if matches!(
+            node,
+            Expr::Subquery(_)
+                | Expr::InSubquery { .. }
+                | Expr::Exists { .. }
+                | Expr::Value(
+                    Value::SingleQuotedByteStringLiteral(_)
+                        | Value::DoubleQuotedByteStringLiteral(_)
+                        | Value::HexStringLiteral(_)
+                )
+        ) {
+            return ControlFlow::Break(());
+        }
+        if let Expr::Identifier(id) = node
+            && id.value.starts_with('@')
+        {
+            return ControlFlow::Break(());
+        }
+        if let Expr::CompoundIdentifier(parts) = node
+            && parts.first().is_some_and(|p| p.value.starts_with('@'))
+        {
+            return ControlFlow::Break(());
+        }
+        if let Expr::Function(f) = node {
+            if f.over.is_some() {
+                return ControlFlow::Break(());
+            }
+            let fname = f.name.to_string().to_ascii_lowercase();
+            if matches!(
+                fname.as_str(),
+                "char" | "serial_extract" | "encode" | "decode" | "split_part"
+            ) {
+                return ControlFlow::Break(());
+            }
+        }
+        if placeholder_index(node, INSUB_PLACEHOLDER_PREFIX).is_some()
+            || placeholder_index(node, CORR_PLACEHOLDER_PREFIX).is_some()
+        {
+            return ControlFlow::Break(());
+        }
+        if let Some(lookup) = custom
+            && let Some((slot, kind)) = lookup(node)
+        {
+            if !supported_column_kind(&kind) {
+                return ControlFlow::Break(());
+            }
+            let name = chunk_slots.entry(slot.0).or_insert_with(|| {
+                let name = format!("__mors_sf_{}", sources.len());
+                sources.push(FallbackSource::ChunkSlot(slot));
+                kinds.push(kind);
+                names.push(name.clone());
+                name
+            });
+            *node = Expr::Identifier(Ident::new(name.as_str()));
+            return ControlFlow::Continue(());
+        }
+        if let Some(global) = slot_index(node) {
+            let Some((slot, kind)) = slot_lookup(global) else {
+                return ControlFlow::Break(());
+            };
+            if !supported_column_kind(&kind) {
+                return ControlFlow::Break(());
+            }
+            let name = chunk_slots.entry(slot.0).or_insert_with(|| {
+                let name = format!("__mors_sf_{}", sources.len());
+                sources.push(FallbackSource::ChunkSlot(slot));
+                kinds.push(kind);
+                names.push(name.clone());
+                name
+            });
+            *node = Expr::Identifier(Ident::new(name.as_str()));
+            return ControlFlow::Continue(());
+        }
+        if let Some(index) = placeholder_index(node, SCALAR_PLACEHOLDER_PREFIX) {
+            let Some(kind) = cenv.scalar_kinds.get(index).cloned() else {
+                return ControlFlow::Break(());
+            };
+            if !supported_column_kind(&kind) {
+                return ControlFlow::Break(());
+            }
+            let name = sub_slots.entry(index).or_insert_with(|| {
+                let name = format!("__mors_sf_{}", sources.len());
+                sources.push(FallbackSource::ScalarSubquery(index));
+                kinds.push(kind);
+                names.push(name.clone());
+                name
+            });
+            *node = Expr::Identifier(Ident::new(name.as_str()));
+            return ControlFlow::Continue(());
+        }
+        ControlFlow::Continue(())
+    });
+    if flow.is_break() {
+        return None;
+    }
+    let mut schema = super::schema(kinds);
+    for (field, name) in schema.fields.iter_mut().zip(names) {
+        field.name = name;
+    }
+    let kind = crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context).ok()?;
+    if !supported_column_kind(&kind) {
+        return None;
+    }
+    Some(BoundExpr::ScalarFallback(Box::new(ScalarFallbackExpr {
+        expr: rewritten,
+        sources,
+        schema,
+        kind,
+    })))
+}
+
 fn compile_bound_expr_with_custom(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    expected_kind: Option<&Kind>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundExpr> {
+    if let Some(bound) = compile_bound_expr_fast(expr, slot_lookup, expected_kind, cenv, custom) {
+        return Some(bound);
+    }
+    compile_scalar_fallback(expr, slot_lookup, cenv, custom)
+}
+
+fn compile_bound_expr_fast(
     expr: &Expr,
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
     expected_kind: Option<&Kind>,
@@ -1146,10 +1246,20 @@ fn compile_bound_expr_with_custom(
             {
                 return None;
             }
+            let mut values = vec![inner.as_ref(), substring_from.as_deref()?];
+            let mut kinds = vec![target.kind().clone(), from.kind().clone()];
+            if let Some(l_expr) = substring_for.as_deref()
+                && let Some(l_bound) = &len
+            {
+                values.push(l_expr);
+                kinds.push(l_bound.kind().clone());
+            }
+            let kind = crate::string_functions::validate("substring", &values, &kinds).ok()?;
             Some(BoundExpr::Substring {
                 expr: Box::new(target),
                 from: Box::new(from),
                 len: len.map(Box::new),
+                kind,
             })
         }
         Expr::Function(f) => {
@@ -1201,10 +1311,17 @@ fn compile_bound_expr_with_custom(
                 } else {
                     None
                 };
+                let mut kinds = vec![target.kind().clone(), from.kind().clone()];
+                if let Some(l_bound) = &len {
+                    kinds.push(l_bound.kind().clone());
+                }
+                let kind =
+                    crate::string_functions::validate("substring", &expr_args, &kinds).ok()?;
                 Some(BoundExpr::Substring {
                     expr: Box::new(target),
                     from: Box::new(from),
                     len,
+                    kind,
                 })
             } else {
                 None
@@ -1361,7 +1478,13 @@ fn compile_bound_expr_with_custom(
                         cenv,
                         custom,
                     )?;
-                    if !same_comparison_domain(op_left.kind(), val_right.kind()) {
+                    let op_is_bool =
+                        *op_left.kind() == Kind::Bool || crate::conditional::boolean_expr(op_expr);
+                    let cond_is_bool =
+                        *val_right.kind() == Kind::Bool || crate::conditional::boolean_expr(cond);
+                    if op_is_bool != cond_is_bool
+                        || !same_comparison_domain(op_left.kind(), val_right.kind())
+                    {
                         return None;
                     }
                     BoundPredicate::Compare {
@@ -1440,43 +1563,152 @@ fn compile_bound_predicate_with_custom(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundPredicate> {
+    if let Some(pred) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom) {
+        return Some(pred);
+    }
+    let bound = compile_scalar_fallback(expr, slot_lookup, cenv, custom)?;
+    if matches!(
+        bound.kind(),
+        Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
+    ) {
+        return None;
+    }
+    Some(BoundPredicate::Expr(Box::new(bound)))
+}
+
+fn balance_boolean_chains(root: &mut Expr) {
+    let mut worklist: Vec<*mut Expr> = vec![root as *mut Expr];
+    while let Some(ptr) = worklist.pop() {
+        // Safety: every pointer in `worklist` points to a distinct disjoint node
+        // owned by `root`, and children are only pushed after replacing/matching `ptr`.
+        let node = unsafe { &mut *ptr };
+        match node {
+            Expr::Nested(inner) => worklist.push(inner.as_mut() as *mut Expr),
+            Expr::UnaryOp { expr: inner, .. } => worklist.push(inner.as_mut() as *mut Expr),
+            Expr::BinaryOp { op, .. } if matches!(op, BinaryOperator::And | BinaryOperator::Or) => {
+                let target_op = op.clone();
+                let mut leaves = Vec::new();
+                let mut extract = vec![std::mem::replace(node, Expr::Value(Value::Null))];
+                while let Some(cur) = extract.pop() {
+                    match cur {
+                        Expr::Nested(inner) => extract.push(*inner),
+                        Expr::BinaryOp {
+                            left,
+                            op: cur_op,
+                            right,
+                        } if cur_op == target_op => {
+                            extract.push(*right);
+                            extract.push(*left);
+                        }
+                        other => leaves.push(other),
+                    }
+                }
+                if let Some(balanced) = fold_balanced(leaves, |l, r| Expr::BinaryOp {
+                    left: Box::new(l),
+                    op: target_op.clone(),
+                    right: Box::new(r),
+                }) {
+                    *node = balanced;
+                    let mut down = vec![node as *mut Expr];
+                    while let Some(cur_ptr) = down.pop() {
+                        let cur = unsafe { &mut *cur_ptr };
+                        if let Expr::BinaryOp { left, op, right } = cur
+                            && *op == target_op
+                        {
+                            down.push(right.as_mut() as *mut Expr);
+                            down.push(left.as_mut() as *mut Expr);
+                        } else {
+                            worklist.push(cur_ptr);
+                        }
+                    }
+                }
+            }
+            Expr::BinaryOp { left, right, .. } => {
+                worklist.push(right.as_mut() as *mut Expr);
+                worklist.push(left.as_mut() as *mut Expr);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_bool_chain<'a>(expr: &'a Expr, target_op: &BinaryOperator) -> Vec<&'a Expr> {
+    let mut out = Vec::new();
+    let mut stack = vec![expr];
+    while let Some(cur) = stack.pop() {
+        match crate::bind::unparenthesized(cur) {
+            Expr::BinaryOp { left, op, right } if op == target_op => {
+                stack.push(right);
+                stack.push(left);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn fold_balanced<T>(mut layer: Vec<T>, combine: impl Fn(T, T) -> T) -> Option<T> {
+    if layer.is_empty() {
+        return None;
+    }
+    while layer.len() > 1 {
+        let mut next = Vec::with_capacity(layer.len().div_ceil(2));
+        let mut iter = layer.into_iter();
+        while let Some(a) = iter.next() {
+            if let Some(b) = iter.next() {
+                next.push(combine(a, b));
+            } else {
+                next.push(a);
+            }
+        }
+        layer = next;
+    }
+    layer.into_iter().next()
+}
+
+fn compile_bound_predicate_fast(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundPredicate> {
     match crate::bind::unparenthesized(expr) {
         Expr::BinaryOp {
-            left,
             op: BinaryOperator::And,
-            right,
-        } => Some(BoundPredicate::And(
-            Box::new(compile_bound_predicate_with_custom(
-                left,
-                slot_lookup,
-                cenv,
-                custom,
-            )?),
-            Box::new(compile_bound_predicate_with_custom(
-                right,
-                slot_lookup,
-                cenv,
-                custom,
-            )?),
-        )),
+            ..
+        } => {
+            let parts = collect_bool_chain(expr, &BinaryOperator::And);
+            let mut compiled = Vec::with_capacity(parts.len());
+            for part in parts {
+                compiled.push(compile_bound_predicate_with_custom(
+                    part,
+                    slot_lookup,
+                    cenv,
+                    custom,
+                )?);
+            }
+            fold_balanced(compiled, |a, b| {
+                BoundPredicate::And(Box::new(a), Box::new(b))
+            })
+        }
         Expr::BinaryOp {
-            left,
             op: BinaryOperator::Or,
-            right,
-        } => Some(BoundPredicate::Or(
-            Box::new(compile_bound_predicate_with_custom(
-                left,
-                slot_lookup,
-                cenv,
-                custom,
-            )?),
-            Box::new(compile_bound_predicate_with_custom(
-                right,
-                slot_lookup,
-                cenv,
-                custom,
-            )?),
-        )),
+            ..
+        } => {
+            let parts = collect_bool_chain(expr, &BinaryOperator::Or);
+            let mut compiled = Vec::with_capacity(parts.len());
+            for part in parts {
+                compiled.push(compile_bound_predicate_with_custom(
+                    part,
+                    slot_lookup,
+                    cenv,
+                    custom,
+                )?);
+            }
+            fold_balanced(compiled, |a, b| {
+                BoundPredicate::Or(Box::new(a), Box::new(b))
+            })
+        }
         Expr::UnaryOp {
             op: UnaryOperator::Not,
             expr: inner,
@@ -1520,7 +1752,10 @@ fn compile_bound_predicate_with_custom(
                 }
                 (None, None) => return None,
             };
-            if !same_comparison_domain(l.kind(), r.kind()) {
+            if !same_comparison_domain(l.kind(), r.kind())
+                || !supported_key_kind(l.kind())
+                || !supported_key_kind(r.kind())
+            {
                 return None;
             }
             Some(BoundPredicate::Compare {
@@ -1542,6 +1777,7 @@ fn compile_bound_predicate_with_custom(
                 compile_bound_expr_with_custom(high, slot_lookup, Some(t.kind()), cenv, custom)?;
             if !same_comparison_domain(t.kind(), lo.kind())
                 || !same_comparison_domain(t.kind(), hi.kind())
+                || !supported_key_kind(t.kind())
             {
                 return None;
             }
@@ -1558,6 +1794,9 @@ fn compile_bound_predicate_with_custom(
             negated,
         } => {
             let t = compile_bound_expr_with_custom(target, slot_lookup, None, cenv, custom)?;
+            if !supported_key_kind(t.kind()) {
+                return None;
+            }
             if let [single] = list.as_slice()
                 && let Some(index) = placeholder_index(single, INSUB_PLACEHOLDER_PREFIX)
             {
@@ -1731,10 +1970,17 @@ fn parse_aggregate(
     let kind = bound.kind().clone();
     match (name.as_str(), distinct) {
         ("count", false) => Some((AggregateSpec::Count(bound), Kind::Int)),
-        ("count", true) => Some((AggregateSpec::CountDistinct(bound), Kind::Int)),
+        ("count", true) => {
+            if matches!(kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_)) {
+                return None;
+            }
+            Some((AggregateSpec::CountDistinct(bound), Kind::Int))
+        }
         ("sum", false) => {
-            if !(kind.is_integer()
-                || matches!(kind, Kind::Decimal(1..=38, _) | Kind::Float | Kind::Float32))
+            if kind == Kind::Bool
+                || crate::conditional::boolean_expr(arg)
+                || !(kind.is_integer()
+                    || matches!(kind, Kind::Decimal(1..=38, _) | Kind::Float | Kind::Float32))
             {
                 return None;
             }
@@ -1742,16 +1988,32 @@ fn parse_aggregate(
             Some((AggregateSpec::Sum { expr: bound, kind }, out_kind))
         }
         ("avg", false) => {
-            if !(kind.is_integer()
-                || matches!(kind, Kind::Decimal(1..=38, _) | Kind::Float | Kind::Float32))
+            if kind == Kind::Bool
+                || crate::conditional::boolean_expr(arg)
+                || !(kind.is_integer()
+                    || matches!(kind, Kind::Decimal(1..=38, _) | Kind::Float | Kind::Float32))
             {
                 return None;
             }
             let out_kind = crate::aggregate::decimal_avg_result(&kind);
             Some((AggregateSpec::Avg { expr: bound, kind }, out_kind))
         }
-        ("min", false | true) => Some((AggregateSpec::Min(bound), kind)),
-        ("max", false | true) => Some((AggregateSpec::Max(bound), kind)),
+        ("min", false | true) => {
+            if matches!(crate::bind::unparenthesized(arg), Expr::Value(Value::Null))
+                || matches!(kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_))
+            {
+                return None;
+            }
+            Some((AggregateSpec::Min(bound), kind))
+        }
+        ("max", false | true) => {
+            if matches!(crate::bind::unparenthesized(arg), Expr::Value(Value::Null))
+                || matches!(kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_))
+            {
+                return None;
+            }
+            Some((AggregateSpec::Max(bound), kind))
+        }
         _ => None,
     }
 }
@@ -2143,7 +2405,7 @@ struct JoinEdge {
 }
 
 fn combine_conjuncts(exprs: Vec<Expr>) -> Option<Expr> {
-    exprs.into_iter().reduce(|a, b| Expr::BinaryOp {
+    fold_balanced(exprs, |a, b| Expr::BinaryOp {
         left: Box::new(a),
         op: BinaryOperator::And,
         right: Box::new(b),
@@ -2151,7 +2413,7 @@ fn combine_conjuncts(exprs: Vec<Expr>) -> Option<Expr> {
 }
 
 fn combine_disjuncts(exprs: Vec<Expr>) -> Option<Expr> {
-    exprs.into_iter().reduce(|a, b| Expr::BinaryOp {
+    fold_balanced(exprs, |a, b| Expr::BinaryOp {
         left: Box::new(a),
         op: BinaryOperator::Or,
         right: Box::new(b),
@@ -2174,6 +2436,7 @@ struct ParsedSource {
     binding_factor: TableFactor,
     schema: Schema,
     base_table: Option<String>,
+    is_virtual_system: bool,
     derived_op: Option<PhysicalOp>,
     est_rows: u64,
     join_type: JoinType,
@@ -2202,6 +2465,7 @@ fn compile_source_factor(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
+    need_rows_hint: bool,
 ) -> Result<Option<ParsedSource>> {
     match factor {
         TableFactor::Table {
@@ -2215,17 +2479,26 @@ fn compile_source_factor(
             ..
         } if with_hints.is_empty() && partitions.is_empty() => {
             let table = crate::schema::table_name(name, context.database)?;
-            let database = table.split_once('.').map_or(context.database, |(db, _)| db);
-            if view.temporary(&table)?.is_some()
-                || view.virtual_system_table(&table)?.is_some()
-                || crate::views::definition(view, &table)?.is_some()
-                || view.subscription(context.tenant, database)?.is_some()
-            {
+            if crate::views::definition(view, &table)?.is_some() {
                 return Ok(None);
             }
-            let Some((_, mut schema)) = view.column_table(&table)? else {
-                return Ok(None);
-            };
+            let (mut schema, is_virtual_system, est_rows) =
+                if let Some(temp_view) = view.temporary(&table)? {
+                    (temp_view.schema(&table)?, false, 1024)
+                } else if let Some(sys) = view.virtual_system_table(&table)? {
+                    (sys.schema()?, true, 1024)
+                } else if let Some((_, s)) = view.column_table(&table)? {
+                    let est = if need_rows_hint {
+                        view.join_cold_rows_hint(&table, cancel)?
+                            .unwrap_or(1024)
+                            .max(1)
+                    } else {
+                        1024
+                    };
+                    (s, false, est)
+                } else {
+                    return Ok(None);
+                };
             let alias_name = alias
                 .as_ref()
                 .map(|a| a.name.value.clone())
@@ -2248,10 +2521,6 @@ fn compile_source_factor(
                 return Ok(None);
             }
             used_aliases.push(alias_name.clone());
-            let est_rows = view
-                .join_cold_rows_hint(&table, cancel)?
-                .unwrap_or(1024)
-                .max(1);
             let mut binding_factor = factor.clone();
             if let TableFactor::Table { alias: Some(a), .. } = &mut binding_factor {
                 a.columns.clear();
@@ -2261,6 +2530,7 @@ fn compile_source_factor(
                 binding_factor,
                 schema,
                 base_table: Some(table),
+                is_virtual_system,
                 derived_op: None,
                 est_rows,
                 join_type,
@@ -2296,9 +2566,12 @@ fn compile_source_factor(
                         *est,
                     )
                 } else {
-                    let Some((plan, sub_schema, est)) =
-                        compile_select_with_state(subquery, shared, view, context, cancel)?
-                    else {
+                    let prev_hint = shared.force_rows_hint;
+                    shared.force_rows_hint = true;
+                    let compiled =
+                        compile_select_with_state(subquery, shared, view, context, cancel);
+                    shared.force_rows_hint = prev_hint;
+                    let Some((plan, sub_schema, _, est)) = compiled? else {
                         return Ok(None);
                     };
                     let spool = Arc::new(SpoolNode::new(plan, sub_schema.clone()));
@@ -2311,9 +2584,11 @@ fn compile_source_factor(
                     (PhysicalOp::Spool(spool), sub_schema, est)
                 }
             } else {
-                let Some((mut plan, sub_schema, est)) =
-                    compile_select_with_state(subquery, shared, view, context, cancel)?
-                else {
+                let prev_hint = shared.force_rows_hint;
+                shared.force_rows_hint = true;
+                let compiled = compile_select_with_state(subquery, shared, view, context, cancel);
+                shared.force_rows_hint = prev_hint;
+                let Some((mut plan, sub_schema, _, est)) = compiled? else {
                     return Ok(None);
                 };
                 // Remap subqueries inside non-spooled derived sources into the outer plan env.
@@ -2356,6 +2631,7 @@ fn compile_source_factor(
                 binding_factor,
                 schema,
                 base_table: None,
+                is_virtual_system: false,
                 derived_op: Some(op),
                 est_rows,
                 join_type,
@@ -2378,7 +2654,9 @@ fn remap_expr_subquery_indices(expr: &mut BoundExpr, scalar_off: usize, in_off: 
             remap_expr_subquery_indices(right, scalar_off, in_off);
         }
         BoundExpr::Year(inner) => remap_expr_subquery_indices(inner, scalar_off, in_off),
-        BoundExpr::Substring { expr, from, len } => {
+        BoundExpr::Substring {
+            expr, from, len, ..
+        } => {
             remap_expr_subquery_indices(expr, scalar_off, in_off);
             remap_expr_subquery_indices(from, scalar_off, in_off);
             if let Some(l) = len {
@@ -2395,6 +2673,13 @@ fn remap_expr_subquery_indices(expr: &mut BoundExpr, scalar_off: usize, in_off: 
                 remap_expr_subquery_indices(r, scalar_off, in_off);
             }
             remap_expr_subquery_indices(else_branch, scalar_off, in_off);
+        }
+        BoundExpr::ScalarFallback(fb) => {
+            for src in &mut fb.sources {
+                if let FallbackSource::ScalarSubquery(index) = src {
+                    *index += scalar_off;
+                }
+            }
         }
         BoundExpr::Slot { .. } | BoundExpr::Const(_) => {}
     }
@@ -2431,6 +2716,7 @@ fn remap_pred_subquery_indices(pred: &mut BoundPredicate, scalar_off: usize, in_
             remap_pred_subquery_indices(l, scalar_off, in_off);
             remap_pred_subquery_indices(r, scalar_off, in_off);
         }
+        BoundPredicate::Expr(inner) => remap_expr_subquery_indices(inner, scalar_off, in_off),
     }
 }
 
@@ -2490,9 +2776,6 @@ fn parse_select_inputs<'a>(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<ParsedSelect<'a>>> {
-    if !view.is_committed_read() {
-        return Ok(None);
-    }
     let Some(select) = plain_select(query) else {
         return Ok(None);
     };
@@ -2512,10 +2795,14 @@ fn parse_select_inputs<'a>(
     {
         return Ok(None);
     }
+    let limit_context = EvalContext {
+        subqueries: None,
+        ..context
+    };
     let limit = query
         .limit
         .as_ref()
-        .map(|expr| crate::expr::row_count(expr, context, "LIMIT"))
+        .map(|expr| crate::expr::row_count(expr, limit_context, "LIMIT"))
         .transpose()?
         .map(usize::try_from)
         .transpose()
@@ -2523,7 +2810,7 @@ fn parse_select_inputs<'a>(
     let offset = query
         .offset
         .as_ref()
-        .map(|off| crate::expr::row_count(&off.value, context, "OFFSET"))
+        .map(|off| crate::expr::row_count(&off.value, limit_context, "OFFSET"))
         .transpose()?
         .map(usize::try_from)
         .transpose()
@@ -2533,6 +2820,10 @@ fn parse_select_inputs<'a>(
     let mut inputs = Vec::new();
     let mut used_aliases = Vec::new();
     let mut has_left_join = false;
+    let need_rows_hint = shared.force_rows_hint
+        || query.with.is_some()
+        || select.from.len() > 1
+        || select.from.iter().any(|item| !item.joins.is_empty());
     for item in &select.from {
         if item
             .joins
@@ -2552,6 +2843,7 @@ fn parse_select_inputs<'a>(
             view,
             context,
             cancel,
+            need_rows_hint,
         )?
         else {
             return Ok(None);
@@ -2588,6 +2880,7 @@ fn parse_select_inputs<'a>(
                 view,
                 context,
                 cancel,
+                need_rows_hint,
             )?
             else {
                 return Ok(None);
@@ -2647,20 +2940,31 @@ struct BoundClauses {
     order_specs: Vec<(bool, Option<bool>)>,
     ranges: Vec<std::ops::Range<usize>>,
     global_info: Vec<(usize, usize, Kind)>,
+    has_json_widths: bool,
     corr_joins: Vec<CorrelatedJoinSpec>,
 }
 
 fn select_item_name(item: &SelectItem, index: usize) -> String {
     match item {
         SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
-        SelectItem::UnnamedExpr(e) => match crate::bind::unparenthesized(e) {
-            Expr::Identifier(id) => id.value.clone(),
-            Expr::CompoundIdentifier(parts) => parts
-                .last()
-                .map(|id| id.value.clone())
-                .unwrap_or_else(|| format!("_c{index}")),
-            other => other.to_string(),
-        },
+        SelectItem::UnnamedExpr(e) => {
+            let heading = crate::bind::unparenthesized(e);
+            if let Some(label) = crate::variables::boolean_label(e)
+                .or_else(|| crate::variables::protected_databases_label(e))
+                .or_else(|| crate::variables::password_policy_label(e))
+                .or_else(|| crate::variables::session_integer_label(heading))
+            {
+                return label;
+            }
+            match e {
+                Expr::Identifier(id) => id.value.clone(),
+                Expr::CompoundIdentifier(parts) => parts
+                    .last()
+                    .map(|id| id.value.clone())
+                    .unwrap_or_else(|| format!("_c{index}")),
+                _ => crate::labels::expression(heading),
+            }
+        }
         _ => format!("_c{index}"),
     }
 }
@@ -3221,8 +3525,8 @@ fn compile_correlated_subquery(
             if let Some((ig, og)) = matched {
                 let ikind = &inner_global_info[ig].2;
                 let okind = &outer_info[og].2;
-                if supported_column_kind(ikind)
-                    && supported_column_kind(okind)
+                if supported_key_kind(ikind)
+                    && supported_key_kind(okind)
                     && KeyLayout::bind(&[(SlotId(0), ikind.clone(), SlotId(0), okind.clone())])
                         .is_ok()
                 {
@@ -3256,7 +3560,7 @@ fn compile_correlated_subquery(
     let mut req_outer_mask = 0u16;
     for &og in &req_outer_globals {
         let (tbl, _, ref okind) = outer_info[og];
-        if !supported_column_kind(okind) || tbl >= outer_inputs.len() {
+        if !supported_key_kind(okind) || tbl >= outer_inputs.len() {
             return Ok(None);
         }
         req_outer_mask |= 1u16 << tbl;
@@ -3314,6 +3618,7 @@ fn compile_correlated_subquery(
         order_specs: Vec::new(),
         ranges: inner_ranges,
         global_info: inner_global_info.clone(),
+        has_json_widths: false,
         corr_joins: Vec::new(),
     };
     let mut inner_leaf_nodes = Vec::with_capacity(inner_parsed.inputs.len());
@@ -3767,7 +4072,15 @@ fn bind_select_clauses(
     for item in &select.projection {
         match item {
             SelectItem::Wildcard(_) => {
+                let single_input = parsed.inputs.len() == 1;
                 for src in &parsed.inputs {
+                    if single_input
+                        && src.is_virtual_system
+                        && let Some(name) = src.base_table.as_deref()
+                        && let Some(table) = scope.view.virtual_system_table(name)?
+                    {
+                        table.check_complete_column_support()?;
+                    }
                     for field in &src.schema.fields {
                         expanded_items.push(SelectItem::UnnamedExpr(Expr::CompoundIdentifier(
                             vec![Ident::new(&src.alias), Ident::new(&field.name)],
@@ -3788,6 +4101,13 @@ fn bind_select_clauses(
                 else {
                     return Ok(None);
                 };
+                if parsed.inputs.len() == 1
+                    && src.is_virtual_system
+                    && let Some(name) = src.base_table.as_deref()
+                    && let Some(table) = scope.view.virtual_system_table(name)?
+                {
+                    table.check_complete_column_support()?;
+                }
                 for field in &src.schema.fields {
                     expanded_items.push(SelectItem::UnnamedExpr(Expr::CompoundIdentifier(vec![
                         Ident::new(&src.alias),
@@ -3919,6 +4239,16 @@ fn bind_select_clauses(
     let order_end = all_exprs.len();
 
     let (outer_ranges, outer_info) = compute_ranges_and_info(&parsed.inputs);
+    let mut has_json_widths = false;
+    for expr in &mut all_exprs {
+        balance_boolean_chains(expr);
+        if crate::expr::contains_sleep(expr) || crate::aggregate::requires_group_plan(expr) {
+            return Ok(None);
+        }
+        if !has_json_widths && crate::query::has_json_expression(expr) {
+            has_json_widths = true;
+        }
+    }
     let mut corr_joins = Vec::new();
     if !parsed.inputs.is_empty() {
         for expr in &mut all_exprs[where_start..where_end] {
@@ -3947,11 +4277,13 @@ fn bind_select_clauses(
         }
     }
 
-    for expr in &mut all_exprs {
+    for (idx, expr) in all_exprs.iter_mut().enumerate() {
         if detach_subqueries(expr, scope)?.is_none() {
             return Ok(None);
         }
-        fold_constant_ast(expr, scope.context);
+        if !(select_start..select_end).contains(&idx) {
+            fold_constant_ast(expr, scope.context);
+        }
     }
 
     let (ranges, mut global_info) = if parsed.inputs.is_empty() {
@@ -4001,6 +4333,7 @@ fn bind_select_clauses(
         order_specs,
         ranges,
         global_info,
+        has_json_widths,
         corr_joins,
     }))
 }
@@ -4325,11 +4658,14 @@ fn build_leaf_node(
     }
 
     let table = src.base_table.as_deref().unwrap();
+    let is_virtual_system = src.is_virtual_system;
     let mut pushdown_exprs = Vec::new();
     let mut residual_leaf_exprs = Vec::new();
+    let mut local_conjuncts = Vec::new();
     let mut prune_ops: Vec<(usize, PruneOp)> = Vec::new();
     for pred in leaf_predicates {
         if let Some(local) = remap_expr_to_local(pred, range.start, schema) {
+            local_conjuncts.push(local.clone());
             prune_ops.extend(crate::expr::CompiledFilter::column_prune_expr(
                 &local,
                 schema,
@@ -4344,6 +4680,33 @@ fn build_leaf_node(
             residual_leaf_exprs.push(pred.clone());
         }
     }
+    let lookup = if is_virtual_system {
+        None
+    } else if let Some(local_where) = combine_conjuncts(local_conjuncts) {
+        if let Some(values) =
+            crate::expr::primary_key_prefix(Some(&local_where), schema, cenv.context)
+        {
+            Some(ScanLookup::PrimaryPrefix(values))
+        } else if let Some((index, values)) =
+            crate::query::secondary_lookup(Some(&local_where), schema, cenv.context)
+        {
+            let sorted_int_pk = schema.single_primary().is_some_and(|pos| {
+                matches!(
+                    schema.fields[pos].kind,
+                    Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int16 | Kind::Int8
+                )
+            });
+            Some(ScanLookup::SecondaryIndex {
+                index: Box::new(index),
+                values,
+                sorted_int_pk,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let parallel_predicate = if let Some(combined) = combine_conjuncts(pushdown_exprs) {
         Some(
             ParallelPredicate::new(&combined, schema, cenv.context)
@@ -4404,11 +4767,13 @@ fn build_leaf_node(
     let mut node = PhysicalOp::ColumnScan(Box::new(ScanOp {
         scan_id,
         table: table.to_string(),
+        schema: schema.clone(),
         early,
         late,
         predicate: parallel_predicate,
         prune: prune_ops,
         output_sources,
+        lookup,
     }));
 
     if let Some(combined) = combine_conjuncts(residual_leaf_exprs) {
@@ -4940,6 +5305,8 @@ fn build_output_pipeline(
     input_op: PhysicalOp,
     base_slots: &HashMap<usize, (SlotId, Kind)>,
     clauses: &BoundClauses,
+    inputs: &[ParsedSource],
+    apply_json_widths: bool,
     distinct: bool,
     has_group_by: bool,
     limit: Option<usize>,
@@ -4947,7 +5314,7 @@ fn build_output_pipeline(
     sub_scalars: Vec<(PhysicalPlan, Kind)>,
     sub_ins: Vec<(PhysicalPlan, Kind)>,
     cenv: &CompileEnv<'_>,
-) -> Option<(PhysicalPlan, Schema)> {
+) -> Option<(PhysicalPlan, Schema, Vec<Column>)> {
     let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
     let group_ast = &clauses.all_exprs[clauses.group_range.clone()];
     let order_ast = &clauses.all_exprs[clauses.order_range.clone()];
@@ -4961,6 +5328,9 @@ fn build_output_pipeline(
         let mut group_kinds = Vec::with_capacity(group_ast.len());
         for g_expr in group_ast {
             let bound = compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None, cenv)?;
+            if !supported_key_kind(bound.kind()) {
+                return None;
+            }
             group_kinds.push(bound.kind().clone());
             bound_groups.push(bound);
         }
@@ -5105,7 +5475,7 @@ fn build_output_pipeline(
     if distinct {
         let mut dedup_groups = Vec::with_capacity(select_ast.len());
         for (i, kind) in post_kinds[..select_ast.len()].iter().enumerate() {
-            if matches!(kind, Kind::Float | Kind::Float32) {
+            if matches!(kind, Kind::Float | Kind::Float32) || !supported_key_kind(kind) {
                 return None;
             }
             dedup_groups.push(BoundExpr::Slot {
@@ -5135,6 +5505,9 @@ fn build_output_pipeline(
                     p
                 }
             };
+            if post_kinds[pos] == Kind::Json {
+                return None;
+            }
             let direction = SortDirection {
                 ascending: asc,
                 nulls_first: nulls_first.unwrap_or(asc),
@@ -5180,8 +5553,31 @@ fn build_output_pipeline(
     }
 
     let mut out_schema = super::schema(post_kinds[..select_ast.len()].to_vec());
-    for (field, name) in out_schema.fields.iter_mut().zip(&clauses.select_names) {
+    let mut columns = Vec::with_capacity(select_ast.len());
+    for ((field, name), s_expr) in out_schema
+        .fields
+        .iter_mut()
+        .zip(&clauses.select_names)
+        .zip(select_ast)
+    {
         field.name = name.clone();
+        if crate::conditional::boolean_expr(s_expr) {
+            field.kind = Kind::Bool;
+        }
+        if let Some(global) = slot_index(s_expr)
+            && let Some(&(table_idx, col_idx, _)) = clauses.global_info.get(global)
+            && let Some(src_field) = inputs
+                .get(table_idx)
+                .and_then(|src| src.schema.fields.get(col_idx))
+        {
+            field.nullable = src_field.nullable;
+            field.float_display = src_field.float_display;
+        }
+        columns.push(crate::query::projection_column(
+            field,
+            Some(s_expr),
+            apply_json_widths,
+        ));
     }
     let plan = PhysicalPlan {
         root: root_op,
@@ -5190,7 +5586,27 @@ fn build_output_pipeline(
         in_subqueries: sub_ins.into_iter().map(|(p, _)| p).collect(),
         division_by_zero_is_error: cenv.context.division_by_zero_is_error,
     };
-    Some((plan, out_schema))
+    Some((plan, out_schema, columns))
+}
+
+type CompiledSelectPlan = (PhysicalPlan, Schema, Vec<Column>, u64);
+
+fn derived_nesting_depth(query: &Query) -> usize {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return 0;
+    };
+    let mut max_depth = 0;
+    for twj in &select.from {
+        if let TableFactor::Derived { subquery, .. } = &twj.relation {
+            max_depth = max_depth.max(1 + derived_nesting_depth(subquery));
+        }
+        for join in &twj.joins {
+            if let TableFactor::Derived { subquery, .. } = &join.relation {
+                max_depth = max_depth.max(1 + derived_nesting_depth(subquery));
+            }
+        }
+    }
+    max_depth
 }
 
 fn compile_select_with_state(
@@ -5199,7 +5615,12 @@ fn compile_select_with_state(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
-) -> Result<Option<(PhysicalPlan, Schema, u64)>> {
+) -> Result<Option<CompiledSelectPlan>> {
+    if derived_nesting_depth(query) > 8 {
+        return Err(crate::types::Error::resource(
+            "more than 8 nested derived tables",
+        ));
+    }
     let mut sub_scalars: Vec<(PhysicalPlan, Kind)> = Vec::new();
     let mut sub_ins: Vec<(PhysicalPlan, Kind)> = Vec::new();
     let Some(mut parsed) = parse_select_inputs(
@@ -5214,6 +5635,35 @@ fn compile_select_with_state(
     else {
         return Ok(None);
     };
+    if parsed.distinct
+        && let Some(order_by) = &query.order_by
+        && order_by.exprs.iter().any(|item| {
+            !matches!(
+                crate::aggregate::normalized(&item.expr),
+                Expr::Value(Value::Null)
+            ) && matches!(&item.expr, Expr::Value(value) if !matches!(value, Value::Number(..)))
+        })
+    {
+        return Err(crate::types::Error::new(
+            1149,
+            "42000",
+            "SQL syntax error: unsupported constant in ORDER BY",
+        ));
+    }
+    if parsed.inputs.iter().any(|src| {
+        src.schema
+            .indexes
+            .iter()
+            .any(|idx| idx.algorithm == crate::types::IndexAlgorithm::Ivfflat)
+    }) && (parsed.limit.is_some()
+        || query.order_by.is_some()
+        || matches!(
+            query.body.as_ref(),
+            SetExpr::Select(s) if s.selection.is_some()
+        ))
+    {
+        return Ok(None);
+    }
     let Some(mut clauses) = ({
         let mut scope = SubqueryScope {
             shared,
@@ -5270,10 +5720,12 @@ fn compile_select_with_state(
                 predicate: pred,
             });
         }
-        let Some((plan, schema)) = build_output_pipeline(
+        let Some((plan, schema, columns)) = build_output_pipeline(
             root_op,
             &base_slots,
             &clauses,
+            &parsed.inputs,
+            clauses.has_json_widths,
             parsed.distinct,
             !parsed.group_exprs.is_empty(),
             parsed.limit,
@@ -5284,7 +5736,7 @@ fn compile_select_with_state(
         ) else {
             return Ok(None);
         };
-        return Ok(Some((plan, schema, 1)));
+        return Ok(Some((plan, schema, columns, 1)));
     }
 
     let (preds, step_residuals_by_table) = if parsed.has_left_join {
@@ -5496,6 +5948,8 @@ fn compile_select_with_state(
         current_op,
         &base_slots,
         &clauses,
+        &parsed.inputs,
+        clauses.has_json_widths,
         parsed.distinct,
         !parsed.group_exprs.is_empty(),
         parsed.limit,
@@ -5504,7 +5958,7 @@ fn compile_select_with_state(
         sub_ins,
         &cenv,
     )
-    .map(|(plan, schema)| (plan, schema, est_rows)))
+    .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
 }
 
 pub(super) fn compile_select(
@@ -5512,20 +5966,25 @@ pub(super) fn compile_select(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
-) -> Result<Option<PhysicalPlan>> {
+) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     // The physical compiler folds expressions before fetching rows.
-    if crate::expr::contains_sleep(query) || crate::aggregate::requires_group_plan(query) {
+    if query
+        .with
+        .as_ref()
+        .is_some_and(|w| crate::expr::contains_sleep(w) || crate::aggregate::requires_group_plan(w))
+    {
         return Ok(None);
     }
     let mut shared = SharedCompile {
         derived_counts: Vec::new(),
         spools: Vec::new(),
         next_scan_id: 0,
+        force_rows_hint: false,
     };
     shared.count_in_query(query);
     Ok(
         compile_select_with_state(query, &mut shared, view, context, cancel)?
-            .map(|(plan, _, _)| plan),
+            .map(|(plan, schema, columns, _)| (plan, schema, columns)),
     )
 }
 

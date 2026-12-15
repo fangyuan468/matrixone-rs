@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-12-15 — 阶段 A 第 1 刀：统一向量化执行器 `execute/` 底座并消除 `prepare` 闭包寄生
+
+- Added：`ScanOp` 接入未提交事务自读（`View::scan_column_rows` 合并冷热已提交行与 `WriteTransaction`/`SqlWrites` 私有增量）、索引点查（`ScanLookup::PrimaryPrefix` / `SecondaryIndex`）、会话临时表（`View::with_scan_with_io` 支持 `temporary`）、虚拟系统表与订阅表；`BoundExpr`/`BoundPredicate` 新增 `ScalarFallback` 统一标量兜底路径，复用 `crate::expr::eval` 与 `EvalContext` 执行长尾标量表达式。新增 4 项 `p1_*` 专项单测验证事务自读/回滚/保存点、PK/前缀/二级索引不退化全表扫描、`ScalarFallback` 值与 wire 元数据对齐以及临时表/系统表可见性。
+- Changed：`compile_select` 直接产出 `(PhysicalPlan, Schema, Vec<Column>)`，独立构造 wire 元数据并彻底消除 `execute/route.rs`、`engine.rs` 与 `DecimalSum` 中的 4 处老执行器 `prepare` 闭包/元数据寄生调用；收拢 `engine.rs` 查询分发入口并补齐 `authorize_query_relations` 对子查询/派生表/CTE 关系的权限与系统表可见性校验；修复 `compile.rs` 中布尔链平衡与 `combine_conjuncts`/`combine_disjuncts` 线性深树导致的栈溢出。`execute/compile.rs` + `execute/route.rs` 中的 `return Ok(None)` 由 113 降至 111（`compile.rs` 104、`route.rs` 7），`prepare` 闭包由 4 降至 0。
+- Removed：删除 `execute/route.rs` 中的 `select_derived`、`select_cte`、`single_table_index_lookup` 及 `select_general` 的 `prepare` 闭包参数，并移除 `engine.rs` 对应的 3 处老执行器 `prepare` 闭包与 `route::select` 中的 `query::select_ordered(..., true, ...)` 元数据调用。
+- Docs：新增 `docs/adr/0193-unify-vector-executor-p1.md`，同步刷新 `docs/code-size-report.md`（`make inventory`，539 个文件）。
+- Validation：容器 `make check-docker` 退出码 0（14 分 07 秒；Python 58 通过、0.743 秒；`mors-bridge` 5 通过、1 忽略、1.17 秒；`mors-kernel --lib` 867 通过、37 忽略、0 失败、288.93 秒；`mors-kernel --test integration` 1107 通过、2 忽略、0 失败、438.97 秒；内含 `make build` 与 `go test -race`、`go vet`、`./bin/mors version` 全绿）。
+
 ### 2026-12-15 — 整块移除旧行存与派生列块，存储格式升至 91
 
 - Removed：整文件删除 `crates/kernel/src/storage/column_blocks.rs`、`crates/kernel/src/rocks/columns.rs`、`crates/kernel/src/rocks/generation.rs` 及仅服务于派生列块编码的 `crates/kernel/src/batch/packed.rs`；清除全仓 `ROWS`（`rows_v1`）读写路径、`column_candidate`、`column_service` 双布局开关与 `Engine::open_column_candidate`，并删除因移除旧行存而无调用的 `DataBatch` 行扫描/打包、旧索引 `prepare`/`clone` 路径及纯行存双布局过时测试。

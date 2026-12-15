@@ -6923,6 +6923,7 @@ fn column_round14_composite_prefix_prunes_blocks_and_keeps_hot_rows() {
 
 #[test]
 fn column_round14_temporal_and_narrow_integer_pruning() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     let path = std::env::temp_dir().join(format!(
         "mors-r14-temporal-{}-{:?}",
         std::process::id(),

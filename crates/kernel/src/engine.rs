@@ -1026,6 +1026,108 @@ impl Engine {
     }
 }
 
+pub(crate) fn authorize_query_relations(
+    session: &Session,
+    query: &sqlparser::ast::Query,
+    view: &View<'_>,
+) -> Result<()> {
+    let Some(principal) = &session.principal else {
+        return Ok(());
+    };
+    roles::check(
+        view,
+        principal,
+        false,
+        session.secondary_roles,
+        &session.cancel,
+    )?;
+    use sqlparser::ast::{TableFactor, Visit, Visitor};
+    struct RelationCollector {
+        cte_names: Vec<String>,
+        relations: Vec<sqlparser::ast::ObjectName>,
+    }
+    impl Visitor for RelationCollector {
+        type Break = ();
+        fn pre_visit_query(&mut self, q: &sqlparser::ast::Query) -> std::ops::ControlFlow<()> {
+            if let Some(with) = &q.with {
+                for cte in &with.cte_tables {
+                    self.cte_names.push(cte.alias.name.value.clone());
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        }
+        fn pre_visit_table_factor(&mut self, tf: &TableFactor) -> std::ops::ControlFlow<()> {
+            if let TableFactor::Table {
+                name, args: None, ..
+            } = tf
+            {
+                self.relations.push(name.clone());
+            }
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+    let mut collector = RelationCollector {
+        cte_names: Vec::new(),
+        relations: Vec::new(),
+    };
+    let _ = query.visit(&mut collector);
+    let cte_names = collector.cte_names;
+    let relations = collector.relations;
+    for name in relations {
+        if name.0.len() == 1
+            && cte_names
+                .iter()
+                .any(|cte| crate::schema::name_eq(cte, &name.0[0].value))
+        {
+            continue;
+        }
+        let qualified = crate::schema::table_name(&name, &session.database)?;
+        view.check_system_table_visibility(&qualified)?;
+        let mut select = crate::sql::empty_select();
+        select.from.push(sqlparser::ast::TableWithJoins {
+            relation: sqlparser::ast::TableFactor::Table {
+                name,
+                alias: None,
+                args: None,
+                with_hints: vec![],
+                version: None,
+                with_ordinality: false,
+                partitions: vec![],
+                json_path: None,
+            },
+            joins: vec![],
+        });
+        let one = crate::sql::bare_query(sqlparser::ast::SetExpr::Select(Box::new(select)));
+        roles::authorize(
+            view,
+            principal,
+            &crate::sql::Command::Select(one, 0),
+            &session.database,
+            session.secondary_roles,
+            &session.cancel,
+        )?;
+    }
+    Ok(())
+}
+
+fn query_has_subquery(query: &sqlparser::ast::Query) -> bool {
+    use sqlparser::ast::{Expr, Visit, Visitor};
+    struct FindSubquery;
+    impl Visitor for FindSubquery {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
+            if matches!(
+                expr,
+                Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. }
+            ) {
+                return std::ops::ControlFlow::Break(());
+            }
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+    query.visit(&mut FindSubquery).is_break()
+}
+
 pub(crate) fn virtual_system_rows(
     view: &View<'_>,
     name: &str,
@@ -3102,20 +3204,17 @@ impl Session {
                             subqueries: Some(&subqueries),
                             ..context
                         };
-                        if let Some(checked) = _checked_read_ctes.as_ref()
-                            && let Some(reply) = self.engine.execution.select_cte(
+                        if _checked_read_ctes.is_some() {
+                            authorize_query_relations(self, query, &view)?;
+                            if let Some(reply) = self.engine.execution.select_general(
                                 query,
-                                checked,
                                 &view,
+                                &self.engine.sequences,
                                 context,
                                 &self.cancel,
-                                || {
-                                    derived_query::select(self, query, &view, context, true)
-                                        .map(|(reply, _)| reply)
-                                },
-                            )?
-                        {
-                            return Ok(reply);
+                            )? {
+                                return Ok(reply);
+                            }
                         }
                         if crate::sql::derived(query).is_some()
                             || crate::series::uses(query)
@@ -3125,21 +3224,17 @@ impl Session {
                             )
                         {
                             if !prepare {
-                                if !historical
-                                    && !self.remap_hint
-                                    && cte_checks.is_empty()
-                                    && let Some(reply) = self.engine.execution.select_derived(
+                                if !historical && !self.remap_hint && cte_checks.is_empty() {
+                                    authorize_query_relations(self, query, &view)?;
+                                    if let Some(reply) = self.engine.execution.select_general(
                                         query,
                                         &view,
+                                        &self.engine.sequences,
                                         context,
                                         &self.cancel,
-                                        || {
-                                            derived_query::select(self, query, &view, context, true)
-                                                .map(|(reply, _)| reply)
-                                        },
-                                    )?
-                                {
-                                    return Ok(reply);
+                                    )? {
+                                        return Ok(reply);
+                                    }
                                 }
                                 self.engine.execution.record_legacy_derived();
                             }
@@ -3213,28 +3308,17 @@ impl Session {
                                 && !historical
                                 && cte_checks.is_empty()
                                 && !(self.remap_hint && self.principal.is_some())
-                                && let Some(reply) = self.engine.execution.select_general(
+                            {
+                                authorize_query_relations(self, query, &view)?;
+                                if let Some(reply) = self.engine.execution.select_general(
                                     query,
                                     &view,
+                                    &self.engine.sequences,
                                     context,
                                     &self.cancel,
-                                    || {
-                                        crate::join::select(
-                                            query,
-                                            &view,
-                                            context,
-                                            &self.cancel,
-                                            true,
-                                            0,
-                                            Some(&execute_derived),
-                                            &execute_system,
-                                            None,
-                                        )
-                                        .map(|(reply, _)| reply)
-                                    },
-                                )?
-                            {
-                                return Ok(reply);
+                                )? {
+                                    return Ok(reply);
+                                }
                             }
                             return crate::join::select(
                                 query,
@@ -3300,12 +3384,19 @@ impl Session {
                             && !historical
                             && cte_checks.is_empty()
                             && !(self.remap_hint && self.principal.is_some())
-                            && let Some(reply) =
-                                self.engine
-                                    .execution
-                                    .select(query, &view, context, &self.cancel)?
                         {
-                            return Ok(reply);
+                            if self.principal.is_some() && query_has_subquery(query) {
+                                authorize_query_relations(self, query, &view)?;
+                            }
+                            if let Some(reply) = self.engine.execution.select(
+                                query,
+                                &view,
+                                &self.engine.sequences,
+                                context,
+                                &self.cancel,
+                            )? {
+                                return Ok(reply);
+                            }
                         }
                         view_query::select(self, query, &view, context, prepare)
                             .map(|(reply, _)| reply)

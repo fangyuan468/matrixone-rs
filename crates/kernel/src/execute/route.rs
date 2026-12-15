@@ -10,7 +10,6 @@ use sqlparser::ast::{
 
 use super::aggregate::DecimalSum;
 use super::expression::BoundExpr;
-use super::plan::CheckedReadSelectCtes;
 use super::scheduler::CpuPool;
 use crate::batch::{
     BatchValue, DataChunk, SelectionVector, SlotId,
@@ -405,81 +404,6 @@ impl Route {
         LAST_ROUTE.set(Some(Mode::Legacy));
     }
 
-    pub(crate) fn select_derived(
-        &self,
-        query: &Query,
-        view: &View<'_>,
-        context: EvalContext<'_>,
-        cancel: &AtomicBool,
-        prepare: impl FnOnce() -> Result<Reply>,
-    ) -> Result<Option<Reply>> {
-        self.select_general(query, view, context, cancel, prepare)
-    }
-
-    pub(crate) fn select_cte(
-        &self,
-        query: &Query,
-        checked: &CheckedReadSelectCtes,
-        view: &View<'_>,
-        context: EvalContext<'_>,
-        cancel: &AtomicBool,
-        prepare: impl FnOnce() -> Result<Reply>,
-    ) -> Result<Option<Reply>> {
-        let _ = checked;
-        self.select_general(query, view, context, cancel, prepare)
-    }
-
-    fn single_table_index_lookup(
-        query: &Query,
-        view: &View<'_>,
-        context: EvalContext<'_>,
-    ) -> Result<bool> {
-        let SetExpr::Select(select) = query.body.as_ref() else {
-            return Ok(false);
-        };
-        let [source] = select.from.as_slice() else {
-            return Ok(false);
-        };
-        let TableFactor::Table {
-            name,
-            args: None,
-            version: None,
-            ..
-        } = &source.relation
-        else {
-            return Ok(false);
-        };
-        let Some(filter) = select.selection.as_ref() else {
-            return Ok(false);
-        };
-        if !source.joins.is_empty()
-            || query.with.is_some()
-            || select.distinct.is_some()
-            || select.having.is_some()
-            || !matches!(&select.group_by, GroupByExpr::Expressions(keys, modifiers)
-                if keys.is_empty() && modifiers.is_empty())
-        {
-            return Ok(false);
-        }
-        let Ok(name) = crate::schema::table_name(name, context.database) else {
-            return Ok(false);
-        };
-        let database = name
-            .split_once('.')
-            .map_or(context.database, |(database, _)| database);
-        if view.temporary(&name)?.is_some()
-            || view.virtual_system_table(&name)?.is_some()
-            || crate::views::definition(view, &name)?.is_some()
-            || view.subscription(context.tenant, database)?.is_some()
-        {
-            return Ok(false);
-        }
-        let Some((_, schema)) = view.column_table(&name)? else {
-            return Ok(false);
-        };
-        Ok(Self::has_index_lookup(Some(filter), &schema, context))
-    }
-
     fn has_index_lookup(filter: Option<&Expr>, schema: &Schema, context: EvalContext<'_>) -> bool {
         crate::expr::primary_key(filter, schema, context).is_some()
             || crate::expr::primary_key_prefix(filter, schema, context).is_some()
@@ -490,29 +414,42 @@ impl Route {
         &self,
         query: &Query,
         view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
-        prepare: impl FnOnce() -> Result<Reply>,
+    ) -> Result<Option<Reply>> {
+        self.select_general_inner(query, view, sequences, context, cancel)
+    }
+
+    #[inline(never)]
+    fn select_general_inner(
+        &self,
+        query: &Query,
+        view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
     ) -> Result<Option<Reply>> {
         let Self { mode, cpu } = *self;
         #[cfg(test)]
         let mode = TEST_MODE.get().unwrap_or(mode);
-        if mode == Mode::Legacy || !view.is_committed_read() {
-            return Ok(None);
-        }
-        if mode == Mode::Auto && Self::single_table_index_lookup(query, view, context)? {
-            record(Mode::Legacy, "index lookup");
+        if mode == Mode::Legacy {
             return Ok(None);
         }
         check_cancel(cancel)?;
-        let plan = match super::compile::compile_select(query, view, context, cancel) {
-            Ok(Some(plan)) => plan,
-            Ok(None) => return Ok(None),
-            // Let the existing query path supply client-facing missing-relation diagnostics.
-            Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
-            Err(error) => return Err(error),
+        let (plan, schema, columns) =
+            match super::compile::compile_select(query, view, context, cancel) {
+                Ok(Some(compiled)) => compiled,
+                Ok(None) => return Ok(None),
+                // Let the existing query path supply client-facing missing-relation diagnostics.
+                Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+        let reply = Reply {
+            columns,
+            result_schema: Some(schema),
+            ..Reply::default()
         };
-        let reply = prepare()?;
         let (shared, _admission) = shared_budget(cancel)?;
         let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
         #[cfg(test)]
@@ -529,7 +466,16 @@ impl Route {
                 if TEST_READ_ERROR.get() {
                     return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
                 }
-                plan.run(reply, view, &budget, cancel, coordinator, &stats)
+                plan.run(
+                    reply,
+                    view,
+                    Some(sequences),
+                    Some(context),
+                    &budget,
+                    cancel,
+                    coordinator,
+                    &stats,
+                )
             },
         );
         result.map(Some)
@@ -539,10 +485,11 @@ impl Route {
         &self,
         query: &Query,
         view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<Option<Reply>> {
-        let Self { mode, cpu } = *self;
+        let Self { mode, cpu: _ } = *self;
         #[cfg(test)]
         let mode = TEST_MODE.get().unwrap_or(mode);
         if mode == Mode::Legacy && !cfg!(test) {
@@ -556,18 +503,36 @@ impl Route {
             return Ok(None);
         }
         let Some((name, _, _)) = candidate(query) else {
-            return self.select_general(query, view, context, cancel, || {
-                crate::query::select_ordered(query, view, context, cancel, true, true, None)
-                    .map(|(reply, _)| reply)
-            });
+            return self.select_general(query, view, sequences, context, cancel);
         };
+        self.select_candidate(name, query, view, sequences, context, cancel)
+    }
+
+    #[inline(never)]
+    fn select_candidate(
+        &self,
+        name: &sqlparser::ast::ObjectName,
+        query: &Query,
+        view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Reply>> {
+        let Self { mode, cpu } = *self;
+        #[cfg(test)]
+        let mode = TEST_MODE.get().unwrap_or(mode);
         if mode == Mode::Legacy {
             record(mode, "configured");
             return Ok(None);
         }
+        let fallback_to_general = || -> Result<Option<Reply>> {
+            if let Some(reply) = self.select_general(query, view, sequences, context, cancel)? {
+                return Ok(Some(reply));
+            }
+            mode.unsupported("unsupported candidate statement")
+        };
         if !view.is_committed_read() {
-            record(Mode::Legacy, "private_writes");
-            return Ok(None);
+            return fallback_to_general();
         }
         let name = crate::schema::table_name(name, context.database)?;
         let database = name
@@ -578,28 +543,41 @@ impl Route {
             || crate::views::definition(view, &name)?.is_some()
             || view.subscription(context.tenant, database)?.is_some()
         {
-            record(Mode::Legacy, "relation_class");
-            return Ok(None);
+            return fallback_to_general();
         }
-        // Keep SQL binding and the wire result schema in the existing owner.
-        let (mut reply, _) =
-            match crate::query::select_ordered(query, view, context, cancel, true, true, None) {
-                // The existing view path supplies the client-facing relation diagnostics.
-                Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
-                binding => binding?,
-            };
+        let (_, schema) = match view.column_table(&name) {
+            // The existing view path supplies the client-facing relation diagnostics.
+            Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
+            Ok(Some(found)) => found,
+            Ok(None) => return mode.unsupported("ordinary column table required"),
+            Err(error) => return Err(error),
+        };
         let bound = crate::relation_bind::query(query, false)?;
         let Some((_, filter, input)) = candidate(&bound) else {
             return mode.unsupported("bound statement shape");
         };
-        let Some((_, schema)) = view.column_table(&name)? else {
-            return mode.unsupported("ordinary column table required");
-        };
         if Self::has_index_lookup(Some(filter), &schema, context) {
-            return mode.unsupported("index lookup");
+            return fallback_to_general();
         }
         let Some(plan) = Plan::bind(input, filter, &schema, context) else {
-            return mode.unsupported("predicate or aggregate input type");
+            return fallback_to_general();
+        };
+        let SetExpr::Select(raw_select) = query.body.as_ref() else {
+            unreachable!();
+        };
+        let col_name = match raw_select.projection.first() {
+            Some(SelectItem::ExprWithAlias { alias, .. }) => alias.value.clone(),
+            Some(SelectItem::UnnamedExpr(e)) => {
+                crate::labels::expression(crate::bind::unparenthesized(e))
+            }
+            _ => "_c0".to_string(),
+        };
+        let mut schema = super::schema(vec![plan.product_kind.clone()]);
+        schema.fields[0].name = col_name.clone();
+        let mut reply = Reply {
+            columns: vec![schema.fields[0].result_column(col_name)],
+            result_schema: Some(schema),
+            ..Reply::default()
         };
         let (shared, admission) = shared_budget(cancel)?;
         let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);

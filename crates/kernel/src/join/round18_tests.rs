@@ -115,6 +115,7 @@ fn fixed_decimal_hash_keys_follow_numeric_equality() {
 
 #[test]
 fn large_three_way_join_matches_forced_binary_spill() {
+    let _legacy = crate::execute::route::with_legacy_mode();
     let path = std::env::temp_dir().join(format!(
         "mors-r18-join-{}-{}",
         std::process::id(),

@@ -4,7 +4,7 @@ use crate::batch::{BatchValue, DataChunk, SelectionVector, SlotId, TypedScalar, 
 use crate::batch::{ChunkVector, DataBatch};
 use crate::decimal::{ArithmeticInput, ArithmeticPlan, FixedDecimal};
 use crate::types::check_cancel;
-use crate::types::{Cell, Error, Kind, Result, bad};
+use crate::types::{Cell, Error, Kind, Result, Schema, bad};
 use sqlparser::ast::{BinaryOperator, Expr, Value};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -265,6 +265,7 @@ pub(super) struct EvalEnv<'a> {
     pub(super) division_by_zero_is_error: bool,
     pub(super) scalar_subqueries: &'a [Cell],
     pub(super) in_subqueries: &'a [SubquerySet],
+    pub(super) context: Option<crate::context::EvalContext<'a>>,
 }
 
 impl Default for EvalEnv<'_> {
@@ -273,6 +274,7 @@ impl Default for EvalEnv<'_> {
             division_by_zero_is_error: true,
             scalar_subqueries: &[],
             in_subqueries: &[],
+            context: None,
         }
     }
 }
@@ -324,6 +326,20 @@ impl FastRowValue {
             _ => None,
         }
     }
+}
+
+#[derive(Clone)]
+pub(super) enum FallbackSource {
+    ChunkSlot(SlotId),
+    ScalarSubquery(usize),
+}
+
+#[derive(Clone)]
+pub(super) struct ScalarFallbackExpr {
+    pub(super) expr: Expr,
+    pub(super) sources: Vec<FallbackSource>,
+    pub(super) schema: Schema,
+    pub(super) kind: Kind,
 }
 
 pub(super) enum BoundExpr {
@@ -383,12 +399,14 @@ pub(super) enum BoundExpr {
         expr: Box<Self>,
         from: Box<Self>,
         len: Option<Box<Self>>,
+        kind: Kind,
     },
     Case {
         branches: Vec<(BoundPredicate, Self)>,
         else_branch: Box<Self>,
         kind: Kind,
     },
+    ScalarFallback(Box<ScalarFallbackExpr>),
 }
 impl BoundExpr {
     fn depth(&self, depth: usize) -> Result<usize> {
@@ -406,7 +424,9 @@ impl BoundExpr {
                 Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
             }
             Self::Year(value) => value.depth(depth + 1),
-            Self::Substring { expr, from, len } => {
+            Self::Substring {
+                expr, from, len, ..
+            } => {
                 let mut d = expr.depth(depth + 1)?.max(from.depth(depth + 1)?);
                 if let Some(len) = len {
                     d = d.max(len.depth(depth + 1)?);
@@ -438,10 +458,23 @@ impl BoundExpr {
             }
             (BatchValue::Date(s), Kind::Date) => s.len() <= 32,
             (BatchValue::DateDays(_), Kind::Date) => true,
-            (BatchValue::Int(_), kind) => kind.is_integer() && *kind != Kind::Uint64,
+            (BatchValue::DateTime(_), Kind::DateTime(_)) => true,
+            (BatchValue::Timestamp(_), Kind::Timestamp(_)) => true,
+            (BatchValue::Time(_), Kind::Time(_)) => true,
+            (BatchValue::Int(_), kind) => {
+                *kind == Kind::Bool || (kind.is_integer() && *kind != Kind::Uint64)
+            }
             (BatchValue::UInt(_), Kind::Uint64) => true,
             (BatchValue::Float(_), Kind::Float | Kind::Float32) => true,
+            (BatchValue::Cell(Cell::Float(_)), Kind::Float | Kind::Float32) => true,
             (BatchValue::Text(_), kind) => kind.is_text(),
+            (BatchValue::Cell(Cell::Json(_)), Kind::Json) => true,
+            (
+                BatchValue::Cell(Cell::Binary(_)),
+                Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob,
+            ) => true,
+            (BatchValue::Cell(Cell::Vector(_)), Kind::Vector(_)) => true,
+            (BatchValue::Cell(Cell::Vector64(_)), Kind::Vector64(_)) => true,
             _ => false,
         };
         if !valid {
@@ -479,14 +512,15 @@ impl BoundExpr {
             Self::Slot { kind, .. }
             | Self::ScalarSubquery { kind, .. }
             | Self::ScalarBinary { kind, .. }
+            | Self::Substring { kind, .. }
             | Self::Case { kind, .. } => kind,
+            Self::ScalarFallback(fb) => &fb.kind,
             Self::Const(v) => v.kind(),
             Self::Add { plan, .. }
             | Self::Multiply { plan, .. }
             | Self::Subtract { plan, .. }
             | Self::Divide { plan, .. } => plan.result(),
             Self::Year(_) => &Kind::Uint32,
-            Self::Substring { .. } => &Kind::Text,
         }
     }
     pub(super) fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Cell> {
@@ -813,7 +847,9 @@ impl BoundExpr {
                 value.kind(),
                 &crate::time_zone::TimeZone::utc(),
             )?,
-            Self::Substring { expr, from, len } => {
+            Self::Substring {
+                expr, from, len, ..
+            } => {
                 let s = expr.row_with_env(chunk, physical, env, cancel, patterns)?;
                 let f = from.row_with_env(chunk, physical, env, cancel, patterns)?;
                 let l = len
@@ -855,6 +891,31 @@ impl BoundExpr {
                     )?
                 }
             }
+            Self::ScalarFallback(fb) => {
+                let ctx = env
+                    .context
+                    .ok_or_else(|| Error::unsupported("scalar fallback requires EvalContext"))?;
+                let mut row = Vec::with_capacity(fb.sources.len());
+                for (idx, src) in fb.sources.iter().enumerate() {
+                    let cell = match src {
+                        FallbackSource::ChunkSlot(slot) => Self::bounded(
+                            chunk
+                                .columns()
+                                .get(slot.0 as usize)
+                                .ok_or_else(|| bad("invalid slot"))?
+                                .value(physical)?,
+                            &fb.schema.fields[idx].kind,
+                        )?,
+                        FallbackSource::ScalarSubquery(sub_idx) => env
+                            .scalar_subqueries
+                            .get(*sub_idx)
+                            .ok_or_else(|| bad("missing scalar subquery result"))?
+                            .clone(),
+                    };
+                    row.push(cell);
+                }
+                return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx);
+            }
         };
         match &value {
             Cell::Null => {}
@@ -863,10 +924,23 @@ impl BoundExpr {
                     && s.len() <= 128
                     && !s.contains(['e', 'E']) => {}
             Cell::Date(s) if *self.kind() == Kind::Date && s.len() <= 32 => {}
-            Cell::Int(_) if self.kind().is_integer() && *self.kind() != Kind::Uint64 => {}
+            Cell::DateTime(_) if matches!(self.kind(), Kind::DateTime(_)) => {}
+            Cell::Timestamp(_) if matches!(self.kind(), Kind::Timestamp(_)) => {}
+            Cell::Time(_) if matches!(self.kind(), Kind::Time(_)) => {}
+            Cell::Int(_)
+                if *self.kind() == Kind::Bool
+                    || (self.kind().is_integer() && *self.kind() != Kind::Uint64) => {}
             Cell::UInt(_) if *self.kind() == Kind::Uint64 => {}
             Cell::Float(_) if matches!(self.kind(), Kind::Float | Kind::Float32) => {}
             Cell::Text(_) if self.kind().is_text() => {}
+            Cell::Json(_) if *self.kind() == Kind::Json => {}
+            Cell::Binary(_)
+                if matches!(
+                    self.kind(),
+                    Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob
+                ) => {}
+            Cell::Vector(_) if matches!(self.kind(), Kind::Vector(_)) => {}
+            Cell::Vector64(_) if matches!(self.kind(), Kind::Vector64(_)) => {}
             _ => return Err(Error::unsupported("expression value outside fixed domain")),
         }
         Ok(value)
@@ -1053,6 +1127,7 @@ pub(super) enum BoundPredicate {
     Not(Box<Self>),
     And(Box<Self>, Box<Self>),
     Or(Box<Self>, Box<Self>),
+    Expr(Box<BoundExpr>),
 }
 /// FLOAT/FLOAT32 compared with a numeric literal uses that float type's
 /// rounding. `0.1` and `0.10000000001` both match a FLOAT32 0.1. A FLOAT
@@ -1117,6 +1192,7 @@ impl BoundPredicate {
             Self::And(left, right) | Self::Or(left, right) => {
                 Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
             }
+            Self::Expr(expr) => expr.depth(depth + 1),
         }
     }
     #[cfg(test)]
@@ -1345,6 +1421,10 @@ impl BoundPredicate {
                     Some(false)
                 })
             }
+            Self::Expr(expr) => {
+                let cell = expr.row_with_env(chunk, physical, env, cancel, patterns)?;
+                crate::expr::truth(cell)
+            }
         }
     }
     /// Returns indices in the logical domain expected by DataChunk::select.
@@ -1362,6 +1442,7 @@ impl BoundPredicate {
                 division_by_zero_is_error: scratch.division_by_zero_is_error,
                 scalar_subqueries: &[],
                 in_subqueries: &[],
+                context: None,
             },
             cancel,
         )

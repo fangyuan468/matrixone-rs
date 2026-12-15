@@ -1081,87 +1081,79 @@ impl View<'_> {
         run: impl FnOnce(column_engine_read::ScanSource<'_>) -> Result<()>,
     ) -> Result<()> {
         check_cancel(cancel)?;
-        if let Some(temporary) = self.layers().temporary
-            && temporary.scan_table_record_with_io(
-                CATALOG,
-                &tenant_key(self.tenant(), name),
-                io,
-                |_| Ok(()),
-            )?
-        {
-            self.scan_database_exists(name.split('.').next().unwrap(), io)?;
-            return Err(Error::unsupported(
-                "vectorized morsel scan does not support temporary tables",
-            ));
-        }
-        let Self::Read(tx, _, _) = self else {
-            return Err(Error::unsupported(
-                "vectorized morsel scan requires a committed read-only snapshot",
-            ));
-        };
-        if tx.sql_writes().is_some() {
-            return Err(Error::unsupported(
-                "vectorized morsel scan does not support uncommitted staged writes",
-            ));
-        }
-        let _access = self.column_access();
-        self.check_system_table_visibility_with_io(name, io)?;
-        if self.virtual_system_table_with_io(name, io)?.is_some() {
-            return Err(Error::unsupported(
-                "vectorized morsel scan requires a column table",
-            ));
-        }
-        if let Some((database, _)) = name.split_once('.') {
-            self.scan_database_exists(database, io)?;
-        }
-        // Keep the reservations through resolution and schema binding, including errors.
+        let temp_view = self.temporary(name)?;
         let reservations = std::cell::RefCell::new(Vec::new());
-        // Match read_relation: validate both tables before reading or
-        // charging any subscription records.
-        tx.open_table_with_io(crate::publication_storage::SUBSCRIPTIONS, io)
-            .map_err(crate::rocks::scan_read_error)?;
-        tx.open_table_with_io(crate::publication_storage::PUBLICATIONS, io)
-            .map_err(crate::rocks::scan_read_error)?;
-        let read = |definition, key: String| -> Result<Option<Vec<u8>>> {
-            let mut result = None;
-            tx.scan_table_record_with_io(definition, &key, io, |bytes| {
-                crate::publication_storage::check_record_size(bytes)?;
-                let bound = bytes
-                    .len()
-                    .checked_mul(128)
-                    .and_then(|v| v.checked_add(4096))
-                    .ok_or_else(|| Error::resource("publication metadata budget overflow"))?;
-                let ticket = budget.reserve(bound)?;
-                result = Some(bytes.to_vec());
-                reservations.borrow_mut().push(ticket);
-                Ok(())
-            })?;
-            Ok(result)
+        let (tx, tenant, key) = if let Some(View::Read(temp_tx, temp_tenant, _)) = &temp_view {
+            (*temp_tx, *temp_tenant, tenant_key(*temp_tenant, name))
+        } else {
+            let Self::Read(tx, _, _) = self else {
+                return Err(Error::unsupported(
+                    "vectorized morsel scan requires a committed read-only snapshot",
+                ));
+            };
+            if tx.sql_writes().is_some() {
+                return Err(Error::unsupported(
+                    "vectorized morsel scan does not support uncommitted staged writes",
+                ));
+            }
+            self.check_system_table_visibility_with_io(name, io)?;
+            if self.virtual_system_table_with_io(name, io)?.is_some() {
+                return Err(Error::unsupported(
+                    "vectorized morsel scan requires a column table",
+                ));
+            }
+            if let Some((database, _)) = name.split_once('.') {
+                self.scan_database_exists(database, io)?;
+            }
+            // Match read_relation: validate both tables before reading or
+            // charging any subscription records.
+            tx.open_table_with_io(crate::publication_storage::SUBSCRIPTIONS, io)
+                .map_err(crate::rocks::scan_read_error)?;
+            tx.open_table_with_io(crate::publication_storage::PUBLICATIONS, io)
+                .map_err(crate::rocks::scan_read_error)?;
+            let read = |definition, key: String| -> Result<Option<Vec<u8>>> {
+                let mut result = None;
+                tx.scan_table_record_with_io(definition, &key, io, |bytes| {
+                    crate::publication_storage::check_record_size(bytes)?;
+                    let bound = bytes
+                        .len()
+                        .checked_mul(128)
+                        .and_then(|v| v.checked_add(4096))
+                        .ok_or_else(|| Error::resource("publication metadata budget overflow"))?;
+                    let ticket = budget.reserve(bound)?;
+                    result = Some(bytes.to_vec());
+                    reservations.borrow_mut().push(ticket);
+                    Ok(())
+                })?;
+                Ok(result)
+            };
+            let resolved = crate::publication_storage::resolve_relation_with(
+                self.tenant(),
+                name,
+                |tenant, database| {
+                    read(
+                        crate::publication_storage::SUBSCRIPTIONS,
+                        crate::publication_storage::subscription_key(tenant, database),
+                    )?
+                    .map(|bytes| crate::publication_storage::valid_record(&bytes))
+                    .transpose()
+                },
+                |tenant, publication| {
+                    read(
+                        crate::publication_storage::PUBLICATIONS,
+                        crate::publication_storage::publication_key(tenant, publication),
+                    )?
+                    .map(|bytes| crate::publication_storage::valid_record(&bytes))
+                    .transpose()
+                },
+            )?;
+            let (tenant, key) = resolved.map_or_else(
+                || (self.tenant(), self.key(name)),
+                |resolved| (resolved.tenant, tenant_key(resolved.tenant, &resolved.name)),
+            );
+            (*tx, tenant, key)
         };
-        let resolved = crate::publication_storage::resolve_relation_with(
-            self.tenant(),
-            name,
-            |tenant, database| {
-                read(
-                    crate::publication_storage::SUBSCRIPTIONS,
-                    crate::publication_storage::subscription_key(tenant, database),
-                )?
-                .map(|bytes| crate::publication_storage::valid_record(&bytes))
-                .transpose()
-            },
-            |tenant, publication| {
-                read(
-                    crate::publication_storage::PUBLICATIONS,
-                    crate::publication_storage::publication_key(tenant, publication),
-                )?
-                .map(|bytes| crate::publication_storage::valid_record(&bytes))
-                .transpose()
-            },
-        )?;
-        let (tenant, key) = resolved.map_or_else(
-            || (self.tenant(), self.key(name)),
-            |resolved| (resolved.tenant, tenant_key(resolved.tenant, &resolved.name)),
-        );
+        let _access = self.column_access();
         // Fields drop in declaration order, so the charge outlives the schema.
         struct ChargedSchema {
             schema: Schema,
@@ -1258,6 +1250,36 @@ impl View<'_> {
     }
 
     #[allow(clippy::too_many_arguments)] // Carries the existing scan options and visitor across the storage boundary.
+    pub(crate) fn scan_column_rows(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        projection: Option<&[bool]>,
+        column_prune: &[(usize, column_engine_read::PruneOp)],
+        emit: &mut dyn FnMut(Row) -> Result<bool>,
+    ) -> Result<()> {
+        let Some((tenant, schema)) = self.column_table(name)? else {
+            return Err(Error::unsupported(
+                "column row scan requires a column table",
+            ));
+        };
+        self.column_scan_pruned(
+            name,
+            tenant,
+            &schema,
+            cancel,
+            None,
+            projection,
+            None,
+            column_prune,
+            None,
+            None,
+            false,
+            &mut |(_, row)| emit(row),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn column_scan(
         &self,
         name: &str,

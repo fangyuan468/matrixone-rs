@@ -1479,9 +1479,7 @@ fn w4_p1b1_snapshot_isolation_and_unsupported_views() {
             .with_scan("default.s", &ScanSpec::default(), &budget, &cancel, |_| Ok(
                 ()
             ))
-            .unwrap_err()
-            .message
-            .contains("temporary")
+            .is_ok()
     );
     assert_eq!(budget.used(), 0);
     drop((temporary_snapshot, temporary_session, temporary_engine));

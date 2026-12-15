@@ -115,6 +115,102 @@ pub(crate) fn secondary_lookup(
     None
 }
 
+pub(crate) fn has_json_expression(ast: &impl Visit) -> bool {
+    struct Find;
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(
+                expr,
+                Expr::BinaryOp {
+                    op: BinaryOperator::Arrow | BinaryOperator::LongArrow,
+                    ..
+                }
+            ) || matches!(expr, Expr::Function(function) if crate::json::is_function(&function.name.to_string().to_ascii_lowercase()))
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    ast.visit(&mut Find).is_break()
+}
+
+pub(crate) fn projection_column(
+    field: &Field,
+    expression: Option<&Expr>,
+    apply_json_widths: bool,
+) -> Column {
+    let mut column = field.result_column(field.name.clone());
+    if let Some(e) = expression {
+        let heading = crate::bind::unparenthesized(e);
+        if let Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) =
+            heading
+        {
+            let width = value.chars().count();
+            if width > 0 {
+                column.length = Some(width);
+            }
+        }
+        let boolean_var = crate::variables::boolean_label(e).is_some()
+            || crate::variables::protected_databases_label(e).is_some();
+        let policy_var = crate::variables::password_policy_label(e).is_some()
+            || crate::variables::session_integer_label(heading).is_some();
+        if boolean_var {
+            column.kind = "system_bool".into();
+        } else if policy_var {
+            column.kind = "system_variable".into();
+        } else if matches!(e, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("normalize_l2"))
+        {
+            column.kind = "vector_normalized".into();
+            column.dimension = match field.kind {
+                Kind::Vector(dimension) | Kind::Vector64(dimension) => Some(dimension),
+                _ => None,
+            };
+        } else if vector_metric(e) {
+            column.kind = "vector_metric".into();
+        } else if matches!(e, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("database"))
+        {
+            column.kind = "varchar".into();
+        }
+    }
+    if !apply_json_widths {
+        return column;
+    }
+    let direct = expression.is_none_or(|expression| {
+        matches!(
+            crate::bind::unparenthesized(expression),
+            Expr::Identifier(_)
+        )
+    });
+    let default_json_width = field.kind == Kind::Json
+        && expression.is_some_and(|expr| {
+            matches!(crate::bind::unparenthesized(expr), Expr::Function(f) if {
+                let name = f.name.to_string().to_ascii_lowercase();
+                crate::json::is_constructor(&name)
+                    || crate::json::Modifier::for_function(&name).is_some()
+            })
+        });
+    match (&field.kind, direct) {
+        (Kind::Json, false) if !default_json_width => column.length = Some(u32::MAX as usize),
+        (Kind::Varchar(length), _) => {
+            column.length = Some(if direct || *length != 65535 {
+                *length
+            } else {
+                u32::MAX as usize
+            });
+        }
+        (Kind::Int32, _) => column.length = Some(11),
+        (Kind::Int, false) => column.length = Some(21),
+        // The shared gateway adds sign and decimal-point positions. Keep
+        // this JSON-specific display width at 33 under that MO rule.
+        (Kind::Decimal(38, 0), false) => column.length = Some(31),
+        _ => {}
+    }
+    column
+}
+
 // Only the classified single-table COUNT executes during ANALYZE.
 pub(crate) fn explain_scalar(
     query: &Query,
