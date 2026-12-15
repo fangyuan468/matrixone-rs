@@ -104,7 +104,7 @@ fn supported_window(function: &Function) -> bool {
         )
 }
 
-fn contains_in_current_query(expr: &Expr) -> bool {
+pub(crate) fn contains_in_current_query(expr: &Expr) -> bool {
     struct Find(usize);
     impl Visitor for Find {
         type Break = ();

@@ -1,7 +1,7 @@
 use crate::{decimal::FixedDecimal, types::*};
 
 #[derive(Clone, Copy)]
-pub(super) enum Statistic {
+pub(crate) enum Statistic {
     Variance,
     SampleVariance,
     StdDev,
@@ -9,7 +9,7 @@ pub(super) enum Statistic {
 }
 
 impl Statistic {
-    pub(super) fn named(name: &str) -> Option<Self> {
+    pub(crate) fn named(name: &str) -> Option<Self> {
         Some(match name {
             "var_pop" | "variance" => Self::Variance,
             "var_samp" => Self::SampleVariance,
@@ -25,14 +25,14 @@ impl Statistic {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Moments {
+pub(crate) struct Moments {
     count: u64,
     sum: f64,
     squares: f64,
 }
 
 impl Moments {
-    pub(super) fn add(&mut self, value: Cell) -> Result<()> {
+    pub(crate) fn add(&mut self, value: Cell) -> Result<()> {
         let value = match value {
             Cell::Int(v) => v as f64,
             Cell::UInt(v) => v as f64,
@@ -49,7 +49,7 @@ impl Moments {
         Ok(())
     }
 
-    pub(super) fn finish(self, statistic: Statistic, input: &Kind) -> Result<Cell> {
+    pub(crate) fn finish(self, statistic: Statistic, input: &Kind) -> Result<Cell> {
         if self.count == 0 || (self.count == 1 && statistic.sample()) {
             return Ok(Cell::Null);
         }

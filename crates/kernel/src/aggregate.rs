@@ -1,10 +1,10 @@
 //! Bounded grouping on the caller's rows; scalar projection/order stays in query.
 #[cfg(test)]
 mod batch_tests;
-mod bitwise;
+pub(crate) mod bitwise;
 pub(crate) mod external;
-mod median;
-mod statistics;
+pub(crate) mod median;
+pub(crate) mod statistics;
 
 use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
@@ -205,7 +205,7 @@ fn null_literal(expr: &Expr) -> bool {
 }
 
 // The current scalar binder represents these boolean expressions as integers.
-fn boolean_expression(expr: &Expr) -> bool {
+pub(crate) fn boolean_expression(expr: &Expr) -> bool {
     match expr {
         Expr::Nested(inner) => boolean_expression(inner),
         Expr::Value(Value::Boolean(_))
@@ -233,7 +233,7 @@ fn boolean_expression(expr: &Expr) -> bool {
     }
 }
 
-fn decimal_literal(expr: &Expr) -> Result<Option<(Kind, Cell)>> {
+pub(crate) fn decimal_literal(expr: &Expr) -> Result<Option<(Kind, Cell)>> {
     let Some(value) = crate::decimal::literal(expr) else {
         return Ok(None);
     };
@@ -825,7 +825,7 @@ pub(crate) fn payload(value: &Cell) -> usize {
         _ => 0,
     }
 }
-fn charge(bytes: &mut usize, amount: usize) -> Result<()> {
+pub(crate) fn charge(bytes: &mut usize, amount: usize) -> Result<()> {
     *bytes = bytes.saturating_add(amount);
     if *bytes > MAX_RESULT {
         return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));

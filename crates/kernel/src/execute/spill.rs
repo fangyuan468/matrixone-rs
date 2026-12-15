@@ -553,7 +553,7 @@ impl<'a> Cursor<'a> {
                     self.offset -= 1;
                     let cell = self.decode_cell()?;
                     let _ = other;
-                    batch.push_projected_value(col, &cell)?;
+                    batch.push_projected_exec_value(col, &cell)?;
                     continue;
                 }
             };

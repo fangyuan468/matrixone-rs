@@ -983,6 +983,28 @@ impl DataBatch {
             .map_err(storage)
     }
 
+    pub(crate) fn push_projected_exec_value(&mut self, column: usize, value: &Cell) -> Result<()> {
+        if let (Some(Vector::Text(_)), Cell::Binary(_)) = (self.columns.get(column), value) {
+            let old = std::mem::replace(&mut self.columns[column], Vector::Ignored);
+            let Vector::Text(text_col) = old else {
+                unreachable!()
+            };
+            let mut raw = VectorData::<RawCell>::new(text_col.views.len() + 1);
+            for i in 0..text_col.views.len() {
+                let cell = text_col
+                    .get(i)?
+                    .map(|s| RawCell(Some(Cell::Text(s.to_owned()))));
+                raw.push(cell);
+            }
+            self.columns[column] = Vector::Binary(raw);
+        }
+        if let (Some(Vector::Binary(raw)), Cell::Text(s)) = (self.columns.get_mut(column), value) {
+            raw.push(Some(RawCell(Some(Cell::Text(s.clone())))));
+            return Ok(());
+        }
+        self.push_projected_value(column, value)
+    }
+
     pub(crate) fn push_projected_text(&mut self, column: usize, value: Option<&str>) -> Result<()> {
         match self.columns.get_mut(column) {
             Some(Vector::Text(text)) => {

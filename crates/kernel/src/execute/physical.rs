@@ -541,6 +541,7 @@ pub(super) enum PhysicalOp {
     Spool(Arc<SpoolNode>),
     HashJoin(Box<HashJoinOp>),
     HashAggregate(HashAggregateOp),
+    Window(Box<WindowOp>),
     Sort(SortOp),
 }
 
@@ -560,6 +561,7 @@ impl PhysicalOp {
             Self::Spool(node) => node.execute(exec, sink),
             Self::HashJoin(op) => op.execute(exec, sink),
             Self::HashAggregate(op) => op.execute(exec, sink),
+            Self::Window(op) => op.execute(exec, sink),
             Self::Sort(op) => op.execute(exec, sink),
         }
     }
@@ -760,7 +762,7 @@ impl ScanOp {
             for (col, cell) in row.iter().enumerate() {
                 if needed_mask[col] {
                     payload_bytes = payload_bytes.saturating_add(cell_payload_bytes(cell));
-                    batch.push_projected_value(col, cell)?;
+                    batch.push_projected_exec_value(col, cell)?;
                 }
             }
             batch.finish_projected_row();
@@ -2734,34 +2736,142 @@ pub(super) enum AggregateSpec {
     CountAll,
     Count(BoundExpr),
     CountDistinct(BoundExpr),
-    Sum { expr: BoundExpr, kind: Kind },
-    Avg { expr: BoundExpr, kind: Kind },
+    Sum {
+        expr: BoundExpr,
+        kind: Kind,
+        distinct: bool,
+    },
+    Avg {
+        expr: BoundExpr,
+        kind: Kind,
+        distinct: bool,
+    },
     Min(BoundExpr),
     Max(BoundExpr),
+    Median {
+        expr: BoundExpr,
+        kind: Kind,
+        distinct: bool,
+    },
+    Bitwise {
+        expr: BoundExpr,
+        op: crate::aggregate::bitwise::Bitwise,
+    },
+    Statistic {
+        expr: BoundExpr,
+        kind: Kind,
+        stat: crate::aggregate::statistics::Statistic,
+        distinct: bool,
+    },
+    AnyValue(BoundExpr),
+    GroupConcat {
+        exprs: Vec<BoundExpr>,
+        separator: String,
+        distinct: bool,
+    },
+}
+
+impl AggregateSpec {
+    fn input_count(&self) -> usize {
+        match self {
+            Self::CountAll => 0,
+            Self::GroupConcat { exprs, .. } => exprs.len(),
+            _ => 1,
+        }
+    }
 }
 
 enum AggState {
     Count(i64),
     CountDistinct(HashSet<KeyAtom>, usize),
-    DecimalSum(Box<DecimalSum>),
+    DecimalSum {
+        sum: Box<DecimalSum>,
+        distinct: Option<(HashSet<KeyAtom>, usize)>,
+    },
     NumericSum {
         kind: Kind,
         value: Cell,
+        distinct: Option<(HashSet<KeyAtom>, usize)>,
     },
     DecimalAvg {
         kind: Kind,
         sum: Box<DecimalSum>,
         count: i64,
+        distinct: Option<(HashSet<KeyAtom>, usize)>,
     },
     NumericAvg {
         kind: Kind,
         value: Cell,
         count: i64,
+        distinct: Option<(HashSet<KeyAtom>, usize)>,
     },
     Extremum {
         is_max: bool,
         value: Cell,
     },
+    Median {
+        state: crate::aggregate::median::Median,
+        bytes: usize,
+        distinct: Option<HashSet<KeyAtom>>,
+    },
+    Bitwise {
+        op: crate::aggregate::bitwise::Bitwise,
+        value: Cell,
+        bytes: usize,
+    },
+    Statistic {
+        stat: crate::aggregate::statistics::Statistic,
+        kind: Kind,
+        moments: crate::aggregate::statistics::Moments,
+        bytes: usize,
+        distinct: Option<HashSet<KeyAtom>>,
+    },
+    AnyValue {
+        value: Cell,
+        bytes: usize,
+    },
+    GroupConcat {
+        separator: String,
+        result: Option<Vec<u8>>,
+        bytes: usize,
+        distinct: Option<HashSet<Vec<KeyAtom>>>,
+    },
+}
+
+fn check_distinct_atom(
+    distinct: &mut Option<(HashSet<KeyAtom>, usize)>,
+    val: &Cell,
+) -> Result<bool> {
+    let Some((set, bytes)) = distinct.as_mut() else {
+        return Ok(true);
+    };
+    let atom = canonical_atom(val)?;
+    if set.contains(&atom) {
+        return Ok(false);
+    }
+    *bytes = bytes.saturating_add(128 + crate::aggregate::payload(val));
+    if *bytes > crate::types::MAX_RESULT {
+        return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));
+    }
+    set.insert(atom);
+    Ok(true)
+}
+
+fn check_distinct_charged(
+    distinct: &mut Option<HashSet<KeyAtom>>,
+    bytes: &mut usize,
+    val: &Cell,
+) -> Result<bool> {
+    let Some(set) = distinct.as_mut() else {
+        return Ok(true);
+    };
+    let atom = canonical_atom(val)?;
+    if set.contains(&atom) {
+        return Ok(false);
+    }
+    crate::aggregate::charge(bytes, 128 + crate::aggregate::payload(val))?;
+    set.insert(atom);
+    Ok(true)
 }
 
 impl AggState {
@@ -2769,27 +2879,37 @@ impl AggState {
         Ok(match spec {
             AggregateSpec::CountAll | AggregateSpec::Count(_) => Self::Count(0),
             AggregateSpec::CountDistinct(_) => Self::CountDistinct(HashSet::new(), 0),
-            AggregateSpec::Sum { kind, .. } => match kind {
-                Kind::Decimal(..) => {
-                    Self::DecimalSum(Box::new(DecimalSum::new(kind.clone(), budget)?))
+            AggregateSpec::Sum { kind, distinct, .. } => {
+                let d = distinct.then(|| (HashSet::new(), 0));
+                match kind {
+                    Kind::Decimal(..) => Self::DecimalSum {
+                        sum: Box::new(DecimalSum::new(kind.clone(), budget)?),
+                        distinct: d,
+                    },
+                    _ => Self::NumericSum {
+                        kind: kind.clone(),
+                        value: Cell::Null,
+                        distinct: d,
+                    },
                 }
-                _ => Self::NumericSum {
-                    kind: kind.clone(),
-                    value: Cell::Null,
-                },
-            },
-            AggregateSpec::Avg { kind, .. } => match kind {
-                Kind::Decimal(..) => Self::DecimalAvg {
-                    kind: kind.clone(),
-                    sum: Box::new(DecimalSum::new(kind.clone(), budget)?),
-                    count: 0,
-                },
-                _ => Self::NumericAvg {
-                    kind: kind.clone(),
-                    value: Cell::Null,
-                    count: 0,
-                },
-            },
+            }
+            AggregateSpec::Avg { kind, distinct, .. } => {
+                let d = distinct.then(|| (HashSet::new(), 0));
+                match kind {
+                    Kind::Decimal(..) => Self::DecimalAvg {
+                        kind: kind.clone(),
+                        sum: Box::new(DecimalSum::new(kind.clone(), budget)?),
+                        count: 0,
+                        distinct: d,
+                    },
+                    _ => Self::NumericAvg {
+                        kind: kind.clone(),
+                        value: Cell::Null,
+                        count: 0,
+                        distinct: d,
+                    },
+                }
+            }
             AggregateSpec::Min(_) => Self::Extremum {
                 is_max: false,
                 value: Cell::Null,
@@ -2798,62 +2918,139 @@ impl AggState {
                 is_max: true,
                 value: Cell::Null,
             },
+            AggregateSpec::Median { kind, distinct, .. } => Self::Median {
+                state: crate::aggregate::median::Median::new(Some(kind)),
+                bytes: 0,
+                distinct: distinct.then(HashSet::new),
+            },
+            AggregateSpec::Bitwise { op, .. } => Self::Bitwise {
+                op: *op,
+                value: Cell::Null,
+                bytes: 0,
+            },
+            AggregateSpec::Statistic {
+                kind,
+                stat,
+                distinct,
+                ..
+            } => Self::Statistic {
+                stat: *stat,
+                kind: kind.clone(),
+                moments: crate::aggregate::statistics::Moments::default(),
+                bytes: 0,
+                distinct: distinct.then(HashSet::new),
+            },
+            AggregateSpec::AnyValue(_) => Self::AnyValue {
+                value: Cell::Null,
+                bytes: 0,
+            },
+            AggregateSpec::GroupConcat {
+                separator,
+                distinct,
+                ..
+            } => Self::GroupConcat {
+                separator: separator.clone(),
+                result: None,
+                bytes: 0,
+                distinct: distinct.then(HashSet::new),
+            },
         })
     }
 
-    fn input_fast(
+    fn push_inputs_fast(
         spec: &AggregateSpec,
         chunk: &DataChunk,
         physical: usize,
         env: &EvalEnv<'_>,
         cancel: &AtomicBool,
         patterns: &crate::like::Patterns,
-    ) -> Result<FastRowValue> {
+        out: &mut Vec<FastRowValue>,
+    ) -> Result<()> {
         match spec {
-            AggregateSpec::CountAll => Ok(FastRowValue::Null),
+            AggregateSpec::CountAll => Ok(()),
+            AggregateSpec::GroupConcat { exprs, .. } => {
+                for expr in exprs {
+                    out.push(expr.fast_row_with_env(chunk, physical, env, cancel, patterns)?);
+                }
+                Ok(())
+            }
             AggregateSpec::Count(expr)
             | AggregateSpec::CountDistinct(expr)
             | AggregateSpec::Sum { expr, .. }
             | AggregateSpec::Avg { expr, .. }
             | AggregateSpec::Min(expr)
-            | AggregateSpec::Max(expr) => {
-                expr.fast_row_with_env(chunk, physical, env, cancel, patterns)
+            | AggregateSpec::Max(expr)
+            | AggregateSpec::Median { expr, .. }
+            | AggregateSpec::Bitwise { expr, .. }
+            | AggregateSpec::Statistic { expr, .. }
+            | AggregateSpec::AnyValue(expr) => {
+                out.push(expr.fast_row_with_env(chunk, physical, env, cancel, patterns)?);
+                Ok(())
             }
         }
     }
 
-    fn update_fast(&mut self, spec: &AggregateSpec, val: FastRowValue) -> Result<()> {
-        match self {
-            Self::DecimalSum(sum) if matches!(spec, AggregateSpec::Sum { .. }) => {
-                sum.push_value(val.as_batch_value())
-            }
-            Self::DecimalAvg { sum, count, .. } if matches!(spec, AggregateSpec::Avg { .. }) => {
-                if !matches!(val, FastRowValue::Null) {
-                    sum.push_value(val.as_batch_value())?;
+    fn update_fast_slice(
+        &mut self,
+        spec: &AggregateSpec,
+        vals: &[FastRowValue],
+        time_zone: &crate::time_zone::TimeZone,
+    ) -> Result<()> {
+        match (self, spec) {
+            (
+                Self::DecimalSum {
+                    sum,
+                    distinct: None,
+                },
+                AggregateSpec::Sum { .. },
+            ) => sum.push_value(vals[0].as_batch_value()),
+            (
+                Self::DecimalAvg {
+                    sum,
+                    count,
+                    distinct: None,
+                    ..
+                },
+                AggregateSpec::Avg { .. },
+            ) => {
+                if !matches!(vals[0], FastRowValue::Null) {
+                    sum.push_value(vals[0].as_batch_value())?;
                     *count = count.checked_add(1).ok_or_else(|| bad("AVG overflow"))?;
                 }
                 Ok(())
             }
-            _ => self.update_value(spec, val.into_cell()),
+            (other, _) => {
+                let cells: Vec<Cell> = vals
+                    .iter()
+                    .map(|v| v.as_batch_value().into_cell())
+                    .collect();
+                other.update_cell_slice(spec, &cells, time_zone)
+            }
         }
     }
 
-    fn update_value(&mut self, spec: &AggregateSpec, val: Cell) -> Result<()> {
+    fn update_cell_slice(
+        &mut self,
+        spec: &AggregateSpec,
+        vals: &[Cell],
+        time_zone: &crate::time_zone::TimeZone,
+    ) -> Result<()> {
         match (self, spec) {
             (Self::Count(count), AggregateSpec::CountAll) => {
                 *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
             }
             (Self::Count(count), AggregateSpec::Count(_)) => {
-                if val != Cell::Null {
+                if vals[0] != Cell::Null {
                     *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
                 }
             }
             (Self::CountDistinct(set, bytes), AggregateSpec::CountDistinct(_)) => {
-                if val != Cell::Null {
-                    let atom = canonical_atom(&val)?;
+                let val = &vals[0];
+                if *val != Cell::Null {
+                    let atom = canonical_atom(val)?;
                     if !set.contains(&atom) {
                         // Same 4 MiB distinct-key charge as the scalar aggregate.
-                        *bytes = bytes.saturating_add(128 + crate::aggregate::payload(&val));
+                        *bytes = bytes.saturating_add(128 + crate::aggregate::payload(val));
                         if *bytes > crate::types::MAX_RESULT {
                             return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));
                         }
@@ -2861,32 +3058,62 @@ impl AggState {
                     }
                 }
             }
-            (Self::DecimalSum(sum), AggregateSpec::Sum { .. }) => {
-                sum.push_value(BatchValue::from_cell(&val))?;
-            }
-            (Self::NumericSum { kind, value }, AggregateSpec::Sum { .. }) => {
-                if val != Cell::Null {
-                    *value = crate::aggregate::numeric_add(kind, value, &val)?;
+            (Self::DecimalSum { sum, distinct }, AggregateSpec::Sum { .. }) => {
+                let val = &vals[0];
+                if *val != Cell::Null && check_distinct_atom(distinct, val)? {
+                    sum.push_value(BatchValue::from_cell(val))?;
                 }
             }
-            (Self::DecimalAvg { sum, count, .. }, AggregateSpec::Avg { .. }) => {
-                if val != Cell::Null {
-                    sum.push_value(BatchValue::from_cell(&val))?;
+            (
+                Self::NumericSum {
+                    kind,
+                    value,
+                    distinct,
+                },
+                AggregateSpec::Sum { .. },
+            ) => {
+                let val = &vals[0];
+                if *val != Cell::Null && check_distinct_atom(distinct, val)? {
+                    *value = crate::aggregate::numeric_add(kind, value, val)?;
+                }
+            }
+            (
+                Self::DecimalAvg {
+                    sum,
+                    count,
+                    distinct,
+                    ..
+                },
+                AggregateSpec::Avg { .. },
+            ) => {
+                let val = &vals[0];
+                if *val != Cell::Null && check_distinct_atom(distinct, val)? {
+                    sum.push_value(BatchValue::from_cell(val))?;
                     *count = count.checked_add(1).ok_or_else(|| bad("AVG overflow"))?;
                 }
             }
-            (Self::NumericAvg { kind, value, count }, AggregateSpec::Avg { .. }) => {
-                if val != Cell::Null {
-                    *value = crate::aggregate::numeric_add(kind, value, &val)?;
+            (
+                Self::NumericAvg {
+                    kind,
+                    value,
+                    count,
+                    distinct,
+                },
+                AggregateSpec::Avg { .. },
+            ) => {
+                let val = &vals[0];
+                if *val != Cell::Null && check_distinct_atom(distinct, val)? {
+                    *value = crate::aggregate::numeric_add(kind, value, val)?;
                     *count = count.checked_add(1).ok_or_else(|| bad("AVG overflow"))?;
                 }
             }
             (Self::Extremum { is_max, value }, AggregateSpec::Min(_) | AggregateSpec::Max(_)) => {
-                if val != Cell::Null {
+                let val = &vals[0];
+                if *val != Cell::Null {
                     let replace = match &*value {
                         Cell::Null => true,
                         current => {
-                            let order = crate::expr::compare(&val, current)?;
+                            let order = crate::expr::compare(val, current)?;
                             if *is_max {
                                 order.is_gt()
                             } else {
@@ -2895,9 +3122,101 @@ impl AggState {
                         }
                     };
                     if replace {
-                        *value = val;
+                        *value = val.clone();
                     }
                 }
+            }
+            (
+                Self::Median {
+                    state,
+                    bytes,
+                    distinct,
+                },
+                AggregateSpec::Median { .. },
+            ) => {
+                let val = &vals[0];
+                if *val != Cell::Null && check_distinct_charged(distinct, bytes, val)? {
+                    state.add(val.clone(), bytes)?;
+                }
+            }
+            (Self::Bitwise { op, value, bytes }, AggregateSpec::Bitwise { .. }) => {
+                let val = &vals[0];
+                if *val != Cell::Null {
+                    op.add(value, val.clone(), bytes)?;
+                }
+            }
+            (
+                Self::Statistic {
+                    stat: _,
+                    kind: _,
+                    moments,
+                    bytes,
+                    distinct,
+                },
+                AggregateSpec::Statistic { .. },
+            ) => {
+                let val = &vals[0];
+                if *val != Cell::Null && check_distinct_charged(distinct, bytes, val)? {
+                    moments.add(val.clone())?;
+                }
+            }
+            (Self::AnyValue { value, bytes }, AggregateSpec::AnyValue(_)) => {
+                let val = &vals[0];
+                if *val != Cell::Null && *value == Cell::Null {
+                    crate::aggregate::charge(bytes, 128 + crate::aggregate::payload(val))?;
+                    *value = val.clone();
+                }
+            }
+            (
+                Self::GroupConcat {
+                    separator,
+                    result,
+                    bytes,
+                    distinct,
+                },
+                AggregateSpec::GroupConcat { exprs, .. },
+            ) => {
+                if vals.contains(&Cell::Null) {
+                    return Ok(());
+                }
+                if let Some(set) = distinct.as_mut() {
+                    let keys: Vec<KeyAtom> = vals
+                        .iter()
+                        .map(canonical_atom)
+                        .collect::<Result<Vec<_>>>()?;
+                    if set.contains(&keys) {
+                        return Ok(());
+                    }
+                    crate::aggregate::charge(
+                        bytes,
+                        128 + vals
+                            .iter()
+                            .map(|v| 64 + crate::aggregate::payload(v))
+                            .sum::<usize>(),
+                    )?;
+                    set.insert(keys);
+                }
+                let mut unit = Vec::new();
+                for (value, expr) in vals.iter().zip(exprs) {
+                    let text = crate::string_functions::expansion_bytes(
+                        value.clone(),
+                        expr.kind(),
+                        time_zone,
+                    )?
+                    .unwrap();
+                    crate::string_functions::append_bytes(&mut unit, &text)?;
+                }
+                if unit.len() > u16::MAX as usize {
+                    return Err(bad("GROUP_CONCAT row exceeds 65535 bytes"));
+                }
+                let additional = unit.len() + if result.is_none() { 0 } else { separator.len() };
+                crate::aggregate::charge(bytes, additional)?;
+                let had_row = result.is_some();
+                let buf = result.get_or_insert_with(Vec::new);
+                if had_row {
+                    crate::string_functions::append_bytes(buf, separator.as_bytes())?;
+                }
+                crate::string_functions::append_bytes(buf, &unit)?;
             }
             _ => unreachable!(),
         }
@@ -2910,14 +3229,28 @@ impl AggState {
             Self::CountDistinct(set, _) => {
                 Cell::Int(i64::try_from(set.len()).map_err(|_| bad("COUNT overflow"))?)
             }
-            Self::DecimalSum(sum) => sum.finish()?.value().clone(),
-            Self::NumericSum { value, .. } | Self::Extremum { value, .. } => value,
-            Self::DecimalAvg { kind, sum, count } => {
-                crate::aggregate::finish_avg_cell(&kind, sum.finish()?.value(), count)?
-            }
-            Self::NumericAvg { kind, value, count } => {
-                crate::aggregate::finish_avg_cell(&kind, &value, count)?
-            }
+            Self::DecimalSum { sum, .. } => sum.finish()?.value().clone(),
+            Self::NumericSum { value, .. }
+            | Self::Extremum { value, .. }
+            | Self::Bitwise { value, .. }
+            | Self::AnyValue { value, .. } => value,
+            Self::DecimalAvg {
+                kind, sum, count, ..
+            } => crate::aggregate::finish_avg_cell(&kind, sum.finish()?.value(), count)?,
+            Self::NumericAvg {
+                kind, value, count, ..
+            } => crate::aggregate::finish_avg_cell(&kind, &value, count)?,
+            Self::Median { mut state, .. } => state.finish()?,
+            Self::Statistic {
+                stat,
+                kind,
+                moments,
+                ..
+            } => moments.finish(stat, &kind)?,
+            Self::GroupConcat { result, .. } => match result {
+                None => Cell::Null,
+                Some(buf) => crate::string_functions::byte_cell(buf),
+            },
         })
     }
 }
@@ -2938,6 +3271,7 @@ struct GroupEntry {
 struct AggTable<'a> {
     aggregates: &'a [AggregateSpec],
     budget: &'a Budget,
+    time_zone: crate::time_zone::TimeZone,
     hash_state: ahash::RandomState,
     key_len: usize,
     entries: Vec<GroupEntry>,
@@ -2949,13 +3283,20 @@ struct AggTable<'a> {
     entry_ticket: Reservation,
     rows_ticket: Reservation,
     approx_bytes: usize,
+    scratch_fast: Vec<FastRowValue>,
 }
 
 impl<'a> AggTable<'a> {
-    fn new(key_len: usize, aggregates: &'a [AggregateSpec], budget: &'a Budget) -> Result<Self> {
+    fn new(
+        key_len: usize,
+        aggregates: &'a [AggregateSpec],
+        budget: &'a Budget,
+        time_zone: crate::time_zone::TimeZone,
+    ) -> Result<Self> {
         Ok(Self {
             aggregates,
             budget,
+            time_zone,
             hash_state: ahash::RandomState::new(),
             key_len,
             entries: Vec::new(),
@@ -2967,6 +3308,7 @@ impl<'a> AggTable<'a> {
             entry_ticket: budget.reserve(0)?,
             rows_ticket: budget.reserve(0)?,
             approx_bytes: 0,
+            scratch_fast: Vec::new(),
         })
     }
 
@@ -3021,8 +3363,17 @@ impl<'a> AggTable<'a> {
         let agg_len = self.aggregates.len();
         let entry_states = &mut self.states[idx * agg_len..(idx + 1) * agg_len];
         for (state, spec) in entry_states.iter_mut().zip(self.aggregates) {
-            let val = AggState::input_fast(spec, chunk, physical, env, cancel, patterns)?;
-            state.update_fast(spec, val)?;
+            self.scratch_fast.clear();
+            AggState::push_inputs_fast(
+                spec,
+                chunk,
+                physical,
+                env,
+                cancel,
+                patterns,
+                &mut self.scratch_fast,
+            )?;
+            state.update_fast_slice(spec, &self.scratch_fast, &self.time_zone)?;
         }
         Ok(())
     }
@@ -3076,7 +3427,11 @@ impl<'a> AggTable<'a> {
 
         let state_start = self.states.len();
         self.states.reserve(self.aggregates.len());
-        for (spec, val) in self.aggregates.iter().zip(inputs) {
+        let mut offset = 0usize;
+        for spec in self.aggregates {
+            let count = spec.input_count();
+            let slice = &inputs[offset..offset + count];
+            offset += count;
             let mut st = match AggState::new(spec, self.budget) {
                 Ok(st) => st,
                 Err(e) => {
@@ -3084,7 +3439,7 @@ impl<'a> AggTable<'a> {
                     return Err(e);
                 }
             };
-            if let Err(e) = st.update_fast(spec, val) {
+            if let Err(e) = st.update_fast_slice(spec, slice, &self.time_zone) {
                 self.states.truncate(state_start);
                 return Err(e);
             }
@@ -3125,8 +3480,11 @@ impl<'a> AggTable<'a> {
         if let Some(idx) = self.find(hash, atoms)? {
             let agg_len = self.aggregates.len();
             let entry_states = &mut self.states[idx * agg_len..(idx + 1) * agg_len];
-            for ((state, spec), val) in entry_states.iter_mut().zip(self.aggregates).zip(inputs) {
-                state.update_value(spec, val)?;
+            let mut offset = 0usize;
+            for (state, spec) in entry_states.iter_mut().zip(self.aggregates) {
+                let count = spec.input_count();
+                state.update_cell_slice(spec, &inputs[offset..offset + count], &self.time_zone)?;
+                offset += count;
             }
             return Ok(Ok(()));
         }
@@ -3206,7 +3564,16 @@ impl HashAggregateOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut table = AggTable::new(self.group_by.len(), &self.aggregates, exec.budget)?;
+        let time_zone = exec
+            .eval_env
+            .context
+            .map_or_else(crate::time_zone::TimeZone::utc, |c| c.time_zone.clone());
+        let mut table = AggTable::new(
+            self.group_by.len(),
+            &self.aggregates,
+            exec.budget,
+            time_zone,
+        )?;
         let hash_state = table.hash_state.clone();
         let mut partitions: Option<HashPartitions> = None;
         let can_spill = !self.group_by.is_empty();
@@ -3215,12 +3582,13 @@ impl HashAggregateOp {
 
         let patterns = crate::like::Patterns::default();
         let agg_exec = exec.without_limit_stop();
+        let total_agg_inputs: usize = self.aggregates.iter().map(AggregateSpec::input_count).sum();
         let mut fallback_group: Vec<Option<(KeyAtom, Cell)>> =
             (0..self.group_by.len()).map(|_| None).collect();
         let mut cells = Vec::with_capacity(self.group_by.len());
         let mut atoms = Vec::with_capacity(self.group_by.len());
-        let mut spill_cells = Vec::with_capacity(self.aggregates.len());
-        let mut agg_inputs = Vec::with_capacity(self.aggregates.len());
+        let mut spill_cells = Vec::with_capacity(total_agg_inputs);
+        let mut agg_inputs = Vec::with_capacity(total_agg_inputs);
         let empty_group = self.group_by.is_empty();
         #[cfg(test)]
         let mut traced_batches = 0usize;
@@ -3249,19 +3617,20 @@ impl HashAggregateOp {
                     } else {
                         agg_inputs.clear();
                         for spec in &self.aggregates {
-                            agg_inputs.push(AggState::input_fast(
+                            AggState::push_inputs_fast(
                                 spec,
                                 &chunk,
                                 physical,
                                 &exec.eval_env,
                                 exec.cancel,
                                 &patterns,
-                            )?);
+                                &mut agg_inputs,
+                            )?;
                         }
                         let hash = key_hash_refs(&hash_state, &[]);
                         let taken_inputs = std::mem::replace(
                             &mut agg_inputs,
-                            Vec::with_capacity(self.aggregates.len()),
+                            Vec::with_capacity(total_agg_inputs),
                         );
                         let _ = table.insert_new_fast(
                             hash,
@@ -3335,14 +3704,15 @@ impl HashAggregateOp {
                 }
                 agg_inputs.clear();
                 for spec in &self.aggregates {
-                    agg_inputs.push(AggState::input_fast(
+                    AggState::push_inputs_fast(
                         spec,
                         &chunk,
                         physical,
                         &exec.eval_env,
                         exec.cancel,
                         &patterns,
-                    )?);
+                        &mut agg_inputs,
+                    )?;
                 }
                 cells.clear();
                 atoms.clear();
@@ -3365,7 +3735,7 @@ impl HashAggregateOp {
                 }
                 let allow_spill = can_spill && partitions.is_none();
                 let taken_inputs =
-                    std::mem::replace(&mut agg_inputs, Vec::with_capacity(self.aggregates.len()));
+                    std::mem::replace(&mut agg_inputs, Vec::with_capacity(total_agg_inputs));
                 if let Err(unapplied) = table.insert_new_fast(
                     hash,
                     &atoms,
@@ -3425,12 +3795,22 @@ impl HashAggregateOp {
         gather: &mut ChunkGather<'_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let mut table = AggTable::new(self.group_by.len(), &self.aggregates, exec.budget)?;
+        let time_zone = exec
+            .eval_env
+            .context
+            .map_or_else(crate::time_zone::TimeZone::utc, |c| c.time_zone.clone());
+        let mut table = AggTable::new(
+            self.group_by.len(),
+            &self.aggregates,
+            exec.budget,
+            time_zone,
+        )?;
         let hash_state = table.hash_state.clone();
         let mut sub_parts: Option<HashPartitions> = None;
         let mut rec = Vec::new();
         let mut cells = Vec::with_capacity(self.group_by.len());
         let mut atoms = Vec::with_capacity(self.group_by.len());
+        let total_agg_inputs: usize = self.aggregates.iter().map(AggregateSpec::input_count).sum();
         let seed = 0xbf58_476d_1ce4_e5b9u64.wrapping_add(depth as u64);
 
         while read_record(&mut reader, &mut rec)? {
@@ -3443,8 +3823,8 @@ impl HashAggregateOp {
                 atoms.push(canonical_atom(&c)?);
                 cells.push(c);
             }
-            let mut agg_inputs = Vec::with_capacity(self.aggregates.len());
-            for _ in 0..self.aggregates.len() {
+            let mut agg_inputs = Vec::with_capacity(total_agg_inputs);
+            for _ in 0..total_agg_inputs {
                 agg_inputs.push(cur.decode_cell()?);
             }
             let hash = key_hash(&hash_state, &atoms);
@@ -3480,6 +3860,49 @@ impl HashAggregateOp {
             }
         }
         Ok(())
+    }
+}
+
+pub(super) struct WindowOp {
+    pub(super) input: Box<PhysicalOp>,
+    pub(super) plan: crate::window::Plan,
+    pub(super) output_schema: Schema,
+}
+
+impl WindowOp {
+    fn execute(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let context = exec
+            .eval_env
+            .context
+            .ok_or_else(|| Error::unsupported("window execution requires EvalContext"))?;
+        let mut rows = Vec::new();
+        let mut bytes = 0usize;
+        let win_exec = exec.without_limit_stop();
+        self.input.execute(&win_exec, &mut |chunk| {
+            check_cancel(exec.cancel)?;
+            let count = chunk.selected().len();
+            let base_width = self.plan.source().fields.len();
+            for row_idx in 0..count {
+                let physical = chunk.selected().get(row_idx)? as usize;
+                let mut row = Vec::with_capacity(base_width);
+                for col in chunk.columns().iter().take(base_width) {
+                    row.push(col.value(physical)?.into_cell());
+                }
+                crate::window::charge(&mut bytes, &row)?;
+                rows.push((String::new(), row));
+            }
+            Ok(())
+        })?;
+        let out_rows = self.plan.execute(rows, &mut bytes, context, exec.cancel)?;
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+        for (_, row) in out_rows {
+            gather.push_cells(&row, exec.cancel, sink)?;
+        }
+        gather.flush(exec.cancel, sink)
     }
 }
 
@@ -3839,7 +4262,7 @@ impl<'a> ChunkGather<'a> {
         self.payload_bytes = self.payload_bytes.saturating_add(added_payload);
         let (batch, _) = self.batch.as_mut().unwrap();
         for (slot, value) in values.iter().enumerate() {
-            batch.push_projected_value(slot, value)?;
+            batch.push_projected_exec_value(slot, value)?;
         }
         batch.finish_projected_row();
         if batch.rows() == CHUNK_ROWS || self.payload_bytes >= 1_048_576 {

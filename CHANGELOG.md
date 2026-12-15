@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-15 — 阶段 A 第 2 刀：全量聚合、去重、窗口函数与单表查询收拢到 `execute/`
+
+- Added：`execute/physical.rs` 扩展 `AggregateSpec` / `AggState` 复用 `aggregate/{median,bitwise,statistics}.rs` 实现 `MEDIAN`、`BIT_AND`/`BIT_OR`/`BIT_XOR`、`STDDEV`/`STDDEV_POP`/`STDDEV_SAMP`/`VAR_POP`/`VAR_SAMP`/`VARIANCE`、`ANY_VALUE`、`GROUP_CONCAT`（含多参数、`SEPARATOR`、65535 字节限制）及 `SUM`/`AVG`/`MIN`/`MAX`/`MEDIAN`/`STDDEV*`/`VAR*` 的 `DISTINCT` 变体，保持 4 MiB 状态预算与外排 spill 语义；新增 `PhysicalOp::Window(Box<WindowOp>)` 复用 `window::plan` 与 `window::Plan::execute`；`KeyAtom`/`KeyRef` 补齐 `Binary`/`DateTime`/`Timestamp`/`Time` 标量键；`DataBatch::push_projected_exec_value` 与 `BoundExpr` 支持 `GROUP_CONCAT` 跨 `Text`/`Binary` 字节结果；新增 `phase_a_cut2_single_table_aggregates_distinct_window_and_dual_parity` 专项单测验证 `LAST_ROUTE == Mode::Vector` 与 `Mode::Legacy` 一致性。
+- Changed：`execute/compile.rs` 解除 `requires_group_plan` 与 `contains_sleep` 回退限制（并在常量折叠中跳过 `SLEEP`）、支持 `GROUP BY` 位置序号解析与聚合嵌套检查、支持 `SELECT DISTINCT` 全标量类型与 `ORDER BY` 列表校验、支持复杂 `HAVING` 与聚合后窗口组合；`execute/route.rs` 保留 `DecimalSum` 并行双扫特化路径以维持冷块并行读取；`query.rs`（2,912 行）与 `aggregate.rs`（4,721 行）因 `Mode::Legacy` 对照测试、视图、历史快照、`prepare` 与第 3 刀多表/子查询仍需调用而暂留共用路径；`execute/compile.rs` + `execute/route.rs` 的 `return Ok(None)` 计数由 111 变为 133（`compile.rs` 126、`route.rs` 7，主因 `build_output_pipeline` 由 `Option` 转为 `Result<Option>` 传播精准绑定错误）。
+- Docs：新增 `docs/adr/0194-unify-vector-executor-p2.md`，同步刷新 `docs/code-size-report.md`（`make inventory`，539 个文件）。
+- Validation：容器 `make check-docker` 退出码 0（Python 58 通过、0.718 秒；`mors-bridge` 5 通过、1 忽略、1.21 秒；`mors-kernel --lib` 868 通过、37 忽略、0 失败、299.68 秒；`mors-kernel --test integration` 1107 通过、2 忽略、0 失败、670.25 秒；`go test -race`、`go vet` 与 `./bin/mors version` 全绿）。
+
 ### 2026-12-15 — 阶段 A 第 1 刀：统一向量化执行器 `execute/` 底座并消除 `prepare` 闭包寄生
 
 - Added：`ScanOp` 接入未提交事务自读（`View::scan_column_rows` 合并冷热已提交行与 `WriteTransaction`/`SqlWrites` 私有增量）、索引点查（`ScanLookup::PrimaryPrefix` / `SecondaryIndex`）、会话临时表（`View::with_scan_with_io` 支持 `temporary`）、虚拟系统表与订阅表；`BoundExpr`/`BoundPredicate` 新增 `ScalarFallback` 统一标量兜底路径，复用 `crate::expr::eval` 与 `EvalContext` 执行长尾标量表达式。新增 4 项 `p1_*` 专项单测验证事务自读/回滚/保存点、PK/前缀/二级索引不退化全表扫描、`ScalarFallback` 值与 wire 元数据对齐以及临时表/系统表可见性。

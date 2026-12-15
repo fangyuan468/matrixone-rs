@@ -6,9 +6,9 @@ use std::sync::atomic::AtomicBool;
 
 use sqlparser::ast::{
     BinaryOperator, DataType, DateTimeField, Distinct, DuplicateTreatment, Expr, FunctionArg,
-    FunctionArgExpr, FunctionArguments, GroupByExpr, Ident, JoinConstraint, JoinOperator, Query,
-    Select, SelectItem, SetExpr, TableFactor, UnaryOperator, Value, visit_expressions,
-    visit_expressions_mut,
+    FunctionArgExpr, FunctionArgumentClause, FunctionArguments, GroupByExpr, Ident, JoinConstraint,
+    JoinOperator, Query, Select, SelectItem, SetExpr, TableFactor, UnaryOperator, Value,
+    visit_expressions, visit_expressions_mut,
 };
 
 use super::{
@@ -17,6 +17,7 @@ use super::{
     physical::{
         AggregateSpec, FilterOp, HashAggregateOp, HashJoinOp, JoinOutputSlot, JoinType, LimitOp,
         PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, ScanLookup, ScanOp, SortOp, SpoolNode,
+        WindowOp,
     },
 };
 use crate::{
@@ -29,7 +30,7 @@ use crate::{
         View,
         column_engine_read::{ColumnMask, PruneOp},
     },
-    types::{Cell, Column, Kind, Result, Schema},
+    types::{Cell, Column, Error, Kind, Result, Schema},
 };
 
 const SCALAR_PLACEHOLDER_PREFIX: &str = "__mors_scalar_";
@@ -359,7 +360,10 @@ fn fold_constant_expr(
     if let Some(scalar) = literal_scalar(expr, expected) {
         return Some(scalar);
     }
-    if expr_has_column_or_subquery(expr) || contains_aggregate(expr) {
+    if expr_has_column_or_subquery(expr)
+        || contains_aggregate(expr)
+        || crate::expr::contains_sleep(expr)
+    {
         return None;
     }
     let kind = crate::bind::validate_expr_in(expr, None, context).ok()?;
@@ -379,6 +383,7 @@ fn fold_constant_ast(expr: &mut Expr, context: EvalContext<'_>) {
     }
     if !expr_has_column_or_subquery(expr)
         && !contains_aggregate(expr)
+        && !crate::expr::contains_sleep(expr)
         && let Ok(kind) = crate::bind::validate_expr_in(expr, None, context)
         && supported_column_kind(&kind)
         && let Ok(cell) = crate::expr::eval(expr, None, &[], context)
@@ -676,7 +681,24 @@ fn is_distinct_function(f: &sqlparser::ast::Function) -> Option<bool> {
 fn is_aggregate_name(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "count" | "sum" | "avg" | "min" | "max"
+        "count"
+            | "sum"
+            | "avg"
+            | "min"
+            | "max"
+            | "median"
+            | "group_concat"
+            | "any_value"
+            | "bit_and"
+            | "bit_or"
+            | "bit_xor"
+            | "var_pop"
+            | "variance"
+            | "var_samp"
+            | "std"
+            | "stddev"
+            | "stddev_pop"
+            | "stddev_samp"
     )
 }
 
@@ -691,7 +713,6 @@ fn collect_slots_with(
 ) -> bool {
     let flow = visit_expressions(expr, |node| match node {
         Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. } => ControlFlow::Break(()),
-        Expr::Function(f) if f.over.is_some() => ControlFlow::Break(()),
         Expr::Identifier(id) => {
             if let Some(index) = id
                 .value
@@ -724,12 +745,7 @@ fn supported_column_kind(_kind: &Kind) -> bool {
 }
 
 fn supported_key_kind(kind: &Kind) -> bool {
-    kind.is_integer()
-        || matches!(
-            kind,
-            Kind::Decimal(1..=38, _) | Kind::Date | Kind::Float | Kind::Float32
-        )
-        || kind.is_text()
+    !matches!(kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_))
 }
 
 fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> Option<Expr> {
@@ -1023,7 +1039,7 @@ fn compile_scalar_fallback(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundExpr> {
-    if contains_aggregate(expr) || crate::expr::contains_sleep(expr) {
+    if contains_aggregate(expr) {
         return None;
     }
     let mut rewritten = expr.clone();
@@ -1755,6 +1771,8 @@ fn compile_bound_predicate_fast(
             if !same_comparison_domain(l.kind(), r.kind())
                 || !supported_key_kind(l.kind())
                 || !supported_key_kind(r.kind())
+                || matches!(l.kind(), Kind::Decimal(39.., _))
+                || matches!(r.kind(), Kind::Decimal(39.., _))
             {
                 return None;
             }
@@ -1905,17 +1923,39 @@ fn compile_bound_predicate_fast(
     }
 }
 
-fn contains_aggregate(expr: &Expr) -> bool {
-    if let Some((f, _)) = simple_function_args(expr)
+fn is_aggregate_call(expr: &Expr) -> Option<&sqlparser::ast::Function> {
+    let Expr::Function(f) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    if f.over.is_none()
+        && f.filter.is_none()
+        && f.null_treatment.is_none()
+        && f.within_group.is_empty()
+        && matches!(f.parameters, FunctionArguments::None)
         && is_aggregate_name(&f.name.to_string())
     {
+        Some(f)
+    } else {
+        None
+    }
+}
+
+fn contains_aggregate(expr: &Expr) -> bool {
+    if is_aggregate_call(expr).is_some() {
         return true;
     }
     match crate::bind::unparenthesized(expr) {
         Expr::UnaryOp { expr, .. }
         | Expr::Extract { expr, .. }
+        | Expr::Cast { expr, .. }
         | Expr::IsNull(expr)
-        | Expr::IsNotNull(expr) => contains_aggregate(expr),
+        | Expr::IsNotNull(expr)
+        | Expr::IsTrue(expr)
+        | Expr::IsNotTrue(expr)
+        | Expr::IsFalse(expr)
+        | Expr::IsNotFalse(expr)
+        | Expr::IsUnknown(expr)
+        | Expr::IsNotUnknown(expr) => contains_aggregate(expr),
         Expr::BinaryOp { left, right, .. } => contains_aggregate(left) || contains_aggregate(right),
         Expr::Between {
             expr, low, high, ..
@@ -1935,96 +1975,300 @@ fn contains_aggregate(expr: &Expr) -> bool {
                 || results.iter().any(contains_aggregate)
                 || else_result.as_deref().is_some_and(contains_aggregate)
         }
-        Expr::Function(f) => match &f.args {
-            FunctionArguments::List(args) => args.args.iter().any(|arg| match arg {
-                FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => contains_aggregate(e),
+        Expr::Function(f) => {
+            let in_args = match &f.args {
+                FunctionArguments::List(args) => args.args.iter().any(|arg| match arg {
+                    FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => contains_aggregate(e),
+                    _ => false,
+                }),
                 _ => false,
-            }),
-            _ => false,
-        },
+            };
+            let in_over = matches!(&f.over, Some(sqlparser::ast::WindowType::WindowSpec(spec)) if {
+                spec.partition_by.iter().any(contains_aggregate)
+                    || spec.order_by.iter().any(|o| contains_aggregate(&o.expr))
+            });
+            in_args || in_over
+        }
         _ => false,
     }
+}
+
+fn is_null_literal(expr: &Expr) -> bool {
+    matches!(crate::bind::unparenthesized(expr), Expr::Value(Value::Null))
+}
+
+fn agg_bad_arg_error(name: &str, kind: &Kind, arg: &Expr) -> Error {
+    let type_name = if crate::aggregate::boolean_expression(arg) {
+        "BOOL"
+    } else if name == "median"
+        && matches!(
+            crate::bind::unparenthesized(arg),
+            Expr::Value(Value::SingleQuotedString(s) | Value::DoubleQuotedString(s)) if s.is_empty()
+        )
+    {
+        "CHAR"
+    } else {
+        crate::vector_ops::type_name(kind, arg)
+    };
+    Error::new(
+        20203,
+        "HY000",
+        format!("invalid argument aggregate function {name}, bad value [{type_name}]"),
+    )
+}
+
+fn compile_agg_arg(
+    arg: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+) -> Result<Option<(BoundExpr, Kind)>> {
+    if let Some((decimal_kind, value)) = crate::aggregate::decimal_literal(arg)? {
+        let scalar = TypedScalar::new(decimal_kind.clone(), value)?;
+        return Ok(Some((BoundExpr::Const(scalar), decimal_kind)));
+    }
+    let Some(bound) = compile_bound_expr(arg, slot_lookup, None, cenv) else {
+        return Ok(None);
+    };
+    let kind = bound.kind().clone();
+    Ok(Some((bound, kind)))
 }
 
 fn parse_aggregate(
     expr: &Expr,
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
     cenv: &CompileEnv<'_>,
-) -> Option<(AggregateSpec, Kind)> {
-    let (f, args) = simple_function_args(expr)?;
-    let distinct = is_distinct_function(f)?;
-    let name = f.name.to_string().to_ascii_lowercase();
-    if name == "count"
-        && !distinct
-        && matches!(args, [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)])
-    {
-        return Some((AggregateSpec::CountAll, Kind::Int));
-    }
-    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] = args else {
-        return None;
+) -> Result<Option<(AggregateSpec, Kind)>> {
+    let Some(f) = is_aggregate_call(expr) else {
+        return Ok(None);
     };
-    if contains_aggregate(arg) {
-        return None;
-    }
-    let bound = compile_bound_expr(arg, slot_lookup, None, cenv)?;
-    let kind = bound.kind().clone();
-    match (name.as_str(), distinct) {
-        ("count", false) => Some((AggregateSpec::Count(bound), Kind::Int)),
-        ("count", true) => {
-            if matches!(kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_)) {
-                return None;
+    let FunctionArguments::List(args) = &f.args else {
+        return Ok(None);
+    };
+    let name = f.name.to_string().to_ascii_lowercase();
+    let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+
+    if name == "group_concat" {
+        let mut separator = ",".to_owned();
+        match args.clauses.as_slice() {
+            [] => {}
+            [FunctionArgumentClause::Separator(Value::SingleQuotedString(value))] => {
+                separator = value.clone();
             }
-            Some((AggregateSpec::CountDistinct(bound), Kind::Int))
+            _ => {
+                return Err(Error::unsupported(
+                    "GROUP_CONCAT modifier is not implemented",
+                ));
+            }
         }
-        ("sum", false) => {
-            if kind == Kind::Bool
-                || crate::conditional::boolean_expr(arg)
-                || !(kind.is_integer()
-                    || matches!(kind, Kind::Decimal(1..=38, _) | Kind::Float | Kind::Float32))
-            {
-                return None;
+        if args.args.is_empty() {
+            return Err(crate::types::bad(
+                "GROUP_CONCAT requires at least one argument",
+            ));
+        }
+        let mut exprs = Vec::with_capacity(args.args.len());
+        for item in &args.args {
+            let FunctionArg::Unnamed(FunctionArgExpr::Expr(arg)) = item else {
+                return Err(crate::types::bad("GROUP_CONCAT requires expressions"));
+            };
+            if contains_aggregate(arg) {
+                return Ok(None);
+            }
+            let Some((bound, kind)) = compile_agg_arg(arg, slot_lookup, cenv)? else {
+                return Ok(None);
+            };
+            crate::aggregate::scalar_key(&kind)?;
+            exprs.push(bound);
+        }
+        return Ok(Some((
+            AggregateSpec::GroupConcat {
+                exprs,
+                separator,
+                distinct,
+            },
+            Kind::Text,
+        )));
+    }
+
+    if !args.clauses.is_empty() {
+        return Err(Error::unsupported("aggregate modifier is not implemented"));
+    }
+
+    if name == "count"
+        && args.duplicate_treatment.is_none()
+        && matches!(
+            args.args.as_slice(),
+            [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]
+        )
+    {
+        return Ok(Some((AggregateSpec::CountAll, Kind::Int)));
+    }
+
+    let arg = match args.args.as_slice() {
+        [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] => arg,
+        _ if matches!(name.as_str(), "bit_and" | "bit_or" | "bit_xor") => {
+            return Err(crate::types::bad(
+                "bitwise aggregate requires one expression",
+            ));
+        }
+        _ if name == "median"
+            || crate::aggregate::statistics::Statistic::named(&name).is_some() =>
+        {
+            return Err(crate::types::bad(
+                "statistical aggregate requires one expression",
+            ));
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "aggregate requires one expression, or COUNT(*)",
+            ));
+        }
+    };
+
+    if contains_aggregate(arg) {
+        return Ok(None);
+    }
+
+    let Some((bound, mut kind)) = compile_agg_arg(arg, slot_lookup, cenv)? else {
+        return Ok(None);
+    };
+
+    if matches!(
+        name.as_str(),
+        "min" | "max" | "bit_and" | "bit_or" | "bit_xor"
+    ) && is_null_literal(arg)
+    {
+        kind = Kind::Uint8;
+    }
+
+    let is_numeric_agg = matches!(name.as_str(), "sum" | "avg" | "median")
+        || crate::aggregate::statistics::Statistic::named(&name).is_some();
+    if is_numeric_agg {
+        if is_null_literal(arg) {
+            kind = Kind::Int;
+        } else if crate::aggregate::boolean_expression(arg) || !kind.is_number() {
+            return Err(agg_bad_arg_error(&name, &kind, arg));
+        }
+    }
+
+    match name.as_str() {
+        "count" => {
+            if distinct {
+                crate::aggregate::scalar_key(&kind)?;
+                Ok(Some((AggregateSpec::CountDistinct(bound), Kind::Int)))
+            } else {
+                Ok(Some((AggregateSpec::Count(bound), Kind::Int)))
+            }
+        }
+        "sum" => {
+            if matches!(kind, Kind::Decimal(39.., _)) {
+                return Ok(None);
+            }
+            if distinct {
+                crate::aggregate::scalar_key(&kind)?;
             }
             let out_kind = crate::aggregate::decimal_sum_result(&kind);
-            Some((AggregateSpec::Sum { expr: bound, kind }, out_kind))
+            Ok(Some((
+                AggregateSpec::Sum {
+                    expr: bound,
+                    kind,
+                    distinct,
+                },
+                out_kind,
+            )))
         }
-        ("avg", false) => {
-            if kind == Kind::Bool
-                || crate::conditional::boolean_expr(arg)
-                || !(kind.is_integer()
-                    || matches!(kind, Kind::Decimal(1..=38, _) | Kind::Float | Kind::Float32))
-            {
-                return None;
+        "avg" => {
+            if matches!(kind, Kind::Decimal(39.., _)) {
+                return Ok(None);
+            }
+            if distinct {
+                crate::aggregate::scalar_key(&kind)?;
             }
             let out_kind = crate::aggregate::decimal_avg_result(&kind);
-            Some((AggregateSpec::Avg { expr: bound, kind }, out_kind))
+            Ok(Some((
+                AggregateSpec::Avg {
+                    expr: bound,
+                    kind,
+                    distinct,
+                },
+                out_kind,
+            )))
         }
-        ("min", false | true) => {
-            if matches!(crate::bind::unparenthesized(arg), Expr::Value(Value::Null))
-                || matches!(kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_))
-            {
-                return None;
+        "min" => {
+            crate::aggregate::scalar_key(&kind)?;
+            Ok(Some((AggregateSpec::Min(bound), kind)))
+        }
+        "max" => {
+            crate::aggregate::scalar_key(&kind)?;
+            Ok(Some((AggregateSpec::Max(bound), kind)))
+        }
+        "median" => {
+            crate::aggregate::scalar_key(&kind)?;
+            let out_kind = crate::aggregate::median::result_kind(&kind)?;
+            Ok(Some((
+                AggregateSpec::Median {
+                    expr: bound,
+                    kind,
+                    distinct,
+                },
+                out_kind,
+            )))
+        }
+        "bit_and" | "bit_or" | "bit_xor" => {
+            let op = match name.as_str() {
+                "bit_and" => crate::aggregate::bitwise::Bitwise::And,
+                "bit_or" => crate::aggregate::bitwise::Bitwise::Or,
+                _ => crate::aggregate::bitwise::Bitwise::Xor,
+            };
+            let out_kind = op.bind(&name, arg, &kind, args.duplicate_treatment)?;
+            crate::aggregate::scalar_key(&kind)?;
+            Ok(Some((AggregateSpec::Bitwise { expr: bound, op }, out_kind)))
+        }
+        "any_value" => {
+            if matches!(
+                kind,
+                Kind::Vector(_) | Kind::Vector64(_) | Kind::Decimal(39.., _)
+            ) {
+                return Err(Error::unsupported(
+                    "ANY_VALUE input type is not implemented",
+                ));
             }
-            Some((AggregateSpec::Min(bound), kind))
-        }
-        ("max", false | true) => {
-            if matches!(crate::bind::unparenthesized(arg), Expr::Value(Value::Null))
-                || matches!(kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_))
-            {
-                return None;
+            if crate::aggregate::boolean_expression(arg) {
+                kind = Kind::Bool;
             }
-            Some((AggregateSpec::Max(bound), kind))
+            Ok(Some((AggregateSpec::AnyValue(bound), kind)))
         }
-        _ => None,
+        _ => {
+            let Some(stat) = crate::aggregate::statistics::Statistic::named(&name) else {
+                return Ok(None);
+            };
+            if matches!(kind, Kind::Decimal(39.., _)) {
+                return Err(Error::unsupported(
+                    "statistical aggregates with DECIMAL256 are not implemented",
+                ));
+            }
+            crate::aggregate::scalar_key(&kind)?;
+            let out_kind = crate::aggregate::decimal_avg_result(&kind);
+            Ok(Some((
+                AggregateSpec::Statistic {
+                    expr: bound,
+                    kind,
+                    stat,
+                    distinct,
+                },
+                out_kind,
+            )))
+        }
     }
 }
 
 const AGG_SLOT_PREFIX: &str = "__mors_agg_";
 
 fn agg_slot_index(expr: &Expr) -> Option<usize> {
-    let Expr::Value(Value::Placeholder(tag)) = crate::bind::unparenthesized(expr) else {
-        return None;
-    };
-    tag.strip_prefix(AGG_SLOT_PREFIX)?.parse().ok()
+    match crate::bind::unparenthesized(expr) {
+        Expr::Value(Value::Placeholder(tag)) => tag.strip_prefix(AGG_SLOT_PREFIX)?.parse().ok(),
+        Expr::Identifier(id) => id.value.strip_prefix(AGG_SLOT_PREFIX)?.parse().ok(),
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2037,69 +2281,62 @@ fn rewrite_post_agg_expr(
     agg_specs: &mut Vec<AggregateSpec>,
     agg_kinds: &mut Vec<Kind>,
     agg_ast_keys: &mut Vec<Expr>,
-) -> Option<Expr> {
+) -> Result<Option<Expr>> {
     let norm = crate::bind::unparenthesized(expr);
     if let Some(pos) = group_ast
         .iter()
         .position(|g| crate::bind::unparenthesized(g) == norm)
     {
-        return Some(Expr::Value(Value::Placeholder(format!(
+        return Ok(Some(Expr::Value(Value::Placeholder(format!(
             "{AGG_SLOT_PREFIX}{pos}"
-        ))));
+        )))));
     }
-    if simple_function_args(norm).is_some_and(|(f, _)| is_aggregate_name(&f.name.to_string())) {
+    if is_aggregate_call(norm).is_some() {
         let slot_idx = if let Some(prev) = agg_ast_keys.iter().position(|k| k == norm) {
             group_kinds.len() + prev
         } else {
-            let (spec, kind) = parse_aggregate(norm, &|g| base_slots.get(&g).cloned(), cenv)?;
+            let Some((spec, kind)) = parse_aggregate(norm, &|g| base_slots.get(&g).cloned(), cenv)?
+            else {
+                return Ok(None);
+            };
             let idx = group_kinds.len() + agg_specs.len();
             agg_specs.push(spec);
             agg_kinds.push(kind);
             agg_ast_keys.push(norm.clone());
             idx
         };
-        return Some(Expr::Value(Value::Placeholder(format!(
+        return Ok(Some(Expr::Value(Value::Placeholder(format!(
             "{AGG_SLOT_PREFIX}{slot_idx}"
-        ))));
+        )))));
     }
-    Some(match norm {
-        Expr::Identifier(_) => return None,
-        Expr::Value(_) | Expr::TypedString { .. } => norm.clone(),
+    macro_rules! rec {
+        ($e:expr) => {
+            match rewrite_post_agg_expr(
+                $e,
+                group_ast,
+                group_kinds,
+                base_slots,
+                cenv,
+                agg_specs,
+                agg_kinds,
+                agg_ast_keys,
+            )? {
+                Some(v) => v,
+                None => return Ok(None),
+            }
+        };
+    }
+    Ok(Some(match norm {
+        Expr::Identifier(_) => return Ok(None),
+        Expr::Value(_) | Expr::TypedString { .. } | Expr::Interval(_) => norm.clone(),
         Expr::UnaryOp { op, expr: inner } => Expr::UnaryOp {
             op: *op,
-            expr: Box::new(rewrite_post_agg_expr(
-                inner,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
+            expr: Box::new(rec!(inner)),
         },
         Expr::BinaryOp { left, op, right } => Expr::BinaryOp {
-            left: Box::new(rewrite_post_agg_expr(
-                left,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
+            left: Box::new(rec!(left)),
             op: op.clone(),
-            right: Box::new(rewrite_post_agg_expr(
-                right,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
+            right: Box::new(rec!(right)),
         },
         Expr::Between {
             expr: target,
@@ -2107,37 +2344,10 @@ fn rewrite_post_agg_expr(
             low,
             high,
         } => Expr::Between {
-            expr: Box::new(rewrite_post_agg_expr(
-                target,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
+            expr: Box::new(rec!(target)),
             negated: *negated,
-            low: Box::new(rewrite_post_agg_expr(
-                low,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
-            high: Box::new(rewrite_post_agg_expr(
-                high,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
+            low: Box::new(rec!(low)),
+            high: Box::new(rec!(high)),
         },
         Expr::InList {
             expr: target,
@@ -2146,52 +2356,40 @@ fn rewrite_post_agg_expr(
         } => {
             let mut items = Vec::with_capacity(list.len());
             for item in list {
-                items.push(rewrite_post_agg_expr(
-                    item,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?);
+                items.push(rec!(item));
             }
             Expr::InList {
-                expr: Box::new(rewrite_post_agg_expr(
-                    target,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?),
+                expr: Box::new(rec!(target)),
                 list: items,
                 negated: *negated,
             }
         }
-        Expr::IsNull(inner) => Expr::IsNull(Box::new(rewrite_post_agg_expr(
-            inner,
-            group_ast,
-            group_kinds,
-            base_slots,
-            cenv,
-            agg_specs,
-            agg_kinds,
-            agg_ast_keys,
-        )?)),
-        Expr::IsNotNull(inner) => Expr::IsNotNull(Box::new(rewrite_post_agg_expr(
-            inner,
-            group_ast,
-            group_kinds,
-            base_slots,
-            cenv,
-            agg_specs,
-            agg_kinds,
-            agg_ast_keys,
-        )?)),
+        Expr::IsNull(inner) => Expr::IsNull(Box::new(rec!(inner))),
+        Expr::IsNotNull(inner) => Expr::IsNotNull(Box::new(rec!(inner))),
+        Expr::IsTrue(inner) => Expr::IsTrue(Box::new(rec!(inner))),
+        Expr::IsNotTrue(inner) => Expr::IsNotTrue(Box::new(rec!(inner))),
+        Expr::IsFalse(inner) => Expr::IsFalse(Box::new(rec!(inner))),
+        Expr::IsNotFalse(inner) => Expr::IsNotFalse(Box::new(rec!(inner))),
+        Expr::IsUnknown(inner) => Expr::IsUnknown(Box::new(rec!(inner))),
+        Expr::IsNotUnknown(inner) => Expr::IsNotUnknown(Box::new(rec!(inner))),
+        Expr::Cast {
+            kind,
+            expr: inner,
+            data_type,
+            format,
+        } => Expr::Cast {
+            kind: kind.clone(),
+            expr: Box::new(rec!(inner)),
+            data_type: data_type.clone(),
+            format: format.clone(),
+        },
+        Expr::Tuple(items) => {
+            let mut next = Vec::with_capacity(items.len());
+            for item in items {
+                next.push(rec!(item));
+            }
+            Expr::Tuple(next)
+        }
         Expr::Like {
             negated,
             any,
@@ -2201,16 +2399,7 @@ fn rewrite_post_agg_expr(
         } => Expr::Like {
             negated: *negated,
             any: *any,
-            expr: Box::new(rewrite_post_agg_expr(
-                target,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
+            expr: Box::new(rec!(target)),
             pattern: pattern.clone(),
             escape_char: escape_char.clone(),
         },
@@ -2221,16 +2410,7 @@ fn rewrite_post_agg_expr(
         } => Expr::Extract {
             field: field.clone(),
             syntax: syntax.clone(),
-            expr: Box::new(rewrite_post_agg_expr(
-                inner,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
+            expr: Box::new(rec!(inner)),
         },
         Expr::Substring {
             expr: target,
@@ -2238,40 +2418,13 @@ fn rewrite_post_agg_expr(
             substring_for,
             special,
         } => Expr::Substring {
-            expr: Box::new(rewrite_post_agg_expr(
-                target,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )?),
+            expr: Box::new(rec!(target)),
             substring_from: match substring_from.as_deref() {
-                Some(f) => Some(Box::new(rewrite_post_agg_expr(
-                    f,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?)),
+                Some(f) => Some(Box::new(rec!(f))),
                 None => None,
             },
             substring_for: match substring_for.as_deref() {
-                Some(l) => Some(Box::new(rewrite_post_agg_expr(
-                    l,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?)),
+                Some(l) => Some(Box::new(rec!(l))),
                 None => None,
             },
             special: *special,
@@ -2283,55 +2436,19 @@ fn rewrite_post_agg_expr(
             else_result,
         } => {
             let new_op = match operand.as_deref() {
-                Some(op) => Some(Box::new(rewrite_post_agg_expr(
-                    op,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?)),
+                Some(op) => Some(Box::new(rec!(op))),
                 None => None,
             };
             let mut new_conds = Vec::with_capacity(conditions.len());
             for c in conditions {
-                new_conds.push(rewrite_post_agg_expr(
-                    c,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?);
+                new_conds.push(rec!(c));
             }
             let mut new_results = Vec::with_capacity(results.len());
             for r in results {
-                new_results.push(rewrite_post_agg_expr(
-                    r,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?);
+                new_results.push(rec!(r));
             }
             let new_else = match else_result.as_deref() {
-                Some(e) => Some(Box::new(rewrite_post_agg_expr(
-                    e,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?)),
+                Some(e) => Some(Box::new(rec!(e))),
                 None => None,
             };
             Expr::Case {
@@ -2343,33 +2460,34 @@ fn rewrite_post_agg_expr(
         }
         Expr::Function(f) => {
             let FunctionArguments::List(args) = &f.args else {
-                return None;
+                return Ok(None);
             };
             let mut next_args = args.args.clone();
             for arg in &mut next_args {
-                let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
-                    return None;
-                };
-                *e = rewrite_post_agg_expr(
-                    e,
-                    group_ast,
-                    group_kinds,
-                    base_slots,
-                    cenv,
-                    agg_specs,
-                    agg_kinds,
-                    agg_ast_keys,
-                )?;
+                match arg {
+                    FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {
+                        *e = rec!(e);
+                    }
+                    FunctionArg::Unnamed(FunctionArgExpr::Wildcard) if f.over.is_some() => {}
+                    _ => return Ok(None),
+                }
             }
             let mut next_f = f.clone();
             let mut next_list = args.clone();
             next_list.args = next_args;
             next_f.args = FunctionArguments::List(next_list);
+            if let Some(sqlparser::ast::WindowType::WindowSpec(spec)) = &mut next_f.over {
+                for p in &mut spec.partition_by {
+                    *p = rec!(p);
+                }
+                for o in &mut spec.order_by {
+                    o.expr = rec!(&o.expr);
+                }
+            }
             Expr::Function(next_f)
         }
-        Expr::Interval(_) => norm.clone(),
-        _ => return None,
-    })
+        _ => return Ok(None),
+    }))
 }
 
 fn leaf_selectivity(expr: &Expr) -> f64 {
@@ -2754,7 +2872,18 @@ fn remap_op_subquery_indices(op: &mut PhysicalOp, scalar_off: usize, in_off: usi
                     | AggregateSpec::Sum { expr: e, .. }
                     | AggregateSpec::Avg { expr: e, .. }
                     | AggregateSpec::Min(e)
-                    | AggregateSpec::Max(e) => remap_expr_subquery_indices(e, scalar_off, in_off),
+                    | AggregateSpec::Max(e)
+                    | AggregateSpec::Median { expr: e, .. }
+                    | AggregateSpec::Bitwise { expr: e, .. }
+                    | AggregateSpec::Statistic { expr: e, .. }
+                    | AggregateSpec::AnyValue(e) => {
+                        remap_expr_subquery_indices(e, scalar_off, in_off);
+                    }
+                    AggregateSpec::GroupConcat { exprs, .. } => {
+                        for e in exprs {
+                            remap_expr_subquery_indices(e, scalar_off, in_off);
+                        }
+                    }
                 }
             }
         }
@@ -2763,6 +2892,9 @@ fn remap_op_subquery_indices(op: &mut PhysicalOp, scalar_off: usize, in_off: usi
             for (e, _) in &mut s.keys {
                 remap_expr_subquery_indices(e, scalar_off, in_off);
             }
+        }
+        PhysicalOp::Window(w) => {
+            remap_op_subquery_indices(&mut w.input, scalar_off, in_off);
         }
     }
 }
@@ -3698,7 +3830,8 @@ fn compile_correlated_subquery(
                 &mut agg_specs,
                 &mut agg_kinds,
                 &mut agg_ast_keys,
-            ) else {
+            )?
+            else {
                 return Ok(None);
             };
             let mut post_agg_kinds = group_kinds.clone();
@@ -4056,9 +4189,11 @@ fn trace_output_runtime_target(
             }
             JoinOutputSlot::Build(_) => None,
         },
-        PhysicalOp::OneRow | PhysicalOp::Limit(_) | PhysicalOp::Spool(_) | PhysicalOp::Sort(_) => {
-            None
-        }
+        PhysicalOp::OneRow
+        | PhysicalOp::Limit(_)
+        | PhysicalOp::Spool(_)
+        | PhysicalOp::Window(_)
+        | PhysicalOp::Sort(_) => None,
     }
 }
 
@@ -4190,7 +4325,21 @@ fn bind_select_clauses(
 
     let group_start = all_exprs.len();
     for g_expr in parsed.group_exprs {
-        all_exprs.push(resolve_alias(g_expr).unwrap_or_else(|| g_expr.clone()));
+        let resolved = match crate::bind::unparenthesized(g_expr) {
+            Expr::Value(Value::Number(n, _)) => {
+                let index = n
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or_else(|| crate::types::bad("invalid GROUP BY position"))?;
+                select_exprs
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| crate::types::bad("invalid GROUP BY position"))?
+            }
+            _ => resolve_alias(g_expr).unwrap_or_else(|| g_expr.clone()),
+        };
+        all_exprs.push(resolved);
     }
     let group_end = all_exprs.len();
 
@@ -4242,9 +4391,6 @@ fn bind_select_clauses(
     let mut has_json_widths = false;
     for expr in &mut all_exprs {
         balance_boolean_chains(expr);
-        if crate::expr::contains_sleep(expr) || crate::aggregate::requires_group_plan(expr) {
-            return Ok(None);
-        }
         if !has_json_widths && crate::query::has_json_expression(expr) {
             has_json_widths = true;
         }
@@ -5301,6 +5447,99 @@ fn assemble_join_pipeline(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn window_slot_index(expr: &Expr) -> Option<usize> {
+    let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    id.value.strip_prefix("__mors_window_")?.parse().ok()
+}
+
+fn apply_window_op(
+    input_op: PhysicalOp,
+    input_schema: Schema,
+    mut proj_exprs: Vec<Expr>,
+    context: EvalContext<'_>,
+) -> Result<(PhysicalOp, Vec<Expr>, Vec<Kind>)> {
+    if !proj_exprs
+        .iter()
+        .any(crate::window::contains_in_current_query)
+    {
+        return Ok((input_op, proj_exprs, Vec::new()));
+    }
+    for expr in &mut proj_exprs {
+        let _ = visit_expressions_mut(expr, |node| {
+            if let Expr::Value(Value::Placeholder(tag)) = node
+                && tag.starts_with(AGG_SLOT_PREFIX)
+            {
+                *node = Expr::Identifier(Ident::new(tag.as_str()));
+            }
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    let base_len = input_schema.fields.len();
+    let win_query = Query {
+        with: None,
+        body: Box::new(SetExpr::Select(Box::new(Select {
+            select_token: sqlparser::ast::helpers::attached_token::AttachedToken::empty(),
+            distinct: None,
+            top: None,
+            top_before_distinct: false,
+            projection: proj_exprs
+                .into_iter()
+                .map(SelectItem::UnnamedExpr)
+                .collect(),
+            into: None,
+            from: Vec::new(),
+            lateral_views: Vec::new(),
+            prewhere: None,
+            selection: None,
+            group_by: GroupByExpr::Expressions(Vec::new(), Vec::new()),
+            cluster_by: Vec::new(),
+            distribute_by: Vec::new(),
+            sort_by: Vec::new(),
+            having: None,
+            named_window: Vec::new(),
+            qualify: None,
+            window_before_qualify: false,
+            value_table_mode: None,
+            connect_by: None,
+        }))),
+        order_by: None,
+        limit: None,
+        limit_by: Vec::new(),
+        offset: None,
+        fetch: None,
+        locks: Vec::new(),
+        for_clause: None,
+        settings: None,
+        format_clause: None,
+    };
+    let (rewritten_query, windowed_schema, win_plan) =
+        crate::window::plan(&win_query, Some(&input_schema), context)?;
+    let SetExpr::Select(rewritten_select) = rewritten_query.body.as_ref() else {
+        unreachable!();
+    };
+    let rewritten_exprs = rewritten_select
+        .projection
+        .iter()
+        .map(|item| match item {
+            SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => e.clone(),
+            _ => unreachable!(),
+        })
+        .collect();
+    let win_kinds = windowed_schema.fields[base_len..]
+        .iter()
+        .map(|f| f.kind.clone())
+        .collect();
+    let win_op = PhysicalOp::Window(Box::new(WindowOp {
+        input: Box::new(input_op),
+        plan: win_plan,
+        output_schema: windowed_schema,
+    }));
+    Ok((win_op, rewritten_exprs, win_kinds))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_output_pipeline(
     input_op: PhysicalOp,
     base_slots: &HashMap<usize, (SlotId, Kind)>,
@@ -5314,7 +5553,7 @@ fn build_output_pipeline(
     sub_scalars: Vec<(PhysicalPlan, Kind)>,
     sub_ins: Vec<(PhysicalPlan, Kind)>,
     cenv: &CompileEnv<'_>,
-) -> Option<(PhysicalPlan, Schema, Vec<Column>)> {
+) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
     let group_ast = &clauses.all_exprs[clauses.group_range.clone()];
     let order_ast = &clauses.all_exprs[clauses.order_range.clone()];
@@ -5322,15 +5561,37 @@ fn build_output_pipeline(
     let has_aggregates = has_group_by
         || select_ast.iter().any(contains_aggregate)
         || having_ast.is_some_and(contains_aggregate);
+    if !has_aggregates && having_ast.is_some() {
+        return Err(crate::types::Error::unsupported(
+            "HAVING without grouping or an aggregate is not implemented",
+        ));
+    }
+
+    let distinct_order_err = || {
+        crate::types::Error::new(
+            1149,
+            "42000",
+            "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list",
+        )
+    };
 
     let (mut root_op, mut post_kinds, hidden_order_slots) = if has_aggregates {
         let mut bound_groups = Vec::with_capacity(group_ast.len());
         let mut group_kinds = Vec::with_capacity(group_ast.len());
         for g_expr in group_ast {
-            let bound = compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None, cenv)?;
-            if !supported_key_kind(bound.kind()) {
-                return None;
+            if contains_aggregate(g_expr) {
+                return Err(Error::new(
+                    20301,
+                    "HY000",
+                    "invalid input: GROUP BY clause cannot contain aggregate functions",
+                ));
             }
+            let Some(bound) =
+                compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None, cenv)
+            else {
+                return Ok(None);
+            };
+            crate::aggregate::scalar_key(bound.kind())?;
             group_kinds.push(bound.kind().clone());
             bound_groups.push(bound);
         }
@@ -5340,7 +5601,7 @@ fn build_output_pipeline(
         let mut agg_ast_keys = Vec::new();
         let mut rewritten_selects = Vec::with_capacity(select_ast.len());
         for s_expr in select_ast {
-            rewritten_selects.push(rewrite_post_agg_expr(
+            let Some(rewritten) = rewrite_post_agg_expr(
                 s_expr,
                 group_ast,
                 &group_kinds,
@@ -5349,36 +5610,54 @@ fn build_output_pipeline(
                 &mut agg_specs,
                 &mut agg_kinds,
                 &mut agg_ast_keys,
-            )?);
+            )?
+            else {
+                return Ok(None);
+            };
+            rewritten_selects.push(rewritten);
         }
         let rewritten_having = match having_ast {
-            Some(h) => Some(rewrite_post_agg_expr(
-                h,
-                group_ast,
-                &group_kinds,
-                base_slots,
-                cenv,
-                &mut agg_specs,
-                &mut agg_kinds,
-                &mut agg_ast_keys,
-            )?),
+            Some(h) => {
+                let Some(rewritten) = rewrite_post_agg_expr(
+                    h,
+                    group_ast,
+                    &group_kinds,
+                    base_slots,
+                    cenv,
+                    &mut agg_specs,
+                    &mut agg_kinds,
+                    &mut agg_ast_keys,
+                )?
+                else {
+                    return Ok(None);
+                };
+                Some(rewritten)
+            }
             None => None,
         };
 
         let mut order_matching_select = Vec::with_capacity(order_ast.len());
         let mut extra_order_rewritten = Vec::new();
-        for o_expr in order_ast {
-            let norm = crate::bind::unparenthesized(o_expr);
+        for (o_expr, &spec) in order_ast.iter().zip(&clauses.order_specs) {
+            if distinct
+                && matches!(
+                    crate::aggregate::normalized(o_expr),
+                    Expr::Value(Value::Null)
+                )
+            {
+                continue;
+            }
+            let norm = crate::aggregate::normalized(o_expr);
             if let Some(pos) = select_ast
                 .iter()
-                .position(|s| crate::bind::unparenthesized(s) == norm)
+                .position(|s| crate::aggregate::normalized(s) == norm)
             {
-                order_matching_select.push(Ok(pos));
+                order_matching_select.push((Ok(pos), spec));
             } else {
                 if distinct {
-                    return None;
+                    return Err(distinct_order_err());
                 }
-                let rewritten = rewrite_post_agg_expr(
+                let Some(rewritten) = rewrite_post_agg_expr(
                     o_expr,
                     group_ast,
                     &group_kinds,
@@ -5387,26 +5666,25 @@ fn build_output_pipeline(
                     &mut agg_specs,
                     &mut agg_kinds,
                     &mut agg_ast_keys,
-                )?;
+                )?
+                else {
+                    return Ok(None);
+                };
                 let extra_pos = select_ast.len() + extra_order_rewritten.len();
                 extra_order_rewritten.push(rewritten);
-                order_matching_select.push(Err(extra_pos));
+                order_matching_select.push((Err(extra_pos), spec));
             }
         }
 
         let mut post_agg_kinds = group_kinds;
         post_agg_kinds.extend(agg_kinds);
-        let post_agg_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
-            let idx = agg_slot_index(idx_expr)?;
-            Some((SlotId(idx as u16), post_agg_kinds.get(idx)?.clone()))
-        };
-        let compile_post_agg = |expr: &Expr| -> Option<BoundExpr> {
-            compile_bound_expr_with_custom(expr, &|_| None, None, cenv, Some(&post_agg_lookup))
-        };
-        let compile_post_agg_pred = |expr: &Expr| -> Option<BoundPredicate> {
-            compile_bound_predicate_with_custom(expr, &|_| None, cenv, Some(&post_agg_lookup))
-        };
-
+        if inputs.len() > 1
+            && agg_specs
+                .iter()
+                .any(|spec| matches!(spec, AggregateSpec::AnyValue(_)))
+        {
+            return Ok(None);
+        }
         let mut agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
             input: Box::new(input_op),
             group_by: bound_groups,
@@ -5414,58 +5692,134 @@ fn build_output_pipeline(
             output_schema: super::schema(post_agg_kinds.clone()),
         });
         if let Some(having_rewritten) = rewritten_having {
-            let pred = compile_post_agg_pred(&having_rewritten)?;
+            let post_agg_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
+                let idx = agg_slot_index(idx_expr)?;
+                Some((SlotId(idx as u16), post_agg_kinds.get(idx)?.clone()))
+            };
+            let Some(pred) = compile_bound_predicate_with_custom(
+                &having_rewritten,
+                &|_| None,
+                cenv,
+                Some(&post_agg_lookup),
+            ) else {
+                return Ok(None);
+            };
             agg_op = PhysicalOp::Filter(FilterOp {
                 input: Box::new(agg_op),
                 predicate: pred,
             });
         }
 
-        let mut proj_exprs =
-            Vec::with_capacity(rewritten_selects.len() + extra_order_rewritten.len());
-        let mut proj_kinds =
-            Vec::with_capacity(rewritten_selects.len() + extra_order_rewritten.len());
-        for expr in rewritten_selects.into_iter().chain(extra_order_rewritten) {
-            let bound = compile_post_agg(&expr)?;
+        let all_rewritten: Vec<Expr> = rewritten_selects
+            .into_iter()
+            .chain(extra_order_rewritten)
+            .collect();
+        let mut win_input_schema = super::schema(post_agg_kinds.clone());
+        for (i, field) in win_input_schema.fields.iter_mut().enumerate() {
+            field.name = format!("{AGG_SLOT_PREFIX}{i}");
+        }
+        let win_base = post_agg_kinds.len();
+        let (post_win_op, win_rewritten, win_kinds) =
+            apply_window_op(agg_op, win_input_schema, all_rewritten, cenv.context)?;
+        let post_win_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
+            if let Some(idx) = agg_slot_index(idx_expr) {
+                return Some((SlotId(idx as u16), post_agg_kinds.get(idx)?.clone()));
+            }
+            let w_idx = window_slot_index(idx_expr)?;
+            Some((
+                SlotId((win_base + w_idx) as u16),
+                win_kinds.get(w_idx)?.clone(),
+            ))
+        };
+
+        let mut proj_exprs = Vec::with_capacity(win_rewritten.len());
+        let mut proj_kinds = Vec::with_capacity(win_rewritten.len());
+        for expr in win_rewritten {
+            let Some(bound) = compile_bound_expr_with_custom(
+                &expr,
+                &|_| None,
+                None,
+                cenv,
+                Some(&post_win_lookup),
+            ) else {
+                return Ok(None);
+            };
             proj_kinds.push(bound.kind().clone());
             proj_exprs.push(bound);
         }
         let proj_op = PhysicalOp::Project(ProjectOp {
-            input: Box::new(agg_op),
+            input: Box::new(post_win_op),
             exprs: proj_exprs,
             output_schema: super::schema(proj_kinds.clone()),
         });
         (proj_op, proj_kinds, order_matching_select)
     } else {
-        let mut proj_exprs = Vec::with_capacity(select_ast.len());
-        let mut proj_kinds = Vec::with_capacity(select_ast.len());
-        for s_expr in select_ast {
-            let bound = compile_bound_expr(s_expr, &|g| base_slots.get(&g).cloned(), None, cenv)?;
+        let mut raw_proj_exprs: Vec<Expr> = select_ast.to_vec();
+        let mut order_matching_select = Vec::with_capacity(order_ast.len());
+        for (o_expr, &spec) in order_ast.iter().zip(&clauses.order_specs) {
+            if distinct
+                && matches!(
+                    crate::aggregate::normalized(o_expr),
+                    Expr::Value(Value::Null)
+                )
+            {
+                continue;
+            }
+            let norm = crate::aggregate::normalized(o_expr);
+            if let Some(pos) = select_ast
+                .iter()
+                .position(|s| crate::aggregate::normalized(s) == norm)
+            {
+                order_matching_select.push((Ok(pos), spec));
+            } else {
+                if distinct {
+                    return Err(distinct_order_err());
+                }
+                let extra_pos = raw_proj_exprs.len();
+                raw_proj_exprs.push(o_expr.clone());
+                order_matching_select.push((Err(extra_pos), spec));
+            }
+        }
+
+        let base_width = base_slots
+            .values()
+            .map(|(s, _)| s.0 as usize + 1)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let mut win_input_schema = super::schema(vec![Kind::Int; base_width]);
+        for (&g, (slot, kind)) in base_slots {
+            let field = &mut win_input_schema.fields[slot.0 as usize];
+            field.name = format!("__mors_join_{g}");
+            field.kind = kind.clone();
+        }
+        let (post_win_op, win_rewritten, win_kinds) =
+            apply_window_op(input_op, win_input_schema, raw_proj_exprs, cenv.context)?;
+        let win_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
+            let w_idx = window_slot_index(idx_expr)?;
+            Some((
+                SlotId((base_width + w_idx) as u16),
+                win_kinds.get(w_idx)?.clone(),
+            ))
+        };
+
+        let mut proj_exprs = Vec::with_capacity(win_rewritten.len());
+        let mut proj_kinds = Vec::with_capacity(win_rewritten.len());
+        for expr in win_rewritten {
+            let Some(bound) = compile_bound_expr_with_custom(
+                &expr,
+                &|g| base_slots.get(&g).cloned(),
+                None,
+                cenv,
+                Some(&win_lookup),
+            ) else {
+                return Ok(None);
+            };
             proj_kinds.push(bound.kind().clone());
             proj_exprs.push(bound);
         }
-        let mut order_matching_select = Vec::with_capacity(order_ast.len());
-        for o_expr in order_ast {
-            let norm = crate::bind::unparenthesized(o_expr);
-            if let Some(pos) = select_ast
-                .iter()
-                .position(|s| crate::bind::unparenthesized(s) == norm)
-            {
-                order_matching_select.push(Ok(pos));
-            } else {
-                if distinct {
-                    return None;
-                }
-                let bound =
-                    compile_bound_expr(o_expr, &|g| base_slots.get(&g).cloned(), None, cenv)?;
-                let extra_pos = proj_exprs.len();
-                proj_kinds.push(bound.kind().clone());
-                proj_exprs.push(bound);
-                order_matching_select.push(Err(extra_pos));
-            }
-        }
         let proj_op = PhysicalOp::Project(ProjectOp {
-            input: Box::new(input_op),
+            input: Box::new(post_win_op),
             exprs: proj_exprs,
             output_schema: super::schema(proj_kinds.clone()),
         });
@@ -5475,9 +5829,7 @@ fn build_output_pipeline(
     if distinct {
         let mut dedup_groups = Vec::with_capacity(select_ast.len());
         for (i, kind) in post_kinds[..select_ast.len()].iter().enumerate() {
-            if matches!(kind, Kind::Float | Kind::Float32) || !supported_key_kind(kind) {
-                return None;
-            }
+            crate::aggregate::scalar_key(kind)?;
             dedup_groups.push(BoundExpr::Slot {
                 slot: SlotId(i as u16),
                 kind: kind.clone(),
@@ -5492,12 +5844,10 @@ fn build_output_pipeline(
         post_kinds.truncate(select_ast.len());
     }
 
-    if !clauses.order_specs.is_empty() {
-        let mut sort_keys = Vec::with_capacity(clauses.order_specs.len());
+    if !hidden_order_slots.is_empty() {
+        let mut sort_keys = Vec::with_capacity(hidden_order_slots.len());
         let mut has_extra_sort_cols = false;
-        for (target_res, &(asc, nulls_first)) in
-            hidden_order_slots.into_iter().zip(&clauses.order_specs)
-        {
+        for (target_res, (asc, nulls_first)) in hidden_order_slots {
             let pos = match target_res {
                 Ok(p) => p,
                 Err(p) => {
@@ -5506,7 +5856,9 @@ fn build_output_pipeline(
                 }
             };
             if post_kinds[pos] == Kind::Json {
-                return None;
+                return Err(crate::types::Error::unsupported(
+                    "JSON ordering is not implemented",
+                ));
             }
             let direction = SortDirection {
                 ascending: asc,
@@ -5586,7 +5938,7 @@ fn build_output_pipeline(
         in_subqueries: sub_ins.into_iter().map(|(p, _)| p).collect(),
         division_by_zero_is_error: cenv.context.division_by_zero_is_error,
     };
-    Some((plan, out_schema, columns))
+    Ok(Some((plan, out_schema, columns)))
 }
 
 type CompiledSelectPlan = (PhysicalPlan, Schema, Vec<Column>, u64);
@@ -5706,6 +6058,18 @@ fn compile_select_with_state(
     {
         return Ok(None);
     }
+    if parsed.inputs.len() == 1 && crate::window::needed(query) {
+        for slot in 0..parsed.inputs[0].schema.fields.len() {
+            top_slots.insert(slot);
+        }
+    }
+
+    if clauses.all_exprs[clauses.where_range.clone()]
+        .iter()
+        .any(crate::window::contains_in_current_query)
+    {
+        return Err(Error::unsupported("ROW_NUMBER in WHERE is not implemented"));
+    }
 
     if parsed.inputs.is_empty() {
         let base_slots = HashMap::new();
@@ -5733,7 +6097,8 @@ fn compile_select_with_state(
             sub_scalars,
             sub_ins,
             &cenv,
-        ) else {
+        )?
+        else {
             return Ok(None);
         };
         return Ok(Some((plan, schema, columns, 1)));
@@ -5957,7 +6322,7 @@ fn compile_select_with_state(
         sub_scalars,
         sub_ins,
         &cenv,
-    )
+    )?
     .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
 }
 
@@ -5967,14 +6332,6 @@ pub(super) fn compile_select(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
-    // The physical compiler folds expressions before fetching rows.
-    if query
-        .with
-        .as_ref()
-        .is_some_and(|w| crate::expr::contains_sleep(w) || crate::aggregate::requires_group_plan(w))
-    {
-        return Ok(None);
-    }
     let mut shared = SharedCompile {
         derived_counts: Vec::new(),
         spools: Vec::new(),
@@ -6524,6 +6881,117 @@ mod tests {
             "SELECT c.c_custkey FROM c_cust c WHERE 0 = (SELECT COUNT(*) FROM c_orders o WHERE o.o_custkey = c.c_custkey) ORDER BY c.c_custkey",
             false,
         );
+
+        assert_eq!(parent_budget.used(), 0);
+        drop(_guard);
+        drop(session);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn phase_a_cut2_single_table_aggregates_distinct_window_and_dual_parity() {
+        struct ParentBudgetGuard;
+        impl Drop for ParentBudgetGuard {
+            fn drop(&mut self) {
+                super::super::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let parent_budget = crate::batch::lease::Budget::new(128 * 1024 * 1024);
+        super::super::route::TEST_PARENT_BUDGET
+            .with(|slot| *slot.borrow_mut() = Some(parent_budget.clone()));
+        let _guard = ParentBudgetGuard;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-p2-single-table-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+
+        for stmt in [
+            "CREATE TABLE p2_t (id INT PRIMARY KEY, grp VARCHAR(16), v INT, f DOUBLE, d DECIMAL(10, 2), b VARBINARY(8), s VARCHAR(32))",
+            "CREATE TABLE p2_empty (id INT PRIMARY KEY, grp VARCHAR(16), v INT)",
+            "INSERT INTO p2_t VALUES \
+                (1, 'a', 10, 1.5, 10.25, X'0f', 'x'), \
+                (2, 'a', 20, 2.5, 20.50, X'03', 'y'), \
+                (3, 'a', 20, 2.5, 20.50, X'07', 'x'), \
+                (4, 'b', 5, 0.0, 5.00, X'0a', 'z'), \
+                (5, 'b', NULL, -0.0, NULL, NULL, NULL), \
+                (6, NULL, 100, 3.5, 100.00, X'01', 'w')",
+        ] {
+            exec(&mut session, stmt);
+        }
+
+        let vector_queries = [
+            // Full aggregates: MEDIAN, BIT_AND/OR/XOR, STDDEV*/VAR*, ANY_VALUE, GROUP_CONCAT
+            "SELECT grp, MEDIAN(v), MEDIAN(DISTINCT v), MEDIAN(d) FROM p2_t GROUP BY grp ORDER BY grp",
+            "SELECT BIT_AND(v), BIT_OR(v), BIT_XOR(v), BIT_AND(b), BIT_OR(b), BIT_XOR(b) FROM p2_t",
+            "SELECT grp, STDDEV(v), STDDEV_POP(v), STDDEV_SAMP(v), VAR_POP(v), VAR_SAMP(v), VARIANCE(v) FROM p2_t GROUP BY grp ORDER BY grp",
+            "SELECT STDDEV(DISTINCT v), VAR_SAMP(DISTINCT d) FROM p2_t",
+            "SELECT grp, ANY_VALUE(s), GROUP_CONCAT(s SEPARATOR '|') FROM p2_t GROUP BY grp ORDER BY grp",
+            "SELECT grp, GROUP_CONCAT(DISTINCT s SEPARATOR ';'), GROUP_CONCAT(id, s) FROM p2_t GROUP BY grp ORDER BY grp",
+            // DISTINCT aggregates
+            "SELECT grp, SUM(DISTINCT v), AVG(DISTINCT v), SUM(DISTINCT d), AVG(DISTINCT d), MIN(DISTINCT v), MAX(DISTINCT v) FROM p2_t GROUP BY grp ORDER BY grp",
+            // Empty set aggregates
+            "SELECT COUNT(*), SUM(v), MEDIAN(v), STDDEV(v), BIT_AND(v), GROUP_CONCAT(grp) FROM p2_empty",
+            // SELECT DISTINCT (including Float and ORDER BY)
+            "SELECT DISTINCT grp, s FROM p2_t ORDER BY grp, s",
+            "SELECT DISTINCT f FROM p2_t ORDER BY f",
+            // Complex HAVING & post-agg expressions
+            "SELECT grp, SUM(v) + COUNT(v) AS total, COALESCE(SUM(v), 0) FROM p2_t GROUP BY grp HAVING SUM(v) + COUNT(v) > 10 ORDER BY total DESC",
+            // Window functions (ROW_NUMBER, COUNT, SUM, MIN, MAX, FIRST_VALUE)
+            "SELECT id, grp, v, \
+                ROW_NUMBER() OVER (PARTITION BY grp ORDER BY v, id) AS rn, \
+                COUNT(*) OVER (PARTITION BY grp) AS cnt, \
+                SUM(v) OVER (PARTITION BY grp ORDER BY id) AS run_sum, \
+                MIN(v) OVER (PARTITION BY grp) AS min_v, \
+                MAX(v) OVER (PARTITION BY grp) AS max_v, \
+                FIRST_VALUE(v) OVER (PARTITION BY grp ORDER BY id) AS fv \
+             FROM p2_t ORDER BY id",
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY v) FROM p2_empty ORDER BY id",
+            // No FROM / DUAL / SLEEP / ORDER BY alias & ordinal / LIMIT / OFFSET
+            "SELECT 1 + 2 AS c, SLEEP(0.001)",
+            "SELECT 42 FROM DUAL",
+            "SELECT id, v + 1 AS v1 FROM p2_t ORDER BY 2 DESC, id ASC LIMIT 3 OFFSET 1",
+            "SELECT id, v FROM p2_t WHERE v IS NOT NULL ORDER BY v DESC, id LIMIT 2 OFFSET 1",
+        ];
+
+        for sql in &vector_queries {
+            assert_parity(&mut session, sql, true);
+        }
+
+        // Aggregate + Window combined (supported in vector executor)
+        TEST_MODE.set(Some(Mode::Auto));
+        LAST_ROUTE.set(None);
+        let agg_win = exec(
+            &mut session,
+            "SELECT grp, SUM(v) AS sv, ROW_NUMBER() OVER (ORDER BY SUM(v) DESC, grp) AS rn FROM p2_t GROUP BY grp ORDER BY rn",
+        );
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(
+            agg_win.rows,
+            vec![
+                vec![Cell::Null, Cell::Int(100), Cell::Int(1)],
+                vec![Cell::Text("a".into()), Cell::Int(50), Cell::Int(2)],
+                vec![Cell::Text("b".into()), Cell::Int(5), Cell::Int(3)],
+            ]
+        );
+        TEST_MODE.set(None);
+
+        // Verify spill path works for new aggregates & DISTINCT
+        super::super::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(64));
+        for sql in [
+            "SELECT grp, MEDIAN(v), STDDEV_SAMP(v), BIT_XOR(v), GROUP_CONCAT(DISTINCT s SEPARATOR ';'), SUM(DISTINCT v) FROM p2_t GROUP BY grp ORDER BY grp",
+            "SELECT DISTINCT grp, s FROM p2_t ORDER BY grp, s",
+        ] {
+            assert_parity(&mut session, sql, true);
+        }
+        super::super::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
 
         assert_eq!(parent_budget.used(), 0);
         drop(_guard);

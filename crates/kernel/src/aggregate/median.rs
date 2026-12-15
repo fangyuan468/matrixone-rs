@@ -5,7 +5,7 @@ use crate::{
 };
 use std::cmp::Ordering;
 
-pub(super) fn result_kind(input: &Kind) -> Result<Kind> {
+pub(crate) fn result_kind(input: &Kind) -> Result<Kind> {
     match input {
         Kind::Decimal(39.., _) | Kind::Decimal(_, 38..) => Err(Error::unsupported(
             "MEDIAN requires a DECIMAL128 result with one extra fractional digit",
@@ -15,7 +15,7 @@ pub(super) fn result_kind(input: &Kind) -> Result<Kind> {
     }
 }
 
-pub(super) enum Median {
+pub(crate) enum Median {
     Numeric(Vec<f64>),
     Decimal { scale: usize, values: Vec<i128> },
 }
@@ -52,7 +52,7 @@ fn overflow() -> Error {
 }
 
 impl Median {
-    pub(super) fn new(input: Option<&Kind>) -> Self {
+    pub(crate) fn new(input: Option<&Kind>) -> Self {
         if let Some(Kind::Decimal(_, scale)) = input {
             Self::Decimal {
                 scale: *scale,
@@ -63,7 +63,7 @@ impl Median {
         }
     }
 
-    pub(super) fn add(&mut self, value: Cell, bytes: &mut usize) -> Result<()> {
+    pub(crate) fn add(&mut self, value: Cell, bytes: &mut usize) -> Result<()> {
         match self {
             Self::Numeric(values) => {
                 // Conversion is monotone. MO converts the middle operands
@@ -87,7 +87,7 @@ impl Median {
         }
     }
 
-    pub(super) fn finish(&mut self) -> Result<Cell> {
+    pub(crate) fn finish(&mut self) -> Result<Cell> {
         match self {
             Self::Numeric(values) => {
                 let Some((upper, lower)) = middle(values, f64::total_cmp) else {

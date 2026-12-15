@@ -18,9 +18,13 @@ pub(super) enum KeyAtom {
     Int(i128),
     Float(u64),
     Text(String),
+    Binary(Vec<u8>),
     Decimal(i128, usize),
     WideDecimal(String),
     Date(String),
+    DateTime(String),
+    Timestamp(String),
+    Time(i64),
 }
 
 impl Hash for KeyAtom {
@@ -39,6 +43,10 @@ impl Hash for KeyAtom {
                 3u8.hash(state);
                 s.as_str().hash(state);
             }
+            Self::Binary(b) => {
+                7u8.hash(state);
+                b.as_slice().hash(state);
+            }
             Self::Decimal(c, s) => {
                 4u8.hash(state);
                 c.hash(state);
@@ -52,6 +60,18 @@ impl Hash for KeyAtom {
                 6u8.hash(state);
                 s.as_str().hash(state);
             }
+            Self::DateTime(s) => {
+                8u8.hash(state);
+                s.as_str().hash(state);
+            }
+            Self::Timestamp(s) => {
+                9u8.hash(state);
+                s.as_str().hash(state);
+            }
+            Self::Time(t) => {
+                10u8.hash(state);
+                t.hash(state);
+            }
         }
     }
 }
@@ -61,9 +81,13 @@ pub(super) enum KeyRef<'a> {
     Int(i128),
     Float(u64),
     Text(&'a str),
+    Binary(&'a [u8]),
     Decimal(i128, usize),
     WideDecimal(&'a str),
     Date(Cow<'a, str>),
+    DateTime(&'a str),
+    Timestamp(&'a str),
+    Time(i64),
 }
 
 impl Hash for KeyRef<'_> {
@@ -82,6 +106,10 @@ impl Hash for KeyRef<'_> {
                 3u8.hash(state);
                 (*s).hash(state);
             }
+            Self::Binary(b) => {
+                7u8.hash(state);
+                (*b).hash(state);
+            }
             Self::Decimal(c, s) => {
                 4u8.hash(state);
                 c.hash(state);
@@ -94,6 +122,18 @@ impl Hash for KeyRef<'_> {
             Self::Date(s) => {
                 6u8.hash(state);
                 s.as_ref().hash(state);
+            }
+            Self::DateTime(s) => {
+                8u8.hash(state);
+                (*s).hash(state);
+            }
+            Self::Timestamp(s) => {
+                9u8.hash(state);
+                (*s).hash(state);
+            }
+            Self::Time(t) => {
+                10u8.hash(state);
+                t.hash(state);
             }
         }
     }
@@ -111,6 +151,30 @@ fn normalize_fixed_decimal(mut d: FixedDecimal) -> (i128, usize) {
 }
 
 impl<'a> KeyRef<'a> {
+    pub(super) fn from_cell(cell: &'a Cell) -> Result<Self> {
+        Ok(match cell {
+            Cell::Null => Self::Null,
+            Cell::Int(v) => Self::Int(i128::from(*v)),
+            Cell::UInt(v) => Self::Int(i128::from(*v)),
+            Cell::Float(v) => Self::Float(if *v == 0.0 { 0u64 } else { v.to_bits() }),
+            Cell::Text(s) => Self::Text(s.as_str()),
+            Cell::Binary(b) => Self::Binary(b.as_slice()),
+            Cell::Date(s) => Self::Date(Cow::Borrowed(s.as_str())),
+            Cell::DateTime(s) => Self::DateTime(s.as_str()),
+            Cell::Timestamp(s) => Self::Timestamp(s.as_str()),
+            Cell::Time(t) => Self::Time(*t),
+            Cell::Decimal(s) => {
+                if let Some(d) = FixedDecimal::parse(s) {
+                    let (c, sc) = normalize_fixed_decimal(d);
+                    Self::Decimal(c, sc)
+                } else {
+                    Self::WideDecimal(s.as_str())
+                }
+            }
+            _ => return Err(Error::unsupported("unsupported key atom type")),
+        })
+    }
+
     pub(super) fn from_batch_value(value: BatchValue<'a>) -> Result<Self> {
         Ok(match value {
             BatchValue::Null => Self::Null,
@@ -137,7 +201,10 @@ impl<'a> KeyRef<'a> {
                 };
                 Self::Date(Cow::Owned(s))
             }
-            _ => return Err(Error::unsupported("unsupported key atom type")),
+            BatchValue::DateTime(s) => Self::DateTime(s),
+            BatchValue::Timestamp(s) => Self::Timestamp(s),
+            BatchValue::Time(t) => Self::Time(t),
+            BatchValue::Cell(c) => Self::from_cell(c)?,
         })
     }
 
@@ -147,9 +214,13 @@ impl<'a> KeyRef<'a> {
             (Self::Int(a), KeyAtom::Int(b)) => a == b,
             (Self::Float(a), KeyAtom::Float(b)) => a == b,
             (Self::Text(a), KeyAtom::Text(b)) => *a == b.as_str(),
+            (Self::Binary(a), KeyAtom::Binary(b)) => *a == b.as_slice(),
             (Self::Decimal(c1, s1), KeyAtom::Decimal(c2, s2)) => c1 == c2 && s1 == s2,
             (Self::WideDecimal(a), KeyAtom::WideDecimal(b)) => *a == b.as_str(),
             (Self::Date(a), KeyAtom::Date(b)) => a.as_ref() == b.as_str(),
+            (Self::DateTime(a), KeyAtom::DateTime(b)) => *a == b.as_str(),
+            (Self::Timestamp(a), KeyAtom::Timestamp(b)) => *a == b.as_str(),
+            (Self::Time(a), KeyAtom::Time(b)) => a == b,
             _ => false,
         }
     }
@@ -160,9 +231,13 @@ impl<'a> KeyRef<'a> {
             KeyAtom::Int(v) => Self::Int(*v),
             KeyAtom::Float(b) => Self::Float(*b),
             KeyAtom::Text(s) => Self::Text(s.as_str()),
+            KeyAtom::Binary(b) => Self::Binary(b.as_slice()),
             KeyAtom::Decimal(c, sc) => Self::Decimal(*c, *sc),
             KeyAtom::WideDecimal(s) => Self::WideDecimal(s.as_str()),
             KeyAtom::Date(s) => Self::Date(Cow::Borrowed(s.as_str())),
+            KeyAtom::DateTime(s) => Self::DateTime(s.as_str()),
+            KeyAtom::Timestamp(s) => Self::Timestamp(s.as_str()),
+            KeyAtom::Time(t) => Self::Time(*t),
         }
     }
 
@@ -172,31 +247,19 @@ impl<'a> KeyRef<'a> {
             Self::Int(v) => KeyAtom::Int(*v),
             Self::Float(b) => KeyAtom::Float(*b),
             Self::Text(s) => KeyAtom::Text((*s).to_owned()),
+            Self::Binary(b) => KeyAtom::Binary((*b).to_vec()),
             Self::Decimal(c, s) => KeyAtom::Decimal(*c, *s),
             Self::WideDecimal(s) => KeyAtom::WideDecimal((*s).to_owned()),
             Self::Date(s) => KeyAtom::Date(s.as_ref().to_owned()),
+            Self::DateTime(s) => KeyAtom::DateTime((*s).to_owned()),
+            Self::Timestamp(s) => KeyAtom::Timestamp((*s).to_owned()),
+            Self::Time(t) => KeyAtom::Time(*t),
         }
     }
 }
 
 pub(super) fn canonical_atom(cell: &Cell) -> Result<KeyAtom> {
-    Ok(match cell {
-        Cell::Null => KeyAtom::Null,
-        Cell::Int(v) => KeyAtom::Int(i128::from(*v)),
-        Cell::UInt(v) => KeyAtom::Int(i128::from(*v)),
-        Cell::Float(v) => KeyAtom::Float(if *v == 0.0 { 0u64 } else { v.to_bits() }),
-        Cell::Text(s) => KeyAtom::Text(s.clone()),
-        Cell::Date(s) => KeyAtom::Date(s.clone()),
-        Cell::Decimal(s) => {
-            if let Some(d) = FixedDecimal::parse(s) {
-                let (c, sc) = normalize_fixed_decimal(d);
-                KeyAtom::Decimal(c, sc)
-            } else {
-                KeyAtom::WideDecimal(s.clone())
-            }
-        }
-        _ => return Err(Error::unsupported("unsupported key atom type")),
-    })
+    Ok(KeyRef::from_cell(cell)?.to_atom())
 }
 
 pub(super) struct ExprScratch {
@@ -469,10 +532,8 @@ impl BoundExpr {
             (BatchValue::Cell(Cell::Float(_)), Kind::Float | Kind::Float32) => true,
             (BatchValue::Text(_), kind) => kind.is_text(),
             (BatchValue::Cell(Cell::Json(_)), Kind::Json) => true,
-            (
-                BatchValue::Cell(Cell::Binary(_)),
-                Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob,
-            ) => true,
+            (BatchValue::Cell(Cell::Binary(_)), kind) if kind.is_binary() || kind.is_text() => true,
+            (BatchValue::Cell(Cell::Text(_)), kind) if kind.is_text() || kind.is_binary() => true,
             (BatchValue::Cell(Cell::Vector(_)), Kind::Vector(_)) => true,
             (BatchValue::Cell(Cell::Vector64(_)), Kind::Vector64(_)) => true,
             _ => false,
@@ -932,13 +993,9 @@ impl BoundExpr {
                     || (self.kind().is_integer() && *self.kind() != Kind::Uint64) => {}
             Cell::UInt(_) if *self.kind() == Kind::Uint64 => {}
             Cell::Float(_) if matches!(self.kind(), Kind::Float | Kind::Float32) => {}
-            Cell::Text(_) if self.kind().is_text() => {}
+            Cell::Text(_) if self.kind().is_text() || self.kind().is_binary() => {}
             Cell::Json(_) if *self.kind() == Kind::Json => {}
-            Cell::Binary(_)
-                if matches!(
-                    self.kind(),
-                    Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob
-                ) => {}
+            Cell::Binary(_) if self.kind().is_binary() || self.kind().is_text() => {}
             Cell::Vector(_) if matches!(self.kind(), Kind::Vector(_)) => {}
             Cell::Vector64(_) if matches!(self.kind(), Kind::Vector64(_)) => {}
             _ => return Err(Error::unsupported("expression value outside fixed domain")),
@@ -974,7 +1031,7 @@ impl BoundExpr {
         let mut out = DataBatch::new_empty(&super::schema(vec![self.kind().clone()]), None)?;
         for value in &values {
             check_cancel(cancel)?;
-            out.push_projected_value(0, value)?;
+            out.push_projected_exec_value(0, value)?;
             out.finish_projected_row();
         }
         drop(values);

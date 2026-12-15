@@ -3,14 +3,14 @@ use crate::types::*;
 use sqlparser::ast::{BinaryOperator, DuplicateTreatment, Expr};
 
 #[derive(Clone, Copy)]
-pub(super) enum Bitwise {
+pub(crate) enum Bitwise {
     And,
     Or,
     Xor,
 }
 
 impl Bitwise {
-    pub(super) fn bind(
+    pub(crate) fn bind(
         self,
         name: &str,
         arg: &Expr,
@@ -59,7 +59,7 @@ impl Bitwise {
         Ok(result)
     }
 
-    pub(super) fn add(self, slot: &mut Cell, value: Cell, bytes: &mut usize) -> Result<()> {
+    pub(crate) fn add(self, slot: &mut Cell, value: Cell, bytes: &mut usize) -> Result<()> {
         let value = match value {
             Cell::Int(v) => Cell::UInt(v as u64),
             Cell::UInt(_) | Cell::Binary(_) => value,
