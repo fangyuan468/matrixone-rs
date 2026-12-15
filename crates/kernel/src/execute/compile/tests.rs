@@ -1,0 +1,655 @@
+use crate::engine::Engine;
+use crate::execute::route::{LAST_ROUTE, Mode, TEST_MODE};
+use crate::types::Cell;
+
+fn exec(session: &mut crate::engine::Session, sql: &str) -> crate::types::Reply {
+    session
+        .execute(sql, &[], false)
+        .unwrap_or_else(|err| panic!("{sql}: {} ({})", err.message, err.code))
+}
+
+fn assert_parity(session: &mut crate::engine::Session, sql: &str, expect_vector: bool) {
+    TEST_MODE.set(Some(Mode::Legacy));
+    LAST_ROUTE.set(None);
+    let legacy = exec(session, sql);
+
+    TEST_MODE.set(Some(Mode::Auto));
+    LAST_ROUTE.set(None);
+    let auto = exec(session, sql);
+    assert_eq!(
+        auto.columns
+            .iter()
+            .map(|c| (&c.name, &c.kind))
+            .collect::<Vec<_>>(),
+        legacy
+            .columns
+            .iter()
+            .map(|c| (&c.name, &c.kind))
+            .collect::<Vec<_>>(),
+        "column metadata mismatch for: {sql}"
+    );
+    assert_eq!(auto.rows, legacy.rows, "row mismatch for: {sql}");
+    if expect_vector {
+        assert_eq!(
+            LAST_ROUTE.get(),
+            Some(Mode::Vector),
+            "expected vector route for: {sql}"
+        );
+    } else {
+        assert_ne!(
+            LAST_ROUTE.get(),
+            Some(Mode::Vector),
+            "expected legacy fallback for: {sql}"
+        );
+    }
+    TEST_MODE.set(None);
+}
+
+#[test]
+fn w4_p2_general_physical_plan_multi_join_agg_sort_matches_legacy() {
+    struct ParentBudgetGuard;
+    impl Drop for ParentBudgetGuard {
+        fn drop(&mut self) {
+            crate::execute::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let parent_budget = crate::batch::lease::Budget::new(128 * 1024 * 1024);
+    crate::execute::route::TEST_PARENT_BUDGET
+        .with(|slot| *slot.borrow_mut() = Some(parent_budget.clone()));
+    let _budget_guard = ParentBudgetGuard;
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-w4-p2-general-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+
+    for stmt in [
+        "CREATE TABLE grp (id INT PRIMARY KEY, label VARCHAR(24), tag VARCHAR(24))",
+        "CREATE TABLE mid (id INT PRIMARY KEY, grp_id INT, code BIGINT)",
+        "CREATE TABLE leaf (k1 INT, k2 INT, mid_id INT, price DECIMAL(10,2), disc DECIMAL(4,2), dt DATE, flag VARCHAR(4), qty INT, PRIMARY KEY(k1, k2))",
+        "INSERT INTO grp VALUES (1,'alpha','warm-red'),(2,'beta','cool-blue'),(3,NULL,'warm-gold')",
+        "INSERT INTO mid VALUES (10,1,100),(20,2,200),(30,1,300),(40,3,400),(50,NULL,500)",
+        "INSERT INTO leaf VALUES \
+             (1,1,10,10.00,0.10,'2024-03-01','A',2),\
+             (1,2,10,20.00,0.00,'2024-07-15','A',3),\
+             (2,1,20,30.00,0.20,'2025-01-10','B',5),\
+             (2,2,30,15.50,0.10,'2025-05-01','A',NULL),\
+             (3,1,40,NULL,0.05,'2024-11-20','C',4),\
+             (3,2,NULL,99.00,0.00,'2024-01-01','A',1)",
+    ] {
+        exec(&mut session, stmt);
+    }
+    // Seal into cold blocks, then apply hot overlay rows to exercise mixed cold+hot scan.
+    {
+        use crate::kv::ReadableDatabase;
+        use crate::storage::{
+            View,
+            column_layout::{SealBudget, try_auto_seal_table},
+            column_mvcc::CommitOutcome,
+        };
+        let db = engine.test_db();
+        for table_name in ["default.leaf", "default.mid"] {
+            let snapshot = db.begin_read().unwrap();
+            let view = View::Read(&snapshot, 0, None);
+            let access = view.column_access();
+            let schema = view.schema(table_name).unwrap();
+            drop(access);
+            drop(snapshot);
+            assert!(matches!(
+                try_auto_seal_table(
+                    db,
+                    0,
+                    schema.id.unwrap(),
+                    &schema.primary,
+                    1,
+                    16 * 1024 * 1024,
+                    SealBudget {
+                        max_rows: 1,
+                        max_bytes: 16 * 1024 * 1024,
+                        max_blocks: 128,
+                    },
+                )
+                .unwrap(),
+                Some(CommitOutcome::Committed(_))
+            ));
+        }
+    }
+    exec(
+        &mut session,
+        "INSERT INTO leaf VALUES (4,1,30,40.00,0.25,'2024-08-08','B',6)",
+    );
+    exec(
+        &mut session,
+        "UPDATE leaf SET qty = 7 WHERE k1 = 1 AND k2 = 1",
+    );
+
+    // 1. Multi-table INNER JOIN + DP join order + column pruning + LIKE + arithmetic + GROUP BY + ORDER BY + LIMIT
+    assert_parity(
+        &mut session,
+        "SELECT g.label, EXTRACT(YEAR FROM l.dt) AS yr, COUNT(*) AS cnt, COUNT(l.price) AS pcnt, \
+             SUM(l.price * (1 - l.disc)) AS net, MIN(l.qty) AS mn, MAX(l.qty) AS mx \
+             FROM leaf l \
+             INNER JOIN mid m ON l.mid_id = m.id \
+             INNER JOIN grp g ON m.grp_id = g.id \
+             WHERE g.tag LIKE '%warm%' AND l.dt >= DATE '2024-01-01' \
+             GROUP BY g.label, yr \
+             ORDER BY yr DESC, g.label ASC LIMIT 10",
+        true,
+    );
+
+    // 2. Comma join syntax + post-join DECIMAL residual + ordinal ORDER BY + OFFSET/LIMIT
+    assert_parity(
+        &mut session,
+        "SELECT g.id, SUM(l.qty) AS total_qty, SUM(l.price + l.disc) AS sum_pd \
+             FROM grp g, mid m, leaf l \
+             WHERE g.id = m.grp_id AND m.id = l.mid_id AND m.code > 100 AND (l.price + l.disc) > 10.00 \
+             GROUP BY g.id \
+             ORDER BY 2 DESC, 1 ASC LIMIT 1 OFFSET 1",
+        true,
+    );
+
+    // 3. Ungrouped aggregates on multi-table join returning empty set (COUNT(*)=0, others NULL)
+    assert_parity(
+        &mut session,
+        "SELECT COUNT(*), COUNT(l.price), SUM(l.price), MIN(l.dt), MAX(l.flag) \
+             FROM leaf l INNER JOIN mid m ON l.mid_id = m.id \
+             WHERE m.code > 99999",
+        true,
+    );
+
+    // 4. Grouped aggregates returning empty set (0 rows)
+    assert_parity(
+        &mut session,
+        "SELECT l.flag, COUNT(*) FROM leaf l WHERE l.k1 < 0 GROUP BY l.flag",
+        true,
+    );
+
+    // 5. Single-table GROUP BY with NULL group keys and multi-column aggregates
+    assert_parity(
+        &mut session,
+        "SELECT flag, COUNT(*), COUNT(price), SUM(price * (1 - disc)), MIN(dt), MAX(qty) \
+             FROM leaf GROUP BY flag ORDER BY flag ASC",
+        true,
+    );
+
+    // 6. Single-table scan + filter + projection + ORDER BY + LIMIT without aggregates
+    assert_parity(
+        &mut session,
+        "SELECT k1, k2, price - disc AS adj, dt FROM leaf WHERE price IS NOT NULL ORDER BY adj DESC, k1 ASC, k2 ASC LIMIT 4 OFFSET 1",
+        true,
+    );
+
+    // 7. S2B shapes (LEFT JOIN, DISTINCT) now run on Vector; unsupported shapes fall back cleanly
+    assert_parity(
+        &mut session,
+        "SELECT l.k1, m.code FROM leaf l LEFT JOIN mid m ON l.mid_id = m.id ORDER BY l.k1, l.k2",
+        true,
+    );
+    assert_parity(
+        &mut session,
+        "SELECT DISTINCT flag FROM leaf ORDER BY flag",
+        true,
+    );
+    assert_parity(
+        &mut session,
+        "SELECT l.k1, m.code FROM leaf l RIGHT JOIN mid m ON l.mid_id = m.id ORDER BY l.k1, m.code",
+        false,
+    );
+
+    // 8. Composite integer equi-join + NULL join keys excluded
+    exec(
+        &mut session,
+        "CREATE TABLE comp (a INT, b INT, note VARCHAR(16))",
+    );
+    exec(
+        &mut session,
+        "INSERT INTO comp VALUES (1,1,'hit1'),(1,2,'hit2'),(4,1,'hit4'),(NULL,1,'null')",
+    );
+    assert_parity(
+        &mut session,
+        "SELECT c.note, l.qty FROM comp c INNER JOIN leaf l ON c.a = l.k1 AND c.b = l.k2 ORDER BY c.note",
+        true,
+    );
+    assert_eq!(
+            exec(
+                &mut session,
+                "SELECT c.note FROM comp c INNER JOIN leaf l ON c.a = l.k1 AND c.b = l.k2 ORDER BY c.note"
+            )
+            .rows,
+            vec![
+                vec![Cell::Text("hit1".into())],
+                vec![Cell::Text("hit2".into())],
+                vec![Cell::Text("hit4".into())],
+            ]
+        );
+
+    assert_eq!(parent_budget.used(), 0);
+    drop(_budget_guard);
+    drop(session);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&path);
+}
+
+#[test]
+fn s2b_operators_expressions_left_join_cte_subquery_parity() {
+    struct CleanupGuard;
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            TEST_MODE.set(None);
+            crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+            crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+            crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+            crate::execute::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let parent_budget = crate::batch::lease::Budget::new(128 * 1024 * 1024);
+    crate::execute::route::TEST_PARENT_BUDGET
+        .with(|slot| *slot.borrow_mut() = Some(parent_budget.clone()));
+    let _guard = CleanupGuard;
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-s2b-compile-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+
+    for stmt in [
+        "CREATE TABLE orders_t (oid INT, cust_id INT, tag VARCHAR(32), dt DATE, amt DECIMAL(12,2), ship VARCHAR(16))",
+        "CREATE TABLE cust_t (cid INT, code VARCHAR(32), dt DATE, credit DECIMAL(12,2), seg VARCHAR(16))",
+        "INSERT INTO cust_t VALUES \
+                (1,'C01','1995-03-10',100.50,'GOLD'), \
+                (2,'C02','1995-03-20',200.00,'SILVER'), \
+                (3,'C03','1995-04-01',50.25,'BRONZE'), \
+                (4,'C04','1995-05-01',NULL,'NONE')",
+        "INSERT INTO orders_t VALUES \
+                (10,1,'alpha-ship','1995-03-10',40.00,'AIR'), \
+                (11,1,'alpha-rail','1995-03-11',60.50,'RAIL'), \
+                (12,2,'beta-air','1995-03-20',125.00,'GOLD'), \
+                (13,2,'beta-sea','1995-03-21',75.00,'SEA'), \
+                (14,9,'orphan','1995-04-01',10.00,'MAIL'), \
+                (15,NULL,'null-cust','1995-04-02',20.00,'AIR')",
+    ] {
+        exec(&mut session, stmt);
+    }
+
+    // Piece-by-piece + combined: AVG, COUNT(DISTINCT), CASE, SUBSTRING/SUBSTR, division, DATE +- INTERVAL, HAVING, ORDER BY
+    assert_parity(
+        &mut session,
+        "SELECT AVG(amt), COUNT(DISTINCT ship) FROM orders_t",
+        true,
+    );
+    assert_parity(
+        &mut session,
+        "SELECT SUM(CASE WHEN ship = 'AIR' THEN amt ELSE 0 END) FROM orders_t",
+        true,
+    );
+    assert_parity(
+        &mut session,
+        "SELECT SUM(amt) / SUM(amt) FROM orders_t",
+        true,
+    );
+    assert_parity(
+        &mut session,
+        "SELECT oid FROM orders_t WHERE dt >= DATE '1995-03-15' - INTERVAL '10' DAY ORDER BY oid",
+        true,
+    );
+    assert_parity(
+        &mut session,
+        "SELECT oid FROM orders_t WHERE ((ship IN ('AIR', 'RAIL') AND amt BETWEEN 30.00 AND 150.00) OR (NOT (ship = 'MAIL') AND SUBSTRING(tag, 1, 4) = 'beta')) ORDER BY oid",
+        true,
+    );
+    assert_parity(
+        &mut session,
+        "SELECT o.cust_id, AVG(o.amt) AS avg_amt, COUNT(DISTINCT o.ship) AS ship_cnt, \
+                    SUM(CASE WHEN o.ship = 'AIR' THEN o.amt ELSE 0 END) / SUM(o.amt) AS air_share \
+             FROM orders_t o \
+             WHERE o.cust_id IS NOT NULL \
+               AND o.dt >= DATE '1995-03-15' - INTERVAL '10' DAY \
+               AND ((o.ship IN ('AIR', 'RAIL') AND o.amt BETWEEN 30.00 AND 150.00) \
+                    OR (NOT (o.ship = 'MAIL') AND SUBSTRING(o.tag, 1, 4) = 'beta')) \
+             GROUP BY o.cust_id \
+             HAVING COUNT(DISTINCT o.ship) >= 1 \
+             ORDER BY AVG(o.amt) DESC, o.cust_id ASC",
+        true,
+    );
+    assert_parity(
+        &mut session,
+        "SELECT o.oid FROM orders_t o ORDER BY SUBSTR(o.tag, 2, 4) ASC, o.oid DESC",
+        true,
+    );
+
+    // Division by zero in SELECT matches Legacy NULL semantics on Vector
+    assert_parity(
+        &mut session,
+        "SELECT amt / 0 FROM orders_t WHERE oid = 10",
+        true,
+    );
+
+    // Unordered LIMIT/OFFSET + DISTINCT
+    TEST_MODE.set(Some(Mode::Auto));
+    LAST_ROUTE.set(None);
+    let limited = exec(&mut session, "SELECT oid FROM orders_t LIMIT 3 OFFSET 1");
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(limited.rows.len(), 3);
+    TEST_MODE.set(None);
+
+    assert_parity(
+        &mut session,
+        "SELECT DISTINCT ship FROM orders_t WHERE ship IS NOT NULL ORDER BY ship",
+        true,
+    );
+
+    // LEFT JOIN (in-memory & forced spill) + ON residual + ON right-side pushdown
+    let left_queries = [
+        "SELECT c.cid, o.oid, o.amt FROM cust_t c LEFT JOIN orders_t o ON c.cid = o.cust_id AND o.amt > 50 ORDER BY c.cid, o.oid",
+        "SELECT c.cid, COUNT(o.oid) AS oc FROM cust_t c LEFT JOIN orders_t o ON c.cid = o.cust_id AND o.ship <> 'MAIL' GROUP BY c.cid ORDER BY c.cid",
+        // Text, Date, and Decimal equi-joins
+        "SELECT o.oid, c.seg FROM orders_t o INNER JOIN cust_t c ON o.dt = c.dt ORDER BY o.oid, c.cid",
+        "SELECT o.oid, c.code FROM orders_t o INNER JOIN cust_t c ON o.amt = c.credit ORDER BY o.oid",
+        "SELECT o.oid, c.code FROM orders_t o INNER JOIN cust_t c ON o.ship = c.seg ORDER BY o.oid, c.cid",
+        // Derived table with column rename list + multi-ref CTE via SpoolNode
+        "SELECT s.k, s.total_amt FROM (SELECT cust_id, SUM(amt) FROM orders_t WHERE cust_id IS NOT NULL GROUP BY cust_id) AS s(k, total_amt) ORDER BY s.k",
+        "WITH sums AS (SELECT cust_id AS cid, SUM(amt) AS tot FROM orders_t WHERE cust_id IS NOT NULL GROUP BY cust_id) \
+             SELECT c.cid, a.tot, b.tot FROM cust_t c LEFT JOIN sums a ON c.cid = a.cid LEFT JOIN sums b ON c.cid = b.cid AND b.tot > 100 ORDER BY c.cid",
+        // Uncorrelated scalar subquery (1 row and empty -> NULL) + IN/NOT IN subquery
+        "SELECT oid, amt FROM orders_t WHERE amt > (SELECT AVG(amt) FROM orders_t) ORDER BY oid",
+        "SELECT oid, (SELECT MAX(credit) FROM cust_t WHERE cid < 0) AS empty_max FROM orders_t ORDER BY oid",
+        "SELECT cid FROM cust_t WHERE cid IN (SELECT cust_id FROM orders_t WHERE ship = 'AIR') ORDER BY cid",
+        "SELECT cid FROM cust_t WHERE cid NOT IN (SELECT cust_id FROM orders_t WHERE cust_id IS NOT NULL AND ship = 'RAIL') ORDER BY cid",
+        "SELECT oid FROM orders_t WHERE oid IN (SELECT cid FROM cust_t WHERE cid < 0)",
+    ];
+    for sql in left_queries {
+        assert_parity(&mut session, sql, true);
+    }
+
+    // Forced spill on LEFT JOIN + Spool + Agg + Sort (verify SpoolNode materializes once)
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(64));
+    crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(64));
+    crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(64));
+    crate::execute::physical::TEST_SPOOL_MATERIALIZATIONS.set(0);
+    assert_parity(
+        &mut session,
+        "WITH cte AS (SELECT cust_id AS cid, COUNT(*) AS cnt, SUM(amt) AS tot FROM orders_t GROUP BY cust_id) \
+             SELECT c.cid, a.cnt, b.tot FROM cust_t c LEFT JOIN cte a ON c.cid = a.cid LEFT JOIN cte b ON c.cid = b.cid ORDER BY c.cid",
+        true,
+    );
+    assert_eq!(
+        crate::execute::physical::TEST_SPOOL_MATERIALIZATIONS.get(),
+        1
+    );
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+    crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+    crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+
+    // NOT IN (SELECT col WITH NULL) must return 0 rows per SQL-3VL
+    assert_parity(
+        &mut session,
+        "SELECT cid FROM cust_t WHERE cid NOT IN (SELECT cust_id FROM orders_t)",
+        true,
+    );
+
+    // Multi-row scalar subquery must return identical 20101 cardinality error in both modes
+    let mut codes = Vec::new();
+    for mode in [Mode::Legacy, Mode::Vector] {
+        TEST_MODE.set(Some(mode));
+        let err = session
+            .execute(
+                "SELECT oid FROM orders_t WHERE amt = (SELECT credit FROM cust_t)",
+                &[],
+                false,
+            )
+            .unwrap_err();
+        codes.push(err.code);
+    }
+    assert_eq!(codes, vec![20101, 20101]);
+    TEST_MODE.set(None);
+
+    assert_eq!(parent_budget.used(), 0);
+    drop(_guard);
+    drop(session);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&path);
+}
+
+#[test]
+fn s2c_correlated_subquery_semi_anti_agg_parity() {
+    struct CleanupGuard;
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            TEST_MODE.set(None);
+            crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+            crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+            crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+            crate::execute::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let parent_budget = crate::batch::lease::Budget::new(128 * 1024 * 1024);
+    crate::execute::route::TEST_PARENT_BUDGET
+        .with(|slot| *slot.borrow_mut() = Some(parent_budget.clone()));
+    let _guard = CleanupGuard;
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-s2c-compile-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+
+    for stmt in [
+        "CREATE TABLE c_cust (c_custkey INT, c_name VARCHAR(32), c_acctbal DECIMAL(12,2), c_phone VARCHAR(16))",
+        "CREATE TABLE c_orders (o_orderkey INT, o_custkey INT, o_status VARCHAR(8))",
+        "CREATE TABLE c_line (l_orderkey INT, l_partkey INT, l_suppkey INT, l_qty DECIMAL(12,2), l_commit DATE, l_receipt DATE)",
+        "CREATE TABLE c_part (p_partkey INT, p_brand VARCHAR(16))",
+        "CREATE TABLE c_ps (ps_partkey INT, ps_suppkey INT, ps_cost DECIMAL(12,2), ps_avail INT)",
+        "INSERT INTO c_cust VALUES \
+                (1,'A',100.00,'24-111'),(2,'B',200.00,'33-222'),(3,'C',50.00,'24-333'),(4,'D',300.00,'99-444'),(NULL,'N',10.00,'24-000')",
+        "INSERT INTO c_orders VALUES \
+                (10,1,'F'),(11,1,'O'),(12,3,'F'),(13,NULL,'F'),(14,2,'F')",
+        "INSERT INTO c_line VALUES \
+                (10,100,1,10.00,'1995-01-01','1995-01-05'),\
+                (10,100,2,20.00,'1995-01-05','1995-01-02'),\
+                (10,100,2,30.00,'1995-01-01','1995-01-10'),\
+                (11,101,1,40.00,'1995-01-01','1995-01-05'),\
+                (12,100,3,5.00,'1995-01-10','1995-01-05'),\
+                (14,101,1,50.00,'1995-01-01','1995-01-03'),\
+                (14,101,3,60.00,'1995-01-05','1995-01-02'),\
+                (NULL,100,1,99.00,'1995-01-01','1995-01-05')",
+        "INSERT INTO c_part VALUES (100,'B1'),(101,'B1'),(102,'B2'),(NULL,'B1')",
+        "INSERT INTO c_ps VALUES (100,1,10.00,10),(100,2,25.00,20),(100,3,10.00,5),(101,1,15.00,50),(102,1,5.00,10)",
+    ] {
+        exec(&mut session, stmt);
+    }
+
+    let vector_queries = [
+        // Correlated EXISTS & NOT EXISTS (including NULL keys and duplicate build keys)
+        "SELECT o.o_orderkey FROM c_orders o WHERE EXISTS (SELECT * FROM c_line l WHERE l.l_orderkey = o.o_orderkey AND l.l_commit < l.l_receipt) ORDER BY o.o_orderkey",
+        "SELECT c.c_name FROM c_cust c WHERE NOT EXISTS (SELECT * FROM c_orders o WHERE o.o_custkey = c.c_custkey) ORDER BY c.c_name",
+        // Q21-style Semi + Anti with <> residual and same-table correlation alias
+        "SELECT l1.l_orderkey, l1.l_suppkey FROM c_line l1 \
+             WHERE EXISTS (SELECT * FROM c_line l2 WHERE l2.l_orderkey = l1.l_orderkey AND l2.l_suppkey <> l1.l_suppkey) \
+               AND NOT EXISTS (SELECT * FROM c_line l3 WHERE l3.l_orderkey = l1.l_orderkey AND l3.l_suppkey <> l1.l_suppkey AND l3.l_receipt > l3.l_commit) \
+             ORDER BY l1.l_orderkey, l1.l_suppkey",
+        // Q17-style correlated AVG with multiplier and same-name table shadowing (unqualified l_partkey)
+        "SELECT p.p_partkey, SUM(l.l_qty) FROM c_part p, c_line l \
+             WHERE p.p_partkey = l.l_partkey AND p.p_brand = 'B1' \
+               AND l.l_qty < (SELECT 0.5 * AVG(l_qty) FROM c_line WHERE l_partkey = p.p_partkey) \
+             GROUP BY p.p_partkey ORDER BY p.p_partkey",
+        // Q2-style MIN over multi-table join
+        "SELECT p.p_partkey, ps.ps_suppkey, ps.ps_cost FROM c_part p, c_ps ps \
+             WHERE p.p_partkey = ps.ps_partkey \
+               AND ps.ps_cost = (SELECT MIN(ps_cost) FROM c_ps WHERE ps_partkey = p.p_partkey) \
+             ORDER BY p.p_partkey, ps.ps_suppkey",
+        // Q20-style multi-key correlated SUM nested inside IN subquery
+        "SELECT ps.ps_partkey, ps.ps_suppkey FROM c_ps ps \
+             WHERE ps.ps_partkey IN (SELECT p_partkey FROM c_part WHERE p_brand = 'B1') \
+               AND ps.ps_avail > (SELECT 0.5 * SUM(l_qty) FROM c_line WHERE l_partkey = ps_partkey AND l_suppkey = ps_suppkey) \
+             ORDER BY ps.ps_partkey, ps.ps_suppkey",
+        // Q22-style derived table with uncorrelated AVG + correlated NOT EXISTS
+        "SELECT cs.code, COUNT(*) AS cnt FROM ( \
+                SELECT SUBSTRING(c_phone FROM 1 FOR 2) AS code, c_acctbal \
+                FROM c_cust \
+                WHERE c_acctbal > (SELECT AVG(c_acctbal) FROM c_cust WHERE c_acctbal > 0) \
+                  AND NOT EXISTS (SELECT * FROM c_orders WHERE o_custkey = c_custkey) \
+             ) AS cs GROUP BY cs.code ORDER BY cs.code",
+        // Unmatched NULL & empty build check for Anti
+        "SELECT c.c_name FROM c_cust c WHERE NOT EXISTS (SELECT * FROM c_orders o WHERE o.o_custkey = c.c_custkey AND o.o_status = 'Z') ORDER BY c.c_name",
+    ];
+
+    for sql in &vector_queries {
+        assert_parity(&mut session, sql, true);
+    }
+
+    // Verify spill path works for Semi/Anti (with & without residual) and ScalarAgg
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(64));
+    crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(64));
+    for sql in &vector_queries {
+        assert_parity(&mut session, sql, true);
+    }
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+    crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+
+    // COUNT(*) correlated subquery must fall back safely (not hit COUNT bug)
+    assert_parity(
+        &mut session,
+        "SELECT c.c_custkey FROM c_cust c WHERE 0 = (SELECT COUNT(*) FROM c_orders o WHERE o.o_custkey = c.c_custkey) ORDER BY c.c_custkey",
+        false,
+    );
+
+    assert_eq!(parent_budget.used(), 0);
+    drop(_guard);
+    drop(session);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&path);
+}
+
+#[test]
+fn phase_a_cut2_single_table_aggregates_distinct_window_and_dual_parity() {
+    struct ParentBudgetGuard;
+    impl Drop for ParentBudgetGuard {
+        fn drop(&mut self) {
+            crate::execute::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let parent_budget = crate::batch::lease::Budget::new(128 * 1024 * 1024);
+    crate::execute::route::TEST_PARENT_BUDGET
+        .with(|slot| *slot.borrow_mut() = Some(parent_budget.clone()));
+    let _guard = ParentBudgetGuard;
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-p2-single-table-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+
+    for stmt in [
+        "CREATE TABLE p2_t (id INT PRIMARY KEY, grp VARCHAR(16), v INT, f DOUBLE, d DECIMAL(10, 2), b VARBINARY(8), s VARCHAR(32))",
+        "CREATE TABLE p2_empty (id INT PRIMARY KEY, grp VARCHAR(16), v INT)",
+        "INSERT INTO p2_t VALUES \
+                (1, 'a', 10, 1.5, 10.25, X'0f', 'x'), \
+                (2, 'a', 20, 2.5, 20.50, X'03', 'y'), \
+                (3, 'a', 20, 2.5, 20.50, X'07', 'x'), \
+                (4, 'b', 5, 0.0, 5.00, X'0a', 'z'), \
+                (5, 'b', NULL, -0.0, NULL, NULL, NULL), \
+                (6, NULL, 100, 3.5, 100.00, X'01', 'w')",
+    ] {
+        exec(&mut session, stmt);
+    }
+
+    let vector_queries = [
+        // Full aggregates: MEDIAN, BIT_AND/OR/XOR, STDDEV*/VAR*, ANY_VALUE, GROUP_CONCAT
+        "SELECT grp, MEDIAN(v), MEDIAN(DISTINCT v), MEDIAN(d) FROM p2_t GROUP BY grp ORDER BY grp",
+        "SELECT BIT_AND(v), BIT_OR(v), BIT_XOR(v), BIT_AND(b), BIT_OR(b), BIT_XOR(b) FROM p2_t",
+        "SELECT grp, STDDEV(v), STDDEV_POP(v), STDDEV_SAMP(v), VAR_POP(v), VAR_SAMP(v), VARIANCE(v) FROM p2_t GROUP BY grp ORDER BY grp",
+        "SELECT STDDEV(DISTINCT v), VAR_SAMP(DISTINCT d) FROM p2_t",
+        "SELECT grp, ANY_VALUE(s), GROUP_CONCAT(s SEPARATOR '|') FROM p2_t GROUP BY grp ORDER BY grp",
+        "SELECT grp, GROUP_CONCAT(DISTINCT s SEPARATOR ';'), GROUP_CONCAT(id, s) FROM p2_t GROUP BY grp ORDER BY grp",
+        // DISTINCT aggregates
+        "SELECT grp, SUM(DISTINCT v), AVG(DISTINCT v), SUM(DISTINCT d), AVG(DISTINCT d), MIN(DISTINCT v), MAX(DISTINCT v) FROM p2_t GROUP BY grp ORDER BY grp",
+        // Empty set aggregates
+        "SELECT COUNT(*), SUM(v), MEDIAN(v), STDDEV(v), BIT_AND(v), GROUP_CONCAT(grp) FROM p2_empty",
+        // SELECT DISTINCT (including Float and ORDER BY)
+        "SELECT DISTINCT grp, s FROM p2_t ORDER BY grp, s",
+        "SELECT DISTINCT f FROM p2_t ORDER BY f",
+        // Complex HAVING & post-agg expressions
+        "SELECT grp, SUM(v) + COUNT(v) AS total, COALESCE(SUM(v), 0) FROM p2_t GROUP BY grp HAVING SUM(v) + COUNT(v) > 10 ORDER BY total DESC",
+        // Window functions (ROW_NUMBER, COUNT, SUM, MIN, MAX, FIRST_VALUE)
+        "SELECT id, grp, v, \
+                ROW_NUMBER() OVER (PARTITION BY grp ORDER BY v, id) AS rn, \
+                COUNT(*) OVER (PARTITION BY grp) AS cnt, \
+                SUM(v) OVER (PARTITION BY grp ORDER BY id) AS run_sum, \
+                MIN(v) OVER (PARTITION BY grp) AS min_v, \
+                MAX(v) OVER (PARTITION BY grp) AS max_v, \
+                FIRST_VALUE(v) OVER (PARTITION BY grp ORDER BY id) AS fv \
+             FROM p2_t ORDER BY id",
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY v) FROM p2_empty ORDER BY id",
+        // No FROM / DUAL / SLEEP / ORDER BY alias & ordinal / LIMIT / OFFSET
+        "SELECT 1 + 2 AS c, SLEEP(0.001)",
+        "SELECT 42 FROM DUAL",
+        "SELECT id, v + 1 AS v1 FROM p2_t ORDER BY 2 DESC, id ASC LIMIT 3 OFFSET 1",
+        "SELECT id, v FROM p2_t WHERE v IS NOT NULL ORDER BY v DESC, id LIMIT 2 OFFSET 1",
+    ];
+
+    for sql in &vector_queries {
+        assert_parity(&mut session, sql, true);
+    }
+
+    // Aggregate + Window combined (supported in vector executor)
+    TEST_MODE.set(Some(Mode::Auto));
+    LAST_ROUTE.set(None);
+    let agg_win = exec(
+        &mut session,
+        "SELECT grp, SUM(v) AS sv, ROW_NUMBER() OVER (ORDER BY SUM(v) DESC, grp) AS rn FROM p2_t GROUP BY grp ORDER BY rn",
+    );
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(
+        agg_win.rows,
+        vec![
+            vec![Cell::Null, Cell::Int(100), Cell::Int(1)],
+            vec![Cell::Text("a".into()), Cell::Int(50), Cell::Int(2)],
+            vec![Cell::Text("b".into()), Cell::Int(5), Cell::Int(3)],
+        ]
+    );
+    TEST_MODE.set(None);
+
+    // Verify spill path works for new aggregates & DISTINCT
+    crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(64));
+    for sql in [
+        "SELECT grp, MEDIAN(v), STDDEV_SAMP(v), BIT_XOR(v), GROUP_CONCAT(DISTINCT s SEPARATOR ';'), SUM(DISTINCT v) FROM p2_t GROUP BY grp ORDER BY grp",
+        "SELECT DISTINCT grp, s FROM p2_t ORDER BY grp, s",
+    ] {
+        assert_parity(&mut session, sql, true);
+    }
+    crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+
+    assert_eq!(parent_budget.used(), 0);
+    drop(_guard);
+    drop(session);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&path);
+}

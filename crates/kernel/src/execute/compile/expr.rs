@@ -1,0 +1,1549 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
+
+use sqlparser::ast::{
+    BinaryOperator, DataType, DateTimeField, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
+    Ident, UnaryOperator, Value, visit_expressions, visit_expressions_mut,
+};
+
+use super::{
+    CORR_PLACEHOLDER_PREFIX, INSUB_PLACEHOLDER_PREFIX, OUTER_SLOT_PREFIX,
+    SCALAR_PLACEHOLDER_PREFIX,
+    aggregate::{
+        contains_aggregate, is_aggregate_name, is_distinct_function, simple_function_args,
+    },
+};
+use crate::{
+    batch::{SlotId, TypedScalar},
+    context::EvalContext,
+    execute::expression::{
+        BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, canonical_atom,
+    },
+    types::{Cell, Kind, Schema},
+};
+
+pub(super) fn slot_index(expr: &Expr) -> Option<usize> {
+    let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    id.value.strip_prefix("__mors_join_")?.parse().ok()
+}
+
+pub(super) fn outer_slot_index(expr: &Expr) -> Option<usize> {
+    let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    id.value.strip_prefix(OUTER_SLOT_PREFIX)?.parse().ok()
+}
+
+pub(super) fn placeholder_index(expr: &Expr, prefix: &str) -> Option<usize> {
+    let Expr::Value(Value::Placeholder(tag)) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    tag.strip_prefix(prefix)?.parse().ok()
+}
+
+pub(super) fn expr_has_column_or_subquery(expr: &Expr) -> bool {
+    if slot_index(expr).is_some()
+        || placeholder_index(expr, SCALAR_PLACEHOLDER_PREFIX).is_some()
+        || placeholder_index(expr, INSUB_PLACEHOLDER_PREFIX).is_some()
+    {
+        return true;
+    }
+    match crate::bind::unparenthesized(expr) {
+        Expr::Identifier(_)
+        | Expr::CompoundIdentifier(_)
+        | Expr::Subquery(_)
+        | Expr::InSubquery { .. }
+        | Expr::Exists { .. } => true,
+        Expr::UnaryOp { expr, .. }
+        | Expr::IsNull(expr)
+        | Expr::IsNotNull(expr)
+        | Expr::Extract { expr, .. } => expr_has_column_or_subquery(expr),
+        Expr::BinaryOp { left, right, .. } => {
+            expr_has_column_or_subquery(left) || expr_has_column_or_subquery(right)
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            expr_has_column_or_subquery(expr)
+                || expr_has_column_or_subquery(low)
+                || expr_has_column_or_subquery(high)
+        }
+        Expr::InList { expr, list, .. } => {
+            expr_has_column_or_subquery(expr) || list.iter().any(expr_has_column_or_subquery)
+        }
+        Expr::Like { expr, pattern, .. } => {
+            expr_has_column_or_subquery(expr) || expr_has_column_or_subquery(pattern)
+        }
+        Expr::Substring {
+            expr,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            expr_has_column_or_subquery(expr)
+                || substring_from
+                    .as_deref()
+                    .is_some_and(expr_has_column_or_subquery)
+                || substring_for
+                    .as_deref()
+                    .is_some_and(expr_has_column_or_subquery)
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => {
+            operand.as_deref().is_some_and(expr_has_column_or_subquery)
+                || conditions.iter().any(expr_has_column_or_subquery)
+                || results.iter().any(expr_has_column_or_subquery)
+                || else_result
+                    .as_deref()
+                    .is_some_and(expr_has_column_or_subquery)
+        }
+        Expr::Function(f) => match &f.args {
+            FunctionArguments::List(args) => args.args.iter().any(|arg| match arg {
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => expr_has_column_or_subquery(e),
+                _ => false,
+            }),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub(super) fn cell_to_ast(cell: &Cell) -> Option<Expr> {
+    Some(match cell {
+        Cell::Null => Expr::Value(Value::Null),
+        Cell::Int(v) => {
+            if *v < 0 {
+                Expr::UnaryOp {
+                    op: UnaryOperator::Minus,
+                    expr: Box::new(Expr::Value(Value::Number(
+                        v.unsigned_abs().to_string(),
+                        false,
+                    ))),
+                }
+            } else {
+                Expr::Value(Value::Number(v.to_string(), false))
+            }
+        }
+        Cell::UInt(_) | Cell::Float(_) => return None,
+        Cell::Decimal(s) => {
+            if !s.contains('.') {
+                return None;
+            }
+            if let Some(rest) = s.strip_prefix('-') {
+                Expr::UnaryOp {
+                    op: UnaryOperator::Minus,
+                    expr: Box::new(Expr::Value(Value::Number(rest.to_string(), false))),
+                }
+            } else {
+                Expr::Value(Value::Number(s.clone(), false))
+            }
+        }
+        Cell::Text(s) => Expr::Value(Value::SingleQuotedString(s.clone())),
+        Cell::Date(s) => Expr::TypedString {
+            data_type: DataType::Date,
+            value: s.clone(),
+        },
+        _ => return None,
+    })
+}
+
+pub(super) fn fold_constant_expr(
+    expr: &Expr,
+    expected: Option<&Kind>,
+    context: EvalContext<'_>,
+) -> Option<TypedScalar> {
+    if let Some(scalar) = literal_scalar(expr, expected) {
+        return Some(scalar);
+    }
+    if expr_has_column_or_subquery(expr)
+        || contains_aggregate(expr)
+        || crate::expr::contains_sleep(expr)
+    {
+        return None;
+    }
+    let kind = crate::bind::validate_expr_in(expr, None, context).ok()?;
+    if !supported_column_kind(&kind) {
+        return None;
+    }
+    let cell = crate::expr::eval(expr, None, &[], context).ok()?;
+    TypedScalar::new(kind, cell).ok()
+}
+
+pub(super) fn fold_constant_ast(expr: &mut Expr, context: EvalContext<'_>) {
+    if matches!(
+        crate::bind::unparenthesized(expr),
+        Expr::Value(_) | Expr::TypedString { .. }
+    ) {
+        return;
+    }
+    if !expr_has_column_or_subquery(expr)
+        && !contains_aggregate(expr)
+        && !crate::expr::contains_sleep(expr)
+        && let Ok(kind) = crate::bind::validate_expr_in(expr, None, context)
+        && supported_column_kind(&kind)
+        && let Ok(cell) = crate::expr::eval(expr, None, &[], context)
+        && let Some(lit) = cell_to_ast(&cell)
+        && crate::bind::validate_expr_in(&lit, None, context)
+            .ok()
+            .as_ref()
+            == Some(&kind)
+    {
+        *expr = lit;
+        return;
+    }
+    match expr {
+        Expr::Nested(inner) => fold_constant_ast(inner, context),
+        Expr::UnaryOp { expr: inner, .. }
+        | Expr::IsNull(inner)
+        | Expr::IsNotNull(inner)
+        | Expr::Extract { expr: inner, .. } => fold_constant_ast(inner, context),
+        Expr::BinaryOp { left, right, .. } => {
+            fold_constant_ast(left, context);
+            fold_constant_ast(right, context);
+        }
+        Expr::Between {
+            expr: target,
+            low,
+            high,
+            ..
+        } => {
+            fold_constant_ast(target, context);
+            fold_constant_ast(low, context);
+            fold_constant_ast(high, context);
+        }
+        Expr::InList {
+            expr: target, list, ..
+        } => {
+            fold_constant_ast(target, context);
+            for item in list {
+                fold_constant_ast(item, context);
+            }
+        }
+        Expr::Like { expr: target, .. } => fold_constant_ast(target, context),
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => {
+            if let Some(op) = operand {
+                fold_constant_ast(op, context);
+            }
+            for c in conditions {
+                fold_constant_ast(c, context);
+            }
+            for r in results {
+                fold_constant_ast(r, context);
+            }
+            if let Some(e) = else_result {
+                fold_constant_ast(e, context);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn split_conjuncts(expr: &Expr, out: &mut Vec<Expr>) {
+    match crate::bind::unparenthesized(expr) {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => {
+            split_conjuncts(left, out);
+            split_conjuncts(right, out);
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+pub(super) fn split_disjuncts(expr: &Expr, out: &mut Vec<Expr>) {
+    match crate::bind::unparenthesized(expr) {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Or,
+            right,
+        } => {
+            split_disjuncts(left, out);
+            split_disjuncts(right, out);
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+pub(super) fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
+    collect_slots_with(expr, out, None)
+}
+
+pub(super) fn collect_slots_with(
+    expr: &Expr,
+    out: &mut BTreeSet<usize>,
+    mut outer_out: Option<&mut BTreeSet<usize>>,
+) -> bool {
+    let flow = visit_expressions(expr, |node| match node {
+        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. } => ControlFlow::Break(()),
+        Expr::Identifier(id) => {
+            if let Some(index) = id
+                .value
+                .strip_prefix("__mors_join_")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                out.insert(index);
+                ControlFlow::Continue(())
+            } else if let Some(outer_set) = outer_out.as_deref_mut()
+                && let Some(index) = id
+                    .value
+                    .strip_prefix(OUTER_SLOT_PREFIX)
+                    .and_then(|s| s.parse::<usize>().ok())
+            {
+                outer_set.insert(index);
+                ControlFlow::Continue(())
+            } else if id.value.starts_with('@') {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }
+        _ => ControlFlow::Continue(()),
+    });
+    flow.is_continue()
+}
+
+pub(super) fn supported_column_kind(_kind: &Kind) -> bool {
+    true
+}
+
+pub(super) fn supported_key_kind(kind: &Kind) -> bool {
+    !matches!(kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_))
+}
+
+pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> Option<Expr> {
+    Some(match crate::bind::unparenthesized(expr) {
+        Expr::Identifier(id) => {
+            let global: usize = id.value.strip_prefix("__mors_join_")?.parse().ok()?;
+            let local = global.checked_sub(base)?;
+            let field = schema.fields.get(local)?;
+            Expr::Identifier(Ident::new(&field.name))
+        }
+        Expr::Value(_) | Expr::TypedString { .. } => {
+            if placeholder_index(expr, SCALAR_PLACEHOLDER_PREFIX).is_some()
+                || placeholder_index(expr, INSUB_PLACEHOLDER_PREFIX).is_some()
+            {
+                return None;
+            }
+            expr.clone()
+        }
+        Expr::UnaryOp { op, expr } => Expr::UnaryOp {
+            op: *op,
+            expr: Box::new(remap_expr_to_local(expr, base, schema)?),
+        },
+        Expr::BinaryOp { left, op, right } => Expr::BinaryOp {
+            left: Box::new(remap_expr_to_local(left, base, schema)?),
+            op: op.clone(),
+            right: Box::new(remap_expr_to_local(right, base, schema)?),
+        },
+        Expr::Between {
+            expr,
+            negated,
+            low,
+            high,
+        } => Expr::Between {
+            expr: Box::new(remap_expr_to_local(expr, base, schema)?),
+            negated: *negated,
+            low: Box::new(remap_expr_to_local(low, base, schema)?),
+            high: Box::new(remap_expr_to_local(high, base, schema)?),
+        },
+        Expr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            let mut remapped = Vec::with_capacity(list.len());
+            for item in list {
+                remapped.push(remap_expr_to_local(item, base, schema)?);
+            }
+            Expr::InList {
+                expr: Box::new(remap_expr_to_local(expr, base, schema)?),
+                list: remapped,
+                negated: *negated,
+            }
+        }
+        Expr::IsNull(inner) => Expr::IsNull(Box::new(remap_expr_to_local(inner, base, schema)?)),
+        Expr::IsNotNull(inner) => {
+            Expr::IsNotNull(Box::new(remap_expr_to_local(inner, base, schema)?))
+        }
+        Expr::Like {
+            negated,
+            any,
+            expr,
+            pattern,
+            escape_char,
+        } => Expr::Like {
+            negated: *negated,
+            any: *any,
+            expr: Box::new(remap_expr_to_local(expr, base, schema)?),
+            pattern: pattern.clone(),
+            escape_char: escape_char.clone(),
+        },
+        Expr::Interval(interval) => {
+            if expr_has_column_or_subquery(&interval.value) {
+                return None;
+            }
+            expr.clone()
+        }
+        Expr::Extract {
+            field,
+            syntax,
+            expr,
+        } => Expr::Extract {
+            field: field.clone(),
+            syntax: syntax.clone(),
+            expr: Box::new(remap_expr_to_local(expr, base, schema)?),
+        },
+        Expr::Substring {
+            expr,
+            substring_from,
+            substring_for,
+            special,
+        } => Expr::Substring {
+            expr: Box::new(remap_expr_to_local(expr, base, schema)?),
+            substring_from: match substring_from.as_deref() {
+                Some(f) => Some(Box::new(remap_expr_to_local(f, base, schema)?)),
+                None => None,
+            },
+            substring_for: match substring_for.as_deref() {
+                Some(l) => Some(Box::new(remap_expr_to_local(l, base, schema)?)),
+                None => None,
+            },
+            special: *special,
+        },
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => {
+            let operand = match operand.as_deref() {
+                Some(op) => Some(Box::new(remap_expr_to_local(op, base, schema)?)),
+                None => None,
+            };
+            let conditions = conditions
+                .iter()
+                .map(|c| remap_expr_to_local(c, base, schema))
+                .collect::<Option<Vec<_>>>()?;
+            let results = results
+                .iter()
+                .map(|r| remap_expr_to_local(r, base, schema))
+                .collect::<Option<Vec<_>>>()?;
+            let else_result = match else_result.as_deref() {
+                Some(e) => Some(Box::new(remap_expr_to_local(e, base, schema)?)),
+                None => None,
+            };
+            Expr::Case {
+                operand,
+                conditions,
+                results,
+                else_result,
+            }
+        }
+        Expr::Function(f) => {
+            let FunctionArguments::List(args) = &f.args else {
+                return None;
+            };
+            if !args.clauses.is_empty()
+                || args.duplicate_treatment.is_some()
+                || is_aggregate_name(&f.name.to_string())
+            {
+                return None;
+            }
+            let mut next_args = args.clone();
+            for arg in &mut next_args.args {
+                let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+                    return None;
+                };
+                *e = remap_expr_to_local(e, base, schema)?;
+            }
+            let mut next_f = f.clone();
+            next_f.args = FunctionArguments::List(next_args);
+            Expr::Function(next_f)
+        }
+        _ => return None,
+    })
+}
+
+/// `IN` constants are matched by canonical atom. A DECIMAL or DOUBLE literal
+/// compared with FLOAT/FLOAT32 must use that float's rounding, or `0.1` misses
+/// the stored single-precision value. Integer literals stay exact.
+pub(super) fn float_membership_literal(target: &Kind, kind: &Kind, cell: &Cell) -> Option<Cell> {
+    if !matches!(target, Kind::Float | Kind::Float32) || *cell == Cell::Null {
+        return Some(cell.clone());
+    }
+    if matches!(kind, Kind::Decimal(..)) {
+        return crate::numeric_cast::cast(cell.clone(), target).ok();
+    }
+    if *target == Kind::Float32 && *kind == Kind::Float {
+        let Cell::Float(value) = cell else {
+            return Some(cell.clone());
+        };
+        let rounded = *value as f32;
+        if !rounded.is_finite() {
+            return None;
+        }
+        return Some(Cell::Float(f64::from(rounded)));
+    }
+    Some(cell.clone())
+}
+
+pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<TypedScalar> {
+    let expr = crate::bind::unparenthesized(expr);
+    if matches!(expr, Expr::Value(Value::Null)) {
+        return TypedScalar::new(expected.cloned().unwrap_or(Kind::Bool), Cell::Null).ok();
+    }
+    if let Expr::TypedString { data_type, value } = expr {
+        if matches!(data_type, DataType::Date) {
+            let kind = Kind::Date;
+            let cell = crate::temporal_conversion::unary(
+                "DATE",
+                Cell::Text(value.clone()),
+                &Kind::Text,
+                &crate::time_zone::TimeZone::utc(),
+            )
+            .ok()?;
+            return TypedScalar::new(kind, cell).ok();
+        }
+        return None;
+    }
+    if let Expr::Value(Value::SingleQuotedString(s)) = expr {
+        if matches!(expected, Some(Kind::Date)) {
+            let cell = crate::temporal_conversion::unary(
+                "DATE",
+                Cell::Text(s.clone()),
+                &Kind::Text,
+                &crate::time_zone::TimeZone::utc(),
+            )
+            .ok()?;
+            return TypedScalar::new(Kind::Date, cell).ok();
+        }
+        let kind = if expected.is_some() {
+            Kind::Text
+        } else if s.is_empty() {
+            Kind::Char(0)
+        } else {
+            Kind::Varchar(s.chars().count())
+        };
+        return TypedScalar::new(kind, Cell::Text(s.clone())).ok();
+    }
+    if let Some(kind) = crate::decimal::arithmetic_literal(expr).ok().flatten() {
+        let cell = crate::decimal::arithmetic_literal_value(expr)
+            .ok()
+            .flatten()?;
+        if matches!(kind, Kind::Decimal(1..=38, _)) {
+            return TypedScalar::new(kind, cell).ok();
+        }
+    }
+    match expr {
+        Expr::Value(Value::Number(v, false)) if !v.contains(['.', 'e', 'E']) => {
+            if let Ok(n) = v.parse::<i64>() {
+                TypedScalar::new(Kind::Int, Cell::Int(n)).ok()
+            } else if let Ok(n) = v.parse::<u64>() {
+                TypedScalar::new(Kind::Uint64, Cell::UInt(n)).ok()
+            } else {
+                None
+            }
+        }
+        Expr::Value(Value::Number(v, false)) if v.contains(['e', 'E']) => {
+            let n = v.parse::<f64>().ok()?;
+            n.is_finite()
+                .then(|| TypedScalar::new(Kind::Float, Cell::Float(n)).ok())
+                .flatten()
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr: inner,
+        } => match crate::bind::unparenthesized(inner) {
+            Expr::Value(Value::Number(v, false)) if !v.contains(['.', 'e', 'E']) => {
+                let n = format!("-{v}").parse::<i64>().ok()?;
+                TypedScalar::new(Kind::Int, Cell::Int(n)).ok()
+            }
+            Expr::Value(Value::Number(v, false)) if v.contains(['e', 'E']) => {
+                let n = format!("-{v}").parse::<f64>().ok()?;
+                n.is_finite()
+                    .then(|| TypedScalar::new(Kind::Float, Cell::Float(n)).ok())
+                    .flatten()
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(super) struct CompileEnv<'a> {
+    pub(super) context: EvalContext<'a>,
+    pub(super) scalar_kinds: &'a [Kind],
+    pub(super) in_kinds: &'a [Kind],
+}
+
+pub(super) fn same_comparison_domain(l: &Kind, r: &Kind) -> bool {
+    let numeric =
+        |k: &Kind| k.is_integer() || matches!(k, Kind::Decimal(..) | Kind::Float | Kind::Float32);
+    (*l == Kind::Date && *r == Kind::Date)
+        || (l.is_text() && r.is_text())
+        || (numeric(l) && numeric(r))
+}
+
+pub(super) type CustomSlotLookup<'a> = dyn Fn(&Expr) -> Option<(SlotId, Kind)> + 'a;
+
+pub(super) fn compile_bound_expr(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    expected_kind: Option<&Kind>,
+    cenv: &CompileEnv<'_>,
+) -> Option<BoundExpr> {
+    compile_bound_expr_with_custom(expr, slot_lookup, expected_kind, cenv, None)
+}
+
+pub(super) fn compile_scalar_fallback(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundExpr> {
+    if contains_aggregate(expr) {
+        return None;
+    }
+    let mut rewritten = expr.clone();
+    let mut sources: Vec<FallbackSource> = Vec::new();
+    let mut kinds: Vec<Kind> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut chunk_slots: HashMap<u16, String> = HashMap::new();
+    let mut sub_slots: HashMap<usize, String> = HashMap::new();
+
+    let flow = visit_expressions_mut(&mut rewritten, |node| {
+        if matches!(
+            node,
+            Expr::Subquery(_)
+                | Expr::InSubquery { .. }
+                | Expr::Exists { .. }
+                | Expr::Value(
+                    Value::SingleQuotedByteStringLiteral(_)
+                        | Value::DoubleQuotedByteStringLiteral(_)
+                        | Value::HexStringLiteral(_)
+                )
+        ) {
+            return ControlFlow::Break(());
+        }
+        if let Expr::Identifier(id) = node
+            && id.value.starts_with('@')
+        {
+            return ControlFlow::Break(());
+        }
+        if let Expr::CompoundIdentifier(parts) = node
+            && parts.first().is_some_and(|p| p.value.starts_with('@'))
+        {
+            return ControlFlow::Break(());
+        }
+        if let Expr::Function(f) = node {
+            if f.over.is_some() {
+                return ControlFlow::Break(());
+            }
+            let fname = f.name.to_string().to_ascii_lowercase();
+            if matches!(
+                fname.as_str(),
+                "char" | "serial_extract" | "encode" | "decode" | "split_part"
+            ) {
+                return ControlFlow::Break(());
+            }
+        }
+        if placeholder_index(node, INSUB_PLACEHOLDER_PREFIX).is_some()
+            || placeholder_index(node, CORR_PLACEHOLDER_PREFIX).is_some()
+        {
+            return ControlFlow::Break(());
+        }
+        if let Some(lookup) = custom
+            && let Some((slot, kind)) = lookup(node)
+        {
+            if !supported_column_kind(&kind) {
+                return ControlFlow::Break(());
+            }
+            let name = chunk_slots.entry(slot.0).or_insert_with(|| {
+                let name = format!("__mors_sf_{}", sources.len());
+                sources.push(FallbackSource::ChunkSlot(slot));
+                kinds.push(kind);
+                names.push(name.clone());
+                name
+            });
+            *node = Expr::Identifier(Ident::new(name.as_str()));
+            return ControlFlow::Continue(());
+        }
+        if let Some(global) = slot_index(node) {
+            let Some((slot, kind)) = slot_lookup(global) else {
+                return ControlFlow::Break(());
+            };
+            if !supported_column_kind(&kind) {
+                return ControlFlow::Break(());
+            }
+            let name = chunk_slots.entry(slot.0).or_insert_with(|| {
+                let name = format!("__mors_sf_{}", sources.len());
+                sources.push(FallbackSource::ChunkSlot(slot));
+                kinds.push(kind);
+                names.push(name.clone());
+                name
+            });
+            *node = Expr::Identifier(Ident::new(name.as_str()));
+            return ControlFlow::Continue(());
+        }
+        if let Some(index) = placeholder_index(node, SCALAR_PLACEHOLDER_PREFIX) {
+            let Some(kind) = cenv.scalar_kinds.get(index).cloned() else {
+                return ControlFlow::Break(());
+            };
+            if !supported_column_kind(&kind) {
+                return ControlFlow::Break(());
+            }
+            let name = sub_slots.entry(index).or_insert_with(|| {
+                let name = format!("__mors_sf_{}", sources.len());
+                sources.push(FallbackSource::ScalarSubquery(index));
+                kinds.push(kind);
+                names.push(name.clone());
+                name
+            });
+            *node = Expr::Identifier(Ident::new(name.as_str()));
+            return ControlFlow::Continue(());
+        }
+        ControlFlow::Continue(())
+    });
+    if flow.is_break() {
+        return None;
+    }
+    let mut schema = crate::execute::schema(kinds);
+    for (field, name) in schema.fields.iter_mut().zip(names) {
+        field.name = name;
+    }
+    let kind = crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context).ok()?;
+    if !supported_column_kind(&kind) {
+        return None;
+    }
+    Some(BoundExpr::ScalarFallback(Box::new(ScalarFallbackExpr {
+        expr: rewritten,
+        sources,
+        schema,
+        kind,
+    })))
+}
+
+pub(super) fn compile_bound_expr_with_custom(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    expected_kind: Option<&Kind>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundExpr> {
+    if let Some(bound) = compile_bound_expr_fast(expr, slot_lookup, expected_kind, cenv, custom) {
+        return Some(bound);
+    }
+    compile_scalar_fallback(expr, slot_lookup, cenv, custom)
+}
+
+pub(super) fn compile_bound_expr_fast(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    expected_kind: Option<&Kind>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundExpr> {
+    if let Some(lookup) = custom
+        && let Some((slot, kind)) = lookup(expr)
+    {
+        if !supported_column_kind(&kind) {
+            return None;
+        }
+        return Some(BoundExpr::Slot { slot, kind });
+    }
+    if let Some(global) = slot_index(expr) {
+        let (slot, kind) = slot_lookup(global)?;
+        if !supported_column_kind(&kind) {
+            return None;
+        }
+        return Some(BoundExpr::Slot { slot, kind });
+    }
+    if let Some(index) = placeholder_index(expr, SCALAR_PLACEHOLDER_PREFIX) {
+        let kind = cenv.scalar_kinds.get(index)?.clone();
+        return Some(BoundExpr::ScalarSubquery { index, kind });
+    }
+    if let Some(scalar) = fold_constant_expr(expr, expected_kind, cenv.context) {
+        return Some(BoundExpr::Const(scalar));
+    }
+    match crate::bind::unparenthesized(expr) {
+        Expr::Extract {
+            field: DateTimeField::Year,
+            expr: inner,
+            ..
+        } => {
+            let inner = compile_bound_expr_with_custom(
+                inner,
+                slot_lookup,
+                Some(&Kind::Date),
+                cenv,
+                custom,
+            )?;
+            if *inner.kind() != Kind::Date {
+                return None;
+            }
+            Some(BoundExpr::Year(Box::new(inner)))
+        }
+        Expr::Substring {
+            expr: inner,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            let target = compile_bound_expr_with_custom(
+                inner,
+                slot_lookup,
+                Some(&Kind::Text),
+                cenv,
+                custom,
+            )?;
+            if !target.kind().is_text() {
+                return None;
+            }
+            let from = compile_bound_expr_with_custom(
+                substring_from.as_deref()?,
+                slot_lookup,
+                Some(&Kind::Int),
+                cenv,
+                custom,
+            )?;
+            if !from.kind().is_integer() {
+                return None;
+            }
+            let len = match substring_for.as_deref() {
+                Some(e) => Some(compile_bound_expr_with_custom(
+                    e,
+                    slot_lookup,
+                    Some(&Kind::Int),
+                    cenv,
+                    custom,
+                )?),
+                None => None,
+            };
+            if let Some(l) = &len
+                && !l.kind().is_integer()
+            {
+                return None;
+            }
+            let mut values = vec![inner.as_ref(), substring_from.as_deref()?];
+            let mut kinds = vec![target.kind().clone(), from.kind().clone()];
+            if let Some(l_expr) = substring_for.as_deref()
+                && let Some(l_bound) = &len
+            {
+                values.push(l_expr);
+                kinds.push(l_bound.kind().clone());
+            }
+            let kind = crate::string_functions::validate("substring", &values, &kinds).ok()?;
+            Some(BoundExpr::Substring {
+                expr: Box::new(target),
+                from: Box::new(from),
+                len: len.map(Box::new),
+                kind,
+            })
+        }
+        Expr::Function(f) => {
+            let (_, args) = simple_function_args(expr)?;
+            if is_distinct_function(f) != Some(false) {
+                return None;
+            }
+            let name = f.name.to_string().to_ascii_lowercase();
+            if matches!(name.as_str(), "substring" | "substr") && matches!(args.len(), 2 | 3) {
+                let mut expr_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+                        return None;
+                    };
+                    expr_args.push(e);
+                }
+                let target = compile_bound_expr_with_custom(
+                    expr_args[0],
+                    slot_lookup,
+                    Some(&Kind::Text),
+                    cenv,
+                    custom,
+                )?;
+                if !target.kind().is_text() {
+                    return None;
+                }
+                let from = compile_bound_expr_with_custom(
+                    expr_args[1],
+                    slot_lookup,
+                    Some(&Kind::Int),
+                    cenv,
+                    custom,
+                )?;
+                if !from.kind().is_integer() {
+                    return None;
+                }
+                let len = if expr_args.len() == 3 {
+                    let l = compile_bound_expr_with_custom(
+                        expr_args[2],
+                        slot_lookup,
+                        Some(&Kind::Int),
+                        cenv,
+                        custom,
+                    )?;
+                    if !l.kind().is_integer() {
+                        return None;
+                    }
+                    Some(Box::new(l))
+                } else {
+                    None
+                };
+                let mut kinds = vec![target.kind().clone(), from.kind().clone()];
+                if let Some(l_bound) = &len {
+                    kinds.push(l_bound.kind().clone());
+                }
+                let kind =
+                    crate::string_functions::validate("substring", &expr_args, &kinds).ok()?;
+                Some(BoundExpr::Substring {
+                    expr: Box::new(target),
+                    from: Box::new(from),
+                    len,
+                    kind,
+                })
+            } else {
+                None
+            }
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr: inner,
+        } => {
+            let inner_bound =
+                compile_bound_expr_with_custom(inner, slot_lookup, expected_kind, cenv, custom)?;
+            let kind = inner_bound.kind().clone();
+            let zero = Expr::Value(Value::Number("0".into(), false));
+            let zero_bound = BoundExpr::Const(TypedScalar::new(Kind::Int, Cell::Int(0)).ok()?);
+            if matches!(kind, Kind::Decimal(1..=38, _)) {
+                let plan = crate::decimal::arithmetic_plan(
+                    &BinaryOperator::Minus,
+                    &zero,
+                    &Kind::Int,
+                    inner,
+                    &kind,
+                )
+                .ok()??;
+                if !matches!(plan.result(), Kind::Decimal(1..=38, _)) {
+                    return None;
+                }
+                Some(BoundExpr::Subtract {
+                    left: Box::new(zero_bound),
+                    right: Box::new(inner_bound),
+                    left_expr: Box::new(zero),
+                    right_expr: Box::new(inner.as_ref().clone()),
+                    left_kind: Kind::Int,
+                    right_kind: kind,
+                    plan,
+                })
+            } else {
+                let out_kind = crate::arithmetic::validate(
+                    &BinaryOperator::Minus,
+                    &zero,
+                    &Kind::Int,
+                    inner,
+                    &kind,
+                )
+                .ok()?;
+                Some(BoundExpr::ScalarBinary {
+                    op: BinaryOperator::Minus,
+                    left: Box::new(zero_bound),
+                    right: Box::new(inner_bound),
+                    kind: out_kind,
+                })
+            }
+        }
+        Expr::BinaryOp { left, op, right }
+            if matches!(
+                op,
+                BinaryOperator::Plus
+                    | BinaryOperator::Minus
+                    | BinaryOperator::Multiply
+                    | BinaryOperator::Divide
+            ) =>
+        {
+            let l_bound = compile_bound_expr_with_custom(left, slot_lookup, None, cenv, custom)?;
+            let r_bound = compile_bound_expr_with_custom(right, slot_lookup, None, cenv, custom)?;
+            let l_kind = l_bound.kind().clone();
+            let r_kind = r_bound.kind().clone();
+            if let Some(plan) =
+                crate::decimal::arithmetic_plan(op, left, &l_kind, right, &r_kind).ok()?
+                && matches!(plan.result(), Kind::Decimal(1..=38, _))
+            {
+                let l_box = Box::new(l_bound);
+                let r_box = Box::new(r_bound);
+                let l_ast = Box::new(left.as_ref().clone());
+                let r_ast = Box::new(right.as_ref().clone());
+                return Some(match op {
+                    BinaryOperator::Plus => BoundExpr::Add {
+                        left: l_box,
+                        right: r_box,
+                        left_expr: l_ast,
+                        right_expr: r_ast,
+                        left_kind: l_kind,
+                        right_kind: r_kind,
+                        plan,
+                    },
+                    BinaryOperator::Minus => BoundExpr::Subtract {
+                        left: l_box,
+                        right: r_box,
+                        left_expr: l_ast,
+                        right_expr: r_ast,
+                        left_kind: l_kind,
+                        right_kind: r_kind,
+                        plan,
+                    },
+                    BinaryOperator::Multiply => BoundExpr::Multiply {
+                        left: l_box,
+                        right: r_box,
+                        left_expr: l_ast,
+                        right_expr: r_ast,
+                        left_kind: l_kind,
+                        right_kind: r_kind,
+                        plan,
+                    },
+                    BinaryOperator::Divide => BoundExpr::Divide {
+                        left: l_box,
+                        right: r_box,
+                        left_expr: l_ast,
+                        right_expr: r_ast,
+                        left_kind: l_kind,
+                        right_kind: r_kind,
+                        plan,
+                    },
+                    _ => unreachable!(),
+                });
+            }
+            let out_kind = crate::arithmetic::validate(op, left, &l_kind, right, &r_kind).ok()?;
+            if !supported_column_kind(&out_kind) {
+                return None;
+            }
+            Some(BoundExpr::ScalarBinary {
+                op: op.clone(),
+                left: Box::new(l_bound),
+                right: Box::new(r_bound),
+                kind: out_kind,
+            })
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => {
+            if conditions.is_empty() || conditions.len() != results.len() {
+                return None;
+            }
+            let bound_op = match operand.as_deref() {
+                Some(op) => Some(compile_bound_expr_with_custom(
+                    op,
+                    slot_lookup,
+                    None,
+                    cenv,
+                    custom,
+                )?),
+                None => None,
+            };
+            let mut bound_results = Vec::with_capacity(results.len());
+            let mut bound_conds = Vec::with_capacity(conditions.len());
+            for (cond, res) in conditions.iter().zip(results) {
+                let pred = if let Some(op_expr) = operand.as_deref() {
+                    let op_left =
+                        compile_bound_expr_with_custom(op_expr, slot_lookup, None, cenv, custom)?;
+                    let val_right = compile_bound_expr_with_custom(
+                        cond,
+                        slot_lookup,
+                        Some(op_left.kind()),
+                        cenv,
+                        custom,
+                    )?;
+                    let op_is_bool =
+                        *op_left.kind() == Kind::Bool || crate::conditional::boolean_expr(op_expr);
+                    let cond_is_bool =
+                        *val_right.kind() == Kind::Bool || crate::conditional::boolean_expr(cond);
+                    if op_is_bool != cond_is_bool
+                        || !same_comparison_domain(op_left.kind(), val_right.kind())
+                    {
+                        return None;
+                    }
+                    BoundPredicate::Compare {
+                        left: Box::new(op_left),
+                        op: BinaryOperator::Eq,
+                        right: Box::new(val_right),
+                    }
+                } else {
+                    compile_bound_predicate_with_custom(cond, slot_lookup, cenv, custom)?
+                };
+                bound_conds.push(pred);
+                bound_results.push(compile_bound_expr_with_custom(
+                    res,
+                    slot_lookup,
+                    expected_kind,
+                    cenv,
+                    custom,
+                )?);
+            }
+            let else_bound = if let Some(e) = else_result.as_deref() {
+                compile_bound_expr_with_custom(e, slot_lookup, expected_kind, cenv, custom)?
+            } else {
+                let null_kind = bound_results[0].kind().clone();
+                BoundExpr::Const(TypedScalar::new(null_kind, Cell::Null).ok()?)
+            };
+            let result_kind = crate::conditional::validate_case(
+                operand.as_deref(),
+                conditions,
+                results,
+                else_result.as_deref(),
+                |e| {
+                    if let Some(op) = &bound_op
+                        && std::ptr::eq(e, operand.as_deref().unwrap())
+                    {
+                        return Ok(op.kind().clone());
+                    }
+                    for (r_ast, r_bound) in results.iter().zip(&bound_results) {
+                        if std::ptr::eq(e, r_ast) {
+                            return Ok(r_bound.kind().clone());
+                        }
+                    }
+                    if let Some(e_ast) = else_result.as_deref()
+                        && std::ptr::eq(e, e_ast)
+                    {
+                        return Ok(else_bound.kind().clone());
+                    }
+                    Ok(Kind::Bool)
+                },
+                crate::bind::validate_comparison_operands,
+            )
+            .ok()?;
+            if !supported_column_kind(&result_kind) {
+                return None;
+            }
+            Some(BoundExpr::Case {
+                branches: bound_conds.into_iter().zip(bound_results).collect(),
+                else_branch: Box::new(else_bound),
+                kind: result_kind,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn compile_bound_predicate(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+) -> Option<BoundPredicate> {
+    compile_bound_predicate_with_custom(expr, slot_lookup, cenv, None)
+}
+
+pub(super) fn compile_bound_predicate_with_custom(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundPredicate> {
+    if let Some(pred) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom) {
+        return Some(pred);
+    }
+    let bound = compile_scalar_fallback(expr, slot_lookup, cenv, custom)?;
+    if matches!(
+        bound.kind(),
+        Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
+    ) {
+        return None;
+    }
+    Some(BoundPredicate::Expr(Box::new(bound)))
+}
+
+pub(super) fn balance_boolean_chains(root: &mut Expr) {
+    let mut worklist: Vec<*mut Expr> = vec![root as *mut Expr];
+    while let Some(ptr) = worklist.pop() {
+        // Safety: every pointer in `worklist` points to a distinct disjoint node
+        // owned by `root`, and children are only pushed after replacing/matching `ptr`.
+        let node = unsafe { &mut *ptr };
+        match node {
+            Expr::Nested(inner) => worklist.push(inner.as_mut() as *mut Expr),
+            Expr::UnaryOp { expr: inner, .. } => worklist.push(inner.as_mut() as *mut Expr),
+            Expr::BinaryOp { op, .. } if matches!(op, BinaryOperator::And | BinaryOperator::Or) => {
+                let target_op = op.clone();
+                let mut leaves = Vec::new();
+                let mut extract = vec![std::mem::replace(node, Expr::Value(Value::Null))];
+                while let Some(cur) = extract.pop() {
+                    match cur {
+                        Expr::Nested(inner) => extract.push(*inner),
+                        Expr::BinaryOp {
+                            left,
+                            op: cur_op,
+                            right,
+                        } if cur_op == target_op => {
+                            extract.push(*right);
+                            extract.push(*left);
+                        }
+                        other => leaves.push(other),
+                    }
+                }
+                if let Some(balanced) = fold_balanced(leaves, |l, r| Expr::BinaryOp {
+                    left: Box::new(l),
+                    op: target_op.clone(),
+                    right: Box::new(r),
+                }) {
+                    *node = balanced;
+                    let mut down = vec![node as *mut Expr];
+                    while let Some(cur_ptr) = down.pop() {
+                        let cur = unsafe { &mut *cur_ptr };
+                        if let Expr::BinaryOp { left, op, right } = cur
+                            && *op == target_op
+                        {
+                            down.push(right.as_mut() as *mut Expr);
+                            down.push(left.as_mut() as *mut Expr);
+                        } else {
+                            worklist.push(cur_ptr);
+                        }
+                    }
+                }
+            }
+            Expr::BinaryOp { left, right, .. } => {
+                worklist.push(right.as_mut() as *mut Expr);
+                worklist.push(left.as_mut() as *mut Expr);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn collect_bool_chain<'a>(expr: &'a Expr, target_op: &BinaryOperator) -> Vec<&'a Expr> {
+    let mut out = Vec::new();
+    let mut stack = vec![expr];
+    while let Some(cur) = stack.pop() {
+        match crate::bind::unparenthesized(cur) {
+            Expr::BinaryOp { left, op, right } if op == target_op => {
+                stack.push(right);
+                stack.push(left);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub(super) fn fold_balanced<T>(mut layer: Vec<T>, combine: impl Fn(T, T) -> T) -> Option<T> {
+    if layer.is_empty() {
+        return None;
+    }
+    while layer.len() > 1 {
+        let mut next = Vec::with_capacity(layer.len().div_ceil(2));
+        let mut iter = layer.into_iter();
+        while let Some(a) = iter.next() {
+            if let Some(b) = iter.next() {
+                next.push(combine(a, b));
+            } else {
+                next.push(a);
+            }
+        }
+        layer = next;
+    }
+    layer.into_iter().next()
+}
+
+pub(super) fn compile_bound_predicate_fast(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundPredicate> {
+    match crate::bind::unparenthesized(expr) {
+        Expr::BinaryOp {
+            op: BinaryOperator::And,
+            ..
+        } => {
+            let parts = collect_bool_chain(expr, &BinaryOperator::And);
+            let mut compiled = Vec::with_capacity(parts.len());
+            for part in parts {
+                compiled.push(compile_bound_predicate_with_custom(
+                    part,
+                    slot_lookup,
+                    cenv,
+                    custom,
+                )?);
+            }
+            fold_balanced(compiled, |a, b| {
+                BoundPredicate::And(Box::new(a), Box::new(b))
+            })
+        }
+        Expr::BinaryOp {
+            op: BinaryOperator::Or,
+            ..
+        } => {
+            let parts = collect_bool_chain(expr, &BinaryOperator::Or);
+            let mut compiled = Vec::with_capacity(parts.len());
+            for part in parts {
+                compiled.push(compile_bound_predicate_with_custom(
+                    part,
+                    slot_lookup,
+                    cenv,
+                    custom,
+                )?);
+            }
+            fold_balanced(compiled, |a, b| {
+                BoundPredicate::Or(Box::new(a), Box::new(b))
+            })
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr: inner,
+        } => Some(BoundPredicate::Not(Box::new(
+            compile_bound_predicate_with_custom(inner, slot_lookup, cenv, custom)?,
+        ))),
+        Expr::BinaryOp { left, op, right }
+            if matches!(
+                op,
+                BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq
+            ) =>
+        {
+            let l_probe = compile_bound_expr_with_custom(left, slot_lookup, None, cenv, custom);
+            let r_probe = compile_bound_expr_with_custom(right, slot_lookup, None, cenv, custom);
+            let (l, r) = match (l_probe, r_probe) {
+                (Some(l), Some(r)) => (l, r),
+                (Some(l), None) => {
+                    let r = compile_bound_expr_with_custom(
+                        right,
+                        slot_lookup,
+                        Some(l.kind()),
+                        cenv,
+                        custom,
+                    )?;
+                    (l, r)
+                }
+                (None, Some(r)) => {
+                    let l = compile_bound_expr_with_custom(
+                        left,
+                        slot_lookup,
+                        Some(r.kind()),
+                        cenv,
+                        custom,
+                    )?;
+                    (l, r)
+                }
+                (None, None) => return None,
+            };
+            if !same_comparison_domain(l.kind(), r.kind())
+                || !supported_key_kind(l.kind())
+                || !supported_key_kind(r.kind())
+                || matches!(l.kind(), Kind::Decimal(39.., _))
+                || matches!(r.kind(), Kind::Decimal(39.., _))
+            {
+                return None;
+            }
+            Some(BoundPredicate::Compare {
+                left: Box::new(l),
+                op: op.clone(),
+                right: Box::new(r),
+            })
+        }
+        Expr::Between {
+            expr: target,
+            negated,
+            low,
+            high,
+        } => {
+            let t = compile_bound_expr_with_custom(target, slot_lookup, None, cenv, custom)?;
+            let lo =
+                compile_bound_expr_with_custom(low, slot_lookup, Some(t.kind()), cenv, custom)?;
+            let hi =
+                compile_bound_expr_with_custom(high, slot_lookup, Some(t.kind()), cenv, custom)?;
+            if !same_comparison_domain(t.kind(), lo.kind())
+                || !same_comparison_domain(t.kind(), hi.kind())
+                || !supported_key_kind(t.kind())
+            {
+                return None;
+            }
+            Some(BoundPredicate::Between {
+                expr: Box::new(t),
+                low: Box::new(lo),
+                high: Box::new(hi),
+                negated: *negated,
+            })
+        }
+        Expr::InList {
+            expr: target,
+            list,
+            negated,
+        } => {
+            let t = compile_bound_expr_with_custom(target, slot_lookup, None, cenv, custom)?;
+            if !supported_key_kind(t.kind()) {
+                return None;
+            }
+            if let [single] = list.as_slice()
+                && let Some(index) = placeholder_index(single, INSUB_PLACEHOLDER_PREFIX)
+            {
+                let sub_kind = cenv.in_kinds.get(index)?;
+                if !same_comparison_domain(t.kind(), sub_kind) {
+                    return None;
+                }
+                return Some(BoundPredicate::InSubquery {
+                    expr: Box::new(t),
+                    index,
+                    negated: *negated,
+                });
+            }
+            let mut items = Vec::with_capacity(list.len());
+            let mut const_atoms = Some(HashSet::new());
+            let mut has_null_const = false;
+            for item in list {
+                let b = compile_bound_expr_with_custom(
+                    item,
+                    slot_lookup,
+                    Some(t.kind()),
+                    cenv,
+                    custom,
+                )?;
+                if !same_comparison_domain(t.kind(), b.kind()) {
+                    return None;
+                }
+                if let (Some(set), BoundExpr::Const(scalar)) = (&mut const_atoms, &b) {
+                    let cell = scalar.value();
+                    if *cell == Cell::Null {
+                        has_null_const = true;
+                    } else if let Some(cell) =
+                        float_membership_literal(t.kind(), scalar.kind(), cell)
+                    {
+                        match canonical_atom(&cell) {
+                            Ok(atom) => {
+                                set.insert(atom);
+                            }
+                            Err(_) => const_atoms = None,
+                        }
+                    } else {
+                        const_atoms = None;
+                    }
+                } else {
+                    const_atoms = None;
+                }
+                items.push(b);
+            }
+            Some(BoundPredicate::InList {
+                expr: Box::new(t),
+                list: items,
+                const_atoms,
+                has_null_const,
+                negated: *negated,
+            })
+        }
+        Expr::IsNull(inner) => Some(BoundPredicate::IsNull {
+            expr: Box::new(compile_bound_expr_with_custom(
+                inner,
+                slot_lookup,
+                None,
+                cenv,
+                custom,
+            )?),
+            negated: false,
+        }),
+        Expr::IsNotNull(inner) => Some(BoundPredicate::IsNull {
+            expr: Box::new(compile_bound_expr_with_custom(
+                inner,
+                slot_lookup,
+                None,
+                cenv,
+                custom,
+            )?),
+            negated: true,
+        }),
+        Expr::Like {
+            negated,
+            any: false,
+            expr: target,
+            pattern,
+            escape_char,
+        } => {
+            let target = compile_bound_expr_with_custom(target, slot_lookup, None, cenv, custom)?;
+            if !target.kind().is_text() {
+                return None;
+            }
+            let Expr::Value(Value::SingleQuotedString(pattern)) =
+                crate::bind::unparenthesized(pattern)
+            else {
+                return None;
+            };
+            let escape = match escape_char {
+                None => '\\',
+                Some(s) if s.chars().count() == 1 => s.chars().next().unwrap(),
+                _ => return None,
+            };
+            Some(BoundPredicate::like(
+                Box::new(target),
+                pattern.clone(),
+                escape,
+                *negated,
+            ))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn leaf_selectivity(expr: &Expr) -> f64 {
+    match crate::bind::unparenthesized(expr) {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } if slot_index(left).is_some() != slot_index(right).is_some() => 0.01,
+        Expr::BinaryOp {
+            op: BinaryOperator::NotEq,
+            ..
+        } => 0.9,
+        Expr::BinaryOp {
+            op:
+                BinaryOperator::Lt | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq,
+            ..
+        }
+        | Expr::Between { negated: false, .. } => 0.1,
+        Expr::InList { negated: false, .. } => 0.1,
+        Expr::Like { negated: false, .. } => 0.25,
+        _ => 1.0,
+    }
+}
+
+pub(super) fn combine_conjuncts(exprs: Vec<Expr>) -> Option<Expr> {
+    fold_balanced(exprs, |a, b| Expr::BinaryOp {
+        left: Box::new(a),
+        op: BinaryOperator::And,
+        right: Box::new(b),
+    })
+}
+
+pub(super) fn combine_disjuncts(exprs: Vec<Expr>) -> Option<Expr> {
+    fold_balanced(exprs, |a, b| Expr::BinaryOp {
+        left: Box::new(a),
+        op: BinaryOperator::Or,
+        right: Box::new(b),
+    })
+}
+
+pub(super) fn slot_lookup_map(
+    globals: &[usize],
+    global_info: &[(usize, usize, Kind)],
+) -> HashMap<usize, (SlotId, Kind)> {
+    globals
+        .iter()
+        .enumerate()
+        .map(|(i, &g)| (g, (SlotId(i as u16), global_info[g].2.clone())))
+        .collect()
+}

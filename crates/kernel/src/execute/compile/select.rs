@@ -1,0 +1,1686 @@
+use std::collections::{BTreeSet, HashMap};
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use sqlparser::ast::{
+    BinaryOperator, Distinct, Expr, GroupByExpr, Ident, JoinConstraint, JoinOperator, Query,
+    Select, SelectItem, SetExpr, TableFactor, Value, visit_expressions_mut,
+};
+
+use super::{
+    SharedCompile,
+    aggregate::{AGG_SLOT_PREFIX, agg_slot_index, contains_aggregate, rewrite_post_agg_expr},
+    expr::{
+        CompileEnv, balance_boolean_chains, collect_slots, combine_conjuncts, compile_bound_expr,
+        compile_bound_expr_with_custom, compile_bound_predicate,
+        compile_bound_predicate_with_custom, fold_constant_ast, slot_index, slot_lookup_map,
+        split_conjuncts, supported_column_kind,
+    },
+    join::{
+        JoinEdge, LeafNode, PredicatePlan, assemble_join_pipeline, build_leaf_node,
+        classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
+    },
+    subquery::{
+        CorrelatedJoinSpec, CorrelatedSubqueryMode, SubqueryScope, compile_correlated_subquery,
+        compute_ranges_and_info, detach_subqueries, remap_op_subquery_indices,
+        replace_corr_placeholders, rewrite_corr_scalar_in_expr, try_extract_exists,
+    },
+};
+use crate::{
+    batch::SlotId,
+    context::EvalContext,
+    execute::{
+        expression::BoundExpr,
+        join::KeyLayout,
+        physical::{
+            AggregateSpec, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType, LimitOp,
+            PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode, WindowOp,
+        },
+    },
+    sort::SortDirection,
+    storage::View,
+    types::{Column, Error, Kind, Result, Schema},
+};
+
+pub(super) fn plain_select(query: &Query) -> Option<&Select> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let mut remainder = select.as_ref().clone();
+    let empty = crate::sql::empty_select();
+    remainder.select_token = empty.select_token.clone();
+    remainder.distinct = None;
+    remainder.from.clear();
+    remainder.projection.clear();
+    remainder.selection = None;
+    remainder.group_by = empty.group_by.clone();
+    remainder.having = None;
+    let mut shell = query.clone();
+    *shell.body = SetExpr::Select(Box::new(remainder));
+    shell.order_by = None;
+    shell.limit = None;
+    shell.offset = None;
+    (shell == crate::sql::bare_query(SetExpr::Select(Box::new(empty)))).then_some(select)
+}
+
+pub(super) struct ParsedSource {
+    pub(super) alias: String,
+    pub(super) binding_factor: TableFactor,
+    pub(super) schema: Schema,
+    pub(super) base_table: Option<String>,
+    pub(super) is_virtual_system: bool,
+    pub(super) derived_op: Option<PhysicalOp>,
+    pub(super) est_rows: u64,
+    pub(super) join_type: JoinType,
+    pub(super) on_exprs: Vec<Expr>,
+}
+
+pub(super) struct ParsedSelect<'a> {
+    pub(super) select: &'a Select,
+    pub(super) distinct: bool,
+    pub(super) group_exprs: &'a [Expr],
+    pub(super) limit: Option<usize>,
+    pub(super) offset: usize,
+    pub(super) has_left_join: bool,
+    pub(super) inputs: Vec<ParsedSource>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compile_source_factor(
+    factor: &TableFactor,
+    join_type: JoinType,
+    on_exprs: Vec<Expr>,
+    used_aliases: &mut Vec<String>,
+    shared: &mut SharedCompile,
+    sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
+    sub_ins: &mut Vec<(PhysicalPlan, Kind)>,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    need_rows_hint: bool,
+) -> Result<Option<ParsedSource>> {
+    match factor {
+        TableFactor::Table {
+            name,
+            args: None,
+            version: None,
+            with_hints,
+            partitions,
+            json_path: None,
+            alias,
+            ..
+        } if with_hints.is_empty() && partitions.is_empty() => {
+            let table = crate::schema::table_name(name, context.database)?;
+            if crate::views::definition(view, &table)?.is_some() {
+                return Ok(None);
+            }
+            let (mut schema, is_virtual_system, est_rows) =
+                if let Some(temp_view) = view.temporary(&table)? {
+                    (temp_view.schema(&table)?, false, 1024)
+                } else if let Some(sys) = view.virtual_system_table(&table)? {
+                    (sys.schema()?, true, 1024)
+                } else if let Some((_, s)) = view.column_table(&table)? {
+                    let est = if need_rows_hint {
+                        view.join_cold_rows_hint(&table, cancel)?
+                            .unwrap_or(1024)
+                            .max(1)
+                    } else {
+                        1024
+                    };
+                    (s, false, est)
+                } else {
+                    return Ok(None);
+                };
+            let alias_name = alias
+                .as_ref()
+                .map(|a| a.name.value.clone())
+                .or_else(|| name.0.last().map(|id| id.value.clone()))
+                .ok_or_else(|| crate::types::bad("empty relation name"))?;
+            if let Some(a) = alias
+                && !a.columns.is_empty()
+            {
+                if a.columns.len() != schema.fields.len() {
+                    return Ok(None);
+                }
+                for (field, col_ident) in schema.fields.iter_mut().zip(&a.columns) {
+                    field.name = col_ident.name.value.clone();
+                }
+            }
+            if used_aliases
+                .iter()
+                .any(|existing| crate::schema::name_eq(existing, &alias_name))
+            {
+                return Ok(None);
+            }
+            used_aliases.push(alias_name.clone());
+            let mut binding_factor = factor.clone();
+            if let TableFactor::Table { alias: Some(a), .. } = &mut binding_factor {
+                a.columns.clear();
+            }
+            Ok(Some(ParsedSource {
+                alias: alias_name,
+                binding_factor,
+                schema,
+                base_table: Some(table),
+                is_virtual_system,
+                derived_op: None,
+                est_rows,
+                join_type,
+                on_exprs,
+            }))
+        }
+        TableFactor::Derived {
+            lateral: false,
+            subquery,
+            alias,
+        } => {
+            let alias_name = alias
+                .as_ref()
+                .map(|a| a.name.value.clone())
+                .unwrap_or_else(|| format!("__derived_{}", used_aliases.len()));
+            if used_aliases
+                .iter()
+                .any(|existing| crate::schema::name_eq(existing, &alias_name))
+            {
+                return Ok(None);
+            }
+            used_aliases.push(alias_name.clone());
+
+            let (op, mut schema, est_rows) = if shared.is_shared_derived(subquery) {
+                if let Some((_, spool, cached_schema, est)) = shared
+                    .spools
+                    .iter()
+                    .find(|(q, _, _, _)| q == subquery.as_ref())
+                {
+                    (
+                        PhysicalOp::Spool(spool.clone()),
+                        cached_schema.clone(),
+                        *est,
+                    )
+                } else {
+                    let prev_hint = shared.force_rows_hint;
+                    shared.force_rows_hint = true;
+                    let compiled =
+                        compile_select_with_state(subquery, shared, view, context, cancel);
+                    shared.force_rows_hint = prev_hint;
+                    let Some((plan, sub_schema, _, est)) = compiled? else {
+                        return Ok(None);
+                    };
+                    let spool = Arc::new(SpoolNode::new(plan, sub_schema.clone()));
+                    shared.spools.push((
+                        subquery.as_ref().clone(),
+                        spool.clone(),
+                        sub_schema.clone(),
+                        est,
+                    ));
+                    (PhysicalOp::Spool(spool), sub_schema, est)
+                }
+            } else {
+                let prev_hint = shared.force_rows_hint;
+                shared.force_rows_hint = true;
+                let compiled = compile_select_with_state(subquery, shared, view, context, cancel);
+                shared.force_rows_hint = prev_hint;
+                let Some((mut plan, sub_schema, _, est)) = compiled? else {
+                    return Ok(None);
+                };
+                // Remap subqueries inside non-spooled derived sources into the outer plan env.
+                let scalar_offset = sub_scalars.len();
+                let in_offset = sub_ins.len();
+                if scalar_offset > 0 || in_offset > 0 {
+                    remap_op_subquery_indices(&mut plan.root, scalar_offset, in_offset);
+                }
+                for s in plan.scalar_subqueries {
+                    sub_scalars.push((s, Kind::Int));
+                }
+                for s in plan.in_subqueries {
+                    sub_ins.push((s, Kind::Int));
+                }
+                (plan.root, sub_schema, est)
+            };
+
+            if let Some(a) = alias
+                && !a.columns.is_empty()
+            {
+                if a.columns.len() != schema.fields.len() {
+                    return Ok(None);
+                }
+                for (field, col_ident) in schema.fields.iter_mut().zip(&a.columns) {
+                    field.name = col_ident.name.value.clone();
+                }
+            }
+            let binding_factor = TableFactor::Table {
+                name: sqlparser::ast::ObjectName(vec![Ident::new(&alias_name)]),
+                alias: None,
+                args: None,
+                with_hints: vec![],
+                version: None,
+                with_ordinality: false,
+                partitions: vec![],
+                json_path: None,
+            };
+            Ok(Some(ParsedSource {
+                alias: alias_name,
+                binding_factor,
+                schema,
+                base_table: None,
+                is_virtual_system: false,
+                derived_op: Some(op),
+                est_rows,
+                join_type,
+                on_exprs,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn parse_select_inputs<'a>(
+    query: &'a Query,
+    shared: &mut SharedCompile,
+    sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
+    sub_ins: &mut Vec<(PhysicalPlan, Kind)>,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<ParsedSelect<'a>>> {
+    let Some(select) = plain_select(query) else {
+        return Ok(None);
+    };
+    let distinct = match &select.distinct {
+        None => false,
+        Some(Distinct::Distinct) => true,
+        Some(Distinct::On(_)) => return Ok(None),
+    };
+    let GroupByExpr::Expressions(group_exprs, group_modifiers) = &select.group_by else {
+        return Ok(None);
+    };
+    if !group_modifiers.is_empty() {
+        return Ok(None);
+    }
+    if let Some(order) = &query.order_by
+        && (order.interpolate.is_some() || order.exprs.iter().any(|item| item.with_fill.is_some()))
+    {
+        return Ok(None);
+    }
+    let limit_context = EvalContext {
+        subqueries: None,
+        ..context
+    };
+    let limit = query
+        .limit
+        .as_ref()
+        .map(|expr| crate::expr::row_count(expr, limit_context, "LIMIT"))
+        .transpose()?
+        .map(usize::try_from)
+        .transpose()
+        .map_err(|_| crate::types::bad("LIMIT out of range"))?;
+    let offset = query
+        .offset
+        .as_ref()
+        .map(|off| crate::expr::row_count(&off.value, limit_context, "OFFSET"))
+        .transpose()?
+        .map(usize::try_from)
+        .transpose()
+        .map_err(|_| crate::types::bad("OFFSET out of range"))?
+        .unwrap_or(0);
+
+    let mut inputs = Vec::new();
+    let mut used_aliases = Vec::new();
+    let mut has_left_join = false;
+    let need_rows_hint = shared.force_rows_hint
+        || query.with.is_some()
+        || select.from.len() > 1
+        || select.from.iter().any(|item| !item.joins.is_empty());
+    for item in &select.from {
+        if item
+            .joins
+            .iter()
+            .any(|j| matches!(j.join_operator, JoinOperator::LeftOuter(_)))
+        {
+            has_left_join = true;
+        }
+        let Some(first) = compile_source_factor(
+            &item.relation,
+            JoinType::Inner,
+            Vec::new(),
+            &mut used_aliases,
+            shared,
+            sub_scalars,
+            sub_ins,
+            view,
+            context,
+            cancel,
+            need_rows_hint,
+        )?
+        else {
+            return Ok(None);
+        };
+        inputs.push(first);
+        for join in &item.joins {
+            if join.global {
+                return Ok(None);
+            }
+            let (jtype, on_exprs) = match &join.join_operator {
+                JoinOperator::Inner(JoinConstraint::On(expr)) => {
+                    let mut list = Vec::new();
+                    split_conjuncts(expr, &mut list);
+                    (JoinType::Inner, list)
+                }
+                JoinOperator::LeftOuter(JoinConstraint::On(expr)) => {
+                    let mut list = Vec::new();
+                    split_conjuncts(expr, &mut list);
+                    (JoinType::Left, list)
+                }
+                JoinOperator::Inner(JoinConstraint::None) | JoinOperator::CrossJoin => {
+                    (JoinType::Inner, Vec::new())
+                }
+                _ => return Ok(None),
+            };
+            let Some(next) = compile_source_factor(
+                &join.relation,
+                jtype,
+                on_exprs,
+                &mut used_aliases,
+                shared,
+                sub_scalars,
+                sub_ins,
+                view,
+                context,
+                cancel,
+                need_rows_hint,
+            )?
+            else {
+                return Ok(None);
+            };
+            inputs.push(next);
+        }
+    }
+    if has_left_join && select.from.len() != 1 {
+        return Ok(None);
+    }
+    if inputs.len() > 8 {
+        return Ok(None);
+    }
+
+    Ok(Some(ParsedSelect {
+        select,
+        distinct,
+        group_exprs,
+        limit,
+        offset,
+        has_left_join,
+        inputs,
+    }))
+}
+
+pub(super) struct BoundClauses {
+    pub(super) all_exprs: Vec<Expr>,
+    pub(super) where_range: std::ops::Range<usize>,
+    pub(super) on_ranges: Vec<std::ops::Range<usize>>,
+    pub(super) select_range: std::ops::Range<usize>,
+    pub(super) select_names: Vec<String>,
+    pub(super) group_range: std::ops::Range<usize>,
+    pub(super) having_index: Option<usize>,
+    pub(super) order_range: std::ops::Range<usize>,
+    pub(super) order_specs: Vec<(bool, Option<bool>)>,
+    pub(super) ranges: Vec<std::ops::Range<usize>>,
+    pub(super) global_info: Vec<(usize, usize, Kind)>,
+    pub(super) has_json_widths: bool,
+    pub(super) corr_joins: Vec<CorrelatedJoinSpec>,
+}
+
+pub(super) fn select_item_name(item: &SelectItem, index: usize) -> String {
+    match item {
+        SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
+        SelectItem::UnnamedExpr(e) => {
+            let heading = crate::bind::unparenthesized(e);
+            if let Some(label) = crate::variables::boolean_label(e)
+                .or_else(|| crate::variables::protected_databases_label(e))
+                .or_else(|| crate::variables::password_policy_label(e))
+                .or_else(|| crate::variables::session_integer_label(heading))
+            {
+                return label;
+            }
+            match e {
+                Expr::Identifier(id) => id.value.clone(),
+                Expr::CompoundIdentifier(parts) => parts
+                    .last()
+                    .map(|id| id.value.clone())
+                    .unwrap_or_else(|| format!("_c{index}")),
+                _ => crate::labels::expression(heading),
+            }
+        }
+        _ => format!("_c{index}"),
+    }
+}
+
+pub(super) fn trace_output_runtime_target(
+    op: &PhysicalOp,
+    out_slot: usize,
+    view: &View<'_>,
+) -> Option<RuntimeTarget> {
+    match op {
+        PhysicalOp::ColumnScan(scan) => {
+            let &(_, col) = scan.output_sources.get(out_slot)?;
+            let (_, schema) = view.column_table(&scan.table).ok()??;
+            let kind = schema.fields.get(col)?.kind.clone();
+            kind.is_integer().then_some(RuntimeTarget {
+                scan_id: scan.scan_id,
+                column: col,
+                kind,
+            })
+        }
+        PhysicalOp::Filter(f) => trace_output_runtime_target(&f.input, out_slot, view),
+        PhysicalOp::Project(p) => match p.exprs.get(out_slot)? {
+            BoundExpr::Slot { slot, .. } => {
+                trace_output_runtime_target(&p.input, slot.0 as usize, view)
+            }
+            _ => None,
+        },
+        PhysicalOp::HashAggregate(a) => match a.group_by.get(out_slot)? {
+            BoundExpr::Slot { slot, .. } => {
+                trace_output_runtime_target(&a.input, slot.0 as usize, view)
+            }
+            _ => None,
+        },
+        PhysicalOp::HashJoin(j) => match *j.output_sources.get(out_slot)? {
+            JoinOutputSlot::Probe(slot) => trace_output_runtime_target(&j.probe, slot, view),
+            JoinOutputSlot::Build(col) if j.join_type == JoinType::Inner => {
+                let b_slot = j.build_projected.get(col)?;
+                trace_output_runtime_target(&j.build, b_slot.0 as usize, view)
+            }
+            JoinOutputSlot::Build(_) => None,
+        },
+        PhysicalOp::OneRow
+        | PhysicalOp::Limit(_)
+        | PhysicalOp::Spool(_)
+        | PhysicalOp::Window(_)
+        | PhysicalOp::Sort(_) => None,
+    }
+}
+
+pub(super) fn bind_select_clauses(
+    query: &Query,
+    parsed: &ParsedSelect<'_>,
+    scope: &mut SubqueryScope<'_>,
+) -> Result<Option<BoundClauses>> {
+    let select = parsed.select;
+    let mut expanded_items: Vec<SelectItem> = Vec::with_capacity(select.projection.len());
+    for item in &select.projection {
+        match item {
+            SelectItem::Wildcard(_) => {
+                let single_input = parsed.inputs.len() == 1;
+                for src in &parsed.inputs {
+                    if single_input
+                        && src.is_virtual_system
+                        && let Some(name) = src.base_table.as_deref()
+                        && let Some(table) = scope.view.virtual_system_table(name)?
+                    {
+                        table.check_complete_column_support()?;
+                    }
+                    for field in &src.schema.fields {
+                        expanded_items.push(SelectItem::UnnamedExpr(Expr::CompoundIdentifier(
+                            vec![Ident::new(&src.alias), Ident::new(&field.name)],
+                        )));
+                    }
+                }
+            }
+            SelectItem::QualifiedWildcard(name, _) => {
+                let target_alias = name
+                    .0
+                    .last()
+                    .map(|id| id.value.as_str())
+                    .ok_or_else(|| crate::types::bad("invalid wildcard qualifier"))?;
+                let Some(src) = parsed
+                    .inputs
+                    .iter()
+                    .find(|src| crate::schema::name_eq(&src.alias, target_alias))
+                else {
+                    return Ok(None);
+                };
+                if parsed.inputs.len() == 1
+                    && src.is_virtual_system
+                    && let Some(name) = src.base_table.as_deref()
+                    && let Some(table) = scope.view.virtual_system_table(name)?
+                {
+                    table.check_complete_column_support()?;
+                }
+                for field in &src.schema.fields {
+                    expanded_items.push(SelectItem::UnnamedExpr(Expr::CompoundIdentifier(vec![
+                        Ident::new(&src.alias),
+                        Ident::new(&field.name),
+                    ])));
+                }
+            }
+            SelectItem::UnnamedExpr(_) | SelectItem::ExprWithAlias { .. } => {
+                expanded_items.push(item.clone());
+            }
+        }
+    }
+    if expanded_items.is_empty() {
+        return Ok(None);
+    }
+
+    let mut select_exprs = Vec::with_capacity(expanded_items.len());
+    let mut select_aliases: Vec<Option<String>> = Vec::with_capacity(expanded_items.len());
+    let mut select_names = Vec::with_capacity(expanded_items.len());
+    for (i, item) in expanded_items.iter().enumerate() {
+        select_names.push(select_item_name(item, i));
+        match item {
+            SelectItem::UnnamedExpr(e) => {
+                select_exprs.push(e.clone());
+                select_aliases.push(match crate::bind::unparenthesized(e) {
+                    Expr::Identifier(id) => Some(id.value.clone()),
+                    Expr::CompoundIdentifier(parts) => parts.last().map(|id| id.value.clone()),
+                    _ => None,
+                });
+            }
+            SelectItem::ExprWithAlias { expr, alias } => {
+                select_exprs.push(expr.clone());
+                select_aliases.push(Some(alias.value.clone()));
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    let mut all_exprs = Vec::new();
+    let where_start = all_exprs.len();
+    if let Some(selection) = &select.selection {
+        split_conjuncts(selection, &mut all_exprs);
+    }
+    let where_end = all_exprs.len();
+
+    let mut on_ranges = Vec::with_capacity(parsed.inputs.len());
+    for src in &parsed.inputs {
+        let s = all_exprs.len();
+        all_exprs.extend(src.on_exprs.iter().cloned());
+        let e = all_exprs.len();
+        on_ranges.push(s..e);
+    }
+
+    let select_start = all_exprs.len();
+    all_exprs.extend(select_exprs.iter().cloned());
+    let select_end = all_exprs.len();
+
+    let is_input_col = |name: &str| {
+        parsed
+            .inputs
+            .iter()
+            .any(|src| crate::schema::field_index(&src.schema, name).is_ok())
+    };
+    let resolve_alias = |expr: &Expr| -> Option<Expr> {
+        let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
+            return None;
+        };
+        if id.value.starts_with("__mors_join_") || is_input_col(&id.value) {
+            return None;
+        }
+        let mut matches = select_aliases.iter().enumerate().filter_map(|(i, alias)| {
+            alias
+                .as_ref()
+                .filter(|a| crate::schema::name_eq(a, &id.value))
+                .map(|_| select_exprs[i].clone())
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    };
+
+    let group_start = all_exprs.len();
+    for g_expr in parsed.group_exprs {
+        let resolved = match crate::bind::unparenthesized(g_expr) {
+            Expr::Value(Value::Number(n, _)) => {
+                let index = n
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or_else(|| crate::types::bad("invalid GROUP BY position"))?;
+                select_exprs
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| crate::types::bad("invalid GROUP BY position"))?
+            }
+            _ => resolve_alias(g_expr).unwrap_or_else(|| g_expr.clone()),
+        };
+        all_exprs.push(resolved);
+    }
+    let group_end = all_exprs.len();
+
+    let having_index = if let Some(having) = &select.having {
+        let idx = all_exprs.len();
+        all_exprs.push(resolve_alias(having).unwrap_or_else(|| having.clone()));
+        Some(idx)
+    } else {
+        None
+    };
+
+    let order_start = all_exprs.len();
+    let mut order_specs = Vec::new();
+    if let Some(order) = &query.order_by {
+        for item in &order.exprs {
+            let ordinal = match crate::bind::order_position(
+                crate::bind::unparenthesized(&item.expr),
+                select_exprs.len(),
+            ) {
+                Ok(Some(pos)) => Some(select_exprs[pos].clone()),
+                Ok(None) => None,
+                Err(_) => return Ok(None),
+            };
+            let expr = if let Some(o) = ordinal {
+                o
+            } else if let Expr::Identifier(id) = crate::bind::unparenthesized(&item.expr) {
+                match crate::bind::resolve_order_identifier(&expanded_items, id) {
+                    Ok(Some(resolved)) => resolved,
+                    Ok(None) => item.expr.clone(),
+                    Err(_) => return Ok(None),
+                }
+            } else {
+                // ORDER BY gives select aliases priority inside expressions
+                // such as `b AS a ... ORDER BY a+0`, matching the legacy binder.
+                crate::bind::expand_select_aliases(
+                    &item.expr,
+                    &expanded_items,
+                    None,
+                    crate::bind::SelectAliasMode::BeforeColumns,
+                )
+            };
+            all_exprs.push(expr);
+            order_specs.push((item.asc != Some(false), item.nulls_first));
+        }
+    }
+    let order_end = all_exprs.len();
+
+    let (outer_ranges, outer_info) = compute_ranges_and_info(&parsed.inputs);
+    let mut has_json_widths = false;
+    for expr in &mut all_exprs {
+        balance_boolean_chains(expr);
+        if !has_json_widths && crate::query::has_json_expression(expr) {
+            has_json_widths = true;
+        }
+    }
+    let mut corr_joins = Vec::new();
+    if !parsed.inputs.is_empty() {
+        for expr in &mut all_exprs[where_start..where_end] {
+            if let Some((subquery, negated)) = try_extract_exists(expr) {
+                if let Some(spec) = compile_correlated_subquery(
+                    subquery,
+                    CorrelatedSubqueryMode::Exists(negated),
+                    &parsed.inputs,
+                    &outer_ranges,
+                    &outer_info,
+                    scope,
+                )? {
+                    corr_joins.push(spec);
+                    *expr = Expr::Value(Value::Boolean(true));
+                }
+            } else {
+                rewrite_corr_scalar_in_expr(
+                    expr,
+                    &parsed.inputs,
+                    &outer_ranges,
+                    &outer_info,
+                    scope,
+                    &mut corr_joins,
+                )?;
+            }
+        }
+    }
+
+    for (idx, expr) in all_exprs.iter_mut().enumerate() {
+        if detach_subqueries(expr, scope)?.is_none() {
+            return Ok(None);
+        }
+        if !(select_start..select_end).contains(&idx) {
+            fold_constant_ast(expr, scope.context);
+        }
+    }
+
+    let (ranges, mut global_info) = if parsed.inputs.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let bind_inputs: Vec<(TableFactor, Schema)> = parsed
+            .inputs
+            .iter()
+            .map(|src| (src.binding_factor.clone(), src.schema.clone()))
+            .collect();
+        let Ok(ranges) = crate::join::bind_inner_slots(&bind_inputs, &mut all_exprs) else {
+            return Ok(None);
+        };
+        let mut global_info: Vec<(usize, usize, Kind)> = Vec::new();
+        for (table_idx, (src, range)) in parsed.inputs.iter().zip(&ranges).enumerate() {
+            debug_assert_eq!(range.start, global_info.len());
+            for (col_idx, field) in src.schema.fields.iter().enumerate() {
+                global_info.push((table_idx, col_idx, field.kind.clone()));
+            }
+        }
+        (ranges, global_info)
+    };
+
+    if !corr_joins.is_empty() {
+        for (corr_idx, spec) in corr_joins.iter_mut().enumerate() {
+            if spec.join_type == JoinType::Left {
+                let syn_g = global_info.len();
+                spec.syn_global = syn_g;
+                let agg_kind = spec.inner_info.last().unwrap().2.clone();
+                global_info.push((usize::MAX, corr_idx, agg_kind));
+            }
+        }
+        for expr in &mut all_exprs[where_start..where_end] {
+            replace_corr_placeholders(expr, &corr_joins);
+        }
+    }
+
+    Ok(Some(BoundClauses {
+        all_exprs,
+        where_range: where_start..where_end,
+        on_ranges,
+        select_range: select_start..select_end,
+        select_names,
+        group_range: group_start..group_end,
+        having_index,
+        order_range: order_start..order_end,
+        order_specs,
+        ranges,
+        global_info,
+        has_json_widths,
+        corr_joins,
+    }))
+}
+
+pub(super) fn window_slot_index(expr: &Expr) -> Option<usize> {
+    let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    id.value.strip_prefix("__mors_window_")?.parse().ok()
+}
+
+pub(super) fn apply_window_op(
+    input_op: PhysicalOp,
+    input_schema: Schema,
+    mut proj_exprs: Vec<Expr>,
+    context: EvalContext<'_>,
+) -> Result<(PhysicalOp, Vec<Expr>, Vec<Kind>)> {
+    if !proj_exprs
+        .iter()
+        .any(crate::window::contains_in_current_query)
+    {
+        return Ok((input_op, proj_exprs, Vec::new()));
+    }
+    for expr in &mut proj_exprs {
+        let _ = visit_expressions_mut(expr, |node| {
+            if let Expr::Value(Value::Placeholder(tag)) = node
+                && tag.starts_with(AGG_SLOT_PREFIX)
+            {
+                *node = Expr::Identifier(Ident::new(tag.as_str()));
+            }
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    let base_len = input_schema.fields.len();
+    let win_query = Query {
+        with: None,
+        body: Box::new(SetExpr::Select(Box::new(Select {
+            select_token: sqlparser::ast::helpers::attached_token::AttachedToken::empty(),
+            distinct: None,
+            top: None,
+            top_before_distinct: false,
+            projection: proj_exprs
+                .into_iter()
+                .map(SelectItem::UnnamedExpr)
+                .collect(),
+            into: None,
+            from: Vec::new(),
+            lateral_views: Vec::new(),
+            prewhere: None,
+            selection: None,
+            group_by: GroupByExpr::Expressions(Vec::new(), Vec::new()),
+            cluster_by: Vec::new(),
+            distribute_by: Vec::new(),
+            sort_by: Vec::new(),
+            having: None,
+            named_window: Vec::new(),
+            qualify: None,
+            window_before_qualify: false,
+            value_table_mode: None,
+            connect_by: None,
+        }))),
+        order_by: None,
+        limit: None,
+        limit_by: Vec::new(),
+        offset: None,
+        fetch: None,
+        locks: Vec::new(),
+        for_clause: None,
+        settings: None,
+        format_clause: None,
+    };
+    let (rewritten_query, windowed_schema, win_plan) =
+        crate::window::plan(&win_query, Some(&input_schema), context)?;
+    let SetExpr::Select(rewritten_select) = rewritten_query.body.as_ref() else {
+        unreachable!();
+    };
+    let rewritten_exprs = rewritten_select
+        .projection
+        .iter()
+        .map(|item| match item {
+            SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => e.clone(),
+            _ => unreachable!(),
+        })
+        .collect();
+    let win_kinds = windowed_schema.fields[base_len..]
+        .iter()
+        .map(|f| f.kind.clone())
+        .collect();
+    let win_op = PhysicalOp::Window(Box::new(WindowOp {
+        input: Box::new(input_op),
+        plan: win_plan,
+        output_schema: windowed_schema,
+    }));
+    Ok((win_op, rewritten_exprs, win_kinds))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_output_pipeline(
+    input_op: PhysicalOp,
+    base_slots: &HashMap<usize, (SlotId, Kind)>,
+    clauses: &BoundClauses,
+    inputs: &[ParsedSource],
+    apply_json_widths: bool,
+    distinct: bool,
+    has_group_by: bool,
+    limit: Option<usize>,
+    offset: usize,
+    sub_scalars: Vec<(PhysicalPlan, Kind)>,
+    sub_ins: Vec<(PhysicalPlan, Kind)>,
+    cenv: &CompileEnv<'_>,
+) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
+    let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
+    let group_ast = &clauses.all_exprs[clauses.group_range.clone()];
+    let order_ast = &clauses.all_exprs[clauses.order_range.clone()];
+    let having_ast = clauses.having_index.map(|i| &clauses.all_exprs[i]);
+    let has_aggregates = has_group_by
+        || select_ast.iter().any(contains_aggregate)
+        || having_ast.is_some_and(contains_aggregate);
+    if !has_aggregates && having_ast.is_some() {
+        return Err(crate::types::Error::unsupported(
+            "HAVING without grouping or an aggregate is not implemented",
+        ));
+    }
+
+    let distinct_order_err = || {
+        crate::types::Error::new(
+            1149,
+            "42000",
+            "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list",
+        )
+    };
+
+    let (mut root_op, mut post_kinds, hidden_order_slots) = if has_aggregates {
+        let mut bound_groups = Vec::with_capacity(group_ast.len());
+        let mut group_kinds = Vec::with_capacity(group_ast.len());
+        for g_expr in group_ast {
+            if contains_aggregate(g_expr) {
+                return Err(Error::new(
+                    20301,
+                    "HY000",
+                    "invalid input: GROUP BY clause cannot contain aggregate functions",
+                ));
+            }
+            let Some(bound) =
+                compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None, cenv)
+            else {
+                return Ok(None);
+            };
+            crate::aggregate::scalar_key(bound.kind())?;
+            group_kinds.push(bound.kind().clone());
+            bound_groups.push(bound);
+        }
+
+        let mut agg_specs = Vec::new();
+        let mut agg_kinds = Vec::new();
+        let mut agg_ast_keys = Vec::new();
+        let mut rewritten_selects = Vec::with_capacity(select_ast.len());
+        for s_expr in select_ast {
+            let Some(rewritten) = rewrite_post_agg_expr(
+                s_expr,
+                group_ast,
+                &group_kinds,
+                base_slots,
+                cenv,
+                &mut agg_specs,
+                &mut agg_kinds,
+                &mut agg_ast_keys,
+            )?
+            else {
+                return Ok(None);
+            };
+            rewritten_selects.push(rewritten);
+        }
+        let rewritten_having = match having_ast {
+            Some(h) => {
+                let Some(rewritten) = rewrite_post_agg_expr(
+                    h,
+                    group_ast,
+                    &group_kinds,
+                    base_slots,
+                    cenv,
+                    &mut agg_specs,
+                    &mut agg_kinds,
+                    &mut agg_ast_keys,
+                )?
+                else {
+                    return Ok(None);
+                };
+                Some(rewritten)
+            }
+            None => None,
+        };
+
+        let mut order_matching_select = Vec::with_capacity(order_ast.len());
+        let mut extra_order_rewritten = Vec::new();
+        for (o_expr, &spec) in order_ast.iter().zip(&clauses.order_specs) {
+            if distinct
+                && matches!(
+                    crate::aggregate::normalized(o_expr),
+                    Expr::Value(Value::Null)
+                )
+            {
+                continue;
+            }
+            let norm = crate::aggregate::normalized(o_expr);
+            if let Some(pos) = select_ast
+                .iter()
+                .position(|s| crate::aggregate::normalized(s) == norm)
+            {
+                order_matching_select.push((Ok(pos), spec));
+            } else {
+                if distinct {
+                    return Err(distinct_order_err());
+                }
+                let Some(rewritten) = rewrite_post_agg_expr(
+                    o_expr,
+                    group_ast,
+                    &group_kinds,
+                    base_slots,
+                    cenv,
+                    &mut agg_specs,
+                    &mut agg_kinds,
+                    &mut agg_ast_keys,
+                )?
+                else {
+                    return Ok(None);
+                };
+                let extra_pos = select_ast.len() + extra_order_rewritten.len();
+                extra_order_rewritten.push(rewritten);
+                order_matching_select.push((Err(extra_pos), spec));
+            }
+        }
+
+        let mut post_agg_kinds = group_kinds;
+        post_agg_kinds.extend(agg_kinds);
+        if inputs.len() > 1
+            && agg_specs
+                .iter()
+                .any(|spec| matches!(spec, AggregateSpec::AnyValue(_)))
+        {
+            return Ok(None);
+        }
+        let mut agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
+            input: Box::new(input_op),
+            group_by: bound_groups,
+            aggregates: agg_specs,
+            output_schema: crate::execute::schema(post_agg_kinds.clone()),
+        });
+        if let Some(having_rewritten) = rewritten_having {
+            let post_agg_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
+                let idx = agg_slot_index(idx_expr)?;
+                Some((SlotId(idx as u16), post_agg_kinds.get(idx)?.clone()))
+            };
+            let Some(pred) = compile_bound_predicate_with_custom(
+                &having_rewritten,
+                &|_| None,
+                cenv,
+                Some(&post_agg_lookup),
+            ) else {
+                return Ok(None);
+            };
+            agg_op = PhysicalOp::Filter(FilterOp {
+                input: Box::new(agg_op),
+                predicate: pred,
+            });
+        }
+
+        let all_rewritten: Vec<Expr> = rewritten_selects
+            .into_iter()
+            .chain(extra_order_rewritten)
+            .collect();
+        let mut win_input_schema = crate::execute::schema(post_agg_kinds.clone());
+        for (i, field) in win_input_schema.fields.iter_mut().enumerate() {
+            field.name = format!("{AGG_SLOT_PREFIX}{i}");
+        }
+        let win_base = post_agg_kinds.len();
+        let (post_win_op, win_rewritten, win_kinds) =
+            apply_window_op(agg_op, win_input_schema, all_rewritten, cenv.context)?;
+        let post_win_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
+            if let Some(idx) = agg_slot_index(idx_expr) {
+                return Some((SlotId(idx as u16), post_agg_kinds.get(idx)?.clone()));
+            }
+            let w_idx = window_slot_index(idx_expr)?;
+            Some((
+                SlotId((win_base + w_idx) as u16),
+                win_kinds.get(w_idx)?.clone(),
+            ))
+        };
+
+        let mut proj_exprs = Vec::with_capacity(win_rewritten.len());
+        let mut proj_kinds = Vec::with_capacity(win_rewritten.len());
+        for expr in win_rewritten {
+            let Some(bound) = compile_bound_expr_with_custom(
+                &expr,
+                &|_| None,
+                None,
+                cenv,
+                Some(&post_win_lookup),
+            ) else {
+                return Ok(None);
+            };
+            proj_kinds.push(bound.kind().clone());
+            proj_exprs.push(bound);
+        }
+        let proj_op = PhysicalOp::Project(ProjectOp {
+            input: Box::new(post_win_op),
+            exprs: proj_exprs,
+            output_schema: crate::execute::schema(proj_kinds.clone()),
+        });
+        (proj_op, proj_kinds, order_matching_select)
+    } else {
+        let mut raw_proj_exprs: Vec<Expr> = select_ast.to_vec();
+        let mut order_matching_select = Vec::with_capacity(order_ast.len());
+        for (o_expr, &spec) in order_ast.iter().zip(&clauses.order_specs) {
+            if distinct
+                && matches!(
+                    crate::aggregate::normalized(o_expr),
+                    Expr::Value(Value::Null)
+                )
+            {
+                continue;
+            }
+            let norm = crate::aggregate::normalized(o_expr);
+            if let Some(pos) = select_ast
+                .iter()
+                .position(|s| crate::aggregate::normalized(s) == norm)
+            {
+                order_matching_select.push((Ok(pos), spec));
+            } else {
+                if distinct {
+                    return Err(distinct_order_err());
+                }
+                let extra_pos = raw_proj_exprs.len();
+                raw_proj_exprs.push(o_expr.clone());
+                order_matching_select.push((Err(extra_pos), spec));
+            }
+        }
+
+        let base_width = base_slots
+            .values()
+            .map(|(s, _)| s.0 as usize + 1)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let mut win_input_schema = crate::execute::schema(vec![Kind::Int; base_width]);
+        for (&g, (slot, kind)) in base_slots {
+            let field = &mut win_input_schema.fields[slot.0 as usize];
+            field.name = format!("__mors_join_{g}");
+            field.kind = kind.clone();
+        }
+        let (post_win_op, win_rewritten, win_kinds) =
+            apply_window_op(input_op, win_input_schema, raw_proj_exprs, cenv.context)?;
+        let win_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
+            let w_idx = window_slot_index(idx_expr)?;
+            Some((
+                SlotId((base_width + w_idx) as u16),
+                win_kinds.get(w_idx)?.clone(),
+            ))
+        };
+
+        let mut proj_exprs = Vec::with_capacity(win_rewritten.len());
+        let mut proj_kinds = Vec::with_capacity(win_rewritten.len());
+        for expr in win_rewritten {
+            let Some(bound) = compile_bound_expr_with_custom(
+                &expr,
+                &|g| base_slots.get(&g).cloned(),
+                None,
+                cenv,
+                Some(&win_lookup),
+            ) else {
+                return Ok(None);
+            };
+            proj_kinds.push(bound.kind().clone());
+            proj_exprs.push(bound);
+        }
+        let proj_op = PhysicalOp::Project(ProjectOp {
+            input: Box::new(post_win_op),
+            exprs: proj_exprs,
+            output_schema: crate::execute::schema(proj_kinds.clone()),
+        });
+        (proj_op, proj_kinds, order_matching_select)
+    };
+
+    if distinct {
+        let mut dedup_groups = Vec::with_capacity(select_ast.len());
+        for (i, kind) in post_kinds[..select_ast.len()].iter().enumerate() {
+            crate::aggregate::scalar_key(kind)?;
+            dedup_groups.push(BoundExpr::Slot {
+                slot: SlotId(i as u16),
+                kind: kind.clone(),
+            });
+        }
+        root_op = PhysicalOp::HashAggregate(HashAggregateOp {
+            input: Box::new(root_op),
+            group_by: dedup_groups,
+            aggregates: Vec::new(),
+            output_schema: crate::execute::schema(post_kinds[..select_ast.len()].to_vec()),
+        });
+        post_kinds.truncate(select_ast.len());
+    }
+
+    if !hidden_order_slots.is_empty() {
+        let mut sort_keys = Vec::with_capacity(hidden_order_slots.len());
+        let mut has_extra_sort_cols = false;
+        for (target_res, (asc, nulls_first)) in hidden_order_slots {
+            let pos = match target_res {
+                Ok(p) => p,
+                Err(p) => {
+                    has_extra_sort_cols = true;
+                    p
+                }
+            };
+            if post_kinds[pos] == Kind::Json {
+                return Err(crate::types::Error::unsupported(
+                    "JSON ordering is not implemented",
+                ));
+            }
+            let direction = SortDirection {
+                ascending: asc,
+                nulls_first: nulls_first.unwrap_or(asc),
+            };
+            sort_keys.push((
+                BoundExpr::Slot {
+                    slot: SlotId(pos as u16),
+                    kind: post_kinds[pos].clone(),
+                },
+                direction,
+            ));
+        }
+        root_op = PhysicalOp::Sort(SortOp {
+            input: Box::new(root_op),
+            keys: sort_keys,
+            limit,
+            offset,
+            output_schema: crate::execute::schema(post_kinds.clone()),
+        });
+        if has_extra_sort_cols {
+            let trim_kinds = post_kinds[..select_ast.len()].to_vec();
+            let trim_exprs = trim_kinds
+                .iter()
+                .enumerate()
+                .map(|(i, k)| BoundExpr::Slot {
+                    slot: SlotId(i as u16),
+                    kind: k.clone(),
+                })
+                .collect();
+            root_op = PhysicalOp::Project(ProjectOp {
+                input: Box::new(root_op),
+                exprs: trim_exprs,
+                output_schema: crate::execute::schema(trim_kinds.clone()),
+            });
+            post_kinds = trim_kinds;
+        }
+    } else if limit.is_some() || offset > 0 {
+        root_op = PhysicalOp::Limit(LimitOp {
+            input: Box::new(root_op),
+            limit,
+            offset,
+        });
+    }
+
+    let mut out_schema = crate::execute::schema(post_kinds[..select_ast.len()].to_vec());
+    let mut columns = Vec::with_capacity(select_ast.len());
+    for ((field, name), s_expr) in out_schema
+        .fields
+        .iter_mut()
+        .zip(&clauses.select_names)
+        .zip(select_ast)
+    {
+        field.name = name.clone();
+        if crate::conditional::boolean_expr(s_expr) {
+            field.kind = Kind::Bool;
+        }
+        if let Some(global) = slot_index(s_expr)
+            && let Some(&(table_idx, col_idx, _)) = clauses.global_info.get(global)
+            && let Some(src_field) = inputs
+                .get(table_idx)
+                .and_then(|src| src.schema.fields.get(col_idx))
+        {
+            field.nullable = src_field.nullable;
+            field.float_display = src_field.float_display;
+        }
+        columns.push(crate::query::projection_column(
+            field,
+            Some(s_expr),
+            apply_json_widths,
+        ));
+    }
+    let plan = PhysicalPlan {
+        root: root_op,
+        output_width: select_ast.len(),
+        scalar_subqueries: sub_scalars.into_iter().map(|(p, _)| p).collect(),
+        in_subqueries: sub_ins.into_iter().map(|(p, _)| p).collect(),
+        division_by_zero_is_error: cenv.context.division_by_zero_is_error,
+    };
+    Ok(Some((plan, out_schema, columns)))
+}
+
+pub(super) type CompiledSelectPlan = (PhysicalPlan, Schema, Vec<Column>, u64);
+
+pub(super) fn derived_nesting_depth(query: &Query) -> usize {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return 0;
+    };
+    let mut max_depth = 0;
+    for twj in &select.from {
+        if let TableFactor::Derived { subquery, .. } = &twj.relation {
+            max_depth = max_depth.max(1 + derived_nesting_depth(subquery));
+        }
+        for join in &twj.joins {
+            if let TableFactor::Derived { subquery, .. } = &join.relation {
+                max_depth = max_depth.max(1 + derived_nesting_depth(subquery));
+            }
+        }
+    }
+    max_depth
+}
+
+pub(super) fn compile_select_with_state(
+    query: &Query,
+    shared: &mut SharedCompile,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<CompiledSelectPlan>> {
+    if derived_nesting_depth(query) > 8 {
+        return Err(crate::types::Error::resource(
+            "more than 8 nested derived tables",
+        ));
+    }
+    let mut sub_scalars: Vec<(PhysicalPlan, Kind)> = Vec::new();
+    let mut sub_ins: Vec<(PhysicalPlan, Kind)> = Vec::new();
+    let Some(mut parsed) = parse_select_inputs(
+        query,
+        shared,
+        &mut sub_scalars,
+        &mut sub_ins,
+        view,
+        context,
+        cancel,
+    )?
+    else {
+        return Ok(None);
+    };
+    if parsed.distinct
+        && let Some(order_by) = &query.order_by
+        && order_by.exprs.iter().any(|item| {
+            !matches!(
+                crate::aggregate::normalized(&item.expr),
+                Expr::Value(Value::Null)
+            ) && matches!(&item.expr, Expr::Value(value) if !matches!(value, Value::Number(..)))
+        })
+    {
+        return Err(crate::types::Error::new(
+            1149,
+            "42000",
+            "SQL syntax error: unsupported constant in ORDER BY",
+        ));
+    }
+    if parsed.inputs.iter().any(|src| {
+        src.schema
+            .indexes
+            .iter()
+            .any(|idx| idx.algorithm == crate::types::IndexAlgorithm::Ivfflat)
+    }) && (parsed.limit.is_some()
+        || query.order_by.is_some()
+        || matches!(
+            query.body.as_ref(),
+            SetExpr::Select(s) if s.selection.is_some()
+        ))
+    {
+        return Ok(None);
+    }
+    let Some(mut clauses) = ({
+        let mut scope = SubqueryScope {
+            shared,
+            view,
+            context,
+            cancel,
+            scalars: sub_scalars,
+            ins: sub_ins,
+        };
+        let clauses = bind_select_clauses(query, &parsed, &mut scope)?;
+        sub_scalars = scope.scalars;
+        sub_ins = scope.ins;
+        clauses
+    }) else {
+        return Ok(None);
+    };
+
+    let scalar_kinds: Vec<Kind> = sub_scalars.iter().map(|(_, k)| k.clone()).collect();
+    let in_kinds: Vec<Kind> = sub_ins.iter().map(|(_, k)| k.clone()).collect();
+    let cenv = CompileEnv {
+        context,
+        scalar_kinds: &scalar_kinds,
+        in_kinds: &in_kinds,
+    };
+
+    let mut top_slots = BTreeSet::new();
+    for range in [
+        clauses.select_range.clone(),
+        clauses.group_range.clone(),
+        clauses.order_range.clone(),
+    ] {
+        for expr in &clauses.all_exprs[range] {
+            if !collect_slots(expr, &mut top_slots) {
+                return Ok(None);
+            }
+        }
+    }
+    if let Some(hi) = clauses.having_index
+        && !collect_slots(&clauses.all_exprs[hi], &mut top_slots)
+    {
+        return Ok(None);
+    }
+    if parsed.inputs.len() == 1 && crate::window::needed(query) {
+        for slot in 0..parsed.inputs[0].schema.fields.len() {
+            top_slots.insert(slot);
+        }
+    }
+
+    if clauses.all_exprs[clauses.where_range.clone()]
+        .iter()
+        .any(crate::window::contains_in_current_query)
+    {
+        return Err(Error::unsupported("ROW_NUMBER in WHERE is not implemented"));
+    }
+
+    if parsed.inputs.is_empty() {
+        let base_slots = HashMap::new();
+        let mut root_op = PhysicalOp::OneRow;
+        let where_exprs = &clauses.all_exprs[clauses.where_range.clone()];
+        if let Some(combined) = combine_conjuncts(where_exprs.to_vec()) {
+            let Some(pred) = compile_bound_predicate(&combined, &|_| None, &cenv) else {
+                return Ok(None);
+            };
+            root_op = PhysicalOp::Filter(FilterOp {
+                input: Box::new(root_op),
+                predicate: pred,
+            });
+        }
+        let Some((plan, schema, columns)) = build_output_pipeline(
+            root_op,
+            &base_slots,
+            &clauses,
+            &parsed.inputs,
+            clauses.has_json_widths,
+            parsed.distinct,
+            !parsed.group_exprs.is_empty(),
+            parsed.limit,
+            parsed.offset,
+            sub_scalars,
+            sub_ins,
+            &cenv,
+        )?
+        else {
+            return Ok(None);
+        };
+        return Ok(Some((plan, schema, columns, 1)));
+    }
+
+    let (preds, step_residuals_by_table) = if parsed.has_left_join {
+        let table_count = parsed.inputs.len();
+        let mut leaf_predicates: Vec<Vec<Expr>> = vec![Vec::new(); table_count];
+        let mut join_edges: Vec<JoinEdge> = Vec::new();
+        let mut residuals: Vec<(u16, Expr, BTreeSet<usize>)> = Vec::new();
+        let mut per_table_on: Vec<Vec<Expr>> = vec![Vec::new(); table_count];
+
+        for (t, range) in clauses.on_ranges.iter().enumerate() {
+            if t == 0 {
+                continue;
+            }
+            let mut on_expanded = Vec::new();
+            for e in &clauses.all_exprs[range.clone()] {
+                on_expanded.extend(expand_where_conjunct(e, table_count, &clauses.global_info));
+            }
+            for expr in on_expanded {
+                let mut slots = BTreeSet::new();
+                if !collect_slots(&expr, &mut slots) {
+                    return Ok(None);
+                }
+                let mut mask = 0u16;
+                for &slot in &slots {
+                    let Some(&(tbl, _, ref kind)) = clauses.global_info.get(slot) else {
+                        return Ok(None);
+                    };
+                    if !supported_column_kind(kind) {
+                        return Ok(None);
+                    }
+                    mask |= 1u16 << tbl;
+                }
+                if mask == (1u16 << t) {
+                    // Predicates on the right-hand side of a LEFT JOIN push down safely.
+                    leaf_predicates[t].push(expr);
+                } else if let Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Eq,
+                    right,
+                } = crate::bind::unparenthesized(&expr)
+                    && let (Some(lg), Some(rg)) = (slot_index(left), slot_index(right))
+                {
+                    let (lt, lcol, lkind) = &clauses.global_info[lg];
+                    let (rt, rcol, rkind) = &clauses.global_info[rg];
+                    if ((*lt < t && *rt == t) || (*rt < t && *lt == t))
+                        && KeyLayout::bind(&[(SlotId(0), lkind.clone(), SlotId(0), rkind.clone())])
+                            .is_ok()
+                    {
+                        join_edges.push(JoinEdge {
+                            left_table: *lt,
+                            left_col: *lcol,
+                            left_global: lg,
+                            right_table: *rt,
+                            right_col: *rcol,
+                            right_global: rg,
+                        });
+                    } else {
+                        per_table_on[t].push(expr);
+                    }
+                } else {
+                    per_table_on[t].push(expr);
+                }
+            }
+        }
+        let first_nullable = parsed
+            .inputs
+            .iter()
+            .position(|src| src.join_type == JoinType::Left)
+            .unwrap_or(table_count);
+        let mut where_expanded = Vec::new();
+        for e in &clauses.all_exprs[clauses.where_range.clone()] {
+            where_expanded.extend(expand_where_conjunct(e, table_count, &clauses.global_info));
+        }
+        for expr in where_expanded {
+            if matches!(
+                crate::bind::unparenthesized(&expr),
+                Expr::Value(Value::Boolean(true))
+            ) {
+                continue;
+            }
+            let mut slots = BTreeSet::new();
+            if !collect_slots(&expr, &mut slots) {
+                return Ok(None);
+            }
+            let Some((mask, has_synthetic)) = predicate_slot_mask(
+                &slots,
+                table_count,
+                &clauses.global_info,
+                &clauses.corr_joins,
+            ) else {
+                return Ok(None);
+            };
+            if !has_synthetic
+                && mask.count_ones() == 1
+                && (mask.trailing_zeros() as usize) < first_nullable
+            {
+                leaf_predicates[mask.trailing_zeros() as usize].push(expr);
+            } else {
+                residuals.push((mask.max(1), expr, slots));
+            }
+        }
+        (
+            PredicatePlan {
+                leaf_predicates,
+                join_edges,
+                residuals,
+            },
+            Some(per_table_on),
+        )
+    } else {
+        let mut all_preds: Vec<Expr> = clauses.all_exprs[clauses.where_range.clone()].to_vec();
+        for range in &clauses.on_ranges {
+            all_preds.extend(clauses.all_exprs[range.clone()].iter().cloned());
+        }
+        let Some(preds) = classify_inner_predicates(
+            &all_preds,
+            parsed.inputs.len(),
+            &clauses.global_info,
+            &clauses.corr_joins,
+        ) else {
+            return Ok(None);
+        };
+        (preds, None)
+    };
+
+    let Some(join_plan) = plan_join_order(&parsed, &preds) else {
+        return Ok(None);
+    };
+
+    let mut all_needed = top_slots.clone();
+    let mut join_key_globals = BTreeSet::new();
+    for edge in &preds.join_edges {
+        all_needed.insert(edge.left_global);
+        all_needed.insert(edge.right_global);
+        join_key_globals.insert(edge.left_global);
+        join_key_globals.insert(edge.right_global);
+    }
+    for corr in &clauses.corr_joins {
+        all_needed.extend(corr.req_outer_globals.iter().copied());
+        for edge in &corr.corr_edges {
+            join_key_globals.insert(edge.outer_global);
+        }
+    }
+    for (_, _, slots) in &preds.residuals {
+        all_needed.extend(slots.iter().copied());
+    }
+    if let Some(per_table) = &step_residuals_by_table {
+        for list in per_table {
+            for e in list {
+                collect_slots(e, &mut all_needed);
+            }
+        }
+    }
+    if all_needed
+        .iter()
+        .any(|&slot| !supported_column_kind(&clauses.global_info[slot].2))
+    {
+        return Ok(None);
+    }
+
+    let mut leaf_nodes: Vec<Option<LeafNode>> = Vec::with_capacity(parsed.inputs.len());
+    for t in 0..parsed.inputs.len() {
+        let filtered_rows = (join_plan.est_rows[t] as f64 * join_plan.selectivities[t]).max(1.0);
+        let scan_id = shared.alloc_scan_id();
+        let Some(leaf) = build_leaf_node(
+            &mut parsed,
+            &clauses,
+            &preds.leaf_predicates[t],
+            &all_needed,
+            &join_key_globals,
+            t,
+            scan_id,
+            filtered_rows,
+            &cenv,
+        )?
+        else {
+            return Ok(None);
+        };
+        leaf_nodes.push(Some(leaf));
+    }
+
+    let corr_joins = std::mem::take(&mut clauses.corr_joins);
+    let Some((current_op, current_globals)) = assemble_join_pipeline(
+        &parsed.inputs,
+        &join_plan.est_rows,
+        &join_plan.order,
+        &mut leaf_nodes,
+        &preds.join_edges,
+        &preds.residuals,
+        step_residuals_by_table.as_deref(),
+        &top_slots,
+        &clauses.global_info,
+        corr_joins,
+        view,
+        &cenv,
+    )?
+    else {
+        return Ok(None);
+    };
+    let est_rows = parsed
+        .limit
+        .map_or(
+            join_plan.est_rows.iter().copied().max().unwrap_or(1024),
+            |l| l as u64,
+        )
+        .max(1);
+    let base_slots = slot_lookup_map(&current_globals, &clauses.global_info);
+    Ok(build_output_pipeline(
+        current_op,
+        &base_slots,
+        &clauses,
+        &parsed.inputs,
+        clauses.has_json_widths,
+        parsed.distinct,
+        !parsed.group_exprs.is_empty(),
+        parsed.limit,
+        parsed.offset,
+        sub_scalars,
+        sub_ins,
+        &cenv,
+    )?
+    .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
+}
+
+pub(in crate::execute) fn compile_select(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
+    let mut shared = SharedCompile {
+        derived_counts: Vec::new(),
+        spools: Vec::new(),
+        next_scan_id: 0,
+        force_rows_hint: false,
+    };
+    shared.count_in_query(query);
+    Ok(
+        compile_select_with_state(query, &mut shared, view, context, cancel)?
+            .map(|(plan, schema, columns, _)| (plan, schema, columns)),
+    )
+}
