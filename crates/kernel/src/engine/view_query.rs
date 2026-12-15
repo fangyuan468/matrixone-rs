@@ -203,17 +203,16 @@ fn execute(
             }
             authorize_source(view, source, context, cancel, security)?;
         }
-        return crate::join::select(
+        return crate::execute::route::Route::select_general_for_caller(
             query,
             view,
+            Some(sequences),
             context,
             cancel,
             prepare,
-            0,
-            None,
-            &|name| virtual_system_rows(view, name, sequences, cancel),
             sink,
-        );
+        )?
+        .ok_or_else(|| Error::unsupported("multi-source view query is not implemented"));
     }
     let SetExpr::Select(select) = query.body.as_ref() else {
         return Err(Error::unsupported("view query is not implemented"));

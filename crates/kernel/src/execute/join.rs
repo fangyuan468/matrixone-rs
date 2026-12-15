@@ -670,6 +670,19 @@ impl<'a> CompactHashTable<'a> {
         if self.state != BuildState::Building {
             return Err(bad("join build is not open"));
         }
+        // Reverse each bucket chain so duplicate build keys probe in FIFO order.
+        let buckets_len = self.buckets.data.len();
+        for bucket in 0..buckets_len {
+            let mut prev = NONE;
+            let mut cur = self.buckets.data[bucket];
+            while cur != NONE {
+                let next = self.entries.data[cur as usize].next;
+                self.entries.data[cur as usize].next = prev;
+                prev = cur;
+                cur = next;
+            }
+            self.buckets.data[bucket] = prev;
+        }
         self.state = BuildState::Ready;
         Ok(())
     }
@@ -2689,3 +2702,10 @@ mod tests {
         assert_eq!(budget.used(), 0);
     }
 }
+
+#[cfg(test)]
+mod cascade_tests;
+#[cfg(test)]
+mod round18_tests;
+#[cfg(test)]
+mod runtime_filter_tests;

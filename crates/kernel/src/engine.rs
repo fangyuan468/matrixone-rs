@@ -2996,38 +2996,13 @@ impl Session {
                         )?;
                     }
                     let result = if apply {
-                        if self
-                            .engine
-                            .execution
-                            .select_general(
-                                &query,
-                                &view,
-                                &self.engine.sequences,
-                                context,
-                                &self.cancel,
-                            )?
-                            .is_none()
-                        {
-                            let execute_system = |name: &str| {
-                                virtual_system_rows(
-                                    &view,
-                                    name,
-                                    &self.engine.sequences,
-                                    &self.cancel,
-                                )
-                            };
-                            crate::join::select(
-                                &query,
-                                &view,
-                                context,
-                                &self.cancel,
-                                true,
-                                0,
-                                None,
-                                &execute_system,
-                                None,
-                            )?;
-                        }
+                        self.engine.execution.select_general(
+                            &query,
+                            &view,
+                            &self.engine.sequences,
+                            context,
+                            &self.cancel,
+                        )?;
                         crate::query::explain_apply(&query, &self.database, prepare)
                     } else if crate::sql::sources(&query)?.len() > 1 {
                         if let Some(reply) = self.engine.execution.explain_general(
@@ -3039,22 +3014,9 @@ impl Session {
                         )? {
                             Ok(reply)
                         } else {
-                            let execute_system = |name: &str| {
-                                virtual_system_rows(
-                                    &view,
-                                    name,
-                                    &self.engine.sequences,
-                                    &self.cancel,
-                                )
-                            };
-                            crate::join::explain(
-                                &query,
-                                &view,
-                                context,
-                                &self.cancel,
-                                prepare,
-                                &execute_system,
-                            )
+                            Err(Error::unsupported(
+                                "EXPLAIN for this join shape is not implemented",
+                            ))
                         }
                     } else {
                         crate::query::explain_scalar(
@@ -3257,7 +3219,10 @@ impl Session {
                             )
                         {
                             if !prepare {
-                                if !historical && !self.remap_hint && cte_checks.is_empty() {
+                                if (!historical || crate::sql::is_multi(query))
+                                    && !self.remap_hint
+                                    && (cte_checks.is_empty() || historical)
+                                {
                                     authorize_query_relations(self, query, &view)?;
                                     if let Some(reply) = self.engine.execution.select_general(
                                         query,
@@ -3301,42 +3266,6 @@ impl Session {
                                     )?;
                                 }
                             }
-                            let execute_derived = |inner: &sqlparser::ast::Query,
-                                                   prepare: bool,
-                                                   depth: usize,
-                                                   sink: Option<
-                                &mut crate::types::RowSink<'_>,
-                            >| {
-                                derived_query::execute(
-                                    self,
-                                    inner,
-                                    &view,
-                                    EvalContext {
-                                        exists_only: false,
-                                        outer: None,
-                                        scope_columns: None,
-                                        join_reorder_forbidden: context.join_reorder_forbidden
-                                            || crate::aggregate::core::needed(query)
-                                            || query.limit.is_some()
-                                            || query.offset.is_some()
-                                            || query.fetch.is_some()
-                                            || !query.limit_by.is_empty(),
-                                        ..context
-                                    },
-                                    prepare,
-                                    true,
-                                    sink,
-                                    depth,
-                                )
-                            };
-                            let execute_system = |name: &str| {
-                                virtual_system_rows(
-                                    &view,
-                                    name,
-                                    &self.engine.sequences,
-                                    &self.cancel,
-                                )
-                            };
                             if !prepare
                                 && !historical
                                 && cte_checks.is_empty()
@@ -3353,18 +3282,20 @@ impl Session {
                                     return Ok(reply);
                                 }
                             }
-                            return crate::join::select(
-                                query,
-                                &view,
-                                context,
-                                &self.cancel,
-                                prepare,
-                                0,
-                                Some(&execute_derived),
-                                &execute_system,
-                                None,
-                            )
-                            .map(|(reply, _)| reply);
+                            if let Some((reply, _)) =
+                                crate::execute::route::Route::select_general_for_caller(
+                                    query,
+                                    &view,
+                                    Some(&self.engine.sequences),
+                                    context,
+                                    &self.cancel,
+                                    prepare,
+                                    None,
+                                )?
+                            {
+                                return Ok(reply);
+                            }
+                            return Err(Error::unsupported("join shape is not implemented"));
                         }
                         let command = crate::sql::Command::Select(query.clone(), parameters);
                         if let Some((name, _)) =

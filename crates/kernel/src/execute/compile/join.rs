@@ -462,7 +462,8 @@ pub(super) fn build_leaf_node(
             crate::expr::primary_key_prefix(Some(&local_where), schema, cenv.context)
         {
             Some(ScanLookup::PrimaryPrefix(values))
-        } else if let Some((index, values)) =
+        } else if !src.include_row_key
+            && let Some((index, values)) =
             crate::expr::secondary_lookup(Some(&local_where), schema, cenv.context)
         {
             let sorted_int_pk = schema.single_primary().is_some_and(|pos| {
@@ -549,6 +550,7 @@ pub(super) fn build_leaf_node(
         prune: prune_ops,
         output_sources,
         lookup,
+        include_row_key: src.include_row_key,
     }));
 
     if let Some(combined) = combine_conjuncts(residual_leaf_exprs) {

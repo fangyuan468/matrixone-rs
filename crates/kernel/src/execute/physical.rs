@@ -570,6 +570,7 @@ impl PhysicalPlan {
 
 pub(super) enum PhysicalOp {
     OneRow,
+    InlineRows(Box<(Schema, Vec<crate::types::Row>)>),
     ColumnScan(Box<ScanOp>),
     Filter(FilterOp),
     Project(ProjectOp),
@@ -587,6 +588,7 @@ impl PhysicalOp {
         let indent = "  ".repeat(depth);
         match self {
             Self::OneRow => out.push(format!("{indent}OneRow")),
+            Self::InlineRows(data) => out.push(format!("{indent}InlineRows(rows={})", data.1.len())),
             Self::ColumnScan(op) => {
                 let pred = if op.predicate.is_some() { " [filter]" } else { "" };
                 out.push(format!("{indent}ColumnScan({}){pred}", op.table));
@@ -672,6 +674,7 @@ impl PhysicalOp {
         check_cancel(exec.cancel)?;
         match self {
             Self::OneRow => execute_one_row(exec, sink),
+            Self::InlineRows(data) => execute_inline_rows(&data.0, &data.1, exec, sink),
             Self::ColumnScan(op) => op.execute(exec, sink),
             Self::Filter(op) => op.execute(exec, sink),
             Self::Project(op) => op.execute(exec, sink),
@@ -700,6 +703,41 @@ fn execute_one_row(
     sink(DataChunk::from_batch(batch, ticket)?)
 }
 
+fn execute_inline_rows(
+    schema: &Schema,
+    rows: &[crate::types::Row],
+    exec: &ExecContext<'_, '_, '_>,
+    sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let width = schema.fields.len();
+    for slice in rows.chunks(crate::batch::BATCH_ROWS) {
+        check_cancel(exec.cancel)?;
+        if is_limit_stopped(exec) {
+            break;
+        }
+        let mut batch = DataBatch::new_empty(schema, None)?;
+        let mut payload_bytes = 0usize;
+        for row in slice {
+            for (col, cell) in row.iter().enumerate() {
+                payload_bytes = payload_bytes.saturating_add(cell_payload_bytes(cell));
+                batch.push_projected_exec_value(col, cell)?;
+            }
+            batch.finish_projected_row();
+        }
+        let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
+            schema,
+            slice.len(),
+            width,
+            payload_bytes,
+        )?)?;
+        sink(DataChunk::from_batch(batch, ticket)?)?;
+    }
+    Ok(())
+}
+
 pub(super) fn is_limit_stopped(exec: &ExecContext<'_, '_, '_>) -> bool {
     exec.limit_stop
         .is_some_and(|stop| stop.load(AtomicOrdering::Relaxed))
@@ -724,6 +762,7 @@ pub(super) struct ScanOp {
     pub(super) prune: Vec<(usize, PruneOp)>,
     pub(super) output_sources: Vec<(bool, usize)>,
     pub(super) lookup: Option<ScanLookup>,
+    pub(super) include_row_key: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1007,6 +1046,55 @@ impl ScanOp {
         let temp_view = exec.view.temporary(&self.table)?;
         let active_view = temp_view.as_ref().unwrap_or(exec.view);
 
+        if active_view.is_snapshot_relation(&self.table) {
+            let needed = self.needed_mask();
+            return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
+                active_view.for_each_row(
+                    &self.table,
+                    exec.cancel,
+                    None,
+                    None,
+                    None,
+                    &mut |(_, row)| emit(row),
+                )
+            });
+        }
+
+        if self.include_row_key {
+            let needed = self.needed_mask();
+            let base_schema = Schema {
+                fields: self.schema.fields[..self.schema.fields.len().saturating_sub(1)].to_vec(),
+                ..self.schema.clone()
+            };
+            return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
+                if let Some(ScanLookup::PrimaryPrefix(values)) = &self.lookup {
+                    active_view.for_each_primary_prefix(
+                        &self.table,
+                        &base_schema,
+                        values,
+                        exec.cancel,
+                        None,
+                        &mut |(key, mut row)| {
+                            row.push(Cell::Text(key));
+                            emit(row)
+                        },
+                    )
+                } else {
+                    active_view.for_each_row(
+                        &self.table,
+                        exec.cancel,
+                        None,
+                        None,
+                        None,
+                        &mut |(key, mut row)| {
+                            row.push(Cell::Text(key));
+                            emit(row)
+                        },
+                    )
+                }
+            });
+        }
+
         if let Some(lookup) = &self.lookup {
             let needed = self.needed_mask();
             return match lookup {
@@ -1068,7 +1156,7 @@ impl ScanOp {
         let prune = if disable_pruning {
             Vec::new()
         } else {
-            self.prune.clone()
+            prune
         };
         if !active_view.is_committed_read() {
             let needed = self.needed_mask();
@@ -1471,7 +1559,7 @@ impl LimitOp {
                     }
                     break;
                 }
-                indices.push(chunk.selected().get(row)?);
+                indices.push(u32::try_from(row).map_err(|_| bad("selection too large"))?);
                 emitted += 1;
                 if emitted >= limit {
                     local_stop.store(true, AtomicOrdering::Release);

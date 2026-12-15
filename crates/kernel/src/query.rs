@@ -256,7 +256,7 @@ pub(crate) use crate::types::{RowSink, RowVisitor};
 // TODO(cut-3a/3b/3c): legacy query shell retained for `join.rs`, `view_query.rs`, `subquery.rs`, `views.rs`, and historical `snapshot_query`.
 pub(crate) type RowPrecheck<'a> = dyn Fn(&[(String, Row)]) -> Result<()> + 'a;
 
-// TODO(cut-3a): retained for `join.rs`.
+// TODO(cut-3b/3c): retained for `query.rs`.
 pub(crate) fn lock_source(
     trace: &crate::row_identity::Trace,
     view: &View<'_>,
@@ -1880,7 +1880,7 @@ where
 // JSON expression plans use MySQL display widths for their companion scalar
 // columns. Apply that result-only contract to the whole query, including when
 // JSON appears only in a predicate or subquery, without changing stored kinds.
-// TODO(cut-3a): retained for `join.rs`.
+// TODO(cut-3b/3c): retained for `derived_query.rs` and `query.rs`.
 pub(crate) fn json_result_metadata(
     query: &Query,
     source: Option<&Schema>,
@@ -1967,7 +1967,7 @@ pub(crate) fn json_result_metadata(
 }
 
 #[allow(clippy::too_many_arguments)]
-// TODO(cut-3a): retained for `join.rs`.
+// TODO(cut-3b/3c): retained for `derived_query.rs` and `query.rs`.
 pub(crate) fn select_rows_with<F>(
     query: &Query,
     schema: Option<Schema>,

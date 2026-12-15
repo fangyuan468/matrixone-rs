@@ -524,6 +524,51 @@ pub(super) fn materialize(
     })
 }
 
+fn expand_views_in_query(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<Query> {
+    let mut expanded = query.clone();
+    let SetExpr::Select(select) = expanded.body.as_mut() else {
+        return Ok(expanded);
+    };
+    let expand_factor = |factor: &mut TableFactor| -> Result<()> {
+        let TableFactor::Table { name, alias, .. } = factor else {
+            return Ok(());
+        };
+        let full = crate::schema::table_name(name, context.database)?;
+        let Some(def) = crate::views::definition(view, &full)? else {
+            return Ok(());
+        };
+        let Statement::Query(view_query) = crate::sql::parse(&def.sql)? else {
+            return Err(Error::unsupported("view definition is not a query"));
+        };
+        let alias_ident = alias
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| name.0.last().unwrap().clone());
+        *factor = TableFactor::Derived {
+            lateral: false,
+            subquery: view_query,
+            alias: Some(sqlparser::ast::TableAlias {
+                name: alias_ident,
+                columns: Vec::new(),
+            }),
+        };
+        let _ = session;
+        Ok(())
+    };
+    for twj in &mut select.from {
+        expand_factor(&mut twj.relation)?;
+        for j in &mut twj.joins {
+            expand_factor(&mut j.relation)?;
+        }
+    }
+    Ok(expanded)
+}
+
 fn project(
     session: &Session,
     query: &Query,
@@ -531,36 +576,35 @@ fn project(
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<(Reply, Schema)> {
-    let execute_derived = |inner: &Query,
-                           prepare: bool,
-                           depth: usize,
-                           sink: Option<&mut crate::query::RowSink<'_>>| {
-        derived_query::execute(
-            session,
-            inner,
-            view,
-            EvalContext {
-                exists_only: false,
-                outer: None,
-                scope_columns: None,
-                ..context
-            },
-            prepare,
-            false,
-            sink,
-            depth,
-        )
-    };
-    let execute_system =
-        |name: &str| virtual_system_rows(view, name, &session.engine.sequences, &session.cancel);
-    crate::join::update(
-        query,
+    let expanded = expand_views_in_query(session, query, view, context)?;
+    if let SetExpr::Select(select) = query.body.as_ref() {
+        let check_derived = |factor: &TableFactor| -> Result<()> {
+            if let TableFactor::Derived { subquery, .. } = factor {
+                super::derived_query::authorize_inner_sources(
+                    session,
+                    subquery,
+                    view,
+                    context,
+                    false,
+                )?;
+            }
+            Ok(())
+        };
+        for twj in &select.from {
+            check_derived(&twj.relation)?;
+            for j in &twj.joins {
+                check_derived(&j.relation)?;
+            }
+        }
+    }
+    crate::execute::route::Route::select_general_for_caller(
+        &expanded,
         view,
+        Some(&session.engine.sequences),
         context,
         &session.cancel,
         prepare,
-        0,
-        Some(&execute_derived),
-        &execute_system,
-    )
+        None,
+    )?
+    .ok_or_else(|| Error::unsupported("UPDATE JOIN shape is not implemented"))
 }

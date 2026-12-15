@@ -101,6 +101,61 @@ pub(super) fn detach_subqueries(
             };
             Ok(Some(()))
         }
+        Expr::Exists { subquery, negated } => {
+            if let sqlparser::ast::SetExpr::Select(select) = subquery.body.as_ref()
+                && select.from.is_empty()
+                && select.selection.is_none()
+                && !matches!(
+                    subquery.limit.as_ref(),
+                    Some(Expr::Value(Value::Number(n, _))) if n == "0"
+                )
+            {
+                *expr = Expr::Value(Value::Boolean(!*negated));
+                return Ok(Some(()));
+            }
+            let mut exists_query = subquery.as_ref().clone();
+            exists_query.order_by = None;
+            exists_query.limit = Some(Expr::Value(Value::Number("1".into(), false)));
+            exists_query.offset = None;
+            let sqlparser::ast::Statement::Query(mut wrapper) =
+                crate::sql::parse("SELECT COUNT(*) FROM (SELECT 1) __mors_exists")?
+            else {
+                unreachable!()
+            };
+            if let sqlparser::ast::SetExpr::Select(sel) = wrapper.body.as_mut()
+                && let Some(sqlparser::ast::TableFactor::Derived {
+                    subquery: inner_sq, ..
+                }) = sel.from.first_mut().map(|twj| &mut twj.relation)
+            {
+                **inner_sq = exists_query;
+            }
+            let Some((plan, schema, _, _)) = compile_select_with_state(
+                &wrapper,
+                scope.shared,
+                scope.view,
+                scope.context,
+                scope.cancel,
+            )?
+            else {
+                return Ok(None);
+            };
+            let kind = schema.fields[0].kind.clone();
+            let index = scope.scalars.len();
+            scope.scalars.push((plan, kind));
+            let placeholder = Box::new(Expr::Value(Value::Placeholder(format!(
+                "{SCALAR_PLACEHOLDER_PREFIX}{index}"
+            ))));
+            *expr = Expr::BinaryOp {
+                left: placeholder,
+                op: if *negated {
+                    sqlparser::ast::BinaryOperator::Eq
+                } else {
+                    sqlparser::ast::BinaryOperator::Gt
+                },
+                right: Box::new(Expr::Value(Value::Number("0".into(), false))),
+            };
+            Ok(Some(()))
+        }
         Expr::UnaryOp { expr: inner, .. }
         | Expr::IsNull(inner)
         | Expr::IsNotNull(inner)
@@ -359,6 +414,7 @@ pub(super) fn remap_op_subquery_indices(op: &mut PhysicalOp, scalar_off: usize, 
         PhysicalOp::Window(w) => {
             remap_op_subquery_indices(&mut w.input, scalar_off, in_off);
         }
+        PhysicalOp::InlineRows(_) => {}
     }
 }
 

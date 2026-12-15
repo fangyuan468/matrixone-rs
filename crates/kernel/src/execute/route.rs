@@ -381,6 +381,9 @@ pub(crate) struct Route {
 }
 
 fn is_core_select(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> bool {
+    if crate::sql::is_multi(query) {
+        return true;
+    }
     if query.with.is_some() || crate::bind::has_subquery(query) {
         return false;
     }
@@ -424,11 +427,8 @@ fn is_core_select(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> b
 
 impl Route {
     pub(crate) fn captures_read_ctes(&self) -> bool {
-        #[cfg(test)]
-        if let Some(mode) = TEST_MODE.get() {
-            return mode != Mode::Legacy;
-        }
-        self.mode != Mode::Legacy
+        let _ = self.mode;
+        true
     }
 
     pub(crate) fn configured() -> Result<Self> {
@@ -492,7 +492,7 @@ impl Route {
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<Option<Reply>> {
-        self.select_general_inner(query, view, sequences, context, cancel)
+        self.select_general_inner(query, view, Some(sequences), context, cancel)
     }
 
     #[inline(never)]
@@ -500,7 +500,7 @@ impl Route {
         &self,
         query: &Query,
         view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
+        sequences: Option<&crate::sequences::Sequences>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<Option<Reply>> {
@@ -516,7 +516,9 @@ impl Route {
                 Ok(Some(compiled)) => compiled,
                 Ok(None) => return Ok(None),
                 // Let the existing query path supply client-facing missing-relation diagnostics.
-                Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
+                Err(error) if matches!(error.code, 1049 | 1146) && !crate::sql::is_multi(query) => {
+                    return Ok(None);
+                }
                 Err(error) => return Err(error),
             };
         let reply = Reply {
@@ -543,7 +545,7 @@ impl Route {
                 plan.run(
                     reply,
                     view,
-                    Some(sequences),
+                    sequences,
                     Some(context),
                     &budget,
                     cancel,
@@ -561,6 +563,54 @@ impl Route {
         ));
         result.map(Some)
     }
+
+    pub(crate) fn select_general_for_caller(
+    query: &Query,
+    view: &View<'_>,
+    sequences: Option<&crate::sequences::Sequences>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    sink: Option<&mut crate::types::RowSink<'_>>,
+) -> Result<Option<(Reply, Schema)>> {
+    check_cancel(cancel)?;
+    if prepare {
+        let (plan, schema, columns) = match super::compile::compile_select(query, view, context, cancel) {
+            Ok(Some(compiled)) => compiled,
+            Ok(None) => return Ok(None),
+            Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let _ = plan;
+        return Ok(Some((
+            Reply {
+                columns,
+                result_schema: Some(schema.clone()),
+                ..Reply::default()
+            },
+            schema,
+        )));
+    }
+    let route = Route {
+        mode: Mode::Vector,
+        cpu: CpuPool::shared(),
+    };
+    let Some(mut reply) = route.select_general_inner(query, view, sequences, context, cancel)? else {
+        return Ok(None);
+    };
+    let schema = reply
+        .result_schema
+        .clone()
+        .ok_or_else(|| Error::unsupported("query result schema missing"))?;
+    if let Some(sink) = sink {
+        for row in std::mem::take(&mut reply.rows) {
+            if !sink(row)? {
+                break;
+            }
+        }
+    }
+    Ok(Some((reply, schema)))
+}
 
     pub(crate) fn select(
         &self,

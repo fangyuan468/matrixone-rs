@@ -17,7 +17,7 @@ pub(super) fn select(
 
 /// Apply the derived-query multi-source checks before any source is read.
 /// The caller supplies the same view and context that will execute the query.
-fn authorize_inner_sources(
+pub(super) fn authorize_inner_sources(
     session: &Session,
     query: &Query,
     view: &View<'_>,
@@ -1395,47 +1395,16 @@ fn execute_uncached(
 
     if crate::sql::is_multi(query) {
         authorize_inner_sources(session, query, view, context, view_definition)?;
-        let execute_derived =
-            |inner: &Query,
-             prepare: bool,
-             depth: usize,
-             sink: Option<&mut crate::query::RowSink<'_>>| {
-                execute(
-                    session,
-                    inner,
-                    view,
-                    EvalContext {
-                        exists_only: false,
-                        outer: None,
-                        scope_columns: None,
-                        join_reorder_forbidden: context.join_reorder_forbidden
-                            || crate::aggregate::needed(query)
-                            || query.limit.is_some()
-                            || query.offset.is_some()
-                            || query.fetch.is_some()
-                            || !query.limit_by.is_empty(),
-                        ..context
-                    },
-                    prepare,
-                    charge_result,
-                    sink,
-                    depth,
-                )
-            };
-        let execute_system = |name: &str| {
-            virtual_system_rows(view, name, &session.engine.sequences, &session.cancel)
-        };
-        return crate::join::select(
+        return crate::execute::route::Route::select_general_for_caller(
             query,
             view,
+            Some(&session.engine.sequences),
             context,
             &session.cancel,
             prepare,
-            depth,
-            Some(&execute_derived),
-            &execute_system,
             sink,
-        );
+        )?
+        .ok_or_else(|| Error::unsupported("derived join shape is not implemented"));
     }
     if view_definition {
         return context

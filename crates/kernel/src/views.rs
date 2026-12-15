@@ -92,17 +92,16 @@ pub(crate) fn bound_schema(
             .ok_or_else(|| Error::unsupported("view binding context required"))?
             .select_view_derived(query, context, true, true, None)?
     } else if crate::sql::is_multi(query) {
-        crate::join::select(
+        crate::execute::route::Route::select_general_for_caller(
             query,
             &durable,
+            None,
             context,
             cancel,
             true,
-            0,
-            None,
-            &|_| Ok(None),
             None,
         )?
+        .ok_or_else(|| Error::unsupported("joining views is not implemented"))?
     } else {
         // TODO(cut-3b): replace with execute/ prepare once view queries are unified.
         crate::query::select(query, &durable, context, cancel, true, |_| Ok(None))?

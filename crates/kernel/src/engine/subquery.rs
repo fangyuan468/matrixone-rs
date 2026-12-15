@@ -2320,17 +2320,16 @@ impl<'a, 'v> Execution<'a, 'v> {
                     0,
                 )?
             } else if crate::sql::is_multi(query) {
-                crate::join::select(
+                crate::execute::route::Route::select_general_for_caller(
                     query,
                     &durable,
+                    Some(&self.session.engine.sequences),
                     context,
                     &self.session.cancel,
                     prepare,
-                    0,
-                    None,
-                    &|_| Ok(None),
                     None,
                 )?
+                .ok_or_else(|| Error::unsupported("view subquery join shape is not implemented"))?
             } else {
                 crate::query::select_ordered(
                     query,

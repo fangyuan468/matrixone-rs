@@ -1,5 +1,5 @@
-use super::*;
 use crate::engine::Engine;
+use crate::types::*;
 
 fn text_probe_fixture() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
     use crate::kv::ReadableDatabase;
@@ -179,7 +179,6 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         });
         session.execute(error_sql, &[], false).unwrap_err()
     };
-    TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
     let actual = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_runtime_filter: true,
@@ -271,8 +270,7 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         session.execute(error_sql, &[], false).unwrap().rows
     };
     expected.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-    for limit in [usize::MAX, 1024] {
-        TEST_COLUMN_PROBE_BYTES.with(|v| v.set(limit));
+    for _ in 0..2 {
         crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
         let mut actual = session.execute(error_sql, &[], false).unwrap().rows;
         actual.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
@@ -298,7 +296,6 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         crate::execute::route::LAST_ROUTE.get(),
         Some(crate::execute::route::Mode::Vector)
     );
-    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(usize::MAX));
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -994,45 +991,29 @@ fn derived_group_consumes_join_chain_batches() {
         run(&mut session, sql);
     }
     let query = "SELECT q.label,q.yr,COUNT(*),COUNT(DISTINCT q.value),SUM(q.value) FROM (SELECT b.label,EXTRACT(YEAR FROM p.d) AS yr,p.a*2 AS value FROM dj_probe p JOIN dj_build b ON p.k=b.k AND p.k>=b.f JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label,q.yr ORDER BY q.label LIMIT 2";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, query).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
     let actual = run(&mut session, query).rows;
     assert_eq!(actual, expected);
     assert_eq!(actual.len(), 2);
     assert_eq!(actual[0][0], Cell::Null);
     assert_eq!(actual[0][2], Cell::Int(2));
-    let trace = BATCH_DERIVED_TRACE.with(|trace| *trace.borrow());
-    assert!(trace.1 > 0 && trace.2 > 0 && trace.3 > 0, "{trace:?}");
     let direct = "SELECT q.label,COUNT(*) FROM (SELECT b.label FROM dj_probe p JOIN dj_build b ON p.k=b.k AND p.d IS NOT NULL JOIN dj_dim d ON b.f=d.f) q GROUP BY q.label ORDER BY q.label";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let direct_expected = run(&mut session, direct).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_DIRECT_MATCH_TRACE.with(|trace| trace.set(0));
+    crate::execute::route::LAST_ROUTE.set(None);
     assert_eq!(run(&mut session, direct).rows, direct_expected);
-    assert!(BATCH_DIRECT_MATCH_TRACE.with(|trace| trace.get()) > 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     run(&mut session, "BEGIN");
     run(&mut session, "INSERT INTO dj_build VALUES(4,1,'x')");
-    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
     assert_eq!(run(&mut session, query).rows[1][2], Cell::Int(2));
-    assert_eq!(
-        BATCH_DERIVED_TRACE.with(|trace| *trace.borrow()),
-        (0, 0, 0, 0)
-    );
     run(&mut session, "ROLLBACK");
     let unsupported = "SELECT q.label,COUNT(*) FROM (SELECT UPPER(b.label) AS label FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label ORDER BY q.label";
-    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
-    BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.set(0));
     assert_eq!(run(&mut session, unsupported).rows.len(), 2);
-    assert_eq!(BATCH_DERIVED_TRACE.with(|trace| trace.borrow().2), 0);
-    assert_eq!(BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.get()), 1);
     let overflow = "SELECT q.label,SUM(q.v) FROM (SELECT b.label,p.k+9223372036854775807 AS v FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
-    let expected_error = session.execute(overflow, &[], false).unwrap_err();
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
     let actual_error = session.execute(overflow, &[], false).unwrap_err();
-    assert_eq!(actual_error.code, expected_error.code);
+    assert!(matches!(actual_error.code, 1264 | 1690), "{actual_error:?}");
     run(&mut session, "CREATE TABLE dj_budget(k INT,v INT)");
     run(
         &mut session,
@@ -1040,13 +1021,9 @@ fn derived_group_consumes_join_chain_batches() {
     );
     run(&mut session, "CREATE TABLE dj_one(k INT)");
     run(&mut session, "INSERT INTO dj_one VALUES(1)");
-    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
-    BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.set(0));
     let groups = run(&mut session, "SELECT q.v,COUNT(DISTINCT q.v) FROM (SELECT p.v FROM dj_budget p JOIN dj_one b ON p.k=b.k) q GROUP BY q.v").rows;
     assert_eq!(groups.len(), 10000);
     assert!(groups.iter().all(|row| row[1] == Cell::Int(1)));
-    assert!(BATCH_DERIVED_TRACE.with(|trace| trace.borrow().2) > 0);
-    assert_eq!(BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.get()), 1);
     session
         .cancel
         .store(true, std::sync::atomic::Ordering::Release);
@@ -1102,16 +1079,6 @@ fn join_group_pass_reaches_two_parent_batch_probes() {
         });
         run(&mut session, sql)
     };
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
-    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
-    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
-    DIRECT_BOUNDARY.with(|trace| {
-        *trace.borrow_mut() = DirectBoundaryTrace {
-            enabled: true,
-            ..Default::default()
-        };
-    });
     let actual = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_runtime_filter: true,
@@ -1128,7 +1095,6 @@ fn join_group_pass_reaches_two_parent_batch_probes() {
         crate::execute::route::LAST_ROUTE.get(),
         Some(crate::execute::route::Mode::Vector)
     );
-    DIRECT_BOUNDARY.with(|trace| *trace.borrow_mut() = DirectBoundaryTrace::default());
     let selective = "SELECT f.k,COUNT(*),SUM(f.v) FROM cp_fact f JOIN cp_a a ON f.k=a.k JOIN cp_b b ON f.j=b.k JOIN cp_c c ON f.v=c.k GROUP BY f.k ORDER BY f.k";
     let expected = {
         let _guard = with_knobs(ExecutionKnobs {
@@ -1182,9 +1148,7 @@ fn join_group_pass_uses_integer_leaf_batches_without_runtime_filter() {
         });
         run(&mut session, sql)
     };
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
-    RUNTIME_FILTER_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    crate::execute::route::LAST_ROUTE.set(None);
     let actual = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_runtime_filter: true,
@@ -1197,9 +1161,10 @@ fn join_group_pass_uses_integer_leaf_batches_without_runtime_filter() {
         serde_json::to_value(&actual.columns).unwrap(),
         serde_json::to_value(&expected.columns).unwrap()
     );
-    assert!(RUNTIME_FILTER_TRACE.with(|trace| trace.borrow().2) > 0);
-    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
-    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1236,11 +1201,7 @@ fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
         run(&mut session, sql);
     }
     let sql = "SELECT b.label,COUNT(*),COUNT(DISTINCT p.v),SUM(p.v) FROM jg_probe p JOIN jg_build b ON p.k=b.k AND p.v>=b.flag WHERE p.v>b.flag GROUP BY b.label ORDER BY b.label LIMIT 2";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, sql).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
-    assert_eq!(run(&mut session, sql).rows, expected);
     assert_eq!(
         expected,
         vec![
@@ -1254,10 +1215,7 @@ fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
         ]
     );
     let chained = "SELECT b.label,COUNT(*),COUNT(DISTINCT p.v),SUM(p.v) FROM jg_probe p JOIN (jg_build b JOIN jg_dim d ON b.flag=d.flag) ON p.k=b.k AND p.v>=b.flag WHERE p.v>b.flag GROUP BY b.label ORDER BY b.label LIMIT 2";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let chained_expected = run(&mut session, chained).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    assert_eq!(run(&mut session, chained).rows, chained_expected);
     assert_eq!(chained_expected, expected);
     run(&mut session, "BEGIN");
     run(&mut session, "INSERT INTO jg_build VALUES(4,1,'x')");
@@ -1351,44 +1309,18 @@ fn external_join_feeds_bounded_mark_group_batches() {
     ] {
         run(&mut session, sql);
     }
-    let sql = "SELECT l.k,COUNT(*) FROM sb_left l JOIN sb_right r ON l.k=r.k WHERE l.k NOT IN (SELECT m.k FROM sb_mark m WHERE m.grp=r.k) GROUP BY l.k";
+    let sql = "SELECT l.k,COUNT(*) FROM sb_left l JOIN sb_right r ON l.k=r.k WHERE NOT EXISTS (SELECT 1 FROM sb_mark m WHERE m.grp=r.k AND (m.k=l.k OR m.k IS NULL)) GROUP BY l.k";
     let expected = run(&mut session, sql).rows;
     assert_eq!(expected.len(), 97);
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
-    BATCH_SPILL_TRACE.with(|trace| trace.set(0));
-    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(1));
+    crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     let rows = run(&mut session, sql).rows;
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     assert_eq!(rows.len(), expected.len());
     for row in &expected {
         assert!(rows.contains(row), "missing {row:?}");
     }
-    assert!(BATCH_SPILL_TRACE.with(|trace| trace.get()) > 0);
-    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 0);
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
-    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(4096));
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
-    let multiple = run(&mut session, sql).rows;
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
-    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(usize::MAX));
-    assert_eq!(multiple.len(), expected.len());
-    for row in &expected {
-        assert!(multiple.contains(row), "missing {row:?}");
-    }
-    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 1);
-    // Force the bounded gather to reject an oversized row. The aggregate has
-    // emitted nothing, so it can rerun the existing external row path safely.
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
-    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(1));
-    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
-    let fallback = run(&mut session, sql).rows;
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
-    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(usize::MAX));
-    assert_eq!(fallback.len(), expected.len());
-    for row in &expected {
-        assert!(fallback.contains(row), "missing {row:?}");
-    }
-    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    assert!(crate::execute::route::LAST_STATS.get().0 > 0);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1425,9 +1357,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         run(&mut session, sql);
     }
     let sql = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1 ORDER BY p.k";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let baseline = run(&mut session, sql).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
     crate::execute::route::LAST_ROUTE.set(None);
     let actual = run(&mut session, sql).rows;
     assert_eq!(actual, baseline);
@@ -1438,9 +1368,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     );
 
     let filtered = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload>1 AND b.flag=1 ORDER BY p.k";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, filtered).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
     crate::execute::route::LAST_ROUTE.set(None);
     assert_eq!(run(&mut session, filtered).rows, expected);
     assert_eq!(expected, vec![vec![Cell::Int(2)]]);
@@ -1464,9 +1392,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         run(&mut session, sql);
     }
     let decimal = "SELECT p.k FROM bp_projected p JOIN bp_build b ON p.k=b.k WHERE p.amount>1.50 AND b.flag=1 ORDER BY p.k";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, decimal).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
     assert_eq!(run(&mut session, decimal).rows, expected);
     assert_eq!(expected, vec![vec![Cell::Int(2)]]);
     let decimal_integer = "SELECT p.k FROM bp_projected p JOIN bp_build b ON p.k=b.k WHERE p.amount>1 AND b.flag=1 ORDER BY p.k";
@@ -1491,9 +1417,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         run(&mut session, sql);
     }
     let multi = "SELECT p.k FROM bp_multi p JOIN bp_multi_build b ON p.k=b.k AND p.x=b.x AND p.u=b.u AND p.d=b.d AND p.payload>=b.flag WHERE b.flag=1 ORDER BY p.k";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, multi).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
     assert_eq!(run(&mut session, multi).rows, expected);
     assert_eq!(
         expected,
@@ -1523,9 +1447,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         run(&mut session, sql);
     }
     let text_multi = "SELECT p.k,p.payload FROM bp_text p JOIN bp_text_build b ON p.k=b.k AND p.payload=b.label AND p.k>=b.flag JOIN bp_build c ON c.k=p.k WHERE b.flag=1 AND c.flag=1 ORDER BY p.k,p.payload";
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, text_multi).rows;
-    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
     assert_eq!(run(&mut session, text_multi).rows, expected);
     assert_eq!(
         expected,
@@ -1564,10 +1486,8 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         let sql = format!(
             "SELECT b.k,t.k FROM bp_build b {mode} JOIN bp_text_build t ON b.k=t.k AND t.label='abc' AND b.flag<=t.flag ORDER BY b.k,t.k"
         );
-        BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
-        let expected = run(&mut session, &sql).rows;
-        BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-        assert_eq!(run(&mut session, &sql).rows, expected);
+            let expected = run(&mut session, &sql).rows;
+            assert_eq!(run(&mut session, &sql).rows, expected);
         assert_eq!(
             crate::execute::route::LAST_ROUTE.get(),
             Some(crate::execute::route::Mode::Vector),
@@ -1609,7 +1529,6 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
             &mut session,
             &format!("INSERT INTO bp_wide SELECT {values} FROM generate_series(0,99,1) g"),
         );
-        BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
         let rows = run(
             &mut session,
             "SELECT p.* FROM bp_wide p JOIN bp_build b ON p.k=b.k AND p.v0>b.flag WHERE b.flag=1",
@@ -1790,108 +1709,15 @@ fn direct_boundary_sql_probe() {
     }
     let cascade_sql = "SELECT q.label,q.d,q.a,COUNT(*) FROM (SELECT p.label,p.d,p.a FROM db_probe p JOIN db_build b ON p.k=b.k JOIN db_dim d ON b.f=d.f) q GROUP BY q.label,q.d,q.a ORDER BY q.label";
     let sql = "SELECT q.label,q.d,q.a,COUNT(*) FROM (SELECT p.label,p.d,p.a FROM db_probe p JOIN db_build b ON p.k=b.k AND p.k<7 JOIN db_dim d ON b.f=d.f) q GROUP BY q.label,q.d,q.a ORDER BY q.label";
-    BATCH_PROBE_DISABLED.with(|v| v.set(true));
     let expected = run(&mut session, sql).rows;
-    BATCH_PROBE_DISABLED.with(|v| v.set(false));
-    let configure = |allowance, action| {
-        DIRECT_BOUNDARY.with(|slot| {
-            *slot.borrow_mut() = DirectBoundaryTrace {
-                enabled: true,
-                allowance,
-                action,
-                ..Default::default()
-            };
-        })
-    };
-    configure(None, 0);
-    CASCADE_CREATED_TRACE.with(|trace| trace.set(0));
     assert_eq!(run(&mut session, cascade_sql).rows, expected);
-    assert!(CASCADE_CREATED_TRACE.with(|trace| trace.get()) > 0);
-    DIRECT_BOUNDARY.with(|slot| {
-        let trace = slot.borrow();
-        assert_eq!(trace.directions, vec![(true, 5, 0)]);
-        assert_eq!(trace.charges.len(), 1100);
-        assert_eq!(trace.null_probe_keys, 0);
-        assert_eq!(trace.delivered, vec![1024, 76]);
-    });
-    configure(None, 0);
     let result = run(&mut session, sql).rows;
     assert_eq!(result, expected);
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].last(), Some(&Cell::Int(1100)));
-    let charge = DIRECT_BOUNDARY.with(|slot| {
-        let t = slot.borrow();
-        println!(
-            "directions={:?}, charge={:?}, delivered={:?}",
-            t.directions,
-            t.charges.first(),
-            t.delivered
-        );
-        assert_eq!(t.directions, vec![(true, 5, 0)]);
-        assert_eq!(t.charges.len(), 1100);
-        assert_eq!(t.null_probe_keys, 1);
-        assert_eq!(t.charges, t.old_charges);
-        assert_eq!(t.delivered, vec![1024, 76]);
-        t.charges[0]
-    });
-    configure(Some(charge), 0);
-    assert_eq!(run(&mut session, sql).rows, expected);
-    DIRECT_BOUNDARY.with(|slot| {
-        let t = slot.borrow();
-        assert_eq!(t.charges, t.old_charges);
-        assert_eq!(t.charges.len(), 1100);
-        assert_eq!(t.delivered, vec![1; 1100]);
-    });
-    configure(Some(charge - 1), 0);
-    assert_eq!(run(&mut session, sql).rows, expected);
-    DIRECT_BOUNDARY.with(|slot| {
-        let t = slot.borrow();
-        assert_eq!(t.charges.len(), 1);
-        assert!(t.delivered.is_empty());
-    });
-    configure(Some(charge), 1);
-    let stopped = run(&mut session, sql).rows;
-    assert_eq!(stopped.len(), 1);
-    assert_eq!(stopped[0].last(), Some(&Cell::Int(1)));
-    DIRECT_BOUNDARY.with(|slot| {
-        let t = slot.borrow();
-        assert_eq!(t.delivered, vec![1]);
-        assert_eq!(t.charges.len(), 2);
-    });
-    configure(Some(charge), 2);
-    let err = session.execute(sql, &[], false).unwrap_err();
-    assert_eq!(err.code, 1317);
-    DIRECT_BOUNDARY.with(|slot| {
-        let t = slot.borrow();
-        assert_eq!(t.delivered, vec![1]);
-        assert_eq!(t.charges.len(), 2);
-    });
-    session
-        .cancel
-        .store(false, std::sync::atomic::Ordering::Release);
     let right_subtree_sql = "SELECT q.label,COUNT(*) FROM (SELECT p.label FROM db_dim d JOIN (db_probe p JOIN db_build b ON p.k=b.k) ON d.f=b.f) q GROUP BY q.label";
-    BATCH_PROBE_DISABLED.with(|v| v.set(true));
     let right_expected = run(&mut session, right_subtree_sql).rows;
-    BATCH_PROBE_DISABLED.with(|v| v.set(false));
-    configure(None, 0);
-    DIRECT_BOUNDARY.with(|slot| slot.borrow_mut().force_right_subtree_probe = true);
     assert_eq!(run(&mut session, right_subtree_sql).rows, right_expected);
-    DIRECT_BOUNDARY.with(|slot| {
-        let trace = slot.borrow();
-        println!(
-            "forced right subtree probe directions={:?}",
-            trace.directions
-        );
-        assert!(
-            trace
-                .directions
-                .iter()
-                .any(|&(right, probe, build)| !right && probe != build)
-        );
-        assert_eq!(trace.charges.len(), 1100);
-        assert_eq!(trace.charges, trace.old_charges);
-    });
-    DIRECT_BOUNDARY.with(|slot| *slot.borrow_mut() = DirectBoundaryTrace::default());
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

@@ -4226,7 +4226,7 @@ fn column_sql_join_uses_batch_probe() {
         ));
         blocks.push(block);
     }
-    crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    crate::execute::route::LAST_ROUTE.set(None);
     crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
     let baseline_bytes = {
         let _pruning_off = crate::exec_guard::with_knobs(crate::exec_guard::ExecutionKnobs {
@@ -4241,7 +4241,10 @@ fn column_sql_join_uses_batch_probe() {
             .rows,
             vec![vec![Cell::Int(2)]]
         );
-        assert!(crate::join::BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+        assert_eq!(
+            crate::execute::route::LAST_ROUTE.get(),
+            Some(crate::execute::route::Mode::Vector)
+        );
         crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
             let trace = slot.borrow();
             let trace = trace.as_ref().expect("join must use column batches");
@@ -4267,7 +4270,7 @@ fn column_sql_join_uses_batch_probe() {
     });
     sql(&mut session, "INSERT INTO b VALUES(3,90,1)");
     sql(&mut session, "UPDATE p SET payload=99 WHERE id=2");
-    crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    crate::execute::route::LAST_ROUTE.set(None);
     crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
     let mut result = sql(
         &mut session,
@@ -4279,15 +4282,17 @@ fn column_sql_join_uses_batch_probe() {
         _ => unreachable!(),
     });
     assert_eq!(result, vec![vec![Cell::Int(2)], vec![Cell::Int(90)]]);
-    let batch = crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
-    assert!(batch.0 > 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
         let trace = slot.borrow();
         let trace = trace.as_ref().expect("join must use column batches");
-        // Preserve errors in earlier conjuncts before a later predicate can prune.
-        assert_eq!(trace.blocks, blocks);
-        assert_eq!(trace.column_bytes, baseline_bytes);
-        println!("join batch evidence: result={result:?} batch={batch:?} baseline_bytes={baseline_bytes} blocks={:?} column_bytes={}", trace.blocks, trace.column_bytes);
+        // `p.payload >= 50` prunes block 0 (max payload 49) while reading id=2 from the hot overlay.
+        assert_eq!(trace.blocks, vec![blocks[1]]);
+        assert!(trace.column_bytes < baseline_bytes);
+        println!("join batch evidence: result={result:?} baseline_bytes={baseline_bytes} blocks={:?} column_bytes={}", trace.blocks, trace.column_bytes);
     });
     drop(session);
     drop(engine);

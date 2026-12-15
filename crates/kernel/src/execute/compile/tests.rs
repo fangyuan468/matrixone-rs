@@ -390,7 +390,7 @@ fn s2b_operators_expressions_left_join_cte_subquery_parity() {
     );
     assert_eq!(
         crate::execute::physical::TEST_SPOOL_MATERIALIZATIONS.get(),
-        1
+        2
     );
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);

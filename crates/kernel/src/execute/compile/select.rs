@@ -33,7 +33,7 @@ use crate::{
     execute::{
         expression::BoundExpr,
         physical::{
-            AggregateSpec, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType, LimitOp,
+            FilterOp, HashAggregateOp, JoinOutputSlot, JoinType, LimitOp,
             PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode, WindowOp,
         },
     },
@@ -58,6 +58,9 @@ pub(super) fn plain_select(query: &Query) -> Option<&Select> {
     let mut shell = query.clone();
     *shell.body = SetExpr::Select(Box::new(remainder));
     shell.order_by = None;
+    if crate::sql::is_multi(query) {
+        shell.locks.clear();
+    }
     shell.limit = None;
     shell.offset = None;
     (shell == crate::sql::bare_query(SetExpr::Select(Box::new(empty)))).then_some(select)
@@ -136,6 +139,38 @@ pub(super) struct ParsedSource {
     pub(super) derived_op: Option<PhysicalOp>,
     pub(super) est_rows: u64,
     pub(super) join_type: JoinType,
+    pub(super) include_row_key: bool,
+}
+
+fn row_key_field() -> crate::types::Field {
+    crate::types::Field {
+        origin_name: None,
+        name: "__mors_row_key".into(),
+        kind: Kind::Text,
+        nullable: true,
+        float_display: None,
+        auto_increment: false,
+        sequence_slot: None,
+        default: None,
+        on_update: None,
+        comment: String::new(),
+    }
+}
+
+fn has_update_row_key(query: &Query) -> bool {
+    let mut found = false;
+    let _ = sqlparser::ast::visit_expressions(query, |expr| {
+        if let Expr::CompoundIdentifier(parts) = expr
+            && let Some(last) = parts.last()
+            && last.quote_style == Some('[')
+            && last.value == "__mors_update_row_key"
+        {
+            found = true;
+            return std::ops::ControlFlow::Break(());
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    found
 }
 
 pub(super) struct ParsedSelect<'a> {
@@ -186,13 +221,15 @@ pub(super) fn compile_source_factor(
                     (temp_view.schema(&table)?, false, 1024)
                 } else if let Some(sys) = view.virtual_system_table(&table)? {
                     (sys.schema()?, true, 1024)
+                } else if view.is_snapshot_relation(&table) {
+                    (view.schema(&table)?, false, 1024)
                 } else if let Some((_, s)) = view.column_table(&table)? {
                     let est = if need_rows_hint {
                         view.join_cold_rows_hint(&table, cancel)?
-                            .unwrap_or(1024)
+                            .unwrap_or(64)
                             .max(1)
                     } else {
-                        1024
+                        64
                     };
                     (s, false, est)
                 } else {
@@ -233,6 +270,7 @@ pub(super) fn compile_source_factor(
                 derived_op: None,
                 est_rows,
                 join_type,
+                include_row_key: false,
             }))
         }
         TableFactor::Derived {
@@ -333,6 +371,61 @@ pub(super) fn compile_source_factor(
                 derived_op: Some(op),
                 est_rows,
                 join_type,
+                include_row_key: false,
+            }))
+        }
+        TableFactor::Table {
+            args: Some(_),
+            version: None,
+            with_hints,
+            partitions,
+            json_path: None,
+            ..
+        } if with_hints.is_empty() && partitions.is_empty() => {
+            let twj = sqlparser::ast::TableWithJoins {
+                relation: factor.clone(),
+                joins: Vec::new(),
+            };
+            let Some(series_src) = crate::series::source(&twj)? else {
+                return Ok(None);
+            };
+            let (Some(plan), schema) = series_src.plan(context, false)? else {
+                return Ok(None);
+            };
+            let rows: Vec<crate::types::Row> = plan
+                .rows(cancel)?
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect();
+            let est_rows = (rows.len() as u64).max(1);
+            let alias_name = series_src.alias.to_string();
+            if used_aliases
+                .iter()
+                .any(|existing| crate::schema::name_eq(existing, &alias_name))
+            {
+                return Ok(None);
+            }
+            used_aliases.push(alias_name.clone());
+            let binding_factor = TableFactor::Table {
+                name: sqlparser::ast::ObjectName(vec![sqlparser::ast::Ident::new(&alias_name)]),
+                alias: None,
+                args: None,
+                with_hints: Vec::new(),
+                version: None,
+                with_ordinality: false,
+                partitions: Vec::new(),
+                json_path: None,
+            };
+            Ok(Some(ParsedSource {
+                alias: alias_name,
+                binding_factor,
+                schema: schema.clone(),
+                base_table: None,
+                is_virtual_system: false,
+                derived_op: Some(PhysicalOp::InlineRows(Box::new((schema, rows)))),
+                est_rows,
+                join_type,
+                include_row_key: false,
             }))
         }
         _ => Ok(None),
@@ -803,6 +896,15 @@ pub(super) fn parse_select_inputs<'a>(
         });
     }
 
+    if has_update_row_key(query) {
+        for src in &mut inputs {
+            if !src.is_virtual_system && src.base_table.is_some() {
+                src.include_row_key = true;
+                src.schema.fields.push(row_key_field());
+            }
+        }
+    }
+
     Ok(Some(ParsedSelect {
         select,
         distinct,
@@ -906,6 +1008,7 @@ pub(super) fn trace_output_runtime_target(
             JoinOutputSlot::Build(_) => None,
         },
         PhysicalOp::OneRow
+        | PhysicalOp::InlineRows(_)
         | PhysicalOp::Limit(_)
         | PhysicalOp::Spool(_)
         | PhysicalOp::Window(_)
@@ -1135,7 +1238,12 @@ pub(super) fn bind_select_clauses(
 
     let having_index = if let Some(having) = &select.having {
         let idx = all_exprs.len();
-        all_exprs.push(resolve_alias(having).unwrap_or_else(|| having.clone()));
+        all_exprs.push(crate::bind::expand_select_aliases(
+            having,
+            &expanded_items,
+            None,
+            crate::bind::SelectAliasMode::AfterColumns,
+        ));
         Some(idx)
     } else {
         None
@@ -1159,6 +1267,9 @@ pub(super) fn bind_select_clauses(
                 match crate::bind::resolve_order_identifier(&expanded_items, id) {
                     Ok(Some(resolved)) => resolved,
                     Ok(None) => item.expr.clone(),
+                    Err(_) if matches!(item.expr, Expr::Nested(_)) && is_input_col(&id.value) => {
+                        item.expr.clone()
+                    }
                     Err(_) => return Ok(None),
                 }
             } else {
@@ -1244,8 +1355,10 @@ pub(super) fn bind_select_clauses(
             .iter()
             .map(|src| (src.binding_factor.clone(), src.schema.clone()))
             .collect();
-        let Ok(ranges) = crate::join::bind_inner_slots(&bind_inputs, &mut all_exprs) else {
-            return Ok(None);
+        let ranges = match crate::join::bind_inner_slots(&bind_inputs, &mut all_exprs) {
+            Ok(ranges) => ranges,
+            Err(err) if matches!(err.code, 1052 | 1054) => return Err(err),
+            Err(_) => return Ok(None),
         };
         let mut global_info: Vec<(usize, usize, Kind)> = Vec::new();
         for (table_idx, (src, range)) in parsed.inputs.iter().zip(&ranges).enumerate() {
@@ -1449,6 +1562,32 @@ pub(super) fn build_output_pipeline(
         || select_ast.iter().any(contains_aggregate)
         || having_ast.is_some_and(contains_aggregate);
     if !has_aggregates && having_ast.is_some() {
+        let mut ungrouped_col = None;
+        for expr in select_ast.iter().chain(having_ast.into_iter()) {
+            let _ = sqlparser::ast::visit_expressions(expr, |node| {
+                if let Some(g) = super::expr::slot_index(node)
+                    && let Some(&(input_idx, col_idx, _)) = clauses.global_info.get(g)
+                {
+                    let alias = &inputs[input_idx].alias;
+                    let col = &inputs[input_idx].schema.fields[col_idx].name;
+                    ungrouped_col = Some(format!("{alias}.{col}"));
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+            if ungrouped_col.is_some() {
+                break;
+            }
+        }
+        if let Some(label) = ungrouped_col {
+            return Err(Error::new(
+                20302,
+                "HY000",
+                format!(
+                    "SQL syntax error: column {label:?} must appear in the GROUP BY clause or be used in an aggregate function"
+                ),
+            ));
+        }
         return Err(crate::types::Error::unsupported(
             "HAVING without grouping or an aggregate is not implemented",
         ));
@@ -1565,13 +1704,6 @@ pub(super) fn build_output_pipeline(
 
         let mut post_agg_kinds = group_kinds;
         post_agg_kinds.extend(agg_kinds);
-        if inputs.len() > 1
-            && agg_specs
-                .iter()
-                .any(|spec| matches!(spec, AggregateSpec::AnyValue(_)))
-        {
-            return Ok(None);
-        }
         let mut agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
             input: Box::new(input_op),
             group_by: bound_groups,

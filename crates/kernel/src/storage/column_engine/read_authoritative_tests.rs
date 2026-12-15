@@ -2533,14 +2533,17 @@ fn sealed_sql_scan_and_composite_three_table_join() {
             vec![Cell::Int(1), Cell::Int(20000), Cell::Int(20000)],
         ]
     );
-    crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    crate::execute::route::LAST_ROUTE.set(None);
     let started = std::time::Instant::now();
     let rows = sql(&mut session, "SELECT c.id, SUM(l.v) FROM customer c JOIN orders o ON c.id=o.cid JOIN lineitem l ON o.oid=l.oid WHERE c.id<100 GROUP BY c.id ORDER BY c.id LIMIT 10").rows;
     let expected = (0..10)
         .map(|i| vec![Cell::Int(i), Cell::Int(20)])
         .collect::<Vec<_>>();
     assert_eq!(rows, expected);
-    assert!(crate::join::BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     println!(
         "sealed SQL join: {blocks} manual seals, {total} bytes, {:?}",
         started.elapsed()
