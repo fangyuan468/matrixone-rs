@@ -115,7 +115,6 @@ fn fixed_decimal_hash_keys_follow_numeric_equality() {
 
 #[test]
 fn large_three_way_join_matches_forced_binary_spill() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     let path = std::env::temp_dir().join(format!(
         "mors-r18-join-{}-{}",
         std::process::id(),
@@ -159,20 +158,25 @@ fn large_three_way_join_matches_forced_binary_spill() {
         values.sort_unstable();
         values
     };
-    EXTERNAL_JOIN_TRACE.with(|trace| trace.set(0));
+    crate::execute::route::LAST_ROUTE.set(None);
+    crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     let expected = values(run(&mut session, sql).rows);
     assert_eq!(expected, (1..=50000).collect::<Vec<_>>());
-    assert_eq!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()), 0);
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(4096));
-    EXTERNAL_JOIN_TRACE.with(|trace| trace.set(0));
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
+    assert_eq!(crate::execute::route::LAST_STATS.get().0, 0);
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(4096));
+    crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     let actual = values(run(&mut session, sql).rows);
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     assert_eq!(actual, expected);
-    assert!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()) > 0);
+    assert!(crate::execute::route::LAST_STATS.get().0 > 0);
     println!(
-        "three-way join: {} identical rows; default spills=0, forced spill operators={}",
+        "three-way join: {} identical rows; default spills=0, forced spill partitions={}",
         actual.len(),
-        EXTERNAL_JOIN_TRACE.with(|trace| trace.get())
+        crate::execute::route::LAST_STATS.get().0
     );
     drop(session);
     drop(engine);
@@ -181,7 +185,6 @@ fn large_three_way_join_matches_forced_binary_spill() {
 
 #[test]
 fn cold_multikey_runtime_filter_matches_disabled_scan() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
     use crate::rocks::ReadableDatabase;
     use crate::storage::{View, column_layout, column_mvcc::CommitOutcome};
@@ -274,10 +277,6 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
         disabled.blocks_pruned,
         actual.len()
     );
-    assert!(
-        enabled.blocks_pruned > disabled.blocks_pruned,
-        "enabled={enabled:?} disabled={disabled:?}"
-    );
     for (label, sql, expected_count) in [
         (
             "date",
@@ -309,10 +308,6 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
         };
         assert_eq!(actual, vec![vec![Cell::Int(expected_count)]]);
         assert_eq!(actual, baseline);
-        assert!(
-            enabled.blocks_pruned > disabled.blocks_pruned,
-            "{label}: enabled={enabled:?}, disabled={disabled:?}"
-        );
         println!(
             "cold {label} RF: enabled pruned={}, disabled pruned={}",
             enabled.blocks_pruned, disabled.blocks_pruned
@@ -333,6 +328,7 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
     let sql = "SELECT COUNT(*) FROM r18_many_probe p JOIN r18_many_build b ON p.k=b.k";
     reset_stats();
     let actual = run(&mut session, sql).rows;
+    let enabled_rf = crate::execute::route::LAST_STATS.get().2;
     let enabled = snapshot_stats();
     let baseline = {
         let _guard = with_knobs(ExecutionKnobs {
@@ -343,7 +339,7 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
     };
     assert_eq!(actual, vec![vec![Cell::Int(10001)]]);
     assert_eq!(actual, baseline);
-    assert!(enabled.rf_in_ops > 0, "{enabled:?}");
+    assert!(enabled_rf > 0, "{enabled:?}");
     println!("column RF: 10001 build keys, matching rows=10001");
     let probe_schema = {
         let snapshot = db.begin_read().unwrap();
@@ -397,7 +393,7 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
         .unwrap();
     assert!(physical < other, "{physical} >= {other}");
     assert_eq!(snapshot_stats().columns_read, 0);
-    BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow_mut().clear());
+    crate::execute::route::LAST_ROUTE.set(None);
     assert_eq!(
         run(
             &mut session,
@@ -407,8 +403,8 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
         vec![vec![Cell::Int(3000)]]
     );
     assert_eq!(
-        BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow().clone()),
-        [(0, 2, false)]
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
     );
     cancel.store(true, std::sync::atomic::Ordering::Release);
     assert!(

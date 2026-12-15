@@ -251,7 +251,7 @@ pub(super) fn remap_expr_subquery_indices(expr: &mut BoundExpr, scalar_off: usiz
                 }
             }
         }
-        BoundExpr::Slot { .. } | BoundExpr::Const(_) => {}
+        BoundExpr::Slot { .. } | BoundExpr::Const(_) | BoundExpr::MatchAgainst { .. } => {}
     }
 }
 
@@ -315,6 +315,13 @@ pub(super) fn remap_op_subquery_indices(op: &mut PhysicalOp, scalar_off: usize, 
                 remap_pred_subquery_indices(res, scalar_off, in_off);
             }
         }
+        PhysicalOp::NestedLoopJoin(j) => {
+            remap_op_subquery_indices(&mut j.build, scalar_off, in_off);
+            remap_op_subquery_indices(&mut j.probe, scalar_off, in_off);
+            if let Some(cond) = &mut j.condition {
+                remap_pred_subquery_indices(cond, scalar_off, in_off);
+            }
+        }
         PhysicalOp::HashAggregate(a) => {
             remap_op_subquery_indices(&mut a.input, scalar_off, in_off);
             for g in &mut a.group_by {
@@ -367,7 +374,7 @@ pub(super) struct CorrelatedJoinSpec {
     pub(super) inner_info: Vec<(usize, usize, Kind)>,
     pub(super) corr_edges: Vec<CorrelatedEdge>,
     pub(super) corr_residuals: Vec<Expr>,
-    pub(super) req_outer_mask: u16,
+    pub(super) req_outer_mask: super::TableMask,
     pub(super) req_outer_globals: BTreeSet<usize>,
     pub(super) syn_global: usize,
 }
@@ -812,7 +819,7 @@ pub(super) fn compile_correlated_subquery(
         return Ok(None);
     };
     if inner_parsed.inputs.is_empty()
-        || inner_parsed.has_left_join
+        || inner_parsed.has_outer_join
         || inner_parsed.distinct
         || !inner_parsed.group_exprs.is_empty()
         || inner_parsed.limit.is_some()
@@ -874,8 +881,8 @@ pub(super) fn compile_correlated_subquery(
     };
 
     let mut raw_conjuncts = Vec::new();
-    for src in &inner_parsed.inputs {
-        raw_conjuncts.extend(src.on_exprs.iter().cloned());
+    for on_list in &inner_parsed.node_on_exprs {
+        raw_conjuncts.extend(on_list.iter().cloned());
     }
     if let Some(sel) = &inner_parsed.select.selection {
         split_conjuncts(sel, &mut raw_conjuncts);
@@ -965,13 +972,13 @@ pub(super) fn compile_correlated_subquery(
     if corr_edges.is_empty() {
         return Ok(None);
     }
-    let mut req_outer_mask = 0u16;
+    let mut req_outer_mask = super::TableMask::default();
     for &og in &req_outer_globals {
         let (tbl, _, ref okind) = outer_info[og];
         if !supported_key_kind(okind) || tbl >= outer_inputs.len() {
             return Ok(None);
         }
-        req_outer_mask |= 1u16 << tbl;
+        req_outer_mask.insert(tbl);
     }
 
     let inner_scalar_kinds: Vec<Kind> = inner_scalars.iter().map(|(_, k)| k.clone()).collect();
@@ -980,6 +987,7 @@ pub(super) fn compile_correlated_subquery(
         context: scope.context,
         scalar_kinds: &inner_scalar_kinds,
         in_kinds: &inner_in_kinds,
+        fulltext_sources: &[],
     };
 
     let Some(inner_preds) = classify_inner_predicates(
@@ -1017,7 +1025,7 @@ pub(super) fn compile_correlated_subquery(
     let inner_clauses = BoundClauses {
         all_exprs: Vec::new(),
         where_range: 0..0,
-        on_ranges: Vec::new(),
+        node_on_ranges: Vec::new(),
         select_range: 0..0,
         select_names: Vec::new(),
         group_range: 0..0,

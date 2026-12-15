@@ -17,7 +17,7 @@ use std::{
 pub(crate) mod budget;
 mod codec;
 pub(crate) mod external;
-mod fulltext;
+pub(crate) mod fulltext;
 pub(crate) mod planner;
 
 const MAX_PAIRS: usize = 1_000_000;

@@ -329,6 +329,7 @@ pub(super) struct EvalEnv<'a> {
     pub(super) scalar_subqueries: &'a [Cell],
     pub(super) in_subqueries: &'a [SubquerySet],
     pub(super) context: Option<crate::context::EvalContext<'a>>,
+    pub(super) view: Option<&'a crate::storage::View<'a>>,
 }
 
 impl Default for EvalEnv<'_> {
@@ -338,6 +339,7 @@ impl Default for EvalEnv<'_> {
             scalar_subqueries: &[],
             in_subqueries: &[],
             context: None,
+            view: None,
         }
     }
 }
@@ -470,6 +472,15 @@ pub(super) enum BoundExpr {
         kind: Kind,
     },
     ScalarFallback(Box<ScalarFallbackExpr>),
+    MatchAgainst {
+        table_name: Option<String>,
+        table_schema: Schema,
+        col_names: Vec<sqlparser::ast::Ident>,
+        slot_map: Vec<(usize, SlotId)>,
+        match_value: sqlparser::ast::Value,
+        modifier: Option<sqlparser::ast::SearchModifier>,
+        as_filter: bool,
+    },
 }
 impl BoundExpr {
     fn depth(&self, depth: usize) -> Result<usize> {
@@ -576,6 +587,12 @@ impl BoundExpr {
             | Self::Substring { kind, .. }
             | Self::Case { kind, .. } => kind,
             Self::ScalarFallback(fb) => &fb.kind,
+            Self::MatchAgainst {
+                as_filter: true, ..
+            } => &Kind::Int,
+            Self::MatchAgainst {
+                as_filter: false, ..
+            } => &Kind::Float,
             Self::Const(v) => v.kind(),
             Self::Add { plan, .. }
             | Self::Multiply { plan, .. }
@@ -976,6 +993,40 @@ impl BoundExpr {
                     row.push(cell);
                 }
                 return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx);
+            }
+            Self::MatchAgainst {
+                table_name,
+                table_schema,
+                col_names,
+                slot_map,
+                match_value,
+                modifier,
+                as_filter,
+            } => {
+                let ctx = env
+                    .context
+                    .ok_or_else(|| Error::unsupported("MATCH requires EvalContext"))?;
+                let view = env
+                    .view
+                    .ok_or_else(|| Error::unsupported("MATCH requires storage View"))?;
+                let mut row = vec![Cell::Null; table_schema.fields.len()];
+                for &(tbl_col, slot) in slot_map {
+                    let val = chunk
+                        .columns()
+                        .get(slot.0 as usize)
+                        .ok_or_else(|| bad("invalid slot"))?
+                        .value(physical)?;
+                    row[tbl_col] = Self::bounded(val, &table_schema.fields[tbl_col].kind)?;
+                }
+                let stmt = crate::fulltext::Statement::new(
+                    view,
+                    table_name.clone(),
+                    Some(table_schema),
+                );
+                let mut eval_ctx = ctx;
+                eval_ctx.fulltext_filter = *as_filter;
+                use crate::context::Fulltext as _;
+                return stmt.eval(col_names, match_value, modifier, &row, eval_ctx);
             }
         };
         match &value {
@@ -1500,6 +1551,7 @@ impl BoundPredicate {
                 scalar_subqueries: &[],
                 in_subqueries: &[],
                 context: None,
+                view: None,
             },
             cancel,
         )

@@ -708,13 +708,11 @@ fn w4_p1c3_prepare_comma_metadata_and_explain_sampling() {
             )
             .is_err()
     );
-    assert_eq!(
-        session
-            .execute(&format!("EXPLAIN {query}"), &[], false)
-            .unwrap_err()
-            .code,
-        1037
-    );
+    let explain = session
+        .execute(&format!("EXPLAIN {query}"), &[], false)
+        .unwrap();
+    assert_eq!(explain.columns[0].name, "TP QUERY PLAN");
+    assert!(!explain.rows.is_empty());
     crate::join::DENY_STATS_READ.set(false);
 }
 
@@ -1417,5 +1415,38 @@ fn p1_temp_table_and_system_table_visibility_use_vector() {
         .execute("SELECT * FROM mo_catalog.mo_account", &[], false)
         .unwrap_err();
     assert_eq!(err.code, 1064);
+    TEST_MODE.set(None);
+}
+
+#[test]
+fn p3a_all_join_variants_route_to_vector_even_in_legacy_mode() {
+    let engine = Engine::open(&test_path("p3a-join-variants")).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE ja (id INT PRIMARY KEY, k INT, v INT)");
+    sql(&mut session, "CREATE TABLE jb (id INT PRIMARY KEY, k INT, w INT)");
+    sql(&mut session, "CREATE TABLE jc (id INT PRIMARY KEY, k INT, z INT)");
+    sql(&mut session, "INSERT INTO ja VALUES (1, 10, 100), (2, 20, 200)");
+    sql(&mut session, "INSERT INTO jb VALUES (2, 20, 2000), (3, 30, 3000)");
+    sql(&mut session, "INSERT INTO jc VALUES (2, 20, 20000), (4, 40, 40000)");
+
+    TEST_MODE.set(Some(Mode::Legacy));
+    for stmt in [
+        "SELECT ja.id, jb.id FROM ja INNER JOIN jb ON ja.k = jb.k",
+        "SELECT ja.id, jb.id FROM ja LEFT JOIN jb ON ja.k = jb.k",
+        "SELECT ja.id, jb.id FROM ja RIGHT JOIN jb ON ja.k = jb.k",
+        "SELECT ja.id, jb.id FROM ja FULL JOIN jb ON ja.k = jb.k",
+        "SELECT ja.id, jb.id FROM ja CROSS JOIN jb",
+        "SELECT id, k, v, w FROM ja JOIN jb USING (id, k)",
+        "SELECT id, k, v, w FROM ja NATURAL JOIN jb",
+        "SELECT ja.id, jb.id, jc.id FROM ja JOIN (jb LEFT JOIN jc ON jb.k = jc.k) ON ja.k = jb.k",
+        "SELECT ja.id, jb.id FROM ja JOIN jb ON ja.k < jb.k",
+        "SELECT t1.id FROM ja t1 JOIN ja t2 ON t1.k = t2.k JOIN ja t3 ON t2.k = t3.k JOIN ja t4 ON t3.k = t4.k JOIN ja t5 ON t4.k = t5.k JOIN ja t6 ON t5.k = t6.k JOIN ja t7 ON t6.k = t7.k JOIN ja t8 ON t7.k = t8.k JOIN ja t9 ON t8.k = t9.k JOIN ja t10 ON t9.k = t10.k",
+    ] {
+        LAST_ROUTE.set(None);
+        let reply = sql(&mut session, stmt);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{stmt}");
+        assert!(!reply.rows.is_empty(), "{stmt}");
+    }
     TEST_MODE.set(None);
 }

@@ -110,6 +110,7 @@ pub(super) fn expr_has_column_or_subquery(expr: &Expr) -> bool {
             }),
             _ => false,
         },
+        Expr::Interval(interval) => expr_has_column_or_subquery(&interval.value),
         _ => false,
     }
 }
@@ -287,6 +288,18 @@ pub(super) fn collect_slots_with(
     mut outer_out: Option<&mut BTreeSet<usize>>,
 ) -> bool {
     let flow = visit_expressions(expr, |node| match node {
+        Expr::MatchAgainst { columns, .. } => {
+            for col in columns {
+                if let Some(index) = col
+                    .value
+                    .strip_prefix("__mors_join_")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    out.insert(index);
+                }
+            }
+            ControlFlow::Continue(())
+        }
         Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. } => ControlFlow::Break(()),
         Expr::Identifier(id) => {
             if let Some(index) = id
@@ -583,10 +596,17 @@ pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<Typ
     }
 }
 
+pub(super) struct FulltextSource {
+    pub(super) table_name: Option<String>,
+    pub(super) schema: Schema,
+    pub(super) global_range: std::ops::Range<usize>,
+}
+
 pub(super) struct CompileEnv<'a> {
     pub(super) context: EvalContext<'a>,
     pub(super) scalar_kinds: &'a [Kind],
     pub(super) in_kinds: &'a [Kind],
+    pub(super) fulltext_sources: &'a [FulltextSource],
 }
 
 pub(super) fn same_comparison_domain(l: &Kind, r: &Kind) -> bool {
@@ -749,6 +769,61 @@ pub(super) fn compile_bound_expr_with_custom(
     compile_scalar_fallback(expr, slot_lookup, cenv, custom)
 }
 
+fn compile_match_against(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    as_filter: bool,
+) -> Option<BoundExpr> {
+    let Expr::MatchAgainst {
+        columns,
+        match_value,
+        opt_search_modifier,
+    } = crate::bind::unparenthesized(expr)
+    else {
+        return None;
+    };
+    let mut globals = Vec::with_capacity(columns.len());
+    for col in columns {
+        let g = col.value.strip_prefix("__mors_join_")?.parse::<usize>().ok()?;
+        globals.push(g);
+    }
+    let first_g = *globals.first()?;
+    let ft_src = cenv
+        .fulltext_sources
+        .iter()
+        .find(|s| s.global_range.contains(&first_g))?;
+    if !globals.iter().all(|g| ft_src.global_range.contains(g)) {
+        return None;
+    }
+    let mut col_names = Vec::with_capacity(globals.len());
+    let mut slot_map = Vec::new();
+    for g in globals {
+        let col_idx = g - ft_src.global_range.start;
+        let field = ft_src.schema.fields.get(col_idx)?;
+        col_names.push(Ident::new(&field.name));
+        let (slot, _) = slot_lookup(g)?;
+        slot_map.push((col_idx, slot));
+    }
+    for &pk_col in &ft_src.schema.primary {
+        let pk_g = ft_src.global_range.start + pk_col;
+        if let Some((slot, _)) = slot_lookup(pk_g)
+            && !slot_map.iter().any(|&(c, _)| c == pk_col)
+        {
+            slot_map.push((pk_col, slot));
+        }
+    }
+    Some(BoundExpr::MatchAgainst {
+        table_name: ft_src.table_name.clone(),
+        table_schema: ft_src.schema.clone(),
+        col_names,
+        slot_map,
+        match_value: match_value.clone(),
+        modifier: opt_search_modifier.clone(),
+        as_filter,
+    })
+}
+
 pub(super) fn compile_bound_expr_fast(
     expr: &Expr,
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
@@ -756,6 +831,9 @@ pub(super) fn compile_bound_expr_fast(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundExpr> {
+    if let Some(bound) = compile_match_against(expr, slot_lookup, cenv, false) {
+        return Some(bound);
+    }
     if let Some(lookup) = custom
         && let Some((slot, kind)) = lookup(expr)
     {
@@ -1140,6 +1218,9 @@ pub(super) fn compile_bound_predicate_with_custom(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundPredicate> {
+    if let Some(bound) = compile_match_against(expr, slot_lookup, cenv, true) {
+        return Some(BoundPredicate::Expr(Box::new(bound)));
+    }
     if let Some(pred) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom) {
         return Some(pred);
     }

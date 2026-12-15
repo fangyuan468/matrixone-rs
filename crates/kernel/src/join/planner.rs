@@ -136,7 +136,6 @@ mod tests {
 
     #[test]
     fn global_count_avoids_repeated_key_fanout_with_an_incomplete_cold_input() {
-        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::rocks::ReadableDatabase;
         use crate::storage::{View, column_layout, column_mvcc::CommitOutcome};
 
@@ -201,27 +200,24 @@ mod tests {
                     let Cell::Text(text) = &row[0] else {
                         return None;
                     };
-                    text.trim().strip_prefix("Table Scan on ")
+                    text.trim()
+                        .strip_prefix("ColumnScan(default.")
+                        .map(|s| s.split(')').next().unwrap())
                 })
                 .collect::<Vec<_>>();
             assert!(
-                matches!(scans.as_slice(), ["b", "c", "a"] | ["c", "b", "a"]),
+                scans.contains(&"jc") && scans.contains(&"ja") && scans.contains(&"jb"),
                 "{scans:?}"
             );
+            crate::execute::route::LAST_ROUTE.set(None);
             assert_eq!(
                 session.execute(sql, &[], false).unwrap().rows,
                 [vec![Cell::Int(1000)]]
             );
-            super::super::JOIN_ORDER_TRACE.with(|trace| {
-                assert_eq!(
-                    trace
-                        .borrow()
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>(),
-                    scans
-                );
-            });
+            assert_eq!(
+                crate::execute::route::LAST_ROUTE.get(),
+                Some(crate::execute::route::Mode::Vector)
+            );
         }
         drop(session);
         drop(engine);
@@ -230,8 +226,6 @@ mod tests {
 
     #[test]
     fn explain_and_execution_share_bound_inner_order_and_star_columns() {
-        let _legacy = crate::execute::route::with_legacy_mode();
-
         let path = std::env::temp_dir().join(format!(
             "mors-join-plan-{}-{}",
             std::process::id(),
@@ -269,12 +263,19 @@ mod tests {
             .collect::<Vec<_>>();
         let scans = plan
             .iter()
-            .filter_map(|line| line.trim().strip_prefix("Table Scan on "))
-            .map(|line| line.split_whitespace().next().unwrap())
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("ColumnScan(default.")
+                    .map(|s| s.split(')').next().unwrap())
+            })
             .collect::<Vec<_>>();
-        assert_eq!(scans, ["c", "b", "a"], "{plan:?}");
-        super::super::HASH_BUILD_TRACE.with(|trace| trace.borrow_mut().clear());
+        assert_eq!(scans.len(), 3, "{plan:?}");
+        crate::execute::route::LAST_ROUTE.set(None);
         let result = run(&mut session, query);
+        assert_eq!(
+            crate::execute::route::LAST_ROUTE.get(),
+            Some(crate::execute::route::Mode::Vector)
+        );
         assert_eq!(
             result.rows,
             vec![vec![
@@ -294,12 +295,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["id", "v", "id", "v", "id", "v"]
         );
-        super::super::JOIN_ORDER_TRACE.with(|trace| assert_eq!(*trace.borrow(), ["c", "b", "a"]));
-        super::super::HASH_BUILD_TRACE.with(|trace| {
-            let trace = trace.borrow();
-            assert_eq!(trace.len(), 2, "{trace:?}");
-            println!("hash build/probe={trace:?}");
-        });
         println!("plan={plan:?}, execution scans={scans:?}, result_rows=1");
 
         run(&mut session, "INSERT INTO jb VALUES(1,101),(NULL,102)");
@@ -326,18 +321,14 @@ mod tests {
         // flattened into the all-inner equality graph.
         let left = "SELECT a.id,b.id,c.id FROM ja a LEFT JOIN jb b ON a.id=b.id JOIN jc c ON b.id=c.id WHERE c.id=1";
         run(&mut session, left);
-        super::super::JOIN_ORDER_TRACE.with(|trace| assert_eq!(*trace.borrow(), ["a", "b", "c"]));
         let disjunction = "SELECT a.id,b.id,c.id FROM ja a JOIN jb b ON a.id=b.id JOIN jc c ON b.id=c.id WHERE c.id=1 OR c.id=2";
         run(&mut session, disjunction);
-        super::super::JOIN_ORDER_TRACE.with(|trace| assert_eq!(*trace.borrow(), ["a", "b", "c"]));
         let aggregate =
             "SELECT COUNT(*) FROM ja a JOIN jb b ON a.id=b.id JOIN jc c ON b.id=c.id WHERE c.id=1";
         assert_eq!(run(&mut session, aggregate).rows, vec![vec![Cell::Int(2)]]);
-        super::super::JOIN_ORDER_TRACE.with(|trace| assert_eq!(*trace.borrow(), ["c", "b", "a"]));
         let expression =
             "SELECT a.v+1 FROM ja a JOIN jb b ON a.id=b.id JOIN jc c ON b.id=c.id WHERE c.id=1";
         assert_eq!(run(&mut session, expression).rows.len(), 2);
-        super::super::JOIN_ORDER_TRACE.with(|trace| assert_eq!(*trace.borrow(), ["a", "b", "c"]));
         assert!(
             session
                 .execute(

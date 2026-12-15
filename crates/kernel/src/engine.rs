@@ -2996,33 +2996,66 @@ impl Session {
                         )?;
                     }
                     let result = if apply {
-                        let execute_system = |name: &str| {
-                            virtual_system_rows(&view, name, &self.engine.sequences, &self.cancel)
-                        };
-                        crate::join::select(
-                            &query,
-                            &view,
-                            context,
-                            &self.cancel,
-                            true,
-                            0,
-                            None,
-                            &execute_system,
-                            None,
-                        )?;
+                        if self
+                            .engine
+                            .execution
+                            .select_general(
+                                &query,
+                                &view,
+                                &self.engine.sequences,
+                                context,
+                                &self.cancel,
+                            )?
+                            .is_none()
+                        {
+                            let execute_system = |name: &str| {
+                                virtual_system_rows(
+                                    &view,
+                                    name,
+                                    &self.engine.sequences,
+                                    &self.cancel,
+                                )
+                            };
+                            crate::join::select(
+                                &query,
+                                &view,
+                                context,
+                                &self.cancel,
+                                true,
+                                0,
+                                None,
+                                &execute_system,
+                                None,
+                            )?;
+                        }
                         crate::query::explain_apply(&query, &self.database, prepare)
                     } else if crate::sql::sources(&query)?.len() > 1 {
-                        let execute_system = |name: &str| {
-                            virtual_system_rows(&view, name, &self.engine.sequences, &self.cancel)
-                        };
-                        crate::join::explain(
+                        if let Some(reply) = self.engine.execution.explain_general(
                             &query,
                             &view,
                             context,
                             &self.cancel,
                             prepare,
-                            &execute_system,
-                        )
+                        )? {
+                            Ok(reply)
+                        } else {
+                            let execute_system = |name: &str| {
+                                virtual_system_rows(
+                                    &view,
+                                    name,
+                                    &self.engine.sequences,
+                                    &self.cancel,
+                                )
+                            };
+                            crate::join::explain(
+                                &query,
+                                &view,
+                                context,
+                                &self.cancel,
+                                prepare,
+                                &execute_system,
+                            )
+                        }
                     } else {
                         crate::query::explain_scalar(
                             &query,

@@ -12,6 +12,9 @@ mod physical;
 pub(crate) mod plan;
 pub(crate) mod route;
 mod scheduler;
+#[cfg(test)]
+pub(crate) mod spill;
+#[cfg(not(test))]
 mod spill;
 pub(crate) mod window;
 

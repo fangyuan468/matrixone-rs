@@ -9,7 +9,7 @@ use sqlparser::ast::{
 };
 
 use super::{
-    SharedCompile,
+    SharedCompile, TableMask,
     aggregate::{AGG_SLOT_PREFIX, agg_slot_index, contains_aggregate, rewrite_post_agg_expr},
     expr::{
         CompileEnv, balance_boolean_chains, collect_slots, combine_conjuncts, compile_bound_expr,
@@ -18,7 +18,7 @@ use super::{
         slot_index, slot_lookup_map, split_conjuncts, supported_column_kind,
     },
     join::{
-        JoinEdge, LeafNode, PredicatePlan, assemble_join_pipeline, build_leaf_node,
+        LeafNode, assemble_join_pipeline, assemble_outer_join_tree, build_leaf_node,
         classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
     },
     subquery::{
@@ -32,7 +32,6 @@ use crate::{
     context::EvalContext,
     execute::{
         expression::BoundExpr,
-        join::KeyLayout,
         physical::{
             AggregateSpec, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType, LimitOp,
             PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode, WindowOp,
@@ -64,6 +63,70 @@ pub(super) fn plain_select(query: &Query) -> Option<&Select> {
     (shell == crate::sql::bare_query(SetExpr::Select(Box::new(empty)))).then_some(select)
 }
 
+pub(super) enum JoinTree {
+    Leaf(usize),
+    Join {
+        node_id: usize,
+        left: Box<JoinTree>,
+        right: Box<JoinTree>,
+        join_type: JoinType,
+        left_start: usize,
+        left_end: usize,
+        right_start: usize,
+        right_end: usize,
+    },
+}
+
+impl JoinTree {
+    fn range(&self) -> (usize, usize) {
+        match self {
+            Self::Leaf(t) => (*t, *t + 1),
+            Self::Join {
+                left_start,
+                right_end,
+                ..
+            } => (*left_start, *right_end),
+        }
+    }
+
+    fn collect_nullable(&self, out: &mut TableMask) {
+        match self {
+            Self::Leaf(_) => {}
+            Self::Join {
+                left,
+                right,
+                join_type,
+                left_start,
+                left_end,
+                right_start,
+                right_end,
+                ..
+            } => {
+                match join_type {
+                    JoinType::Left => {
+                        for t in *right_start..*right_end {
+                            out.insert(t);
+                        }
+                    }
+                    JoinType::Right => {
+                        for t in *left_start..*left_end {
+                            out.insert(t);
+                        }
+                    }
+                    JoinType::Full => {
+                        for t in *left_start..*right_end {
+                            out.insert(t);
+                        }
+                    }
+                    JoinType::Inner | JoinType::Semi | JoinType::Anti => {}
+                }
+                left.collect_nullable(out);
+                right.collect_nullable(out);
+            }
+        }
+    }
+}
+
 pub(super) struct ParsedSource {
     pub(super) alias: String,
     pub(super) binding_factor: TableFactor,
@@ -73,7 +136,6 @@ pub(super) struct ParsedSource {
     pub(super) derived_op: Option<PhysicalOp>,
     pub(super) est_rows: u64,
     pub(super) join_type: JoinType,
-    pub(super) on_exprs: Vec<Expr>,
 }
 
 pub(super) struct ParsedSelect<'a> {
@@ -82,7 +144,12 @@ pub(super) struct ParsedSelect<'a> {
     pub(super) group_exprs: &'a [Expr],
     pub(super) limit: Option<usize>,
     pub(super) offset: usize,
-    pub(super) has_left_join: bool,
+    pub(super) has_outer_join: bool,
+    pub(super) join_tree: Option<JoinTree>,
+    pub(super) node_on_exprs: Vec<Vec<Expr>>,
+    pub(super) hidden_using_cols: std::collections::HashSet<(usize, usize)>,
+    pub(super) merged_using_exprs: std::collections::HashMap<String, Expr>,
+    pub(super) full_coalesce_cols: std::collections::HashMap<(usize, usize), (String, Expr)>,
     pub(super) inputs: Vec<ParsedSource>,
 }
 
@@ -90,7 +157,6 @@ pub(super) struct ParsedSelect<'a> {
 pub(super) fn compile_source_factor(
     factor: &TableFactor,
     join_type: JoinType,
-    on_exprs: Vec<Expr>,
     used_aliases: &mut Vec<String>,
     shared: &mut SharedCompile,
     sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
@@ -167,7 +233,6 @@ pub(super) fn compile_source_factor(
                 derived_op: None,
                 est_rows,
                 join_type,
-                on_exprs,
             }))
         }
         TableFactor::Derived {
@@ -268,7 +333,6 @@ pub(super) fn compile_source_factor(
                 derived_op: Some(op),
                 est_rows,
                 join_type,
-                on_exprs,
             }))
         }
         _ => Ok(None),
@@ -327,24 +391,104 @@ pub(super) fn parse_select_inputs<'a>(
 
     let mut inputs = Vec::new();
     let mut used_aliases = Vec::new();
-    let mut has_left_join = false;
+    let mut has_outer_join = false;
+    let mut node_on_exprs: Vec<Vec<Expr>> = Vec::new();
+    let mut hidden_using_cols = std::collections::HashSet::new();
+    let mut merged_using_exprs = std::collections::HashMap::new();
+    let mut full_coalesce_cols = std::collections::HashMap::new();
     let need_rows_hint = shared.force_rows_hint
         || query.with.is_some()
         || select.from.len() > 1
         || select.from.iter().any(|item| !item.joins.is_empty());
-    for item in &select.from {
-        if item
-            .joins
-            .iter()
-            .any(|j| matches!(j.join_operator, JoinOperator::LeftOuter(_)))
-        {
-            has_left_join = true;
+
+    fn resolve_using_col(
+        inputs: &[ParsedSource],
+        hidden: &std::collections::HashSet<(usize, usize)>,
+        start: usize,
+        end: usize,
+        name: &str,
+        side: &str,
+    ) -> Result<(usize, usize)> {
+        let mut found: Option<(usize, usize)> = None;
+        for (t, src) in inputs.iter().enumerate().take(end).skip(start) {
+            for (c, field) in src.schema.fields.iter().enumerate() {
+                if hidden.contains(&(t, c)) {
+                    continue;
+                }
+                if crate::schema::name_eq(&field.name, name) {
+                    if found.is_some() {
+                        return Err(Error::new(
+                            20301,
+                            "HY000",
+                            format!("invalid input: common column '{name}' appears more than once in {side} table"),
+                        ));
+                    }
+                    found = Some((t, c));
+                }
+            }
         }
-        let Some(first) = compile_source_factor(
-            &item.relation,
-            JoinType::Inner,
-            Vec::new(),
-            &mut used_aliases,
+        found.ok_or_else(|| {
+            Error::new(
+                20301,
+                "HY000",
+                format!("invalid input: column '{name}' specified in USING clause does not exist in {side} table"),
+            )
+        })
+    }
+
+    fn col_ref_expr(inputs: &[ParsedSource], (t, c): (usize, usize)) -> Expr {
+        Expr::CompoundIdentifier(vec![
+            Ident::new(&inputs[t].alias),
+            Ident::new(&inputs[t].schema.fields[c].name),
+        ])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_join_factor(
+        factor: &TableFactor,
+        join_type: JoinType,
+        inputs: &mut Vec<ParsedSource>,
+        used_aliases: &mut Vec<String>,
+        has_outer_join: &mut bool,
+        node_on_exprs: &mut Vec<Vec<Expr>>,
+        hidden_using_cols: &mut std::collections::HashSet<(usize, usize)>,
+        merged_using_exprs: &mut std::collections::HashMap<String, Expr>,
+        full_coalesce_cols: &mut std::collections::HashMap<(usize, usize), (String, Expr)>,
+        shared: &mut SharedCompile,
+        sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
+        sub_ins: &mut Vec<(PhysicalPlan, Kind)>,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        need_rows_hint: bool,
+    ) -> Result<Option<JoinTree>> {
+        if let TableFactor::NestedJoin {
+            table_with_joins,
+            alias: None,
+        } = factor
+        {
+            return parse_table_with_joins(
+                table_with_joins,
+                inputs,
+                used_aliases,
+                has_outer_join,
+                node_on_exprs,
+                hidden_using_cols,
+                merged_using_exprs,
+                full_coalesce_cols,
+                shared,
+                sub_scalars,
+                sub_ins,
+                view,
+                context,
+                cancel,
+                need_rows_hint,
+            );
+        }
+        let Some(src) = compile_source_factor(
+            factor,
+            join_type,
+            used_aliases,
             shared,
             sub_scalars,
             sub_ins,
@@ -356,32 +500,76 @@ pub(super) fn parse_select_inputs<'a>(
         else {
             return Ok(None);
         };
-        inputs.push(first);
+        let idx = inputs.len();
+        inputs.push(src);
+        Ok(Some(JoinTree::Leaf(idx)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_table_with_joins(
+        item: &sqlparser::ast::TableWithJoins,
+        inputs: &mut Vec<ParsedSource>,
+        used_aliases: &mut Vec<String>,
+        has_outer_join: &mut bool,
+        node_on_exprs: &mut Vec<Vec<Expr>>,
+        hidden_using_cols: &mut std::collections::HashSet<(usize, usize)>,
+        merged_using_exprs: &mut std::collections::HashMap<String, Expr>,
+        full_coalesce_cols: &mut std::collections::HashMap<(usize, usize), (String, Expr)>,
+        shared: &mut SharedCompile,
+        sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
+        sub_ins: &mut Vec<(PhysicalPlan, Kind)>,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        need_rows_hint: bool,
+    ) -> Result<Option<JoinTree>> {
+        let Some(mut left) = parse_join_factor(
+            &item.relation,
+            JoinType::Inner,
+            inputs,
+            used_aliases,
+            has_outer_join,
+            node_on_exprs,
+            hidden_using_cols,
+            merged_using_exprs,
+            full_coalesce_cols,
+            shared,
+            sub_scalars,
+            sub_ins,
+            view,
+            context,
+            cancel,
+            need_rows_hint,
+        )?
+        else {
+            return Ok(None);
+        };
+
         for join in &item.joins {
             if join.global {
                 return Ok(None);
             }
-            let (jtype, on_exprs) = match &join.join_operator {
-                JoinOperator::Inner(JoinConstraint::On(expr)) => {
-                    let mut list = Vec::new();
-                    split_conjuncts(expr, &mut list);
-                    (JoinType::Inner, list)
-                }
-                JoinOperator::LeftOuter(JoinConstraint::On(expr)) => {
-                    let mut list = Vec::new();
-                    split_conjuncts(expr, &mut list);
-                    (JoinType::Left, list)
-                }
-                JoinOperator::Inner(JoinConstraint::None) | JoinOperator::CrossJoin => {
-                    (JoinType::Inner, Vec::new())
-                }
+            let (jtype, constraint) = match &join.join_operator {
+                JoinOperator::Inner(c) => (JoinType::Inner, Some(c)),
+                JoinOperator::LeftOuter(c) => (JoinType::Left, Some(c)),
+                JoinOperator::RightOuter(c) => (JoinType::Right, Some(c)),
+                JoinOperator::FullOuter(c) => (JoinType::Full, Some(c)),
+                JoinOperator::CrossJoin => (JoinType::Inner, None),
                 _ => return Ok(None),
             };
-            let Some(next) = compile_source_factor(
+            if jtype != JoinType::Inner {
+                *has_outer_join = true;
+            }
+            let Some(right) = parse_join_factor(
                 &join.relation,
                 jtype,
-                on_exprs,
-                &mut used_aliases,
+                inputs,
+                used_aliases,
+                has_outer_join,
+                node_on_exprs,
+                hidden_using_cols,
+                merged_using_exprs,
+                full_coalesce_cols,
                 shared,
                 sub_scalars,
                 sub_ins,
@@ -393,14 +581,226 @@ pub(super) fn parse_select_inputs<'a>(
             else {
                 return Ok(None);
             };
-            inputs.push(next);
+            let (left_start, left_end) = left.range();
+            let (right_start, right_end) = right.range();
+            let mut on_exprs = Vec::new();
+            match constraint {
+                Some(JoinConstraint::On(expr)) => {
+                    split_conjuncts(expr, &mut on_exprs);
+                }
+                Some(JoinConstraint::Using(cols)) => {
+                    for col in cols {
+                        let name = &col.value;
+                        let l_pos = resolve_using_col(
+                            inputs,
+                            hidden_using_cols,
+                            left_start,
+                            left_end,
+                            name,
+                            "left",
+                        )?;
+                        let r_pos = resolve_using_col(
+                            inputs,
+                            hidden_using_cols,
+                            right_start,
+                            right_end,
+                            name,
+                            "right",
+                        )?;
+                        let l_expr = full_coalesce_cols
+                            .get(&l_pos)
+                            .map(|(_, e)| e.clone())
+                            .unwrap_or_else(|| col_ref_expr(inputs, l_pos));
+                        let r_expr = full_coalesce_cols
+                            .get(&r_pos)
+                            .map(|(_, e)| e.clone())
+                            .unwrap_or_else(|| col_ref_expr(inputs, r_pos));
+                        on_exprs.push(Expr::BinaryOp {
+                            left: Box::new(l_expr.clone()),
+                            op: BinaryOperator::Eq,
+                            right: Box::new(r_expr.clone()),
+                        });
+                        hidden_using_cols.insert(r_pos);
+                        let merged = match jtype {
+                            JoinType::Right => r_expr,
+                            JoinType::Full => {
+                                let coalesced = Expr::Function(sqlparser::ast::Function {
+                                    name: sqlparser::ast::ObjectName(vec![Ident::new("COALESCE")]),
+                                    uses_odbc_syntax: false,
+                                    parameters: sqlparser::ast::FunctionArguments::None,
+                                    args: sqlparser::ast::FunctionArguments::List(
+                                        sqlparser::ast::FunctionArgumentList {
+                                            duplicate_treatment: None,
+                                            args: vec![
+                                                sqlparser::ast::FunctionArg::Unnamed(
+                                                    sqlparser::ast::FunctionArgExpr::Expr(l_expr),
+                                                ),
+                                                sqlparser::ast::FunctionArg::Unnamed(
+                                                    sqlparser::ast::FunctionArgExpr::Expr(r_expr),
+                                                ),
+                                            ],
+                                            clauses: vec![],
+                                        },
+                                    ),
+                                    filter: None,
+                                    null_treatment: None,
+                                    over: None,
+                                    within_group: vec![],
+                                });
+                                full_coalesce_cols
+                                    .insert(l_pos, (name.clone(), coalesced.clone()));
+                                coalesced
+                            }
+                            JoinType::Inner | JoinType::Left | JoinType::Semi | JoinType::Anti => {
+                                l_expr
+                            }
+                        };
+                        merged_using_exprs.insert(name.to_ascii_lowercase(), merged);
+                    }
+                }
+                Some(JoinConstraint::Natural) => {
+                    let mut common: Vec<String> = Vec::new();
+                    for r_src in &inputs[right_start..right_end] {
+                        for field in &r_src.schema.fields {
+                            let has_left = inputs[left_start..left_end].iter().any(|l_src| {
+                                l_src
+                                    .schema
+                                    .fields
+                                    .iter()
+                                    .any(|lf| crate::schema::name_eq(&lf.name, &field.name))
+                            });
+                            if has_left && !common.iter().any(|c| crate::schema::name_eq(c, &field.name)) {
+                                common.push(field.name.clone());
+                            }
+                        }
+                    }
+                    for name in common {
+                        let l_pos = resolve_using_col(
+                            inputs,
+                            hidden_using_cols,
+                            left_start,
+                            left_end,
+                            &name,
+                            "left",
+                        )?;
+                        let r_pos = resolve_using_col(
+                            inputs,
+                            hidden_using_cols,
+                            right_start,
+                            right_end,
+                            &name,
+                            "right",
+                        )?;
+                        let l_expr = full_coalesce_cols
+                            .get(&l_pos)
+                            .map(|(_, e)| e.clone())
+                            .unwrap_or_else(|| col_ref_expr(inputs, l_pos));
+                        let r_expr = full_coalesce_cols
+                            .get(&r_pos)
+                            .map(|(_, e)| e.clone())
+                            .unwrap_or_else(|| col_ref_expr(inputs, r_pos));
+                        on_exprs.push(Expr::BinaryOp {
+                            left: Box::new(l_expr.clone()),
+                            op: BinaryOperator::Eq,
+                            right: Box::new(r_expr.clone()),
+                        });
+                        hidden_using_cols.insert(r_pos);
+                        let merged = match jtype {
+                            JoinType::Right => r_expr,
+                            JoinType::Full => {
+                                let coalesced = Expr::Function(sqlparser::ast::Function {
+                                    name: sqlparser::ast::ObjectName(vec![Ident::new("COALESCE")]),
+                                    uses_odbc_syntax: false,
+                                    parameters: sqlparser::ast::FunctionArguments::None,
+                                    args: sqlparser::ast::FunctionArguments::List(
+                                        sqlparser::ast::FunctionArgumentList {
+                                            duplicate_treatment: None,
+                                            args: vec![
+                                                sqlparser::ast::FunctionArg::Unnamed(
+                                                    sqlparser::ast::FunctionArgExpr::Expr(l_expr),
+                                                ),
+                                                sqlparser::ast::FunctionArg::Unnamed(
+                                                    sqlparser::ast::FunctionArgExpr::Expr(r_expr),
+                                                ),
+                                            ],
+                                            clauses: vec![],
+                                        },
+                                    ),
+                                    filter: None,
+                                    null_treatment: None,
+                                    over: None,
+                                    within_group: vec![],
+                                });
+                                full_coalesce_cols
+                                    .insert(l_pos, (name.clone(), coalesced.clone()));
+                                coalesced
+                            }
+                            JoinType::Inner | JoinType::Left | JoinType::Semi | JoinType::Anti => {
+                                l_expr
+                            }
+                        };
+                        merged_using_exprs.insert(name.to_ascii_lowercase(), merged);
+                    }
+                }
+                Some(JoinConstraint::None) | None => {}
+            }
+            let node_id = node_on_exprs.len();
+            node_on_exprs.push(on_exprs);
+            left = JoinTree::Join {
+                node_id,
+                left: Box::new(left),
+                right: Box::new(right),
+                join_type: jtype,
+                left_start,
+                left_end,
+                right_start,
+                right_end,
+            };
         }
+        Ok(Some(left))
     }
-    if has_left_join && select.from.len() != 1 {
-        return Ok(None);
-    }
-    if inputs.len() > 8 {
-        return Ok(None);
+
+    let mut join_tree: Option<JoinTree> = None;
+    for item in &select.from {
+        let Some(tree) = parse_table_with_joins(
+            item,
+            &mut inputs,
+            &mut used_aliases,
+            &mut has_outer_join,
+            &mut node_on_exprs,
+            &mut hidden_using_cols,
+            &mut merged_using_exprs,
+            &mut full_coalesce_cols,
+            shared,
+            sub_scalars,
+            sub_ins,
+            view,
+            context,
+            cancel,
+            need_rows_hint,
+        )?
+        else {
+            return Ok(None);
+        };
+        join_tree = Some(match join_tree {
+            None => tree,
+            Some(prev) => {
+                let (left_start, left_end) = prev.range();
+                let (right_start, right_end) = tree.range();
+                let node_id = node_on_exprs.len();
+                node_on_exprs.push(Vec::new());
+                JoinTree::Join {
+                    node_id,
+                    left: Box::new(prev),
+                    right: Box::new(tree),
+                    join_type: JoinType::Inner,
+                    left_start,
+                    left_end,
+                    right_start,
+                    right_end,
+                }
+            }
+        });
     }
 
     Ok(Some(ParsedSelect {
@@ -409,7 +809,12 @@ pub(super) fn parse_select_inputs<'a>(
         group_exprs,
         limit,
         offset,
-        has_left_join,
+        has_outer_join,
+        join_tree,
+        node_on_exprs,
+        hidden_using_cols,
+        merged_using_exprs,
+        full_coalesce_cols,
         inputs,
     }))
 }
@@ -417,7 +822,7 @@ pub(super) fn parse_select_inputs<'a>(
 pub(super) struct BoundClauses {
     pub(super) all_exprs: Vec<Expr>,
     pub(super) where_range: std::ops::Range<usize>,
-    pub(super) on_ranges: Vec<std::ops::Range<usize>>,
+    pub(super) node_on_ranges: Vec<std::ops::Range<usize>>,
     pub(super) select_range: std::ops::Range<usize>,
     pub(super) select_names: Vec<String>,
     pub(super) group_range: std::ops::Range<usize>,
@@ -485,6 +890,14 @@ pub(super) fn trace_output_runtime_target(
             _ => None,
         },
         PhysicalOp::HashJoin(j) => match *j.output_sources.get(out_slot)? {
+            JoinOutputSlot::Probe(slot) => trace_output_runtime_target(&j.probe, slot, view),
+            JoinOutputSlot::Build(col) if j.join_type == JoinType::Inner => {
+                let b_slot = j.build_projected.get(col)?;
+                trace_output_runtime_target(&j.build, b_slot.0 as usize, view)
+            }
+            JoinOutputSlot::Build(_) => None,
+        },
+        PhysicalOp::NestedLoopJoin(j) => match *j.output_sources.get(out_slot)? {
             JoinOutputSlot::Probe(slot) => trace_output_runtime_target(&j.probe, slot, view),
             JoinOutputSlot::Build(col) if j.join_type == JoinType::Inner => {
                 let b_slot = j.build_projected.get(col)?;
@@ -573,7 +986,7 @@ pub(super) fn bind_select_clauses(
         match item {
             SelectItem::Wildcard(_) => {
                 let single_input = parsed.inputs.len() == 1;
-                for src in &parsed.inputs {
+                for (t_idx, src) in parsed.inputs.iter().enumerate() {
                     if single_input
                         && src.is_virtual_system
                         && let Some(name) = src.base_table.as_deref()
@@ -581,10 +994,22 @@ pub(super) fn bind_select_clauses(
                     {
                         table.check_complete_column_support()?;
                     }
-                    for field in &src.schema.fields {
-                        expanded_items.push(SelectItem::UnnamedExpr(Expr::CompoundIdentifier(
-                            vec![Ident::new(&src.alias), Ident::new(&field.name)],
-                        )));
+                    for (c_idx, field) in src.schema.fields.iter().enumerate() {
+                        if parsed.hidden_using_cols.contains(&(t_idx, c_idx)) {
+                            continue;
+                        }
+                        if let Some((alias, coalesced)) =
+                            parsed.full_coalesce_cols.get(&(t_idx, c_idx))
+                        {
+                            expanded_items.push(SelectItem::ExprWithAlias {
+                                expr: coalesced.clone(),
+                                alias: Ident::new(alias),
+                            });
+                        } else {
+                            expanded_items.push(SelectItem::UnnamedExpr(Expr::CompoundIdentifier(
+                                vec![Ident::new(&src.alias), Ident::new(&field.name)],
+                            )));
+                        }
                     }
                 }
             }
@@ -653,12 +1078,12 @@ pub(super) fn bind_select_clauses(
     }
     let where_end = all_exprs.len();
 
-    let mut on_ranges = Vec::with_capacity(parsed.inputs.len());
-    for src in &parsed.inputs {
+    let mut node_on_ranges = Vec::with_capacity(parsed.node_on_exprs.len());
+    for on_list in &parsed.node_on_exprs {
         let s = all_exprs.len();
-        all_exprs.extend(src.on_exprs.iter().cloned());
+        all_exprs.extend(on_list.iter().cloned());
         let e = all_exprs.len();
-        on_ranges.push(s..e);
+        node_on_ranges.push(s..e);
     }
 
     let select_start = all_exprs.len();
@@ -797,6 +1222,20 @@ pub(super) fn bind_select_clauses(
         }
     }
 
+    if !parsed.merged_using_exprs.is_empty() {
+        for expr in &mut all_exprs {
+            let _ = visit_expressions_mut(expr, |node| {
+                if let Expr::Identifier(id) = node
+                    && let Some(replacement) =
+                        parsed.merged_using_exprs.get(&id.value.to_ascii_lowercase())
+                {
+                    *node = replacement.clone();
+                }
+                ControlFlow::<()>::Continue(())
+            });
+        }
+    }
+
     let (ranges, mut global_info) = if parsed.inputs.is_empty() {
         (Vec::new(), Vec::new())
     } else {
@@ -817,6 +1256,46 @@ pub(super) fn bind_select_clauses(
         }
         (ranges, global_info)
     };
+
+    if let Some(tree) = &parsed.join_tree {
+        fn check_on_scope(
+            node: &JoinTree,
+            all_exprs: &[Expr],
+            node_on_ranges: &[std::ops::Range<usize>],
+            global_info: &[(usize, usize, Kind)],
+        ) -> Result<()> {
+            if let JoinTree::Join {
+                node_id,
+                left,
+                right,
+                left_start,
+                right_end,
+                ..
+            } = node
+            {
+                check_on_scope(left, all_exprs, node_on_ranges, global_info)?;
+                check_on_scope(right, all_exprs, node_on_ranges, global_info)?;
+                let mut slots = BTreeSet::new();
+                for expr in &all_exprs[node_on_ranges[*node_id].clone()] {
+                    slots.clear();
+                    collect_slots(expr, &mut slots);
+                    for g in &slots {
+                        if let Some(&(tbl, _, _)) = global_info.get(*g)
+                            && !(*left_start..*right_end).contains(&tbl)
+                        {
+                            return Err(Error::new(
+                                1054,
+                                "42S22",
+                                "unknown column in 'on clause'",
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        check_on_scope(tree, &all_exprs, &node_on_ranges, &global_info)?;
+    }
 
     validate_where_literals(
         &all_exprs[where_start..where_end],
@@ -841,7 +1320,7 @@ pub(super) fn bind_select_clauses(
     Ok(Some(BoundClauses {
         all_exprs,
         where_range: where_start..where_end,
-        on_ranges,
+        node_on_ranges,
         select_range: select_start..select_end,
         select_names,
         group_range: group_start..group_end,
@@ -1443,10 +1922,42 @@ pub(super) fn compile_select_with_state(
 
     let scalar_kinds: Vec<Kind> = sub_scalars.iter().map(|(_, k)| k.clone()).collect();
     let in_kinds: Vec<Kind> = sub_ins.iter().map(|(_, k)| k.clone()).collect();
+    let uses_fulltext = crate::fulltext::needed(query);
+    if uses_fulltext && parsed.inputs.len() > 1 {
+        for expr in &clauses.all_exprs[clauses.where_range.clone()] {
+            crate::join::fulltext::validate_filter(expr)?;
+        }
+        let total_nodes = clauses.node_on_ranges.len();
+        for (node_idx, range) in clauses.node_on_ranges.iter().enumerate() {
+            for expr in &clauses.all_exprs[range.clone()] {
+                if crate::fulltext::contains(expr) && node_idx + 1 != total_nodes {
+                    return Err(Error::unsupported(
+                        "MATCH in nested JOIN ON is not implemented",
+                    ));
+                }
+                crate::join::fulltext::validate_filter(expr)?;
+            }
+        }
+    }
+    let fulltext_sources: Vec<super::expr::FulltextSource> = if uses_fulltext {
+        parsed
+            .inputs
+            .iter()
+            .zip(&clauses.ranges)
+            .map(|(src, range)| super::expr::FulltextSource {
+                table_name: src.base_table.clone(),
+                schema: src.schema.clone(),
+                global_range: range.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let cenv = CompileEnv {
         context,
         scalar_kinds: &scalar_kinds,
         in_kinds: &in_kinds,
+        fulltext_sources: &fulltext_sources,
     };
 
     let mut top_slots = BTreeSet::new();
@@ -1512,19 +2023,64 @@ pub(super) fn compile_select_with_state(
         return Ok(Some((plan, schema, columns, 1)));
     }
 
-    let (preds, step_residuals_by_table) = if parsed.has_left_join {
+    let (current_op, current_globals, est_max_rows) = if parsed.has_outer_join {
         let table_count = parsed.inputs.len();
-        let mut leaf_predicates: Vec<Vec<Expr>> = vec![Vec::new(); table_count];
-        let mut join_edges: Vec<JoinEdge> = Vec::new();
-        let mut residuals: Vec<(u16, Expr, BTreeSet<usize>)> = Vec::new();
-        let mut per_table_on: Vec<Vec<Expr>> = vec![Vec::new(); table_count];
+        let tree = parsed.join_tree.take().unwrap();
+        let mut nullable_tables = TableMask::default();
+        tree.collect_nullable(&mut nullable_tables);
 
-        for (t, range) in clauses.on_ranges.iter().enumerate() {
-            if t == 0 {
-                continue;
+        let mut leaf_predicates: Vec<Vec<Expr>> = vec![Vec::new(); table_count];
+        let mut where_residuals: Vec<(TableMask, Expr, BTreeSet<usize>)> = Vec::new();
+        let mut on_exprs_by_node: Vec<Vec<Expr>> = vec![Vec::new(); clauses.node_on_ranges.len()];
+
+        fn collect_node_on_preds(
+            node: &JoinTree,
+            clauses: &BoundClauses,
+            table_count: usize,
+            leaf_predicates: &mut [Vec<Expr>],
+            on_exprs_by_node: &mut [Vec<Expr>],
+        ) -> Result<Option<()>> {
+            let JoinTree::Join {
+                node_id,
+                left,
+                right,
+                join_type,
+                left_start,
+                left_end,
+                right_start,
+                right_end,
+            } = node
+            else {
+                return Ok(Some(()));
+            };
+            if collect_node_on_preds(left, clauses, table_count, leaf_predicates, on_exprs_by_node)?
+                .is_none()
+                || collect_node_on_preds(
+                    right,
+                    clauses,
+                    table_count,
+                    leaf_predicates,
+                    on_exprs_by_node,
+                )?
+                .is_none()
+            {
+                return Ok(None);
             }
+            let mut left_nullable = TableMask::default();
+            left.collect_nullable(&mut left_nullable);
+            let mut right_nullable = TableMask::default();
+            right.collect_nullable(&mut right_nullable);
+            let mut left_mask = TableMask::default();
+            for t in *left_start..*left_end {
+                left_mask.insert(t);
+            }
+            let mut right_mask = TableMask::default();
+            for t in *right_start..*right_end {
+                right_mask.insert(t);
+            }
+            let range = clauses.node_on_ranges[*node_id].clone();
             let mut on_expanded = Vec::new();
-            for e in &clauses.all_exprs[range.clone()] {
+            for e in &clauses.all_exprs[range] {
                 on_expanded.extend(expand_where_conjunct(e, table_count, &clauses.global_info));
             }
             for expr in on_expanded {
@@ -1532,7 +2088,7 @@ pub(super) fn compile_select_with_state(
                 if !collect_slots(&expr, &mut slots) {
                     return Ok(None);
                 }
-                let mut mask = 0u16;
+                let mut mask = TableMask::default();
                 for &slot in &slots {
                     let Some(&(tbl, _, ref kind)) = clauses.global_info.get(slot) else {
                         return Ok(None);
@@ -1540,45 +2096,43 @@ pub(super) fn compile_select_with_state(
                     if !supported_column_kind(kind) {
                         return Ok(None);
                     }
-                    mask |= 1u16 << tbl;
+                    mask.insert(tbl);
                 }
-                if mask == (1u16 << t) {
-                    // Predicates on the right-hand side of a LEFT JOIN push down safely.
-                    leaf_predicates[t].push(expr);
-                } else if let Expr::BinaryOp {
-                    left,
-                    op: BinaryOperator::Eq,
-                    right,
-                } = crate::bind::unparenthesized(&expr)
-                    && let (Some(lg), Some(rg)) = (slot_index(left), slot_index(right))
-                {
-                    let (lt, lcol, lkind) = &clauses.global_info[lg];
-                    let (rt, rcol, rkind) = &clauses.global_info[rg];
-                    if ((*lt < t && *rt == t) || (*rt < t && *lt == t))
-                        && KeyLayout::bind(&[(SlotId(0), lkind.clone(), SlotId(0), rkind.clone())])
-                            .is_ok()
-                    {
-                        join_edges.push(JoinEdge {
-                            left_table: *lt,
-                            left_col: *lcol,
-                            left_global: lg,
-                            right_table: *rt,
-                            right_col: *rcol,
-                            right_global: rg,
-                        });
-                    } else {
-                        per_table_on[t].push(expr);
+                if let Some(t) = mask.single_index() {
+                    let can_push = match join_type {
+                        JoinType::Left => {
+                            right_mask.intersects(&mask) && !right_nullable.intersects(&mask)
+                        }
+                        JoinType::Right => {
+                            left_mask.intersects(&mask) && !left_nullable.intersects(&mask)
+                        }
+                        JoinType::Inner => {
+                            !left_nullable.intersects(&mask) && !right_nullable.intersects(&mask)
+                        }
+                        JoinType::Full | JoinType::Semi | JoinType::Anti => false,
+                    };
+                    if can_push {
+                        leaf_predicates[t].push(expr);
+                        continue;
                     }
-                } else {
-                    per_table_on[t].push(expr);
                 }
+                on_exprs_by_node[*node_id].push(expr);
             }
+            Ok(Some(()))
         }
-        let first_nullable = parsed
-            .inputs
-            .iter()
-            .position(|src| src.join_type == JoinType::Left)
-            .unwrap_or(table_count);
+
+        if collect_node_on_preds(
+            &tree,
+            &clauses,
+            table_count,
+            &mut leaf_predicates,
+            &mut on_exprs_by_node,
+        )?
+        .is_none()
+        {
+            return Ok(None);
+        }
+
         let mut where_expanded = Vec::new();
         for e in &clauses.all_exprs[clauses.where_range.clone()] {
             where_expanded.extend(expand_where_conjunct(e, table_count, &clauses.global_info));
@@ -1594,7 +2148,7 @@ pub(super) fn compile_select_with_state(
             if !collect_slots(&expr, &mut slots) {
                 return Ok(None);
             }
-            let Some((mask, has_synthetic)) = predicate_slot_mask(
+            let Some((mut mask, has_synthetic)) = predicate_slot_mask(
                 &slots,
                 table_count,
                 &clauses.global_info,
@@ -1603,25 +2157,91 @@ pub(super) fn compile_select_with_state(
                 return Ok(None);
             };
             if !has_synthetic
-                && mask.count_ones() == 1
-                && (mask.trailing_zeros() as usize) < first_nullable
+                && let Some(t) = mask.single_index()
+                && !nullable_tables.intersects(&mask)
             {
-                leaf_predicates[mask.trailing_zeros() as usize].push(expr);
+                leaf_predicates[t].push(expr);
             } else {
-                residuals.push((mask.max(1), expr, slots));
+                if mask.is_empty() && table_count > 0 {
+                    mask.insert(0);
+                }
+                where_residuals.push((mask, expr, slots));
             }
         }
+
+        let mut est_rows = Vec::with_capacity(table_count);
+        let mut selectivities = vec![1.0f64; table_count];
+        for (t, list) in leaf_predicates.iter().enumerate() {
+            for pred in list {
+                selectivities[t] = super::join::leaf_and_selectivity(selectivities[t], pred);
+            }
+            est_rows.push(parsed.inputs[t].est_rows);
+        }
+
+        let mut all_needed = top_slots.clone();
+        for corr in &clauses.corr_joins {
+            all_needed.extend(corr.req_outer_globals.iter().copied());
+        }
+        for (_, _, slots) in &where_residuals {
+            all_needed.extend(slots.iter().copied());
+        }
+        for list in &on_exprs_by_node {
+            for e in list {
+                collect_slots(e, &mut all_needed);
+            }
+        }
+        if all_needed
+            .iter()
+            .any(|&slot| !supported_column_kind(&clauses.global_info[slot].2))
+        {
+            return Ok(None);
+        }
+
+        let empty_keys = BTreeSet::new();
+        let mut leaf_nodes: Vec<Option<LeafNode>> = Vec::with_capacity(table_count);
+        for t in 0..table_count {
+            let filtered_rows = (est_rows[t] as f64 * selectivities[t]).max(1.0);
+            let scan_id = shared.alloc_scan_id();
+            let Some(leaf) = build_leaf_node(
+                &mut parsed,
+                &clauses,
+                &leaf_predicates[t],
+                &all_needed,
+                &empty_keys,
+                t,
+                scan_id,
+                filtered_rows,
+                &cenv,
+            )?
+            else {
+                return Ok(None);
+            };
+            leaf_nodes.push(Some(leaf));
+        }
+
+        let corr_joins = std::mem::take(&mut clauses.corr_joins);
+        let Some((current_op, current_globals)) = assemble_outer_join_tree(
+            &tree,
+            &mut leaf_nodes,
+            &on_exprs_by_node,
+            &where_residuals,
+            &top_slots,
+            &clauses.global_info,
+            corr_joins,
+            view,
+            &cenv,
+        )?
+        else {
+            return Ok(None);
+        };
         (
-            PredicatePlan {
-                leaf_predicates,
-                join_edges,
-                residuals,
-            },
-            Some(per_table_on),
+            current_op,
+            current_globals,
+            est_rows.into_iter().max().unwrap_or(1024),
         )
     } else {
         let mut all_preds: Vec<Expr> = clauses.all_exprs[clauses.where_range.clone()].to_vec();
-        for range in &clauses.on_ranges {
+        for range in &clauses.node_on_ranges {
             all_preds.extend(clauses.all_exprs[range.clone()].iter().cloned());
         }
         let Some(preds) = classify_inner_predicates(
@@ -1632,89 +2252,83 @@ pub(super) fn compile_select_with_state(
         ) else {
             return Ok(None);
         };
-        (preds, None)
-    };
 
-    let Some(join_plan) = plan_join_order(&parsed, &preds) else {
-        return Ok(None);
-    };
+        let Some(join_plan) = plan_join_order(&parsed, &preds) else {
+            return Ok(None);
+        };
 
-    let mut all_needed = top_slots.clone();
-    let mut join_key_globals = BTreeSet::new();
-    for edge in &preds.join_edges {
-        all_needed.insert(edge.left_global);
-        all_needed.insert(edge.right_global);
-        join_key_globals.insert(edge.left_global);
-        join_key_globals.insert(edge.right_global);
-    }
-    for corr in &clauses.corr_joins {
-        all_needed.extend(corr.req_outer_globals.iter().copied());
-        for edge in &corr.corr_edges {
-            join_key_globals.insert(edge.outer_global);
+        let mut all_needed = top_slots.clone();
+        let mut join_key_globals = BTreeSet::new();
+        for edge in &preds.join_edges {
+            all_needed.insert(edge.left_global);
+            all_needed.insert(edge.right_global);
+            join_key_globals.insert(edge.left_global);
+            join_key_globals.insert(edge.right_global);
         }
-    }
-    for (_, _, slots) in &preds.residuals {
-        all_needed.extend(slots.iter().copied());
-    }
-    if let Some(per_table) = &step_residuals_by_table {
-        for list in per_table {
-            for e in list {
-                collect_slots(e, &mut all_needed);
+        for corr in &clauses.corr_joins {
+            all_needed.extend(corr.req_outer_globals.iter().copied());
+            for edge in &corr.corr_edges {
+                join_key_globals.insert(edge.outer_global);
             }
         }
-    }
-    if all_needed
-        .iter()
-        .any(|&slot| !supported_column_kind(&clauses.global_info[slot].2))
-    {
-        return Ok(None);
-    }
+        for (_, _, slots) in &preds.residuals {
+            all_needed.extend(slots.iter().copied());
+        }
+        if all_needed
+            .iter()
+            .any(|&slot| !supported_column_kind(&clauses.global_info[slot].2))
+        {
+            return Ok(None);
+        }
 
-    let mut leaf_nodes: Vec<Option<LeafNode>> = Vec::with_capacity(parsed.inputs.len());
-    for t in 0..parsed.inputs.len() {
-        let filtered_rows = (join_plan.est_rows[t] as f64 * join_plan.selectivities[t]).max(1.0);
-        let scan_id = shared.alloc_scan_id();
-        let Some(leaf) = build_leaf_node(
-            &mut parsed,
-            &clauses,
-            &preds.leaf_predicates[t],
-            &all_needed,
-            &join_key_globals,
-            t,
-            scan_id,
-            filtered_rows,
+        let mut leaf_nodes: Vec<Option<LeafNode>> = Vec::with_capacity(parsed.inputs.len());
+        for t in 0..parsed.inputs.len() {
+            let filtered_rows = (join_plan.est_rows[t] as f64 * join_plan.selectivities[t]).max(1.0);
+            let scan_id = shared.alloc_scan_id();
+            let Some(leaf) = build_leaf_node(
+                &mut parsed,
+                &clauses,
+                &preds.leaf_predicates[t],
+                &all_needed,
+                &join_key_globals,
+                t,
+                scan_id,
+                filtered_rows,
+                &cenv,
+            )?
+            else {
+                return Ok(None);
+            };
+            leaf_nodes.push(Some(leaf));
+        }
+
+        let corr_joins = std::mem::take(&mut clauses.corr_joins);
+        let Some((current_op, current_globals)) = assemble_join_pipeline(
+            &parsed.inputs,
+            &join_plan.est_rows,
+            &join_plan.order,
+            &mut leaf_nodes,
+            &preds.join_edges,
+            &preds.residuals,
+            None,
+            &top_slots,
+            &clauses.global_info,
+            corr_joins,
+            view,
             &cenv,
         )?
         else {
             return Ok(None);
         };
-        leaf_nodes.push(Some(leaf));
-    }
-
-    let corr_joins = std::mem::take(&mut clauses.corr_joins);
-    let Some((current_op, current_globals)) = assemble_join_pipeline(
-        &parsed.inputs,
-        &join_plan.est_rows,
-        &join_plan.order,
-        &mut leaf_nodes,
-        &preds.join_edges,
-        &preds.residuals,
-        step_residuals_by_table.as_deref(),
-        &top_slots,
-        &clauses.global_info,
-        corr_joins,
-        view,
-        &cenv,
-    )?
-    else {
-        return Ok(None);
+        (
+            current_op,
+            current_globals,
+            join_plan.est_rows.iter().copied().max().unwrap_or(1024),
+        )
     };
     let est_rows = parsed
         .limit
-        .map_or(
-            join_plan.est_rows.iter().copied().max().unwrap_or(1024),
-            |l| l as u64,
-        )
+        .map_or(est_max_rows, |l| l as u64)
         .max(1);
     let base_slots = slot_lookup_map(&current_globals, &clauses.global_info);
     Ok(build_output_pipeline(

@@ -34,7 +34,7 @@ use crate::{
     types::{Cell, Error, Kind, Reply, Result, Schema, bad, check_cancel},
 };
 
-const CHUNK_ROWS: usize = 1024;
+pub(super) const CHUNK_ROWS: usize = 1024;
 const JOIN_SPILL_THRESHOLD_BYTES: usize = 224 * 1024 * 1024;
 const JOIN_HEADROOM_BYTES: usize = 16 * 1024 * 1024;
 const AGG_SPILL_THRESHOLD_BYTES: usize = 360 * 1024 * 1024;
@@ -46,7 +46,7 @@ const MAX_SPILL_DEPTH: usize = 3;
 const RF_BLOOM_WORDS: usize = 32 * 1024;
 const RF_BLOOM_MAX_ROWS: usize = 524_288;
 
-fn join_spill_threshold() -> usize {
+pub(super) fn join_spill_threshold() -> usize {
     #[cfg(test)]
     if let Some(limit) = spill::TEST_FORCE_JOIN_SPILL_BYTES.get() {
         return limit;
@@ -100,6 +100,7 @@ pub(super) struct ExecutionStats {
     pub(super) zm_pruned_blocks: AtomicU64,
     pub(super) compressed_bytes: AtomicU64,
     pub(super) rf_pruned_rows: AtomicU64,
+    pub(super) runtime_filters: AtomicU64,
     pub(super) spill_partitions: AtomicU64,
     pub(super) spill_bytes: AtomicU64,
     pub(super) workers_used: AtomicU64,
@@ -379,6 +380,7 @@ impl PhysicalPlan {
                 scalar_subqueries: &scalar_values,
                 in_subqueries: &in_sets,
                 context,
+                view: Some(view),
             },
             limit_stop: None,
         };
@@ -448,6 +450,7 @@ impl PhysicalPlan {
                 scalar_subqueries: &scalar_values,
                 in_subqueries: &in_sets,
                 context,
+                view: Some(view),
             },
             limit_stop: None,
         };
@@ -520,6 +523,7 @@ impl PhysicalPlan {
                 scalar_subqueries: &scalar_values,
                 in_subqueries: &in_sets,
                 context,
+                view: Some(view),
             },
             limit_stop: None,
         };
@@ -572,12 +576,94 @@ pub(super) enum PhysicalOp {
     Limit(LimitOp),
     Spool(Arc<SpoolNode>),
     HashJoin(Box<HashJoinOp>),
+    NestedLoopJoin(Box<super::join::NestedLoopJoinOp>),
     HashAggregate(HashAggregateOp),
     Window(Box<WindowOp>),
     Sort(SortOp),
 }
 
 impl PhysicalOp {
+    pub(super) fn explain_lines(&self, depth: usize, out: &mut Vec<String>) {
+        let indent = "  ".repeat(depth);
+        match self {
+            Self::OneRow => out.push(format!("{indent}OneRow")),
+            Self::ColumnScan(op) => {
+                let pred = if op.predicate.is_some() { " [filter]" } else { "" };
+                out.push(format!("{indent}ColumnScan({}){pred}", op.table));
+            }
+            Self::Filter(op) => {
+                out.push(format!("{indent}Filter"));
+                op.input.explain_lines(depth + 1, out);
+            }
+            Self::Project(op) => {
+                out.push(format!("{indent}Project(cols={})", op.exprs.len()));
+                op.input.explain_lines(depth + 1, out);
+            }
+            Self::Limit(op) => {
+                out.push(format!(
+                    "{indent}Limit(limit={:?}, offset={})",
+                    op.limit, op.offset
+                ));
+                op.input.explain_lines(depth + 1, out);
+            }
+            Self::Spool(op) => {
+                out.push(format!("{indent}Spool"));
+                op.plan.root.explain_lines(depth + 1, out);
+            }
+            Self::HashJoin(op) => {
+                let jtype = match op.join_type {
+                    JoinType::Inner => "INNER",
+                    JoinType::Left => "LEFT",
+                    JoinType::Right => "RIGHT",
+                    JoinType::Full => "FULL",
+                    JoinType::Semi => "SEMI",
+                    JoinType::Anti => "ANTI",
+                };
+                let rf = if op.runtime_targets.iter().any(Option::is_some)
+                    || op.probe_runtime_targets.iter().any(Option::is_some)
+                {
+                    " [runtime-filter]"
+                } else {
+                    ""
+                };
+                out.push(format!(
+                    "{indent}HashJoin({jtype}, keys={}){rf}",
+                    op.layout.key_count()
+                ));
+                op.probe.explain_lines(depth + 1, out);
+                op.build.explain_lines(depth + 1, out);
+            }
+            Self::NestedLoopJoin(op) => {
+                let jtype = match op.join_type {
+                    JoinType::Inner => "INNER",
+                    JoinType::Left => "LEFT",
+                    JoinType::Right => "RIGHT",
+                    JoinType::Full => "FULL",
+                    JoinType::Semi => "SEMI",
+                    JoinType::Anti => "ANTI",
+                };
+                out.push(format!("{indent}NestedLoopJoin({jtype})"));
+                op.probe.explain_lines(depth + 1, out);
+                op.build.explain_lines(depth + 1, out);
+            }
+            Self::HashAggregate(op) => {
+                out.push(format!(
+                    "{indent}HashAggregate(groups={}, aggs={})",
+                    op.group_by.len(),
+                    op.aggregates.len()
+                ));
+                op.input.explain_lines(depth + 1, out);
+            }
+            Self::Window(_) => {
+                out.push(format!("{indent}Window"));
+            }
+            Self::Sort(op) => {
+                out.push(format!("{indent}Sort(keys={})", op.keys.len()));
+                op.input.explain_lines(depth + 1, out);
+            }
+        }
+    }
+
     pub(super) fn execute(
         &self,
         exec: &ExecContext<'_, '_, '_>,
@@ -592,6 +678,7 @@ impl PhysicalOp {
             Self::Limit(op) => op.execute(exec, sink),
             Self::Spool(node) => node.execute(exec, sink),
             Self::HashJoin(op) => op.execute(exec, sink),
+            Self::NestedLoopJoin(op) => op.execute(exec, sink),
             Self::HashAggregate(op) => op.execute(exec, sink),
             Self::Window(op) => op.execute(exec, sink),
             Self::Sort(op) => op.execute(exec, sink),
@@ -613,7 +700,7 @@ fn execute_one_row(
     sink(DataChunk::from_batch(batch, ticket)?)
 }
 
-fn is_limit_stopped(exec: &ExecContext<'_, '_, '_>) -> bool {
+pub(super) fn is_limit_stopped(exec: &ExecContext<'_, '_, '_>) -> bool {
     exec.limit_stop
         .is_some_and(|stop| stop.load(AtomicOrdering::Relaxed))
 }
@@ -1465,6 +1552,7 @@ impl SpoolNode {
                 scalar_subqueries: &scalar_values,
                 in_subqueries: &in_sets,
                 context: exec.eval_env.context,
+                view: Some(exec.view),
             },
             limit_stop: None,
         };
@@ -1603,20 +1691,26 @@ pub(super) enum JoinOutputSlot {
 pub(super) enum JoinType {
     Inner,
     Left,
+    Right,
+    Full,
     Semi,
     Anti,
 }
 
 impl JoinType {
-    fn emits_unmatched(self) -> bool {
-        matches!(self, Self::Left | Self::Anti)
+    pub(super) fn emits_unmatched(self) -> bool {
+        matches!(self, Self::Left | Self::Full | Self::Anti)
     }
 
-    fn drops_empty_build(self) -> bool {
-        matches!(self, Self::Inner | Self::Semi)
+    pub(super) fn emits_unmatched_build(self) -> bool {
+        matches!(self, Self::Right | Self::Full)
     }
 
-    fn is_semi_or_anti(self) -> bool {
+    pub(super) fn drops_empty_build(self) -> bool {
+        matches!(self, Self::Inner | Self::Semi | Self::Right)
+    }
+
+    pub(super) fn is_semi_or_anti(self) -> bool {
         matches!(self, Self::Semi | Self::Anti)
     }
 }
@@ -1674,9 +1768,15 @@ impl HashJoinOp {
         targets: &[Option<RuntimeTarget>],
         builders: Vec<RuntimeFilterBuilder>,
         rf_table: &RuntimeFilterTable,
+        stats: &ExecutionStats,
     ) {
+        #[cfg(test)]
+        if crate::exec_guard::runtime_filter_disabled() {
+            return;
+        }
         for (target, builder) in targets.iter().zip(builders) {
             if let Some(target) = target {
+                stats.runtime_filters.fetch_add(1, AtomicOrdering::Relaxed);
                 rf_table.publish(
                     target.scan_id,
                     target.column,
@@ -1725,6 +1825,83 @@ impl HashJoinOp {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn emit_unmatched_build_match(
+        &self,
+        matched: &super::join::MatchRef<'_>,
+        cancel: &AtomicBool,
+        gather: &mut ChunkGather<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        gather.push_row_with(cancel, sink, |batch, payload| {
+            for (col, source) in self.output_sources.iter().enumerate() {
+                match *source {
+                    JoinOutputSlot::Probe(_) => batch.push_projected_fixed(col, BatchValue::Null)?,
+                    JoinOutputSlot::Build(bcol) => {
+                        matched.push_to_batch(bcol, batch, col, payload)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn emit_unmatched_build_chunk_row(
+        &self,
+        build_chunk: &DataChunk,
+        row: usize,
+        cancel: &AtomicBool,
+        gather: &mut ChunkGather<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        gather.push_row_with(cancel, sink, |batch, payload| {
+            for (col, source) in self.output_sources.iter().enumerate() {
+                let value = match *source {
+                    JoinOutputSlot::Probe(_) => BatchValue::Null,
+                    JoinOutputSlot::Build(idx) => {
+                        build_chunk.value(self.build_projected[idx], row)?
+                    }
+                };
+                if let BatchValue::Text(s)
+                | BatchValue::Date(s)
+                | BatchValue::DecimalText(s)
+                | BatchValue::DateTime(s)
+                | BatchValue::Timestamp(s) = value
+                {
+                    *payload = payload.saturating_add(s.len());
+                }
+                batch.push_projected_fixed(col, value)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn emit_unmatched_build_partition(
+        &self,
+        mut build_reader: std::io::BufReader<std::fs::File>,
+        exec: &ExecContext<'_, '_, '_>,
+        unmatched_gather: &mut ChunkGather<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let mut rec = Vec::new();
+        while read_record(&mut build_reader, &mut rec)? {
+            check_cancel(exec.cancel)?;
+            if rec.len() < 8 {
+                return Err(bad("corrupt join spill record"));
+            }
+            let klen = u32::from_le_bytes(rec[..4].try_into().unwrap()) as usize;
+            let key_end = 4 + klen;
+            if rec.len() < key_end + 4 {
+                return Err(bad("corrupt join spill record"));
+            }
+            let plen = u32::from_le_bytes(rec[key_end..key_end + 4].try_into().unwrap()) as usize;
+            let payload_end = key_end + 4 + plen;
+            let payload = &rec[key_end + 4..payload_end];
+            let m = super::join::MatchRef::from_raw_payload(payload);
+            self.emit_unmatched_build_match(&m, exec.cancel, unmatched_gather, sink)?;
         }
         Ok(())
     }
@@ -1852,6 +2029,7 @@ impl HashJoinOp {
         &self,
         table: &CompactHashTable<'_>,
         probe_chunk: &DataChunk,
+        mut build_matched: Option<&mut [bool]>,
         exec: &ExecContext<'_, '_, '_>,
         gather: &mut ChunkGather<'_>,
         scratch: &mut ExprScratch,
@@ -1870,7 +2048,10 @@ impl HashJoinOp {
             return Ok(());
         }
 
-        if (self.join_type == JoinType::Left || self.join_type.is_semi_or_anti())
+        if (matches!(
+            self.join_type,
+            JoinType::Left | JoinType::Right | JoinType::Full
+        ) || self.join_type.is_semi_or_anti())
             && let Some(residual) = self.residual.as_ref()
         {
             let probe_count = probe_chunk.selected().len();
@@ -1882,23 +2063,34 @@ impl HashJoinOp {
                 &self.output_sources
             };
             let mut match_gather = ChunkGather::new(match_schema.clone(), exec.budget);
-            let mut match_probe_rows = Vec::with_capacity(CHUNK_ROWS);
-            let emit_matched_pairs = self.join_type == JoinType::Left;
-            let mut flush_matches = |chunk: DataChunk, rows: &mut Vec<usize>| -> Result<()> {
-                let selected =
-                    residual.select_with_env(&chunk, scratch, &exec.eval_env, exec.cancel)?;
-                for idx in 0..selected.len() {
-                    let sel_row = selected.get(idx)? as usize;
-                    matched_flags[rows[sel_row]] = true;
-                }
-                rows.clear();
-                if !emit_matched_pairs || selected.len() == 0 {
-                    return Ok(());
-                }
-                let mut filtered = chunk;
-                filtered.select(selected)?;
-                sink(filtered)
-            };
+            let mut match_pairs: Vec<(usize, usize)> = Vec::with_capacity(CHUNK_ROWS);
+            let emit_matched_pairs = matches!(
+                self.join_type,
+                JoinType::Left | JoinType::Right | JoinType::Full
+            );
+            let mut flush_matches =
+                |chunk: DataChunk,
+                 pairs: &mut Vec<(usize, usize)>,
+                 build_matched: &mut Option<&mut [bool]>|
+                 -> Result<()> {
+                    let selected =
+                        residual.select_with_env(&chunk, scratch, &exec.eval_env, exec.cancel)?;
+                    for idx in 0..selected.len() {
+                        let sel_row = selected.get(idx)? as usize;
+                        let (p_row, b_row) = pairs[sel_row];
+                        matched_flags[p_row] = true;
+                        if let Some(bm) = build_matched.as_deref_mut() {
+                            bm[b_row] = true;
+                        }
+                    }
+                    pairs.clear();
+                    if !emit_matched_pairs || selected.len() == 0 {
+                        return Ok(());
+                    }
+                    let mut filtered = chunk;
+                    filtered.select(selected)?;
+                    sink(filtered)
+                };
 
             let mut probe = Probe {
                 table,
@@ -1907,25 +2099,29 @@ impl HashJoinOp {
             };
             probe.run(exec.cancel, &mut |matched| {
                 let row = matched.probe_row;
-                match_probe_rows.push(row);
+                match_pairs.push((row, matched.build_row));
                 match_gather.push_row_with(
                     exec.cancel,
-                    &mut |chunk| flush_matches(chunk, &mut match_probe_rows),
+                    &mut |chunk| flush_matches(chunk, &mut match_pairs, &mut build_matched),
                     |batch, payload| {
                         for (col_idx, source) in match_sources.iter().enumerate() {
-                            let value = match *source {
+                            match *source {
                                 JoinOutputSlot::Probe(slot) => {
-                                    probe_chunk.value(SlotId(slot as u16), row)?
+                                    let value = probe_chunk.value(SlotId(slot as u16), row)?;
+                                    if let BatchValue::Text(s)
+                                    | BatchValue::Date(s)
+                                    | BatchValue::DecimalText(s)
+                                    | BatchValue::DateTime(s)
+                                    | BatchValue::Timestamp(s) = value
+                                    {
+                                        *payload = payload.saturating_add(s.len());
+                                    }
+                                    batch.push_projected_fixed(col_idx, value)?;
                                 }
-                                JoinOutputSlot::Build(col) => matched.value(col)?,
-                            };
-                            if let BatchValue::Text(s)
-                            | BatchValue::Date(s)
-                            | BatchValue::DecimalText(s) = value
-                            {
-                                *payload = payload.saturating_add(s.len());
+                                JoinOutputSlot::Build(col) => {
+                                    matched.push_to_batch(col, batch, col_idx, payload)?;
+                                }
                             }
-                            batch.push_projected_fixed(col_idx, value)?;
                         }
                         Ok(())
                     },
@@ -1933,12 +2129,20 @@ impl HashJoinOp {
                 Ok(Flow::Continue)
             })?;
             match_gather.flush(exec.cancel, &mut |chunk| {
-                flush_matches(chunk, &mut match_probe_rows)
+                flush_matches(chunk, &mut match_pairs, &mut build_matched)
             })?;
-            let want_matched = self.join_type == JoinType::Semi;
-            for (row, &matched) in matched_flags.iter().enumerate() {
-                if matched == want_matched {
-                    self.emit_unmatched_row(probe_chunk, row, exec.cancel, unmatched_gather, sink)?;
+            if self.join_type.emits_unmatched() || self.join_type == JoinType::Semi {
+                let want_matched = self.join_type == JoinType::Semi;
+                for (row, &matched) in matched_flags.iter().enumerate() {
+                    if matched == want_matched {
+                        self.emit_unmatched_row(
+                            probe_chunk,
+                            row,
+                            exec.cancel,
+                            unmatched_gather,
+                            sink,
+                        )?;
+                    }
                 }
             }
             return Ok(());
@@ -1949,24 +2153,33 @@ impl HashJoinOp {
             input: probe_chunk,
             state: ProbeState::Ready,
         };
-        if self.join_type == JoinType::Left {
+        if matches!(self.join_type, JoinType::Left | JoinType::Full) {
             probe.run_left(exec.cancel, &mut |row, opt_match| {
+                if let (Some(bm), Some(matched)) = (build_matched.as_deref_mut(), &opt_match) {
+                    bm[matched.build_row] = true;
+                }
                 gather.push_row_with(exec.cancel, sink, |batch, payload| {
                     for (col_idx, source) in self.output_sources.iter().enumerate() {
-                        let value = match (*source, &opt_match) {
+                        match (*source, &opt_match) {
                             (JoinOutputSlot::Probe(slot), _) => {
-                                probe_chunk.value(SlotId(slot as u16), row)?
+                                let value = probe_chunk.value(SlotId(slot as u16), row)?;
+                                if let BatchValue::Text(s)
+                                | BatchValue::Date(s)
+                                | BatchValue::DecimalText(s)
+                                | BatchValue::DateTime(s)
+                                | BatchValue::Timestamp(s) = value
+                                {
+                                    *payload = payload.saturating_add(s.len());
+                                }
+                                batch.push_projected_fixed(col_idx, value)?;
                             }
-                            (JoinOutputSlot::Build(col), Some(matched)) => matched.value(col)?,
-                            (JoinOutputSlot::Build(_), None) => BatchValue::Null,
-                        };
-                        if let BatchValue::Text(s)
-                        | BatchValue::Date(s)
-                        | BatchValue::DecimalText(s) = value
-                        {
-                            *payload = payload.saturating_add(s.len());
+                            (JoinOutputSlot::Build(col), Some(matched)) => {
+                                matched.push_to_batch(col, batch, col_idx, payload)?;
+                            }
+                            (JoinOutputSlot::Build(_), None) => {
+                                batch.push_projected_fixed(col_idx, BatchValue::Null)?;
+                            }
                         }
-                        batch.push_projected_fixed(col_idx, value)?;
                     }
                     Ok(())
                 })?;
@@ -1974,6 +2187,9 @@ impl HashJoinOp {
             })?;
         } else {
             probe.run(exec.cancel, &mut |matched| {
+                if let Some(bm) = build_matched.as_deref_mut() {
+                    bm[matched.build_row] = true;
+                }
                 let row = matched.probe_row;
                 gather.push_row_with(
                     exec.cancel,
@@ -1982,19 +2198,23 @@ impl HashJoinOp {
                     },
                     |batch, payload| {
                         for (col_idx, source) in self.output_sources.iter().enumerate() {
-                            let value = match *source {
+                            match *source {
                                 JoinOutputSlot::Probe(slot) => {
-                                    probe_chunk.value(SlotId(slot as u16), row)?
+                                    let value = probe_chunk.value(SlotId(slot as u16), row)?;
+                                    if let BatchValue::Text(s)
+                                    | BatchValue::Date(s)
+                                    | BatchValue::DecimalText(s)
+                                    | BatchValue::DateTime(s)
+                                    | BatchValue::Timestamp(s) = value
+                                    {
+                                        *payload = payload.saturating_add(s.len());
+                                    }
+                                    batch.push_projected_fixed(col_idx, value)?;
                                 }
-                                JoinOutputSlot::Build(col) => matched.value(col)?,
-                            };
-                            if let BatchValue::Text(s)
-                            | BatchValue::Date(s)
-                            | BatchValue::DecimalText(s) = value
-                            {
-                                *payload = payload.saturating_add(s.len());
+                                JoinOutputSlot::Build(col) => {
+                                    matched.push_to_batch(col, batch, col_idx, payload)?;
+                                }
                             }
-                            batch.push_projected_fixed(col_idx, value)?;
                         }
                         Ok(())
                     },
@@ -2055,6 +2275,17 @@ impl HashJoinOp {
             && let Some(mut table) = table
         {
             table.finish()?;
+            let mut build_matched = if self.join_type.emits_unmatched_build() {
+                vec![false; table.rows()]
+            } else {
+                Vec::new()
+            };
+            let bm_opt = if self.join_type.emits_unmatched_build() {
+                Some(build_matched.as_mut_slice())
+            } else {
+                None
+            };
+            let mut bm_opt = bm_opt;
             for probe_chunk in buffered_probe {
                 if is_limit_stopped(exec) {
                     break;
@@ -2062,6 +2293,7 @@ impl HashJoinOp {
                 self.probe_chunk_into(
                     &table,
                     &probe_chunk,
+                    bm_opt.as_deref_mut(),
                     exec,
                     &mut gather,
                     &mut scratch,
@@ -2069,7 +2301,6 @@ impl HashJoinOp {
                     sink,
                 )?;
             }
-            drop(table);
             gather.flush(exec.cancel, &mut |chunk| {
                 if self.join_type == JoinType::Inner {
                     filter_join_chunk(self.residual.as_ref(), chunk, &mut scratch, exec, sink)
@@ -2077,6 +2308,12 @@ impl HashJoinOp {
                     sink(chunk)
                 }
             })?;
+            if self.join_type.emits_unmatched_build() {
+                table.for_each_unmatched_build(&build_matched, exec.cancel, |m| {
+                    self.emit_unmatched_build_match(&m, exec.cancel, &mut unmatched_gather, sink)
+                })?;
+            }
+            drop(table);
             return unmatched_gather.flush(exec.cancel, sink);
         }
 
@@ -2156,6 +2393,14 @@ impl HashJoinOp {
             } else if probe_parts.partition_rows(p) > 0 && self.join_type.emits_unmatched() {
                 let probe_reader = probe_parts.open_partition(p)?.unwrap();
                 self.emit_unmatched_partition(probe_reader, exec, &mut unmatched_gather, sink)?;
+            } else if build_parts.partition_rows(p) > 0 && self.join_type.emits_unmatched_build() {
+                let build_reader = build_parts.open_partition(p)?.unwrap();
+                self.emit_unmatched_build_partition(
+                    build_reader,
+                    exec,
+                    &mut unmatched_gather,
+                    sink,
+                )?;
             }
             build_parts.remove_partition(p);
             probe_parts.remove_partition(p);
@@ -2185,6 +2430,8 @@ impl HashJoinOp {
         threshold: usize,
         seed: u64,
         exec: &ExecContext<'_, '_, '_>,
+        unmatched_gather: &mut ChunkGather<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
         let count = chunk.selected().len();
         if let Some(spiller) = build_spiller {
@@ -2199,11 +2446,28 @@ impl HashJoinOp {
                 if helper.encode_chunk_row(chunk, row, key_buf, payload_buf)? {
                     let p = partition_hash(key_buf, seed);
                     if probe_spiller.is_some_and(|pp| pp.partition_rows(p) == 0) {
+                        if self.join_type.emits_unmatched_build() {
+                            self.emit_unmatched_build_chunk_row(
+                                chunk,
+                                row,
+                                exec.cancel,
+                                unmatched_gather,
+                                sink,
+                            )?;
+                        }
                         continue;
                     }
                     encode_join_partition_record(key_buf, payload_buf, rec_buf)?;
                     spiller.write_record(p, rec_buf)?;
                     *build_rows += 1;
+                } else if self.join_type.emits_unmatched_build() {
+                    self.emit_unmatched_build_chunk_row(
+                        chunk,
+                        row,
+                        exec.cancel,
+                        unmatched_gather,
+                        sink,
+                    )?;
                 }
             }
             return Ok(());
@@ -2213,6 +2477,20 @@ impl HashJoinOp {
         let needs_spill = join_needs_spill(tbl, threshold, exec.budget);
         if !needs_spill {
             let before_rows = tbl.rows();
+            if self.join_type.emits_unmatched_build() {
+                for row in 0..count {
+                    check_cancel(exec.cancel)?;
+                    if !tbl.encode_chunk_row(chunk, row, key_buf, payload_buf)? {
+                        self.emit_unmatched_build_chunk_row(
+                            chunk,
+                            row,
+                            exec.cancel,
+                            unmatched_gather,
+                            sink,
+                        )?;
+                    }
+                }
+            }
             if dedup_build {
                 tbl.build_dedup(chunk, exec.cancel)?;
             } else {
@@ -2247,11 +2525,28 @@ impl HashJoinOp {
             if helper.encode_chunk_row(chunk, row, key_buf, payload_buf)? {
                 let p = partition_hash(key_buf, seed);
                 if probe_spiller.is_some_and(|pp| pp.partition_rows(p) == 0) {
+                    if self.join_type.emits_unmatched_build() {
+                        self.emit_unmatched_build_chunk_row(
+                            chunk,
+                            row,
+                            exec.cancel,
+                            unmatched_gather,
+                            sink,
+                        )?;
+                    }
                     continue;
                 }
                 encode_join_partition_record(key_buf, payload_buf, rec_buf)?;
                 parts.write_record(p, rec_buf)?;
                 *build_rows += 1;
+            } else if self.join_type.emits_unmatched_build() {
+                self.emit_unmatched_build_chunk_row(
+                    chunk,
+                    row,
+                    exec.cancel,
+                    unmatched_gather,
+                    sink,
+                )?;
             }
         }
         table.take();
@@ -2363,6 +2658,7 @@ impl HashJoinOp {
                 &self.probe_runtime_targets,
                 probe_rf_builders,
                 exec.runtime_filters,
+                exec.stats,
             );
             if buffered_rows == 0 || (probe_spiller.is_some() && spilled_probe_rows == 0) {
                 return pre_unmatched.flush(exec.cancel, sink);
@@ -2371,6 +2667,7 @@ impl HashJoinOp {
 
             let build_exec = exec.without_limit_stop();
             let mut build_rows = 0usize;
+            let mut dummy_unmatched = ChunkGather::new(self.output_schema.clone(), exec.budget);
             self.build.execute(&build_exec, &mut |chunk| {
                 self.ingest_build_chunk(
                     &chunk,
@@ -2385,8 +2682,11 @@ impl HashJoinOp {
                     threshold,
                     seed,
                     exec,
+                    &mut dummy_unmatched,
+                    sink,
                 )
             })?;
+            dummy_unmatched.flush(exec.cancel, sink)?;
 
             return self.finish_join_with_probe(
                 table,
@@ -2399,6 +2699,11 @@ impl HashJoinOp {
                 sink,
             );
         }
+
+        let mut scratch = ExprScratch::new(exec.budget)
+            .with_division_by_zero(exec.eval_env.division_by_zero_is_error);
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+        let mut unmatched_gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
 
         let build_exec = exec.without_limit_stop();
         let mut build_rows = 0usize;
@@ -2425,20 +2730,22 @@ impl HashJoinOp {
                 threshold,
                 seed,
                 exec,
+                &mut unmatched_gather,
+                sink,
             )
         })?;
 
         if collect_rf {
-            Self::publish_targets(&self.runtime_targets, rf_builders, exec.runtime_filters);
+            Self::publish_targets(
+                &self.runtime_targets,
+                rf_builders,
+                exec.runtime_filters,
+                exec.stats,
+            );
         }
         if build_rows == 0 && self.join_type.drops_empty_build() {
-            return Ok(());
+            return unmatched_gather.flush(exec.cancel, sink);
         }
-
-        let mut scratch = ExprScratch::new(exec.budget)
-            .with_division_by_zero(exec.eval_env.division_by_zero_is_error);
-        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
-        let mut unmatched_gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
 
         if build_rows == 0 && self.join_type.emits_unmatched() {
             self.probe.execute(exec, &mut |probe_chunk| {
@@ -2459,10 +2766,21 @@ impl HashJoinOp {
 
         if let Some(mut table) = table {
             table.finish()?;
+            let mut build_matched = if self.join_type.emits_unmatched_build() {
+                vec![false; table.rows()]
+            } else {
+                Vec::new()
+            };
+            let mut bm_opt = if self.join_type.emits_unmatched_build() {
+                Some(build_matched.as_mut_slice())
+            } else {
+                None
+            };
             self.probe.execute(exec, &mut |probe_chunk| {
                 self.probe_chunk_into(
                     &table,
                     &probe_chunk,
+                    bm_opt.as_deref_mut(),
                     exec,
                     &mut gather,
                     &mut scratch,
@@ -2470,7 +2788,6 @@ impl HashJoinOp {
                     sink,
                 )
             })?;
-            drop(table);
             gather.flush(exec.cancel, &mut |chunk| {
                 if self.join_type == JoinType::Inner {
                     filter_join_chunk(self.residual.as_ref(), chunk, &mut scratch, exec, sink)
@@ -2478,6 +2795,12 @@ impl HashJoinOp {
                     sink(chunk)
                 }
             })?;
+            if self.join_type.emits_unmatched_build() {
+                table.for_each_unmatched_build(&build_matched, exec.cancel, |m| {
+                    self.emit_unmatched_build_match(&m, exec.cancel, &mut unmatched_gather, sink)
+                })?;
+            }
+            drop(table);
             return unmatched_gather.flush(exec.cancel, sink);
         }
 
@@ -2523,7 +2846,24 @@ impl HashJoinOp {
         );
 
         if !saw_probe_rows {
-            return Ok(());
+            if self.join_type.emits_unmatched_build() {
+                for p in 0..PARTITIONS {
+                    check_cancel(exec.cancel)?;
+                    if build_parts.partition_rows(p) > 0 {
+                        let build_reader = build_parts.open_partition(p)?.unwrap();
+                        self.emit_unmatched_build_partition(
+                            build_reader,
+                            exec,
+                            &mut unmatched_gather,
+                            sink,
+                        )?;
+                    }
+                    build_parts.remove_partition(p);
+                    probe_parts.remove_partition(p);
+                }
+                return unmatched_gather.flush(exec.cancel, sink);
+            }
+            return unmatched_gather.flush(exec.cancel, sink);
         }
         for p in 0..PARTITIONS {
             check_cancel(exec.cancel)?;
@@ -2539,6 +2879,14 @@ impl HashJoinOp {
                     exec,
                     &mut gather,
                     &mut scratch,
+                    &mut unmatched_gather,
+                    sink,
+                )?;
+            } else if build_parts.partition_rows(p) > 0 && self.join_type.emits_unmatched_build() {
+                let build_reader = build_parts.open_partition(p)?.unwrap();
+                self.emit_unmatched_build_partition(
+                    build_reader,
+                    exec,
                     &mut unmatched_gather,
                     sink,
                 )?;
@@ -2719,6 +3067,9 @@ impl HashJoinOp {
                         unmatched_gather,
                         sink,
                     )?;
+                } else if sub_b.partition_rows(p) > 0 && self.join_type.emits_unmatched_build() {
+                    let br = sub_b.open_partition(p)?.unwrap();
+                    self.emit_unmatched_build_partition(br, exec, unmatched_gather, sink)?;
                 }
                 sub_b.remove_partition(p);
                 sub_p.remove_partition(p);
@@ -2731,6 +3082,16 @@ impl HashJoinOp {
             return Ok(());
         }
         table.finish()?;
+        let mut build_matched = if self.join_type.emits_unmatched_build() {
+            vec![false; table.rows()]
+        } else {
+            Vec::new()
+        };
+        let mut bm_opt = if self.join_type.emits_unmatched_build() {
+            Some(build_matched.as_mut_slice())
+        } else {
+            None
+        };
         let cols = probe_schema.fields.len();
         let mut batch_holder = Some((
             DataBatch::new_empty(probe_schema, None)?,
@@ -2761,6 +3122,7 @@ impl HashJoinOp {
                 self.probe_chunk_into(
                     &table,
                     &probe_chunk,
+                    bm_opt.as_deref_mut(),
                     exec,
                     gather,
                     scratch,
@@ -2776,6 +3138,7 @@ impl HashJoinOp {
             self.probe_chunk_into(
                 &table,
                 &probe_chunk,
+                bm_opt.as_deref_mut(),
                 exec,
                 gather,
                 scratch,
@@ -2783,11 +3146,16 @@ impl HashJoinOp {
                 sink,
             )?;
         }
+        if self.join_type.emits_unmatched_build() {
+            table.for_each_unmatched_build(&build_matched, exec.cancel, |m| {
+                self.emit_unmatched_build_match(&m, exec.cancel, unmatched_gather, sink)
+            })?;
+        }
         Ok(())
     }
 }
 
-fn filter_join_chunk(
+pub(super) fn filter_join_chunk(
     residual: Option<&BoundPredicate>,
     chunk: DataChunk,
     scratch: &mut ExprScratch,
@@ -4298,7 +4666,7 @@ impl<'a> ChunkGather<'a> {
         Ok(())
     }
 
-    fn push_row_with(
+    pub(super) fn push_row_with(
         &mut self,
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,

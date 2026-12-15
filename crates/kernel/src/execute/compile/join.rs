@@ -3,19 +3,20 @@ use std::collections::{BTreeSet, HashMap};
 use sqlparser::ast::{BinaryOperator, Expr, Value};
 
 use super::{
+    TableMask,
     expr::{
         CompileEnv, collect_slots, collect_slots_with, combine_conjuncts, combine_disjuncts,
         compile_bound_predicate, compile_bound_predicate_with_custom, leaf_selectivity,
         outer_slot_index, remap_expr_to_local, slot_index, slot_lookup_map, split_conjuncts,
         split_disjuncts, supported_column_kind,
     },
-    select::{BoundClauses, ParsedSelect, ParsedSource, trace_output_runtime_target},
+    select::{BoundClauses, JoinTree, ParsedSelect, ParsedSource, trace_output_runtime_target},
     subquery::CorrelatedJoinSpec,
 };
 use crate::{
     batch::SlotId,
     execute::{
-        join::KeyLayout,
+        join::{KeyLayout, NestedLoopJoinOp},
         physical::{
             FilterOp, HashJoinOp, JoinOutputSlot, JoinType, PhysicalOp, ScanLookup, ScanOp,
         },
@@ -136,7 +137,7 @@ pub(super) fn expand_where_conjunct(
 pub(super) struct PredicatePlan {
     pub(super) leaf_predicates: Vec<Vec<Expr>>,
     pub(super) join_edges: Vec<JoinEdge>,
-    pub(super) residuals: Vec<(u16, Expr, BTreeSet<usize>)>,
+    pub(super) residuals: Vec<(TableMask, Expr, BTreeSet<usize>)>,
 }
 
 pub(super) fn predicate_slot_mask(
@@ -144,8 +145,8 @@ pub(super) fn predicate_slot_mask(
     table_count: usize,
     global_info: &[(usize, usize, Kind)],
     corr_joins: &[CorrelatedJoinSpec],
-) -> Option<(u16, bool)> {
-    let mut mask = 0u16;
+) -> Option<(TableMask, bool)> {
+    let mut mask = TableMask::default();
     let mut has_synthetic = false;
     for &slot in slots {
         let &(t, syn_col, ref kind) = global_info.get(slot)?;
@@ -154,9 +155,9 @@ pub(super) fn predicate_slot_mask(
         }
         if t >= table_count {
             has_synthetic = true;
-            mask |= corr_joins.get(syn_col)?.req_outer_mask;
+            mask.union_with(&corr_joins.get(syn_col)?.req_outer_mask);
         } else {
-            mask |= 1u16 << t;
+            mask.insert(t);
         }
     }
     Some((mask, has_synthetic))
@@ -175,7 +176,7 @@ pub(super) fn classify_inner_predicates(
 
     let mut leaf_predicates: Vec<Vec<Expr>> = vec![Vec::new(); table_count];
     let mut join_edges: Vec<JoinEdge> = Vec::new();
-    let mut residuals: Vec<(u16, Expr, BTreeSet<usize>)> = Vec::new();
+    let mut residuals: Vec<(TableMask, Expr, BTreeSet<usize>)> = Vec::new();
 
     for expr in expanded {
         if matches!(
@@ -188,12 +189,15 @@ pub(super) fn classify_inner_predicates(
         if !collect_slots(&expr, &mut slots) {
             return None;
         }
-        let (mask, has_synthetic) =
+        let (mut mask, has_synthetic) =
             predicate_slot_mask(&slots, table_count, global_info, corr_joins)?;
-        if has_synthetic || mask.count_ones() == 0 {
-            residuals.push((mask.max(1), expr, slots));
-        } else if mask.count_ones() == 1 {
-            leaf_predicates[mask.trailing_zeros() as usize].push(expr);
+        if has_synthetic || mask.is_empty() {
+            if mask.is_empty() && table_count > 0 {
+                mask.insert(0);
+            }
+            residuals.push((mask, expr, slots));
+        } else if let Some(single) = mask.single_index() {
+            leaf_predicates[single].push(expr);
         } else {
             if let Expr::BinaryOp {
                 left,
@@ -244,6 +248,10 @@ pub(super) struct LeafNode {
     pub(super) filtered_rows: f64,
 }
 
+pub(super) fn leaf_and_selectivity(current: f64, pred: &Expr) -> f64 {
+    planner::and_selectivity(current, leaf_selectivity(pred))
+}
+
 pub(super) fn plan_join_order(
     parsed: &ParsedSelect<'_>,
     preds: &PredicatePlan,
@@ -265,58 +273,122 @@ pub(super) fn plan_join_order(
             selectivities,
         });
     }
-    if parsed.has_left_join {
+    if parsed.has_outer_join {
         return Some(JoinOrderPlan {
             order: (0..table_count).collect(),
             est_rows,
             selectivities,
         });
     }
-    let mut adj = vec![0u16; table_count];
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); table_count];
     for edge in &preds.join_edges {
-        adj[edge.left_table] |= 1 << edge.right_table;
-        adj[edge.right_table] |= 1 << edge.left_table;
+        adj[edge.left_table].push(edge.right_table);
+        adj[edge.right_table].push(edge.left_table);
     }
-    let mut visited = 1u16;
-    let mut stack = vec![0usize];
-    while let Some(node) = stack.pop() {
-        let neighbors = adj[node] & !visited;
-        for next in 0..table_count {
-            if neighbors & (1 << next) != 0 {
-                visited |= 1 << next;
-                stack.push(next);
+    let mut visited = vec![false; table_count];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    for start in 0..table_count {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut comp = vec![start];
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            for &next in &adj[node] {
+                if !visited[next] {
+                    visited[next] = true;
+                    comp.push(next);
+                    stack.push(next);
+                }
             }
         }
+        comp.sort_unstable();
+        components.push(comp);
     }
-    if visited.count_ones() as usize != table_count {
-        return None;
+    if components.len() == 1 {
+        let estimates: Vec<planner::Estimate> = est_rows
+            .iter()
+            .zip(&selectivities)
+            .map(|(&rows, &selectivity)| planner::Estimate { rows, selectivity })
+            .collect();
+        let graph: Vec<planner::Edge> = preds
+            .join_edges
+            .iter()
+            .map(|edge| {
+                let lu = parsed.inputs[edge.left_table].schema.primary == [edge.left_col];
+                let ru = parsed.inputs[edge.right_table].schema.primary == [edge.right_col];
+                let domain = match (lu, ru) {
+                    (true, true) => est_rows[edge.left_table].max(est_rows[edge.right_table]),
+                    (true, false) => est_rows[edge.left_table],
+                    (false, true) => est_rows[edge.right_table],
+                    (false, false) => 1,
+                };
+                planner::Edge {
+                    left: edge.left_table,
+                    right: edge.right_table,
+                    selectivity: 1.0 / domain.max(1) as f64,
+                }
+            })
+            .collect();
+        return Some(JoinOrderPlan {
+            order: planner::order(&estimates, &graph),
+            est_rows,
+            selectivities,
+        });
     }
-    let estimates: Vec<planner::Estimate> = est_rows
-        .iter()
-        .zip(&selectivities)
-        .map(|(&rows, &selectivity)| planner::Estimate { rows, selectivity })
-        .collect();
-    let graph: Vec<planner::Edge> = preds
-        .join_edges
-        .iter()
-        .map(|edge| {
-            let lu = parsed.inputs[edge.left_table].schema.primary == [edge.left_col];
-            let ru = parsed.inputs[edge.right_table].schema.primary == [edge.right_col];
-            let domain = match (lu, ru) {
-                (true, true) => est_rows[edge.left_table].max(est_rows[edge.right_table]),
-                (true, false) => est_rows[edge.left_table],
-                (false, true) => est_rows[edge.right_table],
-                (false, false) => 1,
-            };
-            planner::Edge {
-                left: edge.left_table,
-                right: edge.right_table,
-                selectivity: 1.0 / domain.max(1) as f64,
-            }
-        })
+
+    // Multiple disconnected components (e.g., CROSS JOIN or Theta join):
+    // order each component and sort components by estimated cardinality.
+    let mut comp_plans: Vec<(f64, Vec<usize>)> = Vec::with_capacity(components.len());
+    for comp in components {
+        let mut local_idx = HashMap::with_capacity(comp.len());
+        for (i, &t) in comp.iter().enumerate() {
+            local_idx.insert(t, i);
+        }
+        let estimates: Vec<planner::Estimate> = comp
+            .iter()
+            .map(|&t| planner::Estimate {
+                rows: est_rows[t],
+                selectivity: selectivities[t],
+            })
+            .collect();
+        let graph: Vec<planner::Edge> = preds
+            .join_edges
+            .iter()
+            .filter_map(|edge| {
+                let l = *local_idx.get(&edge.left_table)?;
+                let r = *local_idx.get(&edge.right_table)?;
+                let lu = parsed.inputs[edge.left_table].schema.primary == [edge.left_col];
+                let ru = parsed.inputs[edge.right_table].schema.primary == [edge.right_col];
+                let domain = match (lu, ru) {
+                    (true, true) => est_rows[edge.left_table].max(est_rows[edge.right_table]),
+                    (true, false) => est_rows[edge.left_table],
+                    (false, true) => est_rows[edge.right_table],
+                    (false, false) => 1,
+                };
+                Some(planner::Edge {
+                    left: l,
+                    right: r,
+                    selectivity: 1.0 / domain.max(1) as f64,
+                })
+            })
+            .collect();
+        let local_order = planner::order(&estimates, &graph);
+        let global_order: Vec<usize> = local_order.into_iter().map(|i| comp[i]).collect();
+        let comp_rows: f64 = comp
+            .iter()
+            .map(|&t| (est_rows[t].max(1) as f64) * selectivities[t])
+            .product();
+        comp_plans.push((comp_rows, global_order));
+    }
+    comp_plans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let order = comp_plans
+        .into_iter()
+        .flat_map(|(_, ord)| ord)
         .collect();
     Some(JoinOrderPlan {
-        order: planner::order(&estimates, &graph),
+        order,
         est_rows,
         selectivities,
     })
@@ -500,8 +572,8 @@ pub(super) fn build_leaf_node(
 pub(super) fn apply_ready_residuals(
     current_op: &mut PhysicalOp,
     current_globals: &[usize],
-    current_mask: u16,
-    residuals: &[(u16, Expr, BTreeSet<usize>)],
+    current_mask: &TableMask,
+    residuals: &[(TableMask, Expr, BTreeSet<usize>)],
     residual_placed: &mut [bool],
     global_info: &[(usize, usize, Kind)],
     cenv: &CompileEnv<'_>,
@@ -509,7 +581,7 @@ pub(super) fn apply_ready_residuals(
     let mut ready = Vec::new();
     for (idx, (mask, expr, slots)) in residuals.iter().enumerate() {
         if !residual_placed[idx]
-            && (*mask & !current_mask) == 0
+            && mask.is_subset_of(current_mask)
             && slots.iter().all(|g| current_globals.contains(g))
         {
             ready.push(expr.clone());
@@ -535,9 +607,9 @@ pub(super) fn apply_ready_residuals(
 pub(super) fn attach_correlated_joins(
     mut current_op: PhysicalOp,
     mut current_globals: Vec<usize>,
-    current_mask: u16,
+    current_mask: &TableMask,
     corr_joins: Vec<CorrelatedJoinSpec>,
-    residuals: &[(u16, Expr, BTreeSet<usize>)],
+    residuals: &[(TableMask, Expr, BTreeSet<usize>)],
     residual_placed: &mut [bool],
     top_slots: &BTreeSet<usize>,
     global_info: &[(usize, usize, Kind)],
@@ -560,12 +632,12 @@ pub(super) fn attach_correlated_joins(
                 inner_info: Vec::new(),
                 corr_edges: Vec::new(),
                 corr_residuals: Vec::new(),
-                req_outer_mask: 0,
+                req_outer_mask: TableMask::default(),
                 req_outer_globals: BTreeSet::new(),
                 syn_global: usize::MAX,
             },
         );
-        if (corr.req_outer_mask & !current_mask) != 0 {
+        if !corr.req_outer_mask.is_subset_of(current_mask) {
             return Ok(None);
         }
 
@@ -727,7 +799,7 @@ pub(super) fn assemble_join_pipeline(
     order: &[usize],
     leaf_nodes: &mut [Option<LeafNode>],
     join_edges: &[JoinEdge],
-    residuals: &[(u16, Expr, BTreeSet<usize>)],
+    residuals: &[(TableMask, Expr, BTreeSet<usize>)],
     step_residuals_by_table: Option<&[Vec<Expr>]>,
     top_slots: &BTreeSet<usize>,
     global_info: &[(usize, usize, Kind)],
@@ -744,14 +816,14 @@ pub(super) fn assemble_join_pipeline(
         globals: mut current_globals,
         filtered_rows: mut current_rows,
     } = leaf_nodes[first].take().unwrap();
-    let mut current_mask = 1u16 << first;
+    let mut current_mask = TableMask::single(first);
     let mut residual_placed = vec![false; residuals.len()];
 
     if step_residuals_by_table.is_none()
         && apply_ready_residuals(
             &mut current_op,
             &current_globals,
-            current_mask,
+            &current_mask,
             residuals,
             &mut residual_placed,
             global_info,
@@ -768,18 +840,16 @@ pub(super) fn assemble_join_pipeline(
             globals: next_globals,
             filtered_rows: next_rows,
         } = leaf_nodes[next_table].take().unwrap();
-        let next_mask = 1u16 << next_table;
+        let next_mask = TableMask::single(next_table);
         let join_type = inputs[next_table].join_type;
         let step_edges: Vec<&JoinEdge> = join_edges
             .iter()
             .filter(|edge| {
-                let em = (1u16 << edge.left_table) | (1u16 << edge.right_table);
-                (em & current_mask) != 0 && (em & next_mask) != 0
+                let mut em = TableMask::single(edge.left_table);
+                em.insert(edge.right_table);
+                em.intersects(&current_mask) && em.intersects(&next_mask)
             })
             .collect();
-        if step_edges.is_empty() {
-            return Ok(None);
-        }
 
         // Preserve left-hand probe rows for LEFT JOIN; never swap probe and build sides.
         let build_next = if join_type == JoinType::Left {
@@ -793,40 +863,8 @@ pub(super) fn assemble_join_pipeline(
             (current_op, current_globals, next_op, next_globals)
         };
 
-        let mut key_parts = Vec::with_capacity(step_edges.len());
-        let mut runtime_targets = Vec::with_capacity(step_edges.len());
-        for edge in &step_edges {
-            let (next_g, cur_g) = if edge.left_table == next_table {
-                (edge.left_global, edge.right_global)
-            } else {
-                (edge.right_global, edge.left_global)
-            };
-            let (build_g, probe_g) = if build_next {
-                (next_g, cur_g)
-            } else {
-                (cur_g, next_g)
-            };
-            let Some(b_pos) = build_globals.iter().position(|&g| g == build_g) else {
-                return Ok(None);
-            };
-            let Some(p_pos) = probe_globals.iter().position(|&g| g == probe_g) else {
-                return Ok(None);
-            };
-            if join_type == JoinType::Inner {
-                runtime_targets.push(trace_output_runtime_target(&probe_op, p_pos, view));
-            } else {
-                runtime_targets.push(None);
-            }
-            key_parts.push((
-                SlotId(b_pos as u16),
-                global_info[build_g].2.clone(),
-                SlotId(p_pos as u16),
-                global_info[probe_g].2.clone(),
-            ));
-        }
-        let layout = KeyLayout::bind(&key_parts)?;
-
-        let combined_mask = current_mask | next_mask;
+        let mut combined_mask = current_mask.clone();
+        combined_mask.union_with(&next_mask);
         let mut step_residuals = Vec::new();
         let mut step_residual_slots = BTreeSet::new();
         if let Some(per_table) = step_residuals_by_table {
@@ -841,7 +879,7 @@ pub(super) fn assemble_join_pipeline(
         } else {
             for (idx, (mask, expr, slots)) in residuals.iter().enumerate() {
                 if !residual_placed[idx]
-                    && (*mask & !combined_mask) == 0
+                    && mask.is_subset_of(&combined_mask)
                     && slots
                         .iter()
                         .all(|g| probe_globals.contains(g) || build_globals.contains(g))
@@ -859,10 +897,11 @@ pub(super) fn assemble_join_pipeline(
             keep.extend(corr.req_outer_globals.iter().copied());
         }
         for &later_table in &order[step + 1..] {
-            let later_mask = 1u16 << later_table;
+            let later_mask = TableMask::single(later_table);
             for edge in join_edges {
-                let em = (1u16 << edge.left_table) | (1u16 << edge.right_table);
-                if (em & later_mask) != 0 {
+                let mut em = TableMask::single(edge.left_table);
+                em.insert(edge.right_table);
+                if em.intersects(&later_mask) {
                     keep.insert(edge.left_global);
                     keep.insert(edge.right_global);
                 }
@@ -924,21 +963,77 @@ pub(super) fn assemble_join_pipeline(
                 .collect(),
         );
         let output_schema = crate::execute::schema(output_kinds);
-        current_op = PhysicalOp::HashJoin(Box::new(HashJoinOp {
-            join_type,
-            build: Box::new(build_op),
-            probe: Box::new(probe_op),
-            layout,
-            build_projected,
-            probe_schema,
-            output_sources,
-            output_schema,
-            residual,
-            residual_sources: Vec::new(),
-            residual_schema: None,
-            runtime_targets,
-            probe_runtime_targets: Vec::new(),
-        }));
+
+        if step_edges.is_empty() {
+            let build_schema = crate::execute::schema(
+                build_globals
+                    .iter()
+                    .map(|&g| global_info[g].2.clone())
+                    .collect(),
+            );
+            current_op = PhysicalOp::NestedLoopJoin(Box::new(NestedLoopJoinOp {
+                join_type,
+                build: Box::new(build_op),
+                probe: Box::new(probe_op),
+                build_projected,
+                build_schema,
+                probe_schema,
+                output_sources,
+                output_schema,
+                condition: residual,
+                condition_sources: Vec::new(),
+                condition_schema: None,
+            }));
+        } else {
+            let mut key_parts = Vec::with_capacity(step_edges.len());
+            let mut runtime_targets = Vec::with_capacity(step_edges.len());
+            for edge in &step_edges {
+                let (next_g, cur_g) = if edge.left_table == next_table {
+                    (edge.left_global, edge.right_global)
+                } else {
+                    (edge.right_global, edge.left_global)
+                };
+                let (build_g, probe_g) = if build_next {
+                    (next_g, cur_g)
+                } else {
+                    (cur_g, next_g)
+                };
+                let Some(b_pos) = build_globals.iter().position(|&g| g == build_g) else {
+                    return Ok(None);
+                };
+                let Some(p_pos) = probe_globals.iter().position(|&g| g == probe_g) else {
+                    return Ok(None);
+                };
+                if join_type == JoinType::Inner {
+                    runtime_targets.push(trace_output_runtime_target(&probe_op, p_pos, view));
+                } else {
+                    runtime_targets.push(None);
+                }
+                key_parts.push((
+                    SlotId(b_pos as u16),
+                    global_info[build_g].2.clone(),
+                    SlotId(p_pos as u16),
+                    global_info[probe_g].2.clone(),
+                ));
+            }
+            let layout = KeyLayout::bind(&key_parts)?;
+
+            current_op = PhysicalOp::HashJoin(Box::new(HashJoinOp {
+                join_type,
+                build: Box::new(build_op),
+                probe: Box::new(probe_op),
+                layout,
+                build_projected,
+                probe_schema,
+                output_sources,
+                output_schema,
+                residual,
+                residual_sources: Vec::new(),
+                residual_schema: None,
+                runtime_targets,
+                probe_runtime_targets: Vec::new(),
+            }));
+        }
         current_globals = new_globals;
         current_mask = combined_mask;
         let mut join_sel = None::<f64>;
@@ -966,7 +1061,7 @@ pub(super) fn assemble_join_pipeline(
         let Some((next_op, next_globals)) = attach_correlated_joins(
             current_op,
             current_globals,
-            current_mask,
+            &current_mask,
             corr_joins,
             residuals,
             &mut residual_placed,
@@ -984,6 +1079,340 @@ pub(super) fn assemble_join_pipeline(
 
     let mut unplaced = Vec::new();
     for (idx, (_, expr, _)) in residuals.iter().enumerate() {
+        if !residual_placed[idx] {
+            unplaced.push(expr.clone());
+        }
+    }
+    if let Some(combined) = combine_conjuncts(unplaced) {
+        let slot_map = slot_lookup_map(&current_globals, global_info);
+        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+        else {
+            return Ok(None);
+        };
+        current_op = PhysicalOp::Filter(FilterOp {
+            input: Box::new(current_op),
+            predicate: pred,
+        });
+    }
+
+    Ok(Some((current_op, current_globals)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn assemble_outer_join_tree(
+    tree: &JoinTree,
+    leaf_nodes: &mut [Option<LeafNode>],
+    on_exprs_by_node: &[Vec<Expr>],
+    where_residuals: &[(TableMask, Expr, BTreeSet<usize>)],
+    top_slots: &BTreeSet<usize>,
+    global_info: &[(usize, usize, Kind)],
+    corr_joins: Vec<CorrelatedJoinSpec>,
+    view: &View<'_>,
+    cenv: &CompileEnv<'_>,
+) -> Result<Option<(PhysicalOp, Vec<usize>)>> {
+    fn collect_tree_needed(
+        node: &JoinTree,
+        on_exprs_by_node: &[Vec<Expr>],
+        out: &mut BTreeSet<usize>,
+    ) {
+        match node {
+            JoinTree::Leaf(_) => {}
+            JoinTree::Join {
+                node_id,
+                left,
+                right,
+                ..
+            } => {
+                for expr in &on_exprs_by_node[*node_id] {
+                    collect_slots(expr, out);
+                }
+                collect_tree_needed(left, on_exprs_by_node, out);
+                collect_tree_needed(right, on_exprs_by_node, out);
+            }
+        }
+    }
+
+    fn build_node(
+        node: &JoinTree,
+        leaf_nodes: &mut [Option<LeafNode>],
+        on_exprs_by_node: &[Vec<Expr>],
+        above_needed: &BTreeSet<usize>,
+        global_info: &[(usize, usize, Kind)],
+        view: &View<'_>,
+        cenv: &CompileEnv<'_>,
+    ) -> Result<Option<(PhysicalOp, Vec<usize>, TableMask, f64)>> {
+        match node {
+            JoinTree::Leaf(t) => {
+                let LeafNode {
+                    op,
+                    globals,
+                    filtered_rows,
+                } = leaf_nodes[*t].take().unwrap();
+                Ok(Some((op, globals, TableMask::single(*t), filtered_rows)))
+            }
+            JoinTree::Join {
+                node_id,
+                left,
+                right,
+                join_type,
+                ..
+            } => {
+                let mut child_needed = above_needed.clone();
+                for expr in &on_exprs_by_node[*node_id] {
+                    collect_slots(expr, &mut child_needed);
+                }
+                let Some((left_op, left_globals, left_mask, left_rows)) = build_node(
+                    left,
+                    leaf_nodes,
+                    on_exprs_by_node,
+                    &child_needed,
+                    global_info,
+                    view,
+                    cenv,
+                )?
+                else {
+                    return Ok(None);
+                };
+                let Some((right_op, right_globals, right_mask, right_rows)) = build_node(
+                    right,
+                    leaf_nodes,
+                    on_exprs_by_node,
+                    &child_needed,
+                    global_info,
+                    view,
+                    cenv,
+                )?
+                else {
+                    return Ok(None);
+                };
+
+                let mut step_edges: Vec<(usize, usize)> = Vec::new();
+                let mut step_residuals: Vec<Expr> = Vec::new();
+                for expr in &on_exprs_by_node[*node_id] {
+                    if let Expr::BinaryOp {
+                        left: lexpr,
+                        op: BinaryOperator::Eq,
+                        right: rexpr,
+                    } = crate::bind::unparenthesized(expr)
+                        && let (Some(lg), Some(rg)) = (slot_index(lexpr), slot_index(rexpr))
+                    {
+                        let l_in_left = left_globals.contains(&lg);
+                        let l_in_right = right_globals.contains(&lg);
+                        let r_in_left = left_globals.contains(&rg);
+                        let r_in_right = right_globals.contains(&rg);
+                        if (l_in_left && r_in_right) || (l_in_right && r_in_left) {
+                            let (lg_side, rg_side) = if l_in_left { (lg, rg) } else { (rg, lg) };
+                            if KeyLayout::bind(&[(
+                                SlotId(0),
+                                global_info[lg_side].2.clone(),
+                                SlotId(0),
+                                global_info[rg_side].2.clone(),
+                            )])
+                            .is_ok()
+                            {
+                                step_edges.push((lg_side, rg_side));
+                                continue;
+                            }
+                        }
+                    }
+                    step_residuals.push(expr.clone());
+                }
+
+                // For Left join, probe = left, build = right.
+                // For Right join, probe = left, build = right with JoinType::Right
+                // (or swap if Inner/Full and left is smaller).
+                let build_right = match join_type {
+                    JoinType::Left | JoinType::Right => true,
+                    JoinType::Inner | JoinType::Full => right_rows <= left_rows,
+                    JoinType::Semi | JoinType::Anti => true,
+                };
+                let (build_op, build_globals, probe_op, probe_globals) = if build_right {
+                    (right_op, right_globals, left_op, left_globals)
+                } else {
+                    (left_op, left_globals, right_op, right_globals)
+                };
+
+                let mut build_projected = Vec::new();
+                let mut new_globals = Vec::new();
+                let mut output_sources = Vec::new();
+                let mut output_kinds = Vec::new();
+                for (i, &g) in probe_globals.iter().enumerate() {
+                    if above_needed.contains(&g) || step_residuals.iter().any(|e| {
+                        let mut s = BTreeSet::new();
+                        collect_slots(e, &mut s);
+                        s.contains(&g)
+                    }) {
+                        new_globals.push(g);
+                        output_sources.push(JoinOutputSlot::Probe(i));
+                        output_kinds.push(global_info[g].2.clone());
+                    }
+                }
+                for (i, &g) in build_globals.iter().enumerate() {
+                    if !new_globals.contains(&g)
+                        && (above_needed.contains(&g)
+                            || step_residuals.iter().any(|e| {
+                                let mut s = BTreeSet::new();
+                                collect_slots(e, &mut s);
+                                s.contains(&g)
+                            }))
+                    {
+                        let payload_idx = build_projected.len();
+                        build_projected.push(SlotId(i as u16));
+                        new_globals.push(g);
+                        output_sources.push(JoinOutputSlot::Build(payload_idx));
+                        output_kinds.push(global_info[g].2.clone());
+                    }
+                }
+                if new_globals.is_empty() {
+                    new_globals.push(probe_globals[0]);
+                    output_sources.push(JoinOutputSlot::Probe(0));
+                    output_kinds.push(global_info[probe_globals[0]].2.clone());
+                }
+
+                let residual = if let Some(combined) = combine_conjuncts(step_residuals) {
+                    let slot_map = slot_lookup_map(&new_globals, global_info);
+                    let Some(pred) =
+                        compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+                    else {
+                        return Ok(None);
+                    };
+                    Some(pred)
+                } else {
+                    None
+                };
+
+                let probe_schema = crate::execute::schema(
+                    probe_globals
+                        .iter()
+                        .map(|&g| global_info[g].2.clone())
+                        .collect(),
+                );
+                let output_schema = crate::execute::schema(output_kinds);
+
+                let op = if step_edges.is_empty() {
+                    let build_schema = crate::execute::schema(
+                        build_globals
+                            .iter()
+                            .map(|&g| global_info[g].2.clone())
+                            .collect(),
+                    );
+                    PhysicalOp::NestedLoopJoin(Box::new(NestedLoopJoinOp {
+                        join_type: *join_type,
+                        build: Box::new(build_op),
+                        probe: Box::new(probe_op),
+                        build_projected,
+                        build_schema,
+                        probe_schema,
+                        output_sources,
+                        output_schema,
+                        condition: residual,
+                        condition_sources: Vec::new(),
+                        condition_schema: None,
+                    }))
+                } else {
+                    let mut key_parts = Vec::with_capacity(step_edges.len());
+                    let mut runtime_targets = Vec::with_capacity(step_edges.len());
+                    for (lg, rg) in step_edges {
+                        let (build_g, probe_g) = if build_right { (rg, lg) } else { (lg, rg) };
+                        let b_pos = build_globals.iter().position(|&g| g == build_g).unwrap();
+                        let p_pos = probe_globals.iter().position(|&g| g == probe_g).unwrap();
+                        if *join_type == JoinType::Inner {
+                            runtime_targets
+                                .push(trace_output_runtime_target(&probe_op, p_pos, view));
+                        } else {
+                            runtime_targets.push(None);
+                        }
+                        key_parts.push((
+                            SlotId(b_pos as u16),
+                            global_info[build_g].2.clone(),
+                            SlotId(p_pos as u16),
+                            global_info[probe_g].2.clone(),
+                        ));
+                    }
+                    let layout = KeyLayout::bind(&key_parts)?;
+                    PhysicalOp::HashJoin(Box::new(HashJoinOp {
+                        join_type: *join_type,
+                        build: Box::new(build_op),
+                        probe: Box::new(probe_op),
+                        layout,
+                        build_projected,
+                        probe_schema,
+                        output_sources,
+                        output_schema,
+                        residual,
+                        residual_sources: Vec::new(),
+                        residual_schema: None,
+                        runtime_targets,
+                        probe_runtime_targets: Vec::new(),
+                    }))
+                };
+                let mut combined_mask = left_mask;
+                combined_mask.union_with(&right_mask);
+                let est = left_rows.max(right_rows).max(1.0);
+                Ok(Some((op, new_globals, combined_mask, est)))
+            }
+        }
+    }
+
+    let mut needed = top_slots.clone();
+    for (_, _, slots) in where_residuals {
+        needed.extend(slots.iter().copied());
+    }
+    for corr in &corr_joins {
+        needed.extend(corr.req_outer_globals.iter().copied());
+    }
+    collect_tree_needed(tree, on_exprs_by_node, &mut needed);
+
+    let Some((mut current_op, mut current_globals, current_mask, _)) = build_node(
+        tree,
+        leaf_nodes,
+        on_exprs_by_node,
+        &needed,
+        global_info,
+        view,
+        cenv,
+    )?
+    else {
+        return Ok(None);
+    };
+
+    let mut residual_placed = vec![false; where_residuals.len()];
+    if apply_ready_residuals(
+        &mut current_op,
+        &current_globals,
+        &current_mask,
+        where_residuals,
+        &mut residual_placed,
+        global_info,
+        cenv,
+    )?
+    .is_none()
+    {
+        return Ok(None);
+    }
+
+    if !corr_joins.is_empty() {
+        let Some((next_op, next_globals)) = attach_correlated_joins(
+            current_op,
+            current_globals,
+            &current_mask,
+            corr_joins,
+            where_residuals,
+            &mut residual_placed,
+            top_slots,
+            global_info,
+            view,
+            cenv,
+        )?
+        else {
+            return Ok(None);
+        };
+        current_op = next_op;
+        current_globals = next_globals;
+    }
+
+    let mut unplaced = Vec::new();
+    for (idx, (_, expr, _)) in where_residuals.iter().enumerate() {
         if !residual_placed[idx] {
             unplaced.push(expr.clone());
         }

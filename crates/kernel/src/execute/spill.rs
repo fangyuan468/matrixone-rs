@@ -20,7 +20,7 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static TEST_FORCE_JOIN_SPILL_BYTES: std::cell::Cell<Option<usize>> =
+    pub(crate) static TEST_FORCE_JOIN_SPILL_BYTES: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
     pub(super) static TEST_FORCE_AGG_SPILL_BYTES: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };

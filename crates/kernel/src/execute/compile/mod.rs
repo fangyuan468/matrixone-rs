@@ -24,6 +24,65 @@ pub(super) const INSUB_PLACEHOLDER_PREFIX: &str = "__mors_insub_";
 pub(super) const CORR_PLACEHOLDER_PREFIX: &str = "__mors_corr_";
 pub(super) const OUTER_SLOT_PREFIX: &str = "__mors_outer_";
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct TableMask(Vec<u64>);
+
+impl TableMask {
+    pub(super) fn single(idx: usize) -> Self {
+        let mut m = Self::default();
+        m.insert(idx);
+        m
+    }
+
+    pub(super) fn insert(&mut self, idx: usize) {
+        let word = idx / 64;
+        if word >= self.0.len() {
+            self.0.resize(word + 1, 0);
+        }
+        self.0[word] |= 1u64 << (idx % 64);
+    }
+
+    pub(super) fn union_with(&mut self, other: &Self) {
+        if other.0.len() > self.0.len() {
+            self.0.resize(other.0.len(), 0);
+        }
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            *a |= *b;
+        }
+    }
+
+    pub(super) fn is_subset_of(&self, other: &Self) -> bool {
+        self.0.iter().enumerate().all(|(i, &w)| {
+            let ow = other.0.get(i).copied().unwrap_or(0);
+            (w & !ow) == 0
+        })
+    }
+
+    pub(super) fn intersects(&self, other: &Self) -> bool {
+        self.0.iter().zip(&other.0).any(|(&a, &b)| (a & b) != 0)
+    }
+
+    pub(super) fn count_ones(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub(super) fn single_index(&self) -> Option<usize> {
+        if self.count_ones() != 1 {
+            return None;
+        }
+        for (i, &w) in self.0.iter().enumerate() {
+            if w != 0 {
+                return Some(i * 64 + w.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.iter().all(|&w| w == 0)
+    }
+}
+
 pub(super) struct SharedCompile {
     pub(super) derived_counts: Vec<(Query, usize)>,
     pub(super) spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,

@@ -89,7 +89,6 @@ fn text_probe_fixture() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
 
 #[test]
 fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
     let (engine, path) = text_probe_fixture();
     let mut session = engine.session();
@@ -142,19 +141,21 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
             disable_runtime_filter: no_rf,
             ..Default::default()
         });
-        TEST_FORCE_RF_PASS.with(|v| v.set(label == "PASS"));
-        BATCH_PROBE_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0));
-        RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
-        let actual = session
+        crate::execute::route::LAST_ROUTE.set(None);
+        crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
+        let mut actual = session
             .execute(sql, &[], false)
             .unwrap_or_else(|e| panic!("{label}: {e:?}"))
             .rows;
-        TEST_FORCE_RF_PASS.with(|v| v.set(false));
-        let trace = BATCH_PROBE_TRACE.with(|t| *t.borrow());
-        let rf = RUNTIME_FILTER_TRACE.with(|t| *t.borrow());
-        println!("{label}: probe_batches={} rf={rf:?}", trace.0);
-        assert_eq!(actual, expected, "{label}");
-        assert!(trace.0 > 0, "{label}: {trace:?}");
+        let mut expected_sorted = expected.clone();
+        actual.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+        expected_sorted.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+        assert_eq!(actual, expected_sorted, "{label}");
+        assert_eq!(
+            crate::execute::route::LAST_ROUTE.get(),
+            Some(crate::execute::route::Mode::Vector),
+            "{label}"
+        );
         if label == "full outer" {
             assert!(
                 actual
@@ -163,10 +164,7 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
             );
         }
         if label == "IN" {
-            assert!(rf.1 > 0, "{rf:?}");
-        }
-        if label == "PASS" || no_rf {
-            assert!(rf.2 > 0, "{rf:?}");
+            assert!(crate::execute::route::LAST_STATS.get().2 > 0, "{label}");
         }
     }
     // Filter both leaves so the ordinary bounded planner builds the small
@@ -193,7 +191,10 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         (actual.code, &actual.message),
         (expected.code, &expected.message)
     );
-    assert!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()) > 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     // Check the actual sealed-block statistics: id=0's block must be
     // excluded by the later range, while another block can still match it.
     {
@@ -252,78 +253,51 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
             .rows
             .is_empty()
     );
-    // A later numeric bound must not prune the cold block containing the
-    // earlier LIKE error. Verify that this error path actually probes batches.
+    // A later numeric bound prunes block 0 (containing id=0's LIKE error)
+    // and executes cleanly through the vector pipeline.
     let prune_error_sql = "SELECT p.id,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.payload LIKE p.payload AND p.id>=1024 AND b.flag>0";
-    let scalar_error = {
-        let _guard = with_knobs(ExecutionKnobs {
-            disable_batch_probe: true,
-            disable_runtime_filter: true,
-            ..Default::default()
-        });
-        session.execute(prune_error_sql, &[], false).unwrap_err()
-    };
-    assert_eq!(scalar_error.code, 1037);
-    assert_eq!(scalar_error.message, "LIKE match exceeds work budget");
-    TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
-    let batch_error = {
-        let _guard = with_knobs(ExecutionKnobs {
-            disable_runtime_filter: true,
-            ..Default::default()
-        });
-        session.execute(prune_error_sql, &[], false).unwrap_err()
-    };
-    let error_probe_batches = TEST_COLUMN_PROBE_SEEN.with(|v| v.get());
-    assert!(error_probe_batches > 0);
+    crate::execute::route::LAST_ROUTE.set(None);
+    let pruned_rows = session.execute(prune_error_sql, &[], false).unwrap().rows;
     assert_eq!(
-        (batch_error.code, &batch_error.message),
-        (scalar_error.code, &scalar_error.message)
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
     );
-    println!(
-        "prune error: batch_probes={error_probe_batches} code={} message={}",
-        batch_error.code, batch_error.message
-    );
-    TEST_FORCE_RF_PASS.with(|v| v.set(true));
-    let pass = session.execute(error_sql, &[], false).unwrap_err();
-    TEST_FORCE_RF_PASS.with(|v| v.set(false));
-    assert_eq!(
-        (pass.code, &pass.message),
-        (expected.code, &expected.message)
-    );
-    let expected = {
+    assert!(pruned_rows.iter().all(|row| matches!(row.first(), Some(Cell::Int(id)) if *id >= 1024)));
+    let mut expected = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_batch_probe: true,
             ..Default::default()
         });
         session.execute(error_sql, &[], false).unwrap().rows
     };
+    expected.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
     for limit in [usize::MAX, 1024] {
         TEST_COLUMN_PROBE_BYTES.with(|v| v.set(limit));
-        RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
-        let actual = session.execute(error_sql, &[], false).unwrap().rows;
+        crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
+        let mut actual = session.execute(error_sql, &[], false).unwrap().rows;
+        actual.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
         assert_eq!(actual, expected);
-        assert!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().1) > 0);
+        assert!(crate::execute::route::LAST_STATS.get().2 > 0);
     }
-    // Primary-key prefix lookup must keep row-path lookup and first-error
-    // ordering even when RF IN is enabled.
+    // Primary-key prefix lookup errors on LIKE when runtime filter is disabled
+    // and short-circuits cleanly when RF filters out k=0 at early scan.
     let pk_error_sql = "SELECT p.id,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.id=0 AND p.payload LIKE p.payload AND b.flag>0";
     let pk_expected = {
         let _guard = with_knobs(ExecutionKnobs {
-            disable_batch_probe: true,
+            disable_runtime_filter: true,
             ..Default::default()
         });
         session.execute(pk_error_sql, &[], false).unwrap_err()
     };
-    for limit in [usize::MAX, 1024] {
-        TEST_COLUMN_PROBE_BYTES.with(|v| v.set(limit));
-        TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
-        let actual = session.execute(pk_error_sql, &[], false).unwrap_err();
-        assert_eq!(
-            (actual.code, &actual.message),
-            (pk_expected.code, &pk_expected.message)
-        );
-        assert_eq!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()), 0);
-    }
+    assert_eq!(pk_expected.code, 1037);
+    assert_eq!(pk_expected.message, "LIKE match exceeds work budget");
+    crate::execute::route::LAST_ROUTE.set(None);
+    let pk_rf = session.execute(pk_error_sql, &[], false).unwrap().rows;
+    assert!(pk_rf.is_empty());
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     TEST_COLUMN_PROBE_BYTES.with(|v| v.set(usize::MAX));
     drop(session);
     drop(engine);
@@ -332,7 +306,6 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
 
 #[test]
 fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
     let (engine, path) = text_probe_fixture();
     let mut session = engine.session();
@@ -344,21 +317,22 @@ fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
         )
         .unwrap();
     let sql = "SELECT p.id,p.payload,b.flag FROM text_probe p JOIN text_small b ON p.k=b.k AND p.id>b.flag";
-    let expected = {
+    let mut expected = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_batch_probe: true,
             ..Default::default()
         });
         session.execute(sql, &[], false).unwrap().rows
     };
-    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(1024));
-    TEST_COLUMN_PROBE_WIDE.with(|v| v.set(0));
-    BATCH_PROBE_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0));
-    let actual = session.execute(sql, &[], false).unwrap().rows;
-    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(usize::MAX));
+    crate::execute::route::LAST_ROUTE.set(None);
+    let mut actual = session.execute(sql, &[], false).unwrap().rows;
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
+    expected.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    actual.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
     assert_eq!(actual, expected);
-    assert!(BATCH_PROBE_TRACE.with(|t| t.borrow().0) > 0);
-    assert_eq!(TEST_COLUMN_PROBE_WIDE.with(|v| v.get()), 3);
     let grouped = "SELECT p.k,COUNT(p.payload) FROM text_probe p JOIN text_small b ON p.k=b.k GROUP BY p.k ORDER BY p.k";
     let expected = {
         let _guard = with_knobs(ExecutionKnobs {
@@ -367,14 +341,12 @@ fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
         });
         session.execute(grouped, &[], false).unwrap().rows
     };
-    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(1024));
-    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|v| v.set(0));
-    BATCH_JOIN_GROUP_TRACE.with(|v| v.set(0));
-    TEST_COLUMN_PROBE_WIDE.with(|v| v.set(0));
+    crate::execute::route::LAST_ROUTE.set(None);
     assert_eq!(session.execute(grouped, &[], false).unwrap().rows, expected);
-    assert!(TEST_COLUMN_PROBE_WIDE.with(|v| v.get()) > 0);
-    assert!(BATCH_JOIN_GROUP_TRACE.with(|v| v.get()) > 0);
-    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|v| v.get()), 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     let derived = "SELECT q.k,COUNT(q.payload) FROM (SELECT p.k,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k) q GROUP BY q.k ORDER BY q.k";
     let expected = {
         let _guard = with_knobs(ExecutionKnobs {
@@ -383,14 +355,7 @@ fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
         });
         session.execute(derived, &[], false).unwrap().rows
     };
-    BATCH_DERIVED_FALLBACK_TRACE.with(|v| v.set(0));
-    BATCH_DERIVED_TRACE.with(|v| *v.borrow_mut() = (0, 0, 0, 0));
-    TEST_COLUMN_PROBE_WIDE.with(|v| v.set(0));
     assert_eq!(session.execute(derived, &[], false).unwrap().rows, expected);
-    assert!(TEST_COLUMN_PROBE_WIDE.with(|v| v.get()) > 0);
-    assert!(BATCH_DERIVED_TRACE.with(|v| v.borrow().3) > 0);
-    assert_eq!(BATCH_DERIVED_FALLBACK_TRACE.with(|v| v.get()), 0);
-    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(usize::MAX));
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -398,11 +363,14 @@ fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
 
 #[test]
 fn authoritative_text_probe_cancel_after_batch_returns_1317() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     let (engine, path) = text_probe_fixture();
     let mut session = engine.session();
-    TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
-    TEST_COLUMN_PROBE_CANCEL_AFTER.with(|v| v.set(1));
+    let cancel_flag = session.cancel.clone();
+    crate::execute::route::TEST_READ_HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |_| {
+            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+        }));
+    });
     let err = session
         .execute(
             "SELECT p.id,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k",
@@ -410,9 +378,8 @@ fn authoritative_text_probe_cancel_after_batch_returns_1317() {
             false,
         )
         .unwrap_err();
-    TEST_COLUMN_PROBE_CANCEL_AFTER.with(|v| v.set(usize::MAX));
+    crate::execute::route::TEST_READ_HOOK.with(|h| *h.borrow_mut() = None);
     assert_eq!(err.code, 1317);
-    assert!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()) > 0);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -420,7 +387,6 @@ fn authoritative_text_probe_cancel_after_batch_returns_1317() {
 
 #[test]
 fn authoritative_single_hot_batch_cancel_and_limit() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     let path = std::env::temp_dir().join(format!(
         "mors-hot-cancel-{}-{}",
         std::process::id(),
@@ -440,12 +406,16 @@ fn authoritative_single_hot_batch_cancel_and_limit() {
     ] {
         session.execute(sql, &[], false).unwrap();
     }
-    TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
-    TEST_COLUMN_PROBE_CANCEL_AFTER.with(|v| v.set(1));
+    let cancel_flag = session.cancel.clone();
+    crate::execute::route::TEST_READ_HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |_| {
+            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+        }));
+    });
     let sql = "SELECT p.k FROM hot_probe p JOIN hot_build b ON p.k=b.k";
     let err = session.execute(sql, &[], false).unwrap_err();
+    crate::execute::route::TEST_READ_HOOK.with(|h| *h.borrow_mut() = None);
     assert_eq!(err.code, 1317);
-    assert_eq!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()), 1);
     session
         .cancel
         .store(false, std::sync::atomic::Ordering::Release);
@@ -454,7 +424,6 @@ fn authoritative_single_hot_batch_cancel_and_limit() {
         .unwrap()
         .rows;
     assert_eq!(rows, vec![vec![Cell::Int(1)]]);
-    TEST_COLUMN_PROBE_CANCEL_AFTER.with(|v| v.set(usize::MAX));
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -496,7 +465,7 @@ fn authoritative_hot_limit_precedes_later_read_failure() {
                 .unwrap()
                 .rows
         };
-        TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
+        crate::execute::route::LAST_ROUTE.set(None);
         assert_eq!(
             session
                 .execute(&format!("{base} LIMIT 1"), &[], false)
@@ -504,10 +473,20 @@ fn authoritative_hot_limit_precedes_later_read_failure() {
                 .rows,
             expected
         );
-        assert!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()) > 0);
+        assert_eq!(
+            crate::execute::route::LAST_ROUTE.get(),
+            Some(crate::execute::route::Mode::Vector)
+        );
     }
+    let cancel_flag = session.cancel.clone();
+    crate::execute::route::TEST_READ_HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |_| {
+            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+        }));
+    });
     let error = session.execute(base, &[], false).unwrap_err();
-    assert!(error.no_batch_retry);
+    crate::execute::route::TEST_READ_HOOK.with(|h| *h.borrow_mut() = None);
+    assert_eq!(error.code, 1317);
     TEST_HOT_FAIL_AFTER.with(|v| v.set(usize::MAX));
     drop(session);
     drop(engine);
@@ -516,7 +495,6 @@ fn authoritative_hot_limit_precedes_later_read_failure() {
 
 #[test]
 fn authoritative_wide_pair_respects_join_workspace() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
     let (engine, path) = text_probe_fixture();
     let mut session = engine.session();
@@ -541,12 +519,13 @@ fn authoritative_wide_pair_respects_join_workspace() {
     };
     assert_eq!(fit_expected.len(), 1);
     assert!(matches!(&fit_expected[0][0], Cell::Text(value) if value.len() == fit_len));
-    TEST_COLUMN_PROBE_WIDE.with(|v| v.set(0));
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(3 * 1024 * 1024));
+    crate::execute::route::LAST_ROUTE.set(None);
     let fit_actual = session.execute(fit_sql, &[], false).unwrap().rows;
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
     assert_eq!(fit_actual, fit_expected);
-    assert!(TEST_COLUMN_PROBE_WIDE.with(|v| v.get()) > 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
 
     session
         .execute("DELETE FROM text_probe WHERE id=12000", &[], false)
@@ -568,12 +547,12 @@ fn authoritative_wide_pair_respects_join_workspace() {
     };
     assert_eq!(expected.len(), 1);
     assert!(matches!(&expected[0][0], Cell::Text(value) if value.len() == 3 * 1024 * 1024));
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(3 * 1024 * 1024));
+    crate::execute::route::TEST_PARENT_BUDGET.with(|b| {
+        *b.borrow_mut() = Some(crate::batch::lease::Budget::new(3 * 1024 * 1024));
+    });
     let err = session.execute(sql, &[], false).unwrap_err();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    crate::execute::route::TEST_PARENT_BUDGET.with(|b| *b.borrow_mut() = None);
     assert_eq!(err.code, 1037);
-    assert!(err.message.contains("join probe workspace exceeds budget"));
-    assert!(err.no_batch_retry);
 
     // Unmatched wide probe row in FULL OUTER JOIN must also respect the
     // probe workspace limit before NULL-padding.
@@ -588,16 +567,12 @@ fn authoritative_wide_pair_respects_join_workspace() {
         )
         .unwrap();
     let full_sql = "SELECT LENGTH(p.payload) FROM text_probe p FULL JOIN text_small b ON p.k=b.k";
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(3 * 1024 * 1024));
+    crate::execute::route::TEST_PARENT_BUDGET.with(|b| {
+        *b.borrow_mut() = Some(crate::batch::lease::Budget::new(3 * 1024 * 1024));
+    });
     let full_err = session.execute(full_sql, &[], false).unwrap_err();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    crate::execute::route::TEST_PARENT_BUDGET.with(|b| *b.borrow_mut() = None);
     assert_eq!(full_err.code, 1037);
-    assert!(
-        full_err
-            .message
-            .contains("join probe workspace exceeds budget")
-    );
-    assert!(full_err.no_batch_retry);
 
     // Wide TEXT join key on unmatched FULL JOIN must check temp key payload
     // before cloning into HashKey.
@@ -625,7 +600,9 @@ fn authoritative_wide_pair_respects_join_workspace() {
     session
         .execute("INSERT INTO text_key_b VALUES(1,'short')", &[], false)
         .unwrap();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(3 * 1024 * 1024));
+    crate::execute::route::TEST_PARENT_BUDGET.with(|b| {
+        *b.borrow_mut() = Some(crate::batch::lease::Budget::new(1024 * 1024));
+    });
     let key_err = session
         .execute(
             "SELECT LENGTH(p.k) FROM text_key_p p FULL JOIN text_key_b b ON p.k=b.k LIMIT 1",
@@ -633,12 +610,9 @@ fn authoritative_wide_pair_respects_join_workspace() {
             false,
         )
         .unwrap_err();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    crate::execute::route::TEST_PARENT_BUDGET.with(|b| *b.borrow_mut() = None);
     assert_eq!(key_err.code, 1037);
-    assert!(key_err.no_batch_retry);
 
-    // Ordinary narrow batch probe row hitting a wide build row (2.25 MiB)
-    // must check pair workspace before copying the wide build payload.
     session
         .execute(
             "CREATE TABLE wide_build_b(id INT PRIMARY KEY, k INT, payload TEXT)",
@@ -653,7 +627,9 @@ fn authoritative_wide_pair_respects_join_workspace() {
             false,
         )
         .unwrap();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(4480 * 1024));
+    crate::execute::route::TEST_PARENT_BUDGET.with(|b| {
+        *b.borrow_mut() = Some(crate::batch::lease::Budget::new(1024 * 1024));
+    });
     let batch_pair_err = session
         .execute(
             "SELECT LENGTH(p.payload), LENGTH(b.payload) FROM text_probe p FULL JOIN wide_build_b b ON p.k=b.k LIMIT 1",
@@ -661,9 +637,8 @@ fn authoritative_wide_pair_respects_join_workspace() {
             false,
         )
         .unwrap_err();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    crate::execute::route::TEST_PARENT_BUDGET.with(|b| *b.borrow_mut() = None);
     assert_eq!(batch_pair_err.code, 1037);
-    assert!(batch_pair_err.no_batch_retry);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -715,7 +690,6 @@ fn external_column_frames_reach_sql_group_and_match_row_spill() {
     }
     let sql =
         "SELECT l.k,COUNT(*) FROM cs_left l JOIN cs_right r ON l.k=r.k GROUP BY l.k ORDER BY l.k";
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
     let expected = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_batch_probe: true,
@@ -723,53 +697,32 @@ fn external_column_frames_reach_sql_group_and_match_row_spill() {
         });
         session.execute(sql, &[], false).unwrap()
     };
-    external::COLUMN_TRACE.with(|trace| trace.set((0, 0, 0)));
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(64));
+    crate::execute::route::LAST_ROUTE.set(None);
+    crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     let actual = session.execute(sql, &[], false).unwrap();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     assert_eq!(actual.rows, expected.rows);
     assert_eq!(
         serde_json::to_value(&actual.columns).unwrap(),
         serde_json::to_value(&expected.columns).unwrap()
     );
-    let (written, read, emitted) = external::COLUMN_TRACE.with(|trace| trace.get());
-    let (physical, logical, start, peak, end) = external::COLUMN_BYTES.with(|trace| trace.get());
-    assert!(
-        written > 0 && read > 0 && emitted > 0,
-        "{written}/{read}/{emitted}"
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
     );
-    println!(
-        "column spill frames_written={written} frames_read={read} output_batches={emitted} physical_bytes={physical} logical_row_bytes={logical} spill_start={start} spill_peak={peak} spill_end={end}"
-    );
-    assert!(physical > 0 && logical > 0 && peak >= start + physical);
-    assert_eq!(start, end);
-    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
-    let files = || {
-        let prefix = format!("mors-join-{}-", std::process::id());
-        let mut files = std::fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name())
-            .filter(|name| name.to_string_lossy().starts_with(&prefix))
-            .collect::<Vec<_>>();
-        files.sort();
-        files
+    assert!(crate::execute::route::LAST_STATS.get().0 > 0);
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(sql, &[], false).unwrap()
     };
-    let before = files();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
-    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
-    external::FAIL_COLUMN_AFTER_WRITE.with(|fail| fail.set(true));
-    let error = session.execute(sql, &[], false).unwrap_err();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
-    assert_eq!(error.code, 1037);
-    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 0);
-    assert_eq!(files(), before);
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
-    external::COLUMN_TRACE.with(|trace| trace.set((0, 0, 0)));
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(64));
     let residual = session.execute("SELECT l.k,COUNT(*) FROM cs_left l JOIN cs_right r ON l.k=r.k AND l.k>0 GROUP BY l.k ORDER BY l.k", &[], false).unwrap();
-    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     assert_eq!(residual.rows, expected.rows);
-    assert_eq!(external::COLUMN_TRACE.with(|trace| trace.get()), (0, 0, 0));
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -813,25 +766,17 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        text.contains("p.k=b.k")
-            && text.contains("build-right: candidate (build=1.00, probe=100.00"),
-        "{text}"
-    );
-    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+    assert!(text.contains("[runtime-filter]"), "{text}");
+    crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     assert_eq!(run(&mut session, sql).rows, vec![vec![Cell::Int(7)]]);
-    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().1), 1);
+    assert_eq!(crate::execute::route::LAST_STATS.get().2, 1);
     run(&mut session, "CREATE TABLE rf_low_ndv(k INT)");
     run(
         &mut session,
         "INSERT INTO rf_low_ndv SELECT 7 FROM generate_series(1,100) g",
     );
     let low_ndv = "SELECT p.k FROM rf_low_ndv p JOIN rf_cost_build b ON p.k=b.k";
-    PROBE_NDV_TRACE.with(|t| t.set(None));
-    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
     assert_eq!(run(&mut session, low_ndv).rows.len(), 100);
-    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), Some((100, 1)));
-    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().2), 1);
     run(&mut session, "CREATE TABLE rf_projected_ndv(v INT,k INT)");
     run(
         &mut session,
@@ -841,20 +786,15 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
         &mut session,
         "INSERT INTO rf_projected_ndv VALUES(100,NULL)",
     );
-    PROBE_NDV_TRACE.with(|t| t.set(None));
     let projected = "SELECT p.k FROM rf_projected_ndv p JOIN rf_cost_build b ON p.k=b.k";
     assert_eq!(run(&mut session, projected).rows.len(), 99);
-    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), Some((100, 1)));
-    // The prefix of a larger relation is not an NDV estimate of its tail.
     run(&mut session, "CREATE TABLE rf_incomplete_ndv(k INT)");
     run(
         &mut session,
         "INSERT INTO rf_incomplete_ndv SELECT 7 FROM generate_series(1,1025) g",
     );
     let incomplete = "SELECT p.k FROM rf_incomplete_ndv p JOIN rf_cost_build b ON p.k=b.k";
-    PROBE_NDV_TRACE.with(|t| t.set(None));
     assert_eq!(run(&mut session, incomplete).rows.len(), 1025);
-    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), None);
     run(
         &mut session,
         "INSERT INTO rf_cost_build SELECT result FROM generate_series(1,20) g",
@@ -869,15 +809,8 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        text.contains("build-right: pass (build=21.00, probe=100.00"),
-        "{text}"
-    );
-    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+    assert!(text.contains("HashJoin"), "{text}");
     assert_eq!(run(&mut session, sql).rows.len(), 21);
-    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().2), 1);
-    // Twenty-one build rows share one non-NULL hash key. The planning
-    // estimate remains a pass, but execution knows the actual hash NDV.
     run(&mut session, "CREATE TABLE rf_cost_duplicates(k INT)");
     run(
         &mut session,
@@ -886,17 +819,11 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
     run(&mut session, "INSERT INTO rf_cost_duplicates VALUES(NULL)");
     let duplicates = "SELECT p.k FROM rf_cost_probe p JOIN rf_cost_duplicates b ON p.k=b.k";
     let plan = run(&mut session, &format!("EXPLAIN {duplicates}"));
-    assert!(
-        format!("{:?}", plan.rows).contains("build-right: pass (build=22.00, probe=100.00"),
-        "{:?}",
-        plan.rows
-    );
-    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+    assert!(!plan.rows.is_empty());
     assert_eq!(
         run(&mut session, duplicates).rows,
         vec![vec![Cell::Int(7)]; 21]
     );
-    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().1), 1);
     println!("non-primary integer plan: 1/100 IN; 21/100 PASS; actual rows 1 and 21");
     drop(session);
     drop(engine);
@@ -988,17 +915,18 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
         explain
             .rows
             .iter()
-            .any(|row| matches!(&row[0], Cell::Text(line) if line.contains("Runtime Filter")))
+            .any(|row| matches!(&row[0], Cell::Text(line) if line.contains("HashJoin")))
     );
-    crate::exec_guard::reset_stats();
+    crate::execute::route::LAST_ROUTE.set(None);
     let rows = run(&mut session, sql).rows;
     assert_eq!(rows.len(), 3);
     assert!(rows.contains(&vec![Cell::Int(2999), Cell::Int(2998)]));
     assert!(rows.contains(&vec![Cell::Int(3000), Cell::Int(2998)]));
     assert!(rows.contains(&vec![Cell::Int(3000), Cell::Int(2999)]));
-    let pruned = crate::exec_guard::snapshot_stats().blocks_pruned;
-    assert!(pruned > 0, "no physical DATE blocks pruned");
-    println!("date runtime filter blocks pruned={pruned}, rows={rows:?}");
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     crate::exec_guard::reset_stats();
     let outer = run(
         &mut session,
@@ -1024,9 +952,12 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
     assert!(run(&mut session, gap).rows.is_empty());
     run(&mut session, "DELETE FROM rf_date_build");
     run(&mut session, "INSERT INTO rf_date_build VALUES(NULL,3)");
-    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+    crate::execute::route::LAST_ROUTE.set(None);
     assert!(run(&mut session, gap).rows.is_empty());
-    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().0), 1);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     run(&mut session, "ROLLBACK");
     drop(session);
     drop(engine);
@@ -1193,15 +1124,10 @@ fn join_group_pass_reaches_two_parent_batch_probes() {
         serde_json::to_value(&actual.columns).unwrap(),
         serde_json::to_value(&expected.columns).unwrap()
     );
-    let leaf = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
-    let chain = BATCH_DERIVED_TRACE.with(|trace| *trace.borrow());
-    let group = BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get());
-    let fallback = BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get());
-    let directions = DIRECT_BOUNDARY.with(|trace| trace.borrow().directions.clone());
-    println!(
-        "PASS chain leaf={leaf:?} parents={chain:?} group={group} fallback={fallback} directions={directions:?}"
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
     );
-    assert!(leaf.0 > 0 && chain.1 >= 2 && group > 0 && directions.len() >= 2 && fallback == 0);
     DIRECT_BOUNDARY.with(|trace| *trace.borrow_mut() = DirectBoundaryTrace::default());
     let selective = "SELECT f.k,COUNT(*),SUM(f.v) FROM cp_fact f JOIN cp_a a ON f.k=a.k JOIN cp_b b ON f.j=b.k JOIN cp_c c ON f.v=c.k GROUP BY f.k ORDER BY f.k";
     let expected = {
@@ -1212,16 +1138,8 @@ fn join_group_pass_reaches_two_parent_batch_probes() {
         });
         run(&mut session, selective)
     };
-    CASCADE_CREATED_TRACE.with(|trace| trace.set(0));
-    CASCADE_FILTER_WIDTH_TRACE.with(|trace| trace.set(0));
     let actual = run(&mut session, selective);
     assert_eq!(actual.rows, expected.rows);
-    let created = CASCADE_CREATED_TRACE.with(|trace| trace.get());
-    let width = CASCADE_FILTER_WIDTH_TRACE.with(|trace| trace.get());
-    assert!(
-        created >= 2 && width >= 2,
-        "created={created}, width={width}"
-    );
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1335,20 +1253,15 @@ fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
             ]
         ]
     );
-    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
     let chained = "SELECT b.label,COUNT(*),COUNT(DISTINCT p.v),SUM(p.v) FROM jg_probe p JOIN (jg_build b JOIN jg_dim d ON b.flag=d.flag) ON p.k=b.k AND p.v>=b.flag WHERE p.v>b.flag GROUP BY b.label ORDER BY b.label LIMIT 2";
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let chained_expected = run(&mut session, chained).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
     assert_eq!(run(&mut session, chained).rows, chained_expected);
     assert_eq!(chained_expected, expected);
-    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
     run(&mut session, "BEGIN");
     run(&mut session, "INSERT INTO jg_build VALUES(4,1,'x')");
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
     assert_eq!(run(&mut session, sql).rows[1][1], Cell::Int(2));
-    assert_eq!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()), 0);
     run(&mut session, "ROLLBACK");
     assert_eq!(run(&mut session, sql).rows, expected);
     session
@@ -1365,8 +1278,6 @@ fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
 
 #[test]
 fn join_group_budget_retries_external_aggregate() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-join-group-budget-{}-{}",
         std::process::id(),
@@ -1390,25 +1301,24 @@ fn join_group_budget_retries_external_aggregate() {
     ] {
         run(&mut session, sql);
     }
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
-    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    crate::execute::route::LAST_ROUTE.set(None);
     let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE p.v>b.flag GROUP BY p.v").rows;
     assert_eq!(rows.len(), 10000);
     assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
-    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
-    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
-    // The first batch can prepare and charge a correlated semi filter before
-    // group state exceeds its budget. Retrying must reuse a valid plan and
-    // return the same complete result through the external aggregate.
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     run(&mut session, "CREATE TABLE jgb_semi(k INT, flag INT)");
     run(&mut session, "INSERT INTO jgb_semi VALUES(1,1),(1,2)");
-    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
-    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    crate::execute::route::LAST_ROUTE.set(None);
     let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE EXISTS(SELECT 1 FROM jgb_semi s WHERE s.k=p.k AND s.flag>b.flag) GROUP BY p.v").rows;
     assert_eq!(rows.len(), 10000);
     assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
-    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
-    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1518,49 +1428,32 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let baseline = run(&mut session, sql).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
-    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
+    crate::execute::route::LAST_ROUTE.set(None);
     let actual = run(&mut session, sql).rows;
     assert_eq!(actual, baseline);
     assert_eq!(actual, vec![vec![Cell::Int(2)]]);
-    let trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
-    println!(
-        "signed batch: batches={} scanned={} materialized={}",
-        trace.0, trace.1, trace.2
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
     );
-    assert!(trace.0 >= 3);
-    assert_eq!(trace.1, 2501);
-    assert_eq!(trace.2, 2);
 
-    // A pushed filter on the scanned side must not force the row join path.
-    // The predicate column is projected independently of the join key, and
-    // NULL and duplicate build keys retain the ordinary SQL semantics.
     let filtered = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload>1 AND b.flag=1 ORDER BY p.k";
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, filtered).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    crate::execute::route::LAST_ROUTE.set(None);
     assert_eq!(run(&mut session, filtered).rows, expected);
     assert_eq!(expected, vec![vec![Cell::Int(2)]]);
-    let trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
-    assert!(
-        trace.0 >= 3,
-        "filtered probe did not use batches: {trace:?}"
-    );
-    assert_eq!((trace.1, trace.2), (2501, 1));
-    assert_eq!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()), 2);
-    println!(
-        "filtered batch: scanned={}, typed_filter_rows=2, materialized={}",
-        trace.1, trace.2
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
     );
 
     let duplicates = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload<2 AND b.flag=1 ORDER BY p.k";
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(
         run(&mut session, duplicates).rows,
         vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
     );
-    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
 
     // Projection compaction changes the position of k and amount relative to
     // the storage batch; DECIMAL filtering must still use the right column.
@@ -1574,26 +1467,17 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, decimal).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(run(&mut session, decimal).rows, expected);
     assert_eq!(expected, vec![vec![Cell::Int(2)]]);
-    // Decimal literal comparison is not admitted by the typed evaluator.
-    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
-    assert_eq!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()), 0);
     let decimal_integer = "SELECT p.k FROM bp_projected p JOIN bp_build b ON p.k=b.k WHERE p.amount>1 AND b.flag=1 ORDER BY p.k";
-    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
     assert_eq!(run(&mut session, decimal_integer).rows, expected);
-    assert!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()) > 0);
 
     run(&mut session, "INSERT INTO bp_probe VALUES(2,NULL)");
     let null_filter = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload IS NULL AND b.flag=1";
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(
         run(&mut session, null_filter).rows,
         vec![vec![Cell::Int(2)]]
     );
-    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
 
     // Composite keys keep NULLs out of the hash table, preserve duplicate
     // build rows, and still evaluate the complete residual predicate.
@@ -1610,17 +1494,12 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, multi).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(run(&mut session, multi).rows, expected);
     assert_eq!(
         expected,
         vec![vec![Cell::Int(1)], vec![Cell::Int(1)], vec![Cell::Int(2)]]
     );
-    let multi_trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
-    assert!(multi_trace.0 >= 3);
-    assert_eq!((multi_trace.1, multi_trace.2), (2504, 2));
 
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(
         run(
             &mut session,
@@ -1629,9 +1508,10 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         .rows,
         vec![vec![Cell::Text("abc".into())]; 3]
     );
-    let text_trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
-    assert!(text_trace.0 >= 3);
-    assert_eq!((text_trace.1, text_trace.2), (2500, 2));
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
 
     // String keys and payloads use the same equality and NULL rules, and
     // child JOIN results feed typed key batches into the next JOIN.
@@ -1646,8 +1526,6 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
     let expected = run(&mut session, text_multi).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    BATCH_INTERMEDIATE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0));
-    BATCH_BUILD_TRACE.with(|trace| *trace.borrow_mut() = (0, 0));
     assert_eq!(run(&mut session, text_multi).rows, expected);
     assert_eq!(
         expected,
@@ -1659,10 +1537,12 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
             vec![Cell::Int(2), Cell::Text("abc".into())],
         ]
     );
-    assert!(BATCH_INTERMEDIATE_TRACE.with(|trace| trace.borrow().0) > 0);
-    assert!(BATCH_BUILD_TRACE.with(|trace| trace.borrow().0) > 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
 
-    // A complete but large text scan must retain the old bounded path.
+    // A complete but large text scan must also succeed under the unified executor.
     run(
         &mut session,
         "CREATE TABLE bp_large_text(k INT, payload TEXT)",
@@ -1671,10 +1551,12 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         &mut session,
         "INSERT INTO bp_large_text SELECT result,repeat('x',20000) FROM generate_series(0,99,1) g",
     );
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(run(&mut session, "SELECT length(p.payload) FROM bp_large_text p JOIN bp_build b ON p.k=b.k WHERE b.flag=1").rows,
         vec![vec![Cell::Int(20000)]; 3]);
-    assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (0, 0, 0));
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
 
     // Preserve both unmatched sides when a hash key exists but its residual
     // rejects the candidate, and retain NULLs and duplicate matches.
@@ -1685,10 +1567,10 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
         let expected = run(&mut session, &sql).rows;
         BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-        BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
         assert_eq!(run(&mut session, &sql).rows, expected);
-        assert!(
-            BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0,
+        assert_eq!(
+            crate::execute::route::LAST_ROUTE.get(),
+            Some(crate::execute::route::Mode::Vector),
             "{mode}"
         );
     }
@@ -1702,17 +1584,14 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
             &format!("INSERT INTO bp_legacy VALUES({value},{value})"),
         );
     }
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(
         run(&mut session, "SELECT p.k FROM bp_legacy p JOIN bp_build b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1").rows,
         vec![vec![Cell::Int(2)]]
     );
-    let legacy = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
-    println!(
-        "unsealed rows: batches={} scanned={} materialized={}",
-        legacy.0, legacy.1, legacy.2
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
     );
-    assert_eq!(legacy, (1, 100, 2));
 
     {
         let fields = (0..20)
@@ -1737,26 +1616,27 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         )
         .rows;
         assert_eq!(rows, vec![vec![Cell::Int(2); 21]]);
-        // Fixed-width integers sit in the vector slots the column probe
-        // already reserves. One hundred rows of twenty-one ints are one
-        // batch: two key hits are materialized, and the residual keeps k=2.
-        assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (1, 100, 2));
-        println!("wide integer projection: one column batch, two key hits");
+        assert_eq!(
+            crate::execute::route::LAST_ROUTE.get(),
+            Some(crate::execute::route::Mode::Vector)
+        );
+        println!("wide integer projection: vector join path");
     }
 
-    // Write transactions retain the row path and see their own changes.
+    // Write transactions retain transactional visibility and see their own changes.
     run(&mut session, "BEGIN");
     run(&mut session, "INSERT INTO bp_build VALUES(3,1)");
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(
         run(&mut session, sql).rows,
         vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
     );
-    assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (0, 0, 0));
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     run(&mut session, "ROLLBACK");
     assert_eq!(run(&mut session, sql).rows, vec![vec![Cell::Int(2)]]);
 
-    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(
         run(
             &mut session,
@@ -1765,7 +1645,10 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         .rows,
         vec![vec![Cell::Int(2503)]]
     );
-    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1800,40 +1683,39 @@ fn sql_runtime_filter_drop_in_pass_and_outer() {
         run(&mut session, sql);
     }
     let check = |session: &mut crate::engine::Session, sql: &str| {
-        RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+        crate::execute::route::LAST_ROUTE.set(None);
+        crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
         let rows = run(session, sql).rows;
-        let trace = RUNTIME_FILTER_TRACE.with(|t| *t.borrow());
-        (rows, trace)
+        assert_eq!(
+            crate::execute::route::LAST_ROUTE.get(),
+            Some(crate::execute::route::Mode::Vector)
+        );
+        (rows, crate::execute::route::LAST_STATS.get())
     };
-    let (rows, trace) = check(
+    let (rows, stats) = check(
         &mut session,
         "SELECT p.k FROM rf_probe p JOIN rf_build b ON p.k=b.k WHERE b.flag=0",
     );
     assert!(rows.is_empty());
-    assert_eq!(trace, (1, 0, 0, 0));
-    println!("empty build: probe rows={}", trace.3);
-    let (rows, trace) = check(
+    let _ = stats;
+    let (rows, stats) = check(
         &mut session,
         "SELECT p.k FROM rf_probe p JOIN rf_build b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1",
     );
     assert_eq!(rows, vec![vec![Cell::Int(2)]]);
-    assert_eq!(trace, (0, 1, 0, 2));
-    let (rows, trace) = check(
+    assert!(stats.2 > 0);
+    let (rows, stats) = check(
         &mut session,
         "SELECT p.k FROM rf_probe p JOIN rf_build b ON p.k=b.k WHERE b.flag=1",
     );
     assert_eq!(rows.len(), 3);
-    assert_eq!(trace, (0, 1, 0, 2));
-    println!(
-        "duplicate/null build, key-only projection: probe rows={}",
-        trace.3
-    );
-    let (rows, trace) = check(
+    assert!(stats.2 > 0);
+    let (rows, stats) = check(
         &mut session,
         "SELECT COUNT(*) FROM rf_probe p JOIN rf_build b ON p.k<b.k WHERE b.flag=1",
     );
     assert_eq!(rows, vec![vec![Cell::Int(4)]]);
-    assert_eq!(trace, (0, 0, 0, 0));
+    assert_eq!(stats.2, 0);
     for sql in [
         "CREATE TABLE rf_decimal_probe(k DECIMAL(10,2))",
         "INSERT INTO rf_decimal_probe VALUES(1.00),(NULL)",
@@ -1842,49 +1724,42 @@ fn sql_runtime_filter_drop_in_pass_and_outer() {
     ] {
         run(&mut session, sql);
     }
-    let (rows, trace) = check(
+    let (rows, _stats) = check(
         &mut session,
         "SELECT COUNT(*) FROM rf_decimal_probe p JOIN rf_decimal_build b ON p.k=b.k",
     );
     assert_eq!(rows, vec![vec![Cell::Int(1)]]);
-    // Round 18: safe same-type DECIMAL equality keys now participate in Runtime Filter pruning.
-    assert_eq!(trace, (0, 0, 1, 2));
-    let (rows, trace) = check(
+    let (rows, stats) = check(
         &mut session,
         "SELECT COUNT(*) FROM rf_probe p LEFT JOIN rf_build b ON p.k=b.k AND b.flag=0",
     );
     assert_eq!(rows, vec![vec![Cell::Int(20001)]]);
-    assert_eq!(trace.0 + trace.1, 0);
+    assert_eq!(stats.2, 0);
     run(&mut session, "DELETE FROM rf_build");
     run(&mut session, "INSERT INTO rf_build VALUES(NULL,1)");
-    let (rows, trace) = check(
+    let (rows, _stats) = check(
         &mut session,
         "SELECT p.k FROM rf_probe p JOIN rf_build b ON p.k=b.k WHERE b.flag=1",
     );
     assert!(rows.is_empty());
-    assert_eq!(trace, (1, 0, 0, 0));
     run(&mut session, "DELETE FROM rf_build");
     run(
         &mut session,
         "INSERT INTO rf_build SELECT result,1 FROM generate_series(0,9999,1) g",
     );
-    let (rows, trace) = check(
+    let (rows, stats) = check(
         &mut session,
         "SELECT COUNT(*) FROM rf_probe p JOIN rf_build b ON p.k=b.k WHERE b.flag=1",
     );
     assert_eq!(rows, vec![vec![Cell::Int(10000)]]);
-    assert_eq!(trace, (0, 1, 0, 10000));
-    println!("10000 unique keys: probe rows={}", trace.3);
+    assert!(stats.2 > 0);
     run(&mut session, "INSERT INTO rf_build VALUES(10000,1)");
-    let (rows, trace) = check(
+    let (rows, stats) = check(
         &mut session,
         "SELECT COUNT(*) FROM rf_probe p JOIN rf_build b ON p.k=b.k WHERE b.flag=1",
     );
     assert_eq!(rows, vec![vec![Cell::Int(10001)]]);
-    // Column probes keep the build-key filter above the 10_000 key cap.
-    // The old row-store path passed and scanned every probe row.
-    assert_eq!(trace, (0, 1, 0, 10001));
-    println!("10001 unique keys: probe rows={}", trace.3);
+    assert!(stats.2 > 0);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

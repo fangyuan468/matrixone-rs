@@ -201,7 +201,7 @@ fn w4_p2_general_physical_plan_multi_join_agg_sort_matches_legacy() {
     assert_parity(
         &mut session,
         "SELECT l.k1, m.code FROM leaf l RIGHT JOIN mid m ON l.mid_id = m.id ORDER BY l.k1, m.code",
-        false,
+        true,
     );
 
     // 8. Composite integer equi-join + NULL join keys excluded

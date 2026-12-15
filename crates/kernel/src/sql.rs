@@ -3989,7 +3989,7 @@ pub(crate) fn validate_index_hints(table: &TableWithJoins, schema: &Schema) -> R
     Ok(())
 }
 
-const MAX_JOIN_SOURCES: usize = 8;
+const MAX_JOIN_SOURCES: usize = 64;
 
 /// A global COUNT(*) is invariant under an equivalent inner-join order.
 pub(crate) fn is_global_join_count(query: &Query) -> bool {
@@ -4249,7 +4249,7 @@ pub(crate) fn validate_from(from: &[TableWithJoins], check_shape: bool) -> Resul
         validate_table(table, check_shape, &mut count, apply)?;
     }
     if count > MAX_JOIN_SOURCES {
-        return Err(Error::resource("more than 8 join sources"));
+        return Err(Error::resource("more than 64 join sources"));
     }
     Ok(())
 }
