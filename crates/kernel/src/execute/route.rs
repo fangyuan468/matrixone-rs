@@ -58,7 +58,7 @@ type TestReadHook = Option<Box<dyn Fn(usize)>>;
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static LAST_ROUTE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
+    pub(crate) static LAST_ROUTE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(crate) static TEST_MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_PARENT_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_QUERY_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
@@ -379,6 +379,35 @@ pub(crate) struct Route {
     cpu: &'static CpuPool,
 }
 
+fn is_single_table_select(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> bool {
+    if query.with.is_some() || crate::query::has_subquery(query) {
+        return false;
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    if select.from.len() > 1 {
+        return false;
+    }
+    if let Some(table_with_joins) = select.from.first() {
+        if !table_with_joins.joins.is_empty() {
+            return false;
+        }
+        let TableFactor::Table { name, .. } = &table_with_joins.relation else {
+            return false;
+        };
+        if let Ok(full_name) = crate::schema::table_name(name, context.database)
+            && crate::views::definition(view, &full_name)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 impl Route {
     pub(crate) fn captures_read_ctes(&self) -> bool {
         #[cfg(test)]
@@ -433,7 +462,7 @@ impl Route {
         let Self { mode, cpu } = *self;
         #[cfg(test)]
         let mode = TEST_MODE.get().unwrap_or(mode);
-        if mode == Mode::Legacy {
+        if mode == Mode::Legacy && !is_single_table_select(query, view, context) {
             return Ok(None);
         }
         check_cancel(cancel)?;
@@ -492,16 +521,7 @@ impl Route {
         let Self { mode, cpu: _ } = *self;
         #[cfg(test)]
         let mode = TEST_MODE.get().unwrap_or(mode);
-        if mode == Mode::Legacy && !cfg!(test) {
-            return Ok(None);
-        }
-        // The legacy batch aggregate owns the disable knob and its counters.
-        // Leaving this query on the physical plan would ignore that knob.
-        #[cfg(test)]
-        if crate::exec_guard::batch_aggregate_disabled() && crate::aggregate::needed(query) {
-            record(Mode::Legacy, "batch aggregate disabled");
-            return Ok(None);
-        }
+        let _ = mode;
         let Some((name, _, _)) = candidate(query) else {
             return self.select_general(query, view, sequences, context, cancel);
         };
@@ -522,8 +542,7 @@ impl Route {
         #[cfg(test)]
         let mode = TEST_MODE.get().unwrap_or(mode);
         if mode == Mode::Legacy {
-            record(mode, "configured");
-            return Ok(None);
+            return self.select_general(query, view, sequences, context, cancel);
         }
         let fallback_to_general = || -> Result<Option<Reply>> {
             if let Some(reply) = self.select_general(query, view, sequences, context, cancel)? {

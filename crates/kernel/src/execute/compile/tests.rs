@@ -653,3 +653,102 @@ fn phase_a_cut2_single_table_aggregates_distinct_window_and_dual_parity() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&path);
 }
+
+#[test]
+fn p2_window_spill_budget_and_no_legacy_fallback() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_MODE.set(None);
+            LAST_ROUTE.set(None);
+            crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+            crate::execute::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let _guard = Reset;
+    let parent_budget = crate::batch::lease::Budget::new(128 * 1024 * 1024);
+    crate::execute::route::TEST_PARENT_BUDGET
+        .with(|slot| *slot.borrow_mut() = Some(parent_budget.clone()));
+
+    let path = std::env::temp_dir().join(format!("mors-p2-win-spill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+
+    exec(
+        &mut session,
+        "CREATE TABLE wt(id INT PRIMARY KEY, grp VARCHAR(8), v INT)",
+    );
+    exec(
+        &mut session,
+        "INSERT INTO wt VALUES (1, 'a', 10), (2, 'a', 20), (3, 'b', 5), (4, 'b', 15), (5, NULL, 7)",
+    );
+
+    // Single-table aggregate, SELECT DISTINCT, and window must stay in Vector even under Mode::Legacy.
+    TEST_MODE.set(Some(Mode::Legacy));
+    for sql in [
+        "SELECT grp, SUM(v) FROM wt GROUP BY grp ORDER BY grp",
+        "SELECT DISTINCT grp FROM wt ORDER BY grp",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id) FROM wt ORDER BY id",
+    ] {
+        LAST_ROUTE.set(None);
+        let _ = exec(&mut session, sql);
+        assert_eq!(
+            LAST_ROUTE.get(),
+            Some(Mode::Vector),
+            "legacy fallback for: {sql}"
+        );
+    }
+    TEST_MODE.set(None);
+
+    // Force WindowOp spill via ExternalSortRuns and verify exact results.
+    crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(64));
+    let rn = exec(
+        &mut session,
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id) AS rn FROM wt ORDER BY id",
+    );
+    assert_eq!(
+        rn.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(2)],
+            vec![Cell::Int(3), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Int(2)],
+            vec![Cell::Int(5), Cell::Int(1)],
+        ]
+    );
+    let running = exec(
+        &mut session,
+        "SELECT id, SUM(v) OVER (PARTITION BY grp ORDER BY id) AS s FROM wt ORDER BY id",
+    );
+    assert_eq!(
+        running.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(30)],
+            vec![Cell::Int(3), Cell::Int(5)],
+            vec![Cell::Int(4), Cell::Int(20)],
+            vec![Cell::Int(5), Cell::Int(7)],
+        ]
+    );
+    crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
+    assert_eq!(parent_budget.used(), 0);
+
+    // Tight Budget must bound WindowOp with resource error 1037.
+    let tight = crate::batch::lease::Budget::new(256);
+    crate::execute::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(tight));
+    let err = session
+        .execute(
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY id) FROM wt",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, 1037);
+
+    drop(_guard);
+    drop(session);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&path);
+}

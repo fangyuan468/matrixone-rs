@@ -145,7 +145,7 @@ pub(super) fn is_null_literal(expr: &Expr) -> bool {
 }
 
 pub(super) fn agg_bad_arg_error(name: &str, kind: &Kind, arg: &Expr) -> Error {
-    let type_name = if crate::aggregate::boolean_expression(arg) {
+    let type_name = if crate::aggregate::core::boolean_expression(arg) {
         "BOOL"
     } else if name == "median"
         && matches!(
@@ -169,7 +169,7 @@ pub(super) fn compile_agg_arg(
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<(BoundExpr, Kind)>> {
-    if let Some((decimal_kind, value)) = crate::aggregate::decimal_literal(arg)? {
+    if let Some((decimal_kind, value)) = crate::aggregate::core::decimal_literal(arg)? {
         let scalar = TypedScalar::new(decimal_kind.clone(), value)?;
         return Ok(Some((BoundExpr::Const(scalar), decimal_kind)));
     }
@@ -223,7 +223,7 @@ pub(super) fn parse_aggregate(
             let Some((bound, kind)) = compile_agg_arg(arg, slot_lookup, cenv)? else {
                 return Ok(None);
             };
-            crate::aggregate::scalar_key(&kind)?;
+            crate::aggregate::core::scalar_key(&kind)?;
             exprs.push(bound);
         }
         return Ok(Some((
@@ -292,7 +292,7 @@ pub(super) fn parse_aggregate(
     if is_numeric_agg {
         if is_null_literal(arg) {
             kind = Kind::Int;
-        } else if crate::aggregate::boolean_expression(arg) || !kind.is_number() {
+        } else if crate::aggregate::core::boolean_expression(arg) || !kind.is_number() {
             return Err(agg_bad_arg_error(&name, &kind, arg));
         }
     }
@@ -300,7 +300,7 @@ pub(super) fn parse_aggregate(
     match name.as_str() {
         "count" => {
             if distinct {
-                crate::aggregate::scalar_key(&kind)?;
+                crate::aggregate::core::scalar_key(&kind)?;
                 Ok(Some((AggregateSpec::CountDistinct(bound), Kind::Int)))
             } else {
                 Ok(Some((AggregateSpec::Count(bound), Kind::Int)))
@@ -311,9 +311,9 @@ pub(super) fn parse_aggregate(
                 return Ok(None);
             }
             if distinct {
-                crate::aggregate::scalar_key(&kind)?;
+                crate::aggregate::core::scalar_key(&kind)?;
             }
-            let out_kind = crate::aggregate::decimal_sum_result(&kind);
+            let out_kind = crate::aggregate::core::decimal_sum_result(&kind);
             Ok(Some((
                 AggregateSpec::Sum {
                     expr: bound,
@@ -328,9 +328,9 @@ pub(super) fn parse_aggregate(
                 return Ok(None);
             }
             if distinct {
-                crate::aggregate::scalar_key(&kind)?;
+                crate::aggregate::core::scalar_key(&kind)?;
             }
-            let out_kind = crate::aggregate::decimal_avg_result(&kind);
+            let out_kind = crate::aggregate::core::decimal_avg_result(&kind);
             Ok(Some((
                 AggregateSpec::Avg {
                     expr: bound,
@@ -341,15 +341,15 @@ pub(super) fn parse_aggregate(
             )))
         }
         "min" => {
-            crate::aggregate::scalar_key(&kind)?;
+            crate::aggregate::core::scalar_key(&kind)?;
             Ok(Some((AggregateSpec::Min(bound), kind)))
         }
         "max" => {
-            crate::aggregate::scalar_key(&kind)?;
+            crate::aggregate::core::scalar_key(&kind)?;
             Ok(Some((AggregateSpec::Max(bound), kind)))
         }
         "median" => {
-            crate::aggregate::scalar_key(&kind)?;
+            crate::aggregate::core::scalar_key(&kind)?;
             let out_kind = crate::aggregate::median::result_kind(&kind)?;
             Ok(Some((
                 AggregateSpec::Median {
@@ -367,7 +367,7 @@ pub(super) fn parse_aggregate(
                 _ => crate::aggregate::bitwise::Bitwise::Xor,
             };
             let out_kind = op.bind(&name, arg, &kind, args.duplicate_treatment)?;
-            crate::aggregate::scalar_key(&kind)?;
+            crate::aggregate::core::scalar_key(&kind)?;
             Ok(Some((AggregateSpec::Bitwise { expr: bound, op }, out_kind)))
         }
         "any_value" => {
@@ -379,7 +379,7 @@ pub(super) fn parse_aggregate(
                     "ANY_VALUE input type is not implemented",
                 ));
             }
-            if crate::aggregate::boolean_expression(arg) {
+            if crate::aggregate::core::boolean_expression(arg) {
                 kind = Kind::Bool;
             }
             Ok(Some((AggregateSpec::AnyValue(bound), kind)))
@@ -393,8 +393,8 @@ pub(super) fn parse_aggregate(
                     "statistical aggregates with DECIMAL256 are not implemented",
                 ));
             }
-            crate::aggregate::scalar_key(&kind)?;
-            let out_kind = crate::aggregate::decimal_avg_result(&kind);
+            crate::aggregate::core::scalar_key(&kind)?;
+            let out_kind = crate::aggregate::core::decimal_avg_result(&kind);
             Ok(Some((
                 AggregateSpec::Statistic {
                     expr: bound,

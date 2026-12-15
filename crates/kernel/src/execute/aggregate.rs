@@ -57,7 +57,7 @@ impl DecimalSum {
         let fixed_scale = if let Kind::Decimal(p, scale) = input_kind
             && (1..=38).contains(&p)
             && matches!(
-                crate::aggregate::decimal_sum_result(&input_kind),
+                crate::aggregate::core::decimal_sum_result(&input_kind),
                 Kind::Decimal(38, out_scale) if out_scale == scale
             ) {
             Some(scale)
@@ -201,7 +201,8 @@ impl DecimalSum {
                 self.prefix = Some(crate::decimal::DecimalPrefix::new(&text, scale)?);
             }
         } else {
-            self.value = crate::aggregate::numeric_add(&self.input_kind, &self.value, &input)?;
+            self.value =
+                crate::aggregate::core::numeric_add(&self.input_kind, &self.value, &input)?;
         }
         Ok(())
     }
@@ -239,7 +240,7 @@ impl DecimalSum {
                 unreachable!()
             };
             let Kind::Decimal(precision, scale) =
-                crate::aggregate::decimal_sum_result(&self.input_kind)
+                crate::aggregate::core::decimal_sum_result(&self.input_kind)
             else {
                 unreachable!()
             };
@@ -274,7 +275,7 @@ impl DecimalSum {
             return Err(Error::unsupported("unguarded partial cannot be finished"));
         }
         self.flush_fixed();
-        let kind = crate::aggregate::decimal_sum_result(&self.input_kind);
+        let kind = crate::aggregate::core::decimal_sum_result(&self.input_kind);
         Ok(TypedScalar::new(kind, self.value)?.with_reservation(self.reservation))
     }
 }
@@ -325,7 +326,7 @@ mod tests {
                 .unwrap();
         }
         let expected = ["1.2", "2.345", "-0.05"].iter().fold(Cell::Null, |acc, s| {
-            crate::aggregate::numeric_add(&Kind::Decimal(10, 2), &acc, &decimal(s)).unwrap()
+            crate::aggregate::core::numeric_add(&Kind::Decimal(10, 2), &acc, &decimal(s)).unwrap()
         });
         assert_eq!(sum.finish().unwrap().value(), &expected);
     }
@@ -339,7 +340,7 @@ mod tests {
             (wide, decimal(&format!("1{}", "0".repeat(64))))
         );
         let scaled = format!("{}.25", "9".repeat(45));
-        let scalar = crate::aggregate::numeric_add(
+        let scalar = crate::aggregate::core::numeric_add(
             &Kind::Decimal(65, 2),
             &decimal(&scaled),
             &decimal("0.75"),
@@ -397,9 +398,12 @@ mod tests {
         let mut sum = DecimalSum::new(Kind::Decimal(65, 0), &budget).unwrap();
         let selected = SelectionVector::from_indices(&budget, &[0, 1, 2]).unwrap();
         let error = sum.push(&chunk.columns()[0], &selected).unwrap_err();
-        let scalar_error =
-            crate::aggregate::numeric_add(&Kind::Decimal(65, 0), &decimal(&max), &decimal("1"))
-                .unwrap_err();
+        let scalar_error = crate::aggregate::core::numeric_add(
+            &Kind::Decimal(65, 0),
+            &decimal(&max),
+            &decimal("1"),
+        )
+        .unwrap_err();
         assert_eq!(
             (error.code, error.state),
             (scalar_error.code, scalar_error.state)
@@ -529,9 +533,12 @@ mod r1_regression_tests {
             .unwrap();
         let inputs = [(&c.columns()[0], &sel)];
         let partial = DecimalPartial::new(kind.clone(), &budget, &inputs).unwrap();
-        let expected =
-            crate::aggregate::numeric_add(&kind, &Cell::Decimal(max), &Cell::Decimal("1".into()))
-                .unwrap_err();
+        let expected = crate::aggregate::core::numeric_add(
+            &kind,
+            &Cell::Decimal(max),
+            &Cell::Decimal("1".into()),
+        )
+        .unwrap_err();
         let actual = base.merge(partial).unwrap_err();
         assert_eq!(
             (actual.code, actual.state, actual.message),
@@ -613,7 +620,7 @@ mod r1_regression_tests {
                 .unwrap();
             let inputs = [(&c.columns()[0], &sel)];
             let partial = DecimalPartial::new(kind.clone(), &budget, &inputs).unwrap();
-            let expected = crate::aggregate::numeric_add(
+            let expected = crate::aggregate::core::numeric_add(
                 &kind,
                 &Cell::Decimal(start),
                 &Cell::Decimal(rows[1].clone()),
@@ -675,9 +682,11 @@ mod r1_regression_tests {
             .unwrap();
         let before = Cell::Decimal(max);
         let previous =
-            crate::aggregate::numeric_add(&kind, &before, &Cell::Decimal("-1".into())).unwrap();
-        let expected = crate::aggregate::numeric_add(&kind, &previous, &Cell::Decimal("2".into()))
-            .unwrap_err();
+            crate::aggregate::core::numeric_add(&kind, &before, &Cell::Decimal("-1".into()))
+                .unwrap();
+        let expected =
+            crate::aggregate::core::numeric_add(&kind, &previous, &Cell::Decimal("2".into()))
+                .unwrap_err();
         let actual = sum.merge(partial).unwrap_err();
         assert_eq!(
             (actual.code, actual.state, actual.message),

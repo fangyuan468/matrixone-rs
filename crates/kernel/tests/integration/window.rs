@@ -284,7 +284,7 @@ fn row_number_rejects_unbound_forms_and_preserves_cancellation() {
 }
 
 #[test]
-fn row_number_materialization_is_bounded() {
+fn row_number_materialization_spills_past_four_mib() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE TABLE big(id INT, payload TEXT)");
@@ -294,15 +294,13 @@ fn row_number_materialization_is_bounded() {
             &format!("INSERT INTO big VALUES({id},REPEAT('x',50000))"),
         );
     }
-    let error = session
-        .execute(
-            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM big",
-            &[],
-            false,
-        )
-        .unwrap_err();
-    assert_eq!(error.code, 1037);
-    assert_eq!(error.message, "window state exceeds 4 MiB");
+    let reply = sql(
+        &mut session,
+        "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM big",
+    );
+    assert_eq!(reply.rows.len(), 100);
+    assert_eq!(reply.rows[0], vec![int(1)]);
+    assert_eq!(reply.rows[99], vec![int(100)]);
 }
 
 #[test]

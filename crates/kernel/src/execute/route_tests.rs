@@ -1173,7 +1173,7 @@ fn w4_p1b3_first_projection_or_sum_error_matches_legacy() {
         TEST_MODE.set(Some(mode));
         LAST_ROUTE.set(None);
         let err = session.execute(statement, &[], false).unwrap_err();
-        assert_eq!(LAST_ROUTE.get(), Some(mode));
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
         (err.code, err.state, err.message)
     };
     let sum_legacy = error(&mut session, Mode::Legacy, statement);

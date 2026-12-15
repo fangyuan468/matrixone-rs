@@ -618,10 +618,19 @@ impl ExternalSortRuns {
     }
 
     pub(super) fn merge_into(
-        mut self,
+        self,
         directions: &[SortDirection],
         cancel: &AtomicBool,
         mut emit: impl FnMut(&[Cell]) -> Result<()>,
+    ) -> Result<()> {
+        self.merge_with_keys(directions, cancel, |_keys, row| emit(&row))
+    }
+
+    pub(super) fn merge_with_keys(
+        mut self,
+        directions: &[SortDirection],
+        cancel: &AtomicBool,
+        mut emit: impl FnMut(Vec<Cell>, Vec<Cell>) -> Result<()>,
     ) -> Result<()> {
         struct HeapItem<'a> {
             run_idx: usize,
@@ -690,7 +699,7 @@ impl ExternalSortRuns {
 
         while let Some(item) = heap.pop() {
             check_cancel(cancel)?;
-            emit(&item.row)?;
+            emit(item.keys, item.row)?;
             let idx = item.run_idx;
             if let Some(r) = readers[idx].as_mut() {
                 if read_record(r, &mut buf)? {

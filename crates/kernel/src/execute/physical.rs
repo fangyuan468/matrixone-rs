@@ -40,7 +40,7 @@ const JOIN_HEADROOM_BYTES: usize = 16 * 1024 * 1024;
 const AGG_SPILL_THRESHOLD_BYTES: usize = 360 * 1024 * 1024;
 const AGG_HEADROOM_BYTES: usize = 16 * 1024 * 1024;
 const SORT_SPILL_THRESHOLD_BYTES: usize = 12 * 1024 * 1024;
-const SORT_HEADROOM_BYTES: usize = 10 * 1024 * 1024;
+pub(super) const SORT_HEADROOM_BYTES: usize = 10 * 1024 * 1024;
 const TOPN_HEAP_LIMIT: usize = 16_384;
 const MAX_SPILL_DEPTH: usize = 3;
 const RF_BLOOM_WORDS: usize = 32 * 1024;
@@ -62,7 +62,7 @@ fn agg_spill_threshold() -> usize {
     AGG_SPILL_THRESHOLD_BYTES
 }
 
-fn sort_spill_threshold() -> usize {
+pub(super) fn sort_spill_threshold() -> usize {
     #[cfg(test)]
     if let Some(limit) = spill::TEST_FORCE_SORT_SPILL_BYTES.get() {
         return limit;
@@ -251,7 +251,7 @@ pub(super) struct ExecContext<'a, 'b, 'c> {
 }
 
 impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
-    fn without_limit_stop(&self) -> ExecContext<'_, 'b, 'c> {
+    pub(super) fn without_limit_stop(&self) -> ExecContext<'_, 'b, 'c> {
         ExecContext {
             view: self.view,
             sequences: self.sequences,
@@ -2849,7 +2849,7 @@ fn check_distinct_atom(
     if set.contains(&atom) {
         return Ok(false);
     }
-    *bytes = bytes.saturating_add(128 + crate::aggregate::payload(val));
+    *bytes = bytes.saturating_add(128 + crate::aggregate::core::payload(val));
     if *bytes > crate::types::MAX_RESULT {
         return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));
     }
@@ -2869,7 +2869,7 @@ fn check_distinct_charged(
     if set.contains(&atom) {
         return Ok(false);
     }
-    crate::aggregate::charge(bytes, 128 + crate::aggregate::payload(val))?;
+    crate::aggregate::core::charge(bytes, 128 + crate::aggregate::core::payload(val))?;
     set.insert(atom);
     Ok(true)
 }
@@ -3050,7 +3050,7 @@ impl AggState {
                     let atom = canonical_atom(val)?;
                     if !set.contains(&atom) {
                         // Same 4 MiB distinct-key charge as the scalar aggregate.
-                        *bytes = bytes.saturating_add(128 + crate::aggregate::payload(val));
+                        *bytes = bytes.saturating_add(128 + crate::aggregate::core::payload(val));
                         if *bytes > crate::types::MAX_RESULT {
                             return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));
                         }
@@ -3074,7 +3074,7 @@ impl AggState {
             ) => {
                 let val = &vals[0];
                 if *val != Cell::Null && check_distinct_atom(distinct, val)? {
-                    *value = crate::aggregate::numeric_add(kind, value, val)?;
+                    *value = crate::aggregate::core::numeric_add(kind, value, val)?;
                 }
             }
             (
@@ -3103,7 +3103,7 @@ impl AggState {
             ) => {
                 let val = &vals[0];
                 if *val != Cell::Null && check_distinct_atom(distinct, val)? {
-                    *value = crate::aggregate::numeric_add(kind, value, val)?;
+                    *value = crate::aggregate::core::numeric_add(kind, value, val)?;
                     *count = count.checked_add(1).ok_or_else(|| bad("AVG overflow"))?;
                 }
             }
@@ -3163,7 +3163,10 @@ impl AggState {
             (Self::AnyValue { value, bytes }, AggregateSpec::AnyValue(_)) => {
                 let val = &vals[0];
                 if *val != Cell::Null && *value == Cell::Null {
-                    crate::aggregate::charge(bytes, 128 + crate::aggregate::payload(val))?;
+                    crate::aggregate::core::charge(
+                        bytes,
+                        128 + crate::aggregate::core::payload(val),
+                    )?;
                     *value = val.clone();
                 }
             }
@@ -3187,11 +3190,11 @@ impl AggState {
                     if set.contains(&keys) {
                         return Ok(());
                     }
-                    crate::aggregate::charge(
+                    crate::aggregate::core::charge(
                         bytes,
                         128 + vals
                             .iter()
-                            .map(|v| 64 + crate::aggregate::payload(v))
+                            .map(|v| 64 + crate::aggregate::core::payload(v))
                             .sum::<usize>(),
                     )?;
                     set.insert(keys);
@@ -3210,7 +3213,7 @@ impl AggState {
                     return Err(bad("GROUP_CONCAT row exceeds 65535 bytes"));
                 }
                 let additional = unit.len() + if result.is_none() { 0 } else { separator.len() };
-                crate::aggregate::charge(bytes, additional)?;
+                crate::aggregate::core::charge(bytes, additional)?;
                 let had_row = result.is_some();
                 let buf = result.get_or_insert_with(Vec::new);
                 if had_row {
@@ -3236,10 +3239,10 @@ impl AggState {
             | Self::AnyValue { value, .. } => value,
             Self::DecimalAvg {
                 kind, sum, count, ..
-            } => crate::aggregate::finish_avg_cell(&kind, sum.finish()?.value(), count)?,
+            } => crate::aggregate::core::finish_avg_cell(&kind, sum.finish()?.value(), count)?,
             Self::NumericAvg {
                 kind, value, count, ..
-            } => crate::aggregate::finish_avg_cell(&kind, &value, count)?,
+            } => crate::aggregate::core::finish_avg_cell(&kind, &value, count)?,
             Self::Median { mut state, .. } => state.finish()?,
             Self::Statistic {
                 stat,
@@ -3759,7 +3762,7 @@ impl HashAggregateOp {
         })?;
         #[cfg(test)]
         {
-            crate::aggregate::GROUP_BATCH_TRACE
+            crate::aggregate::core::GROUP_BATCH_TRACE
                 .with(|trace| trace.set((traced_batches, traced_rows)));
             crate::exec_guard::record_batch_agg_batches(traced_batches);
         }
@@ -3865,7 +3868,7 @@ impl HashAggregateOp {
 
 pub(super) struct WindowOp {
     pub(super) input: Box<PhysicalOp>,
-    pub(super) plan: crate::window::Plan,
+    pub(super) plan: super::window::WindowPlan,
     pub(super) output_schema: Schema,
 }
 
@@ -3875,34 +3878,8 @@ impl WindowOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let context = exec
-            .eval_env
-            .context
-            .ok_or_else(|| Error::unsupported("window execution requires EvalContext"))?;
-        let mut rows = Vec::new();
-        let mut bytes = 0usize;
-        let win_exec = exec.without_limit_stop();
-        self.input.execute(&win_exec, &mut |chunk| {
-            check_cancel(exec.cancel)?;
-            let count = chunk.selected().len();
-            let base_width = self.plan.source().fields.len();
-            for row_idx in 0..count {
-                let physical = chunk.selected().get(row_idx)? as usize;
-                let mut row = Vec::with_capacity(base_width);
-                for col in chunk.columns().iter().take(base_width) {
-                    row.push(col.value(physical)?.into_cell());
-                }
-                crate::window::charge(&mut bytes, &row)?;
-                rows.push((String::new(), row));
-            }
-            Ok(())
-        })?;
-        let out_rows = self.plan.execute(rows, &mut bytes, context, exec.cancel)?;
-        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
-        for (_, row) in out_rows {
-            gather.push_cells(&row, exec.cancel, sink)?;
-        }
-        gather.flush(exec.cancel, sink)
+        self.plan
+            .execute(&self.input, &self.output_schema, exec, sink)
     }
 }
 
@@ -4205,7 +4182,7 @@ pub(super) struct ChunkGather<'a> {
 }
 
 impl<'a> ChunkGather<'a> {
-    fn new(schema: Schema, budget: &'a Budget) -> Self {
+    pub(super) fn new(schema: Schema, budget: &'a Budget) -> Self {
         Self {
             schema,
             budget,
@@ -4245,7 +4222,7 @@ impl<'a> ChunkGather<'a> {
         Ok(())
     }
 
-    fn push_cells(
+    pub(super) fn push_cells(
         &mut self,
         values: &[Cell],
         cancel: &AtomicBool,
@@ -4271,7 +4248,7 @@ impl<'a> ChunkGather<'a> {
         Ok(())
     }
 
-    fn flush(
+    pub(super) fn flush(
         &mut self,
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,

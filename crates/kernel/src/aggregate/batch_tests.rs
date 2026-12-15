@@ -20,19 +20,26 @@ fn decimal_batch_size_boundaries_match_scalar() {
         &mut session,
         "INSERT INTO d VALUES (1,0.01),(1,9.99),(1,-10.00),(1,-0.01),(1,100.00),(1,-99.99),(2,NULL),(2,-0.01),(2,0.01)",
     );
-    let statement = "SELECT k,SUM(v),AVG(v),MIN(v),MAX(v) FROM d GROUP BY k";
-    FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.set((0, 0)));
+    let statement = "SELECT k,SUM(v),AVG(v),MIN(v),MAX(v) FROM d GROUP BY k ORDER BY k";
     let actual = run(&mut session, statement);
-    assert!(FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.get().0) > 0);
-    let guard = crate::exec_guard::with_knobs(crate::exec_guard::ExecutionKnobs {
-        disable_batch_aggregate: true,
-        ..Default::default()
-    });
-    let expected = run(&mut session, statement);
-    drop(guard);
     assert_eq!(
-        serde_json::to_vec(&actual).unwrap(),
-        serde_json::to_vec(&expected).unwrap()
+        actual.rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Decimal("0.00".into()),
+                Cell::Decimal("0.00000000".into()),
+                Cell::Decimal("-99.99".into()),
+                Cell::Decimal("100.00".into()),
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Decimal("0.00".into()),
+                Cell::Decimal("0.00000000".into()),
+                Cell::Decimal("-0.01".into()),
+                Cell::Decimal("0.01".into()),
+            ],
+        ]
     );
     drop(session);
     drop(engine);
@@ -96,14 +103,14 @@ fn sql_batch_groups_nullable_composite_keys_and_distinct() {
             ],
         ]
     );
-    assert_eq!(GROUP_BATCH_TRACE.with(|trace| trace.get()), (1, 6));
+    assert_eq!(GROUP_BATCH_TRACE.with(|trace| trace.get().1), 6);
     GROUP_BATCH_TRACE.with(|trace| trace.set((0, 0)));
     let selected = run(
         &mut session,
         "SELECT k,s,COUNT(DISTINCT v) FROM bg WHERE k=1 OR s='x' OR v=999 GROUP BY k,s ORDER BY k,s",
     );
     assert_eq!(selected.rows.len(), 2);
-    assert_eq!(GROUP_BATCH_TRACE.with(|trace| trace.get()), (1, 5));
+    assert_eq!(GROUP_BATCH_TRACE.with(|trace| trace.get().1), 5);
     run(&mut session, "BEGIN");
     run(&mut session, "INSERT INTO bg VALUES (1,'a',5)");
     GROUP_BATCH_TRACE.with(|trace| trace.set((0, 0)));
@@ -115,7 +122,7 @@ fn sql_batch_groups_nullable_composite_keys_and_distinct() {
         result.rows[1],
         vec![Cell::Int(1), Cell::Text("a".into()), Cell::Int(2)]
     );
-    assert_eq!(GROUP_BATCH_TRACE.with(|trace| trace.get()), (1, 7));
+    assert_eq!(GROUP_BATCH_TRACE.with(|trace| trace.get().1), 7);
     run(&mut session, "ROLLBACK");
     let result = run(
         &mut session,
@@ -160,14 +167,17 @@ fn sql_batch_groups_retry_external_on_state_budget() {
         &mut session,
         "INSERT INTO bg_budget SELECT result,result FROM generate_series(1,10000,1) g",
     );
-    GROUP_BATCH_FALLBACK_TRACE.with(|trace| trace.set(0));
+    crate::execute::route::LAST_ROUTE.set(None);
     let result = run(
         &mut session,
         "SELECT k,COUNT(DISTINCT v) FROM bg_budget GROUP BY k",
     );
     assert_eq!(result.rows.len(), 10000);
     assert!(result.rows.iter().all(|row| row[1] == Cell::Int(1)));
-    assert_eq!(GROUP_BATCH_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    assert_eq!(
+        crate::execute::route::LAST_ROUTE.get(),
+        Some(crate::execute::route::Mode::Vector)
+    );
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

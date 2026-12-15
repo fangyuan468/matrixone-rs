@@ -802,7 +802,7 @@ pub(super) fn apply_window_op(
 ) -> Result<(PhysicalOp, Vec<Expr>, Vec<Kind>)> {
     if !proj_exprs
         .iter()
-        .any(crate::window::contains_in_current_query)
+        .any(crate::execute::window::contains_in_current_query)
     {
         return Ok((input_op, proj_exprs, Vec::new()));
     }
@@ -855,7 +855,7 @@ pub(super) fn apply_window_op(
         format_clause: None,
     };
     let (rewritten_query, windowed_schema, win_plan) =
-        crate::window::plan(&win_query, Some(&input_schema), context)?;
+        crate::execute::window::plan(&win_query, Some(&input_schema), context)?;
     let SetExpr::Select(rewritten_select) = rewritten_query.body.as_ref() else {
         unreachable!();
     };
@@ -931,7 +931,7 @@ pub(super) fn build_output_pipeline(
             else {
                 return Ok(None);
             };
-            crate::aggregate::scalar_key(bound.kind())?;
+            crate::aggregate::core::scalar_key(bound.kind())?;
             group_kinds.push(bound.kind().clone());
             bound_groups.push(bound);
         }
@@ -981,16 +981,16 @@ pub(super) fn build_output_pipeline(
         for (o_expr, &spec) in order_ast.iter().zip(&clauses.order_specs) {
             if distinct
                 && matches!(
-                    crate::aggregate::normalized(o_expr),
+                    crate::aggregate::core::normalized(o_expr),
                     Expr::Value(Value::Null)
                 )
             {
                 continue;
             }
-            let norm = crate::aggregate::normalized(o_expr);
+            let norm = crate::aggregate::core::normalized(o_expr);
             if let Some(pos) = select_ast
                 .iter()
-                .position(|s| crate::aggregate::normalized(s) == norm)
+                .position(|s| crate::aggregate::core::normalized(s) == norm)
             {
                 order_matching_select.push((Ok(pos), spec));
             } else {
@@ -1099,16 +1099,16 @@ pub(super) fn build_output_pipeline(
         for (o_expr, &spec) in order_ast.iter().zip(&clauses.order_specs) {
             if distinct
                 && matches!(
-                    crate::aggregate::normalized(o_expr),
+                    crate::aggregate::core::normalized(o_expr),
                     Expr::Value(Value::Null)
                 )
             {
                 continue;
             }
-            let norm = crate::aggregate::normalized(o_expr);
+            let norm = crate::aggregate::core::normalized(o_expr);
             if let Some(pos) = select_ast
                 .iter()
-                .position(|s| crate::aggregate::normalized(s) == norm)
+                .position(|s| crate::aggregate::core::normalized(s) == norm)
             {
                 order_matching_select.push((Ok(pos), spec));
             } else {
@@ -1169,7 +1169,7 @@ pub(super) fn build_output_pipeline(
     if distinct {
         let mut dedup_groups = Vec::with_capacity(select_ast.len());
         for (i, kind) in post_kinds[..select_ast.len()].iter().enumerate() {
-            crate::aggregate::scalar_key(kind)?;
+            crate::aggregate::core::scalar_key(kind)?;
             dedup_groups.push(BoundExpr::Slot {
                 slot: SlotId(i as u16),
                 kind: kind.clone(),
@@ -1331,7 +1331,7 @@ pub(super) fn compile_select_with_state(
         && let Some(order_by) = &query.order_by
         && order_by.exprs.iter().any(|item| {
             !matches!(
-                crate::aggregate::normalized(&item.expr),
+                crate::aggregate::core::normalized(&item.expr),
                 Expr::Value(Value::Null)
             ) && matches!(&item.expr, Expr::Value(value) if !matches!(value, Value::Number(..)))
         })
@@ -1398,7 +1398,7 @@ pub(super) fn compile_select_with_state(
     {
         return Ok(None);
     }
-    if parsed.inputs.len() == 1 && crate::window::needed(query) {
+    if parsed.inputs.len() == 1 && crate::execute::window::needed(query) {
         for slot in 0..parsed.inputs[0].schema.fields.len() {
             top_slots.insert(slot);
         }
@@ -1406,7 +1406,7 @@ pub(super) fn compile_select_with_state(
 
     if clauses.all_exprs[clauses.where_range.clone()]
         .iter()
-        .any(crate::window::contains_in_current_query)
+        .any(crate::execute::window::contains_in_current_query)
     {
         return Err(Error::unsupported("ROW_NUMBER in WHERE is not implemented"));
     }
