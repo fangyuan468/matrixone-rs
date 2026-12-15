@@ -108,6 +108,7 @@ pub(crate) struct ScanMetrics {
     pub(crate) cold_rows: u64,
     pub(crate) hot_rows: u64,
     pub(crate) repeated_column_reads: u64,
+    pub(crate) cold_blocks_seen: u64,
     pub(crate) cold_blocks_pruned: u64,
 }
 
@@ -115,6 +116,8 @@ struct ScanMetricsState {
     metrics: ScanMetrics,
     seen_columns: Vec<(u64, u32)>,
     seen_ticket: crate::batch::lease::Reservation,
+    #[cfg(test)]
+    scanned_blocks: Vec<u64>,
 }
 
 impl ScanMetricsState {
@@ -437,6 +440,8 @@ impl<'a> ScanSource<'a> {
                 metrics: ScanMetrics::default(),
                 seen_columns: Vec::new(),
                 seen_ticket: budget.reserve(0)?,
+                #[cfg(test)]
+                scanned_blocks: Vec::new(),
             }),
         })
     }
@@ -475,6 +480,14 @@ impl<'a> ScanSource<'a> {
     }
 
     pub(crate) fn cold_block_may_match(&self, block: &super::column_catalog::BlockMeta) -> bool {
+        {
+            let mut metrics = self.metrics.lock().unwrap();
+            metrics.metrics.cold_blocks_seen = metrics.metrics.cold_blocks_seen.saturating_add(1);
+        }
+        #[cfg(test)]
+        if crate::exec_guard::block_pruning_disabled() {
+            return true;
+        }
         self.prune_predicates
             .iter()
             .all(|predicate| predicate.may_match_block(block, &self.catalog.schema))
@@ -483,6 +496,16 @@ impl<'a> ScanSource<'a> {
     pub(crate) fn record_pruned_block(&self) {
         let mut metrics = self.metrics.lock().unwrap();
         metrics.metrics.cold_blocks_pruned = metrics.metrics.cold_blocks_pruned.saturating_add(1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_read_trace(&self) -> ReadTrace {
+        let state = self.metrics.lock().unwrap();
+        ReadTrace {
+            blocks: state.scanned_blocks.clone(),
+            columns: state.seen_columns.clone(),
+            column_bytes: state.metrics.compressed_bytes as usize,
+        }
     }
 
     pub(crate) fn cold_blocks(&self) -> super::column_catalog::BlockPages<'_> {
@@ -510,6 +533,8 @@ impl<'a> ScanSource<'a> {
                 metrics: ScanMetrics::default(),
                 seen_columns: Vec::new(),
                 seen_ticket: budget.reserve(0)?,
+                #[cfg(test)]
+                scanned_blocks: Vec::new(),
             }),
         })
     }
@@ -578,6 +603,10 @@ impl<'a> ScanSource<'a> {
                 decoded: (col.len() * std::mem::size_of::<u64>()) as u64,
             };
             let mut metrics = self.metrics.lock().unwrap();
+            #[cfg(test)]
+            if !metrics.scanned_blocks.contains(&block.block_id) {
+                metrics.scanned_blocks.push(block.block_id);
+            }
             metrics.metrics.decoded_bytes =
                 metrics.metrics.decoded_bytes.saturating_add(bytes.decoded);
             Ok((col, ticket, bytes))
@@ -776,6 +805,10 @@ impl<'a> ScanSource<'a> {
             let ticket = ticket_value;
             let values = values_value;
             let mut metrics = self.metrics.lock().unwrap();
+            #[cfg(test)]
+            if !metrics.scanned_blocks.contains(&block.block_id) {
+                metrics.scanned_blocks.push(block.block_id);
+            }
             metrics.metrics.decoded_bytes = metrics
                 .metrics
                 .decoded_bytes
@@ -1644,7 +1677,7 @@ impl ScanColumn {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub(crate) struct ReadTrace {
     #[cfg(test)]
     pub(crate) blocks: Vec<u64>,

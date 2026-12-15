@@ -391,7 +391,7 @@ pub(super) fn build_leaf_node(
         {
             Some(ScanLookup::PrimaryPrefix(values))
         } else if let Some((index, values)) =
-            crate::query::secondary_lookup(Some(&local_where), schema, cenv.context)
+            crate::expr::secondary_lookup(Some(&local_where), schema, cenv.context)
         {
             let sorted_int_pk = schema.single_primary().is_some_and(|pos| {
                 matches!(

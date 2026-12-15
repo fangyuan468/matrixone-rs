@@ -13,7 +13,7 @@ pub(crate) mod plan;
 pub(crate) mod route;
 mod scheduler;
 mod spill;
-mod window;
+pub(crate) mod window;
 
 pub(crate) use window::needed as window_needed;
 

@@ -925,45 +925,31 @@ pub(super) fn compile_bound_expr_fast(
             let inner_bound =
                 compile_bound_expr_with_custom(inner, slot_lookup, expected_kind, cenv, custom)?;
             let kind = inner_bound.kind().clone();
+            if !matches!(kind, Kind::Decimal(1..=38, _)) {
+                return None;
+            }
             let zero = Expr::Value(Value::Number("0".into(), false));
             let zero_bound = BoundExpr::Const(TypedScalar::new(Kind::Int, Cell::Int(0)).ok()?);
-            if matches!(kind, Kind::Decimal(1..=38, _)) {
-                let plan = crate::decimal::arithmetic_plan(
-                    &BinaryOperator::Minus,
-                    &zero,
-                    &Kind::Int,
-                    inner,
-                    &kind,
-                )
-                .ok()??;
-                if !matches!(plan.result(), Kind::Decimal(1..=38, _)) {
-                    return None;
-                }
-                Some(BoundExpr::Subtract {
-                    left: Box::new(zero_bound),
-                    right: Box::new(inner_bound),
-                    left_expr: Box::new(zero),
-                    right_expr: Box::new(inner.as_ref().clone()),
-                    left_kind: Kind::Int,
-                    right_kind: kind,
-                    plan,
-                })
-            } else {
-                let out_kind = crate::arithmetic::validate(
-                    &BinaryOperator::Minus,
-                    &zero,
-                    &Kind::Int,
-                    inner,
-                    &kind,
-                )
-                .ok()?;
-                Some(BoundExpr::ScalarBinary {
-                    op: BinaryOperator::Minus,
-                    left: Box::new(zero_bound),
-                    right: Box::new(inner_bound),
-                    kind: out_kind,
-                })
+            let plan = crate::decimal::arithmetic_plan(
+                &BinaryOperator::Minus,
+                &zero,
+                &Kind::Int,
+                inner,
+                &kind,
+            )
+            .ok()??;
+            if !matches!(plan.result(), Kind::Decimal(1..=38, _)) {
+                return None;
             }
+            Some(BoundExpr::Subtract {
+                left: Box::new(zero_bound),
+                right: Box::new(inner_bound),
+                left_expr: Box::new(zero),
+                right_expr: Box::new(inner.as_ref().clone()),
+                left_kind: Kind::Int,
+                right_kind: kind,
+                plan,
+            })
         }
         Expr::BinaryOp { left, op, right }
             if matches!(

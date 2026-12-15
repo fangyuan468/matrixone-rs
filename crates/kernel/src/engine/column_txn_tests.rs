@@ -3833,38 +3833,31 @@ fn column_batch_prunes_sealed_blocks_but_keeps_hot_and_private_rows() {
         blocks.push(block);
     }
     sql(&mut session, "UPDATE t SET v=150 WHERE id=1");
+    crate::exec_guard::reset_stats();
     assert_eq!(
         sql(&mut session, "SELECT SUM(v), SUM(id) FROM t").rows,
         vec![vec![Cell::Int(470), Cell::Int(10)]]
     );
-    let baseline_bytes = crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
-        let trace = slot.borrow();
-        let trace = trace.as_ref().expect("baseline must use column batches");
-        assert_eq!(trace.blocks, blocks);
-        trace.column_bytes
-    });
-    crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
+    let baseline = crate::exec_guard::snapshot_stats();
+    assert_eq!(baseline.blocks_total, blocks.len());
+    assert_eq!(baseline.blocks_pruned, 0);
+    crate::exec_guard::reset_stats();
     assert_eq!(
         sql(&mut session, "SELECT SUM(v) FROM t WHERE v >= 100").rows,
         vec![vec![Cell::Int(450)]]
     );
-    crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
-        let trace = slot.borrow();
-        let trace = trace.as_ref().expect("aggregate must use column batches");
-        assert_eq!(trace.blocks, vec![blocks[1]]);
-        assert_eq!(trace.columns.len(), 3);
-        assert!(!trace.columns.contains(&(blocks[1], 2)));
-        assert!(trace.column_bytes < baseline_bytes);
-        println!("column batch evidence: baseline_blocks=2 baseline_column_bytes={baseline_bytes} filtered_blocks=1 filtered_column_bytes={}", trace.column_bytes);
-    });
+    let filtered = crate::exec_guard::snapshot_stats();
+    assert_eq!(filtered.blocks_total, blocks.len());
+    assert_eq!(filtered.blocks_pruned, 1);
+    assert!(filtered.column_bytes_read < baseline.column_bytes_read);
+    crate::exec_guard::reset_stats();
     assert_eq!(
         sql(&mut session, "SELECT SUM(v) FROM t WHERE v = 200").rows,
         vec![vec![Cell::Int(200)]]
     );
-    crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
-        let trace = slot.borrow();
-        assert_eq!(trace.as_ref().unwrap().blocks, vec![blocks[1]]);
-    });
+    let eq_filtered = crate::exec_guard::snapshot_stats();
+    assert_eq!(eq_filtered.blocks_total, blocks.len());
+    assert_eq!(eq_filtered.blocks_pruned, 1);
     assert_eq!(
         sql(&mut session, "SELECT v FROM t WHERE v >= 100 ORDER BY v").rows,
         vec![
@@ -4772,6 +4765,7 @@ fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("budget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
     let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -4784,6 +4778,23 @@ fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
     drop(encoded);
     drop(catalog);
     drop(snapshot);
+    assert!(
+        crate::storage::column_layout::try_auto_seal_table(
+            &engine.db,
+            0,
+            id,
+            &schema.primary,
+            1,
+            65536,
+            crate::storage::column_layout::SealBudget {
+                max_rows: 100,
+                max_bytes: 65536,
+                max_blocks: 10,
+            },
+        )
+        .unwrap()
+        .is_some()
+    );
     let tx = engine.db.begin_write().unwrap();
     // Hot positions are now paged. Coverage is still collected as a bounded
     // input, so exercise its limit instead of relying on corrupt positions

@@ -244,7 +244,7 @@ fn execute(
             if context.lock_trace.is_some() {
                 select_lock::check_query(&inner, false)?;
             }
-            if crate::query::has_subquery(&inner) || crate::sql::has_derived(&inner) {
+            if crate::bind::has_subquery(&inner) || crate::sql::has_derived(&inner) {
                 crate::views::validate_dependencies(
                     &inner,
                     view,
@@ -528,7 +528,7 @@ pub(super) fn authorize_create_subqueries(
             &mut HashSet::new(),
         );
     }
-    if !crate::query::has_subquery(query) && !crate::sql::is_multi(query) {
+    if !crate::bind::has_subquery(query) && !crate::sql::is_multi(query) {
         return Ok(());
     }
     let durable = view.without_temporary();

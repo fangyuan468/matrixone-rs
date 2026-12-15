@@ -12,109 +12,7 @@ use std::{
     cmp::Ordering, collections::BTreeSet, ops::ControlFlow, rc::Rc, sync::atomic::AtomicBool,
 };
 
-// Only exact integer and text literals are used here; other SQL coercions
-// retain the normal scan until their equality semantics have a proven index
-// encoding.
-pub(crate) fn secondary_lookup(
-    selection: Option<&Expr>,
-    schema: &Schema,
-    context: EvalContext<'_>,
-) -> Option<(Index, Vec<Cell>)> {
-    #[cfg(test)]
-    if crate::exec_guard::secondary_index_lookup_disabled() {
-        return None;
-    }
-    fn conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
-        match crate::bind::unparenthesized(expr) {
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::And,
-                right,
-            } => {
-                conjuncts(left, out);
-                conjuncts(right, out);
-            }
-            expr => out.push(expr),
-        }
-    }
-    fn integer_literal(expr: &Expr) -> bool {
-        match crate::bind::unparenthesized(expr) {
-            Expr::Value(Value::Number(number, _)) => number.parse::<i128>().is_ok(),
-            Expr::UnaryOp {
-                op: UnaryOperator::Minus,
-                expr,
-            } => integer_literal(expr),
-            _ => false,
-        }
-    }
-    fn match_column_literal(
-        expression: &Expr,
-        field: &Field,
-        context: EvalContext<'_>,
-    ) -> Option<Cell> {
-        if field.kind.is_integer() {
-            if !integer_literal(expression) {
-                return None;
-            }
-            let value = eval(expression, None, &[], context).ok()?;
-            return crate::schema::coerce(value, field).ok();
-        }
-        if field.kind.is_text()
-            && let Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) =
-                crate::bind::unparenthesized(expression)
-        {
-            return Some(Cell::Text(text.clone()));
-        }
-        None
-    }
-    let mut predicates = Vec::new();
-    conjuncts(selection?, &mut predicates);
-    let unique_first = schema
-        .indexes
-        .iter()
-        .filter(|index| index.has_secondary_entries() && index.unique);
-    let non_unique = schema
-        .indexes
-        .iter()
-        .filter(|index| index.has_secondary_entries() && !index.unique);
-    for index in unique_first.chain(non_unique) {
-        let mut values = Vec::new();
-        for &column in &index.columns {
-            let field = &schema.fields[column];
-            if !field.kind.is_integer() && !field.kind.is_text() {
-                break;
-            }
-            let value = predicates.iter().find_map(|predicate| {
-                let Expr::BinaryOp {
-                    left,
-                    op: BinaryOperator::Eq,
-                    right,
-                } = predicate
-                else {
-                    return None;
-                };
-                [(left, right), (right, left)]
-                    .into_iter()
-                    .find_map(|(column, expression)| {
-                        let Expr::Identifier(name) = crate::bind::unparenthesized(column) else {
-                            return None;
-                        };
-                        if !crate::schema::name_eq(&name.value, &field.name) {
-                            return None;
-                        }
-                        match_column_literal(expression, field, context)
-                    })
-            });
-            let Some(value) = value else { break };
-            values.push(value);
-        }
-        if values.len() == index.columns.len() && !values.is_empty() {
-            return Some((index.clone(), values));
-        }
-    }
-    None
-}
-
+// TODO(cut-3b): `has_json_expression` and `projection_column` remain for legacy `query` / `derived_query` / `join`.
 pub(crate) fn has_json_expression(ast: &impl Visit) -> bool {
     struct Find;
     impl Visitor for Find {
@@ -355,8 +253,10 @@ pub(crate) fn explain_apply(query: &Query, database: &str, prepare: bool) -> Res
 }
 
 pub(crate) use crate::types::{RowSink, RowVisitor};
+// TODO(cut-3a/3b/3c): legacy query shell retained for `join.rs`, `view_query.rs`, `subquery.rs`, `views.rs`, and historical `snapshot_query`.
 pub(crate) type RowPrecheck<'a> = dyn Fn(&[(String, Row)]) -> Result<()> + 'a;
 
+// TODO(cut-3a): retained for `join.rs`.
 pub(crate) fn lock_source(
     trace: &crate::row_identity::Trace,
     view: &View<'_>,
@@ -403,6 +303,7 @@ fn scan_select_rows(
     }
 }
 
+// TODO(cut-3b/3c): retained for `views.rs` and `view_query.rs`.
 pub(crate) fn select<F>(
     query: &Query,
     view: &View<'_>,
@@ -430,6 +331,7 @@ where
 
 /// Execute an ordinary stored table with optional primary-key scan ordering.
 #[allow(clippy::too_many_arguments)]
+// TODO(cut-3b/3c): retained for `engine.rs` snapshot_query, `view_query.rs`, and `subquery.rs`.
 pub(crate) fn select_ordered(
     query: &Query,
     view: &View<'_>,
@@ -451,25 +353,6 @@ pub(crate) fn select_ordered(
         None,
         |_| Ok(None),
     )
-}
-
-pub(crate) fn has_subquery(node: &impl Visit) -> bool {
-    struct Find;
-    impl Visitor for Find {
-        type Break = ();
-
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
-            if matches!(
-                expr,
-                Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. }
-            ) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-    }
-    node.visit(&mut Find).is_break()
 }
 
 fn single_source_correlation_filter(
@@ -728,6 +611,7 @@ thread_local! {
     pub(crate) static PRIMARY_PREFIX_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// TODO(cut-3a/3b): retained for `join.rs` and `execute/compile/select.rs`.
 pub(crate) struct ParallelPredicate {
     nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
     len: usize,
@@ -1216,8 +1100,8 @@ where
         prefilter.iter().filter(|&&selected| selected).count() < output_columns
     });
     // Finish the outer scan before computing nested reads on the write view.
-    let materialize_nested_read =
-        matches!(view, View::Write(..)) && (crate::fulltext::needed(query) || has_subquery(query));
+    let materialize_nested_read = matches!(view, View::Write(..))
+        && (crate::fulltext::needed(query) || crate::bind::has_subquery(query));
     let ordered_storage = ordered_source
         && !prepare
         && ivfflat.is_none()
@@ -1236,9 +1120,9 @@ where
             None => false,
         };
     let secondary = if column_scan && !prepare {
-        schema
-            .as_ref()
-            .and_then(|schema| secondary_lookup(select.selection.as_ref(), schema, context))
+        schema.as_ref().and_then(|schema| {
+            crate::expr::secondary_lookup(select.selection.as_ref(), schema, context)
+        })
     } else {
         None
     };
@@ -1428,7 +1312,7 @@ where
                                     context,
                                 )?)? != Some(false))
                             };
-                            let reuse = if has_subquery(query) {
+                            let reuse = if crate::bind::has_subquery(query) {
                                 cache_key.as_ref().and_then(|key| {
                                     context
                                         .subqueries
@@ -1464,7 +1348,9 @@ where
                         } else if let Some(early_columns) = select
                             .selection
                             .as_ref()
-                            .filter(|_| context.outer.is_none() && !has_subquery(query))
+                            .filter(|_| {
+                                context.outer.is_none() && !crate::bind::has_subquery(query)
+                            })
                             .and_then(|selection| early_scan_predicate(selection, schema, context))
                         {
                             let filter = crate::expr::CompiledFilter::compile_where(
@@ -1589,7 +1475,7 @@ where
                 |_, _, emit, precheck| {
                     if parallel_enabled
                         && context.outer.is_none()
-                        && !has_subquery(query)
+                        && !crate::bind::has_subquery(query)
                         && let Some(selection) = select.selection.as_ref()
                         && let Some(schema) = schema.as_ref()
                         && let Some(columns) = plan.parallel_count_columns()
@@ -1617,7 +1503,7 @@ where
                         && !ordered_groups
                         && context.candidate_primary_in.is_none()
                         && context.outer.is_none()
-                        && !has_subquery(query)
+                        && !crate::bind::has_subquery(query)
                         && let Some(selection) = select.selection.as_ref()
                         && let Some(schema_ref) = schema.as_ref()
                         && let Some(predicate) =
@@ -1649,7 +1535,7 @@ where
                         && select.selection.is_none()
                         && parallel_enabled
                         && context.outer.is_none()
-                        && !has_subquery(query)
+                        && !crate::bind::has_subquery(query)
                         && let Some(schema_ref) = schema.as_ref()
                         && let Some(input) =
                             plan.parallel_aggregate_input(schema_ref, false, context)
@@ -1693,13 +1579,15 @@ where
                         let early_columns = select
                             .selection
                             .as_ref()
-                            .filter(|_| context.outer.is_none() && !has_subquery(query))
+                            .filter(|_| {
+                                context.outer.is_none() && !crate::bind::has_subquery(query)
+                            })
                             .and_then(|selection| {
                                 early_scan_predicate(selection, schema_ref, context)
                             });
                         if select.selection.is_none()
                             && context.outer.is_none()
-                            && !has_subquery(query)
+                            && !crate::bind::has_subquery(query)
                             && let Some(input) =
                                 plan.parallel_aggregate_input(schema_ref, false, context)
                             && let Some(state) = view.parallel_aggregate(
@@ -1725,7 +1613,7 @@ where
                         }
                         if select.selection.is_none()
                             && context.outer.is_none()
-                            && !has_subquery(query)
+                            && !crate::bind::has_subquery(query)
                             && let Some((groups, columns)) = plan.parallel_group_counts(schema_ref)
                             && let Some(state) = view.parallel_group_count(
                                 name,
@@ -1750,7 +1638,7 @@ where
                         }
                         if select.selection.is_none()
                             && context.outer.is_none()
-                            && !has_subquery(query)
+                            && !crate::bind::has_subquery(query)
                             && let Some(columns) = plan.parallel_count_columns()
                             && let Some(counts) =
                                 view.parallel_count(name, schema_ref, cancel, &columns)?
@@ -1992,6 +1880,7 @@ where
 // JSON expression plans use MySQL display widths for their companion scalar
 // columns. Apply that result-only contract to the whole query, including when
 // JSON appears only in a predicate or subquery, without changing stored kinds.
+// TODO(cut-3a): retained for `join.rs`.
 pub(crate) fn json_result_metadata(
     query: &Query,
     source: Option<&Schema>,
@@ -2078,6 +1967,7 @@ pub(crate) fn json_result_metadata(
 }
 
 #[allow(clippy::too_many_arguments)]
+// TODO(cut-3a): retained for `join.rs`.
 pub(crate) fn select_rows_with<F>(
     query: &Query,
     schema: Option<Schema>,
@@ -2092,7 +1982,7 @@ pub(crate) fn select_rows_with<F>(
 where
     F: FnOnce(Option<bool>, bool, &mut RowVisitor<'_>, &RowPrecheck<'_>) -> Result<()>,
 {
-    if !crate::window::needed(query) {
+    if !crate::execute::window_needed(query) {
         return select_rows_without_window(
             query,
             schema,
@@ -2105,7 +1995,13 @@ where
             input,
         );
     }
-    let (rewritten, windowed, plan) = crate::window::plan(query, schema.as_ref(), context)?;
+    let selection = match query.body.as_ref() {
+        SetExpr::Select(select) => select.selection.clone(),
+        _ => None,
+    };
+    let (rewritten, windowed, plan) =
+        crate::execute::window::plan(query, schema.as_ref(), context)?;
+    let source_schema = plan.source().clone();
     select_rows_without_window(
         &rewritten,
         Some(windowed),
@@ -2116,33 +2012,32 @@ where
         charge_result,
         sink,
         |_, _, emit, precheck| {
-            let mut rows = Vec::new();
-            let mut bytes = 0usize;
+            let mut keyed = Vec::new();
             input(
                 None,
                 true,
                 &mut |(source, row)| {
                     check_cancel(cancel)?;
-                    if let Some(selection) = plan.selection() {
+                    if let Some(selection) = &selection {
                         let predicate = EvalContext {
                             fulltext_filter: true,
                             ..context
                         };
-                        if truth(eval(selection, Some(plan.source()), &row, predicate)?)?
+                        if truth(eval(selection, Some(&source_schema), &row, predicate)?)?
                             != Some(true)
                         {
                             return Ok(true);
                         }
                     }
-                    crate::window::charge(&mut bytes, &row)?;
-                    rows.push((source, row));
+                    keyed.push((source, row));
                     Ok(true)
                 },
                 &|_| Ok(()),
             )?;
-            precheck(&rows)?;
-            for row in plan.execute(rows, &mut bytes, context, cancel)? {
-                if !emit(row)? {
+            precheck(&keyed)?;
+            let rows = keyed.into_iter().map(|(_, row)| row).collect();
+            for row in plan.execute_rows(rows, context, cancel)? {
+                if !emit((String::new(), row))? {
                     break;
                 }
             }

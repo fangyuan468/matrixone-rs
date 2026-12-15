@@ -1337,15 +1337,15 @@ fn single_table_lock_scope(command: &crate::sql::Command) -> bool {
         Command::Select(query, _) => {
             query.with.is_none()
                 && !crate::sql::has_snapshot_sources(query)
-                && !crate::query::has_subquery(query)
+                && !crate::bind::has_subquery(query)
         }
         Command::Insert(insert, _) => insert.source.as_ref().is_some_and(|query| {
             query.with.is_none()
                 && matches!(query.body.as_ref(), SetExpr::Values(_))
-                && !crate::query::has_subquery(insert)
+                && !crate::bind::has_subquery(insert)
         }),
-        Command::Update(statement, _, _, _) => !crate::query::has_subquery(statement.as_ref()),
-        Command::Delete(delete, _) => !crate::query::has_subquery(delete),
+        Command::Update(statement, _, _, _) => !crate::bind::has_subquery(statement.as_ref()),
+        Command::Delete(delete, _) => !crate::bind::has_subquery(delete),
         _ => false,
     }
 }

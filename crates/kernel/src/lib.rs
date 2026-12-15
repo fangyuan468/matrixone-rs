@@ -69,7 +69,6 @@ mod vector;
 mod vector_metrics;
 mod vector_ops;
 mod views;
-mod window;
 mod write;
 
 #[cfg(test)]

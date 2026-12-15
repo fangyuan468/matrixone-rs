@@ -14,8 +14,8 @@ use super::{
     expr::{
         CompileEnv, balance_boolean_chains, collect_slots, combine_conjuncts, compile_bound_expr,
         compile_bound_expr_with_custom, compile_bound_predicate,
-        compile_bound_predicate_with_custom, fold_constant_ast, slot_index, slot_lookup_map,
-        split_conjuncts, supported_column_kind,
+        compile_bound_predicate_with_custom, expr_has_column_or_subquery, fold_constant_ast,
+        slot_index, slot_lookup_map, split_conjuncts, supported_column_kind,
     },
     join::{
         JoinEdge, LeafNode, PredicatePlan, assemble_join_pipeline, build_leaf_node,
@@ -500,6 +500,68 @@ pub(super) fn trace_output_runtime_target(
     }
 }
 
+fn validate_where_literals(
+    exprs: &[Expr],
+    global_info: &[(usize, usize, Kind)],
+    context: EvalContext<'_>,
+) -> Result<()> {
+    let mut parts = Vec::new();
+    for expr in exprs {
+        split_conjuncts(expr, &mut parts);
+    }
+    for part in parts {
+        match crate::bind::unparenthesized(&part) {
+            Expr::Between { low, high, .. } => {
+                let zero_err = context.division_by_zero_is_error
+                    || (crate::variables::sql_mode_enabled(
+                        context.sql_mode,
+                        "ERROR_FOR_DIVISION_BY_ZERO",
+                    ) && crate::variables::sql_mode_enabled(
+                        context.sql_mode,
+                        "STRICT_TRANS_TABLES",
+                    ));
+                let eval_ctx = EvalContext {
+                    division_by_zero_is_error: zero_err,
+                    ..context
+                };
+                for bound in [low, high] {
+                    if !expr_has_column_or_subquery(bound)
+                        && !contains_aggregate(bound)
+                        && !crate::expr::contains_sleep(bound)
+                    {
+                        crate::expr::eval(bound, None, &[], eval_ctx)?;
+                    }
+                }
+            }
+            Expr::BinaryOp {
+                left,
+                op:
+                    BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq,
+                right,
+            } => {
+                for (col, lit) in [(left, right), (right, left)] {
+                    if let Some(slot) = slot_index(col)
+                        && global_info
+                            .get(slot)
+                            .is_some_and(|(_, _, kind)| *kind == Kind::Date)
+                        && let Expr::Value(Value::SingleQuotedString(s)) =
+                            crate::bind::unparenthesized(lit)
+                    {
+                        crate::date::comparison(crate::types::Cell::Text(s.clone()))?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn bind_select_clauses(
     query: &Query,
     parsed: &ParsedSelect<'_>,
@@ -755,6 +817,12 @@ pub(super) fn bind_select_clauses(
         }
         (ranges, global_info)
     };
+
+    validate_where_literals(
+        &all_exprs[where_start..where_end],
+        &global_info,
+        scope.context,
+    )?;
 
     if !corr_joins.is_empty() {
         for (corr_idx, spec) in corr_joins.iter_mut().enumerate() {

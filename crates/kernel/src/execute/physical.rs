@@ -59,6 +59,13 @@ fn agg_spill_threshold() -> usize {
     if let Some(limit) = spill::TEST_FORCE_AGG_SPILL_BYTES.get() {
         return limit;
     }
+    #[cfg(test)]
+    {
+        let test_mem = crate::sort::TEST_DISTINCT_MEMORY.with(std::cell::Cell::get);
+        if test_mem > 0 {
+            return test_mem;
+        }
+    }
     AGG_SPILL_THRESHOLD_BYTES
 }
 
@@ -66,6 +73,13 @@ pub(super) fn sort_spill_threshold() -> usize {
     #[cfg(test)]
     if let Some(limit) = spill::TEST_FORCE_SORT_SPILL_BYTES.get() {
         return limit;
+    }
+    #[cfg(test)]
+    {
+        let test_mem = crate::sort::TEST_SORT_MEMORY.with(std::cell::Cell::get);
+        if test_mem > 0 {
+            return test_mem;
+        }
     }
     SORT_SPILL_THRESHOLD_BYTES
 }
@@ -82,11 +96,15 @@ fn join_needs_spill(tbl: &CompactHashTable<'_>, threshold: usize, budget: &Budge
 
 #[derive(Default)]
 pub(super) struct ExecutionStats {
+    pub(super) zm_seen_blocks: AtomicU64,
     pub(super) zm_pruned_blocks: AtomicU64,
+    pub(super) compressed_bytes: AtomicU64,
     pub(super) rf_pruned_rows: AtomicU64,
     pub(super) spill_partitions: AtomicU64,
     pub(super) spill_bytes: AtomicU64,
     pub(super) workers_used: AtomicU64,
+    #[cfg(test)]
+    pub(super) test_trace: std::sync::Mutex<crate::storage::column_engine_read::ReadTrace>,
 }
 
 #[derive(Clone)]
@@ -523,9 +541,23 @@ impl PhysicalPlan {
         // owns the test counter; worker threads must not touch it.
         #[cfg(test)]
         {
+            let seen = stats.zm_seen_blocks.load(AtomicOrdering::Relaxed);
+            for _ in 0..seen {
+                crate::exec_guard::record_block_seen();
+            }
             let pruned = stats.zm_pruned_blocks.load(AtomicOrdering::Relaxed);
             for _ in 0..pruned {
                 crate::exec_guard::record_block_pruned();
+            }
+            let bytes = stats.compressed_bytes.load(AtomicOrdering::Relaxed);
+            if bytes > 0 {
+                crate::exec_guard::record_column_read(bytes as usize);
+            }
+            if seen > 0 {
+                let mut trace = stats.test_trace.lock().unwrap().clone();
+                trace.blocks.sort_unstable();
+                trace.blocks.dedup();
+                crate::storage::COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = Some(trace));
             }
         }
         Ok(reply)
@@ -942,6 +974,15 @@ impl ScanOp {
             };
         }
 
+        #[cfg(test)]
+        let disable_pruning = crate::exec_guard::block_pruning_disabled();
+        #[cfg(not(test))]
+        let disable_pruning = false;
+        let prune = if disable_pruning {
+            Vec::new()
+        } else {
+            self.prune.clone()
+        };
         if !active_view.is_committed_read() {
             let needed = self.needed_mask();
             return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
@@ -1027,8 +1068,24 @@ impl ScanOp {
                         let metrics = reader.metrics();
                         scan_ctx
                             .stats
+                            .zm_seen_blocks
+                            .fetch_add(metrics.cold_blocks_seen, AtomicOrdering::Relaxed);
+                        scan_ctx
+                            .stats
                             .zm_pruned_blocks
                             .fetch_add(metrics.cold_blocks_pruned, AtomicOrdering::Relaxed);
+                        scan_ctx
+                            .stats
+                            .compressed_bytes
+                            .fetch_add(metrics.compressed_bytes, AtomicOrdering::Relaxed);
+                        #[cfg(test)]
+                        {
+                            let rt = reader.test_read_trace();
+                            let mut dst = scan_ctx.stats.test_trace.lock().unwrap();
+                            dst.blocks.extend(rt.blocks);
+                            dst.columns.extend(rt.columns);
+                            dst.column_bytes = dst.column_bytes.saturating_add(rt.column_bytes);
+                        }
                         Ok(())
                     },
                     |primary, worker| {
@@ -1170,8 +1227,24 @@ impl ScanOp {
                 let metrics = source.metrics();
                 scan_ctx
                     .stats
+                    .zm_seen_blocks
+                    .fetch_add(metrics.cold_blocks_seen, AtomicOrdering::Relaxed);
+                scan_ctx
+                    .stats
                     .zm_pruned_blocks
                     .fetch_add(metrics.cold_blocks_pruned, AtomicOrdering::Relaxed);
+                scan_ctx
+                    .stats
+                    .compressed_bytes
+                    .fetch_add(metrics.compressed_bytes, AtomicOrdering::Relaxed);
+                #[cfg(test)]
+                {
+                    let rt = source.test_read_trace();
+                    let mut dst = scan_ctx.stats.test_trace.lock().unwrap();
+                    dst.blocks.extend(rt.blocks);
+                    dst.columns.extend(rt.columns);
+                    dst.column_bytes = dst.column_bytes.saturating_add(rt.column_bytes);
+                }
                 scan_res
             },
         )
@@ -1432,6 +1505,8 @@ impl SpoolNode {
 
         if let Some(mut parts) = spilled {
             parts.finish_writers()?;
+            #[cfg(test)]
+            crate::sort::TEST_SORT_SPILLED.with(|cell| cell.set(true));
             exec.stats
                 .spill_partitions
                 .fetch_add(parts.non_empty_partitions() as u64, AtomicOrdering::Relaxed);
@@ -3764,6 +3839,10 @@ impl HashAggregateOp {
         {
             crate::aggregate::core::GROUP_BATCH_TRACE
                 .with(|trace| trace.set((traced_batches, traced_rows)));
+            if !self.aggregates.is_empty() {
+                crate::aggregate::FIXED_DECIMAL_BATCH_TRACE
+                    .with(|trace| trace.set((traced_batches, traced_rows)));
+            }
             crate::exec_guard::record_batch_agg_batches(traced_batches);
         }
 
@@ -3773,6 +3852,15 @@ impl HashAggregateOp {
 
         if let Some(mut parts) = partitions {
             parts.finish_writers()?;
+            #[cfg(test)]
+            {
+                let limit = crate::sort::TEST_SORT_SPILL_LIMIT.with(std::cell::Cell::get);
+                if limit < usize::MAX && parts.total_bytes() > limit {
+                    return Err(Error::resource("distinct spill limit exceeded"));
+                }
+            }
+            #[cfg(test)]
+            crate::sort::TEST_SORT_SPILLED.with(|cell| cell.set(true));
             exec.stats
                 .spill_partitions
                 .fetch_add(parts.non_empty_partitions() as u64, AtomicOrdering::Relaxed);
@@ -3848,6 +3936,8 @@ impl HashAggregateOp {
         table.drain_into_gather(false, exec.cancel, gather, sink)?;
         if let Some(mut parts) = sub_parts {
             parts.finish_writers()?;
+            #[cfg(test)]
+            crate::sort::TEST_SORT_SPILLED.with(|cell| cell.set(true));
             exec.stats
                 .spill_partitions
                 .fetch_add(parts.non_empty_partitions() as u64, AtomicOrdering::Relaxed);
@@ -4132,6 +4222,8 @@ impl SortOp {
             } else {
                 drop(vec_ticket);
             }
+            #[cfg(test)]
+            crate::sort::TEST_SORT_SPILLED.with(|cell| cell.set(true));
             exec.stats
                 .spill_partitions
                 .fetch_add(external.run_count() as u64, AtomicOrdering::Relaxed);

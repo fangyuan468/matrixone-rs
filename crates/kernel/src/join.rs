@@ -946,7 +946,7 @@ fn normalize_inner_graph(
     let global_count = crate::sql::is_global_join_count(query);
     if context.outer.is_some()
         || (crate::aggregate::needed(query) && !global_count)
-        || crate::query::has_subquery(query)
+        || crate::bind::has_subquery(query)
         || query.order_by.is_some()
         || query.limit.is_some()
         || query.offset.is_some()
@@ -1108,7 +1108,7 @@ fn reorder_comma_sources(
     scan_stats: &mut Vec<Option<ScanStats>>,
 ) -> Result<()> {
     let correlated_candidates =
-        context.candidate_primary_in.is_some() || crate::query::has_subquery(query);
+        context.candidate_primary_in.is_some() || crate::bind::has_subquery(query);
     let SetExpr::Select(select) = query.body.as_mut() else {
         return Ok(());
     };
@@ -6922,7 +6922,7 @@ fn select_impl(
             "MATCH in aggregate or UPDATE JOIN is not implemented",
         ));
     }
-    let cache_candidate_scans = crate::query::has_subquery(query);
+    let cache_candidate_scans = crate::bind::has_subquery(query);
     let apply = crate::series::is_apply(query);
     let tracing = context.lock_trace.is_some();
     debug_assert!(!tracing || (!apply && !update_keys));
@@ -7645,7 +7645,7 @@ fn select_impl(
             && context.outer.is_none()
             && matches!(view, View::Read(..))
             && !crate::aggregate::needed(&rewritten)
-            && !crate::window::needed(&rewritten)
+            && !crate::execute::window_needed(&rewritten)
             && rewritten.order_by.is_none()
             && rewritten.limit.is_none()
             && rewritten.offset.is_none()

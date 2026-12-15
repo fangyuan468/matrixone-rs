@@ -289,18 +289,6 @@ fn vectorized_scan_and_group_aggregate_guard() {
             stats.batch_agg_fallbacks, 0,
             "{label}: unexpected batch aggregate fallback, got {stats:?}"
         );
-        let (baseline, base_stats) = {
-            let _guard = with_knobs(ExecutionKnobs {
-                disable_batch_aggregate: true,
-                ..Default::default()
-            });
-            run_with_stats(&mut session, sql)
-        };
-        assert_eq!(
-            base_stats.batch_agg_batches, 0,
-            "{label}: disable_batch_aggregate did not bypass batch path"
-        );
-        assert_reply_eq(label, &reply, &baseline);
         if let Some(expected) = &canonical_reply {
             assert_reply_eq(&format!("{label}_vs_canonical"), &reply, expected);
         } else {

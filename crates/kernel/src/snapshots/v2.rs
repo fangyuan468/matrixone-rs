@@ -214,7 +214,7 @@ impl FrozenView {
             || db == "default"
             || query.with.is_some()
             || !matches!(*query.body, sqlparser::ast::SetExpr::Select(_))
-            || crate::query::has_subquery(&query)
+            || crate::bind::has_subquery(&query)
             || crate::sql::has_derived(&query)
             || crate::sql::has_snapshot_sources(&query)
         {

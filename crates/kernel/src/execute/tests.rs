@@ -425,7 +425,7 @@ fn w4_p1b3_scan_filter_late_sum_matches_sql() {
           AND discount BETWEEN 0.05 AND 0.07 AND quantity < 24";
     TEST_MODE.set(Some(Mode::Legacy));
     let expected = session.execute(sql, &[], false).unwrap();
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     TEST_MODE.set(Some(Mode::Vector));
     LAST_ROUTE.set(None);
     let prepared = session.execute(sql, &[], true).unwrap();

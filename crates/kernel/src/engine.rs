@@ -3272,7 +3272,7 @@ impl Session {
                                                    prepare: bool,
                                                    depth: usize,
                                                    sink: Option<
-                                &mut crate::query::RowSink<'_>,
+                                &mut crate::types::RowSink<'_>,
                             >| {
                                 derived_query::execute(
                                     self,
@@ -3283,7 +3283,7 @@ impl Session {
                                         outer: None,
                                         scope_columns: None,
                                         join_reorder_forbidden: context.join_reorder_forbidden
-                                            || crate::aggregate::needed(query)
+                                            || crate::aggregate::core::needed(query)
                                             || query.limit.is_some()
                                             || query.offset.is_some()
                                             || query.fetch.is_some()
@@ -3465,7 +3465,7 @@ impl Session {
                         }
                         if let crate::sql::Command::CreateView(name, query, _) = &command
                             && (crate::sql::is_multi(query)
-                                || crate::query::has_subquery(query)
+                                || crate::bind::has_subquery(query)
                                 || crate::sql::has_derived(query))
                         {
                             view_query::authorize_create_subqueries(self, &view, query, context)?;

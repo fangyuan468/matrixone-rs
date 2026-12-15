@@ -380,7 +380,7 @@ pub(crate) struct Route {
 }
 
 fn is_single_table_select(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> bool {
-    if query.with.is_some() || crate::query::has_subquery(query) {
+    if query.with.is_some() || crate::bind::has_subquery(query) {
         return false;
     }
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -436,7 +436,7 @@ impl Route {
     fn has_index_lookup(filter: Option<&Expr>, schema: &Schema, context: EvalContext<'_>) -> bool {
         crate::expr::primary_key(filter, schema, context).is_some()
             || crate::expr::primary_key_prefix(filter, schema, context).is_some()
-            || crate::query::secondary_lookup(filter, schema, context).is_some()
+            || crate::expr::secondary_lookup(filter, schema, context).is_some()
     }
 
     pub(crate) fn select_general(

@@ -1909,3 +1909,23 @@ fn validate_expr_uncached(
         _ => Err(Error::unsupported("expression is not implemented")),
     }
 }
+
+pub(crate) fn has_subquery(node: &impl Visit) -> bool {
+    use std::ops::ControlFlow;
+    struct Find;
+    impl Visitor for Find {
+        type Break = ();
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+            if matches!(
+                expr,
+                Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. }
+            ) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    node.visit(&mut Find).is_break()
+}

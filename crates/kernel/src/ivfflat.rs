@@ -1361,7 +1361,7 @@ fn plan_search(
         return Ok(None);
     }
     if select.distinct.is_some()
-        || crate::aggregate::needed(query)
+        || crate::aggregate::core::needed(query)
         || view.temporary(name)?.is_some()
     {
         return Ok(None);

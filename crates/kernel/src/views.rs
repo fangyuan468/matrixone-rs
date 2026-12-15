@@ -104,6 +104,7 @@ pub(crate) fn bound_schema(
             None,
         )?
     } else {
+        // TODO(cut-3b): replace with execute/ prepare once view queries are unified.
         crate::query::select(query, &durable, context, cancel, true, |_| Ok(None))?
     };
     if schema.fields.is_empty() || schema.fields.len() > 64 {
@@ -306,7 +307,7 @@ pub(crate) fn derived_sources(query: &Query) -> Result<Vec<sqlparser::ast::Table
 
 /// Collect supported predicate subqueries over durable base tables.
 pub(crate) fn predicate_subqueries(query: &Query) -> Result<Vec<Query>> {
-    if !crate::query::has_subquery(query) {
+    if !crate::bind::has_subquery(query) {
         return Ok(Vec::new());
     }
     let mut other = query.clone();
@@ -318,7 +319,7 @@ pub(crate) fn predicate_subqueries(query: &Query) -> Result<Vec<Query>> {
     }
     let selection = select.selection.take();
     let having = select.having.take();
-    if crate::query::has_subquery(&other) {
+    if crate::bind::has_subquery(&other) {
         return Err(Error::unsupported(
             "subqueries in view WHERE or HAVING only",
         ));
@@ -764,12 +765,13 @@ fn schema_inner(
         ));
     }
     // A format-gated aggregate view is a separate storage capability.
-    if crate::aggregate::needed(query) {
+    if crate::aggregate::core::needed(query) {
         return Err(Error::unsupported(
             "stored grouped/aggregate views are not implemented",
         ));
     }
     // Reuse the execution binder so unsupported clauses and expressions fail at CREATE.
+    // TODO(cut-3b): replace with execute/ prepare once view queries are unified.
     crate::query::select(query, view, context, cancel, true, |_| Ok(None))?;
     let SetExpr::Select(select) = query.body.as_ref() else {
         return Err(Error::unsupported("view query is not implemented"));

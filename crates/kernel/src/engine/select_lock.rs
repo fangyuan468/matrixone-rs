@@ -19,7 +19,7 @@ pub(crate) fn check_query(query: &Query, root_locks: bool) -> Result<()> {
                 || query.with.is_some()
                 || query.fetch.is_some()
                 || !query.limit_by.is_empty()
-                || crate::aggregate::needed(query)
+                || crate::aggregate::core::needed(query)
                 || crate::series::uses(query)
             {
                 return ControlFlow::Break(());

@@ -1160,7 +1160,7 @@ pub(crate) fn stage_selected_hidden_rows(
     context: EvalContext<'_>,
     count: usize,
     scope: (u64, u64, u64),
-    source: impl FnOnce(&mut crate::query::RowSink<'_>) -> Result<()>,
+    source: impl FnOnce(&mut crate::types::RowSink<'_>) -> Result<()>,
 ) -> Result<Reply> {
     let selected = columns.iter().copied().collect::<HashSet<_>>();
     let mut row_index = 0;
@@ -3371,7 +3371,7 @@ pub(crate) fn dml_rows(
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
     if view.column_table(name)?.is_some()
-        && let Some((index, values)) = crate::query::secondary_lookup(selection, schema, context)
+        && let Some((index, values)) = crate::expr::secondary_lookup(selection, schema, context)
     {
         let keys = crate::storage::lookup(view, name, schema, &index, &values, cancel)?;
         let mut rows = Vec::new();
@@ -5106,7 +5106,7 @@ fn execute_with_columns(
                     ));
                 }
                 let expanded_relations = crate::sql::is_multi(&query)
-                    || crate::query::has_subquery(&query)
+                    || crate::bind::has_subquery(&query)
                     || crate::sql::has_derived(&query);
                 let query = if expanded_relations {
                     query
@@ -5114,7 +5114,7 @@ fn execute_with_columns(
                     crate::relation_bind::query(&query, true)?
                 };
                 crate::views::validate_dependencies(&query, &view, database, &name, cancel)?;
-                let mut bound = expanded_relations || crate::aggregate::needed(&query);
+                let mut bound = expanded_relations || crate::aggregate::core::needed(&query);
                 let mut schema = if bound {
                     crate::views::bound_schema(&query, &view, context, cancel)?
                 } else {
@@ -5804,9 +5804,9 @@ fn execute_with_columns(
                     let stream = column
                         && orders.is_empty()
                         && !selection.is_some_and(|e| {
-                            crate::query::has_subquery(e) || crate::fulltext::contains(e)
+                            crate::bind::has_subquery(e) || crate::fulltext::contains(e)
                         })
-                        && crate::query::secondary_lookup(selection, &schema, context).is_none();
+                        && crate::expr::secondary_lookup(selection, &schema, context).is_none();
                     let mut select_row = |(key, row): (String, Row)| -> Result<bool> {
                         check_cancel(cancel)?;
                         let ordinal = sequence;
@@ -6107,6 +6107,11 @@ mod staged_tests {
             drop(snapshot);
         }
         let writes = Arc::new(crate::rocks::sql_writes::SqlWrites::default());
+        {
+            let wtx = db.begin_write().unwrap();
+            crate::views::initialize(&wtx).unwrap();
+            wtx.commit().unwrap();
+        }
         let tx = db.begin_read().unwrap().with_sql_writes(writes.clone());
         let view = View::Read(&tx, 0, None);
         let _access = view.column_access();
@@ -6156,8 +6161,11 @@ mod staged_tests {
         .unwrap() else {
             unreachable!()
         };
-        let (range_reply, _) =
-            crate::query::select(&range, &view, context, &cancel, false, |_| Ok(None)).unwrap();
+        let range_reply = crate::execute::route::Route::configured()
+            .unwrap()
+            .select(&range, &view, &sequences, context, &cancel)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             range_reply.rows,
             vec![vec![Cell::Int(1), Cell::Int(11), Cell::Int(101)]]

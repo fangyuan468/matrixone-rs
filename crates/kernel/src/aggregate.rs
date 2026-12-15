@@ -63,6 +63,7 @@ fn null_literal(expr: &Expr) -> bool {
     }
 }
 
+// TODO(cut-3a/3b): legacy aggregate plan shell retained for `join.rs`, `derived_query.rs`, and `query.rs`.
 pub(crate) struct Plan {
     groups: Vec<Expr>,
     aggregates: Vec<Aggregate>,
@@ -417,6 +418,7 @@ impl VisitorMut for Binder<'_, '_> {
     }
 }
 
+// TODO(cut-3a/3b): retained for `join.rs`, `derived_query.rs`, and `query.rs`.
 pub(crate) fn plan(
     query: &Query,
     source: Option<&Schema>,
@@ -719,6 +721,7 @@ struct Group {
 // Independent block states and the accumulated state each have explicit
 // limits. The deliberately conservative charge covers vector/hash capacities,
 // keys, counts and the normal Group state needed when producing results.
+// TODO(cut-3b): retained for `query.rs` (`q15_parallel_attempt_and_fallback`).
 pub(crate) struct ParallelCountGroups {
     groups: Vec<(Row, Vec<i64>)>,
     indices: HashMap<Vec<Key>, usize>,
@@ -801,6 +804,7 @@ impl ParallelCountGroups {
 }
 
 // Block-local prefix states use the same reducer as external aggregation.
+// TODO(cut-3b): retained for `query.rs` (`q15_parallel_attempt_and_fallback`).
 pub(crate) struct ParallelAggregates {
     groups: Vec<Group>,
     indices: HashMap<Vec<Key>, usize>,
@@ -870,6 +874,7 @@ pub(crate) struct ParallelAggregateInput {
     mixed: Vec<Option<ParallelMixedExpr>>,
 }
 
+// TODO(cut-3b): retained for `query.rs`.
 pub(crate) fn parallel_has_variable(expr: &Expr) -> bool {
     struct Variables;
     impl Visitor for Variables {
@@ -1417,6 +1422,7 @@ impl ParallelAggregates {
     }
 }
 
+// TODO(cut-3b): retained for `query.rs`.
 pub(crate) struct CountGroupReducer<'a> {
     pub groups: &'a [usize],
     pub columns: &'a [Option<usize>],
@@ -1438,6 +1444,7 @@ impl crate::storage::ParallelBlockReducer for CountGroupReducer<'_> {
     }
 }
 
+// TODO(cut-3b): retained for `query.rs`.
 pub(crate) struct AggregateReducer<'a> {
     pub plan: &'a Plan,
     pub input: &'a ParallelAggregateInput,
@@ -1466,6 +1473,7 @@ impl crate::storage::ParallelBlockReducer for AggregateReducer<'_> {
 type AggregateRowVisitor<'a> = dyn FnMut(crate::batch::RowRef<'_>) -> Result<bool> + 'a;
 type AggregateBatchVisitor<'a> = dyn FnMut(&crate::batch::DataBatch, &[u32]) -> Result<bool> + 'a;
 
+// TODO(cut-3a/3b): retained for `join.rs` and `derived_query.rs`.
 pub(crate) enum GroupInput<'a> {
     Batch(&'a crate::batch::DataBatch, &'a [u32]),
     Row(&'a [Cell]),

@@ -104,6 +104,15 @@ pub(crate) struct WindowPlan {
     windows: Vec<Window>,
 }
 
+type RowEmit<'a> = &'a mut dyn FnMut(Row) -> Result<()>;
+type RowFeed<'a> = &'a mut dyn FnMut(RowEmit<'_>) -> Result<()>;
+
+impl WindowPlan {
+    pub(crate) fn source(&self) -> &Schema {
+        &self.source
+    }
+}
+
 fn supported_window(function: &Function) -> bool {
     function.over.is_some()
         && matches!(
@@ -405,7 +414,7 @@ impl VisitorMut for Binder<'_, '_> {
     }
 }
 
-pub(super) fn plan(
+pub(crate) fn plan(
     query: &Query,
     source: Option<&Schema>,
     context: EvalContext<'_>,
@@ -780,32 +789,92 @@ impl WindowPlan {
             .eval_env
             .context
             .ok_or_else(|| Error::unsupported("window execution requires EvalContext"))?;
+        let mut gather = ChunkGather::new(output_schema.clone(), exec.budget);
+        let base_width = self.source.fields.len();
+        let win_exec = exec.without_limit_stop();
+        self.execute_with_feed(
+            context,
+            exec.budget,
+            exec.cancel,
+            &mut |push_row| {
+                input.execute(&win_exec, &mut |chunk| {
+                    check_cancel(exec.cancel)?;
+                    let count = chunk.selected().len();
+                    for row_idx in 0..count {
+                        let physical = chunk.selected().get(row_idx)? as usize;
+                        let mut row = Vec::with_capacity(base_width + self.windows.len());
+                        for col in chunk.columns().iter().take(base_width) {
+                            row.push(col.value(physical)?.into_cell());
+                        }
+                        push_row(row)?;
+                    }
+                    Ok(())
+                })
+            },
+            &mut |row| gather.push_cells(&row, exec.cancel, sink),
+        )?;
+        gather.flush(exec.cancel, sink)
+    }
+
+    pub(crate) fn execute_rows(
+        &self,
+        rows: Vec<Row>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Row>> {
+        let budget = crate::batch::lease::Budget::new(
+            sort_spill_threshold().saturating_add(SORT_HEADROOM_BYTES),
+        );
+        let mut out = Vec::with_capacity(rows.len());
+        let mut rows = Some(rows);
+        self.execute_with_feed(
+            context,
+            &budget,
+            cancel,
+            &mut |push_row| {
+                if let Some(rows) = rows.take() {
+                    for row in rows {
+                        check_cancel(cancel)?;
+                        push_row(row)?;
+                    }
+                }
+                Ok(())
+            },
+            &mut |row| {
+                out.push(row);
+                Ok(())
+            },
+        )?;
+        Ok(out)
+    }
+
+    fn execute_with_feed(
+        &self,
+        context: EvalContext<'_>,
+        budget: &crate::batch::lease::Budget,
+        cancel: &AtomicBool,
+        feed: RowFeed<'_>,
+        emit: RowEmit<'_>,
+    ) -> Result<()> {
         let eval_cache = crate::context::EvaluationCache::default();
         let eval_context = EvalContext {
             evaluation_cache: context.evaluation_cache.or(Some(&eval_cache)),
             ..context
         };
         if self.windows.len() == 1 {
-            return self.execute_single(
-                &self.windows[0],
-                input,
-                output_schema,
-                exec,
-                eval_context,
-                sink,
-            );
+            return self.execute_single(&self.windows[0], budget, cancel, eval_context, feed, emit);
         }
-        self.execute_multi(input, output_schema, exec, eval_context, sink)
+        self.execute_multi(budget, cancel, eval_context, feed, emit)
     }
 
     fn execute_single(
         &self,
         window: &Window,
-        input: &PhysicalOp,
-        output_schema: &Schema,
-        exec: &ExecContext<'_, '_, '_>,
+        budget: &crate::batch::lease::Budget,
+        cancel: &AtomicBool,
         eval_context: EvalContext<'_>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+        feed: RowFeed<'_>,
+        emit: RowEmit<'_>,
     ) -> Result<()> {
         let part_len = window.partition.len();
         let order_len = window.order.len();
@@ -818,54 +887,43 @@ impl WindowPlan {
         directions.extend(window.order.iter().map(|o| o.direction));
         directions.push(asc);
 
-        let base_width = self.source.fields.len();
         let threshold = sort_spill_threshold();
         let mut in_mem: Vec<(Vec<Cell>, Vec<Cell>)> = Vec::new();
         let mut tickets: Vec<Reservation> = Vec::new();
         let mut buffered_bytes = 0usize;
         let mut runs: Option<ExternalSortRuns> = None;
         let mut row_seq = 0i64;
-        let win_exec = exec.without_limit_stop();
 
-        input.execute(&win_exec, &mut |chunk| {
-            check_cancel(exec.cancel)?;
-            let count = chunk.selected().len();
-            for row_idx in 0..count {
-                let physical = chunk.selected().get(row_idx)? as usize;
-                let mut row = Vec::with_capacity(base_width + 1);
-                for col in chunk.columns().iter().take(base_width) {
-                    row.push(col.value(physical)?.into_cell());
-                }
-                let mut keys = Vec::with_capacity(part_len + order_len + 1);
-                for slot in &window.partition {
-                    keys.push(slot.eval_owned(&self.source, &row, eval_context)?);
-                }
-                for ord in &window.order {
-                    keys.push(ord.slot.eval_owned(&self.source, &row, eval_context)?);
-                }
-                keys.push(Cell::Int(row_seq));
-                row_seq = row_seq.saturating_add(1);
+        feed(&mut |row| {
+            check_cancel(cancel)?;
+            let mut keys = Vec::with_capacity(part_len + order_len + 1);
+            for slot in &window.partition {
+                keys.push(slot.eval_owned(&self.source, &row, eval_context)?);
+            }
+            for ord in &window.order {
+                keys.push(ord.slot.eval_owned(&self.source, &row, eval_context)?);
+            }
+            keys.push(Cell::Int(row_seq));
+            row_seq = row_seq.saturating_add(1);
 
-                let bytes = estimated_row_bytes(&row).saturating_add(estimated_row_bytes(&keys));
-                tickets.push(exec.budget.reserve(bytes)?);
-                buffered_bytes = buffered_bytes.saturating_add(bytes);
-                in_mem.push((keys, row));
+            let bytes = estimated_row_bytes(&row).saturating_add(estimated_row_bytes(&keys));
+            tickets.push(budget.reserve(bytes)?);
+            buffered_bytes = buffered_bytes.saturating_add(bytes);
+            in_mem.push((keys, row));
 
-                if buffered_bytes >= threshold || exec.budget.available() < SORT_HEADROOM_BYTES {
-                    sort_key_runs(&mut in_mem, &directions, exec.cancel)?;
-                    let spill_runs = match runs.as_mut() {
-                        Some(r) => r,
-                        None => runs.insert(ExternalSortRuns::new()?),
-                    };
-                    spill_runs.write_run(std::mem::take(&mut in_mem))?;
-                    tickets.clear();
-                    buffered_bytes = 0;
-                }
+            if buffered_bytes >= threshold || budget.available() < SORT_HEADROOM_BYTES {
+                sort_key_runs(&mut in_mem, &directions, cancel)?;
+                let spill_runs = match runs.as_mut() {
+                    Some(r) => r,
+                    None => runs.insert(ExternalSortRuns::new()?),
+                };
+                spill_runs.write_run(std::mem::take(&mut in_mem))?;
+                tickets.clear();
+                buffered_bytes = 0;
             }
             Ok(())
         })?;
 
-        let mut gather = ChunkGather::new(output_schema.clone(), exec.budget);
         let part_dirs = &directions[..part_len];
         let order_dirs = &directions[part_len..part_len + order_len];
         let mut current_part: Option<Vec<Cell>> = None;
@@ -880,13 +938,11 @@ impl WindowPlan {
             pending: &mut Vec<Vec<Cell>>,
             p_tickets: &mut Vec<Reservation>,
             val: &Cell,
-            gather: &mut ChunkGather<'_>,
-            cancel: &AtomicBool,
-            sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+            emit: &mut dyn FnMut(Row) -> Result<()>,
         ) -> Result<()> {
             for mut r in pending.drain(..) {
                 r.push(val.clone());
-                gather.push_cells(&r, cancel, sink)?;
+                emit(r)?;
             }
             p_tickets.clear();
             Ok(())
@@ -901,14 +957,7 @@ impl WindowPlan {
             };
             if !same_part {
                 if !pending_rows.is_empty() {
-                    flush_pending(
-                        &mut pending_rows,
-                        &mut pending_tickets,
-                        &acc,
-                        &mut gather,
-                        exec.cancel,
-                        sink,
-                    )?;
+                    flush_pending(&mut pending_rows, &mut pending_tickets, &acc, emit)?;
                 }
                 current_part = Some(part_key.to_vec());
                 current_order = None;
@@ -922,7 +971,7 @@ impl WindowPlan {
                         .checked_add(1)
                         .ok_or_else(|| Error::resource("ROW_NUMBER exceeds int64"))?;
                     row.push(Cell::Int(row_num));
-                    gather.push_cells(&row, exec.cancel, sink)?;
+                    emit(row)?;
                 }
                 WindowKind::FirstValue(slot) => {
                     let val = match &first_val {
@@ -934,7 +983,7 @@ impl WindowPlan {
                         }
                     };
                     row.push(val);
-                    gather.push_cells(&row, exec.cancel, sink)?;
+                    emit(row)?;
                 }
                 WindowKind::CountStar
                 | WindowKind::Count(_)
@@ -947,7 +996,7 @@ impl WindowPlan {
                     };
                     if order_len == 0 {
                         fold_window_acc(&window.kind, &mut acc, arg)?;
-                        pending_tickets.push(exec.budget.reserve(estimated_row_bytes(&row))?);
+                        pending_tickets.push(budget.reserve(estimated_row_bytes(&row))?);
                         pending_rows.push(row);
                     } else {
                         let same_order = match current_order.as_deref() {
@@ -955,18 +1004,11 @@ impl WindowPlan {
                             None => false,
                         };
                         if !same_order && !pending_rows.is_empty() {
-                            flush_pending(
-                                &mut pending_rows,
-                                &mut pending_tickets,
-                                &acc,
-                                &mut gather,
-                                exec.cancel,
-                                sink,
-                            )?;
+                            flush_pending(&mut pending_rows, &mut pending_tickets, &acc, emit)?;
                         }
                         current_order = Some(order_key.to_vec());
                         fold_window_acc(&window.kind, &mut acc, arg)?;
-                        pending_tickets.push(exec.budget.reserve(estimated_row_bytes(&row))?);
+                        pending_tickets.push(budget.reserve(estimated_row_bytes(&row))?);
                         pending_rows.push(row);
                     }
                 }
@@ -976,55 +1018,39 @@ impl WindowPlan {
 
         if let Some(mut spill_runs) = runs {
             if !in_mem.is_empty() {
-                sort_key_runs(&mut in_mem, &directions, exec.cancel)?;
+                sort_key_runs(&mut in_mem, &directions, cancel)?;
                 spill_runs.write_run(std::mem::take(&mut in_mem))?;
                 tickets.clear();
             }
-            spill_runs.merge_with_keys(&directions, exec.cancel, process_row)?;
+            spill_runs.merge_with_keys(&directions, cancel, process_row)?;
         } else {
-            sort_key_runs(&mut in_mem, &directions, exec.cancel)?;
+            sort_key_runs(&mut in_mem, &directions, cancel)?;
             for (keys, row) in in_mem {
                 process_row(keys, row)?;
             }
             tickets.clear();
         }
         if !pending_rows.is_empty() {
-            flush_pending(
-                &mut pending_rows,
-                &mut pending_tickets,
-                &acc,
-                &mut gather,
-                exec.cancel,
-                sink,
-            )?;
+            flush_pending(&mut pending_rows, &mut pending_tickets, &acc, emit)?;
         }
-        gather.flush(exec.cancel, sink)
+        Ok(())
     }
 
     fn execute_multi(
         &self,
-        input: &PhysicalOp,
-        output_schema: &Schema,
-        exec: &ExecContext<'_, '_, '_>,
+        budget: &crate::batch::lease::Budget,
+        cancel: &AtomicBool,
         eval_context: EvalContext<'_>,
-        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+        feed: RowFeed<'_>,
+        emit: RowEmit<'_>,
     ) -> Result<()> {
-        let base_width = self.source.fields.len();
         let mut rows: Vec<Row> = Vec::new();
         let mut tickets: Vec<Reservation> = Vec::new();
-        let win_exec = exec.without_limit_stop();
-        input.execute(&win_exec, &mut |chunk| {
-            check_cancel(exec.cancel)?;
-            let count = chunk.selected().len();
-            for row_idx in 0..count {
-                let physical = chunk.selected().get(row_idx)? as usize;
-                let mut row = Vec::with_capacity(base_width + self.windows.len());
-                for col in chunk.columns().iter().take(base_width) {
-                    row.push(col.value(physical)?.into_cell());
-                }
-                tickets.push(exec.budget.reserve(estimated_row_bytes(&row))?);
-                rows.push(row);
-            }
+        feed(&mut |mut row| {
+            check_cancel(cancel)?;
+            row.reserve(self.windows.len());
+            tickets.push(budget.reserve(estimated_row_bytes(&row))?);
+            rows.push(row);
             Ok(())
         })?;
         if rows.is_empty() {
@@ -1039,7 +1065,7 @@ impl WindowPlan {
                     let mut ranked = Vec::with_capacity(rows.len());
                     for (index, row) in rows.iter().enumerate() {
                         if index & 1023 == 0 {
-                            check_cancel(exec.cancel)?;
+                            check_cancel(cancel)?;
                         }
                         let mut order = Vec::with_capacity(window.order.len());
                         for item in &window.order {
@@ -1051,7 +1077,7 @@ impl WindowPlan {
                         };
                         let bytes =
                             estimated_row_bytes(&order).saturating_add(estimated_cell_bytes(&arg));
-                        rank_tickets.push(exec.budget.reserve(bytes)?);
+                        rank_tickets.push(budget.reserve(bytes)?);
                         ranked.push(RankedItem {
                             index,
                             partition: (),
@@ -1059,20 +1085,13 @@ impl WindowPlan {
                             arg,
                         });
                     }
-                    assign_window_values(
-                        ranked,
-                        &mut rows,
-                        &mut tickets,
-                        exec.budget,
-                        window,
-                        exec.cancel,
-                    )?;
+                    assign_window_values(ranked, &mut rows, &mut tickets, budget, window, cancel)?;
                 }
                 [slot] => {
                     let mut ranked = Vec::with_capacity(rows.len());
                     for (index, row) in rows.iter().enumerate() {
                         if index & 1023 == 0 {
-                            check_cancel(exec.cancel)?;
+                            check_cancel(cancel)?;
                         }
                         let part_cell =
                             slot.eval_borrowed(&self.source, row, eval_context, &mut scratch)?;
@@ -1088,7 +1107,7 @@ impl WindowPlan {
                         let bytes = estimated_cell_bytes(part_cell)
                             .saturating_add(estimated_row_bytes(&order))
                             .saturating_add(estimated_cell_bytes(&arg));
-                        rank_tickets.push(exec.budget.reserve(bytes)?);
+                        rank_tickets.push(budget.reserve(bytes)?);
                         ranked.push(RankedItem {
                             index,
                             partition,
@@ -1096,20 +1115,13 @@ impl WindowPlan {
                             arg,
                         });
                     }
-                    assign_window_values(
-                        ranked,
-                        &mut rows,
-                        &mut tickets,
-                        exec.budget,
-                        window,
-                        exec.cancel,
-                    )?;
+                    assign_window_values(ranked, &mut rows, &mut tickets, budget, window, cancel)?;
                 }
                 slots => {
                     let mut ranked = Vec::with_capacity(rows.len());
                     for (index, row) in rows.iter().enumerate() {
                         if index & 1023 == 0 {
-                            check_cancel(exec.cancel)?;
+                            check_cancel(cancel)?;
                         }
                         let mut partition = Vec::with_capacity(slots.len());
                         let mut part_bytes = 128usize;
@@ -1130,7 +1142,7 @@ impl WindowPlan {
                         let bytes = part_bytes
                             .saturating_add(estimated_row_bytes(&order))
                             .saturating_add(estimated_cell_bytes(&arg));
-                        rank_tickets.push(exec.budget.reserve(bytes)?);
+                        rank_tickets.push(budget.reserve(bytes)?);
                         ranked.push(RankedItem {
                             index,
                             partition,
@@ -1138,22 +1150,14 @@ impl WindowPlan {
                             arg,
                         });
                     }
-                    assign_window_values(
-                        ranked,
-                        &mut rows,
-                        &mut tickets,
-                        exec.budget,
-                        window,
-                        exec.cancel,
-                    )?;
+                    assign_window_values(ranked, &mut rows, &mut tickets, budget, window, cancel)?;
                 }
             }
         }
 
-        let mut gather = ChunkGather::new(output_schema.clone(), exec.budget);
         for row in rows {
-            gather.push_cells(&row, exec.cancel, sink)?;
+            emit(row)?;
         }
-        gather.flush(exec.cancel, sink)
+        Ok(())
     }
 }
