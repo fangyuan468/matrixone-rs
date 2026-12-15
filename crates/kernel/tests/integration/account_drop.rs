@@ -115,7 +115,7 @@ fn deletion_revokes_old_sessions_and_isolates_recreated_account() {
     // Verify physical tenant-key removal, not just that new IDs hide old rows.
     {
         let db = crate::common::physical::open(&fixture.path);
-        for name in ["catalog_v1", "rows_v1", "account_admins_v1", "databases_v1"] {
+        for name in ["catalog_v1", "account_admins_v1", "databases_v1"] {
             assert!(
                 crate::common::physical::keys_in(&db, name)
                     .iter()

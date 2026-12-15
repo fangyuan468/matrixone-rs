@@ -148,7 +148,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         for sql in [

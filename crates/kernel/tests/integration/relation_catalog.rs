@@ -857,7 +857,7 @@ fn open_rejects_missing_identity_metadata_without_rewriting_format() {
                 .unwrap(),
         )
     };
-    assert_eq!(version, 90);
+    assert_eq!(version, 91);
     let error = Engine::open(&fixture.path).err().unwrap();
     assert!(
         error.message.contains("missing persistent")
@@ -1297,7 +1297,7 @@ fn relation_creation_metadata_requires_v67_and_a_valid_timestamp() {
     crate::common::physical::open(&fixture.path)
         .put(
             crate::common::physical::key("format", b"version"),
-            90u64.to_le_bytes(),
+            91u64.to_le_bytes(),
         )
         .unwrap();
     {

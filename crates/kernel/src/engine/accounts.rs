@@ -492,15 +492,6 @@ fn stage_drop_account(
     }
     let end = format!("\x01{:016x}0", account.tenant);
     check_cancel(cancel)?;
-    // RocksDB performs range removal within this single transaction. If a
-    // later step fails or cancellation arrives, dropping tx rolls it back.
-    tx.open_table(ROWS)
-        .map_err(storage)?
-        .retain_in(start.as_str()..end.as_str(), |_, _| {
-            cancel.load(Ordering::Acquire)
-        })
-        .map_err(storage)?;
-    check_cancel(cancel)?;
     crate::indexes::remove_tenant(tx, account.tenant, cancel)?;
     #[cfg(test)]
     checkpoint("drop_rows")?;

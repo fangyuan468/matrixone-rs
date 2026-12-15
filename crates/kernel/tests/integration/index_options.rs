@@ -81,7 +81,7 @@ fn index_options_share_schema_show_and_catalog_projections_across_restart() {
     );
 
     drop(session);
-    assert_eq!(format_version(&mut fixture), 90);
+    assert_eq!(format_version(&mut fixture), 91);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     sql(&mut session, "USE d");
@@ -157,7 +157,7 @@ fn primary_backed_unique_preserves_identity_and_materializes_on_drop_primary() {
     let isolation = TransactionIsolation::Snapshot;
     for column in [false, true] {
         let mut f = if column {
-            Fixture::new_column_service(isolation)
+            Fixture::new_with_isolation(isolation)
         } else {
             Fixture::new()
         };
@@ -285,7 +285,7 @@ fn primary_backed_unique_checks_order_format_and_corruption() {
 
 #[test]
 fn primary_backed_unique_survives_snapshot_restore_and_independent_drop() {
-    let f = Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot);
+    let f = Fixture::new_with_isolation(mors_kernel::engine::TransactionIsolation::Snapshot);
     let mut s = f.session();
     sql(
         &mut s,

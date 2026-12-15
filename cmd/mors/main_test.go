@@ -174,7 +174,7 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	}
 	_ = linkedSession.Close()
 	_ = linked.Close()
-	if report, err := kernel.Verify(actual); err != nil || !report.ColumnLayout {
+	if report, err := kernel.Verify(actual); err != nil || report.FormatVersion != 91 {
 		t.Fatalf("empty symlink target layout: %+v, %v", report, err)
 	}
 	reopened, err := kernel.Open(link)
@@ -333,7 +333,7 @@ func TestServiceRetryWithReadOnlyParent(t *testing.T) {
 		if err := engine.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if report, err := kernel.Verify(data); err != nil || !report.ColumnLayout {
+		if report, err := kernel.Verify(data); err != nil || report.FormatVersion != 91 {
 			t.Fatalf("retry %d database layout: %+v, %v", i, report, err)
 		}
 	}

@@ -3724,7 +3724,6 @@ struct ProbePrefilter<'a> {
     columns: Vec<usize>,
     table: &'a HashTable,
     cache_key: Option<crate::storage::ScanCacheKey>,
-    date_range: Option<(usize, &'a str, &'a str)>,
     column_prune: Vec<(usize, crate::storage::column_engine_read::PruneOp)>,
 }
 
@@ -3789,25 +3788,6 @@ fn runtime_column_prune(
 impl ProbePrefilter<'_> {
     fn accepts(&self, key: Option<HashKey>) -> bool {
         key.is_some_and(|key| self.table.contains_key(&key))
-    }
-
-    fn date_may_match(&self, zones: &[Option<(String, String)>]) -> bool {
-        #[cfg(test)]
-        if crate::exec_guard::block_pruning_disabled() {
-            return true;
-        }
-        let may_match = self.date_range.is_none_or(|(column, low, high)| {
-            zones
-                .get(column)
-                .and_then(Option::as_ref)
-                .is_none_or(|(min, max)| low <= max.as_str() && min.as_str() <= high)
-        });
-        #[cfg(test)]
-        if !may_match {
-            RUNTIME_BLOCK_TRACE.with(|count| count.set(count.get() + 1));
-            crate::exec_guard::record_rf_pruned_block();
-        }
-        may_match
     }
 }
 
@@ -3887,31 +3867,12 @@ fn join_probe_prefilter<'a>(
         )
     })
     .flatten();
-    let date_range = (|| {
-        let [column] = storage_columns.as_slice() else {
-            return None;
-        };
-        let mut values = table.keys().map(|key| match key {
-            HashKey::Scalar(crate::keys::EqualityKey::Date(value)) => Some(value.as_str()),
-            _ => None,
-        });
-        let first = values.next()??;
-        let mut low = first;
-        let mut high = first;
-        for value in values {
-            let value = value?;
-            low = low.min(value);
-            high = high.max(value);
-        }
-        Some((*column, low, high))
-    })();
     Some(ProbePrefilter {
         target: index,
         projection,
         columns: storage_columns,
         table,
         cache_key,
-        date_range,
         column_prune: Vec::new(),
     })
 }
@@ -4398,54 +4359,6 @@ fn execute_node_impl(
             } else {
                 None
             };
-            // A hash probe only consumes row values. Scan the stored vectors
-            // in key order, materializing projected SQL cells only on hits.
-            if reuse.is_none()
-                && matches!(view, View::Read(..))
-                && view.temporary(name)?.is_none()
-                && view.has_column_blocks(name)?
-            {
-                let stored = view.schema(name)?;
-                let projection = storage_projection.as_deref();
-                if crate::batch::DataBatch::supports(&stored, projection)
-                    && probe_filters.iter().all(|filter| filter.columns.len() == 1)
-                {
-                    view.for_each_batch(
-                        name,
-                        &stored,
-                        cancel,
-                        projection,
-                        &|zones, _| {
-                            probe_filters
-                                .iter()
-                                .all(|filter| filter.date_may_match(zones))
-                        },
-                        column_prune,
-                        &mut |batch| {
-                            'probe: for offset in 0..batch.rows() {
-                                check_cancel(cancel)?;
-                                let row = batch.row(offset);
-                                for filter in probe_filters {
-                                    if !filter.accepts(batch_hash_key(row, &filter.columns)?) {
-                                        continue 'probe;
-                                    }
-                                }
-                                let values = (0..stored.fields.len())
-                                    .map(|index| {
-                                        row.value(index).map(crate::batch::BatchValue::into_cell)
-                                    })
-                                    .collect::<Result<Vec<_>>>()?;
-                                if !filtered((String::new(), values))? {
-                                    completed = false;
-                                    return Ok(false);
-                                }
-                            }
-                            Ok(true)
-                        },
-                    )?;
-                    return Ok(completed);
-                }
-            }
             scan_join_leaf(
                 view,
                 name,
@@ -4885,141 +4798,6 @@ fn execute_node_impl(
         });
         let preserve_probe = matches!(mode, Mode::Left | Mode::Right);
         let full_primary = primary.keys.len() == target_schema.primary.len();
-        // Full primary-key lookup can consume the matched columns emitted by
-        // a child join without transposing its complete row output. A child
-        // that cannot supply a batch asks the enclosing aggregate to retry
-        // through the existing row/external path before producing results.
-        if batch_emit.is_some()
-            && full_primary
-            && view.column_table(target_name)?.is_none()
-            && matches!(mode, Mode::Inner)
-            && !cache_candidate_scans
-            && context.outer.is_none()
-            && matches!(probe_node.kind, NodeKind::Join { .. })
-            && batchable_subtree(probe_node, inputs)
-            && crate::batch::DataBatch::supports(&current_schema, None)
-        {
-            let reader = view.primary_prefix_reader(target_name)?;
-            return execute_node(
-                false,
-                probe_node,
-                Some(&mut |batch| {
-                    let mut output = crate::batch::DataBatch::new_gather(&current_schema)?;
-                    let mut output_bytes = 0usize;
-                    for offset in 0..batch.rows() {
-                        check_cancel(cancel)?;
-                        let probe_row = batch.row(offset);
-                        let Some(probe_hash) = batch_hash_key(probe_row, &primary.probe_columns)?
-                        else {
-                            continue;
-                        };
-                        let values = primary
-                            .keys
-                            .iter()
-                            .map(|&(column, _)| probe_row.value(column).map(|v| v.into_cell()))
-                            .collect::<Result<Vec<_>>>()?;
-                        if values.contains(&Cell::Null) {
-                            continue;
-                        }
-                        let probe = (0..probe_node.width)
-                            .map(|column| probe_row.value(column).map(|v| v.into_cell()))
-                            .collect::<Result<Row>>()?;
-                        let mut completed = true;
-                        reader.visit(
-                            &target_schema,
-                            &values,
-                            cancel,
-                            target_storage_projection.as_deref(),
-                            &mut |(_, target)| {
-                                let target = if let Some(columns) = target_columns {
-                                    columns
-                                        .iter()
-                                        .map(|&column| target[column].clone())
-                                        .collect()
-                                } else {
-                                    target
-                                };
-                                if let Some(predicate) = &compiled_target_predicate
-                                    && truth(predicate.eval_with_prefilter(
-                                        Some(&target_schema),
-                                        &target,
-                                        context,
-                                    )?)? != Some(true)
-                                {
-                                    return Ok(true);
-                                }
-                                if hash_key(&target, &primary.target_columns)?.as_ref()
-                                    != Some(&probe_hash)
-                                {
-                                    return Ok(true);
-                                }
-                                let (left, right) = if primary.target_right {
-                                    (&probe, &target)
-                                } else {
-                                    (&target, &probe)
-                                };
-                                if let Some(row) = pair(left, right, false)? {
-                                    let charge = row_size(&row).saturating_mul(3);
-                                    if charge > crate::batch::BATCH_BYTES {
-                                        return Err(Error::resource(
-                                            "join batch output exceeds budget",
-                                        ));
-                                    }
-                                    if output.rows() > 0
-                                        && (output.rows() == crate::batch::BATCH_ROWS
-                                            || charge
-                                                > crate::batch::BATCH_BYTES
-                                                    .saturating_sub(output_bytes))
-                                    {
-                                        if !batch_emit.as_deref_mut().unwrap()(&output)? {
-                                            completed = false;
-                                            return Ok(false);
-                                        }
-                                        output =
-                                            crate::batch::DataBatch::new_gather(&current_schema)?;
-                                        output_bytes = 0;
-                                    }
-                                    output.push_join_match(
-                                        probe_row,
-                                        None,
-                                        &target,
-                                        primary.target_right,
-                                    )?;
-                                    output_bytes = output_bytes.saturating_add(charge);
-                                }
-                                Ok(true)
-                            },
-                        )?;
-                        if !completed {
-                            return Ok(false);
-                        }
-                    }
-                    if output.rows() != 0 {
-                        #[cfg(test)]
-                        BATCH_DERIVED_TRACE.with(|trace| trace.borrow_mut().0 += 1);
-                        batch_emit.as_deref_mut().unwrap()(&output)
-                    } else {
-                        Ok(true)
-                    }
-                }),
-                view,
-                context,
-                cancel,
-                depth,
-                cache_candidate_scans,
-                independent_subqueries,
-                false,
-                execute_derived,
-                execute_system,
-                inputs,
-                scan_stats,
-                sources,
-                pairs,
-                pair_bytes,
-                &[],
-                &mut |_| Err(Error::resource("join batch input requires row fallback")),
-            );
-        }
         let mut last_lookup: Option<(Vec<Cell>, Option<Row>)> = None;
         // Repeated integer probes in subquery-bearing plans can otherwise
         // reread the same primary rows during both candidate and outer scans.
@@ -5029,7 +4807,6 @@ fn execute_node_impl(
         let mut lookup_cache: HashMap<(bool, u64), Option<Row>> = HashMap::new();
         let mut lookup_bytes = 0usize;
         let mut lookup_probes = 0usize;
-        let mut reader = None;
         return execute_node(
             false,
             probe_node,
@@ -5164,28 +4941,14 @@ fn execute_node_impl(
                         }
                         visit_target(target)
                     };
-                    if view.column_table(target_name)?.is_some() {
-                        view.for_each_primary_prefix(
-                            target_name,
-                            &target_schema,
-                            &values,
-                            cancel,
-                            target_storage_projection.as_deref(),
-                            &mut visit,
-                        )?;
-                    } else {
-                        let reader = match &mut reader {
-                            Some(reader) => reader,
-                            slot @ None => slot.insert(view.primary_prefix_reader(target_name)?),
-                        };
-                        reader.visit(
-                            &target_schema,
-                            &values,
-                            cancel,
-                            target_storage_projection.as_deref(),
-                            &mut visit,
-                        )?;
-                    }
+                    view.for_each_primary_prefix(
+                        target_name,
+                        &target_schema,
+                        &values,
+                        cancel,
+                        target_storage_projection.as_deref(),
+                        &mut visit,
+                    )?;
                     if let (Some(key), Some((_, target))) = (cache_key, &last_lookup)
                         && !lookup_cache.contains_key(&key)
                     {
@@ -5825,7 +5588,7 @@ fn execute_node_impl(
             // execution batches. Reserve for vector slots and bounded values;
             // variable text additionally requires complete, snapshot-local row
             // statistics, so a large or incomplete scan keeps the row path.
-            let scan_rows = crate::storage::column_blocks::PHYSICAL_ROWS;
+            let scan_rows = crate::batch::PHYSICAL_ROWS;
             let mut selected_columns = 0usize;
             let mut extra_per_row = 0usize;
             let mut text_projection = false;
@@ -6396,14 +6159,6 @@ fn execute_node_impl(
                         &stored,
                         cancel,
                         projection,
-                        &|zones, _| {
-                            probe_prefilter
-                                .as_ref()
-                                .is_none_or(|filter| filter.date_may_match(zones))
-                                && probe_filters
-                                    .iter()
-                                    .all(|filter| filter.date_may_match(zones))
-                        },
                         &column_prune,
                         &mut |batch| {
                             let result = consume(crate::storage::ColumnProbeDelivery::Batch(batch));

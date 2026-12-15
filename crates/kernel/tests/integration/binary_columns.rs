@@ -330,7 +330,7 @@ fn binary_columns_preserve_bytes_defaults_indexes_and_restart() {
         vec![vec![bytes(&[255, 0, 0])]]
     );
     drop(s);
-    assert_eq!(version(&mut fixture), 90);
+    assert_eq!(version(&mut fixture), 91);
     let engine = Engine::open(&fixture.path).unwrap();
     let mut s = engine.session();
     assert_eq!(
@@ -686,7 +686,7 @@ fn binary_format_gate_ignores_failed_noop_and_rolled_back_ddl_and_never_decrease
     sql(&mut s, "ALTER TABLE existing ADD COLUMN b BINARY");
     sql(&mut s, "ROLLBACK");
     drop(s);
-    assert_eq!(version(&mut f), 90);
+    assert_eq!(version(&mut f), 91);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     sql(&mut s, "ALTER TABLE existing ADD COLUMN b VARBINARY(2)");
@@ -694,7 +694,7 @@ fn binary_format_gate_ignores_failed_noop_and_rolled_back_ddl_and_never_decrease
     sql(&mut s, "DROP VIEW bv");
     sql(&mut s, "DROP TABLE existing");
     drop(s);
-    assert_eq!(version(&mut f), 90);
+    assert_eq!(version(&mut f), 91);
     assert!(Engine::open(&f.path).is_ok());
 }
 

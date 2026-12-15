@@ -16,58 +16,17 @@ const HLC: &[u8] = b"\x02pitr-hlc";
 const LIFECYCLE: &[u8] = b"\x02pitr-lifecycle/";
 const CATALOG_VERSION: &[u8] = b"\x02pitr-catalog-version/";
 const CATALOG_BASELINE: &[u8] = b"\x02pitr-catalog-baseline/";
-const ROW_PREFIX: &[u8] = b"\x01rows_v1\0";
 const CATALOG_PREFIX: &[u8] = b"\x01catalog_v1\0";
-pub(super) const LAYOUT_SUFFIX: &[u8] = b"+pitr-v1";
-const LAYOUT_SUFFIX_V2: &[u8] = b"+pitr-v2";
-const LAYOUT_SUFFIX_V3: &[u8] = b"+pitr-v3";
-const LAYOUT_SUFFIX_V4: &[u8] = b"+pitr-v4";
-const LAYOUT_SUFFIX_V5: &[u8] = b"+pitr-v5";
-const LAYOUT_SUFFIX_V6: &[u8] = b"+pitr-v6";
-const LAYOUT_SUFFIX_V7: &[u8] = b"+pitr-v7";
+pub(crate) const ROW_PREFIX: &[u8] = b"\x01pitr_row\0";
+const HISTORY_MARKER: &[u8] = b"\0pitr_history_v1";
+const HISTORY_VERSION: &[u8] = b"pitr-v7";
 
-pub(super) fn base_layout(marker: &[u8]) -> &[u8] {
-    marker
-        .strip_suffix(LAYOUT_SUFFIX_V7)
-        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V6))
-        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V5))
-        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V4))
-        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V3))
-        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V2))
-        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX))
-        .unwrap_or(marker)
-}
-pub(super) fn protected_layout(marker: &[u8]) -> bool {
-    marker.ends_with(LAYOUT_SUFFIX)
-        || marker.ends_with(LAYOUT_SUFFIX_V2)
-        || marker.ends_with(LAYOUT_SUFFIX_V3)
-        || marker.ends_with(LAYOUT_SUFFIX_V4)
-        || marker.ends_with(LAYOUT_SUFFIX_V5)
-        || marker.ends_with(LAYOUT_SUFFIX_V6)
-        || marker.ends_with(LAYOUT_SUFFIX_V7)
-}
-pub(super) fn plain_row_layout(marker: &[u8]) -> bool {
-    protected_layout(marker) && base_layout(marker) == b"&str:&[u8]"
-}
-
-pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
-    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V7)) {
-        [layout, LAYOUT_SUFFIX_V7].concat()
-    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V6)) {
-        [layout, LAYOUT_SUFFIX_V6].concat()
-    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V5)) {
-        [layout, LAYOUT_SUFFIX_V5].concat()
-    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V4)) {
-        [layout, LAYOUT_SUFFIX_V4].concat()
-    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V3)) {
-        [layout, LAYOUT_SUFFIX_V3].concat()
-    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V2)) {
-        [layout, LAYOUT_SUFFIX_V2].concat()
-    } else if marker.is_some_and(protected_layout) {
-        [layout, LAYOUT_SUFFIX].concat()
-    } else {
-        layout.to_vec()
-    }
+pub(super) fn is_hierarchy_enabled_in_write(tx: &WriteTransaction) -> Result<bool> {
+    Ok(tx
+        .tx
+        .get(HISTORY_MARKER)
+        .map_err(io::Error::other)?
+        .is_some())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -789,29 +748,7 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
 impl WriteTransaction {
     fn enable_hierarchy(&self) -> Result<()> {
         self.enable_policy_directory()?;
-        let marker = self
-            .tx
-            .get(b"\0rows_v1")
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("missing row layout"))?;
-        self.physical_put(
-            b"\0rows_v1",
-            [
-                base_layout(&marker),
-                if marker.ends_with(LAYOUT_SUFFIX_V7) {
-                    LAYOUT_SUFFIX_V7
-                } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                    LAYOUT_SUFFIX_V6
-                } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
-                    LAYOUT_SUFFIX_V5
-                } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
-                    LAYOUT_SUFFIX_V4
-                } else {
-                    LAYOUT_SUFFIX_V3
-                },
-            ]
-            .concat(),
-        )
+        self.physical_put(HISTORY_MARKER, HISTORY_VERSION)
     }
 
     /// Called by the catalog owner after inserting a new object and before rows are written.
@@ -829,9 +766,6 @@ impl WriteTransaction {
                 return Ok(());
             }
             return Err(error);
-        }
-        if generation::published(self, physical)? {
-            return Ok(());
         }
         self.ensure_table_history(
             physical,
@@ -937,37 +871,7 @@ impl WriteTransaction {
         Ok(())
     }
     fn enable_policy_directory(&self) -> Result<()> {
-        let marker = self
-            .tx
-            .get(b"\0rows_v1")
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("missing row layout"))?;
-        if marker.as_slice() != b"&str:&[u8]"
-            && !plain_row_layout(&marker)
-            && !columns::column_layout(&marker)
-        {
-            return Err(io::Error::other("unsupported row layout for PITR"));
-        }
-        self.physical_put(
-            b"\0rows_v1",
-            [
-                base_layout(&marker),
-                if marker.ends_with(LAYOUT_SUFFIX_V7) {
-                    LAYOUT_SUFFIX_V7
-                } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                    LAYOUT_SUFFIX_V6
-                } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
-                    LAYOUT_SUFFIX_V5
-                } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
-                    LAYOUT_SUFFIX_V4
-                } else if marker.ends_with(LAYOUT_SUFFIX_V3) {
-                    LAYOUT_SUFFIX_V3
-                } else {
-                    LAYOUT_SUFFIX_V2
-                },
-            ]
-            .concat(),
-        )
+        self.physical_put(HISTORY_MARKER, HISTORY_VERSION)
     }
     pub(crate) fn history_policy_exists(&self, policy: &str) -> Result<bool> {
         let _visible = self
@@ -1044,12 +948,6 @@ impl WriteTransaction {
             return Err(io::Error::other("history database identity mismatch"));
         }
         validate_shape(self, table, &schema)?;
-        if generation::published(self, table)? {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "PITR cannot drop a table with a published generation",
-            ));
-        }
         let mut database_policy = false;
         for (_, policy) in policy_entries(table::Source::Write(self))? {
             if covers(&policy, table, &schema)? {
@@ -1090,25 +988,7 @@ impl WriteTransaction {
         self.physical_delete(rule_key)?;
         self.record_catalog_preimage(table.as_bytes(), Some(&current))?;
         self.physical_delete(catalog_key)?;
-        let marker = self
-            .tx
-            .get(b"\0rows_v1")
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("missing row layout"))?;
-        self.physical_put(
-            b"\0rows_v1",
-            [
-                base_layout(&marker),
-                if marker.ends_with(LAYOUT_SUFFIX_V7) {
-                    LAYOUT_SUFFIX_V7
-                } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                    LAYOUT_SUFFIX_V6
-                } else {
-                    LAYOUT_SUFFIX_V5
-                },
-            ]
-            .concat(),
-        )?;
+        self.physical_put(HISTORY_MARKER, HISTORY_VERSION)?;
         self.history.dropped.borrow_mut().push(lifecycle_key);
         #[cfg(test)]
         crate::ownership::checkpoint("pitr_drop_lifecycle")
@@ -1125,11 +1005,6 @@ impl WriteTransaction {
         if self.tx.get(&rule_key).map_err(io::Error::other)?.is_some() {
             return Err(io::Error::other("history already registered"));
         }
-        if generation::published(self, table)? {
-            return Err(io::Error::other(
-                "PITR requires rows outside a published generation",
-            ));
-        }
         let schema = self
             .tx
             .get(key(CATALOG_PREFIX, table.as_bytes()))
@@ -1140,20 +1015,7 @@ impl WriteTransaction {
             return Err(io::Error::other("history table identity mismatch"));
         }
         validate_shape(self, table, &parsed)?;
-        let marker = self
-            .tx
-            .get(b"\0rows_v1")
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("missing row layout"))?;
-        if marker.as_slice() != b"&str:&[u8]"
-            && !plain_row_layout(&marker)
-            && !columns::column_layout(&marker)
-        {
-            return Err(io::Error::other("unsupported row layout for PITR"));
-        }
-        if !protected_layout(&marker) {
-            self.physical_put(b"\0rows_v1", [marker.as_ref(), LAYOUT_SUFFIX].concat())?;
-        }
+        self.physical_put(HISTORY_MARKER, HISTORY_VERSION)?;
         let rule = Rule {
             id,
             baseline: 0,
@@ -1209,15 +1071,6 @@ impl WriteTransaction {
             }
         }
         self.enable_hierarchy()?;
-        let marker = self
-            .tx
-            .get(b"\0rows_v1")
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("missing row layout"))?;
-        self.physical_put(
-            b"\0rows_v1",
-            [base_layout(&marker), LAYOUT_SUFFIX_V7].concat(),
-        )?;
         let mut policy = Policy {
             table: table.to_owned(),
             id,
@@ -1257,9 +1110,6 @@ impl WriteTransaction {
                         continue;
                     }
                     return Err(error);
-                }
-                if generation::published(self, &physical)? {
-                    continue;
                 }
                 self.ensure_table_history(
                     &physical,
@@ -1578,23 +1428,6 @@ impl WriteTransaction {
         let snapshot = self.try_owned_snapshot()?;
         let mut keys = BTreeSet::new();
         let row_prefix = format!("{table}/");
-        let physical_prefix = [ROW_PREFIX, row_prefix.as_bytes()].concat();
-        for item in snapshot.snapshot.iterator(IteratorMode::From(
-            &physical_prefix,
-            rocksdb::Direction::Forward,
-        )) {
-            let (key, _) = item.map_err(io::Error::other)?;
-            let Some(row) = key.strip_prefix(ROW_PREFIX) else {
-                break;
-            };
-            if !row.starts_with(row_prefix.as_bytes()) {
-                break;
-            }
-            keys.insert(String::from_utf8(row.to_vec()).map_err(io::Error::other)?);
-            if keys.len() > crate::types::MAX_SCAN / 64 {
-                return Err(io::Error::other("PITR restore exceeds row budget"));
-            }
-        }
         let version_prefix = [VERSION, &id.to_be_bytes()].concat();
         for item in snapshot.snapshot.iterator(IteratorMode::From(
             &version_prefix,
@@ -1623,13 +1456,12 @@ impl WriteTransaction {
                 }
             }
         }
-        if self.column_candidate()
-            && let Some(table_id) = schema.id
+        if let Some(table_id) = schema.id
             && crate::storage::is_column_history_table(self, table, table_id)
                 .map_err(|error| io::Error::other(error.message))?
         {
-            // Unchanged column rows are not in `rows_v1` or the version log.
-            // Their current values are the baseline, matching a row-store scan.
+            // Unchanged column rows are not in the version log.
+            // Their current values are the baseline.
             crate::storage::collect_column_history_keys(self, table, &schema, &mut keys)
                 .map_err(|error| io::Error::other(error.message))?;
         }
@@ -1655,54 +1487,29 @@ impl WriteTransaction {
             }
             desired.push((row, value));
         }
-        if self.column_candidate()
-            && let Some(table_id) = schema.id
-            && crate::storage::is_column_history_table(self, table, table_id)
-                .map_err(|error| io::Error::other(error.message))?
-        {
-            return crate::storage::restore_column_history(
-                self,
-                table,
-                &schema,
-                &desired,
-                &mut |count| {
-                    crate::object_ids::reserve_column_ids_in(
-                        self,
-                        crate::object_ids::ColumnIdKind::Row,
-                        count,
-                    )
-                },
-                &mut || {
-                    #[cfg(test)]
-                    crate::ownership::checkpoint("pitr_restore_row")?;
-                    Ok(())
-                },
-            )
-            .map_err(|error| io::Error::other(error.message));
-        }
-        let mut rows = self.open_table(crate::storage::ROWS)?;
-        for (row, value) in desired {
-            match value {
-                Some(bytes) => {
-                    rows.insert(row.as_str(), bytes.as_slice())?;
-                }
-                None => {
-                    rows.remove(row.as_str())?;
-                }
-            }
-            #[cfg(test)]
-            crate::ownership::checkpoint("pitr_restore_row")
-                .map_err(|err| io::Error::other(err.message))?;
-        }
-        Ok(())
+        crate::storage::restore_column_history(
+            self,
+            table,
+            &schema,
+            &desired,
+            &mut |count| {
+                crate::object_ids::reserve_column_ids_in(
+                    self,
+                    crate::object_ids::ColumnIdKind::Row,
+                    count,
+                )
+            },
+            &mut || {
+                #[cfg(test)]
+                crate::ownership::checkpoint("pitr_restore_row")?;
+                Ok(())
+            },
+        )
+        .map_err(|error| io::Error::other(error.message))
     }
 
     fn record_catalog_preimage(&self, name: &[u8], old: Option<&[u8]>) -> Result<()> {
-        let marker = self.tx.get(b"\0rows_v1").map_err(io::Error::other)?;
-        if !marker
-            .as_deref()
-            .is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V7))
-        {
+        if !is_hierarchy_enabled_in_write(self)? {
             return Ok(());
         }
         if name.is_empty() || name.contains(&0) {
@@ -1730,24 +1537,18 @@ impl WriteTransaction {
 
     pub(crate) fn history_write(
         &self,
-        rows: bool,
         prefix: &[u8],
         key_bytes: &[u8],
         old: Option<&[u8]>,
         new: Option<&[u8]>,
     ) -> Result<()> {
-        if !rows && prefix != CATALOG_PREFIX {
+        if prefix != CATALOG_PREFIX && prefix != ROW_PREFIX {
             return Ok(());
         }
         let enabled = match self.history.enabled.get() {
             Some(enabled) => enabled,
             None => {
-                let enabled = self
-                    .tx
-                    .get(b"\0rows_v1")
-                    .map_err(io::Error::other)?
-                    .as_deref()
-                    .is_some_and(protected_layout);
+                let enabled = is_hierarchy_enabled_in_write(self)?;
                 self.history.enabled.set(Some(enabled));
                 enabled
             }
@@ -1755,21 +1556,20 @@ impl WriteTransaction {
         if !enabled {
             return Ok(());
         }
-        if prefix == CATALOG_PREFIX
-            && let Some(bytes) = self
+        if prefix == CATALOG_PREFIX {
+            if let Some(bytes) = self
                 .tx
                 .get(key(RULE, key_bytes))
                 .map_err(io::Error::other)?
-        {
-            let rule = decode_rule(&bytes)?;
-            if new != Some(rule.schema.as_slice()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    HistoryProtectedDdl,
-                ));
+            {
+                let rule = decode_rule(&bytes)?;
+                if new != Some(rule.schema.as_slice()) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        HistoryProtectedDdl,
+                    ));
+                }
             }
-        }
-        if !rows {
             self.record_catalog_preimage(key_bytes, old)?;
             return Ok(());
         }
@@ -1787,8 +1587,6 @@ impl WriteTransaction {
             return Err(io::Error::other("invalid history row key"));
         }
         let rule = decode_rule(&bytes)?;
-        // A rows_v1 insert of a column row has no old bytes in `rows_v1`.
-        // The committed column image is that row's baseline.
         let column_old = if old.is_none() {
             let table = std::str::from_utf8(&key_bytes[..separator])
                 .map_err(|_| io::Error::other("invalid history row key"))?;
@@ -1881,27 +1679,7 @@ impl WriteTransaction {
                 ]
                 .concat(),
             )?;
-            let marker = self
-                .tx
-                .get(b"\0rows_v1")
-                .map_err(io::Error::other)?
-                .ok_or_else(|| io::Error::other("missing row layout"))?;
-            self.physical_put(
-                b"\0rows_v1",
-                [
-                    base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V7) {
-                        LAYOUT_SUFFIX_V7
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V6) {
-                        LAYOUT_SUFFIX_V6
-                    } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
-                        LAYOUT_SUFFIX_V5
-                    } else {
-                        LAYOUT_SUFFIX_V4
-                    },
-                ]
-                .concat(),
-            )?;
+            self.physical_put(HISTORY_MARKER, HISTORY_VERSION)?;
             hlc
         };
         for rule_key in registrations.iter() {
@@ -2083,13 +1861,6 @@ impl ReadTransaction {
         if let Some(old) = self.history_preimage(id, row, at)? {
             return Ok(old);
         }
-        if let Some(bytes) = self
-            .snapshot
-            .get(key(ROW_PREFIX, row.as_bytes()))
-            .map_err(io::Error::other)?
-        {
-            return Ok(Some(bytes));
-        }
         crate::storage::column_history_value(self, table, row)
             .map_err(|error| io::Error::other(error.message))
     }
@@ -2145,7 +1916,7 @@ mod tests {
     use super::*;
     use crate::{
         engine::Engine,
-        storage::{CATALOG, ROWS, row_key},
+        storage::{CATALOG, row_key},
         types::Cell,
     };
 
@@ -2275,7 +2046,7 @@ mod tests {
                 .delete(key(CATALOG_BASELINE, b"p"))
                 .map_err(io::Error::other)?;
             tx.tx
-                .put(b"\0rows_v1", b"&str:&[u8]+pitr-v5")
+                .put(HISTORY_MARKER, HISTORY_VERSION)
                 .map_err(io::Error::other)?;
             tx.commit()?;
         }
@@ -2298,12 +2069,12 @@ mod tests {
                 .map_err(io::Error::other)?
                 .is_none()
         );
-        assert!(
+        assert_eq!(
             read.snapshot
-                .get(b"\0rows_v1")
+                .get(HISTORY_MARKER)
                 .map_err(io::Error::other)?
-                .unwrap()
-                .ends_with(LAYOUT_SUFFIX_V5)
+                .as_deref(),
+            Some(HISTORY_VERSION)
         );
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -2333,22 +2104,84 @@ mod tests {
         {
             let db = Database::builder().open(&path)?;
             let mut tx = db.begin_write()?;
-            id = serde_json::from_slice::<Schema>(
-                tx.open_table(CATALOG)?.get("default.t")?.unwrap().value(),
-            )
-            .unwrap()
-            .id
-            .unwrap();
+            let schema: Schema =
+                serde_json::from_slice(tx.open_table(CATALOG)?.get("default.t")?.unwrap().value())
+                    .unwrap();
+            id = schema.id.unwrap();
+            let primary_index = schema.primary_id.unwrap();
             tx.register_history("default.t", id)?;
             tx.history_test_clock = Some(physical - 2);
             tx.commit()?;
-            let write = |key, value, stamp| -> Result<()> {
+            let write = |key: i64, value: i64, stamp| -> Result<()> {
                 let mut tx = db.begin_write()?;
-                let bytes = serde_json::to_vec(&vec![Cell::Int(key), Cell::Int(value)]).unwrap();
-                tx.open_table(ROWS)?
-                    .insert(row_key("default.t", key).as_str(), bytes.as_slice())?;
+                let logical = row_key("default.t", key);
+                let sort_key = crate::storage::column_format::sort_key_field(
+                    &schema.fields[0].kind,
+                    &Cell::Int(key),
+                )
+                .map_err(|e| io::Error::other(e.message))?;
+                let (row_id, expected) = {
+                    let view = crate::storage::View::Write(&tx, 0, None);
+                    let _access = view.column_access();
+                    let read = crate::storage::column_mvcc::ReadView::borrow_snapshot(
+                        tx.column_read_snapshot(),
+                    )?;
+                    crate::storage::column_layout::lookup(
+                        &read,
+                        0,
+                        id,
+                        primary_index,
+                        &sort_key,
+                        100,
+                        65536,
+                    )?
+                    .unwrap()
+                };
+                let new_row = vec![Cell::Int(key), Cell::Int(value)];
+                let bytes = serde_json::to_vec(&new_row).unwrap();
+                tx.history_write(ROW_PREFIX, logical.as_bytes(), None, Some(bytes.as_slice()))?;
+                tx.stage_column_row(
+                    0,
+                    id,
+                    primary_index,
+                    crate::rocks::ColumnRowMutation {
+                        row_id,
+                        expected: Some(expected),
+                        sort_key,
+                        row: Some(new_row),
+                    },
+                )
+                .map_err(io::Error::other)?;
                 tx.history_test_clock = Some(stamp);
-                tx.commit()
+                let tx_id = *crate::object_ids::reserve_column_ids_in(
+                    &tx,
+                    crate::object_ids::ColumnIdKind::Transaction,
+                    1,
+                )
+                .map_err(|e| io::Error::other(e.message))?
+                .start();
+                match crate::storage::column_mvcc::Publisher::publish_in(
+                    tx,
+                    tx_id,
+                    None,
+                    None,
+                    |tx, seq| {
+                        tx.for_each_column_row(|tenant, table, index, row| {
+                            crate::storage::column_layout::commit_row(
+                                tx,
+                                tenant,
+                                table,
+                                Some(index),
+                                seq,
+                                row,
+                            )
+                        })
+                    },
+                ) {
+                    crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
+                    crate::storage::column_mvcc::CommitOutcome::Rejected(e)
+                    | crate::storage::column_mvcc::CommitOutcome::Unknown(e) => Err(e),
+                }
             };
             write(3, 31, physical - 2)?;
             before = db.begin_read()?.history_time()?.unwrap();
@@ -2404,15 +2237,46 @@ mod tests {
             drop(read);
             let tx = db.begin_write()?;
             tx.restore_history("default.t", id, physical)?;
-            tx.commit()?;
+            let tx_id = *crate::object_ids::reserve_column_ids_in(
+                &tx,
+                crate::object_ids::ColumnIdKind::Transaction,
+                1,
+            )
+            .map_err(|e| io::Error::other(e.message))?
+            .start();
+            match crate::storage::column_mvcc::Publisher::publish_in(
+                tx,
+                tx_id,
+                None,
+                None,
+                |tx, seq| {
+                    tx.for_each_column_row(|tenant, table, index, row| {
+                        crate::storage::column_layout::commit_row(
+                            tx,
+                            tenant,
+                            table,
+                            Some(index),
+                            seq,
+                            row,
+                        )
+                    })
+                },
+            ) {
+                crate::storage::column_mvcc::CommitOutcome::Committed(_) => {}
+                crate::storage::column_mvcc::CommitOutcome::Rejected(e)
+                | crate::storage::column_mvcc::CommitOutcome::Unknown(e) => return Err(e),
+            }
             let rows = db.begin_read()?;
+            let view = crate::storage::View::Read(&rows, 0, None);
+            let _access = view.column_access();
             for (key, value) in [(1, 10), (2, 21), (3, 31)] {
-                let bytes = rows
-                    .open_table(ROWS)?
-                    .get(row_key("default.t", key).as_str())?
-                    .unwrap()
-                    .value()
-                    .to_vec();
+                let bytes = crate::storage::column_history_value(
+                    &rows,
+                    "default.t",
+                    &row_key("default.t", key),
+                )
+                .map_err(|e| io::Error::other(e.message))?
+                .unwrap();
                 assert_eq!(
                     serde_json::from_slice::<Vec<Cell>>(&bytes).unwrap(),
                     vec![Cell::Int(key), Cell::Int(value)]
@@ -2459,49 +2323,6 @@ mod tests {
                 100
             )
             .is_err()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn legacy_equal_wall_time_remains_inclusive_after_upgrade() -> Result<()> {
-        let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
-        let physical = now()? - 1_000_000;
-        let tx = db.begin_write()?;
-        let row = row_key("default.t", 1);
-        let rule = Rule {
-            id: 101,
-            baseline: physical - 2,
-            baseline_logical: None,
-            schema: Vec::new(),
-        };
-        tx.tx
-            .put(key(RULE, b"default.t"), serde_json::to_vec(&rule).unwrap())
-            .map_err(io::Error::other)?;
-        tx.tx
-            .put(key(ROW_PREFIX, row.as_bytes()), b"new")
-            .map_err(io::Error::other)?;
-        let version = [
-            VERSION,
-            &101u64.to_be_bytes(),
-            row.as_bytes(),
-            b"\0",
-            &physical.to_be_bytes(),
-            &1u64.to_be_bytes(),
-        ]
-        .concat();
-        tx.tx.put(version, b"\x01old").map_err(io::Error::other)?;
-        tx.commit()?;
-        let read = db.begin_read()?;
-        assert_eq!(
-            read.history_row("default.t", 101, &row, physical - 1)?
-                .as_deref(),
-            Some(b"old".as_slice())
-        );
-        assert_eq!(
-            read.history_row("default.t", 101, &row, physical)?
-                .as_deref(),
-            Some(b"new".as_slice())
         );
         Ok(())
     }
@@ -2584,7 +2405,7 @@ mod tests {
             tx.tx
                 .put(&policy_key, serde_json::to_vec(&value).unwrap())
                 .unwrap();
-            tx.tx.put(b"\0rows_v1", b"&str:&[u8]+pitr-v1").unwrap();
+            tx.tx.put(HISTORY_MARKER, HISTORY_VERSION).unwrap();
             tx.commit()?;
         }
         {
@@ -2620,47 +2441,9 @@ mod tests {
             let db = Database::builder().open(root.join("mors.rocks"))?;
             let tx = db.begin_read()?;
             assert_eq!(
-                tx.snapshot.get(b"\0rows_v1").unwrap().unwrap().as_slice(),
-                b"&str:&[u8]+pitr-v4"
+                tx.snapshot.get(HISTORY_MARKER).unwrap().unwrap().as_slice(),
+                HISTORY_VERSION
             );
-        }
-        std::fs::remove_dir_all(root)?;
-        Ok(())
-    }
-
-    #[test]
-    fn unknown_or_segmented_layout_cannot_be_registered_or_overwritten() -> Result<()> {
-        let root = std::env::temp_dir().join(format!(
-            "mors-history-layout-{}-{}",
-            std::process::id(),
-            now()?
-        ));
-        {
-            let engine = Engine::open(&root).unwrap();
-            let mut session = engine.session();
-            session
-                .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
-                .unwrap();
-        }
-        {
-            let db = Database::builder().open(root.join("mors.rocks"))?;
-            let tx = db.begin_write()?;
-            let schema = tx
-                .open_table(CATALOG)?
-                .get("default.t")?
-                .unwrap()
-                .value()
-                .to_vec();
-            let id = serde_json::from_slice::<Schema>(&schema)
-                .unwrap()
-                .id
-                .unwrap();
-            let marker = b"&str:&[u8]+sql-columns-v5+future-suffix";
-            tx.tx.put(b"\0rows_v1", marker).unwrap();
-            assert!(tx.register_history("default.t", id).is_err());
-            assert!(tx.enable_column_layout().is_err());
-            assert_eq!(tx.tx.get(b"\0rows_v1").unwrap().unwrap(), marker);
-            tx.abort()?;
         }
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -2947,9 +2730,7 @@ mod tests {
             tx.register_history(name, id)?;
             tx.commit()?;
             let tx = db.begin_write()?;
-            assert!(protected_layout(&tx.tx.get(b"\0rows_v1").unwrap().unwrap()));
-            tx.enable_column_layout()?;
-            assert!(protected_layout(&tx.tx.get(b"\0rows_v1").unwrap().unwrap()));
+            assert!(tx.tx.get(HISTORY_MARKER).unwrap().is_some());
             tx.commit()?;
         }
         let first;

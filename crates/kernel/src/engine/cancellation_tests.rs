@@ -16,7 +16,7 @@ fn cancelled_column_insert_during_publication_leaves_rows_and_index_unchanged() 
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut writer = engine.session();
     sql(&mut writer, "CREATE TABLE t(v INT, KEY by_v(v))");
@@ -44,7 +44,7 @@ fn cancelled_column_insert_during_publication_leaves_rows_and_index_unchanged() 
     drop(reader);
     drop(writer);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert_eq!(
         sql(&mut engine.session(), "SELECT COUNT(*) FROM t").rows,
         [[Cell::Int(4)]]

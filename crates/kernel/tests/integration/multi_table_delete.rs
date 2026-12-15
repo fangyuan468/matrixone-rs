@@ -4,7 +4,7 @@ use mors_kernel::engine::{Cell, Engine, Session};
 #[test]
 fn joined_delete_checks_and_reads_column_ctes_in_the_write_view() {
     let fixture = Fixture::new();
-    let engine = Engine::open_column_candidate(&fixture.path.join("column-cte")).unwrap();
+    let engine = Engine::open(&fixture.path.join("column-cte")).unwrap();
     let mut s = engine.session();
     let mut observer = engine.session();
     for statement in [
@@ -39,7 +39,7 @@ fn joined_delete_checks_and_reads_column_ctes_in_the_write_view() {
 #[test]
 fn ordered_delete_selects_physical_rows_before_applying_the_write_set() {
     let fixture = Fixture::new();
-    let column = Engine::open_column_candidate(&fixture.path.join("ordered-column")).unwrap();
+    let column = Engine::open(&fixture.path.join("ordered-column")).unwrap();
     for engine in [fixture.engine.as_ref().unwrap(), &column] {
         let mut s = engine.session();
         let mut observer = engine.session();
@@ -275,7 +275,7 @@ fn joined_delete_validates_all_foreign_key_roots_before_mutating() {
 fn joined_delete_checks_privileges_for_each_target_and_read_source() {
     let fixture = Fixture::new();
     check_joined_delete_privileges(fixture.engine.as_ref().unwrap());
-    let column = Engine::open_column_candidate(&fixture.path.join("column-privileges")).unwrap();
+    let column = Engine::open(&fixture.path.join("column-privileges")).unwrap();
     check_joined_delete_privileges(&column);
 }
 

@@ -166,5 +166,5 @@ fn failed_or_noop_timestamp_ddl_does_not_upgrade() {
             .is_err()
     );
     drop(session);
-    assert_eq!(version(&mut fixture), 90);
+    assert_eq!(version(&mut fixture), 91);
 }

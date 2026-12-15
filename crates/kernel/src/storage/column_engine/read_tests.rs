@@ -11,7 +11,7 @@ fn w4_p1b1_cold_json_with_live_predicate_budget() {
     };
     let path = std::env::temp_dir().join(format!("mors-w4-p1b1-json-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     session
         .execute(
@@ -105,7 +105,7 @@ fn w4_p1b1_catalog_budget_and_subscription_identity() {
     use crate::{batch::lease::Budget, engine::Engine, kv::ReadableTable, storage::View};
     let path = std::env::temp_dir().join(format!("mors-w4-p1b1-schema-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut system = engine.session();
     for name in ["publisher", "subscriber"] {
         system
@@ -533,7 +533,7 @@ fn w4_p1b1_wide_decimal_cold_and_hot_match_sql() {
 
     let path = std::env::temp_dir().join(format!("mors-w4-p1b1-wide-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     session
         .execute(
@@ -654,7 +654,7 @@ fn w4_p1f_q6_visibility_io_releases_metrics_lock() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     session
@@ -839,7 +839,7 @@ fn w4_p1b1_cold_hot_switch_and_late_projection() {
 
     let path = std::env::temp_dir().join(format!("mors-w4-p1b1-cold-hot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     session
         .execute(
@@ -1162,7 +1162,7 @@ fn w4_p1b1_hot_stream_early_stop_cancel_and_budget_refund() {
 
     let path = std::env::temp_dir().join(format!("mors-w4-p1b1-hot-stream-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     session
         .execute(
@@ -1301,7 +1301,7 @@ fn w4_p1b1_corrupt_crc_rejected() {
 
     let path = std::env::temp_dir().join(format!("mors-w4-p1b1-crc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     session
         .execute("CREATE TABLE c(id INT PRIMARY KEY, v INT)", &[], false)
@@ -1417,7 +1417,7 @@ fn w4_p1b1_snapshot_isolation_and_unsupported_views() {
 
     let path = std::env::temp_dir().join(format!("mors-w4-p1b1-snap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     session
         .execute("CREATE TABLE s(id INT PRIMARY KEY, v INT)", &[], false)
@@ -1463,7 +1463,7 @@ fn w4_p1b1_snapshot_isolation_and_unsupported_views() {
     // A temporary relation shadows the same qualified persistent name.
     let temporary_path = path.with_extension("temporary");
     let _ = std::fs::remove_dir_all(&temporary_path);
-    let temporary_engine = Engine::open_column_candidate(&temporary_path).unwrap();
+    let temporary_engine = Engine::open(&temporary_path).unwrap();
     let mut temporary_session = temporary_engine.session();
     temporary_session
         .execute("CREATE TABLE s(id INT PRIMARY KEY)", &[], false)
@@ -1528,7 +1528,7 @@ fn w4_p1b1_cancel_and_tight_budget_refund() {
 
     let path = std::env::temp_dir().join(format!("mors-w4-p1b1-cancel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     session
         .execute(

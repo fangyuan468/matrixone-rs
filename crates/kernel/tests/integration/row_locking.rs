@@ -338,7 +338,7 @@ fn conjunctive_nonprimary_filter_keeps_necessary_primary_range() {
 
 #[test]
 fn filtered_locking_read_skips_nonmatching_keys_and_gaps() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -390,7 +390,7 @@ fn filtered_locking_read_skips_nonmatching_keys_and_gaps() {
 
 #[test]
 fn indexed_delete_in_locks_matching_rows_after_binding_parameters() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,k INT,KEY sk(k))");
@@ -428,7 +428,7 @@ fn indexed_delete_in_locks_matching_rows_after_binding_parameters() {
 
 #[test]
 fn arithmetic_locking_read_excludes_disjoint_points() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(
@@ -484,7 +484,7 @@ fn arithmetic_locking_read_excludes_disjoint_points() {
 
 #[test]
 fn integer_in_locking_read_locks_matching_rows_and_keeps_ddl_out() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(
@@ -564,7 +564,7 @@ fn integer_in_locking_read_locks_matching_rows_and_keeps_ddl_out() {
 
 #[test]
 fn secondary_between_locks_only_matching_rows() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(
@@ -619,7 +619,7 @@ fn secondary_between_locks_only_matching_rows() {
 
 #[test]
 fn column_primary_comparisons_lock_matches_and_leave_gaps_unlocked() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,v INT,KEY ix(v))");
@@ -657,7 +657,7 @@ fn column_primary_comparisons_lock_matches_and_leave_gaps_unlocked() {
 
 #[test]
 fn limit_view_locks_only_surviving_physical_rows() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,k INT,v INT)");
@@ -682,7 +682,7 @@ fn limit_view_locks_only_surviving_physical_rows() {
 
 #[test]
 fn limit_derived_and_cte_join_lock_only_participating_rows() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,k INT,v INT)");
@@ -732,7 +732,7 @@ fn limit_derived_and_cte_join_lock_only_participating_rows() {
 
 #[test]
 fn limit_derived_outer_join_locks_only_present_sources() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,v INT)");
@@ -769,7 +769,7 @@ fn limit_derived_outer_join_locks_only_present_sources() {
 
 #[test]
 fn limit_view_locking_read_retests_rank_after_wait() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut c = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,k INT,v INT)");
@@ -808,7 +808,7 @@ fn limit_view_locking_read_retests_rank_after_wait() {
 
 #[test]
 fn limit_view_locking_read_preserves_definer_and_invoker_access() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let engine = f.engine.as_ref().unwrap();
     let mut admin = engine.session();
     for statement in [
@@ -859,7 +859,7 @@ fn limit_view_locking_read_preserves_definer_and_invoker_access() {
 
 #[test]
 fn limit_view_locks_outer_matches_before_outer_limit() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,k INT)");
@@ -893,7 +893,7 @@ fn limit_view_locks_outer_matches_before_outer_limit() {
 
 #[test]
 fn staged_secondary_range_update_locks_and_publishes_only_matching_rows() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     let mut c = f.session();
@@ -945,7 +945,7 @@ fn staged_secondary_range_update_locks_and_publishes_only_matching_rows() {
 
 #[test]
 fn staged_secondary_range_update_rechecks_matches_after_lock_handoff() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut c = f.session();
     sql(
@@ -995,7 +995,7 @@ fn staged_secondary_range_update_rechecks_matches_after_lock_handoff() {
 
 #[test]
 fn hidden_delete_locks_each_matching_duplicate_independent_of_locked_rows() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(k INT,v VARCHAR(25))");
@@ -1022,7 +1022,7 @@ fn hidden_delete_locks_each_matching_duplicate_independent_of_locked_rows() {
 
 #[test]
 fn hidden_delete_keeps_regular_unique_index_consistent() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(
@@ -1056,7 +1056,7 @@ fn hidden_delete_keeps_regular_unique_index_consistent() {
 
 #[test]
 fn hidden_row_locking_read_allows_independent_inserts() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(k INT, v INT, UNIQUE INDEX uk(k))");
@@ -1097,7 +1097,7 @@ fn hidden_row_locking_read_allows_independent_inserts() {
 
 #[test]
 fn hidden_row_filter_locks_only_matches_and_update_keeps_unique_index() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(
@@ -1153,7 +1153,7 @@ fn hidden_row_filter_locks_only_matches_and_update_keeps_unique_index() {
 
 #[test]
 fn hidden_row_prefix_like_keeps_disjoint_updates_and_locking_reads_independent() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(
@@ -1216,7 +1216,7 @@ fn hidden_row_prefix_like_keeps_disjoint_updates_and_locking_reads_independent()
 
 #[test]
 fn subquery_locking_reads_only_lock_matching_outer_rows() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, k INT, v INT)");
@@ -1268,7 +1268,7 @@ fn subquery_locking_reads_only_lock_matching_outer_rows() {
 
 #[test]
 fn subquery_locking_read_refreshes_outer_matches_after_handoff() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut c = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, k INT, v INT)");
@@ -1334,7 +1334,7 @@ fn subquery_locking_read_refreshes_outer_matches_after_handoff() {
 
 #[test]
 fn subquery_locking_read_preserves_inner_authorization() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let engine = f.engine.as_ref().unwrap();
     let mut admin = engine.session();
     sql(&mut admin, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
@@ -1368,7 +1368,7 @@ fn subquery_locking_read_preserves_inner_authorization() {
 
 #[test]
 fn subquery_locking_read_excludes_unknown_and_falls_back_over_scan_budget() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, k INT, v INT)");
@@ -1397,7 +1397,7 @@ fn subquery_locking_read_excludes_unknown_and_falls_back_over_scan_budget() {
 
 #[test]
 fn hidden_staged_delete_is_private_and_can_publish_while_a_disjoint_row_is_locked() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     let mut c = f.session();
@@ -1468,7 +1468,7 @@ fn hidden_staged_delete_is_private_and_can_publish_while_a_disjoint_row_is_locke
 
 #[test]
 fn filtered_locking_read_rechecks_and_locks_new_matches_after_wait() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut c = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -1515,7 +1515,7 @@ fn filtered_locking_read_rechecks_and_locks_new_matches_after_wait() {
 
 #[test]
 fn filtered_locking_read_drops_only_its_partial_locks_on_timeout() {
-    let f = Fixture::new_column_service(TransactionIsolation::ReadCommitted);
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
     let mut c = f.session();

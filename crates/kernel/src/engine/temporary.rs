@@ -31,11 +31,8 @@ impl Temporary {
             .set_cache_size(256 * 1024)
             .create_with_backend(InMemoryBackend::new())
             .map_err(storage)?;
-        // Hot rows stay in this private RocksDB. There is no maintenance thread
-        // and no on-disk column object root for an in-memory backend.
-        db.enable_column_candidate();
         let tx = db.begin_write().map_err(storage)?;
-        super::initialize_current_metadata(&tx, true, false)?;
+        super::initialize_current_metadata(&tx, true)?;
         tx.open_table(TENANTS)
             .map_err(storage)?
             .insert(tenant, 1)

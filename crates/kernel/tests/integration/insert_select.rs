@@ -129,7 +129,7 @@ fn insert_select_validates_empty_input_and_fails_atomically() {
 fn insert_select_integer_key_dedup_preserves_prior_write() {
     for fixture in [
         Fixture::new(),
-        Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::ReadCommitted),
+        Fixture::new_with_isolation(mors_kernel::engine::TransactionIsolation::ReadCommitted),
     ] {
         let mut writer = fixture.session();
         sql(

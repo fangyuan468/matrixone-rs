@@ -87,7 +87,7 @@ fn check_catalog(engine: &Engine) {
 #[test]
 fn sql_two_shared_updates_stage_without_native_publication_locks() {
     let path = path("sql-two-stage");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.column_maintenance.as_ref().unwrap().stop_for_test();
     let mut setup = rc(&engine);
     sql(&mut setup, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
@@ -218,7 +218,7 @@ fn check_third_shared_sql_writer(drain: bool) {
         releases: Vec::new(),
         threads: Vec::new(),
     };
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.column_maintenance.as_ref().unwrap().stop_for_test();
     let mut setup = rc(&engine);
     sql(&mut setup, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
@@ -413,7 +413,7 @@ fn check_third_shared_sql_writer(drain: bool) {
     }
     drop(setup);
     drop(engine);
-    let reopened = Engine::open_column_candidate(&path).unwrap();
+    let reopened = Engine::open(&path).unwrap();
     reopened
         .column_maintenance
         .as_ref()
@@ -440,7 +440,7 @@ fn check_two_sql_wal_barrier(fail: bool) {
     } else {
         "two-wal-success"
     });
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.column_maintenance.as_ref().unwrap().stop_for_test();
     let mut setup = rc(&engine);
     sql(&mut setup, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
@@ -710,7 +710,7 @@ fn check_two_sql_wal_barrier(fail: bool) {
     drop(setup);
     if fail {
         drop(engine);
-        let reopened = Engine::open_column_candidate(&path).unwrap();
+        let reopened = Engine::open(&path).unwrap();
         reopened
             .column_maintenance
             .as_ref()
@@ -802,7 +802,7 @@ fn check_sql_test_wal_barrier(indexed: bool) {
     } else {
         "sql-wal-plain"
     });
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut setup = rc(&engine);
     let ddl = if indexed {
         "CREATE TABLE t(id INT PRIMARY KEY, k INT, INDEX k_1(k))"
@@ -901,7 +901,7 @@ fn check_sql_test_wal_barrier(indexed: bool) {
     drop(old);
     drop(setup);
     drop(engine);
-    let reopened = Engine::open_column_candidate(&path).unwrap();
+    let reopened = Engine::open(&path).unwrap();
     let mut session = rc(&reopened);
     assert_eq!(
         sql(&mut session, "SELECT id FROM t WHERE k=110").rows,
@@ -915,7 +915,7 @@ fn check_sql_test_wal_barrier(indexed: bool) {
 #[test]
 fn sql_simulated_wal_failure_fences_until_reopen() {
     let path = path("sql-wal-fault");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut setup = rc(&engine);
     sql(
         &mut setup,
@@ -973,7 +973,7 @@ fn sql_simulated_wal_failure_fences_until_reopen() {
     drop(old);
     drop(setup);
     drop(engine);
-    let reopened = Engine::open_column_candidate(&path).unwrap();
+    let reopened = Engine::open(&path).unwrap();
     let publisher = crate::storage::column_mvcc::Publisher::open(&reopened.db).unwrap();
     let outcome = publisher.resolve(id).unwrap();
     let mut session = rc(&reopened);
@@ -1026,7 +1026,7 @@ fn sql_simulated_wal_failure_fences_until_reopen() {
 #[test]
 fn cold_indexed_disjoint_writers_commit_and_reopen() {
     let path = path("disjoint");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut a = rc(&engine);
     sql(
         &mut a,
@@ -1079,7 +1079,7 @@ fn cold_indexed_disjoint_writers_commit_and_reopen() {
     drop(a);
     check_catalog(&engine);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = rc(&engine);
     assert_eq!(
         sql(&mut s, "SELECT id,k FROM t ORDER BY id").rows,
@@ -1102,7 +1102,7 @@ fn cold_indexed_disjoint_writers_commit_and_reopen() {
 #[test]
 fn same_key_wait_refresh_and_timeout() {
     let path = path("wait");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut a = rc(&engine);
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
@@ -1155,7 +1155,7 @@ fn same_key_wait_refresh_and_timeout() {
 #[test]
 fn unique_conflict_does_not_leak() {
     let path = path("unique");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut a = rc(&engine);
     let mut b = rc(&engine);
     sql(
@@ -1188,7 +1188,7 @@ fn unique_conflict_does_not_leak() {
 #[test]
 fn parallel_distinct_keys_and_reopen() {
     let path = path("stress");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = rc(&engine);
     sql(
         &mut s,
@@ -1238,7 +1238,7 @@ fn parallel_distinct_keys_and_reopen() {
     drop(s);
     check_catalog(&engine);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = rc(&engine);
     assert_eq!(
         sql(&mut s, "SELECT COUNT(*), SUM(k) FROM t").rows,
@@ -1257,7 +1257,7 @@ fn parallel_distinct_keys_and_reopen() {
 #[test]
 fn maintenance_backs_off_for_readers_and_resumes_when_idle() {
     let path = path("maintenance-pacing");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = rc(&engine);
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
     sql(&mut s, "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40)");
@@ -1294,7 +1294,7 @@ fn maintenance_backs_off_for_readers_and_resumes_when_idle() {
 #[test]
 fn maintenance_drains_multiple_batches_without_waiting_for_period() {
     let path = path("maintenance-drain");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = rc(&engine);
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
     let values = (1..=513)
@@ -1329,7 +1329,7 @@ fn maintenance_drains_multiple_batches_without_waiting_for_period() {
 #[test]
 fn foreground_activity_excludes_the_maintenance_thread() {
     let path = path("maintenance-activity");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     std::thread::sleep(Duration::from_millis(250));
     assert!(!engine.db.foreground_busy());
     let writer = engine.db.begin_write().unwrap();
@@ -1356,7 +1356,7 @@ fn foreground_activity_excludes_the_maintenance_thread() {
 #[test]
 fn rc_commit_invalidates_si_write_upgrade() {
     let path = path("si");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut si = engine.session();
     let mut writer = rc(&engine);
     sql(&mut si, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -1381,7 +1381,7 @@ fn rc_commit_invalidates_si_write_upgrade() {
 fn crash_with_overlapping_rc_transactions() {
     const ENV: &str = "MORS_R14_RC_CRASH_PATH";
     if let Some(path) = std::env::var_os(ENV) {
-        let engine = Engine::open_column_candidate(Path::new(&path)).unwrap();
+        let engine = Engine::open(Path::new(&path)).unwrap();
         let mut a = rc(&engine);
         let mut b = rc(&engine);
         sql(&mut a, "BEGIN");
@@ -1397,7 +1397,7 @@ fn crash_with_overlapping_rc_transactions() {
     for mode in ["before", "after"] {
         let path = path(mode);
         {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             let mut s = rc(&engine);
             sql(
                 &mut s,
@@ -1432,7 +1432,7 @@ fn crash_with_overlapping_rc_transactions() {
         }
         child.kill().unwrap();
         child.wait().unwrap();
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = rc(&engine);
         let k = if mode == "after" { 21 } else { 20 };
         assert_eq!(
@@ -1456,7 +1456,7 @@ fn crash_with_overlapping_rc_transactions() {
 #[test]
 fn admission_retains_unsafe_boundaries() {
     let path = path("admission");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = rc(&engine);
     sql(
         &mut s,
@@ -1515,7 +1515,7 @@ fn admission_retains_unsafe_boundaries() {
 #[test]
 fn workload_point_update_actually_opens_shared_autocommit_writer() {
     let path = path("workload-admission");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = rc(&engine);
     for (table, primary) in [
         ("sbtest1", "INT PRIMARY KEY"),

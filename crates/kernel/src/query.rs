@@ -1180,21 +1180,6 @@ where
             }
             _ => false,
         };
-    fn has_candidate_in(expr: &Expr, query: &Query) -> bool {
-        match crate::bind::unparenthesized(expr) {
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::And,
-                right,
-            } => has_candidate_in(left, query) || has_candidate_in(right, query),
-            Expr::InSubquery {
-                subquery,
-                negated: false,
-                ..
-            } => subquery.as_ref() == query,
-            _ => false,
-        }
-    }
     let input = move |order: Option<bool>,
                       materialize: bool,
                       emit: &mut RowVisitor<'_>,
@@ -1313,52 +1298,6 @@ where
                     }
                     None => {
                         let schema = input_schema.as_ref().unwrap();
-                        if let (Some(candidate), Some(subqueries)) =
-                            (context.candidate_primary_in, context.subqueries)
-                            && view.is_committed_read()
-                            && candidate.table == name
-                            && !historical
-                            && select.selection.as_ref().is_some_and(|selection| {
-                                has_candidate_in(selection, candidate.query)
-                            })
-                            && view.temporary(name)?.is_none()
-                            && view.column_table(name)?.is_none()
-                            && let Some(&primary) = schema.primary.first()
-                        {
-                            let mut stopped = false;
-                            let mut reader = None;
-                            let mut visit = |key: i64| {
-                                let Ok(value) =
-                                    crate::schema::coerce(Cell::Int(key), &schema.fields[primary])
-                                else {
-                                    return Ok(true);
-                                };
-                                let reader = match &mut reader {
-                                    Some(reader) => reader,
-                                    slot @ None => slot.insert(view.primary_prefix_reader(name)?),
-                                };
-                                reader.visit(
-                                    schema,
-                                    &[value],
-                                    cancel,
-                                    scan_projection.as_deref(),
-                                    &mut |row| {
-                                        let more = emit(row)?;
-                                        stopped = !more;
-                                        Ok(more)
-                                    },
-                                )?;
-                                Ok(!stopped)
-                            };
-                            if subqueries.for_each_integer_in_key(
-                                candidate.query,
-                                context,
-                                Some(schema),
-                                &mut visit,
-                            )? {
-                                return Ok(());
-                            }
-                        }
                         let column_prune =
                             select.selection.as_ref().map_or_else(Vec::new, |expr| {
                                 crate::expr::CompiledFilter::column_prune_expr(
@@ -1747,13 +1686,6 @@ where
                                         schema_ref,
                                         cancel,
                                         batch_projection.as_deref(),
-                                        &|zones, integers| {
-                                            batch_selection.as_ref().is_none_or(|f| {
-                                                f.may_match_block(
-                                                    zones, integers, schema_ref, context,
-                                                )
-                                            })
-                                        },
                                         &column_prune,
                                         early_columns.as_ref().map(|projection| {
                                             crate::storage::ScanPrefilter {
@@ -1823,13 +1755,6 @@ where
                                         schema_ref,
                                         cancel,
                                         batch_projection.as_deref(),
-                                        &|zones, integers| {
-                                            batch_selection.as_ref().is_none_or(|f| {
-                                                f.may_match_block(
-                                                    zones, integers, schema_ref, context,
-                                                )
-                                            })
-                                        },
                                         &column_prune,
                                         early_columns.as_ref().map(|projection| {
                                             crate::storage::ScanPrefilter {

@@ -51,12 +51,8 @@ fn secondary_index_fault_child() {
     );
 }
 
-fn index_fixture_engine(path: &Path, operation: &str) -> std::sync::Arc<Engine> {
-    if operation == "whole_delete" {
-        Engine::open_column_candidate(path).unwrap()
-    } else {
-        Engine::open(path).unwrap()
-    }
+fn index_fixture_engine(path: &Path, _operation: &str) -> std::sync::Arc<Engine> {
+    Engine::open(path).unwrap()
 }
 
 #[test]

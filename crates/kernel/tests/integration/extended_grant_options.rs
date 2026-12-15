@@ -135,7 +135,7 @@ fn matrixflow_table_grants_delegate_inherit_and_authorize_index_ddl() {
     sql(&mut app, "DROP INDEX still_direct_ix ON d.t");
 
     drop((admin, app, inherited, actor, receiver));
-    assert_eq!(format_version(&mut fixture), 90);
+    assert_eq!(format_version(&mut fixture), 91);
     reopen(&mut fixture);
     let engine = fixture.engine.as_ref().unwrap();
     let mut admin = engine.session();
@@ -220,7 +220,7 @@ fn show_tables_option_delegates_real_visibility_without_upgrading_plain_grants()
         sql(&mut admin, statement);
     }
     drop(admin);
-    assert_eq!(format_version(&mut fixture), 90);
+    assert_eq!(format_version(&mut fixture), 91);
     reopen(&mut fixture);
     let engine = fixture.engine.as_ref().unwrap();
     let mut admin = engine.session();
@@ -277,7 +277,7 @@ fn show_tables_option_delegates_real_visibility_without_upgrading_plain_grants()
     );
 
     drop((admin, actor, receiver, observer));
-    assert_eq!(format_version(&mut fixture), 90);
+    assert_eq!(format_version(&mut fixture), 91);
     reopen(&mut fixture);
     let engine = fixture.engine.as_ref().unwrap();
     let mut admin = engine.session();

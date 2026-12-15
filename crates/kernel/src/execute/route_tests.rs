@@ -25,7 +25,7 @@ fn test_path(name: &str) -> std::path::PathBuf {
 fn w4_p1d2_order_by_resolves_projection_before_source() {
     use super::physical::TEST_SPOOL_MATERIALIZATIONS;
 
-    let engine = Engine::open_column_candidate(&test_path("cte-order-alias")).unwrap();
+    let engine = Engine::open(&test_path("cte-order-alias")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for statement in [
@@ -58,7 +58,7 @@ fn w4_p1d2_order_by_resolves_projection_before_source() {
 
 #[test]
 fn w4_p1f3_column_memo_eviction_rescans() {
-    let engine = Engine::open_column_candidate(&test_path("cte-source-rescan")).unwrap();
+    let engine = Engine::open(&test_path("cte-source-rescan")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE wide(k INT, pad TEXT)");
@@ -76,7 +76,7 @@ fn w4_p1f3_column_memo_eviction_rescans() {
 #[test]
 fn w4_p1d2_real_sql_shared_spool() {
     use super::physical::TEST_SPOOL_MATERIALIZATIONS;
-    let engine = Engine::open_column_candidate(&test_path("cte-shared")).unwrap();
+    let engine = Engine::open(&test_path("cte-shared")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for ddl in [
@@ -388,7 +388,7 @@ fn w4_p1c3_inner_binding_tracks_instances_and_rejects_unbound_names() {
 
 #[test]
 fn w4_p1c3_unsupported_derived_sql_records_legacy_only_on_execute() {
-    let engine = Engine::open_column_candidate(&test_path("derived-route")).unwrap();
+    let engine = Engine::open(&test_path("derived-route")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE t (id INT PRIMARY KEY)");
@@ -414,7 +414,7 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     };
     use std::sync::atomic::Ordering;
 
-    let engine = Engine::open_column_candidate(&test_path("q9-both")).unwrap();
+    let engine = Engine::open(&test_path("q9-both")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for ddl in [
@@ -678,7 +678,7 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
 
 #[test]
 fn w4_p1c3_prepare_comma_metadata_and_explain_sampling() {
-    let engine = Engine::open_column_candidate(&test_path("prepare-comma")).unwrap();
+    let engine = Engine::open(&test_path("prepare-comma")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for statement in [
@@ -720,7 +720,7 @@ fn w4_p1c3_prepare_comma_metadata_and_explain_sampling() {
 
 #[test]
 fn w4_p1c3_small_orders_avoid_detail_build_budget() {
-    let engine = Engine::open_column_candidate(&test_path("small-orders")).unwrap();
+    let engine = Engine::open(&test_path("small-orders")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for statement in [
@@ -794,7 +794,7 @@ fn w4_p1b3_shared_budget_limits_concurrent_sql_reads() {
     };
     use std::sync::{Arc, Condvar, Mutex, atomic::Ordering};
     use std::time::Duration;
-    let engine = Engine::open_column_candidate(&test_path("shared-budget")).unwrap();
+    let engine = Engine::open(&test_path("shared-budget")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut setup = engine.session();
     sql(
@@ -904,7 +904,7 @@ fn w4_p1b3_shared_budget_limits_concurrent_sql_reads() {
 
 #[test]
 fn w4_sum_of_one_decimal_column_uses_vector_pipeline() {
-    let engine = Engine::open_column_candidate(&test_path("sum-column")).unwrap();
+    let engine = Engine::open(&test_path("sum-column")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(
@@ -945,7 +945,7 @@ fn w4_sum_of_one_decimal_column_uses_vector_pipeline() {
 
 #[test]
 fn w4_p1b3_variable_projection_is_not_a_column() {
-    let engine = Engine::open_column_candidate(&test_path("variable-projection")).unwrap();
+    let engine = Engine::open(&test_path("variable-projection")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(
@@ -984,7 +984,7 @@ fn w4_p1b3_variable_projection_is_not_a_column() {
 
 #[test]
 fn w4_p1b3_primary_prefix_keeps_lookup() {
-    let engine = Engine::open_column_candidate(&test_path("primary-prefix")).unwrap();
+    let engine = Engine::open(&test_path("primary-prefix")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(
@@ -1015,7 +1015,7 @@ fn w4_p1b3_primary_prefix_keeps_lookup() {
 
 #[test]
 fn w4_p1b3_wide_scale_predicate_uses_exact_comparison() {
-    let engine = Engine::open_column_candidate(&test_path("wide-scale")).unwrap();
+    let engine = Engine::open(&test_path("wide-scale")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(
@@ -1039,7 +1039,7 @@ fn w4_p1b3_wide_scale_predicate_uses_exact_comparison() {
 
 #[test]
 fn w4_p1b3_same_view_and_authorization() {
-    let engine = Engine::open_column_candidate(&test_path("views")).unwrap();
+    let engine = Engine::open(&test_path("views")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut writer = engine.session();
     sql(
@@ -1150,7 +1150,7 @@ fn w4_p1b3_same_view_and_authorization() {
 
 #[test]
 fn w4_p1b3_first_projection_or_sum_error_matches_legacy() {
-    let engine = Engine::open_column_candidate(&test_path("first-error")).unwrap();
+    let engine = Engine::open(&test_path("first-error")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(
@@ -1185,7 +1185,7 @@ fn w4_p1b3_first_projection_or_sum_error_matches_legacy() {
 
 #[test]
 fn s3a_auto_mode_bypasses_full_scan_for_point_and_secondary_index_lookups() {
-    let engine = Engine::open_column_candidate(&test_path("auto-index-bypass")).unwrap();
+    let engine = Engine::open(&test_path("auto-index-bypass")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(

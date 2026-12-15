@@ -609,7 +609,7 @@ fn leading_comments_preserve_account_ddl_dispatch_and_binding() {
 
 #[test]
 fn set_user_variable_scalar_subquery_uses_session_view() {
-    let fixture = Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot);
+    let fixture = Fixture::new_with_isolation(mors_kernel::engine::TransactionIsolation::Snapshot);
     let mut writer = fixture.session();
     let mut reader = fixture.session();
     for statement in [

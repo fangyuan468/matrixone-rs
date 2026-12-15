@@ -720,7 +720,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
     drop(s);
     f.engine.take();
     let version = || crate::common::physical::format_version(&f.path);
-    assert_eq!(version(), 90, "failed DDL upgraded storage");
+    assert_eq!(version(), 91, "failed DDL upgraded storage");
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -731,7 +731,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
     sql(&mut s, "DROP TABLE upgraded");
     drop(s);
     f.engine.take();
-    assert_eq!(version(), 90, "reader requirement was downgraded");
+    assert_eq!(version(), 91, "reader requirement was downgraded");
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -740,7 +740,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
     );
     drop(s);
     f.engine.take();
-    assert_eq!(version(), 90, "reopening downgraded storage");
+    assert_eq!(version(), 91, "reopening downgraded storage");
 }
 
 #[test]
@@ -1022,7 +1022,7 @@ fn sequence_store_format_identity_and_missing_file_fail_closed() {
             db.get(crate::common::physical::key("format", b"version"))
                 .unwrap()
                 .unwrap(),
-            90u64.to_le_bytes()
+            91u64.to_le_bytes()
         );
     }
     let sidecar = f.path.join("sequences.rocks");

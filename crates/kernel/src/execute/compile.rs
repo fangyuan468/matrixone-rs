@@ -5600,7 +5600,7 @@ mod tests {
                 .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
 
@@ -5797,7 +5797,7 @@ mod tests {
                 .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
 
@@ -5982,7 +5982,7 @@ mod tests {
                 .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
 

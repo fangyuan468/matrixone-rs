@@ -5,7 +5,7 @@ use crate::schema::{coerce, field_index, schema, table_name};
 use crate::sql::{AlterOperation, Command, relation};
 #[cfg(test)]
 use crate::storage::FORMAT;
-use crate::storage::{CATALOG, DATABASES, ROWS, RowIdLane, View, next_row_id, row_key};
+use crate::storage::{CATALOG, DATABASES, View, row_key};
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
@@ -17,6 +17,8 @@ use std::{
 #[cfg(test)]
 thread_local! {
     pub(crate) static CANCEL_AFTER_COLUMN_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static CANCEL_AFTER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static CANCEL_AFTER_GENERATION_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static SELECTED_HIDDEN_ROW_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -164,82 +166,55 @@ pub(crate) fn clone_column_data(
         .iter()
         .any(|index| !index.shares_primary())
         .then(|| Vec::with_capacity(rows.len()));
-    if target_column {
-        let table = target_schema
-            .id
-            .ok_or_else(|| storage("missing table identity"))?;
-        let index = crate::storage::column_primary_index(target_schema)?;
-        let primary_kinds = target_schema
-            .primary
-            .iter()
-            .map(|&i| target_schema.fields[i].kind.clone())
-            .collect::<Vec<_>>();
-        let ids = crate::object_ids::reserve_column_ids_in(
-            tx,
-            crate::object_ids::ColumnIdKind::Row,
-            rows.len() as u64,
-        )?;
-        for (row, row_id) in rows.into_iter().zip(ids) {
-            check_cancel(cancel)?;
-            let sort_key = if target_schema.primary.is_empty() {
-                crate::storage::column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))?
-            } else {
-                let values = target_schema
-                    .primary
-                    .iter()
-                    .map(|&i| row[i].clone())
-                    .collect::<Vec<_>>();
-                crate::storage::column_format::sort_key(&primary_kinds, &values)?
-            };
-            if let Some(indexed) = indexed_rows.as_mut() {
-                let key = if target_schema.primary.is_empty() {
-                    row_key(&target_key, i64::try_from(row_id).map_err(storage)?)
-                } else {
-                    primary_row_key(&target_key, target_schema, &row)?
-                };
-                indexed.push((key, row.clone()));
-            }
-            tx.stage_column_row(
-                tenant,
-                table,
-                index,
-                crate::storage::column_layout::RowMutation {
-                    row_id,
-                    expected: None,
-                    sort_key,
-                    row: Some(row),
-                },
-            )
-            .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
-        }
-    } else {
-        let row_lane = RowIdLane::for_batch(rows.len());
-        let mut hidden = if target_schema.primary.is_empty() {
-            Some(next_row_id(tx, &target_key, row_lane)?)
+    if !target_column {
+        return Err(storage("missing column table layout"));
+    }
+    let table = target_schema
+        .id
+        .ok_or_else(|| storage("missing table identity"))?;
+    let index = crate::storage::column_primary_index(target_schema)?;
+    let primary_kinds = target_schema
+        .primary
+        .iter()
+        .map(|&i| target_schema.fields[i].kind.clone())
+        .collect::<Vec<_>>();
+    let ids = crate::object_ids::reserve_column_ids_in(
+        tx,
+        crate::object_ids::ColumnIdKind::Row,
+        rows.len() as u64,
+    )?;
+    for (row, row_id) in rows.into_iter().zip(ids) {
+        check_cancel(cancel)?;
+        let sort_key = if target_schema.primary.is_empty() {
+            crate::storage::column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))?
         } else {
-            None
+            let values = target_schema
+                .primary
+                .iter()
+                .map(|&i| row[i].clone())
+                .collect::<Vec<_>>();
+            crate::storage::column_format::sort_key(&primary_kinds, &values)?
         };
-        let mut table = tx.open_table(ROWS).map_err(storage)?;
-        let count = rows.len();
-        for (i, row) in rows.into_iter().enumerate() {
-            check_cancel(cancel)?;
+        if let Some(indexed) = indexed_rows.as_mut() {
             let key = if target_schema.primary.is_empty() {
-                let id = hidden.ok_or_else(|| Error::resource("hidden row identity exhausted"))?;
-                if i + 1 < count {
-                    hidden = Some(row_lane.advance(id)?);
-                }
-                row_key(&target_key, id)
+                row_key(&target_key, i64::try_from(row_id).map_err(storage)?)
             } else {
                 primary_row_key(&target_key, target_schema, &row)?
             };
-            let bytes = serde_json::to_vec(&row).map_err(storage)?;
-            table
-                .insert(key.as_str(), bytes.as_slice())
-                .map_err(storage)?;
-            if let Some(indexed) = indexed_rows.as_mut() {
-                indexed.push((key, row));
-            }
+            indexed.push((key, row.clone()));
         }
+        tx.stage_column_row(
+            tenant,
+            table,
+            index,
+            crate::storage::column_layout::RowMutation {
+                row_id,
+                expected: None,
+                sort_key,
+                row: Some(row),
+            },
+        )
+        .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
     }
     if let Some(indexed_rows) = indexed_rows {
         for index in target_schema.secondary_indexes() {
@@ -293,27 +268,6 @@ pub(crate) fn preflight_drop_table(
                 .id
                 .ok_or_else(|| storage("missing relation identity"))?,
         )?;
-        let start = format!("{}/", view.key(name));
-        let end = format!("{}0", view.key(name));
-        let mut total = 0usize;
-        let mut count = 0usize;
-        for row in tx
-            .open_table(ROWS)
-            .map_err(storage)?
-            .range(start.as_str()..end.as_str())
-            .map_err(storage)?
-        {
-            let (key, value) = row.map_err(storage)?;
-            count += 1;
-            total = total
-                .saturating_add(key.value().len())
-                .saturating_add(value.value().len());
-            if count > crate::types::MAX_SCAN / 64 || total > crate::types::MAX_SCAN {
-                return Err(Error::resource(
-                    "PITR protected DROP exceeds history budget",
-                ));
-            }
-        }
     }
     check_cancel(cancel)?;
     Ok(column.is_some())
@@ -915,13 +869,7 @@ impl DuplicateState {
             )?;
             return Ok(found);
         }
-        target
-            .tx
-            .rows()?
-            .get(key)
-            .map_err(storage)?
-            .map(|value| serde_json::from_slice(value.value()).map_err(storage))
-            .transpose()
+        Err(storage("missing column table layout"))
     }
 
     fn primary_conflict(
@@ -1290,141 +1238,6 @@ pub(crate) fn stage_assigned_hidden_rows(
         affected: affected as u64,
         ..Default::default()
     })
-}
-
-#[derive(Default)]
-struct InsertChunk {
-    identities: Vec<(i64, usize)>,
-    payload: Vec<u8>,
-}
-
-#[derive(Default)]
-struct CompactInsert {
-    chunks: Vec<InsertChunk>,
-    len: usize,
-}
-
-impl CompactInsert {
-    fn push(&mut self, id: i64, row: &Row) -> Result<()> {
-        if self.chunks.last().is_none_or(|chunk| {
-            chunk.identities.len() >= crate::batch::BATCH_ROWS
-                || chunk.payload.len() >= crate::batch::BATCH_BYTES
-        }) {
-            self.chunks.push(InsertChunk::default());
-        }
-        let chunk = self.chunks.last_mut().unwrap();
-        serde_json::to_writer(&mut chunk.payload, row).map_err(storage)?;
-        chunk.identities.push((id, chunk.payload.len()));
-        self.len += 1;
-        Ok(())
-    }
-
-    fn rows(&self) -> impl Iterator<Item = (i64, &[u8])> {
-        self.chunks.iter().flat_map(|chunk| {
-            chunk.identities.iter().scan(0, |start, &(id, end)| {
-                let row = &chunk.payload[*start..end];
-                *start = end;
-                Some((id, row))
-            })
-        })
-    }
-
-    fn apply(
-        self,
-        tx: &WriteTransaction,
-        table: &str,
-        schema: Schema,
-        primary: usize,
-        cancel: &AtomicBool,
-    ) -> Result<Reply> {
-        let data = tx.open_table(ROWS).map_err(storage)?;
-        let mut seen = HashSet::new();
-        // Validate all assignments before probing existing keys, as in ordinary INSERT.
-        for (id, _) in self.rows() {
-            check_cancel(cancel)?;
-            if !seen.insert(id)
-                || data
-                    .get(row_key(table, id).as_str())
-                    .map_err(storage)?
-                    .is_some()
-            {
-                let mut row = vec![Cell::Null; schema.fields.len()];
-                row[primary] = if schema.fields[primary].kind == Kind::Uint64 {
-                    Cell::UInt((id as u64) ^ (1 << 63))
-                } else {
-                    Cell::Int(id)
-                };
-                return Err(duplicate_primary(&schema, &row)?);
-            }
-        }
-        drop(seen);
-        drop(data);
-        let prefixes = crate::storage::column_blocks::dense_key_prefixes(
-            self.len,
-            self.rows()
-                .take_while(|_| !cancel.load(std::sync::atomic::Ordering::Acquire))
-                .map(|(id, _)| row_key(table, id)),
-        );
-        check_cancel(cancel)?;
-        apply_row_changes(
-            tx,
-            self.rows().map(|(id, row)| (row_key(table, id), Some(row))),
-            cancel,
-        )?;
-        #[cfg(test)]
-        for stage in [
-            "index_rows_written",
-            "fulltext_postings_written",
-            "index_entries_written",
-        ] {
-            crate::ownership::checkpoint(stage)?;
-        }
-        finish_dense_rows(tx, prefixes.map(|p| (schema, p)), None, cancel)?;
-        Ok(Reply {
-            affected: self.len as u64,
-            ..Default::default()
-        })
-    }
-}
-
-pub(crate) struct GenerationLoad {
-    schema: Schema,
-    key: String,
-    scope: Vec<OuterColumn>,
-}
-
-pub(crate) fn generation_load_candidate(
-    command: &Command,
-    input: &Option<WriteInput>,
-    tx: &WriteTransaction,
-    view: &View<'_>,
-    context: EvalContext<'_>,
-) -> Result<Option<GenerationLoad>> {
-    if !matches!(input, Some(WriteInput::TextLoad(_))) {
-        return Ok(None);
-    }
-    let Command::Insert(insert, _) = command else {
-        return Ok(None);
-    };
-    if insert.ignore || insert.on.is_some() || insert.replace_into {
-        return Ok(None);
-    }
-    let (name, schema, _, scope) = dml_schema(command, view, context)?;
-    if view.column_table(&name)?.is_some() {
-        return Ok(None);
-    }
-    if schema
-        .fields
-        .iter()
-        .any(|f| matches!(f.kind, Kind::Vector(_) | Kind::Vector64(_)))
-    {
-        return Ok(None);
-    }
-    let key = view.key(&name);
-    if !crate::storage::generation_candidate(tx, &key).map_err(storage)? {
-        return Ok(None);
-    }
-    Ok(Some(GenerationLoad { schema, key, scope }))
 }
 
 pub(crate) struct ColumnBulkLoad {
@@ -1900,179 +1713,6 @@ pub(crate) fn execute_column_bulk_stream(
     Ok(Reply {
         affected,
         insert_id,
-        ..Default::default()
-    })
-}
-
-pub(crate) fn execute_generation_load(
-    plan: GenerationLoad,
-    command: Command,
-    input: WriteInput,
-    tx: WriteTransaction,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-) -> Result<Reply> {
-    let mut generation = tx.begin_generation(&plan.key).map_err(storage)?;
-    let reply = generation_load_rows(plan, command, input, &mut generation, context, cancel)?;
-    generation
-        .publish()
-        .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
-    Ok(reply)
-}
-
-pub(crate) fn stage_generation_load(
-    plan: GenerationLoad,
-    command: Command,
-    input: WriteInput,
-    tx: &mut WriteTransaction,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-) -> Result<Reply> {
-    let mut generation = tx.begin_generation_borrowed(&plan.key).map_err(storage)?;
-    let result = generation_load_rows(plan, command, input, &mut generation, context, cancel);
-    match result {
-        Ok(reply) => {
-            generation.stage().map_err(storage)?;
-            #[cfg(test)]
-            CANCEL_AFTER_GENERATION_STAGE.with(|armed| {
-                if armed.replace(false) {
-                    cancel.store(true, std::sync::atomic::Ordering::Release);
-                }
-            });
-            check_cancel(cancel)?;
-            Ok(reply)
-        }
-        Err(error) => {
-            generation.discard();
-            Err(error)
-        }
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static CANCEL_AFTER_GENERATION_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn generation_load_rows<T: std::ops::DerefMut<Target = WriteTransaction>>(
-    plan: GenerationLoad,
-    command: Command,
-    input: WriteInput,
-    generation: &mut crate::rocks::generation::Generation<T>,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-) -> Result<Reply> {
-    use crate::rocks::generation::{Change, Family};
-    let Command::Insert(insert, _) = command else {
-        return Err(storage("invalid generation command"));
-    };
-    let WriteInput::TextLoad(input) = input else {
-        return Err(storage("invalid generation input"));
-    };
-    let context = EvalContext {
-        scope_columns: Some(&plan.scope),
-        ..context
-    };
-    let indices = insert_assignments(&insert, &plan.schema, context)?;
-    duplicate_assignments(&insert, &plan.schema, context)?;
-    let selected: HashSet<_> = indices.iter().copied().collect();
-    let mut affected = 0u64;
-    let mut hidden = 1i64;
-    let mut overlay: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut bytes = 0usize;
-    let mut sealed = 0usize;
-    // Only successfully sealed keys contribute to this bound. Keys above it
-    // cannot be in the private generation, even if later input is unordered.
-    let mut sealed_max: Option<String> = None;
-    let flush = |generation: &mut crate::rocks::generation::Generation<T>,
-                 overlay: &mut BTreeMap<String, Vec<u8>>,
-                 bytes: &mut usize,
-                 sealed: &mut usize,
-                 sealed_max: &mut Option<String>|
-     -> Result<()> {
-        if !overlay.is_empty() {
-            let changes = overlay
-                .iter()
-                .map(|(key, value)| Change {
-                    family: Family::Rows,
-                    key,
-                    value: Some(value),
-                })
-                .collect::<Vec<_>>();
-            *sealed += generation.seal(&changes).map_err(storage)?;
-            if let Some((last, _)) = overlay.last_key_value()
-                && sealed_max.as_ref().is_none_or(|max| last > max)
-            {
-                *sealed_max = Some(last.clone());
-            }
-            overlay.clear();
-            *bytes = 0;
-        }
-        Ok(())
-    };
-    crate::load::stream_text(&input, cancel, |rows| {
-        for (index, values) in rows.into_iter().enumerate() {
-            check_cancel(cancel)?;
-            let row = prepare_selected_insert_row(
-                values,
-                &indices,
-                &selected,
-                &plan.schema,
-                context,
-                index,
-                insert.columns.is_empty(),
-            )?;
-            let key = if plan.schema.primary.is_empty() {
-                let key = row_key(&plan.key, hidden);
-                hidden = RowIdLane::Append.advance(hidden)?;
-                key
-            } else {
-                primary_row_key(&plan.key, &plan.schema, &row)?
-            };
-            if overlay.contains_key(&key)
-                || (sealed_max.as_ref().is_some_and(|max| &key <= max)
-                    && generation
-                        .get(Family::Rows, &key)
-                        .map_err(storage)?
-                        .is_some())
-            {
-                if plan.schema.primary.is_empty() {
-                    return Err(Error::duplicate_entry("duplicate primary key"));
-                }
-                return Err(duplicate_primary(&plan.schema, &row)?);
-            }
-            let value = serde_json::to_vec(&row).map_err(storage)?;
-            // Keep enough headroom for the physical prefix and Rocks batch framing.
-            let entry = key.len().saturating_add(value.len()).saturating_add(128);
-            if entry > 1024 * 1024 {
-                return Err(Error::resource("generation row exceeds 1 MiB"));
-            }
-            if bytes.saturating_add(entry) > 512 * 1024 {
-                flush(
-                    generation,
-                    &mut overlay,
-                    &mut bytes,
-                    &mut sealed,
-                    &mut sealed_max,
-                )?;
-            }
-            bytes += entry;
-            overlay.insert(key, value);
-            affected += 1;
-        }
-        flush(
-            generation,
-            &mut overlay,
-            &mut bytes,
-            &mut sealed,
-            &mut sealed_max,
-        )
-    })?;
-    check_cancel(cancel)?;
-    crate::storage::column_blocks::seal_generation(generation, &plan.key, &plan.schema, cancel)?;
-    check_cancel(cancel)?;
-    Ok(Reply {
-        affected,
         ..Default::default()
     })
 }
@@ -3009,29 +2649,6 @@ fn alter(
         }
     }
 
-    let serialized_rows = if rows_changed && column_table.is_none() {
-        let mut serialized = Vec::with_capacity(rows.len());
-        let mut size = 0usize;
-        for ((old_key, _), (new_key, row)) in old_rows.iter().zip(&rows) {
-            check_cancel(cancel)?;
-            let bytes = serde_json::to_vec(row).map_err(storage)?;
-            size = size
-                .saturating_add(new_key.len())
-                .saturating_add(bytes.len());
-            if primary_changed || dropped_column {
-                size = size.saturating_add(old_key.len());
-            }
-            if size > MAX_SCAN {
-                return Err(Error::resource(
-                    "ALTER TABLE exceeds local-alpha write budget",
-                ));
-            }
-            serialized.push((new_key.clone(), bytes));
-        }
-        serialized
-    } else {
-        Vec::new()
-    };
     let changes = operations
         .iter()
         .zip(positions)
@@ -3237,24 +2854,6 @@ fn alter(
     drop(catalog);
     #[cfg(test)]
     crate::ownership::checkpoint("alter_catalog_written")?;
-    if rows_changed && column_table.is_none() {
-        let mut table = tx.open_table(ROWS).map_err(storage)?;
-        if primary_changed || dropped_column {
-            for (key, _) in &old_rows {
-                check_cancel(cancel)?;
-                table.remove(key.as_str()).map_err(storage)?;
-            }
-        }
-        for (key, bytes) in serialized_rows {
-            check_cancel(cancel)?;
-            table
-                .insert(key.as_str(), bytes.as_slice())
-                .map_err(storage)?;
-        }
-        drop(table);
-        #[cfg(test)]
-        crate::ownership::checkpoint("alter_rows_written")?;
-    }
     if dropped_column || primary_changed || reshape_indexes {
         crate::indexes::apply(tx, index_changes)?;
     } else {
@@ -3380,7 +2979,6 @@ struct ReferentialEvent {
 
 struct PreparedReferentialWrite {
     name: String,
-    schema: Schema,
     changes: Vec<(String, Option<Vec<u8>>)>,
     column_original: HashMap<String, Row>,
 }
@@ -3429,7 +3027,6 @@ fn prepare_referential_writes(
             .into_iter()
             .map(|root| PreparedReferentialWrite {
                 name: root.name,
-                schema: root.schema,
                 changes: root.changes,
                 column_original: root.column_original,
             })
@@ -3757,18 +3354,12 @@ fn prepare_referential_writes(
         if !changes.is_empty() {
             prepared.push(PreparedReferentialWrite {
                 name,
-                schema: state.schema,
                 changes,
                 column_original,
             });
         }
     }
     Ok(prepared)
-}
-
-#[derive(Default)]
-struct PendingColumns {
-    inner: crate::storage::column_blocks::Pending,
 }
 
 pub(crate) fn dml_rows(
@@ -3917,8 +3508,7 @@ fn stage_column_table_write(
             None => None,
         };
         tx.history_write(
-            true,
-            b"\x01rows_v1\0",
+            crate::rocks::history::ROW_PREFIX,
             key.as_bytes(),
             old.as_deref(),
             value.as_deref(),
@@ -4166,57 +3756,11 @@ fn stage_column_insert(
     .map_err(|error| Error::resource(&format!("column write set: {error}")))
 }
 
-fn apply_row_changes<K: AsRef<str>, V: AsRef<[u8]>>(
-    tx: &WriteTransaction,
-    changes: impl IntoIterator<Item = (K, Option<V>)>,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    let mut data = tx.open_table(ROWS).map_err(storage)?;
-    for (key, value) in changes {
-        check_cancel(cancel)?;
-        if let Some(bytes) = value {
-            data.insert(key.as_ref(), bytes.as_ref()).map_err(storage)?;
-        } else {
-            data.remove(key.as_ref()).map_err(storage)?;
-        }
-    }
-    Ok(())
-}
-
-fn finish_dense_rows(
-    tx: &WriteTransaction,
-    blocks: impl IntoIterator<Item = (Schema, std::collections::BTreeSet<String>)>,
-    mut pending: Option<&mut PendingColumns>,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    #[cfg(test)]
-    let mut blocks = blocks.into_iter().peekable();
-    #[cfg(test)]
-    if blocks.peek().is_some() {
-        CANCEL_AFTER_ROWS.with(|armed| {
-            if armed.replace(false) {
-                cancel.store(true, std::sync::atomic::Ordering::Release);
-            }
-        });
-    }
-    for (schema, prefixes) in blocks {
-        if let Some(pending) = pending.as_deref_mut() {
-            pending.inner.add(tx, schema, prefixes, cancel)?;
-        } else {
-            let mut pending = crate::storage::column_blocks::Pending::default();
-            pending.add(tx, schema, prefixes, cancel)?;
-            pending.flush(tx, cancel)?;
-        }
-    }
-    Ok(())
-}
-
 fn apply_referential_writes(
     tx: &WriteTransaction,
     view: &View<'_>,
     roots: Vec<ReferentialRoot>,
     cancel: &AtomicBool,
-    pending: Option<&mut PendingColumns>,
 ) -> Result<u64> {
     if roots.len() == 1
         && let Some((tenant, schema)) = view.column_table(&roots[0].name)?
@@ -4243,80 +3787,15 @@ fn apply_referential_writes(
         );
     }
     let writes = prepare_referential_writes(view, roots, cancel)?;
-    let mut prepared = Vec::with_capacity(writes.len());
     let mut column_writes = Vec::new();
-    let mut blocks = Vec::new();
     for write in writes {
-        if let Some((tenant, col_schema)) = view.column_table(&write.name)? {
-            column_writes.push((tenant, col_schema, write));
-            continue;
-        }
-        let table_key = view.key(&write.name);
-        let postings = crate::fulltext::postings::prepare(
-            tx,
-            &table_key,
-            &write.schema,
-            &write.changes,
-            cancel,
-        )?;
-        let indexes =
-            crate::indexes::prepare(tx, &table_key, &write.schema, &write.changes, cancel)?;
-        if let Some(prefixes) = crate::storage::column_blocks::dense_prefixes(&write.changes) {
-            blocks.push((write.schema, prefixes));
-        }
-        prepared.push((table_key, write.changes, indexes, postings));
+        let (tenant, col_schema) = view
+            .column_table(&write.name)?
+            .ok_or_else(|| storage("missing column table layout"))?;
+        column_writes.push((tenant, col_schema, write));
     }
     check_cancel(cancel)?;
-    let batched_indexes = prepared.iter().any(|(_, _, indexes, _)| {
-        indexes
-            .as_ref()
-            .is_some_and(crate::indexes::PreparedWrite::is_batched)
-    });
-    if batched_indexes {
-        for (_, changes, indexes, _) in &prepared {
-            if indexes
-                .as_ref()
-                .is_some_and(crate::indexes::PreparedWrite::is_batched)
-            {
-                crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
-            }
-        }
-        #[cfg(test)]
-        crate::ownership::checkpoint("index_entries_written")?;
-    }
-    if !prepared.is_empty() {
-        apply_row_changes(
-            tx,
-            prepared.iter().flat_map(|(_, changes, _, _)| {
-                changes.iter().map(|(key, value)| (key, value.as_deref()))
-            }),
-            cancel,
-        )?;
-    }
-    #[cfg(test)]
-    crate::ownership::checkpoint("index_rows_written")?;
-    for (_, changes, indexes, postings) in &prepared {
-        if !indexes
-            .as_ref()
-            .is_some_and(crate::indexes::PreparedWrite::is_batched)
-        {
-            crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
-        }
-        crate::fulltext::postings::apply(tx, postings.as_ref())?;
-    }
-    #[cfg(test)]
-    crate::ownership::checkpoint("fulltext_postings_written")?;
-    if !batched_indexes {
-        #[cfg(test)]
-        crate::ownership::checkpoint("index_entries_written")?;
-    }
-    finish_dense_rows(tx, blocks, pending, cancel)?;
-    let mut deleted: u64 = prepared
-        .iter()
-        .map(|(_, changes, _, _)| {
-            changes.iter().filter(|(_, value)| value.is_none()).count() as u64
-        })
-        .sum();
+    let mut deleted: u64 = 0;
     for (tenant, col_schema, write) in &column_writes {
         stage_column_table_write(
             tx,
@@ -4338,11 +3817,6 @@ fn apply_referential_writes(
         );
     }
     Ok(deleted)
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static CANCEL_AFTER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Apply an already checked branch delta through the normal row/index owner.
@@ -4374,7 +3848,6 @@ pub(crate) fn apply_branch_delta(
             column_original,
         }],
         cancel,
-        None,
     )?;
     Ok(())
 }
@@ -4420,7 +3893,7 @@ fn execute_joined_delete(
     }
     let roots = roots.into_values().map(|(root, _)| root).collect();
     Ok(Reply {
-        affected: apply_referential_writes(tx, view, roots, cancel, None)?,
+        affected: apply_referential_writes(tx, view, roots, cancel)?,
         ..Default::default()
     })
 }
@@ -4517,11 +3990,6 @@ fn execute_multi_update(
         let mut column_original = HashMap::new();
         let mut new_keys = HashSet::new();
         let mut lineage = HashMap::new();
-        let data = if column {
-            None
-        } else {
-            Some(tx.open_table(ROWS).map_err(storage)?)
-        };
         let mut replacements = BTreeMap::new();
         for key in &old_keys {
             replacements.insert(key.clone(), None);
@@ -4552,20 +4020,9 @@ fn execute_multi_update(
             if !new_keys.insert(new_key.clone()) {
                 return Err(duplicate_primary(&target.schema, &new)?);
             }
-            if let Some(data) = &data {
-                if data.get(old_key.as_str()).map_err(storage)?.is_none() {
-                    return Err(storage("multi-table UPDATE source row disappeared"));
-                }
-                if !old_keys.contains(&new_key)
-                    && data.get(new_key.as_str()).map_err(storage)?.is_some()
-                {
-                    return Err(duplicate_primary(&target.schema, &new)?);
-                }
-            }
             lineage.insert(old_key, new_key.clone());
             replacements.insert(new_key, Some(bytes));
         }
-        drop(data);
         roots.push(ReferentialRoot {
             name: target.name,
             schema: target.schema,
@@ -4578,7 +4035,7 @@ fn execute_multi_update(
     }
 
     check_cancel(cancel)?;
-    apply_referential_writes(tx, &view, roots, cancel, None)?;
+    apply_referential_writes(tx, &view, roots, cancel)?;
     Ok(Reply {
         affected,
         ..Default::default()
@@ -4592,14 +4049,6 @@ enum DmlTarget<'a> {
 }
 
 impl DmlTarget<'_> {
-    fn rows(&self) -> Result<crate::kv::Table<'_, &'static str, &'static [u8]>> {
-        match self {
-            Self::Native(tx) => tx.open_table(ROWS),
-            Self::Staged(tx) => tx.open_workspace_rows(),
-        }
-        .map_err(storage)
-    }
-
     fn entries(&self) -> Result<crate::kv::Table<'_, &'static str, u8>> {
         match self {
             Self::Native(tx) => tx.open_table(crate::storage::SECONDARY_ENTRIES),
@@ -4721,10 +4170,9 @@ fn apply_target_writes(
     view: &View<'_>,
     mut roots: Vec<ReferentialRoot>,
     cancel: &AtomicBool,
-    pending: Option<&mut PendingColumns>,
 ) -> Result<u64> {
     let DmlTarget::Staged(snapshot) = target else {
-        return apply_referential_writes(target.native()?, view, roots, cancel, pending);
+        return apply_referential_writes(target.native()?, view, roots, cancel);
     };
     use crate::rocks::sql_writes::{ColumnDelta, ColumnKey, ColumnValue, Origin, RelationBinding};
     let writes = snapshot
@@ -4757,20 +4205,12 @@ fn apply_target_writes(
         _ => return Err(storage("staged write requires read view")),
     };
     let table_key = view.key(&root.name);
-    let mut old_rows = root.column_original.clone();
-    if column.is_none() {
-        let rows = target.rows()?;
-        for (key, _) in &root.changes {
-            if let Some(value) = rows.get(key.as_str()).map_err(storage)? {
-                old_rows.insert(
-                    key.clone(),
-                    serde_json::from_slice(value.value()).map_err(storage)?,
-                );
-            }
-        }
-    }
+    let old_rows = root.column_original.clone();
     let mut column_changes = BTreeMap::new();
-    let column_index = if let Some((column_tenant, schema)) = column {
+    let Some((column_tenant, schema)) = column else {
+        return Err(storage("missing column table layout"));
+    };
+    let column_index = {
         if column_tenant != tenant {
             return Err(Error::unsupported("staged writes to shared relations"));
         }
@@ -4862,8 +4302,6 @@ fn apply_target_writes(
             );
         }
         Some(index)
-    } else {
-        None
     };
     // A duplicate primary key can also repeat a non-unique index entry.
     // Resolve row identity before the index validator checks entry integrity.
@@ -4886,23 +4324,8 @@ fn apply_target_writes(
         &root.changes,
         cancel,
     )?;
-    if column_index.is_some() {
-        for (key, delta) in column_changes {
-            writes.put_column(key, delta).map_err(storage)?;
-        }
-    } else {
-        let mut rows = target.rows()?;
-        for (key, value) in &root.changes {
-            match value {
-                Some(value) => {
-                    rows.insert(key.as_str(), value.as_slice())
-                        .map_err(storage)?;
-                }
-                None => {
-                    rows.remove(key.as_str()).map_err(storage)?;
-                }
-            }
-        }
+    for (key, delta) in column_changes {
+        writes.put_column(key, delta).map_err(storage)?;
     }
     Ok(root.changes.len() as u64)
 }
@@ -5010,7 +4433,6 @@ pub(crate) fn execute(
         cancel,
         sequences,
         creator,
-        None,
     )
 }
 
@@ -5037,7 +4459,6 @@ pub(crate) fn execute_staged(
         cancel,
         sequences,
         creator,
-        None,
     );
     if result.is_err() {
         writes.rollback_to(checkpoint);
@@ -5052,7 +4473,6 @@ fn execute_with_columns(
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
     creator: &crate::views::Creator,
-    pending: Option<&mut PendingColumns>,
 ) -> Result<Reply> {
     let database = context.database;
     let role = creator.role;
@@ -5096,7 +4516,6 @@ fn execute_with_columns(
             };
             let mut reply = Reply::default();
             let mut batches = 0usize;
-            let mut columns = PendingColumns::default();
             crate::load::stream_text(&input, cancel, |rows| {
                 batches += 1;
                 let batch = execute_with_columns(
@@ -5109,7 +4528,6 @@ fn execute_with_columns(
                     cancel,
                     sequences,
                     creator,
-                    Some(&mut columns),
                 )?;
                 reply.affected = reply.affected.saturating_add(batch.affected);
                 if batch.insert_id != 0 {
@@ -5117,7 +4535,6 @@ fn execute_with_columns(
                 }
                 Ok(())
             })?;
-            columns.inner.flush(tx, cancel)?;
             if batches == 0 {
                 return execute(
                     (command, Some(WriteInput::Load(Vec::new()))),
@@ -5211,24 +4628,8 @@ fn execute_with_columns(
                 }
                 // Once mutation starts, finish without cancellation; storage failures
                 // discard the whole write transaction at the session boundary.
-                let mut legacy_ranges = Vec::with_capacity(column_ranges.len() + 1);
+                let _ = column_ranges;
                 crate::indexes::cleanup_range(tx, &start, &end)?;
-                let mut next = start;
-                for (column_start, column_end) in column_ranges {
-                    if next < column_start {
-                        legacy_ranges.push((next, column_start));
-                    }
-                    next = column_end;
-                }
-                if next < end {
-                    legacy_ranges.push((next, end));
-                }
-                for (start, end) in &legacy_ranges {
-                    tx.open_table(ROWS)
-                        .map_err(storage)?
-                        .retain_in(start.as_str()..end.as_str(), |_, _| false)
-                        .map_err(storage)?;
-                }
                 #[cfg(test)]
                 crate::ownership::checkpoint("cleanup_rows_removed")?;
                 #[cfg(test)]
@@ -5385,26 +4786,24 @@ fn execute_with_columns(
                         crate::fulltext::postings::apply(tx, Some(&postings))?;
                     }
                 }
-                if tx.column_candidate() {
-                    validate_column_schema(&schema)?;
-                    let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
-                    let column_schema = crate::storage::column_catalog::SchemaVersion::new(
-                        1,
-                        schema.fields.clone(),
-                        schema.indexes.clone(),
-                    )
+                validate_column_schema(&schema)?;
+                let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
+                let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+                    1,
+                    schema.fields.clone(),
+                    schema.indexes.clone(),
+                )
+                .map_err(storage)?;
+                crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
+                crate::object_ids::reserve_column_ids_in(
+                    tx,
+                    crate::object_ids::ColumnIdKind::Row,
+                    1,
+                )?;
+                crate::storage::column_catalog::create(tx, context.tenant, id, &column_schema)
                     .map_err(storage)?;
-                    crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
-                    crate::object_ids::reserve_column_ids_in(
-                        tx,
-                        crate::object_ids::ColumnIdKind::Row,
-                        1,
-                    )?;
-                    crate::storage::column_catalog::create(tx, context.tenant, id, &column_schema)
-                        .map_err(storage)?;
-                    crate::storage::column_catalog::activate_new_table(tx, context.tenant, id)
-                        .map_err(storage)?;
-                }
+                crate::storage::column_catalog::activate_new_table(tx, context.tenant, id)
+                    .map_err(storage)?;
                 let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
                 catalog
                     .insert(key.as_str(), data.as_slice())
@@ -5423,65 +4822,34 @@ fn execute_with_columns(
                     crate::ownership::checkpoint("table_comment_catalog_written")?;
                 }
                 crate::ownership::record(tx, context.tenant, &name, role)?;
-                if tx.column_candidate() {
-                    tx.record_new_column_table(
-                        context.tenant,
-                        schema.id.ok_or_else(|| storage("missing table identity"))?,
-                    );
-                    #[cfg(test)]
-                    if CANCEL_AFTER_COLUMN_CREATE.with(|armed| armed.replace(false)) {
-                        cancel.store(true, std::sync::atomic::Ordering::Release);
-                        check_cancel(cancel)?;
-                    }
+                tx.record_new_column_table(
+                    context.tenant,
+                    schema.id.ok_or_else(|| storage("missing table identity"))?,
+                );
+                #[cfg(test)]
+                if CANCEL_AFTER_COLUMN_CREATE.with(|armed| armed.replace(false)) {
+                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                    check_cancel(cancel)?;
                 }
                 if let Some(input) = clone_input {
                     // Catalog mutation has started. Finish the complete raw copy so a
                     // recoverable cancellation cannot expose a partially cloned table.
                     let finish = AtomicBool::new(false);
-                    let target_column = tx.column_candidate();
-                    let source_column = source_view.column_table(&input.source)?.is_some();
-                    if target_column || source_column {
-                        clone_column_data(
-                            CloneRelation {
-                                view: source_view,
-                                name: &input.source,
-                            },
-                            tx,
-                            CloneRelation {
-                                view: &view,
-                                name: &name,
-                            },
-                            &schema,
-                            context.tenant,
-                            target_column,
-                            &finish,
-                        )?;
-                    } else {
-                        crate::storage::clone_rows(
-                            source_view,
-                            &input.source,
-                            tx,
-                            &view,
-                            &name,
-                            &finish,
-                        )?;
-                        crate::indexes::clone(
-                            (source_view, &input.source, &input.schema),
-                            tx,
-                            &view,
-                            &name,
-                            &schema,
-                            &finish,
-                        )?;
-                        crate::ivfflat::clone(
-                            (source_view, &input.source, &input.schema),
-                            tx,
-                            &view,
-                            &name,
-                            &schema,
-                            &finish,
-                        )?;
-                    }
+                    clone_column_data(
+                        CloneRelation {
+                            view: source_view,
+                            name: &input.source,
+                        },
+                        tx,
+                        CloneRelation {
+                            view: &view,
+                            name: &name,
+                        },
+                        &schema,
+                        context.tenant,
+                        true,
+                        &finish,
+                    )?;
                     #[cfg(test)]
                     crate::ownership::checkpoint("clone_data_written")?;
                 }
@@ -5863,14 +5231,9 @@ fn execute_with_columns(
                     }
                     let start = format!("{}/", view.key(&name));
                     let end = format!("{}0", view.key(&name));
-                    if !column_table {
-                        tx.open_table(ROWS)
-                            .map_err(storage)?
-                            .retain_in(start.as_str()..end.as_str(), |_, _| false)
-                            .map_err(storage)?;
-                    }
+                    let _ = column_table;
                     // Column drops detach the layout above instead of scanning
-                    // rows_v1. The fault point stays here so a failed cleanup
+                    // rows. The fault point stays here so a failed cleanup
                     // still rolls the catalog change back with the transaction.
                     #[cfg(test)]
                     crate::ownership::checkpoint("cleanup_rows_removed")?;
@@ -6019,10 +5382,6 @@ fn execute_with_columns(
                         .insert(view.key(&name).as_str(), data.as_slice())
                         .map_err(storage)?;
                 }
-                tx.open_table(ROWS)
-                    .map_err(storage)?
-                    .retain_in(start.as_str()..end.as_str(), |_, _| false)
-                    .map_err(storage)?;
                 #[cfg(test)]
                 crate::ownership::checkpoint("cleanup_rows_removed")?;
                 crate::indexes::cleanup_range_preserving_ivfflat_centroids(tx, &start, &end)?;
@@ -6080,7 +5439,6 @@ fn execute_with_columns(
                     SetExpr::Select(_) => selected_rows.as_ref().map_or(0, Vec::len),
                     _ => return Err(storage("invalid INSERT source")),
                 };
-                let row_lane = RowIdLane::for_batch(batch_rows);
                 fresh_hidden_ids =
                     if schema.primary.is_empty() && column_table.is_some() && batch_rows != 0 {
                         Some(crate::object_ids::reserve_column_ids_in(
@@ -6092,11 +5450,6 @@ fn execute_with_columns(
                         None
                     };
                 let mut column_hidden = fresh_hidden_ids.clone();
-                let mut hidden = if schema.primary.is_empty() && column_hidden.is_none() {
-                    Some(next_row_id(target.native()?, &view.key(&name), row_lane)?)
-                } else {
-                    None
-                };
                 let mut rows = Vec::new();
                 let mut input_bytes = 0;
                 let bounded_input = load_input
@@ -6104,30 +5457,6 @@ fn execute_with_columns(
                         .source
                         .as_ref()
                         .is_some_and(|source| matches!(source.body.as_ref(), SetExpr::Select(_)));
-                let compact_primary = if !bounded_input
-                    && matches!(target, DmlTarget::Native(_))
-                    && !insert.ignore
-                    && !insert.replace_into
-                    && !insert.overwrite
-                    && insert.or.is_none()
-                    && insert.on.is_none()
-                    && schema.sequence.is_none()
-                    && schema.indexes.is_empty()
-                    && schema.foreign_keys.is_empty()
-                    && !schema.fields.iter().any(|field| {
-                        field.auto_increment
-                            || matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
-                    })
-                    && column_table.is_none()
-                    && crate::foreign_keys::dependents(&view, &name)?.is_empty()
-                {
-                    schema
-                        .single_primary()
-                        .filter(|&column| schema.fields[column].kind.is_integer())
-                } else {
-                    None
-                };
-                let mut compact = CompactInsert::default();
                 enum InputRow<'a> {
                     Values(&'a [Expr]),
                     Selected(Row),
@@ -6190,12 +5519,6 @@ fn execute_with_columns(
                                 .collect::<Result<Row>>()?
                         }
                     };
-                    if let Some(primary) = compact_primary {
-                        let id =
-                            crate::storage::primary_id(&row[primary], &schema.fields[primary])?;
-                        compact.push(id, &row)?;
-                        continue;
-                    }
                     if bounded_input {
                         input_bytes += serde_json::to_vec(&row).map_err(storage)?.len();
                         if input_bytes > MAX_SCAN {
@@ -6205,15 +5528,6 @@ fn execute_with_columns(
                     rows.push(row);
                 }
                 check_cancel(cancel)?;
-                if let Some(primary) = compact_primary {
-                    return compact.apply(
-                        target.native()?,
-                        &view.key(&name),
-                        schema,
-                        primary,
-                        cancel,
-                    );
-                }
                 insert_id = sequences.fill(
                     &schema,
                     &mut rows,
@@ -6244,22 +5558,13 @@ fn execute_with_columns(
                     };
                     let mut state = DuplicateState::default();
                     let mut affected = 0;
-                    for (row_index, row) in rows.into_iter().enumerate() {
+                    for row in rows {
                         check_cancel(cancel)?;
                         let key = if schema.primary.is_empty() {
-                            let id = if let Some(ids) = column_hidden.as_mut() {
-                                ids.next().ok_or_else(|| {
-                                    Error::resource("hidden row identity exhausted")
-                                })? as i64
-                            } else {
-                                let id = hidden.ok_or_else(|| {
-                                    Error::resource("hidden row identity exhausted")
-                                })?;
-                                if row_index + 1 < batch_rows {
-                                    hidden = Some(row_lane.advance(id)?);
-                                }
-                                id
-                            };
+                            let id =
+                                column_hidden.as_mut().and_then(Iterator::next).ok_or_else(
+                                    || Error::resource("hidden row identity exhausted"),
+                                )? as i64;
                             row_key(&table_key, id)
                         } else {
                             primary_row_key(&table_key, &schema, &row)?
@@ -6320,8 +5625,7 @@ fn execute_with_columns(
                         let key = crate::storage::row_key(&table_key, row_id as i64);
                         let bytes = serde_json::to_vec(&row).map_err(storage)?;
                         tx.history_write(
-                            true,
-                            b"\x01rows_v1\0",
+                            crate::rocks::history::ROW_PREFIX,
                             key.as_bytes(),
                             None,
                             Some(bytes.as_slice()),
@@ -6339,37 +5643,23 @@ fn execute_with_columns(
                         ..Default::default()
                     });
                 } else {
-                    let data = if column_table.is_some() {
-                        None
-                    } else {
-                        Some(target.rows()?)
-                    };
                     let table_key = view.key(&name);
                     let integer_primary = schema
                         .single_primary()
                         .filter(|&column| schema.fields[column].kind.is_integer());
                     let mut integers = HashSet::new();
                     let mut keys = HashSet::new();
-                    for (row_index, row) in rows.into_iter().enumerate() {
+                    for row in rows {
                         check_cancel(cancel)?;
                         let (key, unique) = if let Some(column) = integer_primary {
                             let id =
                                 crate::storage::primary_id(&row[column], &schema.fields[column])?;
                             (row_key(&table_key, id), integers.insert(id))
                         } else if schema.primary.is_empty() {
-                            let id = if let Some(ids) = column_hidden.as_mut() {
-                                ids.next().ok_or_else(|| {
-                                    Error::resource("hidden row identity exhausted")
-                                })? as i64
-                            } else {
-                                let id = hidden.ok_or_else(|| {
-                                    Error::resource("hidden row identity exhausted")
-                                })?;
-                                if row_index + 1 < batch_rows {
-                                    hidden = Some(row_lane.advance(id)?);
-                                }
-                                id
-                            };
+                            let id =
+                                column_hidden.as_mut().and_then(Iterator::next).ok_or_else(
+                                    || Error::resource("hidden row identity exhausted"),
+                                )? as i64;
                             let key = row_key(&table_key, id);
                             let unique = keys.insert(key.clone());
                             (key, unique)
@@ -6378,13 +5668,7 @@ fn execute_with_columns(
                             let unique = keys.insert(key.clone());
                             (key, unique)
                         };
-                        if !unique
-                            || if let Some(data) = &data {
-                                data.get(key.as_str()).map_err(storage)?.is_some()
-                            } else {
-                                false
-                            }
-                        {
+                        if !unique {
                             if schema.primary.is_empty() {
                                 return Err(Error::duplicate_entry("duplicate primary key"));
                             }
@@ -6465,7 +5749,6 @@ fn execute_with_columns(
                 }
                 sequences.advance_update(&schema, &sequence_values)?;
                 let mut new_keys = HashSet::new();
-                let data = if column { None } else { Some(target.rows()?) };
                 let mut replacements = BTreeMap::new();
                 for key in &old_keys {
                     replacements.insert(key.clone(), None);
@@ -6478,15 +5761,6 @@ fn execute_with_columns(
                         primary_row_key(&table_key, &schema, &row)?
                     };
                     if !new_keys.insert(key.clone()) {
-                        return Err(duplicate_primary(&schema, &row)?);
-                    }
-                    if !old_keys.contains(&key)
-                        && if let Some(data) = &data {
-                            data.get(key.as_str()).map_err(storage)?.is_some()
-                        } else {
-                            false
-                        }
-                    {
                         return Err(duplicate_primary(&schema, &row)?);
                     }
                     update_lineage.insert(old_key, key.clone());
@@ -6632,7 +5906,6 @@ fn execute_with_columns(
                 column_original,
             }],
             cancel,
-            pending,
         )?;
         let affected = if operation == ReferentialOperation::Delete {
             referential_affected
@@ -6663,9 +5936,6 @@ mod staged_tests {
         let db = crate::kv::Database::builder()
             .create(dir.join(crate::storage::DATABASE_FILE))
             .unwrap();
-        if column {
-            db.enable_column_candidate();
-        }
         let cancel = AtomicBool::new(false);
         let like = crate::like::Patterns::default();
         let regexp = crate::regexp::Patterns::default();
@@ -6730,14 +6000,7 @@ mod staged_tests {
                 .unwrap()
                 .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
                 .unwrap();
-            if column {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("column_service", 1)
-                    .unwrap();
-            }
             tx.open_table(CATALOG).unwrap();
-            tx.open_table(ROWS).unwrap();
             crate::object_ids::create_database(&tx, "default").unwrap();
             crate::indexes::initialize(&tx).unwrap();
             tx.commit().unwrap();
@@ -7018,11 +6281,6 @@ mod staged_tests {
         drop(writes);
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn staged_row_dml_reads_own_writes() {
-        staged_dml(false);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use crate::common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
 
 fn column_fixture() -> Fixture {
-    Fixture::new_column_candidate()
+    Fixture::new()
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn same_transaction_historical_rows_follow_the_create_cut_after_reopen() {
     sql(&mut session, "COMMIT");
     drop(session);
     fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(sql(&mut session, history).rows, vec![vec![Cell::Int(20)]]);
     assert_eq!(
@@ -149,7 +149,7 @@ fn new_column_table_is_frozen_and_snapshot_ddl_rolls_back() {
     assert_eq!(sql(&mut session, kept).rows, vec![vec![Cell::Int(10)]]);
     drop(session);
     fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(sql(&mut session, kept).rows, vec![vec![Cell::Int(10)]]);
     assert!(
@@ -285,7 +285,7 @@ fn show_create_uses_the_frozen_table_after_replacement_shadowing_and_reopen() {
     }
     drop(s);
     fixture.engine.take();
-    fixture.engine = Some(Engine::open_column_candidate(&fixture.path).unwrap());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut s = fixture.session();
     assert_eq!(sql(&mut s, q).rows, expected);
     let engine = fixture.engine.as_ref().unwrap();

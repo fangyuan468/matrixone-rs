@@ -1,4 +1,3 @@
-pub(crate) mod column_blocks;
 #[path = "storage/column_engine/catalog.rs"]
 pub(crate) mod column_catalog;
 #[path = "storage/column_engine/read.rs"]
@@ -406,13 +405,6 @@ pub(crate) struct RowScan<'a> {
     pub(crate) column_prune: &'a [(usize, column_engine_read::PruneOp)],
 }
 
-#[derive(Clone, Copy)]
-struct BatchScan<'a> {
-    schema: &'a Schema,
-    cancel: &'a AtomicBool,
-    projection: Option<&'a [bool]>,
-}
-
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ScanCacheKey {
     columns: Vec<usize>,
@@ -489,8 +481,6 @@ pub(crate) type CachedRows = Vec<(String, Vec<u8>)>;
 /// Implementations own the memory account and may decline an optional cache.
 pub(crate) trait StatementScanCache {
     fn get(&self, table: &str, key: &ScanCacheKey) -> Option<Rc<CachedRows>>;
-    fn remaining(&self) -> usize;
-    fn insert(&self, table: &str, key: ScanCacheKey, rows: CachedRows) -> Rc<CachedRows>;
 }
 
 #[derive(Clone, Copy)]
@@ -570,56 +560,12 @@ pub(crate) fn secondary_key_values(
 }
 
 pub(crate) const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
-pub(crate) const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows_v1");
-
-/// Inspect the same transaction that will be transferred to the generation.
-pub(crate) fn generation_candidate(tx: &WriteTransaction, name: &str) -> std::io::Result<bool> {
-    let catalog = tx.open_table(CATALOG)?;
-    let mut found = false;
-    for item in catalog.iter()? {
-        let (key, value) = item?;
-        let schema: Schema =
-            serde_json::from_slice(value.value()).map_err(std::io::Error::other)?;
-        if !schema.foreign_keys.is_empty() {
-            return Ok(false);
-        }
-        if key.value() == name {
-            found = true;
-            if schema.view
-                || !schema.indexes.is_empty()
-                || schema.sequence.is_some()
-                || schema.fields.iter().any(|field| field.auto_increment)
-            {
-                return Ok(false);
-            }
-        }
-    }
-    drop(catalog);
-    if !found {
-        return Ok(false);
-    }
-    tx.empty_generation_candidate(name)
-}
-
-/// Admit only an ordinary empty SQL table while holding the storage writer.
-/// Session/engine callers must also retain their existing SQL write permit.
-#[allow(dead_code)]
-pub(crate) fn begin_empty_generation(
-    db: &crate::rocks::Database,
-    name: &str,
-) -> std::io::Result<crate::rocks::generation::Generation> {
-    let tx = db.begin_write()?;
-    if !generation_candidate(&tx, name)? {
-        return Err(std::io::Error::other("ineligible generation table"));
-    }
-    tx.begin_generation(name)
-}
 pub(crate) const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
 pub(crate) const DATABASE_IDS: TableDefinition<&str, u64> = TableDefinition::new("database_ids_v1");
 pub(crate) const DATABASE_CREATE_SQL: TableDefinition<u64, &str> =
     TableDefinition::new("database_create_sql_v1");
 pub(crate) const DATABASE_FILE: &str = "mors.rocks";
-pub(crate) const STORAGE_FORMAT_VERSION: u64 = 90;
+pub(crate) const STORAGE_FORMAT_VERSION: u64 = 91;
 
 #[cfg(test)]
 pub(crate) fn open_test_database(path: &std::path::Path) -> crate::kv::Database {
@@ -650,9 +596,6 @@ pub(crate) const SYSTEM_INFORMATION_SCHEMATA_TABLE: &str = "information_schema.s
 pub(crate) const SYSTEM_INFORMATION_TABLES_TABLE: &str = "information_schema.tables";
 pub(crate) const SYSTEM_INFORMATION_VIEWS_TABLE: &str = "information_schema.views";
 pub(crate) const SYSTEM_STATISTICS_TABLE: &str = "information_schema.statistics";
-
-pub(crate) const CLONE_BATCH_ROWS: usize = 4096;
-pub(crate) const CLONE_BATCH_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn validate_schema_version(tx: &WriteTransaction) -> Result<()> {
     let catalog = tx.open_table(CATALOG).map_err(storage)?;
@@ -1016,55 +959,6 @@ pub(crate) struct ScanStats {
     pub(crate) complete: bool,
 }
 
-/// A relation resolved in one transaction view. Repeated probes share the
-/// physical table handle and namespace but read each key in that same view.
-pub(crate) struct PrimaryPrefixReader<T> {
-    table: T,
-    name: String,
-}
-
-impl<T: ReadableTable<&'static str, &'static [u8]>> PrimaryPrefixReader<T> {
-    pub(crate) fn visit(
-        &self,
-        schema: &Schema,
-        values: &[Cell],
-        cancel: &AtomicBool,
-        projection: Option<&[bool]>,
-        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
-    ) -> Result<()> {
-        let start = primary_key_prefix(&self.name, schema, values)?;
-        if values.len() == schema.primary.len() {
-            check_cancel(cancel)?;
-            if let Some(value) = self.table.get(start.as_str()).map_err(storage)? {
-                emit((
-                    start,
-                    decode_row(value.value(), projection).map_err(storage)?,
-                ))?;
-            }
-            return Ok(());
-        }
-        let end = format!("{}0", self.name);
-        for entry in self
-            .table
-            .range(start.as_str()..end.as_str())
-            .map_err(storage)?
-        {
-            check_cancel(cancel)?;
-            let (key, value) = entry.map_err(storage)?;
-            if !key.value().starts_with(&start) {
-                break;
-            }
-            if !emit((
-                key.value().into(),
-                decode_row(value.value(), projection).map_err(storage)?,
-            ))? {
-                break;
-            }
-        }
-        Ok(())
-    }
-}
-
 impl View<'_> {
     /// Resolve one visible row on a column table directly by primary key cells.
     pub(crate) fn column_row_by_primary(
@@ -1129,23 +1023,13 @@ impl View<'_> {
 
     pub(crate) fn column_access(&self) -> Option<ColumnAccess<'_>> {
         let flag = match self {
-            Self::Read(tx, _, _) if tx.column_candidate() => &tx.column_access,
-            Self::Write(tx, _, _) if tx.column_candidate() => &tx.column_access,
-            _ => return None,
+            Self::Read(tx, _, _) => &tx.column_access,
+            Self::Write(tx, _, _) => &tx.column_access,
         };
         Some(ColumnAccess {
             flag,
             previous: flag.swap(true, Ordering::AcqRel),
         })
-    }
-
-    fn column_allowed(&self) -> bool {
-        // Every engine opens the column layout. SQL sees those tables without a
-        // per-call opt-in; damaged markers still fail closed.
-        match self {
-            Self::Read(tx, _, _) => tx.column_candidate(),
-            Self::Write(tx, _, _) => tx.column_candidate(),
-        }
     }
 
     pub(crate) fn column_table(&self, name: &str) -> Result<Option<(u64, Schema)>> {
@@ -1166,7 +1050,7 @@ impl View<'_> {
         .map_err(storage)?;
         match marker.as_deref() {
             None => Ok(None),
-            Some([1]) if self.column_allowed() => Ok(Some((tenant, schema))),
+            Some([1]) => Ok(Some((tenant, schema))),
             other => {
                 column_catalog::require_legacy_layout(other)?;
                 Ok(None)
@@ -1299,7 +1183,7 @@ impl View<'_> {
             &column_catalog::layout_key(tenant, table),
             io,
             |bytes| {
-                if bytes == [1] && self.column_allowed() {
+                if bytes == [1] {
                     return Ok(true);
                 }
                 column_catalog::require_legacy_layout(Some(bytes))?;
@@ -1889,9 +1773,7 @@ impl View<'_> {
             self.database_exists(name.split('.').next().unwrap())?;
             // The session store is column-only. Opt in for this read snapshot so
             // schema and row access share the caller's temporary transaction.
-            if tx.column_candidate() {
-                tx.column_access.store(true, Ordering::Release);
-            }
+            tx.column_access.store(true, Ordering::Release);
             Ok(Some(View::Read(tx, tenant, None)))
         } else {
             Ok(None)
@@ -2135,7 +2017,7 @@ impl View<'_> {
                 Self::Write(tx, _, _) => tx.column_get(marker_key),
             }
             .map_err(storage)?;
-            if !(self.column_allowed() && marker.as_deref() == Some(&[1])) {
+            if marker.as_deref() != Some(&[1]) {
                 column_catalog::require_legacy_layout(marker.as_deref())?;
             }
         }
@@ -2149,12 +2031,12 @@ impl View<'_> {
         let (schema, tenant) = self.schema_metadata(name)?;
         if let (Some(tenant), Some(id)) = (tenant, schema.id) {
             let marker_key = column_catalog::layout_key(tenant, id);
-            let (marker, candidate) = match self {
-                Self::Read(tx, _, _) => (tx.column_get(marker_key), tx.column_candidate()),
-                Self::Write(tx, _, _) => (tx.column_get(marker_key), tx.column_candidate()),
-            };
-            let marker = marker.map_err(storage)?;
-            if !(candidate && marker.as_deref() == Some(&[1])) {
+            let marker = match self {
+                Self::Read(tx, _, _) => tx.column_get(marker_key),
+                Self::Write(tx, _, _) => tx.column_get(marker_key),
+            }
+            .map_err(storage)?;
+            if marker.as_deref() != Some(&[1]) {
                 column_catalog::require_legacy_layout(marker.as_deref())?;
             }
         }
@@ -2235,47 +2117,14 @@ impl View<'_> {
         if let Some(temporary) = self.temporary(name)? {
             return temporary.scan_stats(name, cancel, row_limit);
         }
-        fn scan(
-            table: &impl ReadableTable<&'static str, &'static [u8]>,
-            name: &str,
-            cancel: &AtomicBool,
-            row_limit: usize,
-        ) -> Result<ScanStats> {
-            let start = format!("{name}/");
-            let end = format!("{name}0");
-            let mut stats = ScanStats {
+        if self.virtual_system_table(name)?.is_some() {
+            return Ok(ScanStats {
                 rows: 0,
                 bytes: 0,
                 complete: true,
-            };
-            for entry in table
-                .range(start.as_str()..end.as_str())
-                .map_err(storage)?
-                .take(row_limit.saturating_add(1))
-            {
-                check_cancel(cancel)?;
-                let (_, value) = entry.map_err(storage)?;
-                stats.rows = stats.rows.saturating_add(1);
-                stats.bytes = stats.bytes.saturating_add(value.value().len() as u64);
-            }
-            stats.complete = stats.rows <= row_limit as u64;
-            Ok(stats)
+            });
         }
-        let name = self.read_key(name)?;
-        match self {
-            Self::Read(tx, _, _) => scan(
-                &tx.open_table(ROWS).map_err(storage)?,
-                &name,
-                cancel,
-                row_limit,
-            ),
-            Self::Write(tx, _, _) => scan(
-                &tx.open_table(ROWS).map_err(storage)?,
-                &name,
-                cancel,
-                row_limit,
-            ),
-        }
+        Err(bad(format!("unknown relation {name}")))
     }
 
     // Physical cold rows are only a cost hint: overlays, deletes, old
@@ -2482,40 +2331,7 @@ impl View<'_> {
         if self.temporary(name)?.is_some() {
             return Err(storage("IVFFLAT candidate source is temporary"));
         }
-        fn get(
-            table: &impl ReadableTable<&'static str, &'static [u8]>,
-            keys: Vec<String>,
-            cancel: &AtomicBool,
-            emit: &mut RowVisitor<'_>,
-        ) -> Result<()> {
-            let mut bytes = 0usize;
-            for key in keys {
-                check_cancel(cancel)?;
-                let value = table
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .ok_or_else(|| storage("IVFFLAT candidate row is missing"))?;
-                bytes = bytes
-                    .saturating_add(key.len())
-                    .saturating_add(value.value().len());
-                if bytes > MAX_SCAN {
-                    return Err(Error::resource(
-                        "IVFFLAT candidate scan exceeds local-alpha budget",
-                    ));
-                }
-                let row = serde_json::from_slice(value.value()).map_err(storage)?;
-                if !emit((key, row))? {
-                    break;
-                }
-            }
-            Ok(())
-        }
-        match self {
-            Self::Read(tx, _, _) => get(&tx.open_table(ROWS).map_err(storage)?, keys, cancel, emit),
-            Self::Write(tx, _, _) => {
-                get(&tx.open_table(ROWS).map_err(storage)?, keys, cancel, emit)
-            }
-        }
+        Err(storage("IVFFLAT candidate source must be a column table"))
     }
 
     pub(crate) fn rows(
@@ -2560,84 +2376,10 @@ impl View<'_> {
         if let Some(temporary) = self.temporary(name)? {
             return temporary.rows(name, cancel, point);
         }
-        fn scan(
-            table: &impl ReadableTable<&'static str, &'static [u8]>,
-            name: &str,
-            cancel: &AtomicBool,
-            point: Option<i64>,
-        ) -> Result<Vec<(String, Row)>> {
-            let mut result = Vec::new();
-            let mut size = 0;
-            if let Some(id) = point {
-                check_cancel(cancel)?;
-                let key = row_key(name, id);
-                if let Some(value) = table.get(key.as_str()).map_err(storage)? {
-                    result.push((key, serde_json::from_slice(value.value()).map_err(storage)?));
-                }
-                return Ok(result);
-            }
-            let start = format!("{name}/");
-            let end = format!("{name}0");
-            for entry in table.range(start.as_str()..end.as_str()).map_err(storage)? {
-                check_cancel(cancel)?;
-                let (key, value) = entry.map_err(storage)?;
-                size += key.value().len() + value.value().len();
-                if size > MAX_SCAN || result.len() >= 100_000 {
-                    return Err(Error::resource("scan exceeds local-alpha budget"));
-                }
-                result.push((
-                    key.value().into(),
-                    serde_json::from_slice(value.value()).map_err(storage)?,
-                ));
-            }
-            Ok(result)
+        if self.virtual_system_table(name)?.is_some() {
+            return Ok(Vec::new());
         }
-        let name = self.read_key(name)?;
-        match self {
-            Self::Read(tx, _, _) => {
-                scan(&tx.open_table(ROWS).map_err(storage)?, &name, cancel, point)
-            }
-            Self::Write(tx, _, _) => {
-                scan(&tx.open_table(ROWS).map_err(storage)?, &name, cancel, point)
-            }
-        }
-    }
-    pub(crate) fn has_column_blocks(&self, name: &str) -> Result<bool> {
-        if !self.is_committed_read() {
-            return Ok(false);
-        }
-        self.table_has_column_blocks(name)
-    }
-
-    // Admission also needs the write overlay; unlike scan eligibility this
-    // does not permit column scans from a write transaction.
-    pub(crate) fn table_has_column_blocks(&self, name: &str) -> Result<bool> {
-        if self.is_snapshot_relation(name) {
-            return Ok(false);
-        }
-        let enabled = match self {
-            Self::Read(tx, _, _) => tx.has_column_layout(),
-            Self::Write(tx, _, _) => tx.has_column_layout(),
-        }
-        .map_err(storage)?;
-        if !enabled {
-            return Ok(false);
-        }
-        let name = self.read_key(name)?;
-        let start = format!("{name}/");
-        let end = format!("{name}0");
-        let headers = match self {
-            Self::Read(tx, _, _) => tx.open_table(crate::rocks::columns::BLOCKS),
-            Self::Write(tx, _, _) => tx.open_table(crate::rocks::columns::BLOCKS),
-        }
-        .map_err(storage)?;
-        Ok(headers
-            .range(start.as_str()..end.as_str())
-            .map_err(storage)?
-            .next()
-            .transpose()
-            .map_err(storage)?
-            .is_some())
+        Err(bad(format!("unknown relation {name}")))
     }
 
     pub(crate) fn parallel_count(
@@ -2942,7 +2684,6 @@ impl View<'_> {
                 schema,
                 cancel,
                 projection,
-                &|_, _| true,
                 column_prune,
                 None,
                 &mut |batch| emit(ColumnProbeDelivery::Batch(batch)),
@@ -3094,20 +2835,10 @@ impl View<'_> {
         schema: &Schema,
         cancel: &AtomicBool,
         projection: Option<&[bool]>,
-        may_match: &column_blocks::MayMatch<'_>,
         column_prune: &[(usize, column_engine_read::PruneOp)],
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
-        self.for_each_batch_filtered(
-            name,
-            schema,
-            cancel,
-            projection,
-            may_match,
-            column_prune,
-            None,
-            emit,
-        )
+        self.for_each_batch_filtered(name, schema, cancel, projection, column_prune, None, emit)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3117,7 +2848,6 @@ impl View<'_> {
         schema: &Schema,
         cancel: &AtomicBool,
         projection: Option<&[bool]>,
-        may_match: &column_blocks::MayMatch<'_>,
         column_prune: &[(usize, column_engine_read::PruneOp)],
         mut prefilter: Option<ScanPrefilter<'_>>,
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
@@ -3294,82 +3024,10 @@ impl View<'_> {
             let _ = trace;
             return Ok(());
         }
-        fn scan(
-            table: &impl ReadableTable<&'static str, &'static [u8]>,
-            _name: &str,
-            range: std::ops::Range<&str>,
-            BatchScan {
-                schema,
-                cancel,
-                projection,
-            }: BatchScan<'_>,
-            emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
-        ) -> Result<bool> {
-            use crate::batch::{BATCH_BYTES, BATCH_ROWS, DataBatch};
-
-            let mut range = table.range(range).map_err(storage)?.peekable();
-            if range.peek().is_none() {
-                return Ok(true);
-            }
-            let mut accepting = true;
-            let mut batch = DataBatch::new(schema, projection)?;
-            for entry in range {
-                check_cancel(cancel)?;
-                let (_, value) = entry.map_err(storage)?;
-                if batch.rows() > 0
-                    && (batch.rows() == BATCH_ROWS
-                        || batch.encoded_bytes.saturating_add(value.value().len()) > BATCH_BYTES)
-                {
-                    let next = DataBatch::new(schema, projection)?;
-                    if !emit(std::mem::replace(&mut batch, next))? {
-                        accepting = false;
-                        break;
-                    }
-                }
-                crate::batch::decode_into(&mut batch, value.value())?;
-            }
-            if batch.rows() > 0 {
-                accepting = emit(batch)?;
-            }
-            Ok(accepting)
-        }
         if self.temporary(name)?.is_some() {
             return Err(bad("temporary batch scan is unavailable"));
         }
-        let name = self.read_key(name)?;
-        let start = format!("{name}/");
-        let end = format!("{name}0");
-        let options = BatchScan {
-            schema,
-            cancel,
-            projection,
-        };
-        match self {
-            Self::Read(tx, _, _) => {
-                let table = tx.open_table(ROWS).map_err(storage)?;
-                if tx.sql_writes().is_none() && tx.has_column_layout().map_err(storage)? {
-                    return column_blocks::scan(
-                        tx,
-                        &name,
-                        options,
-                        may_match,
-                        |lo, hi, emit| scan(&table, &name, lo..hi, options, emit),
-                        emit,
-                    );
-                }
-                scan(&table, &name, start.as_str()..end.as_str(), options, emit)?;
-            }
-            Self::Write(tx, _, _) => {
-                scan(
-                    &tx.open_table(ROWS).map_err(storage)?,
-                    &name,
-                    start.as_str()..end.as_str(),
-                    options,
-                    emit,
-                )?;
-            }
-        }
-        Ok(())
+        Err(bad("batch scan requires a column or snapshot relation"))
     }
 
     /// Visit a consistent table range without materializing the complete scan.
@@ -3443,142 +3101,8 @@ impl View<'_> {
                 emit,
             );
         }
-        fn scan(
-            table: &impl ReadableTable<&'static str, &'static [u8]>,
-            name: &str,
-            cancel: &AtomicBool,
-            RowScan {
-                point,
-                ascending,
-                projection,
-                reuse,
-                column_prune: _,
-            }: RowScan<'_>,
-            mut prefilter: Option<ScanPrefilter<'_>>,
-            emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
-        ) -> Result<()> {
-            if let Some(id) = point {
-                check_cancel(cancel)?;
-                let key = row_key(name, id);
-                if let Some(value) = table.get(key.as_str()).map_err(storage)?
-                    && let Some(row) = decode_candidate(value.value(), projection, &mut prefilter)?
-                {
-                    emit((key, row))?;
-                }
-                return Ok(());
-            }
-            let capture_limit = reuse.map_or(0, |reuse| reuse.cache.remaining());
-            let mut captured = reuse.map(|_| (CachedRows::new(), 0usize));
-            let mut complete = true;
-            let start = format!("{name}/");
-            let end = format!("{name}0");
-            let range = table.range(start.as_str()..end.as_str()).map_err(storage)?;
-            if ascending == Some(false) {
-                for entry in range.rev() {
-                    if !visit(
-                        entry,
-                        cancel,
-                        projection,
-                        &mut prefilter,
-                        &mut captured,
-                        capture_limit,
-                        emit,
-                    )? {
-                        complete = false;
-                        break;
-                    }
-                }
-            } else {
-                for entry in range {
-                    if !visit(
-                        entry,
-                        cancel,
-                        projection,
-                        &mut prefilter,
-                        &mut captured,
-                        capture_limit,
-                        emit,
-                    )? {
-                        complete = false;
-                        break;
-                    }
-                }
-            }
-            if complete && let (Some(reuse), Some((rows, _))) = (reuse, captured) {
-                let rows = reuse.cache.insert(name, reuse.key.clone(), rows);
-                emit_rows(&rows, cancel, projection, &mut prefilter, emit)?;
-            }
+        if self.virtual_system_table(name)?.is_some() {
             return Ok(());
-
-            fn emit_rows(
-                rows: &CachedRows,
-                cancel: &AtomicBool,
-                projection: Option<&[bool]>,
-                prefilter: &mut Option<ScanPrefilter<'_>>,
-                emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
-            ) -> Result<bool> {
-                for (key, bytes) in rows {
-                    check_cancel(cancel)?;
-                    let Some(row) = decode_candidate(bytes, projection, prefilter)? else {
-                        continue;
-                    };
-                    if !emit((key.clone(), row))? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            }
-
-            fn visit(
-                entry: std::result::Result<
-                    (
-                        crate::kv::AccessGuard<'_, &str>,
-                        crate::kv::AccessGuard<'_, &[u8]>,
-                    ),
-                    crate::kv::StorageError,
-                >,
-                cancel: &AtomicBool,
-                projection: Option<&[bool]>,
-                prefilter: &mut Option<ScanPrefilter<'_>>,
-                captured: &mut Option<(CachedRows, usize)>,
-                capture_limit: usize,
-                emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
-            ) -> Result<bool> {
-                check_cancel(cancel)?;
-                let (key, value) = entry.map_err(storage)?;
-                if captured.is_some() {
-                    let candidate_projection =
-                        prefilter.as_ref().map(|prefilter| prefilter.projection);
-                    if decode_candidate(value.value(), candidate_projection, prefilter)?.is_none() {
-                        return Ok(true);
-                    }
-                    let charge = std::mem::size_of::<(String, Vec<u8>)>()
-                        .saturating_add(key.value().len())
-                        .saturating_add(value.value().len());
-                    let fits = if let Some((rows, bytes)) = captured {
-                        if bytes.saturating_add(charge) <= capture_limit {
-                            *bytes = bytes.saturating_add(charge);
-                            rows.push((key.value().into(), value.value().into()));
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        unreachable!()
-                    };
-                    if fits {
-                        return Ok(true);
-                    }
-                    let (rows, _) = captured.take().unwrap();
-                    if !emit_rows(&rows, cancel, projection, prefilter, emit)? {
-                        return Ok(false);
-                    }
-                }
-                let Some(row) = decode_candidate(value.value(), projection, prefilter)? else {
-                    return Ok(true);
-                };
-                emit((key.value().into(), row))
-            }
         }
         let name = self.read_key(name)?;
         options.reuse = options
@@ -3599,24 +3123,7 @@ impl View<'_> {
             }
             return Ok(());
         }
-        match self {
-            Self::Read(tx, _, _) => scan(
-                &tx.open_table(ROWS).map_err(storage)?,
-                &name,
-                cancel,
-                options,
-                prefilter,
-                emit,
-            ),
-            Self::Write(tx, _, _) => scan(
-                &tx.open_table(ROWS).map_err(storage)?,
-                &name,
-                cancel,
-                options,
-                prefilter,
-                emit,
-            ),
-        }
+        Err(bad(format!("unknown relation {name}")))
     }
 
     /// Visit row values without constructing an output identity for a read-only
@@ -3767,7 +3274,7 @@ impl View<'_> {
     pub(crate) fn for_each_primary_prefix(
         &self,
         name: &str,
-        schema: &Schema,
+        _schema: &Schema,
         values: &[Cell],
         cancel: &AtomicBool,
         projection: Option<&[bool]>,
@@ -3835,39 +3342,9 @@ impl View<'_> {
                 emit,
             );
         }
-        if let Self::Write(tx, _, _) = self {
-            if self.temporary(name)?.is_some() {
-                return Err(bad("temporary primary prefix scan is unavailable"));
-            }
-            return PrimaryPrefixReader {
-                name: self.read_key(name)?,
-                table: tx.open_table(ROWS).map_err(storage)?,
-            }
-            .visit(schema, values, cancel, projection, emit);
-        }
-        self.primary_prefix_reader(name)?
-            .visit(schema, values, cancel, projection, emit)
-    }
-
-    pub(crate) fn primary_prefix_reader(
-        &self,
-        name: &str,
-    ) -> Result<PrimaryPrefixReader<impl ReadableTable<&'static str, &'static [u8]> + '_>> {
-        if self.column_table(name)?.is_some() {
-            return Err(Error::unsupported(
-                "shared column primary probes are not implemented",
-            ));
-        }
-        let Self::Read(tx, _, _) = self else {
-            return Err(bad("a shared primary probe requires a read snapshot"));
-        };
-        if self.temporary(name)?.is_some() {
-            return Err(bad("temporary primary prefix scan is unavailable"));
-        }
-        Ok(PrimaryPrefixReader {
-            name: self.read_key(name)?,
-            table: tx.open_table(ROWS).map_err(storage)?,
-        })
+        Err(Error::unsupported(
+            "shared column primary probes are not implemented",
+        ))
     }
 
     pub(crate) fn databases(&self) -> Result<Vec<String>> {
@@ -4063,83 +3540,6 @@ impl View<'_> {
     }
 }
 
-/// Copy persisted rows in bounded batches while retaining their physical identities.
-pub(crate) fn clone_rows(
-    source_view: &View<'_>,
-    source: &str,
-    tx: &WriteTransaction,
-    target_view: &View<'_>,
-    target: &str,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    if let Some(temporary) = source_view.temporary(source)? {
-        return clone_rows(&temporary, source, tx, target_view, target, cancel);
-    }
-    fn batch(
-        table: &impl ReadableTable<&'static str, &'static [u8]>,
-        start: &str,
-        end: &str,
-        cancel: &AtomicBool,
-    ) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut rows = Vec::new();
-        let mut bytes = 0usize;
-        for entry in table
-            .range(start..end)
-            .map_err(storage)?
-            .take(CLONE_BATCH_ROWS)
-        {
-            check_cancel(cancel)?;
-            let (key, value) = entry.map_err(storage)?;
-            bytes = bytes.saturating_add(key.value().len() + value.value().len());
-            rows.push((key.value().to_owned(), value.value().to_vec()));
-            if bytes >= CLONE_BATCH_BYTES {
-                break;
-            }
-        }
-        Ok(rows)
-    }
-
-    let source_key = source_view.read_key(source)?;
-    let source_prefix = format!("{source_key}/");
-    let target_prefix = format!("{}/", target_view.key(target));
-    let end = format!("{source_key}0");
-    let mut start = source_prefix.clone();
-    loop {
-        let batch = match source_view {
-            View::Read(source, _, _) => batch(
-                &source.open_table(ROWS).map_err(storage)?,
-                &start,
-                &end,
-                cancel,
-            )?,
-            View::Write(source, _, _) => batch(
-                &source.open_table(ROWS).map_err(storage)?,
-                &start,
-                &end,
-                cancel,
-            )?,
-        };
-        let Some(last) = batch.last().map(|(key, _)| key.clone()) else {
-            break;
-        };
-        let mut rows = tx.open_table(ROWS).map_err(storage)?;
-        for (key, value) in batch {
-            check_cancel(cancel)?;
-            let suffix = key
-                .strip_prefix(&source_prefix)
-                .filter(|suffix| !suffix.is_empty() && !suffix.contains('/'))
-                .ok_or_else(|| storage("invalid clone source row key"))?;
-            rows.insert(
-                format!("{target_prefix}{suffix}").as_str(),
-                value.as_slice(),
-            )
-            .map_err(storage)?;
-        }
-        start = format!("{last}\0");
-    }
-    Ok(())
-}
-
 /// Resolve a complete regular index key in the same snapshot as the row view.
 pub(crate) fn lookup(
     view: &View<'_>,
@@ -4327,83 +3727,6 @@ pub(crate) fn primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Res
     encoded_primary_row_key(table, values)
 }
 
-pub(crate) fn primary_key_prefix(table: &str, schema: &Schema, values: &[Cell]) -> Result<String> {
-    if values.is_empty() || values.len() > schema.primary.len() {
-        return Err(bad("invalid primary key prefix"));
-    }
-    if !schema.extended_primary_format() {
-        let primary = schema
-            .single_primary()
-            .ok_or_else(|| bad("invalid legacy primary key prefix"))?;
-        if values.len() != 1 {
-            return Err(bad("invalid legacy primary key prefix"));
-        }
-        return Ok(row_key(
-            table,
-            primary_id(&values[0], &schema.fields[primary])?,
-        ));
-    }
-    encoded_primary_row_key(table, values)
-}
-
-const BULK_BATCH_MIN_ROWS: usize = 4096;
-const BULK_ROW_ID_START: i64 = 1 << 62;
-
-/// Small writes share an appendable physical range; large writes use independent
-/// bulk ranges, matching MO's workspace/block split without new persisted metadata.
-#[derive(Clone, Copy)]
-pub(crate) enum RowIdLane {
-    Append,
-    Bulk,
-}
-
-impl RowIdLane {
-    pub(crate) fn for_batch(rows: usize) -> Self {
-        if rows >= BULK_BATCH_MIN_ROWS {
-            Self::Bulk
-        } else {
-            Self::Append
-        }
-    }
-
-    pub(crate) fn advance(self, id: i64) -> Result<i64> {
-        let limit = match self {
-            Self::Append => BULK_ROW_ID_START - 1,
-            Self::Bulk => i64::MAX,
-        };
-        id.checked_add(1)
-            .filter(|next| *next <= limit)
-            .ok_or_else(|| Error::resource("hidden row identity exhausted"))
-    }
-}
-
-// Hidden identities have no external sequence semantics. A deleted tail may be
-// reused only because its secondary entries are removed in the same transaction.
-pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str, lane: RowIdLane) -> Result<i64> {
-    let data = tx.open_table(ROWS).map_err(storage)?;
-    let prefix = format!("{table}/");
-    let (start, end, first) = match lane {
-        RowIdLane::Append => (prefix.clone(), row_key(table, BULK_ROW_ID_START), 1),
-        RowIdLane::Bulk => (
-            row_key(table, BULK_ROW_ID_START),
-            format!("{table}0"),
-            BULK_ROW_ID_START,
-        ),
-    };
-    let mut range = data.range(start.as_str()..end.as_str()).map_err(storage)?;
-    match range.next_back().transpose().map_err(storage)? {
-        Some((key, _)) => {
-            let encoded = key
-                .value()
-                .strip_prefix(&prefix)
-                .ok_or_else(|| storage("invalid row identity prefix"))?;
-            let last = (u64::from_str_radix(encoded, 16).map_err(storage)? ^ (1 << 63)) as i64;
-            lane.advance(last)
-        }
-        None => Ok(first),
-    }
-}
-
 fn history_tenant(table: &str) -> Result<u64> {
     if let Some(rest) = table.strip_prefix('\u{1}') {
         let (id, _) = rest
@@ -4455,9 +3778,6 @@ fn history_logical_key(table: &str, schema: &Schema, row_id: u64, row: &[Cell]) 
 }
 
 pub(crate) fn is_column_history_table(tx: &WriteTransaction, table: &str, id: u64) -> Result<bool> {
-    if !tx.column_candidate() {
-        return Ok(false);
-    }
     let marker = tx
         .column_get(column_catalog::layout_key(history_tenant(table)?, id))
         .map_err(storage)?;
@@ -4472,9 +3792,6 @@ pub(crate) fn column_visible_history_row(
     schema: &Schema,
     row_key: &str,
 ) -> Result<Option<Vec<u8>>> {
-    if !tx.column_candidate() {
-        return Ok(None);
-    }
     let Some(id) = schema.id else {
         return Ok(None);
     };
@@ -4524,15 +3841,13 @@ pub(crate) fn column_visible_history_row(
     Ok(Some(serde_json::to_vec(&row).map_err(storage)?))
 }
 
-/// Current column row encoded as the PITR JSON value when it is not in `rows_v1`.
+/// Current column row encoded as the PITR JSON value.
 pub(crate) fn column_history_value(
     tx: &ReadTransaction,
     table: &str,
     row_key: &str,
 ) -> Result<Option<Vec<u8>>> {
-    // Layout marker `[1]` is the durable column identity. A raw reopen does
-    // not set the process-local column_candidate flag, and PITR still has to
-    // read the current column row when `rows_v1` has no image.
+    // Layout marker `[1]` is the durable column identity for PITR baseline reads.
     let Some(bytes) = tx
         .open_table(CATALOG)
         .map_err(storage)?
@@ -4715,8 +4030,7 @@ fn stage_restored_column_row(
         None => None,
     };
     tx.history_write(
-        true,
-        b"\x01rows_v1\0",
+        crate::rocks::history::ROW_PREFIX,
         logical_key.as_bytes(),
         old,
         new_bytes.as_deref(),
@@ -4880,9 +4194,8 @@ pub(crate) fn restore_column_history(
     Ok(())
 }
 
-/// Record a delete preimage for every visible column row. Column DROP does not
-/// walk `rows_v1`, so without this the version log misses rows that were never
-/// updated after insert.
+/// Record a delete preimage for every visible column row so the version log
+/// retains rows that were never updated after insert.
 pub(crate) fn archive_column_drop_history(
     tx: &WriteTransaction,
     table: &str,
@@ -4892,8 +4205,7 @@ pub(crate) fn archive_column_drop_history(
         let key = history_logical_key(table, schema, row_id, &row)?;
         let old = serde_json::to_vec(&row).map_err(storage)?;
         tx.history_write(
-            true,
-            b"\x01rows_v1\0",
+            crate::rocks::history::ROW_PREFIX,
             key.as_bytes(),
             Some(old.as_slice()),
             None,

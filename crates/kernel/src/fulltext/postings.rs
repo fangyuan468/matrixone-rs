@@ -154,7 +154,6 @@ pub(crate) fn backfill_run(
         schema,
         cancel,
         Some(&projection),
-        &|_, _| true,
         &[],
         &mut |batch| {
             check_cancel(cancel)?;
@@ -241,26 +240,6 @@ pub(crate) fn backfill(
     Ok(Changes {
         remove: Vec::new(),
         insert,
-    })
-}
-
-pub(crate) fn prepare(
-    tx: &WriteTransaction,
-    table: &str,
-    schema: &Schema,
-    changes: &[(String, Option<Vec<u8>>)],
-    cancel: &AtomicBool,
-) -> Result<Option<Changes>> {
-    super::json::validate_changes(schema, changes, cancel)?;
-    if !schema.indexes.iter().any(eligible) {
-        return Ok(None);
-    }
-    let rows = tx.open_table(crate::storage::ROWS).map_err(storage)?;
-    prepare_with_old(tx, table, schema, changes, cancel, |key| {
-        rows.get(key)
-            .map_err(storage)?
-            .map(|old| serde_json::from_slice(old.value()).map_err(storage))
-            .transpose()
     })
 }
 

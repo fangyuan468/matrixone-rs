@@ -483,7 +483,7 @@ fn column_leaf<'a>(
             .iter()
             .all(|field| signed_integer(&field.kind))
         || crate::batch::BATCH_BYTES.saturating_add(
-            crate::storage::column_blocks::PHYSICAL_ROWS
+            crate::batch::PHYSICAL_ROWS
                 .saturating_mul(output.fields.len())
                 .saturating_mul(24),
         ) > MAX_RESULT
@@ -574,7 +574,6 @@ pub(super) fn execute_columns(
             &leaf.stored,
             cancel,
             Some(&leaf.projection),
-            &|_, _| true,
             &[],
             &mut |batch| {
                 check_cancel(cancel)?;

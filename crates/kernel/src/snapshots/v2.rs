@@ -1174,7 +1174,7 @@ pub(crate) fn create(
     let mut planned = Vec::new();
     let mut target_database_id = None;
     let mut target_table_id = None;
-    let include_publications = scope == Scope::Cluster && tx.column_candidate();
+    let include_publications = scope == Scope::Cluster;
     let mut publications: BTreeMap<u64, Vec<Publication>> = BTreeMap::new();
     if include_publications {
         for record in
@@ -1195,7 +1195,6 @@ pub(crate) fn create(
         let name = labeled_account(&view, tx, tenant, access.account_name)?;
         let recovery = if matches!(scope, Scope::Account | Scope::Cluster)
             && tenant != 0
-            && tx.column_candidate()
             && !name.starts_with("namespace-")
         {
             (access.account_recovery)(tx, tenant, &name)?
@@ -1251,8 +1250,7 @@ pub(crate) fn create(
                 let relation = format!("{db}.{table}");
                 let schema = view.schema(&relation)?;
                 let column = view.column_table(&relation)?.is_some();
-                if schema.view
-                    && (!tx.column_candidate() || scope == Scope::Table || db == "default")
+                if schema.view && (scope == Scope::Table || db == "default")
                     || !schema.foreign_keys.is_empty()
                         && (!column || scope == Scope::Table || db == "default")
                 {
@@ -1463,10 +1461,6 @@ pub(crate) fn drop_catalog(
         check_cancel(cancel)?;
         let start = crate::storage::tenant_key(super::INTERNAL_TENANT, &format!("{database}."));
         let end = crate::storage::tenant_key(super::INTERNAL_TENANT, &format!("{database}/"));
-        tx.open_table(crate::storage::ROWS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| false)
-            .map_err(storage)?;
         crate::indexes::cleanup_range(tx, &start, &end)?;
         tx.open_table(crate::storage::CATALOG)
             .map_err(storage)?

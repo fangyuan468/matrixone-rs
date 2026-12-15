@@ -16,7 +16,7 @@ fn text_probe_fixture() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
             .as_nanos(),
         NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for sql in [
@@ -429,7 +429,7 @@ fn authoritative_single_hot_batch_cancel_and_limit() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for sql in [
@@ -472,7 +472,7 @@ fn authoritative_hot_limit_precedes_later_read_failure() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for sql in [

@@ -14,7 +14,7 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 fn column_sql_transaction_create_declared_names() {
     let path = r17b_test_path("declared-names");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         assert!(
             writer
@@ -31,7 +31,7 @@ fn column_sql_transaction_create_declared_names() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         let result = sql(&mut reader, "DESC names");
         assert_eq!(result.rows[0][0], Cell::Text("Mix".into()));
@@ -48,7 +48,7 @@ fn column_sql_transaction_create_declared_names() {
 fn column_sql_transaction_create_drop_database_after_catalog_read() {
     let path = r17b_test_path("txn-drop-database");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         let mut reader = engine.session();
         sql(&mut writer, "CREATE DATABASE app");
@@ -69,7 +69,7 @@ fn column_sql_transaction_create_drop_database_after_catalog_read() {
         assert!(reader.execute("SELECT * FROM app.t", &[], false).is_err());
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         assert!(reader.execute("SELECT * FROM app.t", &[], false).is_err());
         assert_eq!(
@@ -87,7 +87,7 @@ fn v2_restore_deleted_accounts_cluster_dependencies() {
     let targeted = "RESTORE ACCOUNT north{snapshot=frozen}";
     let read = "SELECT id FROM company.child WHERE pid=3";
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut sys = engine.session();
         let old = engine
             .create_internal_account("north", "owner", [3; 20])
@@ -167,7 +167,7 @@ fn v2_restore_deleted_accounts_cluster_dependencies() {
         sql(&mut sys, restore);
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         for name in ["north", "south", "west"] {
             let id = engine
                 .internal_account_admin(name, "owner")
@@ -199,7 +199,7 @@ fn v2_restore_deleted_account_atomicity_and_authorization() {
     let history = "SELECT v FROM app.t{snapshot='saved'} WHERE id=1";
     let read = "SELECT id FROM app.t WHERE v=7";
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut sys = engine.session();
         let old = engine
             .create_internal_account("source_ac", "owner", [7; 20])
@@ -264,7 +264,7 @@ fn v2_restore_deleted_account_atomicity_and_authorization() {
         assert!(new.execute(history, &[], false).is_err());
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut sys = engine.session();
         let current = engine
             .internal_account_admin("source_ac", "owner")
@@ -429,7 +429,7 @@ fn v2_restore_native_budget_publish_cleans_multiple_staged_objects() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     for statement in [
         "CREATE DATABASE app",
@@ -507,7 +507,7 @@ fn w3a_publication_boundaries_survive_process_kill() {
     if let Some(path) = std::env::var_os(PATH_ENV) {
         let path = std::path::PathBuf::from(path);
         let engine =
-            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, false)
                 .unwrap();
         let mut session = engine.session();
         sql(&mut session, "BEGIN");
@@ -539,7 +539,7 @@ fn w3a_publication_boundaries_survive_process_kill() {
         let path =
             std::env::temp_dir().join(format!("mors-w3a-kill-{mode}-{}", std::process::id()));
         {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             let mut session = engine.session();
             sql(
                 &mut session,
@@ -548,7 +548,7 @@ fn w3a_publication_boundaries_survive_process_kill() {
             sql(&mut session, "INSERT INTO row_t VALUES(1,10)");
         }
         let (before_seq, before_commits) = {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             let mut session = engine.session();
             sql(
                 &mut session,
@@ -611,7 +611,7 @@ fn w3a_publication_boundaries_survive_process_kill() {
                 assert!(!pieces.is_empty());
             }
         }
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         if mode == "fragment-group" {
             assert_eq!(
@@ -665,7 +665,7 @@ fn column_index_budget_stops_before_later_invalid_row() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -736,7 +736,7 @@ fn column_parquet_publication_failure_rolls_back() {
     std::fs::write(&input, writer.into_inner().unwrap()).unwrap();
     let db = path.join("db");
     {
-        let engine = Engine::open_column_candidate(&db).unwrap();
+        let engine = Engine::open(&db).unwrap();
         let mut session = engine.session();
         sql(&mut session, "CREATE TABLE t(id BIGINT PRIMARY KEY)");
         sql(&mut session, "BEGIN");
@@ -754,7 +754,7 @@ fn column_parquet_publication_failure_rolls_back() {
             vec![vec![Cell::Int(0)]]
         );
     }
-    let engine = Engine::open_column_candidate(&db).unwrap();
+    let engine = Engine::open(&db).unwrap();
     assert_eq!(
         sql(&mut engine.session(), "SELECT count(*) FROM t").rows,
         vec![vec![Cell::Int(0)]]
@@ -798,7 +798,7 @@ fn column_sql_transaction_create_first_table() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut reader = engine.session();
     sql(&mut writer, "BEGIN");
@@ -838,7 +838,7 @@ fn column_sql_transaction_create_first_table() {
 fn column_sql_transaction_create_drop_private_spilled_rows() {
     let path = r17b_test_path("drop-private");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut writer = engine.session();
         let mut reader = engine.session();
@@ -914,7 +914,7 @@ fn column_sql_transaction_create_drop_private_spilled_rows() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         assert_eq!(
             reader
@@ -944,7 +944,7 @@ fn column_sql_transaction_create_add_column_and_publish() {
     let read = "SELECT id, tag, n FROM t WHERE tag='x'";
     let expected = vec![vec![Cell::Int(2), Cell::Text("x".into()), Cell::Int(7)]];
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         let mut reader = engine.session();
         for finish in ["ROLLBACK", "COMMIT"] {
@@ -977,7 +977,7 @@ fn column_sql_transaction_create_add_column_and_publish() {
         assert_eq!(sql(&mut reader, read).rows, expected);
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         assert_eq!(sql(&mut reader, read).rows, expected);
         assert_eq!(
@@ -992,7 +992,7 @@ fn column_sql_transaction_create_add_column_and_publish() {
 fn column_sql_transaction_create_duplicate_column_preserves_writes() {
     let path =
         std::env::temp_dir().join(format!("mors-txn-duplicate-column-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     create_column_test_user(&engine);
@@ -1036,7 +1036,7 @@ fn independent_database_and_composite_writes_outlive_outer_rollback() {
     let path = std::env::temp_dir().join(format!("mors-independent-write-{}", std::process::id()));
     {
         let engine =
-            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, false)
                 .unwrap();
         let mut outer = engine.session();
         let mut inner = engine.session();
@@ -1083,7 +1083,7 @@ fn independent_database_and_composite_writes_outlive_outer_rollback() {
     }
     {
         let engine =
-            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, false)
                 .unwrap();
         let mut s = engine.session();
         assert_eq!(
@@ -1100,7 +1100,7 @@ fn catalog_locking_read_tracks_only_the_existing_database() {
     let path = std::env::temp_dir().join(format!("mors-catalog-lock-{}", std::process::id()));
     {
         let engine =
-            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, false)
                 .unwrap();
         let mut model = engine.session();
         let mut reader = engine.session();
@@ -1160,7 +1160,7 @@ fn upsert_locks_both_branches_without_blocking_another_table() {
     let path = std::env::temp_dir().join(format!("mors-upsert-lock-{}", std::process::id()));
     {
         let engine =
-            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, false)
                 .unwrap();
         let mut owner = engine.session();
         let mut peer = engine.session();
@@ -1212,7 +1212,7 @@ fn secondary_text_locking_read_protects_all_matches_and_releases_on_rollback() {
     let path = std::env::temp_dir().join(format!("mors-text-lookup-{}", std::process::id()));
     {
         let engine =
-            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, false)
                 .unwrap();
         let mut reader = engine.session();
         let mut writer = engine.session();
@@ -1253,7 +1253,7 @@ fn string_key_table_locks_allow_independent_writes() {
     let path = std::env::temp_dir().join(format!("mors-text-table-lock-{}", std::process::id()));
     {
         let engine =
-            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, false, false)
                 .unwrap();
         let mut first = engine.session();
         let mut second = engine.session();
@@ -1331,7 +1331,7 @@ fn string_key_table_locks_allow_independent_writes() {
         sql(&mut first, "COMMIT");
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         assert_eq!(
             sql(&mut reader, "SELECT v FROM item ORDER BY v").rows,
@@ -1351,7 +1351,7 @@ fn column_sql_transaction_create_regular_indexes_and_publish() {
     let indexes = "SELECT COUNT(*) FROM information_schema.statistics WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='t' AND INDEX_NAME='ix' AND COLUMN_NAME='v'";
     let lookup = "SELECT id FROM t WHERE v=10 ORDER BY id";
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         let mut reader = engine.session();
         for finish in ["ROLLBACK", "COMMIT"] {
@@ -1396,7 +1396,7 @@ fn column_sql_transaction_create_regular_indexes_and_publish() {
             vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
         );
     }
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut reader = engine.session();
     assert_eq!(sql(&mut reader, indexes).rows, vec![vec![Cell::Int(1)]]);
     assert_eq!(
@@ -1414,7 +1414,7 @@ fn column_sql_transaction_create_vector_index_and_publish() {
     let ids = "SELECT id FROM vecs WHERE v IS NOT NULL ORDER BY cosine_similarity(v,'[1,0]') DESC LIMIT 2";
     let expected = vec![vec![Cell::Text("a".into())], vec![Cell::Text("b".into())]];
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         let mut reader = engine.session();
         for finish in ["ROLLBACK", "COMMIT"] {
@@ -1451,7 +1451,7 @@ fn column_sql_transaction_create_vector_index_and_publish() {
         assert_eq!(sql(&mut reader, ids).rows, expected);
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         assert_eq!(sql(&mut reader, index_count).rows, vec![vec![Cell::Int(3)]]);
         assert_eq!(sql(&mut reader, ids).rows, expected);
@@ -1462,7 +1462,7 @@ fn column_sql_transaction_create_vector_index_and_publish() {
 #[test]
 fn column_sql_transaction_create_isolation_and_failures() {
     let path = std::env::temp_dir().join(format!("mors-r20-create-cases-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut old = engine.session();
     let mut fresh = engine.session();
@@ -1606,7 +1606,7 @@ fn column_sql_transaction_create_indexed_table_visibility() {
     let lookup = "SELECT k FROM t WHERE a='one' AND b='two'";
     let expected = vec![vec![Cell::Text("key".into())]];
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         let mut reader = engine.session();
         sql(
@@ -1643,7 +1643,7 @@ fn column_sql_transaction_create_indexed_table_visibility() {
         check_indexes(&mut reader);
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         assert_eq!(sql(&mut reader, lookup).rows, expected);
         check_indexes(&mut reader);
@@ -1656,7 +1656,7 @@ fn column_sql_transaction_create_unique_and_hidden_keys() {
     let path = std::env::temp_dir().join(format!("mors-private-unique-{}", std::process::id()));
     let lookup = "SELECT id FROM labels WHERE scope='w' AND label='x'";
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         let mut reader = engine.session();
         for finish in ["ROLLBACK", "COMMIT"] {
@@ -1698,7 +1698,7 @@ fn column_sql_transaction_create_unique_and_hidden_keys() {
         }
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         assert_eq!(sql(&mut reader, lookup).rows, vec![vec![Cell::Int(1)]]);
         assert_eq!(
@@ -1717,7 +1717,7 @@ fn column_sql_transaction_create_fulltext_visibility() {
     let a = vec![Cell::Text("a".into())];
     let b = vec![Cell::Text("b".into())];
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         let mut reader = engine.session();
         for finish in ["ROLLBACK", "COMMIT"] {
@@ -1750,7 +1750,7 @@ fn column_sql_transaction_create_fulltext_visibility() {
         }
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         assert_eq!(sql(&mut engine.session(), query).rows, vec![a, b]);
     }
     std::fs::remove_dir_all(path).unwrap();
@@ -1759,7 +1759,7 @@ fn column_sql_transaction_create_fulltext_visibility() {
 #[test]
 fn column_sql_transaction_create_ngram_reads_chinese_terms() {
     let path = std::env::temp_dir().join(format!("mors-private-ngram-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut reader = engine.session();
     let query =
@@ -1802,7 +1802,7 @@ fn column_sql_transaction_create_foreign_key_and_char_primary() {
         vec![Cell::Text("ab ".into())],
     ];
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut writer = engine.session();
         let mut reader = engine.session();
         for finish in ["ROLLBACK", "COMMIT"] {
@@ -1844,7 +1844,7 @@ fn column_sql_transaction_create_foreign_key_and_char_primary() {
         }
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut reader = engine.session();
         assert_eq!(sql(&mut reader, children).rows, expected);
         assert_eq!(
@@ -1862,7 +1862,7 @@ fn column_sql_transaction_create_foreign_key_and_char_primary() {
 fn column_sql_transaction_create_published_missing_catalog_fails_closed() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = std::env::temp_dir().join(format!("mors-r20-damaged-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE existing(id INT PRIMARY KEY)");
     let snapshot = engine.db.begin_read().unwrap();
@@ -1892,7 +1892,7 @@ fn column_sql_transaction_create_published_missing_catalog_fails_closed() {
 fn column_sql_transaction_create_rejects_orphan_committed_rows() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = std::env::temp_dir().join(format!("mors-r20-orphan-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "BEGIN");
     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
@@ -1921,7 +1921,7 @@ fn column_sql_transaction_create_rejects_orphan_committed_rows() {
 #[test]
 fn column_sql_transaction_create_cancel_and_rejected_publication() {
     let path = std::env::temp_dir().join(format!("mors-r20-create-failure-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     create_column_test_user(&engine);
     let mut session = column_test_user(&engine);
     sql(&mut session, "CREATE TABLE existing(id INT PRIMARY KEY)");
@@ -1984,7 +1984,7 @@ fn column_sql_transaction_create_cancel_and_rejected_publication() {
     );
     drop(reader);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert!(column_test_creator_exists(&engine, "t"));
     assert!(!column_test_creator_exists(&engine, "rejected"));
     assert!(!column_test_creator_exists(&engine, "disconnected"));
@@ -2015,7 +2015,7 @@ fn column_sql_transaction_create_survives_process_kill() {
     const ROWS_ENV: &str = "MORS_R20_CREATE_KILL_ROWS";
     if let Some(path) = std::env::var_os(PATH_ENV) {
         let path = std::path::PathBuf::from(path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = column_test_user(&engine);
         sql(&mut session, "BEGIN");
         if std::env::var_os("MORS_R20_CREATE_EXTRA_DDL").is_some() {
@@ -2047,7 +2047,7 @@ fn column_sql_transaction_create_survives_process_kill() {
                 "mors-r20-kill-{}-{rows}-{after}-{extra_ddl}",
                 std::process::id()
             ));
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             create_column_test_user(&engine);
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             if extra_ddl {
@@ -2098,7 +2098,7 @@ fn column_sql_transaction_create_survives_process_kill() {
             }
             child.kill().unwrap();
             child.wait().unwrap();
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             assert_eq!(column_test_creator_exists(&engine, "t"), after);
             let mut session = engine.session();
             if extra_ddl {
@@ -2168,7 +2168,7 @@ fn named_snapshot_catalog_and_root_survive_process_kill_together() {
 
     if let Some(path) = std::env::var_os(DIRECTORY) {
         let path = std::path::PathBuf::from(path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.column_maintenance.as_ref().unwrap().stop_for_test();
         sql(&mut engine.session(), &std::env::var(STATEMENT).unwrap());
         std::fs::write(path.join("ready"), b"committed").unwrap();
@@ -2181,7 +2181,7 @@ fn named_snapshot_catalog_and_root_survive_process_kill_together() {
         for committed in [false, true] {
             let path = r17b_test_path(&format!("snapshot-kill-{creating}-{committed}"));
             {
-                let engine = Engine::open_column_candidate(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
                 engine.column_maintenance.as_ref().unwrap().stop_for_test();
                 let mut session = engine.session();
                 sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -2223,7 +2223,7 @@ fn named_snapshot_catalog_and_root_survive_process_kill_together() {
             child.kill().unwrap();
             assert!(!child.wait().unwrap().success());
             {
-                let engine = Engine::open_column_candidate(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
                 engine.column_maintenance.as_ref().unwrap().stop_for_test();
                 let mut session = engine.session();
                 let tx = engine.db.begin_read().unwrap();
@@ -2264,7 +2264,7 @@ fn column_sql_spills_savepoints_commit_and_cleanup() {
             std::process::id(),
             std::thread::current().id()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut reader = engine.session();
     let mut reader_rc = engine.session();
@@ -2356,7 +2356,7 @@ fn column_sql_spills_savepoints_commit_and_cleanup() {
     drop(reader);
     drop(reader_rc);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT COUNT(*) FROM t").rows,
@@ -2385,7 +2385,7 @@ fn column_sql_spilled_load_composite_keys_and_rollback() {
             std::process::id(),
             std::thread::current().id()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut reader = engine.session();
     sql(
@@ -2458,7 +2458,7 @@ fn column_sql_spilled_load_composite_keys_and_rollback() {
 #[test]
 fn column_sql_spilled_insert_then_delete_preserves_watermark() {
     let path = r17b_test_path("spill-empty-commit");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -2483,7 +2483,7 @@ fn column_sql_spilled_insert_then_delete_preserves_watermark() {
     assert!(sql(&mut session, "SELECT * FROM t").rows.is_empty());
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert!(
         sql(&mut engine.session(), "SELECT * FROM t")
             .rows
@@ -2498,7 +2498,7 @@ fn column_sql_spill_corruption_rejects_commit_and_cleans_up() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("spill-corrupt-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut reader = engine.session();
     sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -2533,7 +2533,7 @@ fn column_sql_spill_inconsistent_original_version_rejects_commit() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("spill-version-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut reader = engine.session();
     sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -2590,7 +2590,7 @@ fn column_sql_spills_more_than_65536_rows() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("spill-large-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut session, "BEGIN");
@@ -2612,7 +2612,7 @@ fn column_sql_spills_more_than_65536_rows() {
     sql(&mut session, "COMMIT");
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT COUNT(*) FROM t").rows,
@@ -2639,7 +2639,7 @@ fn column_sql_row_lock_candidate_admits_point_dml_and_excludes_unsafe_shapes() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     for statement in [
@@ -2686,7 +2686,7 @@ fn column_sql_local_load_transaction_atomicity() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut a = engine.session();
     let mut b = engine.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -2751,15 +2751,6 @@ fn column_sql_local_load_transaction_atomicity() {
         crate::storage::column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
     assert_eq!(cat.block_count, 1);
     assert_eq!(cat.block_indexed_count, 1);
-    assert_eq!(
-        snapshot
-            .open_table(ROWS)
-            .unwrap()
-            .range("default.t/".."default.t0")
-            .unwrap()
-            .count(),
-        0
-    );
     assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 1);
     drop(encoded);
     drop(catalog);
@@ -2775,7 +2766,7 @@ fn column_sql_local_load_transaction_atomicity() {
     drop(a);
     drop(b);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
@@ -2796,7 +2787,7 @@ fn column_server_load_composite_key_and_duplicate_rollback() {
     std::fs::create_dir_all(&base).unwrap();
     let input = base.join("input.csv");
     std::fs::write(&input, b"1,1,11\n1,2,12\n2,1,21\n").unwrap();
-    let engine = Engine::open_column_candidate(&base.join("db")).unwrap();
+    let engine = Engine::open(&base.join("db")).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -2834,7 +2825,7 @@ fn column_view_and_insert_select_sources() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -2906,7 +2897,7 @@ fn column_private_block_copy_savepoints_and_publication() {
     let copied = vec![vec![Cell::Int(8193), Cell::Int(8192)]];
     let empty = vec![vec![Cell::Int(0), Cell::Int(0)]];
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let (mut w, mut r) = (engine.session(), engine.session());
         private_copy_source(&mut w);
@@ -2971,7 +2962,7 @@ fn column_private_block_copy_savepoints_and_publication() {
         crate::storage::STORAGE_FORMAT_VERSION
     );
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         assert_eq!(
             sql(&mut engine.session(), PRIVATE_COLUMN_COUNT).rows,
             copied
@@ -2985,7 +2976,7 @@ fn column_private_block_copy_drop_abort_and_failed_object() {
     use crate::storage::column_layout::bulk_load::FAIL_BULK_LOAD_AFTER_OBJECT_WRITE;
     let path = r17b_test_path("private-block-copy-abort");
     let (root, original) = {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         private_copy_source(&mut w);
@@ -3009,7 +3000,7 @@ fn column_private_block_copy_drop_abort_and_failed_object() {
         (root, original)
     };
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let (mut w, mut r) = (engine.session(), engine.session());
         assert_eq!(
@@ -3062,7 +3053,7 @@ fn column_private_block_copy_rejected_and_unknown_publication() {
     };
     let path = r17b_test_path("private-block-copy-publish-errors");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let (mut w, mut r) = (engine.session(), engine.session());
         private_copy_source(&mut w);
@@ -3096,7 +3087,7 @@ fn column_private_block_copy_rejected_and_unknown_publication() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         assert_eq!(
             sql(&mut engine.session(), PRIVATE_COLUMN_COUNT).rows,
             vec![vec![Cell::Int(8193), Cell::Int(8192)]]
@@ -3110,7 +3101,7 @@ fn column_private_block_copy_survives_process_kill() {
     const PATH_ENV: &str = "MORS_TEST_PRIVATE_BLOCK_COPY_KILL_PATH";
     if let Some(path) = std::env::var_os(PATH_ENV) {
         let path = std::path::PathBuf::from(path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         private_copy_start(&mut w);
@@ -3127,7 +3118,7 @@ fn column_private_block_copy_survives_process_kill() {
     for committed in [false, true] {
         let path = r17b_test_path("private-block-copy-kill");
         let (root, original) = {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             engine.stop_column_maintenance_for_test();
             private_copy_source(&mut engine.session());
             let root = engine
@@ -3155,7 +3146,7 @@ fn column_private_block_copy_survives_process_kill() {
         assert!(r17b_mobj_files(&root).len() > original.len());
         Engine::verify_storage(&path).unwrap();
         {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             engine.stop_column_maintenance_for_test();
             crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
             let result = engine.session().execute(PRIVATE_COLUMN_COUNT, &[], false);
@@ -3181,7 +3172,7 @@ fn column_insert_select_commit_rollback_and_duplicate() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut reader = engine.session();
     sql(&mut writer, "CREATE TABLE src(id INT PRIMARY KEY, v INT)");
@@ -3282,7 +3273,7 @@ fn column_sql_transaction_update_delete_and_reopen() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut a = engine.session();
     let mut b = engine.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -3339,15 +3330,6 @@ fn column_sql_transaction_update_delete_and_reopen() {
             4
         );
     }
-    assert_eq!(
-        snapshot
-            .open_table(ROWS)
-            .unwrap()
-            .range("default.t/".."default.t0")
-            .unwrap()
-            .count(),
-        0
-    );
     assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 2);
     drop(encoded);
     drop(catalog);
@@ -3355,7 +3337,7 @@ fn column_sql_transaction_update_delete_and_reopen() {
     drop(a);
     drop(b);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT id,v FROM t").rows,
@@ -3414,7 +3396,7 @@ fn column_sql_transaction_insert_savepoint_and_reopen() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut a = engine.session();
     let mut b = engine.session();
     let mut c = engine.session();
@@ -3511,15 +3493,6 @@ fn column_sql_transaction_insert_savepoint_and_reopen() {
             1
         );
     }
-    assert_eq!(
-        snapshot
-            .open_table(ROWS)
-            .unwrap()
-            .range("default.t/".."default.t0")
-            .unwrap()
-            .count(),
-        0
-    );
     let read = ReadView::borrow_snapshot(&snapshot).unwrap();
     assert_eq!(read.read_seq, 1);
     drop(read);
@@ -3530,7 +3503,7 @@ fn column_sql_transaction_insert_savepoint_and_reopen() {
     drop(b);
     drop(c);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT id,v FROM t").rows,
@@ -3554,7 +3527,7 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut session, "INSERT INTO t VALUES(1,10),(2,20)");
@@ -3619,9 +3592,6 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
             2
         );
     }
-    let rows = snapshot.open_table(ROWS).unwrap();
-    assert_eq!(rows.range("default.t/".."default.t0").unwrap().count(), 0);
-    drop(rows);
     drop(encoded);
     drop(catalog);
     drop(snapshot);
@@ -3656,7 +3626,7 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut session, "INSERT INTO t VALUES(2,20),(1,10)");
@@ -3748,7 +3718,7 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
     );
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
@@ -3776,7 +3746,7 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
     );
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT id,v FROM t").rows,
@@ -3806,7 +3776,7 @@ fn column_batch_prunes_sealed_blocks_but_keeps_hot_and_private_rows() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(
@@ -3930,7 +3900,7 @@ fn column_sql_typed_values_survive_seal_updates_load_and_reopen() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -4029,7 +3999,7 @@ fn column_sql_typed_values_survive_seal_updates_load_and_reopen() {
     );
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(sql(&mut session, query).rows, expected);
     drop(session);
@@ -4051,7 +4021,7 @@ fn column_sql_composite_primary_lookup_mutations_and_reopen() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -4139,7 +4109,7 @@ fn column_sql_composite_primary_lookup_mutations_and_reopen() {
     sql(&mut session, "COMMIT");
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT a,b,v FROM t ORDER BY a,b").rows,
@@ -4196,7 +4166,7 @@ fn column_sql_join_uses_batch_probe() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -4336,7 +4306,7 @@ fn column_join_mixed_unsigned_key_representations() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("column-join-unsigned-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -4388,7 +4358,7 @@ fn column_sql_scalar_primary_types_mutate_and_reopen() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("column-primary-types-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     let cases = [
         ("decimal_key", "DECIMAL(12,2)", "-12.34", "23.45"),
@@ -4489,7 +4459,7 @@ fn column_sql_scalar_primary_types_mutate_and_reopen() {
     }
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     for (name, _, first, _) in cases {
         assert_eq!(
@@ -4518,7 +4488,7 @@ fn column_sql_uses_existing_authorization() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut admin = engine.session();
     sql(&mut admin, "CREATE ROLE r");
     sql(
@@ -4592,7 +4562,7 @@ fn column_sql_read_snapshots_follow_isolation() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut repeatable = engine.session();
     let mut committed = engine.session();
@@ -4647,7 +4617,7 @@ fn column_sql_transaction_failed_publication_reopens_without_rows() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -4666,7 +4636,7 @@ fn column_sql_transaction_failed_publication_reopens_without_rows() {
     assert!(!FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.get()));
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert!(sql(&mut session, "SELECT id,v FROM t").rows.is_empty());
     assert!(
@@ -4685,15 +4655,6 @@ fn column_sql_transaction_failed_publication_reopens_without_rows() {
             0
         );
     }
-    assert_eq!(
-        snapshot
-            .open_table(ROWS)
-            .unwrap()
-            .range("default.t/".."default.t0")
-            .unwrap()
-            .count(),
-        0
-    );
     assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 0);
     drop(encoded);
     drop(catalog);
@@ -4708,7 +4669,7 @@ fn column_sql_logical_and_native_savepoint_lifecycle() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("savepoints-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut a = engine.session();
     let mut b = engine.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -4780,7 +4741,7 @@ fn column_sql_unknown_commit_stops_and_identifies_transaction() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("unknown-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut s, "BEGIN");
@@ -4793,7 +4754,7 @@ fn column_sql_unknown_commit_stops_and_identifies_transaction() {
     assert!(s.execute("SELECT * FROM t", &[], false).is_err());
     drop(s);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     assert_eq!(
         sql(&mut s, "SELECT v FROM t WHERE id=1").rows,
@@ -4811,7 +4772,7 @@ fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("budget-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut s, "INSERT INTO t VALUES (1, 10)");
@@ -4855,7 +4816,7 @@ fn column_sql_read_prepared_metadata_and_lifecycle() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("sql-entries-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(&mut s, "CREATE DATABASE d");
     sql(&mut s, "CREATE TABLE d.t(id INT PRIMARY KEY, v INT)");
@@ -4936,7 +4897,7 @@ fn column_sql_read_prepared_metadata_and_lifecycle() {
     sql(&mut s, "INSERT INTO d.t VALUES (1,77)");
     drop(s);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     assert_eq!(
         sql(&mut s, "SELECT v FROM d.t WHERE id=1").rows,
@@ -4952,7 +4913,7 @@ fn column_sql_read_prepared_metadata_and_lifecycle() {
     sql(&mut s, "DROP DATABASE d");
     drop(s);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     assert!(s.execute("SELECT * FROM d.t", &[], false).is_err());
     drop(s);
@@ -4965,7 +4926,7 @@ fn column_sql_explain_select() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
         .join(format!("explain-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     let table = s.execute("EXPLAIN TABLE t", &[], false);
@@ -5001,7 +4962,7 @@ fn column_sql_explicit_transaction_survives_process_kill() {
     const MODE_ENV: &str = "MORS_COLUMN_SQL_TXN_KILL_MODE";
     if let Some(path) = std::env::var_os(PATH_ENV) {
         let path = std::path::PathBuf::from(path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         sql(
             &mut session,
@@ -5064,7 +5025,7 @@ fn column_sql_explicit_transaction_survives_process_kill() {
         }
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         let expected = if mode == "after" {
             vec![
@@ -5115,15 +5076,6 @@ fn column_sql_explicit_transaction_survives_process_kill() {
             );
         }
         assert_eq!(
-            snapshot
-                .open_table(ROWS)
-                .unwrap()
-                .range("default.t/".."default.t0")
-                .unwrap()
-                .count(),
-            0
-        );
-        assert_eq!(
             ReadView::borrow_snapshot(&snapshot).unwrap().read_seq,
             if mode == "after" { 1 } else { 0 }
         );
@@ -5146,7 +5098,7 @@ fn column_sql_committed_rows_survive_process_kill() {
     const ENV: &str = "MORS_COLUMN_SQL_KILL_TEST_PATH";
     if let Some(path) = std::env::var_os(ENV) {
         let path = std::path::PathBuf::from(path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
         sql(&mut session, "INSERT INTO t VALUES(1,10),(2,20)");
@@ -5188,7 +5140,7 @@ fn column_sql_committed_rows_survive_process_kill() {
     }
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
@@ -5218,7 +5170,7 @@ fn column_sql_keeps_existing_row_tables_working() {
                 .unwrap()
                 .as_nanos()
         ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -5261,7 +5213,7 @@ fn column_sql_keeps_existing_row_tables_working() {
 }
 
 #[test]
-fn column_marker_rejects_sql_legacy_fallback() {
+fn column_marker_rejects_damaged_layout() {
     let path = std::env::temp_dir().join(format!(
         "mors-column-sql-marker-{}-{}",
         std::process::id(),
@@ -5295,8 +5247,7 @@ fn column_marker_rejects_sql_legacy_fallback() {
         .unwrap();
     drop(snapshot);
 
-    // The SQL row lives in the column layout. A damaged marker fails closed,
-    // and deleting it must not revive the row from an empty rows_v1 fallback.
+    // The SQL row lives in the column layout. A damaged marker fails closed.
     let key = crate::storage::column_catalog::layout_key(0, id);
     let tx = engine.db.begin_write().unwrap();
     tx.column_put(&key, [2]).unwrap();
@@ -5311,14 +5262,6 @@ fn column_marker_rejects_sql_legacy_fallback() {
         "{error:?}"
     );
     assert_eq!(sql(&mut session, "SELECT * FROM other").rows.len(), 1);
-    let tx = engine.db.begin_write().unwrap();
-    tx.column_delete(&key).unwrap();
-    tx.commit().unwrap();
-    assert!(
-        sql(&mut session, "SELECT * FROM column_guard.t")
-            .rows
-            .is_empty()
-    );
     let tx = engine.db.begin_write().unwrap();
     tx.column_put(&key, [1]).unwrap();
     tx.commit().unwrap();
@@ -6141,7 +6084,7 @@ fn column_round12_autoincrement_recovery_and_load() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -6189,7 +6132,7 @@ fn column_round12_autoincrement_recovery_and_load() {
     sql(&mut session, "ROLLBACK");
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "INSERT INTO t(v) VALUES('reopened')");
     assert_eq!(
@@ -6246,7 +6189,7 @@ fn column_round12_pk_update_cold_spill_and_ddl_guards() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(
@@ -6277,17 +6220,6 @@ fn column_round12_pk_update_cold_spill_and_ddl_guards() {
         sql(&mut s, "SELECT v FROM t WHERE id=1").rows,
         vec![vec![Cell::Int(10)]]
     );
-    let snapshot = engine.db.begin_read().unwrap();
-    assert_eq!(
-        snapshot
-            .open_table(ROWS)
-            .unwrap()
-            .range("default.t/".."default.t0")
-            .unwrap()
-            .count(),
-        0
-    );
-    drop(snapshot);
     sql(&mut s, "UPDATE t SET id=id+1");
     sql(&mut s, "UPDATE t SET id=9-id WHERE id=2 OR id=7");
     sql(&mut s, "UPDATE t SET id=9-id WHERE id=2 OR id=7");
@@ -6343,7 +6275,7 @@ fn column_round12_pk_update_cold_spill_and_ddl_guards() {
     );
     drop(s);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     assert!(sql(&mut s, "SELECT v FROM t WHERE id=1").rows.is_empty());
     assert_eq!(
@@ -6364,51 +6296,7 @@ fn column_round12_pk_update_cold_spill_and_ddl_guards() {
         vec![vec![Cell::Int(10)]]
     );
     sql(&mut s, "DROP TABLE t");
-    let snapshot = engine.db.begin_read().unwrap();
-    assert_eq!(
-        snapshot
-            .open_table(ROWS)
-            .unwrap()
-            .range("default.t/".."default.t0")
-            .unwrap()
-            .count(),
-        0
-    );
-    drop(snapshot);
     drop(s);
-    drop(engine);
-    std::fs::remove_dir_all(path).unwrap();
-}
-
-#[test]
-fn column_round12_drop_database_skips_column_legacy_ranges() {
-    let path = std::env::temp_dir().join(format!(
-        "mors-r12-drop-db-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
-    let mut session = engine.session();
-    sql(&mut session, "CREATE DATABASE d");
-    sql(&mut session, "CREATE TABLE d.t(id INT PRIMARY KEY, v INT)");
-    sql(&mut session, "INSERT INTO d.t VALUES(1,10)");
-    let tx = engine.db.begin_write().unwrap();
-    {
-        let mut rows = tx.open_table(ROWS).unwrap();
-        rows.insert("d.t/sentinel", b"column sentinel".as_slice())
-            .unwrap();
-        rows.insert("d.z/sentinel", b"legacy sentinel".as_slice())
-            .unwrap();
-    }
-    tx.commit().unwrap();
-    sql(&mut session, "DROP DATABASE d");
-    let snapshot = engine.db.begin_read().unwrap();
-    let rows = snapshot.open_table(ROWS).unwrap();
-    assert!(rows.get("d.t/sentinel").unwrap().is_some());
-    assert!(rows.get("d.z/sentinel").unwrap().is_none());
-    drop(rows);
-    drop(snapshot);
-    drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
@@ -6420,7 +6308,7 @@ fn round13_secondary_indexes_transactions_and_backfill() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(
         &mut s,
@@ -6491,7 +6379,7 @@ fn round13_secondary_indexes_transactions_and_backfill() {
     sql(&mut s, "INSERT INTO t VALUES (1,10,1)");
     drop(s);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     assert_eq!(
         sql(&mut s, "SELECT COUNT(*) FROM t").rows,
@@ -6509,7 +6397,7 @@ fn round13_sysbench_index_lifecycle_and_snapshot() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     let mut rr = engine.session();
     let mut rc = engine.session();
@@ -6596,7 +6484,7 @@ fn round13_sysbench_index_lifecycle_and_snapshot() {
     drop(rc);
     drop(s);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     assert_eq!(
         sql(&mut s, "SELECT id FROM sbtest WHERE k=10").rows,
@@ -6615,7 +6503,7 @@ fn round13_unique_backfill_drop_and_physical_cleanup() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(&mut s, "CREATE DATABASE d");
     sql(
@@ -6657,10 +6545,6 @@ fn round13_unique_backfill_drop_and_physical_cleanup() {
         0
     );
     assert_eq!(indexes.range("d.".."d/").unwrap().count(), 0);
-    let rows = snap.open_table(ROWS).unwrap();
-    assert_eq!(rows.range("default.t/".."default.t0").unwrap().count(), 0);
-    assert_eq!(rows.range("d.".."d/").unwrap().count(), 0);
-    drop(rows);
     drop(indexes);
     drop(snap);
     drop(s);
@@ -6676,7 +6560,7 @@ fn round13_prefix_load_and_statement_rollback() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     sql(
         &mut s,
@@ -6727,14 +6611,6 @@ fn round13_prefix_load_and_statement_rollback() {
     sql(&mut s, "ROLLBACK TO SAVEPOINT a");
     sql(&mut s, "COMMIT");
     let snap = engine.db.begin_read().unwrap();
-    assert_eq!(
-        snap.open_table(ROWS)
-            .unwrap()
-            .range("default.t/".."default.t0")
-            .unwrap()
-            .count(),
-        0
-    );
     assert_eq!(
         snap.open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
             .unwrap()
@@ -6826,7 +6702,7 @@ fn column_round14_sql_pruning_and_error_semantics() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -6991,7 +6867,7 @@ fn column_round14_composite_prefix_prunes_blocks_and_keeps_hot_rows() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -7052,7 +6928,7 @@ fn column_round14_temporal_and_narrow_integer_pruning() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -7382,7 +7258,7 @@ fn column_composite_insert_reuses_statement_lookup_catalog() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     let mut reader = engine.session();
     sql(
@@ -7452,7 +7328,7 @@ fn column_large_composite_commit_reuses_private_merge_plan() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     sql(
         &mut session,
@@ -7544,7 +7420,7 @@ fn column_private_merge_same_row_moves_keys_across_fragments() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let tx = engine.db.begin_write().unwrap();
     let stage = |key: &[u8], value: Option<i64>| {
         tx.stage_column_row(
@@ -7642,7 +7518,7 @@ fn v2_restore_gc_preserves_snapshot_and_reclaims_replaced_objects() {
             std::process::id(),
             std::thread::current().id()
         ));
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         if database_restore {
             sql(&mut session, "CREATE DATABASE d");
@@ -7704,7 +7580,7 @@ fn v2_restore_gc_preserves_snapshot_and_reclaims_replaced_objects() {
         );
         drop(session);
         drop(engine);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         if database_restore {
             sql(&mut session, "USE d");
@@ -7726,7 +7602,7 @@ fn v2_restored_account_drop_detaches_only_target_and_respects_readers() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut sys = engine.session();
     for name in ["source_gc", "target_gc"] {
         sql(
@@ -7789,7 +7665,7 @@ fn v2_restored_account_drop_detaches_only_target_and_respects_readers() {
     drop(source);
     drop(sys);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
     assert!(restored.iter().all(|file| !file.exists()));
     let source_tenant = engine
@@ -7815,7 +7691,7 @@ fn v2_restore_sql_index_probes_and_commit_outcomes() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     for statement in [
         "CREATE TABLE t(id INT PRIMARY KEY, a INT, b INT, KEY ordinary(a), UNIQUE KEY uniq(b))",
@@ -7895,7 +7771,7 @@ fn v2_restore_sql_index_probes_and_commit_outcomes() {
     );
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert!(
         Publisher::open(&engine.db)
             .unwrap()
@@ -7932,7 +7808,7 @@ fn v2_restore_sql_block_budget_cleans_staged_objects() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     for statement in [
         "CREATE TABLE t(id INT PRIMARY KEY)",
@@ -7979,7 +7855,7 @@ fn v2_restore_sql_missing_database_identity_is_atomic_on_failure_and_unknown() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     for statement in [
         "CREATE DATABASE app",
@@ -8021,7 +7897,7 @@ fn v2_restore_sql_missing_database_identity_is_atomic_on_failure_and_unknown() {
     );
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     assert_eq!(
         sql(&mut session, "SELECT id FROM app.t").rows,
@@ -8048,7 +7924,7 @@ fn v2_restore_database_multiple_targets_budget_failure_and_unknown() {
         std::process::id(),
         std::thread::current().id()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     for statement in [
         "CREATE DATABASE app",
@@ -8139,7 +8015,7 @@ fn v2_restore_database_multiple_targets_budget_failure_and_unknown() {
     );
     drop(session);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert!(
         Publisher::open(&engine.db)
             .unwrap()
@@ -9169,7 +9045,6 @@ fn column_r17b_autoincrement_secondary_fallback_format84_upgrade_and_old_reader_
     }
     {
         let engine = Engine::open(&ai_path).unwrap();
-        assert!(engine.column_candidate);
         assert!(!engine.service);
         let mut session = engine.session();
         assert_eq!(
@@ -9356,7 +9231,7 @@ fn r18_hidden_row_id_duplicate_and_transaction() {
         );
     }
     let path = std::env::temp_dir().join(format!("r18-hidden-row-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.column_maintenance.as_ref().unwrap().stop_for_test();
     let mut s = engine.session();
     sql(&mut s, "CREATE TABLE no_pk(a INT, b INT)");
@@ -9509,7 +9384,7 @@ fn r18_hidden_row_id_duplicate_and_transaction() {
     );
     drop(s);
     drop(engine);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut s = engine.session();
     assert_eq!(
         sql(&mut s, "SELECT COUNT(*) FROM no_pk").rows,
@@ -9538,7 +9413,7 @@ fn r18_scan_over_100k_unsealed_rows() {
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = std::env::temp_dir().join(format!("r18-hot-scan-{}", std::process::id()));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.column_maintenance.as_ref().unwrap().stop_for_test();
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE hot(id INT PRIMARY KEY, v INT)");
@@ -9613,7 +9488,7 @@ fn r18_hidden_row_id_survives_process_kill() {
     const ENV: &str = "MORS_R18_HIDDEN_KILL_PATH";
     if let Some(path) = std::env::var_os(ENV) {
         let path = std::path::PathBuf::from(path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         sql(&mut session, "CREATE TABLE t(a INT, b INT)");
         sql(&mut session, "BEGIN");
@@ -9656,7 +9531,7 @@ fn r18_hidden_row_id_survives_process_kill() {
         }
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         let count = if mode == "after" { 2 } else { 0 };
         assert_eq!(
@@ -9850,7 +9725,7 @@ fn column_insert_select_datetime_text_stream_and_fallback() {
         '2024-03-01 00:01:00','2024-02-29 23:59:00','-1 minute') g";
     let read = "SELECT v FROM dates WHERE k='2024-02-29 23:59:00'";
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         let mut r = engine.session();
         sql(
@@ -9887,7 +9762,7 @@ fn column_insert_select_datetime_text_stream_and_fallback() {
         assert!(sql(&mut r, "SELECT * FROM narrow").rows.is_empty());
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         assert_eq!(
             sql(&mut engine.session(), read).rows,
             vec![vec![Cell::Int(-3)]]
@@ -10327,7 +10202,7 @@ fn hidden_block_publishes_at_current_format_and_rejects_other_versions() {
     let path = r17b_test_path("hidden-block-current");
     let insert = format!("INSERT INTO h SELECT result FROM generate_series(1,{BLOCK_MAX_ROWS}) s");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         sql(&mut session, "CREATE TABLE h(k INT)");
         assert_eq!(sql(&mut session, &insert).affected, BLOCK_MAX_ROWS as u64);
@@ -10366,7 +10241,7 @@ fn hidden_block_publishes_at_current_format_and_rejects_other_versions() {
             .unwrap();
         tx.commit().unwrap();
     }
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert_eq!(
         engine
             .session()
@@ -10716,7 +10591,7 @@ fn staged_commit_admission_timeout_and_cancel_preserve_transaction() {
 fn snapshot_v2_column_scopes_freeze_and_reopen() {
     let path = std::env::temp_dir().join(format!("mors-snapshot-v2-{}", std::process::id()));
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(&mut session, "CREATE TABLE a(id INT PRIMARY KEY, v INT)");
@@ -10827,7 +10702,7 @@ fn snapshot_v2_column_scopes_freeze_and_reopen() {
         assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 5);
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         assert_eq!(sql(&mut session, "SHOW SNAPSHOTS").rows.len(), 5);
@@ -10878,7 +10753,7 @@ fn snapshot_v2_preserves_sql_index_definitions_across_ddl() {
             .unwrap()
     };
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
@@ -10939,7 +10814,7 @@ fn snapshot_v2_preserves_sql_index_definitions_across_ddl() {
         }
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert_eq!(indexes(&mut session, "original_snap"), ["original"]);
         assert_eq!(indexes(&mut session, "added_snap"), ["added", "original"]);
@@ -10979,7 +10854,7 @@ fn snapshot_v2_preserves_sql_index_definitions_across_ddl() {
 fn snapshot_v2_private_new_table_and_rollback() {
     let path = std::env::temp_dir().join(format!("mors-snapshot-new-{}", std::process::id()));
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(&mut session, "BEGIN");
@@ -11026,7 +10901,7 @@ fn snapshot_v2_private_new_table_and_rollback() {
         assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert!(sql(&mut session, "SHOW SNAPSHOTS").rows.is_empty());
     }
@@ -11041,7 +10916,7 @@ fn snapshot_v2_reopen_rejects_missing_root_or_sql_member() {
             std::process::id()
         ));
         {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             engine.stop_column_maintenance_for_test();
             let mut session = engine.session();
             sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
@@ -11075,7 +10950,7 @@ fn snapshot_v2_reopen_rejects_missing_root_or_sql_member() {
             }
             tx.commit().unwrap();
         }
-        assert!(Engine::open_column_candidate(&path).is_err());
+        assert!(Engine::open(&path).is_err());
         std::fs::remove_dir_all(path).unwrap();
     }
 }
@@ -11084,7 +10959,7 @@ fn snapshot_v2_reopen_rejects_missing_root_or_sql_member() {
 fn column_sql_clone_and_like_preserve_cold_hot_indexes_and_sequences_across_reopen() {
     let path = std::env::temp_dir().join(format!("mors-col-clone-like-{}", std::process::id()));
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(
@@ -11174,7 +11049,7 @@ fn column_sql_clone_and_like_preserve_cold_hot_indexes_and_sequences_across_reop
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert_eq!(
             sql(&mut session, "SELECT id, u, v FROM copied ORDER BY id").rows,
@@ -11196,7 +11071,7 @@ fn column_sql_clone_and_like_preserve_cold_hot_indexes_and_sequences_across_reop
 fn column_sql_alter_modify_column_cold_hot_indexes_and_reopen() {
     let path = std::env::temp_dir().join(format!("mors-col-alter-modify-{}", std::process::id()));
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(
@@ -11261,7 +11136,7 @@ fn column_sql_alter_modify_column_cold_hot_indexes_and_reopen() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert_eq!(
             sql(&mut session, "SELECT id, uk, note FROM items ORDER BY id").rows,
@@ -11284,7 +11159,7 @@ fn column_sql_alter_modify_column_cold_hot_indexes_and_reopen() {
 fn column_sql_upsert_and_replace_into_cold_hot_savepoint_and_reopen() {
     let path = std::env::temp_dir().join(format!("mors-col-upsert-replace-{}", std::process::id()));
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(
@@ -11365,7 +11240,7 @@ fn column_sql_upsert_and_replace_into_cold_hot_savepoint_and_reopen() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert_eq!(
             sql(&mut session, "SELECT id, u, v FROM t ORDER BY id").rows,
@@ -11390,7 +11265,7 @@ fn column_sql_foreign_keys_restrict_cascade_set_null_savepoint_and_reopen() {
     let path = std::env::temp_dir().join(format!("mors-col-fk-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(
@@ -11511,7 +11386,7 @@ fn column_sql_foreign_keys_restrict_cascade_set_null_savepoint_and_reopen() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert_eq!(
             sql(&mut session, "SELECT id, code FROM parents ORDER BY id").rows,
@@ -11538,7 +11413,7 @@ fn column_sql_fulltext_default_ngram_json_value_postings_savepoint_and_reopen() 
     let path = std::env::temp_dir().join(format!("mors-col-ft-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(
@@ -11634,7 +11509,7 @@ fn column_sql_fulltext_default_ngram_json_value_postings_savepoint_and_reopen() 
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert_eq!(
             sql(
@@ -11667,7 +11542,7 @@ fn column_sql_ivfflat_create_incremental_dml_savepoint_truncate_and_reopen() {
     let path = std::env::temp_dir().join(format!("mors-col-ivf-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(
@@ -11737,7 +11612,7 @@ fn column_sql_ivfflat_create_incremental_dml_savepoint_truncate_and_reopen() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert_eq!(
             sql(
@@ -11775,7 +11650,7 @@ fn v2_restore_deleted_account_view_rebinds_only_to_its_frozen_database() {
     let restore = "RESTORE ACCOUNT original{snapshot=saved}";
     let read = "SELECT id FROM app.visible";
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut sys = engine.session();
         let old = engine
             .create_internal_account("original", "owner", [2; 20])
@@ -11832,7 +11707,7 @@ fn v2_restore_deleted_account_view_rebinds_only_to_its_frozen_database() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut sys = engine.session();
         sql(&mut sys, restore);
         let id = engine
@@ -11848,7 +11723,7 @@ fn v2_restore_deleted_account_view_rebinds_only_to_its_frozen_database() {
         sql(&mut sys, "DROP SNAPSHOT saved");
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let id = engine
             .internal_account_admin("original", "owner")
             .unwrap()
@@ -11870,7 +11745,7 @@ fn v2_restore_publications_follow_cluster_and_account_scope() {
     let read = "SELECT id FROM shared.t";
     let id;
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         id = engine
             .create_internal_account("consumer", "owner", [4; 20])
             .unwrap();
@@ -11904,7 +11779,7 @@ fn v2_restore_publications_follow_cluster_and_account_scope() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut sys = engine.session();
         let mut user = engine.session_for_tenant(id).unwrap();
         sql(
@@ -11924,7 +11799,7 @@ fn v2_restore_publications_follow_cluster_and_account_scope() {
         assert_eq!(sql(&mut sys, "SELECT id FROM app.t").rows.len(), 1);
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         assert!(
             sql(&mut engine.session(), "SHOW PUBLICATIONS")
                 .rows
@@ -11950,7 +11825,7 @@ fn column_insert_select_wide_text_series_stream_and_fallback() {
         "INSERT INTO wt(b,a) SELECT repeat('ab',600) AS v,result FROM generate_series(1,{n}) g"
     );
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         let mut r = engine.session();
         sql(&mut w, "CREATE TABLE wt(a INT, b TEXT)");
@@ -11995,7 +11870,7 @@ fn column_insert_select_wide_text_series_stream_and_fallback() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         assert_eq!(
             sql(&mut s, "SELECT b FROM wt WHERE a=3").rows,
@@ -12009,7 +11884,7 @@ fn column_insert_select_wide_text_series_stream_and_fallback() {
 fn parenthesized_insert_select_keeps_inner_clauses_and_rejects_outer_limit() {
     let path = r17b_test_path("insert-parens");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         sql(&mut w, "CREATE TABLE dst(a INT PRIMARY KEY,b INT)");
         assert_eq!(
@@ -12160,7 +12035,7 @@ fn hidden_append_commit_rejects_mixed_and_corrupt_writes_and_recovers_unknown() 
     let path = r17b_test_path("commit-hidden-fences");
     let count = "SELECT COUNT(*) FROM t";
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         let mut r = engine.session();
         sql(&mut w, "CREATE TABLE t(a INT)");
@@ -12206,7 +12081,7 @@ fn hidden_append_commit_rejects_mixed_and_corrupt_writes_and_recovers_unknown() 
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         assert_eq!(sql(&mut s, count).rows, vec![vec![Cell::Int(96)]]);
         let snap = engine.db.begin_read().unwrap();
@@ -12220,7 +12095,7 @@ fn indexed_update_resolves_layout_once_per_statement() {
     use crate::storage::COLUMN_TABLE_LOOKUPS;
     let path = r17b_test_path("update-layout");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         let mut r = engine.session();
         sql(
@@ -12311,7 +12186,7 @@ fn column_insert_select_mixed_series_checks_width_and_index_maintenance() {
     use crate::storage::column_layout::bulk_load::{BLOCK_MAX_ROWS, FAIL_BULK_LOAD_BEFORE_PUBLISH};
     let path = r17b_test_path("mixed-series");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         sql(
             &mut w,
@@ -12367,7 +12242,7 @@ fn column_insert_select_mixed_series_checks_width_and_index_maintenance() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut r = engine.session();
         assert_eq!(
             sql(
@@ -12400,7 +12275,7 @@ fn hidden_append_commit_reuses_blocks_only_after_format_activation() {
     let n = BLOCK_MAX_ROWS;
     let load = format!("INSERT INTO t SELECT result FROM generate_series(1,{n}) g");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         let mut r = engine.session();
         sql(&mut w, "CREATE TABLE t(a INT)");
@@ -12438,7 +12313,7 @@ fn hidden_append_commit_reuses_blocks_only_after_format_activation() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut r = engine.session();
         assert_eq!(
             sql(&mut r, "SELECT COUNT(*) FROM t").rows,
@@ -12455,7 +12330,7 @@ fn column_insert_select_ignore_filters_visible_keys_before_publish() {
     let path = r17b_test_path("ignore-hot-series");
     let count = BLOCK_MAX_ROWS as i64 + 4;
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         sql(&mut w, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
         sql(
@@ -12517,7 +12392,7 @@ fn column_insert_select_ignore_filters_visible_keys_before_publish() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut r = engine.session();
         assert_eq!(
             sql(&mut r, "SELECT COUNT(*) FROM t").rows,
@@ -12545,7 +12420,7 @@ fn column_insert_select_string_quotes_preserve_stream_and_width() {
     use crate::storage::column_layout::bulk_load::FAIL_BULK_LOAD_BEFORE_PUBLISH;
     let path = r17b_test_path("series-quoted");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         for (name, expr, value) in [
             ("plain", r#""abc""#, "abc"),
@@ -12601,7 +12476,7 @@ fn column_sql_fulltext_dense_and_sparse_candidates_share_visibility() {
     use crate::storage::COLUMN_OUTPUT_KEY_TRACE;
     let path = r17b_test_path("dense-fulltext");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         sql(
@@ -12650,7 +12525,7 @@ fn column_sql_fulltext_dense_and_sparse_candidates_share_visibility() {
 fn column_sql_fulltext_text_json_checks_existing_and_new_rows() {
     let path = r17b_test_path("json-text-validation");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         sql(
             &mut session,
@@ -12695,7 +12570,7 @@ fn column_sql_fulltext_text_json_checks_existing_and_new_rows() {
         sql(&mut session, "ROLLBACK");
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         assert_eq!(
             sql(
@@ -12714,7 +12589,7 @@ fn column_insert_select_injective_concat_and_bigint_width() {
     use crate::storage::column_layout::bulk_load::FAIL_BULK_LOAD_BEFORE_PUBLISH;
     let path = r17b_test_path("series-concat");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         sql(
             &mut s,
@@ -12782,7 +12657,7 @@ fn column_insert_select_injective_concat_and_bigint_width() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         assert_eq!(
             sql(&mut s, "SELECT COUNT(*) FROM docs").rows,
@@ -12801,7 +12676,7 @@ fn column_insert_select_nullable_unique_projection_and_transitions() {
     use crate::storage::column_layout::bulk_load::FAIL_BULK_LOAD_BEFORE_PUBLISH;
     let path = r17b_test_path("series-null-unique");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         sql(
             &mut s,
@@ -12860,7 +12735,7 @@ fn column_insert_select_nullable_unique_projection_and_transitions() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         assert_eq!(
             sql(&mut s, "SELECT count(*) FROM t WHERE b IS NULL").rows,
@@ -12940,7 +12815,7 @@ fn integer_block_delete_reuses_verified_offsets_without_caching_visibility() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut r = engine.session();
         assert_eq!(
             sql(&mut r, "SELECT v FROM t WHERE k=9000").rows,
@@ -13028,7 +12903,7 @@ fn hidden_typed_append_retains_source_order_and_statement_atomicity() {
 fn column_insert_select_integer_projection_matches_scalar_execution() {
     let path = r17b_test_path("integer-projection");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         for (table, projection, src) in [
             (
@@ -13110,7 +12985,7 @@ fn hidden_series_assigns_literals_and_rolls_back_late_overflow() {
 fn column_sql_transaction_replace_committed_table() {
     let path = r17b_test_path("replace-committed");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         let mut r = engine.session();
@@ -13164,7 +13039,7 @@ fn column_sql_transaction_replace_committed_table() {
         );
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         assert_eq!(
             sql(&mut s, "SELECT * FROM t").rows,
@@ -13176,7 +13051,7 @@ fn column_sql_transaction_replace_committed_table() {
         sql(&mut s, "COMMIT");
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         assert_eq!(
             sql(&mut engine.session(), "SELECT * FROM t").rows,
             vec![vec![Cell::Int(22)]]
@@ -13189,7 +13064,7 @@ fn column_sql_transaction_replace_committed_table() {
 fn column_show_accounts_is_scoped_and_counts_pinned_blocks() {
     let path = r17b_test_path("show-accounts");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut sys = engine.session();
         let tenant = engine
@@ -13271,7 +13146,7 @@ fn column_insert_select_regular_indexes_share_publication() {
     use crate::storage::column_layout::bulk_load::FAIL_BULK_LOAD_BEFORE_PUBLISH;
     let path = r17b_test_path("series-secondary");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         let mut reader = engine.session();
         reader.isolation = TransactionIsolation::Snapshot;
@@ -13334,7 +13209,7 @@ fn column_insert_select_regular_indexes_share_publication() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         assert_eq!(
             sql(&mut s, "SELECT id FROM t WHERE a=8 ORDER BY id").rows,
@@ -13354,7 +13229,7 @@ fn column_insert_select_injective_unique_index_keeps_conflicts_atomic() {
     use crate::storage::column_layout::bulk_load::FAIL_BULK_LOAD_BEFORE_PUBLISH;
     let path = r17b_test_path("series-unique");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         sql(
             &mut w,
@@ -13413,7 +13288,7 @@ fn column_insert_select_injective_unique_index_keeps_conflicts_atomic() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         assert_eq!(
             sql(&mut s, "SELECT a FROM t WHERE c=8194").rows,
@@ -13434,7 +13309,7 @@ fn private_replace_probes_fragments_once_per_statement() {
     let path = r17b_test_path("private-replace");
     WriteTransaction::set_sql_spill_rows_for_test(16);
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         let mut r = engine.session();
         sql(&mut w, "CREATE TABLE t(k INT PRIMARY KEY, v INT)");
@@ -13487,7 +13362,7 @@ fn private_replace_probes_fragments_once_per_statement() {
     WriteTransaction::set_sql_spill_rows_for_test(4);
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut s = engine.session();
         assert_eq!(
             sql(
@@ -13506,7 +13381,7 @@ fn column_sql_dense_secondary_materializes_in_index_order() {
     use crate::storage::COLUMN_OUTPUT_KEY_TRACE;
     let path = r17b_test_path("dense-secondary");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         let mut r = engine.session();
@@ -13557,7 +13432,7 @@ fn column_duplicate_probes_share_the_statement_layout() {
     use crate::storage::COLUMN_TABLE_LOOKUPS;
     let path = r17b_test_path("duplicate-layout");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         let mut r = engine.session();
         sql(&mut w, "CREATE TABLE t(id INT PRIMARY KEY, a INT)");
@@ -13605,7 +13480,7 @@ fn column_duplicate_probes_share_the_statement_layout() {
 fn column_whole_delete_keeps_sequence_reader_and_index_semantics() {
     let path = r17b_test_path("whole-delete");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         let mut r = engine.session();
@@ -13645,7 +13520,7 @@ fn column_whole_delete_keeps_sequence_reader_and_index_semantics() {
         assert_eq!(sql(&mut r, query).rows, vec![vec![Cell::Int(8194)]]);
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut w = engine.session();
         assert_eq!(
             sql(&mut w, "SELECT k FROM t WHERE a=-1").rows,
@@ -13660,7 +13535,7 @@ fn column_whole_delete_rejects_missing_index_and_preserves_named_snapshot() {
     use crate::storage::SECONDARY_ENTRIES;
     let path = r17b_test_path("whole-delete-index");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         w.isolation = TransactionIsolation::ReadCommitted;
@@ -13704,7 +13579,7 @@ fn column_whole_delete_rejects_missing_index_and_preserves_named_snapshot() {
             .unwrap();
         tx.commit().unwrap();
         drop((w, engine));
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         w.isolation = TransactionIsolation::ReadCommitted;
@@ -13736,7 +13611,7 @@ fn column_insert_groups_blocks_without_losing_visibility_or_gc_roots() {
     let path = r17b_test_path("grouped-blocks");
     let n = BLOCK_MAX_ROWS * 9;
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         sql(&mut w, "CREATE TABLE t(k INT PRIMARY KEY, v INT)");
@@ -13754,7 +13629,7 @@ fn column_insert_groups_blocks_without_losing_visibility_or_gc_roots() {
         column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
     }
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut r = engine.session();
         assert_eq!(
             sql(
@@ -13835,7 +13710,7 @@ fn column_drop_primary_reuses_ordered_blocks_atomically() {
         Cell::Int(16384),
     ]];
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut w = engine.session();
         let mut r = engine.session();
@@ -13920,7 +13795,7 @@ fn column_drop_primary_reuses_ordered_blocks_atomically() {
     }
     Engine::verify_storage(&path).unwrap();
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut r = engine.session();
         assert_eq!(
             sql(&mut r, "SELECT v FROM t WHERE k=1 ORDER BY v").rows,
@@ -13942,7 +13817,7 @@ fn column_drop_primary_survives_process_kill() {
     const PATH_ENV: &str = "MORS_TEST_DROP_PRIMARY_KILL_PATH";
     if let Some(path) = std::env::var_os(PATH_ENV) {
         let path = std::path::PathBuf::from(path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         sql(&mut engine.session(), "ALTER TABLE t DROP PRIMARY KEY");
         std::fs::write(path.join("ready"), b"committed").unwrap();
@@ -13953,7 +13828,7 @@ fn column_drop_primary_survives_process_kill() {
     for after in [false, true] {
         let path = r17b_test_path("drop-primary-kill");
         let old = {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             engine.stop_column_maintenance_for_test();
             let mut w = engine.session();
             sql(&mut w, "CREATE TABLE t(k INT PRIMARY KEY, v INT)");
@@ -13981,7 +13856,7 @@ fn column_drop_primary_survives_process_kill() {
             crate::storage::STORAGE_FORMAT_VERSION
         );
         {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             engine.stop_column_maintenance_for_test();
             let snapshot = engine.db.begin_read().unwrap();
             let view = View::Read(&snapshot, 0, None);
@@ -14006,7 +13881,7 @@ fn column_drop_primary_survives_process_kill() {
 fn column_drop_primary_with_row_overrides_uses_copy() {
     use crate::storage::COLUMN_OUTPUT_KEY_TRACE;
     let path = r17b_test_path("drop-primary-overrides");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut w = engine.session();
     sql(&mut w, "CREATE TABLE t(k INT PRIMARY KEY, v INT)");
@@ -14033,7 +13908,7 @@ fn column_drop_primary_with_row_overrides_uses_copy() {
 #[test]
 fn column_insert_select_batches_durable_hidden_row_reservations() {
     let path = r17b_test_path("insert-select-batched-row-ids");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut writer = engine.session();
     let mut reader = engine.session();
@@ -14071,7 +13946,7 @@ fn column_insert_select_batches_durable_hidden_row_reservations() {
     assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(16385)]]);
     drop((writer, reader, engine));
     Engine::verify_storage(&path).unwrap();
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut writer = engine.session();
     sql(&mut writer, "INSERT INTO dst VALUES (0)");
     assert_eq!(sql(&mut writer, count).rows, vec![vec![Cell::Int(16386)]]);
@@ -14085,7 +13960,7 @@ fn column_insert_select_direct_copy_into_private_table() {
 
     let path = r17b_test_path("insert-select-private-copy");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut writer = engine.session();
         let mut reader = engine.session();
@@ -14126,7 +14001,7 @@ fn column_insert_select_direct_copy_uses_bounded_statement_workspace() {
     use super::insert_select::MATERIALIZED_INSERT_ROWS;
 
     let path = r17b_test_path("insert-select-direct-copy");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut writer = engine.session();
     let mut reader = engine.session();
@@ -14171,7 +14046,7 @@ fn column_insert_select_direct_copy_uses_bounded_statement_workspace() {
     assert_eq!(sql(&mut reader, data).rows, copied);
     drop((writer, reader, engine));
     Engine::verify_storage(&path).unwrap();
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert_eq!(sql(&mut engine.session(), data).rows, copied);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -14182,7 +14057,7 @@ fn column_insert_select_reuses_assigned_hidden_series_row() {
     use crate::write::SELECTED_HIDDEN_ROW_PREPARATIONS;
 
     let path = r17b_test_path("insert-select-assigned-series");
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut writer = engine.session();
     let mut reader = engine.session();
@@ -14219,7 +14094,7 @@ fn column_insert_select_reuses_assigned_hidden_series_row() {
     assert_eq!(sql(&mut reader, count).rows, vec![vec![Cell::Int(8192)]]);
     drop((writer, reader, engine));
     Engine::verify_storage(&path).unwrap();
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert_eq!(
         sql(&mut engine.session(), count).rows,
         vec![vec![Cell::Int(8192)]]
@@ -14237,7 +14112,7 @@ fn column_sql_commit_dropped_private_append_under_merge_budget() {
     for corrupt in [false, true] {
         let path = r17b_test_path(&format!("commit-dropped-append-{corrupt}"));
         {
-            let engine = Engine::open_column_candidate(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
             engine.stop_column_maintenance_for_test();
             let mut writer = engine.session();
             let mut reader = engine.session();
@@ -14281,7 +14156,7 @@ fn column_sql_commit_dropped_private_append_under_merge_budget() {
 fn column_sql_transaction_alter_primary_on_private_spilled_rows() {
     let path = r17b_test_path("alter-private-primary");
     {
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut writer = engine.session();
         let mut reader = engine.session();
@@ -14318,7 +14193,7 @@ fn column_sql_transaction_alter_primary_on_private_spilled_rows() {
         assert_eq!(sql(&mut reader, rows).rows, released);
     }
     Engine::verify_storage(&path).unwrap();
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     assert_eq!(
         sql(&mut engine.session(), "SELECT COUNT(*) FROM t WHERE b=10").rows,
         vec![vec![Cell::Int(2)]]

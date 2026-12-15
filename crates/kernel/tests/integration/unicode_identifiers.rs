@@ -178,7 +178,7 @@ fn each_persisted_name_kind_upgrades_and_reopens() {
         }
         assert_eq!(sql(&mut s, query).rows, vec![vec![Cell::Int(1)]]);
         drop(s);
-        assert_eq!(version(&mut f), 90);
+        assert_eq!(version(&mut f), 91);
         f.engine = Some(Engine::open(&f.path).unwrap());
         assert_eq!(sql(&mut f.session(), query).rows, vec![vec![Cell::Int(1)]]);
     }
@@ -210,7 +210,7 @@ fn failed_noop_rolled_back_and_temporary_names_do_not_upgrade_durable_storage() 
         vec![vec![Cell::Int(1)]]
     );
     drop(s);
-    assert_eq!(version(&mut f), 90);
+    assert_eq!(version(&mut f), 91);
 }
 
 #[test]

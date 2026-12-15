@@ -12,7 +12,7 @@ fn historical_sql_count_many_hot_rows_after_drop() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     session.execute("CREATE TABLE sample(id INT PRIMARY KEY, a INT, b INT, c INT, d INT, e INT, f INT, g INT, h INT, i INT, j INT, k INT, flag VARCHAR(4), status VARCHAR(4), ship VARCHAR(16), note VARCHAR(64))", &[], false).unwrap();
@@ -69,7 +69,7 @@ fn prefix_late_projection_preserves_visible_batch_boundary() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     session
@@ -187,7 +187,7 @@ fn readonly_values_and_prefix_match_keyed_scan_without_output_keys() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     session
@@ -217,7 +217,6 @@ fn readonly_values_and_prefix_match_keyed_scan_without_output_keys() {
     drop(session);
     drop(engine);
     let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
-    db.enable_column_candidate();
     let snapshot = db.begin_read().unwrap();
     let view = View::Read(&snapshot, 0, None);
     let access = view.column_access();
@@ -395,7 +394,7 @@ fn readonly_values_and_prefix_match_keyed_scan_without_output_keys() {
     drop(snapshot);
     drop(db);
 
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     // Exercise the SQL consumer, not just the values-only storage API.
     // Compare the read-only SELECT with the keyed scan over the same data.
@@ -625,7 +624,7 @@ fn q15_parallel_attempt_and_fallback() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     for statement in [
@@ -782,7 +781,6 @@ fn q15_parallel_attempt_and_fallback() {
                 &schema,
                 &session.cancel,
                 None,
-                &|_, _| true,
                 &[],
                 None,
                 &mut |_| Ok(true),
@@ -841,7 +839,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     // This fixture sizes the cold blocks explicitly after loading the rows.
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
@@ -942,7 +940,6 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     drop(session);
     drop(engine);
     let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
-    db.enable_column_candidate();
     let snapshot = db.begin_read().unwrap();
     let schema = {
         let view = View::Read(&snapshot, 0, None);
@@ -1358,7 +1355,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     drop(snapshot);
     drop(db);
 
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     crate::storage::COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = None);
@@ -2353,7 +2350,7 @@ fn sql_aggregate_pushes_safe_filter_into_cold_scan() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     let sql = |session: &mut crate::engine::Session, statement: &str| {
@@ -2569,7 +2566,7 @@ fn sealed_sql_scan_and_composite_three_table_join() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     let sql = |session: &mut crate::engine::Session, statement: &str| {
         session
@@ -2609,7 +2606,6 @@ fn sealed_sql_scan_and_composite_three_table_join() {
     drop(session);
     drop(engine);
     let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
-    db.enable_column_candidate();
     let snapshot = db.begin_read().unwrap();
     let schemas = {
         let view = View::Read(&snapshot, 0, None);
@@ -2672,7 +2668,7 @@ fn sealed_sql_scan_and_composite_three_table_join() {
     drop(read);
     drop(snapshot);
     drop(db);
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
     layout::POINT_COLUMN_TRACE.with(|trace| trace.borrow_mut().clear());
     assert_eq!(

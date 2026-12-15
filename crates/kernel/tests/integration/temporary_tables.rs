@@ -617,6 +617,6 @@ fn temporary_types_leave_the_durable_reader_version_and_catalog_unchanged() {
     drop(s);
     f.engine.take();
     assert!(!f.path.join("sequences.rocks").exists());
-    assert_eq!(crate::common::physical::format_version(&f.path), 90);
+    assert_eq!(crate::common::physical::format_version(&f.path), 91);
     assert!(crate::common::physical::catalog_schemas(&f.path).is_empty());
 }

@@ -1508,7 +1508,7 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let path = path("lazy-decision");
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         let calls = || SAVE_DECISION_CALLS.with(|count| count.get());
         let reset = || SAVE_DECISION_CALLS.with(|count| count.set(0));
@@ -1617,7 +1617,7 @@ mod tests {
     fn saved_history_reads_sealed_and_hot_rows_after_snapshot_drop() {
         use crate::storage::{column_layout, column_mvcc::CommitOutcome};
         let path = path("history-sealed");
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         for sql in [
             "CREATE TABLE items(id INT PRIMARY KEY)",
@@ -1686,11 +1686,7 @@ mod tests {
         let path =
             std::env::var("MORS_TEST_QUERY_RESULT_PATH").expect("missing parent test fixture");
         let operation = std::env::var("MORS_TEST_QUERY_RESULT_OPERATION").unwrap();
-        let engine = if operation == "historical_record" {
-            Engine::open_column_candidate(Path::new(&path)).unwrap()
-        } else {
-            Engine::open(Path::new(&path)).unwrap()
-        };
+        let engine = Engine::open(Path::new(&path)).unwrap();
         let mut session = engine.session();
         let result = match operation.as_str() {
             "setting" => session.execute("SET GLOBAL save_query_result = ON", &[], false),
@@ -1738,11 +1734,7 @@ mod tests {
                 );
                 for crash in [false, true] {
                     let path = path(&format!("{stage}-{crash}"));
-                    let engine = if operation == "historical_record" {
-                        Engine::open_column_candidate(&path).unwrap()
-                    } else {
-                        Engine::open(&path).unwrap()
-                    };
+                    let engine = Engine::open(&path).unwrap();
                     drop(engine);
                     let log = path.join("child.log");
                     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -1822,7 +1814,7 @@ mod tests {
                         if operation == "historical_record"
                             && let Some(id) = recovered_id
                         {
-                            let engine = Engine::open_column_candidate(&path).unwrap();
+                            let engine = Engine::open(&path).unwrap();
                             let mut session = engine.session();
                             session
                                 .execute("SET save_query_result = ON", &[], false)

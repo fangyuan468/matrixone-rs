@@ -2371,7 +2371,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         let run = |session: &mut crate::engine::Session, sql: &str| {
             session
@@ -2410,7 +2410,6 @@ mod tests {
         drop(session);
         drop(engine);
         let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
-        db.enable_column_candidate();
         let snapshot = db.begin_read().unwrap();
         let schema = {
             let view = View::Read(&snapshot, 0, None);
@@ -2453,7 +2452,7 @@ mod tests {
         drop(read);
         drop(snapshot);
         drop(db);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         let group = "SELECT flag,status,SUM(a),SUM(d),SUM(a-b),SUM(a*(1-b)),SUM(a*(1-b)*(1+c)),AVG(a),COUNT(*) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01' GROUP BY flag,status ORDER BY flag,status";
         let scalar_group = "SELECT flag,status,SUM(CASE WHEN 1=1 THEN a ELSE NULL END),SUM(CASE WHEN 1=1 THEN d ELSE NULL END),SUM(CASE WHEN 1=1 THEN a-b ELSE NULL END),SUM(CASE WHEN 1=1 THEN a*(1-b) ELSE NULL END),SUM(CASE WHEN 1=1 THEN a*(1-b)*(1+c) ELSE NULL END),AVG(CASE WHEN 1=1 THEN a ELSE NULL END),COUNT(*) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01' GROUP BY flag,status ORDER BY flag,status";

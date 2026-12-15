@@ -4758,32 +4758,6 @@ impl crate::storage::StatementScanCache for Execution<'_, '_> {
             .get(&(table.to_owned(), key.clone()))
             .cloned()
     }
-
-    fn remaining(&self) -> usize {
-        MAX_RESULT.saturating_sub(self.bytes.get())
-    }
-
-    fn insert(
-        &self,
-        table: &str,
-        key: crate::storage::ScanCacheKey,
-        rows: crate::storage::CachedRows,
-    ) -> Rc<crate::storage::CachedRows> {
-        let bytes = scan_cache_bytes(table, &key, &rows);
-        let cache_key = (table.to_owned(), key);
-        if let Some(rows) = self.scan_rows.borrow().get(&cache_key).cloned() {
-            return rows;
-        }
-        let rows = Rc::new(rows);
-        // Candidate reuse is optional. It shares the existing subquery account
-        // and falls back to another storage scan when no bounded space remains.
-        if bytes > MAX_RESULT.saturating_sub(self.bytes.get()) {
-            return rows;
-        }
-        self.bytes.set(self.bytes.get().saturating_add(bytes));
-        self.scan_rows.borrow_mut().insert(cache_key, rows.clone());
-        rows
-    }
 }
 
 impl RelationStatistics for Execution<'_, '_> {
@@ -4907,38 +4881,6 @@ impl Subqueries for Execution<'_, '_> {
             });
         }
         Ok(rows)
-    }
-
-    fn for_each_integer_in_key(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        schema: Option<&Schema>,
-        emit: &mut dyn FnMut(i64) -> Result<bool>,
-    ) -> Result<bool> {
-        if self.prepare_shared(query, context, schema)?.1 {
-            return Ok(false);
-        }
-        let (rows, membership, _) = self.membership(query, context, schema, &[])?;
-        if rows.is_empty() {
-            return Ok(true);
-        }
-        let Membership::Indexed(index) = membership else {
-            return Ok(false);
-        };
-        match index.as_ref() {
-            InIndex::Integer { buckets, .. } => {
-                for &key in buckets.keys() {
-                    check_cancel(&self.session.cancel)?;
-                    if !emit(key)? {
-                        break;
-                    }
-                }
-                Ok(true)
-            }
-            InIndex::Scalar(index) if index.kind.is_none() => Ok(true),
-            _ => Ok(false),
-        }
     }
 
     fn any_subquery(
@@ -6174,7 +6116,7 @@ mod semi_anti_tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         let run = |session: &mut Session, sql: &str| {
             session
@@ -6206,7 +6148,6 @@ mod semi_anti_tests {
         drop(session);
         drop(engine);
         let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
-        db.enable_column_candidate();
         let snapshot = db.begin_read().unwrap();
         let view = View::Read(&snapshot, 0, None);
         let _access = view.column_access();
@@ -6251,7 +6192,7 @@ mod semi_anti_tests {
         assert!(cold_rows >= 50_000, "only {cold_rows} rows in cold blocks");
         drop(snapshot);
         drop(db);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         let sql = "SELECT o.id FROM sc_outer o JOIN sc_dim d ON d.id=o.id WHERE EXISTS(SELECT 1 FROM sc_inner i WHERE i.k=o.k AND i.k2=o.k2 AND i.v<>o.v AND i.flag=1) AND NOT EXISTS(SELECT 1 FROM sc_inner j WHERE j.k=o.k AND j.k2=o.k2 AND j.v<>o.v AND j.flag=2) ORDER BY o.id";
         reset_stats();

@@ -3687,7 +3687,7 @@ mod tests {
     #[test]
     fn s2a_cold_block_zonemap_pruning_and_hot_overlay_parity() {
         let (guard, parent) = S2aTestGuards::new("zm", 64 * 1024 * 1024);
-        let engine = Engine::open_column_candidate(&guard.dir).unwrap();
+        let engine = Engine::open(&guard.dir).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
 
@@ -3750,7 +3750,7 @@ mod tests {
     #[test]
     fn s2a_runtime_filter_pushdown_and_empty_short_circuit_parity() {
         let (guard, parent) = S2aTestGuards::new("rf", 64 * 1024 * 1024);
-        let engine = Engine::open_column_candidate(&guard.dir).unwrap();
+        let engine = Engine::open(&guard.dir).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
 
@@ -3810,7 +3810,7 @@ mod tests {
     #[test]
     fn s2a_forced_join_agg_sort_spill_parity_and_cleanup() {
         let (guard, parent) = S2aTestGuards::new("spill", 64 * 1024 * 1024);
-        let engine = Engine::open_column_candidate(&guard.dir).unwrap();
+        let engine = Engine::open(&guard.dir).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
 
@@ -3879,7 +3879,7 @@ mod tests {
     #[test]
     fn s2a_spill_cap_exceeded_returns_resource_error_without_leak() {
         let (guard, parent) = S2aTestGuards::new("cap", 64 * 1024 * 1024);
-        let engine = Engine::open_column_candidate(&guard.dir).unwrap();
+        let engine = Engine::open(&guard.dir).unwrap();
         engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
 

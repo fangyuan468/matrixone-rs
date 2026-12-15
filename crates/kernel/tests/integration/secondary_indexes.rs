@@ -408,7 +408,7 @@ fn nonunique_indexes_batch_when_encoded_deltas_exceed_inline_bytes() {
 fn large_secondary_index_writes_are_visible_and_atomic() {
     use mors_kernel::engine::TransactionIsolation;
 
-    let fixture = Fixture::new_column_service(TransactionIsolation::Snapshot);
+    let fixture = Fixture::new_with_isolation(TransactionIsolation::Snapshot);
     let mut writer = fixture.session();
     let mut reader = fixture.session();
     sql(

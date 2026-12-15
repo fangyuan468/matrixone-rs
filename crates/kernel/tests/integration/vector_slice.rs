@@ -145,7 +145,7 @@ fn variable_vectors_upgrade_format_atomically_and_survive_restart() {
     drop(s);
     assert_eq!(
         version(&mut f),
-        90,
+        91,
         "rollback must not upgrade the reader gate"
     );
     let mut s = f.session();
@@ -153,7 +153,7 @@ fn variable_vectors_upgrade_format_atomically_and_survive_restart() {
     drop(s);
     assert_eq!(
         version(&mut f),
-        90,
+        91,
         "failed batch must not upgrade the reader gate"
     );
     let mut s = f.session();
@@ -170,7 +170,7 @@ fn variable_vectors_upgrade_format_atomically_and_survive_restart() {
         Cell::Vector(vec![1., 2.])
     );
     drop(s);
-    assert_eq!(version(&mut f), 90);
+    assert_eq!(version(&mut f), 91);
     let mut s = f.session();
     assert_eq!(
         sql(&mut s, "SELECT f FROM v WHERE id=2").rows[0][0],
@@ -185,7 +185,7 @@ fn variable_vectors_upgrade_format_atomically_and_survive_restart() {
     );
     sql(&mut s, "DELETE FROM v WHERE id>1");
     drop(s);
-    assert_eq!(version(&mut f), 90, "reader gate must never decrease");
+    assert_eq!(version(&mut f), 91, "reader gate must never decrease");
 }
 
 #[test]

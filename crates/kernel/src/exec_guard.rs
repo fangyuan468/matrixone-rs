@@ -168,10 +168,6 @@ pub(crate) fn record_rf_probe_rows(rows: usize) {
     STATS.with(|stats| stats.borrow_mut().rf_probe_rows += rows);
 }
 
-pub(crate) fn record_rf_pruned_block() {
-    STATS.with(|stats| stats.borrow_mut().rf_pruned_blocks += 1);
-}
-
 pub(crate) fn record_batch_exists(rows: usize) {
     STATS.with(|stats| {
         let mut stats = stats.borrow_mut();

@@ -1,12 +1,12 @@
 //! Typed column batches shared by storage scans and compiled execution.
 pub(crate) mod lease;
-mod packed;
 use crate::decimal::FixedDecimal;
 use crate::types::*;
-use serde::de::{DeserializeSeed, Error as _, IgnoredAny, SeqAccess, Visitor};
+use serde::de::{Error as _, Visitor};
 use serde::{Deserialize, Deserializer};
 
 pub(crate) const BATCH_ROWS: usize = 1024;
+pub(crate) const PHYSICAL_ROWS: usize = 8192;
 pub(crate) const BATCH_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, serde::Serialize, Deserialize)]
@@ -69,35 +69,6 @@ impl<T> VectorData<T> {
         self.validity
             .as_ref()
             .is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
-    }
-
-    fn truncate(&mut self, len: usize) {
-        self.values.truncate(len);
-        if let Some(bits) = &mut self.validity {
-            bits.truncate(self.values.len().div_ceil(64));
-            let len = self.values.len();
-            if (0..len).all(|i| bits[i / 64] & (1 << (i % 64)) != 0) {
-                self.validity = None;
-            }
-        }
-    }
-
-    fn split_off(&mut self, at: usize) -> Self {
-        let validity = self.validity.as_ref().map(|_| {
-            (at..self.values.len())
-                .map(|i| self.is_valid(i))
-                .collect::<Vec<_>>()
-        });
-        let values = self.values.split_off(at);
-        self.truncate(at);
-        let mut tail = Self {
-            values,
-            validity: None,
-        };
-        if let Some(validity) = validity {
-            tail.set_validity(&validity);
-        }
-        tail
     }
 
     fn set_validity(&mut self, validity: &[bool]) {
@@ -246,40 +217,6 @@ impl StringColumn {
         };
         // All views are created from valid Rust strings.
         std::str::from_utf8(bytes).map(Some).map_err(storage)
-    }
-
-    fn truncate(&mut self, length: usize) {
-        if length >= self.views.len() {
-            return;
-        }
-        for view in self.views.drain(length..).rev() {
-            if view.len > 12 {
-                let offset = u64::from_le_bytes(view.bytes[4..].try_into().unwrap()) as usize;
-                if view.len == u32::MAX {
-                    self.oversized.truncate(offset);
-                } else {
-                    self.arena.truncate(offset);
-                }
-            }
-        }
-        if let Some(bits) = &mut self.validity {
-            bits.truncate(length.div_ceil(64));
-            if !length.is_multiple_of(64) {
-                *bits.last_mut().unwrap() &= (1 << (length % 64)) - 1;
-            }
-            if (0..length).all(|row| bits[row / 64] & (1 << (row % 64)) != 0) {
-                self.validity = None;
-            }
-        }
-    }
-
-    fn split_off(&mut self, at: usize) -> Self {
-        let mut tail = Self::new(self.views.len() - at);
-        for row in at..self.views.len() {
-            tail.push(self.get(row).expect("valid string column"));
-        }
-        self.truncate(at);
-        tail
     }
 }
 
@@ -564,18 +501,6 @@ impl DateColumn {
             Self::Legacy(v) => v.push(Some(date_from_days(days))),
         }
     }
-    fn truncate(&mut self, len: usize) {
-        match self {
-            Self::Days(v) => v.truncate(len),
-            Self::Legacy(v) => v.truncate(len),
-        }
-    }
-    fn split_off(&mut self, at: usize) -> Self {
-        match self {
-            Self::Days(v) => Self::Days(v.split_off(at)),
-            Self::Legacy(v) => Self::Legacy(v.split_off(at)),
-        }
-    }
 }
 
 impl serde::Serialize for DateColumn {
@@ -686,22 +611,6 @@ impl DecimalColumn {
         legacy.push(value);
         *self = Self::Legacy(legacy);
     }
-
-    fn truncate(&mut self, len: usize) {
-        match self {
-            Self::Narrow(v, _) => v.truncate(len),
-            Self::Fixed(v, _) => v.truncate(len),
-            Self::Legacy(v) => v.truncate(len),
-        }
-    }
-
-    fn split_off(&mut self, at: usize) -> Self {
-        match self {
-            Self::Narrow(v, scale) => Self::Narrow(v.split_off(at), *scale),
-            Self::Fixed(v, scale) => Self::Fixed(v.split_off(at), *scale),
-            Self::Legacy(v) => Self::Legacy(v.split_off(at)),
-        }
-    }
 }
 
 impl serde::Serialize for DecimalColumn {
@@ -741,27 +650,6 @@ enum Vector {
 }
 
 impl Vector {
-    fn split_off(&mut self, at: usize) -> Self {
-        fn split<T>(data: &mut VectorData<T>, at: usize) -> VectorData<T> {
-            data.split_off(at)
-        }
-        match self {
-            Self::Ignored => Self::Ignored,
-            Self::Int(v) => Self::Int(split(v, at)),
-            Self::UInt(v) => Self::UInt(split(v, at)),
-            Self::Float(v) => Self::Float(split(v, at)),
-            Self::Decimal(v) => Self::Decimal(v.split_off(at)),
-            Self::Date(v) => Self::Date(v.split_off(at)),
-            Self::DateTime(v) => Self::DateTime(split(v, at)),
-            Self::Timestamp(v) => Self::Timestamp(split(v, at)),
-            Self::Time(v) => Self::Time(split(v, at)),
-            Self::Text(v) => Self::Text(v.split_off(at)),
-            Self::Binary(v) => Self::Binary(split(v, at)),
-            Self::Json(v) => Self::Json(split(v, at)),
-            Self::Float32(v) => Self::Float32(split(v, at)),
-            Self::Vector64(v) => Self::Vector64(split(v, at)),
-        }
-    }
     fn len(&self) -> usize {
         match self {
             Self::Ignored => 0,
@@ -778,28 +666,6 @@ impl Vector {
             Self::Json(values) => values.values.len(),
             Self::Float32(values) => values.values.len(),
             Self::Vector64(values) => values.values.len(),
-        }
-    }
-
-    fn truncate(&mut self, length: usize) {
-        fn clip<T>(values: &mut VectorData<T>, length: usize) {
-            values.truncate(length);
-        }
-        match self {
-            Self::Ignored => {}
-            Self::Int(values) => clip(values, length),
-            Self::UInt(values) => clip(values, length),
-            Self::Float(values) => clip(values, length),
-            Self::Decimal(values) => values.truncate(length),
-            Self::Date(values) => values.truncate(length),
-            Self::DateTime(values) => clip(values, length),
-            Self::Timestamp(values) => clip(values, length),
-            Self::Time(values) => clip(values, length),
-            Self::Text(values) => values.truncate(length),
-            Self::Binary(values) => clip(values, length),
-            Self::Json(values) => clip(values, length),
-            Self::Float32(values) => clip(values, length),
-            Self::Vector64(values) => clip(values, length),
         }
     }
 
@@ -930,32 +796,9 @@ impl Vector {
 pub(crate) struct DataBatch {
     columns: Vec<Vector>,
     rows: usize,
-    pub(crate) encoded_bytes: usize,
-    saved_lengths: Vec<usize>,
 }
 
 impl DataBatch {
-    pub(crate) fn into_execution_batches(mut self) -> Vec<Self> {
-        let mut batches = Vec::new();
-        while self.rows > BATCH_ROWS {
-            let at = self.rows - BATCH_ROWS;
-            let columns = self
-                .columns
-                .iter_mut()
-                .map(|column| column.split_off(at))
-                .collect();
-            batches.push(Self {
-                columns,
-                rows: BATCH_ROWS,
-                encoded_bytes: self.encoded_bytes,
-                saved_lengths: Vec::new(),
-            });
-            self.rows = at;
-        }
-        batches.push(self);
-        batches.reverse();
-        batches
-    }
     pub(crate) fn supports(schema: &Schema, projection: Option<&[bool]>) -> bool {
         schema.fields.iter().enumerate().all(|(index, field)| {
             let selected = projection.is_none_or(|projection| projection[index]);
@@ -999,119 +842,11 @@ impl DataBatch {
                 .ok_or_else(|| bad("column type is not supported by batch scans"))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            columns,
-            rows: 0,
-            encoded_bytes: 0,
-            saved_lengths: Vec::with_capacity(schema.fields.len()),
-        })
-    }
-
-    pub(crate) fn column_bytes(&self, column: usize) -> Result<Vec<u8>> {
-        if let Some(bytes) = packed::encode(&self.columns[column]) {
-            return Ok(bytes);
-        }
-        serde_json::to_vec(&self.columns[column]).map_err(storage)
+        Ok(Self { columns, rows: 0 })
     }
 
     pub(crate) fn complete_columns(&self) -> bool {
         self.columns.iter().all(|c| c.len() == self.rows)
-    }
-
-    pub(crate) fn date_bounds(&self) -> Vec<Option<(String, String)>> {
-        self.columns
-            .iter()
-            .map(|column| {
-                let Vector::Date(dates) = column else {
-                    return None;
-                };
-                match dates {
-                    DateColumn::Days(dates) if dates.validity.is_none() => Some((
-                        date_from_days(*dates.values.iter().min()?),
-                        date_from_days(*dates.values.iter().max()?),
-                    )),
-                    DateColumn::Legacy(dates) if dates.validity.is_none() => Some((
-                        dates.values.iter().min()?.clone(),
-                        dates.values.iter().max()?.clone(),
-                    )),
-                    _ => None,
-                }
-            })
-            .collect()
-    }
-
-    pub(crate) fn integer_bounds(&self) -> Vec<Option<(i64, i64)>> {
-        self.columns
-            .iter()
-            .map(|column| {
-                let Vector::Int(values) = column else {
-                    return None;
-                };
-                if values.validity.is_some() {
-                    return None;
-                }
-                Some((*values.values.iter().min()?, *values.values.iter().max()?))
-            })
-            .collect()
-    }
-
-    pub(crate) fn load_columns(
-        schema: &Schema,
-        projection: Option<&[bool]>,
-        rows: usize,
-        mut load: impl FnMut(usize) -> Result<Vec<u8>>,
-    ) -> Result<Self> {
-        let mut batch = Self::with_capacity(schema, projection, 0)?;
-        for (index, column) in batch.columns.iter_mut().enumerate() {
-            if matches!(column, Vector::Ignored) {
-                continue;
-            }
-            let bytes = load(index)?;
-            let mut decoded = match packed::decode(column, &bytes, rows)? {
-                Some(vector) => vector,
-                None => serde_json::from_slice(&bytes).map_err(storage)?,
-            };
-            if let Vector::Date(data) = &mut decoded {
-                let legacy = data.legacy();
-                let mut compact = DateColumn::new(rows);
-                for row in 0..legacy.values.len() {
-                    compact.push(legacy.get(row)?.map(String::as_str));
-                }
-                *data = compact;
-            }
-            if let (Vector::Decimal(template), Vector::Decimal(data)) = (&*column, &mut decoded) {
-                let mut compact = match template {
-                    DecimalColumn::Narrow(_, scale) => {
-                        DecimalColumn::Narrow(VectorData::new(rows), *scale)
-                    }
-                    DecimalColumn::Fixed(_, scale) => {
-                        DecimalColumn::Fixed(VectorData::new(rows), *scale)
-                    }
-                    DecimalColumn::Legacy(_) => DecimalColumn::Legacy(VectorData::new(rows)),
-                };
-                for row in 0..data.len() {
-                    let value = match data.value(row)? {
-                        BatchValue::Null => None,
-                        BatchValue::Decimal(value) => Some(DecimalValue::Fixed(value)),
-                        BatchValue::DecimalText(value) => {
-                            Some(DecimalValue::Wide(value.to_owned()))
-                        }
-                        _ => unreachable!(),
-                    };
-                    compact.push(value);
-                }
-                *data = compact;
-            }
-            if std::mem::discriminant(&decoded) != std::mem::discriminant(column)
-                || decoded.len() != rows
-            {
-                return Err(storage("invalid persisted batch column"));
-            }
-            *column = decoded;
-            batch.encoded_bytes += bytes.len();
-        }
-        batch.rows = rows;
-        Ok(batch)
     }
 
     /// Materialize only key vectors from an intermediate row group. The rows
@@ -1479,89 +1214,6 @@ impl DataBatch {
     pub(crate) fn row(&self, index: usize) -> BatchRow<'_> {
         BatchRow { batch: self, index }
     }
-
-    fn push(&mut self, bytes: &[u8]) -> std::result::Result<(), serde_json::Error> {
-        self.saved_lengths.clear();
-        self.saved_lengths
-            .extend(self.columns.iter().map(Vector::len));
-        match push_row(bytes, &mut self.columns) {
-            RowScan::Done => {
-                self.rows += 1;
-                self.encoded_bytes = self.encoded_bytes.saturating_add(bytes.len());
-                Ok(())
-            }
-            RowScan::Retry => {
-                // Older rows can have fewer columns. Restore each original
-                // length, reusing the scratch allocation for the next row.
-                for (column, &length) in self.columns.iter_mut().zip(&self.saved_lengths) {
-                    column.truncate(length);
-                }
-                self.push_serde(bytes)
-            }
-        }
-    }
-
-    /// Original serde_json-row decoding path; also the fallback for rows the fast
-    /// scanner cannot accept (escapes, non-canonical numbers, unknown tags).
-    fn push_serde(&mut self, bytes: &[u8]) -> std::result::Result<(), serde_json::Error> {
-        struct ColumnSeed<'a>(&'a mut Vector);
-        impl<'de> DeserializeSeed<'de> for ColumnSeed<'_> {
-            type Value = ();
-            fn deserialize<D>(self, deserializer: D) -> std::result::Result<(), D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                if matches!(self.0, Vector::Ignored) {
-                    IgnoredAny::deserialize(deserializer)?;
-                    return Ok(());
-                }
-                let value = StoredValue::deserialize(deserializer)?;
-                self.0.push(value).map_err(D::Error::custom)
-            }
-        }
-        struct RowSeed<'a>(&'a mut [Vector]);
-        impl<'de> DeserializeSeed<'de> for RowSeed<'_> {
-            type Value = ();
-            fn deserialize<D>(self, deserializer: D) -> std::result::Result<(), D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                struct RowVisitor<'a>(&'a mut [Vector]);
-                impl<'de> Visitor<'de> for RowVisitor<'_> {
-                    type Value = ();
-                    fn expecting(
-                        &self,
-                        formatter: &mut std::fmt::Formatter<'_>,
-                    ) -> std::fmt::Result {
-                        formatter.write_str("a persisted row for a typed batch")
-                    }
-                    fn visit_seq<A>(self, mut sequence: A) -> std::result::Result<(), A::Error>
-                    where
-                        A: SeqAccess<'de>,
-                    {
-                        let mut index = 0;
-                        while let Some(column) = self.0.get_mut(index) {
-                            if sequence.next_element_seed(ColumnSeed(column))?.is_none() {
-                                return Ok(());
-                            }
-                            index += 1;
-                        }
-                        if sequence.next_element::<IgnoredAny>()?.is_some() {
-                            return Err(A::Error::custom("persisted row exceeds its schema"));
-                        }
-                        Ok(())
-                    }
-                }
-                deserializer.deserialize_seq(RowVisitor(self.0))
-            }
-        }
-        let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-        RowSeed(&mut self.columns).deserialize(&mut deserializer)?;
-        deserializer.end()?;
-        self.rows += 1;
-        self.encoded_bytes = self.encoded_bytes.saturating_add(bytes.len());
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1755,309 +1407,6 @@ fn stored_cell(value: &Cell) -> Result<StoredValue> {
         Cell::Vector64(v) => StoredValue::Vector64(v.clone()),
         _ => return Err(bad("unsupported joined batch value")),
     })
-}
-
-pub(crate) fn decode_into(batch: &mut DataBatch, bytes: &[u8]) -> Result<()> {
-    batch.push(bytes).map_err(storage)
-}
-
-/// Fast schema-order scan of one persisted row. Rows are arrays of adjacent-tagged
-/// cells (`[{"type":"int","value":1},…]`); the scanner copies projection columns and
-/// skips unprojected cells without serde token machinery. Anything outside the
-/// canonical producer form (escapes, non-JSON-canonical numbers, unknown variants)
-/// asks the caller to fall back to the serde path, so error semantics never weaken.
-enum RowScan {
-    Done,
-    Retry,
-}
-
-struct RowScanner<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl<'a> RowScanner<'a> {
-    fn skip_ws(&mut self) {
-        while let Some(byte) = self.bytes.get(self.at) {
-            if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
-                self.at += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn accept(&mut self, byte: u8) -> bool {
-        self.skip_ws();
-        if self.bytes.get(self.at) == Some(&byte) {
-            self.at += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn accept_literal(&mut self, text: &[u8]) -> bool {
-        self.skip_ws();
-        if self.bytes.len() - self.at.min(self.bytes.len()) >= text.len()
-            && &self.bytes[self.at..self.at + text.len()] == text
-        {
-            self.at += text.len();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// A canonical unescaped string body without the surrounding quotes.
-    fn take_string(&mut self) -> Option<&'a [u8]> {
-        if !self.accept(b'"') {
-            return None;
-        }
-        let bytes: &'a [u8] = self.bytes;
-        let start = self.at;
-        let rest = &bytes[start..];
-        let end = rest.iter().position(|byte| *byte == b'"')?;
-        let body = &rest[..end];
-        if rest.get(end + 1).is_some_and(|byte| *byte == b'\\') || body.contains(&b'\\') {
-            return None;
-        }
-        self.at = start + end + 1;
-        Some(body)
-    }
-
-    /// A canonical JSON number slice: optional minus, digits, fraction, exponent.
-    fn take_number(&mut self) -> Option<&'a [u8]> {
-        self.skip_ws();
-        let bytes: &'a [u8] = self.bytes;
-        let start = self.at;
-        let mut at = start;
-        if bytes.get(at) == Some(&b'-') {
-            at += 1;
-        }
-        let leading = at;
-        while bytes.get(at).is_some_and(|byte| byte.is_ascii_digit()) {
-            at += 1;
-        }
-        if at == leading {
-            return None;
-        }
-        if bytes.get(leading) == Some(&b'0') && at - leading > 1 {
-            return None;
-        }
-        if bytes.get(at) == Some(&b'.') {
-            at += 1;
-            let fraction = at;
-            while bytes.get(at).is_some_and(|byte| byte.is_ascii_digit()) {
-                at += 1;
-            }
-            if at == fraction {
-                return None;
-            }
-        }
-        if matches!(bytes.get(at), Some(b'e') | Some(b'E')) {
-            at += 1;
-            if matches!(bytes.get(at), Some(b'+') | Some(b'-')) {
-                at += 1;
-            }
-            let exponent = at;
-            while bytes.get(at).is_some_and(|byte| byte.is_ascii_digit()) {
-                at += 1;
-            }
-            if at == exponent {
-                return None;
-            }
-        }
-        self.at = at;
-        Some(&bytes[start..at])
-    }
-}
-
-fn push_tagged_value(value: StoredValue, column: &mut Vector) -> std::result::Result<(), String> {
-    column.push(value)
-}
-
-fn push_row(bytes: &[u8], columns: &mut [Vector]) -> RowScan {
-    let mut scanner = RowScanner { bytes, at: 0 };
-    if !scanner.accept(b'[') {
-        return RowScan::Retry;
-    }
-    let mut index = 0;
-    if scanner.accept(b']') {
-        scanner.skip_ws();
-        if scanner.at != bytes.len() {
-            return RowScan::Retry;
-        }
-        return RowScan::Done;
-    }
-    loop {
-        if !scanner.accept(b'{') || !scanner.accept_literal(b"\"type\"") || !scanner.accept(b':') {
-            return RowScan::Retry;
-        }
-        let tag = scanner.take_string();
-        let Some(tag) = tag else {
-            return RowScan::Retry;
-        };
-        let mut borrowed_text = None;
-        let value = match tag {
-            b"null" => StoredValue::Null,
-            b"int" => {
-                if !scanner.accept(b',')
-                    || !scanner.accept_literal(b"\"value\"")
-                    || !scanner.accept(b':')
-                {
-                    return RowScan::Retry;
-                }
-                let Some(number) = scanner.take_number() else {
-                    return RowScan::Retry;
-                };
-                let Ok(number) = std::str::from_utf8(number) else {
-                    return RowScan::Retry;
-                };
-                let Ok(value) = number.parse::<i64>() else {
-                    return RowScan::Retry;
-                };
-                StoredValue::Int(value)
-            }
-            b"uint" => {
-                if !scanner.accept(b',')
-                    || !scanner.accept_literal(b"\"value\"")
-                    || !scanner.accept(b':')
-                {
-                    return RowScan::Retry;
-                }
-                let Some(number) = scanner.take_number() else {
-                    return RowScan::Retry;
-                };
-                let Ok(number) = std::str::from_utf8(number) else {
-                    return RowScan::Retry;
-                };
-                let Ok(value) = number.parse::<u64>() else {
-                    return RowScan::Retry;
-                };
-                StoredValue::UInt(value)
-            }
-            b"float" => {
-                if !scanner.accept(b',')
-                    || !scanner.accept_literal(b"\"value\"")
-                    || !scanner.accept(b':')
-                {
-                    return RowScan::Retry;
-                }
-                let Some(number) = scanner.take_number() else {
-                    return RowScan::Retry;
-                };
-                let Ok(number) = std::str::from_utf8(number) else {
-                    return RowScan::Retry;
-                };
-                let Ok(value) = number.parse::<f64>() else {
-                    return RowScan::Retry;
-                };
-                StoredValue::Float(value)
-            }
-            b"time" => {
-                if !scanner.accept(b',')
-                    || !scanner.accept_literal(b"\"value\"")
-                    || !scanner.accept(b':')
-                {
-                    return RowScan::Retry;
-                }
-                let Some(number) = scanner.take_number() else {
-                    return RowScan::Retry;
-                };
-                let Ok(number) = std::str::from_utf8(number) else {
-                    return RowScan::Retry;
-                };
-                let Ok(value) = number.parse::<i64>() else {
-                    return RowScan::Retry;
-                };
-                StoredValue::Time(value)
-            }
-            b"decimal" => {
-                if !scanner.accept(b',')
-                    || !scanner.accept_literal(b"\"value\"")
-                    || !scanner.accept(b':')
-                {
-                    return RowScan::Retry;
-                }
-                let Some(body) = scanner.take_string() else {
-                    return RowScan::Retry;
-                };
-                let Ok(body) = std::str::from_utf8(body) else {
-                    return RowScan::Retry;
-                };
-                StoredValue::Decimal(StoredDecimal(
-                    FixedDecimal::parse(body)
-                        .map(DecimalValue::Fixed)
-                        .unwrap_or_else(|| DecimalValue::Wide(body.to_string())),
-                ))
-            }
-            b"date" | b"datetime" | b"timestamp" | b"text" => {
-                if !scanner.accept(b',')
-                    || !scanner.accept_literal(b"\"value\"")
-                    || !scanner.accept(b':')
-                {
-                    return RowScan::Retry;
-                }
-                let Some(body) = scanner.take_string() else {
-                    return RowScan::Retry;
-                };
-                let Ok(body) = std::str::from_utf8(body) else {
-                    return RowScan::Retry;
-                };
-                match tag {
-                    b"date" => StoredValue::Date(body.to_owned()),
-                    b"datetime" => StoredValue::DateTime(body.to_owned()),
-                    b"timestamp" => StoredValue::Timestamp(body.to_owned()),
-                    _ => {
-                        borrowed_text = Some(body);
-                        StoredValue::Null
-                    }
-                }
-            }
-            _ => return RowScan::Retry,
-        };
-        if !scanner.accept(b'}') {
-            return RowScan::Retry;
-        }
-        let Some(column) = columns.get_mut(index) else {
-            return RowScan::Retry;
-        };
-        // Unprojected columns skip without type checks, exactly like the serde
-        // path's IgnoredAny branch.
-        if matches!(column, Vector::Ignored) {
-            index += 1;
-            if scanner.accept(b',') {
-                continue;
-            }
-            if scanner.accept(b']') {
-                break;
-            }
-            return RowScan::Retry;
-        }
-        if let Some(text) = borrowed_text {
-            if let Vector::Text(column) = column {
-                column.push(Some(text));
-            } else {
-                return RowScan::Retry;
-            }
-        } else if push_tagged_value(value, column).is_err() {
-            return RowScan::Retry;
-        }
-        index += 1;
-        if scanner.accept(b',') {
-            continue;
-        }
-        if scanner.accept(b']') {
-            break;
-        }
-        return RowScan::Retry;
-    }
-    scanner.skip_ws();
-    if scanner.at != bytes.len() {
-        return RowScan::Retry;
-    }
-    RowScan::Done
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2459,26 +1808,20 @@ mod fast_scan_tests {
             let legacy: VectorData<DecimalValue> = serde_json::from_slice(&encoded).unwrap();
             assert_eq!(legacy.values.len(), 4);
             assert!(!legacy.is_valid(1));
-            let decoded: DecimalColumn = serde_json::from_slice(&encoded).unwrap();
+            let mut decoded: DecimalColumn = serde_json::from_slice(&encoded).unwrap();
             for row in 0..4 {
                 assert_eq!(
                     column.value(row).unwrap().into_cell(),
                     decoded.value(row).unwrap().into_cell()
                 );
             }
-            let tail = column.split_off(2);
-            assert_eq!(column.len(), 2);
-            assert_eq!(
-                tail.value(1).unwrap().into_cell(),
-                Cell::Decimal("0.42".into())
-            );
-            column.push(Some(DecimalValue::Fixed(FixedDecimal {
+            decoded.push(Some(DecimalValue::Fixed(FixedDecimal {
                 coefficient: 1,
                 scale: 3,
             })));
-            assert!(matches!(column, DecimalColumn::Legacy(_)));
+            assert!(matches!(decoded, DecimalColumn::Legacy(_)));
             assert_eq!(
-                column.value(2).unwrap().into_cell(),
+                decoded.value(4).unwrap().into_cell(),
                 Cell::Decimal("0.001".into())
             );
         }
@@ -2544,22 +1887,14 @@ mod fast_scan_tests {
                 assert_eq!(old["validity"][i], !nulls.contains(&i));
             }
             let mut decoded: VectorData<i64> = serde_json::from_slice(&encoded).unwrap();
-            let tail = decoded.split_off(65);
             for i in 0..130 {
-                let actual = if i < 65 {
-                    decoded.get(i)
-                } else {
-                    tail.get(i - 65)
-                }
-                .unwrap()
-                .copied();
+                let actual = decoded.get(i).unwrap().copied();
                 assert_eq!(actual, (!nulls.contains(&i)).then_some(i as i64));
             }
-            decoded.truncate(1);
             decoded.push(Some(42));
-            assert_eq!(decoded.get(1).unwrap(), Some(&42));
+            assert_eq!(decoded.get(130).unwrap(), Some(&42));
             assert_eq!(decoded.is_valid(0), !nulls.contains(&0));
-            assert!(decoded.is_valid(1));
+            assert!(decoded.is_valid(130));
         }
         assert!(
             serde_json::from_str::<VectorData<i64>>(r#"{"values":[1],"validity":[]}"#).is_err()
@@ -2596,24 +1931,15 @@ mod fast_scan_tests {
         let Vector::Text(mut decoded) = serde_json::from_slice(&encoded).unwrap() else {
             panic!()
         };
-        let tail = decoded.split_off(2);
         assert_eq!(decoded.get(1).unwrap(), values[1]);
-        for (row, expected) in values[2..].iter().enumerate() {
-            assert_eq!(tail.get(row).unwrap(), *expected);
-        }
         decoded.push(None);
         decoded.push(Some("later"));
-        assert_eq!(decoded.get(2).unwrap(), None);
-        assert_eq!(decoded.get(3).unwrap(), Some("later"));
-        decoded.push(Some("one long retained string"));
-        decoded.push(Some("another long removed string"));
-        decoded.truncate(5);
-        assert_eq!(decoded.get(4).unwrap(), Some("one long retained string"));
-        assert_eq!(decoded.arena.len(), "one long retained string".len());
+        assert_eq!(decoded.get(5).unwrap(), None);
+        assert_eq!(decoded.get(6).unwrap(), Some("later"));
     }
 
     #[test]
-    fn compact_text_validity_handles_word_boundaries_and_rollback() {
+    fn compact_text_validity_handles_word_boundaries() {
         let mut text = StringColumn::new(0);
         for _ in 0..130 {
             text.push(Some("short"));
@@ -2624,13 +1950,6 @@ mod fast_scan_tests {
         assert_eq!(text.get(129).unwrap(), Some("short"));
         assert_eq!(text.get(130).unwrap(), None);
         assert_eq!(text.get(131).unwrap(), Some("next"));
-        text.truncate(64);
-        assert!(text.validity.is_none());
-        text.push(None);
-        text.push(Some("ok"));
-        assert_eq!(text.get(63).unwrap(), Some("short"));
-        assert_eq!(text.get(64).unwrap(), None);
-        assert_eq!(text.get(65).unwrap(), Some("ok"));
         assert!(
             serde_json::from_str::<Vector>(r#"{"Text":{"values":["a"],"validity":[]}}"#).is_err()
         );
@@ -2686,7 +2005,7 @@ mod fast_scan_tests {
             field("vec", Kind::Vector(2)),
             field("vec64", Kind::Vector64(2)),
         ]);
-        let row = vec![
+        let row = [
             Cell::Decimal("123456789012345678901234567890123456789.12".into()),
             Cell::Binary(vec![0, 255]),
             Cell::Json("{\"a\":1}".into()),
@@ -2701,19 +2020,6 @@ mod fast_scan_tests {
         batch.finish_projected_row();
         for (i, value) in row.iter().enumerate() {
             assert_eq!(batch.row(0).value(i).unwrap().into_cell(), *value);
-        }
-        let encoded: Vec<_> = (0..row.len())
-            .map(|i| batch.column_bytes(i).unwrap())
-            .collect();
-        let restored =
-            DataBatch::load_columns(&schema, None, 1, |i| Ok(encoded[i].clone())).unwrap();
-        for (i, value) in row.iter().enumerate() {
-            assert_eq!(restored.row(0).value(i).unwrap().into_cell(), *value);
-        }
-        let mut from_row = DataBatch::new_empty(&schema, None).unwrap();
-        decode_into(&mut from_row, &serde_json::to_vec(&row).unwrap()).unwrap();
-        for (i, value) in row.iter().enumerate() {
-            assert_eq!(from_row.row(0).value(i).unwrap().into_cell(), *value);
         }
         let mut nulls = DataBatch::new_empty(&schema, None).unwrap();
         for i in 0..row.len() {
@@ -2750,147 +2056,5 @@ mod fast_scan_tests {
             Cell::Decimal("123.45".to_owned()),
             Cell::Date("2026-11-23".to_owned()),
         ]
-    }
-
-    fn value_text(batch: &DataBatch, column: usize, row: usize) -> String {
-        match &batch.columns[column].value(row) {
-            Ok(BatchValue::Null) => "null".to_owned(),
-            Ok(BatchValue::Int(value)) => format!("int:{value}"),
-            Ok(BatchValue::UInt(value)) => format!("uint:{value}"),
-            Ok(BatchValue::Float(value)) => format!("float:{value}"),
-            Ok(BatchValue::Decimal(value)) => {
-                format!("dec:{}:{}", value.coefficient, value.scale)
-            }
-            Ok(BatchValue::DecimalText(value)) => format!("dectext:{value}"),
-            Ok(BatchValue::Date(value)) => format!("date:{value}"),
-            Ok(BatchValue::DateDays(value)) => format!("date:{}", date_from_days(*value)),
-            Ok(BatchValue::DateTime(value)) => format!("dt:{value}"),
-            Ok(BatchValue::Timestamp(value)) => format!("ts:{value}"),
-            Ok(BatchValue::Time(value)) => format!("time:{value}"),
-            Ok(BatchValue::Text(value)) => format!("text:{value}"),
-            Ok(BatchValue::Cell(value)) => format!("cell:{value:?}"),
-            Err(_) => "err".to_owned(),
-        }
-    }
-
-    /// The batch columns and any value errors must agree between the fast scanner
-    /// and the serde fallback for the same persisted bytes.
-    fn columns_equal(fast: &DataBatch, serde_batch: &DataBatch) -> bool {
-        (0..fast.columns.len())
-            .all(|column| value_text(fast, column, 0) == value_text(serde_batch, column, 0))
-    }
-
-    #[test]
-    fn fast_scan_matches_serde_for_all_cell_types() {
-        let bytes = serde_json::to_vec(&mixed_row()).unwrap();
-        let schema = mixed_schema();
-        let mut probe = DataBatch::new(&schema, None).unwrap();
-        assert!(
-            matches!(push_row(&bytes, &mut probe.columns), RowScan::Done),
-            "fast scanner rejected: {}",
-            String::from_utf8_lossy(&bytes)
-        );
-        let mut fast = DataBatch::new(&schema, None).unwrap();
-        let mut serde_batch = DataBatch::new(&schema, None).unwrap();
-        fast.push(&bytes).unwrap();
-        serde_batch.push_serde(&bytes).unwrap();
-        assert_eq!(fast.rows(), 1);
-        assert_eq!(fast.rows(), serde_batch.rows());
-        assert!(columns_equal(&fast, &serde_batch));
-    }
-
-    #[test]
-    fn fast_scan_matches_serde_with_partial_projections_and_nulls() {
-        let mut row = mixed_row();
-        row[1] = Cell::Null;
-        row[3] = Cell::Decimal("12345678901234567890123456789012345678901234.9".to_owned());
-        let bytes = serde_json::to_vec(&row).unwrap();
-        let projection = [false, true, true, true, false];
-        let schema = mixed_schema();
-        let mut probe = DataBatch::new(&schema, Some(&projection)).unwrap();
-        assert!(
-            matches!(push_row(&bytes, &mut probe.columns), RowScan::Done),
-            "fast scanner rejected: {}",
-            String::from_utf8_lossy(&bytes)
-        );
-        let mut fast = DataBatch::new(&schema, None).unwrap();
-        let mut serde_batch = DataBatch::new(&schema, None).unwrap();
-        fast.push(&bytes).unwrap();
-        serde_batch.push_serde(&bytes).unwrap();
-        assert!(columns_equal(&fast, &serde_batch));
-        // The projected wide decimal must not have narrowed through the fast path.
-        assert!(matches!(
-            fast.columns[3].value(0).unwrap(),
-            BatchValue::DecimalText(_)
-        ));
-    }
-
-    #[test]
-    fn escapes_fall_back_to_serde_and_keep_their_values() {
-        let mut row = mixed_row();
-        row[2] = Cell::Text("quote \" tab \\ end".to_owned());
-        let bytes = serde_json::to_vec(&row).unwrap();
-        let schema = mixed_schema();
-        let mut fast = DataBatch::new(&schema, None).unwrap();
-        fast.push(&bytes).unwrap();
-        assert_eq!(fast.rows(), 1);
-        assert!(matches!(
-            fast.columns[2].value(0).unwrap(),
-            BatchValue::Text(text) if text == "quote \" tab \\ end"
-        ));
-    }
-
-    #[test]
-    fn retry_restores_per_column_lengths_after_short_row() {
-        let schema = mixed_schema();
-        let mut fast = DataBatch::new(&schema, None).unwrap();
-        let mut serde_batch = DataBatch::new(&schema, None).unwrap();
-        let short = serde_json::to_vec(&mixed_row()[..1]).unwrap();
-        let mut escaped = mixed_row();
-        escaped[2] = Cell::Text("a\"b".into());
-        let escaped = serde_json::to_vec(&escaped).unwrap();
-        for bytes in [&short, &escaped] {
-            fast.push(bytes).unwrap();
-            serde_batch.push_serde(bytes).unwrap();
-        }
-        for column in 0..schema.fields.len() {
-            assert_eq!(
-                fast.columns[column].len(),
-                serde_batch.columns[column].len()
-            );
-            for row in 0..2 {
-                assert_eq!(
-                    value_text(&fast, column, row),
-                    value_text(&serde_batch, column, row)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn retry_keeps_the_same_failure_state_as_pure_serde() {
-        // A non-canonical leading plus is rejected by both paths; the fast
-        // scanner must roll its partial columns back so the visible state equals
-        // what the serde path alone would have produced.
-        let bytes = br#"[{"type":"int","value":7},{"type":"float","value":+2.5},{"type":"text","value":"x"}]"#;
-        let schema = mixed_schema();
-        let mut fast = DataBatch::new(&schema, None).unwrap();
-        let mut serde_batch = DataBatch::new(&schema, None).unwrap();
-        let fast_error = fast.push(bytes).unwrap_err().to_string();
-        let serde_error = serde_batch.push_serde(bytes).unwrap_err().to_string();
-        assert_eq!(fast_error, serde_error);
-        assert_eq!(fast.rows(), 0);
-        assert_eq!(fast.rows(), serde_batch.rows());
-        assert!(columns_equal(&fast, &serde_batch));
-    }
-
-    #[test]
-    fn fast_scan_rejects_rows_beyond_the_schema_like_serde() {
-        let bytes = serde_json::to_vec(&mixed_row()).unwrap();
-        let narrow = schema(vec![field("only", Kind::Int)]);
-        let mut fast = DataBatch::new(&narrow, None).unwrap();
-        let err = fast.push(&bytes).unwrap_err();
-        assert!(err.to_string().contains("exceeds its schema"));
-        assert_eq!(fast.rows(), 0);
     }
 }

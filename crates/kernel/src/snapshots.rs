@@ -4,7 +4,7 @@ use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::sequences::Sequences;
 use crate::sql::{Command, SnapshotTarget};
-use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
+use crate::storage::{CATALOG, DATABASES, FORMAT, TENANTS, View, tenant_key};
 use crate::types::{
     Cell, Column, Error, Kind, Reply, Result, ResultColumnMetadata, check_cancel, storage,
 };
@@ -708,24 +708,22 @@ fn clone_table_with_starts(
     )?;
     // Column catalog is created before the SQL catalog insert. Activation
     // refuses an identity that the SQL catalog already owns.
-    if tx.column_candidate() {
-        crate::write::validate_column_schema(&target_schema)?;
-        let id = target_schema
-            .id
-            .ok_or_else(|| storage("missing table identity"))?;
-        let column_schema = crate::storage::column_catalog::SchemaVersion::new(
-            1,
-            target_schema.fields.clone(),
-            target_schema.indexes.clone(),
-        )
+    crate::write::validate_column_schema(&target_schema)?;
+    let id = target_schema
+        .id
+        .ok_or_else(|| storage("missing table identity"))?;
+    let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+        1,
+        target_schema.fields.clone(),
+        target_schema.indexes.clone(),
+    )
+    .map_err(storage)?;
+    crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
+    crate::object_ids::reserve_column_ids_in(tx, crate::object_ids::ColumnIdKind::Row, 1)?;
+    crate::storage::column_catalog::create(tx, target_view.tenant(), id, &column_schema)
         .map_err(storage)?;
-        crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
-        crate::object_ids::reserve_column_ids_in(tx, crate::object_ids::ColumnIdKind::Row, 1)?;
-        crate::storage::column_catalog::create(tx, target_view.tenant(), id, &column_schema)
-            .map_err(storage)?;
-        crate::storage::column_catalog::activate_new_table(tx, target_view.tenant(), id)
-            .map_err(storage)?;
-    }
+    crate::storage::column_catalog::activate_new_table(tx, target_view.tenant(), id)
+        .map_err(storage)?;
     let target_key = target_view.key(target);
     if tx
         .open_table(CATALOG)
@@ -741,47 +739,25 @@ fn clone_table_with_starts(
         .map_err(storage)?
         .insert(target_key.as_str(), data.as_slice())
         .map_err(storage)?;
-    if tx.column_candidate() {
-        let id = target_schema
-            .id
-            .ok_or_else(|| storage("missing table identity"))?;
-        tx.record_new_column_table(target_view.tenant(), id);
-        // clone_column_data rebuilds secondary and vector indexes from the
-        // copied rows. The row-store clone would publish a second empty copy.
-        crate::write::clone_column_data(
-            crate::write::CloneRelation {
-                view: source_view,
-                name: source,
-            },
-            tx,
-            crate::write::CloneRelation {
-                view: target_view,
-                name: target,
-            },
-            &target_schema,
-            target_view.tenant(),
-            true,
-            cancel,
-        )?;
-    } else {
-        crate::storage::clone_rows(source_view, source, tx, target_view, target, cancel)?;
-        crate::indexes::clone(
-            (source_view, source, &source_schema),
-            tx,
-            target_view,
-            target,
-            &target_schema,
-            cancel,
-        )?;
-        crate::ivfflat::clone(
-            (source_view, source, &source_schema),
-            tx,
-            target_view,
-            target,
-            &target_schema,
-            cancel,
-        )?;
-    }
+    let id = target_schema
+        .id
+        .ok_or_else(|| storage("missing table identity"))?;
+    tx.record_new_column_table(target_view.tenant(), id);
+    crate::write::clone_column_data(
+        crate::write::CloneRelation {
+            view: source_view,
+            name: source,
+        },
+        tx,
+        crate::write::CloneRelation {
+            view: target_view,
+            name: target,
+        },
+        &target_schema,
+        target_view.tenant(),
+        true,
+        cancel,
+    )?;
     if owner.is_some() {
         crate::ownership::record(tx, target_view.tenant(), target, owner)?;
     }
@@ -1631,7 +1607,6 @@ fn create(
             }
         }
     }
-    let mut has_column = false;
     for (tenant, database, tables) in &plan {
         let source_view = View::Write(tx, *tenant, None);
         let _access = source_view.column_access();
@@ -1640,111 +1615,38 @@ fn create(
             let column = source_view
                 .column_table(&format!("{database}.{table}"))?
                 .is_some();
-            if schema.view && !tx.column_candidate()
-                || !schema.foreign_keys.is_empty()
-                    && (!column || scope == Scope::Table || database == "default")
+            if !schema.foreign_keys.is_empty()
+                && (!column || scope == Scope::Table || database == "default")
             {
                 return Err(Error::unsupported(
                     "snapshot requires complete column database dependencies",
                 ));
             }
-            has_column |= column;
-        }
-        if scope == Scope::Table && !has_column {
-            for table in source_view.tables(database)? {
-                has_column |= source_view
-                    .column_table(&format!("{database}.{table}"))?
-                    .is_some();
-            }
         }
     }
 
-    if has_column || tx.column_candidate() {
-        let target = match scope {
-            Scope::Account => SnapshotTarget::Account(account),
-            Scope::Cluster => SnapshotTarget::Cluster,
-            Scope::Table => {
-                let (database, table) =
-                    object.ok_or_else(|| storage("missing table snapshot target"))?;
-                SnapshotTarget::Table { database, table }
-            }
-            Scope::Database => return Err(storage("unexpected database snapshot route")),
-        };
-        return v2::create(
-            tx,
-            view,
-            context,
-            catalog,
-            name,
-            target,
-            if_not_exists,
-            sequences,
-            creator,
-            cancel,
-        );
-    }
-
-    let snapshot_order = crate::object_ids::reserve_snapshot_order(tx)?;
-    let id = next_id(tx)?;
-    let mut records = Vec::new();
-    for (tenant, database, tables) in plan {
-        let source_view = View::Write(tx, tenant, None);
-        let ordinal = records.len();
-        let internal = internal_database(id, ordinal);
-        let id = crate::object_ids::create_database(tx, &tenant_key(INTERNAL_TENANT, &internal))?;
-        if let Some(sql) =
-            crate::object_ids::database_create_sql(tx, &tenant_key(tenant, &database))?
-        {
-            crate::object_ids::record_database_sql(tx, id, &sql)?;
+    let target = match scope {
+        Scope::Account => SnapshotTarget::Account(account),
+        Scope::Cluster => SnapshotTarget::Cluster,
+        Scope::Table => {
+            let (database, table) =
+                object.ok_or_else(|| storage("missing table snapshot target"))?;
+            SnapshotTarget::Table { database, table }
         }
-        let target_view = View::Write(tx, INTERNAL_TENANT, None);
-        let mut source_ids = BTreeMap::new();
-        for table in tables {
-            let id = source_view
-                .schema(&format!("{database}.{table}"))?
-                .id
-                .ok_or_else(|| storage("snapshot source table has no identity"))?;
-            source_ids.insert(table.clone(), id);
-            clone_table(
-                &source_view,
-                &format!("{database}.{table}"),
-                &target_view,
-                &format!("{internal}.{table}"),
-                tx,
-                sequences,
-                cancel,
-                None,
-            )?;
-        }
-        records.push(Database {
-            tenant,
-            name: database,
-            internal,
-            source_ids: Some(source_ids),
-        });
-    }
-    let record = Record {
-        name: name.clone(),
-        id,
-        owner,
-        scope,
-        databases: records,
-        created_time: Some(creation_time(context)?),
-        account_name: if scope == Scope::Cluster {
-            String::new()
-        } else {
-            account
-        },
-        database: object.as_ref().map(|(database, _)| database.clone()),
-        table: object.map(|(_, table)| table),
-        snapshot_order: Some(snapshot_order),
+        Scope::Database => return Err(storage("unexpected database snapshot route")),
     };
-    let data = serde_json::to_vec(&record).map_err(storage)?;
-    tx.open_table(SNAPSHOTS)
-        .map_err(storage)?
-        .insert(name.as_str(), data.as_slice())
-        .map_err(storage)?;
-    Ok(Reply::default())
+    v2::create(
+        tx,
+        view,
+        context,
+        catalog,
+        name,
+        target,
+        if_not_exists,
+        sequences,
+        creator,
+        cancel,
+    )
 }
 
 fn drop(
@@ -1773,10 +1675,6 @@ fn drop(
     for database in record.databases {
         let start = tenant_key(INTERNAL_TENANT, &format!("{}.", database.internal));
         let end = tenant_key(INTERNAL_TENANT, &format!("{}/", database.internal));
-        tx.open_table(ROWS)
-            .map_err(storage)?
-            .retain_in(start.as_str()..end.as_str(), |_, _| false)
-            .map_err(storage)?;
         crate::indexes::cleanup_range(tx, &start, &end)?;
         tx.open_table(CATALOG)
             .map_err(storage)?
@@ -2356,33 +2254,21 @@ fn restore_v2_row_table(
             "table does not match the table snapshot target",
         ));
     }
-    if (tx.column_candidate() || matches!(member.storage, v2::RelationStorage::Column { .. }))
-        && staged_restore.is_none()
-    {
+    if staged_restore.is_none() {
         return Err(Error::unsupported(
             "V2 column snapshot restore requires autocommit",
-        ));
-    }
-    if !tx.column_candidate() && matches!(member.storage, v2::RelationStorage::Column { .. }) {
-        return Err(Error::unsupported(
-            "V2 column snapshot restore requires column layout",
         ));
     }
     v2::validate_restore_column(tx, member, cancel)?;
     (access.reject_subscription_write)(target, context.tenant, database)?;
     let database_missing = match target.database_exists(database) {
         Ok(()) => false,
-        Err(error) if error.code == 1049 && tx.column_candidate() => true,
+        Err(error) if error.code == 1049 => true,
         Err(error) => return Err(error),
     };
     if !database_missing {
         let current_id = crate::object_ids::database_id(tx, &target.key(database))?;
         if current_id != member.database_id {
-            if !tx.column_candidate() {
-                return Err(Error::unsupported(
-                    "V2 restore target database identity changed",
-                ));
-            }
             let mut expected = [0u8; 16];
             expected[..8].copy_from_slice(&member.database_id.to_be_bytes());
             expected[8..].copy_from_slice(&current_id.to_be_bytes());
@@ -2449,9 +2335,7 @@ fn restore_v2_row_table(
             "V2 restore with views or foreign keys is not implemented",
         ));
     }
-    if tx.column_candidate() {
-        crate::write::validate_column_schema(&member.schema)?;
-    }
+    crate::write::validate_column_schema(&member.schema)?;
     let existing = if database_missing {
         false
     } else {
@@ -2528,41 +2412,23 @@ fn restore_v2_row_table(
             creator,
         )?;
     }
-    if tx.column_candidate() {
-        let staged = stage_column_table_restore(
-            tx,
-            target,
-            &qualified,
-            member,
-            sequences,
-            creator.role,
-            cancel,
-            &mut RestoreBudget::default(),
-        )?;
-        staged_restore
-            .expect("column restore requires autocommit")
-            .get_or_insert_with(Vec::new)
-            .push(staged);
-        #[cfg(test)]
-        if CANCEL_RESTORE_AFTER_STAGE.with(|armed| armed.replace(false)) {
-            cancel.store(true, std::sync::atomic::Ordering::Release);
-        }
-    } else if let v2::RelationStorage::LegacyCopy { relation } = &member.storage {
-        clone_table_with_starts(
-            &source_view,
-            relation,
-            target,
-            &qualified,
-            tx,
-            sequences,
-            cancel,
-            creator.role,
-            Some(&member.auto_increment_next),
-        )?;
-    } else {
-        return Err(Error::unsupported(
-            "V2 column snapshot restore requires column layout",
-        ));
+    let staged = stage_column_table_restore(
+        tx,
+        target,
+        &qualified,
+        member,
+        sequences,
+        creator.role,
+        cancel,
+        &mut RestoreBudget::default(),
+    )?;
+    staged_restore
+        .expect("column restore requires autocommit")
+        .get_or_insert_with(Vec::new)
+        .push(staged);
+    #[cfg(test)]
+    if CANCEL_RESTORE_AFTER_STAGE.with(|armed| armed.replace(false)) {
+        cancel.store(true, std::sync::atomic::Ordering::Release);
     }
     let id = target
         .schema(&qualified)?

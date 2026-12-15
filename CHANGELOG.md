@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-15 — 整块移除旧行存与派生列块，存储格式升至 91
+
+- Removed：整文件删除 `crates/kernel/src/storage/column_blocks.rs`、`crates/kernel/src/rocks/columns.rs`、`crates/kernel/src/rocks/generation.rs` 及仅服务于派生列块编码的 `crates/kernel/src/batch/packed.rs`；清除全仓 `ROWS`（`rows_v1`）读写路径、`column_candidate`、`column_service` 双布局开关与 `Engine::open_column_candidate`，并删除因移除旧行存而无调用的 `DataBatch` 行扫描/打包、旧索引 `prepare`/`clone` 路径及纯行存双布局过时测试。
+- Changed：`STORAGE_FORMAT_VERSION` 升至唯一版本 `91`；新建空库不再建 `rows_v1` 表、不再写 `column_service` 标记，打开非 `91` 版本目录（含 1、83、89、90、92）一律返回 1235 拒读且不改写磁盘；PITR 历史记录使用独立标记 `\0pitr_history_v1` 与内部行历史前缀 `\x01pitr_row\0`。
+- Docs：新增 `docs/adr/0192-single-column-engine.md`，同步更新 `docs/architecture.md`、`docs/code-layout.md` 与 `docs/code-size-report.md`（`make inventory`，539 个文件）。
+- Validation：容器 `make check-docker` 退出码 0（14 分 32 秒；Python 58 通过；`mors-bridge` 5 通过、1 忽略；`mors-kernel --lib` 863 通过、37 忽略、0 失败，289.80 秒；`mors-kernel --test integration` 1107 通过、2 忽略、0 失败，447.53 秒；`go test -race`、`go vet` 与 `./bin/mors version` 通过）；容器 `make restore-wire-crash` 退出码 0（5 分 49 秒；28 条强杀恢复路径全部通过，13.695 秒）；容器普通 `make build` 退出码 0（2 分 32 秒）。`crates/kernel/src/` 对旧行存符号自检为 0 命中，`scripts/code_inventory.py` 退出 0。
+
 ### 2026-12-14 — 全部入口切到列存，并补齐 CTAS 与临时表
 
 - Changed：`Engine::open` 与 `Engine::open_with_isolation` 新建和打开的库都使用列布局（`column_service = 1`）。`Engine::open_service` 仍使用服务初始化、`HyperClockCache` 和 `READ COMMITTED` 实际隔离；展示隔离级别不变。存储格式版本仍是 90。

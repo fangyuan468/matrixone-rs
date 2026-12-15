@@ -328,5 +328,5 @@ fn empty_failed_and_rolled_back_defaults_do_not_upgrade_format() {
     sql(&mut session, "ALTER TABLE t ADD COLUMN x INT DEFAULT 9");
     sql(&mut session, "ROLLBACK");
     drop(session);
-    assert_eq!(version(&mut fixture), 90);
+    assert_eq!(version(&mut fixture), 91);
 }

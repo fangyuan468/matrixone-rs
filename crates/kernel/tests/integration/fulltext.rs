@@ -1557,7 +1557,7 @@ fn fulltext_format_gate_rejects_missing_posting_table() {
     drop(s);
     drop(fixture.engine.take());
     {
-        assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
+        assert_eq!(crate::common::physical::format_version(&fixture.path), 91);
         crate::common::physical::delete_table(
             &crate::common::physical::open(&fixture.path),
             "fulltext_postings_v1",
@@ -1734,7 +1734,7 @@ fn json_text_index_validates_backfill_and_atomic_writes() {
 #[test]
 fn compressed_postings_track_replacements_deletes_and_restart() {
     use mors_kernel::engine::TransactionIsolation::Snapshot;
-    let mut f = Fixture::new_column_service(Snapshot);
+    let mut f = Fixture::new_with_isolation(Snapshot);
     let mut s = f.session();
     let count = "SELECT COUNT(*) FROM docs WHERE MATCH(body) AGAINST('red blue')";
     let rows = |n| vec![vec![Cell::Int(n)]];
@@ -1818,7 +1818,7 @@ fn compressed_postings_require_complete_identical_visible_documents() {
         "UPDATE docs SET body='green' WHERE id=45",
         "UPDATE docs SET body=NULL WHERE id=45",
     ] {
-        let mut f = Fixture::new_column_service(Snapshot);
+        let mut f = Fixture::new_with_isolation(Snapshot);
         let mut s = f.session();
         sql(
             &mut s,

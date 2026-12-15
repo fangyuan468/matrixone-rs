@@ -1129,7 +1129,7 @@ fn named_snapshot_root_requires_retain_named() {
 #[test]
 fn truncated_position_before_key_is_rejected() {
     let root = TestDir::new();
-    drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
+    drop(crate::engine::Engine::open(&root.0).unwrap());
     let db = Database::builder()
         .create(root.0.join(crate::storage::DATABASE_FILE))
         .unwrap();
@@ -1152,7 +1152,7 @@ fn truncated_position_before_key_is_rejected() {
         io::ErrorKind::InvalidData
     );
     drop(db);
-    assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+    assert!(crate::engine::Engine::open(&root.0).is_err());
 }
 
 #[test]
@@ -1362,7 +1362,7 @@ fn gc_rejects_each_published_key_kind_without_head() {
 #[test]
 fn named_delta_rejects_independent_clear_and_missing_index() {
     let root = TestDir::new();
-    drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
+    drop(crate::engine::Engine::open(&root.0).unwrap());
     let db = Database::builder()
         .create(root.0.join(crate::storage::DATABASE_FILE))
         .unwrap();
@@ -1426,7 +1426,7 @@ fn named_delta_rejects_independent_clear_and_missing_index() {
     );
     drop(view);
     drop(db);
-    assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+    assert!(crate::engine::Engine::open(&root.0).is_err());
 }
 
 #[test]
@@ -1467,7 +1467,7 @@ fn pin_rejects_old_sequence_after_generation_advances() {
 #[test]
 fn frozen_overlay_rejects_wrong_row_id_at_slot() {
     let root = TestDir::new();
-    drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
+    drop(crate::engine::Engine::open(&root.0).unwrap());
     let db = Database::builder()
         .create(root.0.join(crate::storage::DATABASE_FILE))
         .unwrap();
@@ -1563,13 +1563,13 @@ fn frozen_overlay_rejects_wrong_row_id_at_slot() {
     );
     drop(view);
     drop(db);
-    assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+    assert!(crate::engine::Engine::open(&root.0).is_err());
 }
 
 #[test]
 fn column_inspection_rejects_missing_segments_and_corrupt_roots() {
     let root = TestDir::new();
-    drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
+    drop(crate::engine::Engine::open(&root.0).unwrap());
     let store = root.0.join(crate::storage::DATABASE_FILE);
     // This physical fixture has no SQL snapshot catalog. The engine also
     // checks the correspondence between physical roots and SQL members.
@@ -1712,7 +1712,7 @@ fn column_inspection_rejects_missing_segments_and_corrupt_roots() {
 #[test]
 fn current_column_sql_remains_writable() {
     let root = TestDir::new();
-    let engine = crate::engine::Engine::open_column_candidate(&root.0).unwrap();
+    let engine = crate::engine::Engine::open(&root.0).unwrap();
     engine
         .session()
         .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
@@ -1745,7 +1745,7 @@ fn current_column_sql_remains_writable() {
         .unwrap();
     drop(session);
     drop(engine);
-    drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
+    drop(crate::engine::Engine::open(&root.0).unwrap());
 }
 #[test]
 fn snapshot_record_envelope_rejects_corruption() {
@@ -2431,7 +2431,7 @@ fn lz4_object_publish_version_gate_and_old_engine_reject() {
             .unwrap();
         tx.commit().unwrap();
     }
-    let future_error = match crate::engine::Engine::open_column_candidate(&root.0) {
+    let future_error = match crate::engine::Engine::open(&root.0) {
         Ok(_) => panic!("candidate reader opened unsupported future format"),
         Err(error) => error,
     };

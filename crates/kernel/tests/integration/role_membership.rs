@@ -297,7 +297,7 @@ fn account_admin_role_grants_are_atomic_durable_and_scoped() {
     for key in crate::common::physical::table_keys::<bool>(&fixture.path, "role_memberships_v1") {
         assert!(!key.starts_with(&format!("\u{1}{a:016x}/")));
     }
-    assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
+    assert_eq!(crate::common::physical::format_version(&fixture.path), 91);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
 

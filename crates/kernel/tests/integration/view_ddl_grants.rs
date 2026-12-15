@@ -156,7 +156,7 @@ fn alter_table_grant_bits_require_the_new_format_and_a_grant() {
                 db.get(crate::common::physical::key("format", b"version"))
                     .unwrap()
                     .unwrap(),
-                90u64.to_le_bytes()
+                91u64.to_le_bytes()
             );
             let table = "database_view_grants_v1";
             let keys = crate::common::physical::keys_in(&db, table);

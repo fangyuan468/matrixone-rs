@@ -898,7 +898,7 @@ fn grouping_float_zero_and_transaction_restart_visibility() {
 fn aggregation_obeys_table_and_view_authorization_and_revocation() {
     verify_aggregate_permissions(Fixture::new(), false);
     verify_aggregate_permissions(
-        Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot),
+        Fixture::new_with_isolation(mors_kernel::engine::TransactionIsolation::Snapshot),
         true,
     );
 }
@@ -1111,7 +1111,7 @@ fn aggregation_rejects_state_budget_and_remains_usable() {
 
 #[test]
 fn analyze_count_binds_and_runs_the_column_scan() {
-    let fixture = Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot);
+    let fixture = Fixture::new_with_isolation(mors_kernel::engine::TransactionIsolation::Snapshot);
     let mut s = fixture.session();
     sql(
         &mut s,
@@ -1371,7 +1371,7 @@ fn bitwise_modifiers_context_and_group_filters_match_pinned_service() {
 fn median_uses_middle_values_and_exact_decimal_scale() {
     for fixture in [
         Fixture::new(),
-        Fixture::new_column_service(mors_kernel::engine::TransactionIsolation::Snapshot),
+        Fixture::new_with_isolation(mors_kernel::engine::TransactionIsolation::Snapshot),
     ] {
         let mut s = fixture.session();
         sql(

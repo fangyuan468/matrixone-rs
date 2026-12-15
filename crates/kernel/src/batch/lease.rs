@@ -278,7 +278,6 @@ impl DataBatch {
 
     fn allocation_bytes(&self) -> usize {
         vec_bytes(&self.columns)
-            + vec_bytes(&self.saved_lengths)
             + self
                 .columns
                 .iter()

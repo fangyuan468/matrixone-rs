@@ -112,7 +112,7 @@ fn time_bounds_and_failed_or_noop_ddl() {
     drop(session);
     fixture.engine.take();
     {
-        assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
+        assert_eq!(crate::common::physical::format_version(&fixture.path), 91);
     }
     let engine = Engine::open(&fixture.path).unwrap();
     let mut session = engine.session();
@@ -160,7 +160,7 @@ fn time_column_format_gate() {
         {
             assert_eq!(
                 crate::common::physical::format_version(&fixture.path),
-                90,
+                91,
                 "{statement}"
             );
         }

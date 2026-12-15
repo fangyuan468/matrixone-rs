@@ -389,7 +389,7 @@ fn w4_p1b3_scan_filter_late_sum_matches_sql() {
             .unwrap()
             .as_nanos()
     ));
-    let engine = Engine::open_column_candidate(&path).unwrap();
+    let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     session.execute("CREATE TABLE synthetic_sales(id INT PRIMARY KEY, shipdate DATE, discount DECIMAL(10,2), quantity INT, price DECIMAL(10,2))", &[], false).unwrap();
@@ -608,7 +608,7 @@ fn dual_scan_orders_overlapping_cold_blocks() {
         return;
     }
     let path = std::env::temp_dir().join(format!("mors-dual-scan-{}", std::process::id()));
-    let engine = crate::engine::Engine::open_column_candidate(&path).unwrap();
+    let engine = crate::engine::Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     let sql = "SELECT SUM(price * discount) FROM sales WHERE qty < 24 AND discount > 0.04";

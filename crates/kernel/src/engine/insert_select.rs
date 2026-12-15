@@ -83,29 +83,9 @@ pub(super) fn materialize(
         // session is in STRICT_TRANS_TABLES; server files retain session mode.
         let strict = crate::variables::sql_mode_enabled(context.sql_mode, "STRICT_TRANS_TABLES")
             && !matches!(&load.source, crate::load::LoadSource::Text(source) if source.local);
-        let transactional_generation = if !prepare
-            && matches!(load.source, crate::load::LoadSource::Text(_))
-            && session.transaction.is_some()
-            && view.temporary(&target)?.is_none()
-            && !column_target
-            && !target_schema.fields.iter().any(|field| {
-                matches!(
-                    field.kind,
-                    crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
-                )
-            }) {
-            match view {
-                View::Write(tx, _, _) => {
-                    crate::storage::generation_candidate(tx, &view.key(&target)).map_err(storage)?
-                }
-                View::Read(..) => false,
-            }
-        } else {
-            false
-        };
         let stream_text = !prepare
             && matches!(load.source, crate::load::LoadSource::Text(_))
-            && (session.transaction.is_none() || transactional_generation || column_target)
+            && (session.transaction.is_none() || column_target)
             && view.temporary(&target)?.is_none()
             && target_schema.foreign_keys.is_empty()
             && crate::foreign_keys::dependents(view, &target)?.is_empty();
@@ -640,7 +620,6 @@ pub(super) fn stage_direct_copy(
                 &input,
                 context.cancel,
                 Some(&projection),
-                &|_, _| true,
                 &[],
                 &mut |batch| {
                     let mut offset = 0;
@@ -713,7 +692,6 @@ pub(super) fn stage_direct_copy(
                 &input,
                 context.cancel,
                 Some(&projection),
-                &|_, _| true,
                 &[],
                 &mut |batch| {
                     for i in 0..batch.rows() {

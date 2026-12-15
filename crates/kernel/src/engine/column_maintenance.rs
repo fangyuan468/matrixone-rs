@@ -328,7 +328,7 @@ mod tests {
             std::process::id(),
             std::thread::current().id()
         ));
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         engine
             .session()
             .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
@@ -382,7 +382,7 @@ mod tests {
         assert!(!engine.stopped.load(Ordering::Acquire));
         engine.stop_column_maintenance_for_test();
         drop(engine);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         assert!(!engine.stopped.load(Ordering::Acquire));
         assert!(
             engine

@@ -343,7 +343,7 @@ fn vectorized_scan_and_group_aggregate_guard() {
 fn column_engine_block_pruning_and_projection_guard() {
     let _legacy = crate::execute::route::with_legacy_mode();
     let dir = TempDirGuard::new("col-prune");
-    let engine = Engine::open_column_candidate(&dir.path).unwrap();
+    let engine = Engine::open(&dir.path).unwrap();
     let mut session = engine.session();
 
     run_ok(
@@ -1014,7 +1014,7 @@ fn subquery_decorrelation_and_batch_semi_anti_mark_guard() {
 #[test]
 fn secondary_integer_index_lookup_guard() {
     let dir = TempDirGuard::new("sec-idx");
-    let engine = Engine::open_column_candidate(&dir.path).unwrap();
+    let engine = Engine::open(&dir.path).unwrap();
     let mut session = engine.session();
 
     run_ok(

@@ -29,8 +29,7 @@ impl<'a> Source<'a> {
         {
             return Ok(value.map(|v| v.bytes().to_vec()));
         }
-        let key = super::generation::physical_key(self, key)?;
-        self.raw_get(&key)
+        self.raw_get(key)
     }
     pub(super) fn raw_get(self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         #[cfg(test)]
@@ -71,8 +70,9 @@ impl<'a> Source<'a> {
         page: usize,
     ) -> RawIter<'a> {
         let reverse = matches!(mode, IteratorMode::End);
-        let mut base =
-            super::generation::iter(self, low.clone(), high.clone(), mode, page).peekable();
+        let mut base = self
+            .raw_iter_page(low.clone(), high.clone(), mode, page)
+            .peekable();
         let Self::Read(tx) = self else {
             return Box::new(base);
         };
@@ -233,11 +233,8 @@ impl<'a> Source<'a> {
                 || (def.name() == crate::storage::DATABASE_IDS.name()
                     && types == "&str:u64"
                     && found == DATABASE_IDS_WITH_CREATE_SQL)
-                || (def.name() == columns::ROW_TABLE
-                    && types == "&str:&[u8]"
-                    && (columns::column_layout(found) || history::plain_row_layout(found)))
         };
-        // The table marker is outside the generation namespace. On a read
+        // The table marker is outside the data namespace. On a read
         // snapshot, validate the borrowed RocksDB value before any copying.
         // Staged overlays retain the ordinary owner path and its semantics.
         let marker_valid = match self {
@@ -261,7 +258,6 @@ impl<'a> Source<'a> {
         Ok(Table {
             source: self,
             prefix: [b"\x01".as_slice(), name, b"\0"].concat(),
-            rows: def.name() == columns::ROW_TABLE,
             types: PhantomData,
             overlay_write: false,
         })
@@ -354,10 +350,8 @@ impl ReadTransaction {
             .open_table_with_io(def, gate)
             .map_err(super::scan_read_error)?;
         let logical = key_bytes::<&str>(&table.prefix, &key);
-        let physical = super::generation::physical_key(table.source, &logical)
-            .map_err(crate::types::storage)?;
         Ok(self
-            .scan_borrowed_record_with_io(&physical, gate, |bytes| {
+            .scan_borrowed_record_with_io(&logical, gate, |bytes| {
                 if !V::valid(bytes) {
                     return Err(crate::types::storage("invalid typed table value"));
                 }
@@ -379,8 +373,7 @@ impl ReadTransaction {
             .open_table_with_io(crate::storage::CATALOG, gate)
             .map_err(super::scan_read_error)?;
         let logical = key_bytes::<&str>(&table.prefix, &key);
-        let physical = super::generation::physical_key(table.source, &logical).map_err(storage)?;
-        self.scan_borrowed_record_with_io(&physical, gate, |bytes| {
+        self.scan_borrowed_record_with_io(&logical, gate, |bytes| {
             let bound = bytes
                 .len()
                 .checked_mul(128)
@@ -391,9 +384,6 @@ impl ReadTransaction {
             Ok((schema, ticket))
         })
     }
-    pub(crate) fn open_workspace_rows(&self) -> Result<Table<'_, &'static str, &'static [u8]>> {
-        self.open_workspace_table(crate::storage::ROWS)
-    }
     pub(crate) fn open_workspace_entries(&self) -> Result<Table<'_, &'static str, u8>> {
         self.open_workspace_table(crate::storage::SECONDARY_ENTRIES)
     }
@@ -401,9 +391,7 @@ impl ReadTransaction {
         &self,
         def: TableDefinition<K, V>,
     ) -> Result<Table<'_, K, V>> {
-        if def.name() != crate::storage::ROWS.name()
-            && def.name() != crate::storage::SECONDARY_ENTRIES.name()
-        {
+        if def.name() != crate::storage::SECONDARY_ENTRIES.name() {
             return Err(io::Error::other("workspace table not permitted"));
         }
         if self.sql_writes().is_none() {
@@ -478,7 +466,6 @@ impl WriteTransaction {
 pub(crate) struct Table<'a, K: 'static, V: 'static> {
     source: Source<'a>,
     prefix: Vec<u8>,
-    rows: bool,
     overlay_write: bool,
     types: PhantomData<(K, V)>,
 }
@@ -501,11 +488,6 @@ impl<V: Value + 'static> AccessGuard<'_, V> {
     }
     pub(crate) fn value(&self) -> V::SelfType<'_> {
         V::from_bytes(&self.raw)
-    }
-}
-impl AccessGuard<'_, &[u8]> {
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.raw
     }
 }
 fn key_bytes<K: Key + 'static>(prefix: &[u8], key: &K::SelfType<'_>) -> Vec<u8> {
@@ -593,6 +575,7 @@ pub(crate) trait ReadableTable<K: Key + 'static, V: Value + 'static> {
     }
     /// Last key between the inclusive bounds, including the write overlay.
     /// A single-item page avoids copying a full write-iterator page for a point lookup.
+    #[cfg(test)]
     fn predecessor<'a>(
         &self,
         low: impl Borrow<K::SelfType<'a>>,
@@ -681,14 +664,6 @@ impl<K: Key + 'static, V: Value + 'static> ReadableTableMetadata for Table<'_, K
     }
 }
 impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
-    fn invalidate_columns(&self, key: &K::SelfType<'_>) -> Result<()> {
-        if self.rows
-            && let Source::Write(tx) = self.source
-        {
-            tx.invalidate_column_block(K::as_bytes(key).as_ref())?;
-        }
-        Ok(())
-    }
     fn writer(&self) -> Result<&WriteTransaction> {
         match self.source {
             Source::Write(w) => Ok(w),
@@ -716,28 +691,19 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
         let old = self.get(key.borrow())?;
         if let Source::Write(tx) = self.source {
             tx.history_write(
-                self.rows,
                 &self.prefix,
                 K::as_bytes(key.borrow()).as_ref(),
                 old.as_ref().map(|v| v.raw.as_slice()),
                 Some(V::as_bytes(val.borrow()).as_ref()),
             )?;
         }
-        self.invalidate_columns(key.borrow())?;
         self.writer()?.put(
             key_bytes::<K>(&self.prefix, key.borrow()),
             V::as_bytes(val.borrow()),
         )?;
         if old.is_none() && self.prefix == b"\x01catalog_v1\0" {
             let tx = self.writer()?;
-            let marker = tx.tx.get(b"\0rows_v1").map_err(io::Error::other)?;
-            if marker.as_deref().is_some_and(|m| {
-                m.ends_with(b"+pitr-v3")
-                    || m.ends_with(b"+pitr-v4")
-                    || m.ends_with(b"+pitr-v5")
-                    || m.ends_with(b"+pitr-v6")
-                    || m.ends_with(b"+pitr-v7")
-            }) {
+            if history::is_hierarchy_enabled_in_write(tx)? {
                 let name = K::as_bytes(key.borrow());
                 let name = std::str::from_utf8(name.as_ref()).map_err(io::Error::other)?;
                 let bytes = V::as_bytes(val.borrow());
@@ -767,14 +733,12 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
         if old.is_some() {
             if let Source::Write(tx) = self.source {
                 tx.history_write(
-                    self.rows,
                     &self.prefix,
                     K::as_bytes(key.borrow()).as_ref(),
                     old.as_ref().map(|v| v.raw.as_slice()),
                     None,
                 )?;
             }
-            self.invalidate_columns(key.borrow())?;
             self.writer()?
                 .delete(key_bytes::<K>(&self.prefix, key.borrow()))?;
         }
@@ -791,14 +755,12 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
             if !keep(k.value(), v.value()) {
                 if let Source::Write(tx) = self.source {
                     tx.history_write(
-                        self.rows,
                         &self.prefix,
                         K::as_bytes(&k.value()).as_ref(),
                         Some(&v.raw),
                         None,
                     )?;
                 }
-                self.invalidate_columns(&k.value())?;
                 writer.delete(key_bytes::<K>(&self.prefix, &k.value()))?;
             }
         }
@@ -826,7 +788,7 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         let path = std::env::temp_dir().join(format!("mors-r5-marker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         session
             .execute("CREATE TABLE items(id INT PRIMARY KEY)", &[], false)
@@ -874,7 +836,7 @@ mod tests {
         };
         let path = std::env::temp_dir().join(format!("mors-r5-tables-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let db = engine.test_db();
         fn exercise<V: Value>(
             db: &Database,
@@ -933,7 +895,7 @@ mod tests {
         use crate::engine::Engine;
         let path = std::env::temp_dir().join(format!("mors-r5-databases-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut session = engine.session();
         session.execute("USE default", &[], false).unwrap();
         session
@@ -977,7 +939,7 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         let path = std::env::temp_dir().join(format!("mors-r5-max-record-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        let engine = Engine::open_column_candidate(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
         let mut system = engine.session();
         for sql in [
             "CREATE ACCOUNT publisher ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
@@ -1165,34 +1127,32 @@ mod tests {
 
     #[test]
     fn workspace_overlay_merges_typed_reads() -> Result<()> {
-        use crate::storage::{CATALOG, ROWS, SECONDARY_ENTRIES};
+        use crate::storage::{CATALOG, SECONDARY_ENTRIES};
         let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
         let setup = db.begin_write()?;
         for k in ["a", "b", "c", "e"] {
-            setup.open_table(ROWS)?.insert(k, k.as_bytes())?;
+            setup.open_table(SECONDARY_ENTRIES)?.insert(k, 1)?;
         }
-        setup.open_table(SECONDARY_ENTRIES)?;
         setup.open_table(CATALOG)?;
         setup.commit()?;
         let writes = Arc::new(super::super::sql_writes::SqlWrites::default());
         let read = db.begin_read()?.with_sql_writes(writes);
         assert!(read.open_workspace_table(CATALOG).is_err());
-        assert!(read.open_table(ROWS)?.insert("z", b"z".as_slice()).is_err());
-        let mut table = read.open_workspace_rows()?;
-        table.insert("b", b"new".as_slice())?;
+        assert!(read.open_table(SECONDARY_ENTRIES)?.insert("z", 0).is_err());
+        let mut table = read.open_workspace_entries()?;
+        table.insert("b", 2)?;
         table.remove("c")?;
-        table.insert("d", b"d".as_slice())?;
-        read.open_workspace_entries()?.insert("index", 7)?;
+        table.insert("d", 3)?;
         assert_eq!(
             read.open_table(SECONDARY_ENTRIES)?
-                .get("index")?
+                .get("b")?
                 .unwrap()
                 .value(),
-            7
+            2
         );
-        assert_eq!(table.get("b")?.unwrap().value(), b"new");
+        assert_eq!(table.get("b")?.unwrap().value(), 2);
         assert!(table.get("c")?.is_none());
-        let collect = |range: Range<'_, &'static str, &'static [u8]>| -> Result<Vec<String>> {
+        let collect = |range: Range<'_, &'static str, u8>| -> Result<Vec<String>> {
             range
                 .map(|v| v.map(|(k, _)| k.value().to_owned()))
                 .collect()
@@ -1402,9 +1362,11 @@ mod tests {
     fn shared_writer_history_follows_commit_order_after_reopen() -> Result<()> {
         use crate::{
             engine::Engine,
-            storage::{CATALOG, ROWS, row_key},
+            storage::{CATALOG, row_key},
             types::{Cell, Schema},
         };
+        let now_ignored = &();
+        let _ = now_ignored;
         let now = || -> u64 {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1437,37 +1399,108 @@ mod tests {
         {
             let db = Database::builder().open(&path)?;
             let mut setup = db.begin_write()?;
-            id = serde_json::from_slice::<Schema>(
+            let schema: Schema = serde_json::from_slice(
                 setup
                     .open_table(CATALOG)?
                     .get("default.t")?
                     .unwrap()
                     .value(),
             )
-            .unwrap()
-            .id
             .unwrap();
+            id = schema.id.unwrap();
+            let primary_index = schema.primary_id.unwrap();
             setup.history_test_clock = Some(baseline);
             setup.register_history("default.t", id)?;
             setup.commit()?;
+            let stage_update = |tx: &mut WriteTransaction, key: i64, v: i64| -> Result<()> {
+                let logical = row_key("default.t", key);
+                let sort_key = crate::storage::column_format::sort_key_field(
+                    &schema.fields[0].kind,
+                    &Cell::Int(key),
+                )
+                .map_err(|e| io::Error::other(e.message))?;
+                let (row_id, expected) = {
+                    let view = crate::storage::View::Write(tx, 0, None);
+                    let _access = view.column_access();
+                    let read = crate::storage::column_mvcc::ReadView::borrow_snapshot(
+                        tx.column_read_snapshot(),
+                    )?;
+                    crate::storage::column_layout::lookup(
+                        &read,
+                        0,
+                        id,
+                        primary_index,
+                        &sort_key,
+                        100,
+                        65536,
+                    )?
+                    .unwrap()
+                };
+                let new_row = vec![Cell::Int(key), Cell::Int(v)];
+                let bytes = serde_json::to_vec(&new_row).unwrap();
+                tx.history_write(
+                    history::ROW_PREFIX,
+                    logical.as_bytes(),
+                    None,
+                    Some(bytes.as_slice()),
+                )?;
+                tx.stage_column_row(
+                    0,
+                    id,
+                    primary_index,
+                    crate::rocks::ColumnRowMutation {
+                        row_id,
+                        expected: Some(expected),
+                        sort_key,
+                        row: Some(new_row),
+                    },
+                )
+                .map_err(io::Error::other)
+            };
+            let publish = |tx: WriteTransaction| -> Result<()> {
+                let tx_id = *crate::object_ids::reserve_column_ids_in(
+                    &tx,
+                    crate::object_ids::ColumnIdKind::Transaction,
+                    1,
+                )
+                .map_err(|e| io::Error::other(e.message))?
+                .start();
+                match crate::storage::column_mvcc::Publisher::publish_in(
+                    tx,
+                    tx_id,
+                    None,
+                    None,
+                    |tx, seq| {
+                        tx.for_each_column_row(|tenant, table, index, row| {
+                            crate::storage::column_layout::commit_row(
+                                tx,
+                                tenant,
+                                table,
+                                Some(index),
+                                seq,
+                                row,
+                            )
+                        })
+                    },
+                ) {
+                    crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
+                    crate::storage::column_mvcc::CommitOutcome::Rejected(e)
+                    | crate::storage::column_mvcc::CommitOutcome::Unknown(e) => Err(e),
+                }
+            };
             let mut first = db.begin_shared_write()?;
             let mut second = db.begin_shared_write()?;
             first.history_test_clock = Some(baseline + 40);
             second.history_test_clock = Some(baseline + 20);
-            let one = row_key("default.t", 1);
-            let two = row_key("default.t", 2);
-            let value = |key, v| serde_json::to_vec(&vec![Cell::Int(key), Cell::Int(v)]).unwrap();
-            first
-                .open_table(ROWS)?
-                .insert(one.as_str(), value(1, 11).as_slice())?;
-            second
-                .open_table(ROWS)?
-                .insert(two.as_str(), value(2, 21).as_slice())?;
-            second.commit()?;
-            first.commit()?;
+            stage_update(&mut first, 1, 11)?;
+            stage_update(&mut second, 2, 21)?;
+            publish(second)?;
+            publish(first)?;
         }
         let db = Database::builder().open(&path)?;
         let read = db.begin_read()?;
+        let read_view = crate::storage::View::Read(&read, 0, None);
+        let _read_access = read_view.column_access();
         let versions: Vec<_> = read
             .snapshot
             .iterator(IteratorMode::From(
@@ -1538,9 +1571,11 @@ mod tests {
     fn shared_history_uses_logical_time_on_repeated_and_backward_wall_clock() -> Result<()> {
         use crate::{
             engine::Engine,
-            storage::{CATALOG, ROWS, row_key},
+            storage::{CATALOG, row_key},
             types::{Cell, Schema},
         };
+        let now_ignored = &();
+        let _ = now_ignored;
         let root = std::env::temp_dir().join(format!(
             "mors-history-fixed-clock-{}-{}",
             std::process::id(),
@@ -1568,34 +1603,112 @@ mod tests {
         {
             let db = Database::builder().open(&path)?;
             let mut setup = db.begin_write()?;
-            id = serde_json::from_slice::<Schema>(
+            let schema: Schema = serde_json::from_slice(
                 setup
                     .open_table(CATALOG)?
                     .get("default.t")?
                     .unwrap()
                     .value(),
             )
-            .unwrap()
-            .id
             .unwrap();
+            id = schema.id.unwrap();
+            let primary_index = schema.primary_id.unwrap();
             setup.history_test_clock = Some(stamp - 100);
             setup.register_history("default.t", id)?;
             setup.commit()?;
+            let stage_update = |tx: &mut WriteTransaction, key: i64, v: i64| -> Result<()> {
+                let logical = row_key("default.t", key);
+                let sort_key = crate::storage::column_format::sort_key_field(
+                    &schema.fields[0].kind,
+                    &Cell::Int(key),
+                )
+                .map_err(|e| io::Error::other(e.message))?;
+                let (row_id, expected) = {
+                    let view = crate::storage::View::Write(tx, 0, None);
+                    let _access = view.column_access();
+                    let read = crate::storage::column_mvcc::ReadView::borrow_snapshot(
+                        tx.column_read_snapshot(),
+                    )?;
+                    crate::storage::column_layout::lookup(
+                        &read,
+                        0,
+                        id,
+                        primary_index,
+                        &sort_key,
+                        100,
+                        65536,
+                    )?
+                    .unwrap()
+                };
+                let new_row = vec![Cell::Int(key), Cell::Int(v)];
+                let bytes = serde_json::to_vec(&new_row).unwrap();
+                tx.history_write(
+                    history::ROW_PREFIX,
+                    logical.as_bytes(),
+                    None,
+                    Some(bytes.as_slice()),
+                )?;
+                tx.stage_column_row(
+                    0,
+                    id,
+                    primary_index,
+                    crate::rocks::ColumnRowMutation {
+                        row_id,
+                        expected: Some(expected),
+                        sort_key,
+                        row: Some(new_row),
+                    },
+                )
+                .map_err(io::Error::other)
+            };
+            let publish = |tx: WriteTransaction| -> Result<()> {
+                let tx_id = *crate::object_ids::reserve_column_ids_in(
+                    &tx,
+                    crate::object_ids::ColumnIdKind::Transaction,
+                    1,
+                )
+                .map_err(|e| io::Error::other(e.message))?
+                .start();
+                match crate::storage::column_mvcc::Publisher::publish_in(
+                    tx,
+                    tx_id,
+                    None,
+                    None,
+                    |tx, seq| {
+                        tx.for_each_column_row(|tenant, table, index, row| {
+                            crate::storage::column_layout::commit_row(
+                                tx,
+                                tenant,
+                                table,
+                                Some(index),
+                                seq,
+                                row,
+                            )
+                        })
+                    },
+                ) {
+                    crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
+                    crate::storage::column_mvcc::CommitOutcome::Rejected(e)
+                    | crate::storage::column_mvcc::CommitOutcome::Unknown(e) => Err(e),
+                }
+            };
             let mut first = db.begin_shared_write()?;
             let mut second = db.begin_shared_write()?;
             first.history_test_clock = Some(stamp);
             second.history_test_clock = Some(stamp);
-            first
-                .open_table(ROWS)?
-                .insert(one.as_str(), value(1, 11).as_slice())?;
-            second
-                .open_table(ROWS)?
-                .insert(two.as_str(), value(2, 21).as_slice())?;
+            stage_update(&mut first, 1, 11)?;
+            stage_update(&mut second, 2, 21)?;
             let before = db.begin_read()?;
-            second.commit()?;
+            publish(second)?;
             let between = db.begin_read()?;
-            first.commit()?;
+            publish(first)?;
             let after = db.begin_read()?;
+            let before_view = crate::storage::View::Read(&before, 0, None);
+            let between_view = crate::storage::View::Read(&between, 0, None);
+            let after_view = crate::storage::View::Read(&after, 0, None);
+            let _before_access = before_view.column_access();
+            let _between_access = between_view.column_access();
+            let _after_access = after_view.column_access();
             let point =
                 |physical, logical| crate::rocks::history::HistoryTime { physical, logical };
             let first_commit = point(stamp, 0);
@@ -1684,18 +1797,16 @@ mod tests {
             }
             let mut rolled_back = db.begin_shared_write()?;
             rolled_back.history_test_clock = Some(stamp + 1);
-            rolled_back
-                .open_table(ROWS)?
-                .insert(two.as_str(), value(2, 98).as_slice())?;
+            stage_update(&mut rolled_back, 2, 98)?;
             rolled_back.abort()?;
             assert_eq!(db.begin_read()?.history_time()?, Some(second_commit));
             let mut backward = db.begin_shared_write()?;
             backward.history_test_clock = Some(stamp - 1);
-            backward
-                .open_table(ROWS)?
-                .insert(one.as_str(), value(1, 99).as_slice())?;
-            backward.commit()?;
+            stage_update(&mut backward, 1, 99)?;
+            publish(backward)?;
             let latest = db.begin_read()?;
+            let latest_view = crate::storage::View::Read(&latest, 0, None);
+            let _latest_access = latest_view.column_access();
             let third_commit = point(stamp, 2);
             assert_eq!(latest.history_time()?, Some(third_commit));
             assert_eq!(
@@ -1713,6 +1824,8 @@ mod tests {
         }
         let db = Database::builder().open(&path)?;
         let read = db.begin_read()?;
+        let read_view = crate::storage::View::Read(&read, 0, None);
+        let _read_access = read_view.column_access();
         assert_eq!(
             serde_json::from_slice::<Vec<Cell>>(
                 &read.history_row("default.t", id, &one, stamp - 1)?.unwrap()
@@ -1799,21 +1912,21 @@ mod tests {
 
     #[test]
     fn ordered_write_pages_and_snapshots_preserve_table_bounds() -> Result<()> {
-        const ROWS: TableDefinition<u64, u64> = TableDefinition::new("rows");
-        const SIDE: TableDefinition<u64, u64> = TableDefinition::new("rows_aux");
+        const ITEMS: TableDefinition<u64, u64> = TableDefinition::new("items");
+        const SIDE: TableDefinition<u64, u64> = TableDefinition::new("items_aux");
         let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
         let initial = db.begin_write()?;
         for n in 0..320 {
-            initial.open_table(ROWS)?.insert(n, n)?;
+            initial.open_table(ITEMS)?.insert(n, n)?;
         }
         initial.open_table(SIDE)?.insert(7, 11)?;
         initial.commit()?;
         let snapshot = db.begin_read()?;
         let update = db.begin_write()?;
         {
-            let mut rows = update.open_table(ROWS)?;
-            rows.retain_in(30..=290, |k, _| k % 2 == 1)?;
-            let mut range = rows.range(245..=265)?;
+            let mut items = update.open_table(ITEMS)?;
+            items.retain_in(30..=290, |k, _| k % 2 == 1)?;
+            let mut range = items.range(245..=265)?;
             assert_eq!(range.next().transpose()?.unwrap().0.value(), 245);
             assert_eq!(range.next_back().transpose()?.unwrap().0.value(), 265);
             let middle = range
@@ -1823,9 +1936,9 @@ mod tests {
             assert_eq!(middle, (247..=263).rev().step_by(2).collect::<Vec<_>>());
         }
         update.commit()?;
-        assert_eq!(snapshot.open_table(ROWS)?.len()?, 320);
+        assert_eq!(snapshot.open_table(ITEMS)?.len()?, 320);
         let after = db.begin_read()?;
-        assert_eq!(after.open_table(ROWS)?.len()?, 189);
+        assert_eq!(after.open_table(ITEMS)?.len()?, 189);
         assert_eq!(after.open_table(SIDE)?.get(7)?.unwrap().value(), 11);
         Ok(())
     }

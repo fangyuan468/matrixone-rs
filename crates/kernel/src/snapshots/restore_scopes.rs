@@ -12,68 +12,6 @@ struct DatabasePlan<'a> {
     preserve_database: bool,
 }
 
-fn charge_legacy_copy(
-    tx: &WriteTransaction,
-    key: &str,
-    schema: &crate::types::Schema,
-    budget: &mut (usize, usize),
-    cancel: &AtomicBool,
-) -> Result<()> {
-    if schema.indexes.iter().any(|index| !index.is_regular()) {
-        return Err(Error::unsupported(
-            "V2 multi-scope row restore with special indexes is not implemented",
-        ));
-    }
-    let start = format!("{key}/");
-    let end = format!("{key}0");
-    let mut charge = |bytes: usize| -> Result<()> {
-        budget.0 = budget
-            .0
-            .checked_add(bytes)
-            .ok_or_else(|| Error::resource("restore row budget overflow"))?;
-        budget.1 = budget
-            .1
-            .checked_add(1)
-            .ok_or_else(|| Error::resource("restore row budget overflow"))?;
-        if budget.0 > crate::types::MAX_SCAN || budget.1 > 100_000 {
-            return Err(Error::resource(
-                "restore cumulative row write budget exceeded",
-            ));
-        }
-        Ok(())
-    };
-    for entry in tx
-        .open_table(ROWS)
-        .map_err(storage)?
-        .range(start.as_str()..end.as_str())
-        .map_err(storage)?
-    {
-        check_cancel(cancel)?;
-        let (key, value) = entry.map_err(storage)?;
-        charge(
-            key.value()
-                .len()
-                .saturating_add(value.value().len())
-                .saturating_add(256),
-        )?;
-    }
-    for index in &schema.indexes {
-        let start = format!("{key}/{}/", index.name);
-        let end = format!("{start}\x7f");
-        for entry in tx
-            .open_table(crate::storage::SECONDARY_ENTRIES)
-            .map_err(storage)?
-            .range(start.as_str()..end.as_str())
-            .map_err(storage)?
-        {
-            check_cancel(cancel)?;
-            let (key, _) = entry.map_err(storage)?;
-            charge(key.value().len().saturating_add(256))?;
-        }
-    }
-    Ok(())
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute(
     command: &Command,
@@ -90,7 +28,7 @@ pub(super) fn execute(
     >,
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     let _column_access = source_view.column_access();
-    if tx.column_candidate() && staged_restore.is_none() {
+    if staged_restore.is_none() {
         return Err(Error::unsupported(
             "V2 column snapshot restore requires autocommit",
         ));
@@ -280,13 +218,11 @@ pub(super) fn execute(
     // Perform both changes under the same writer as the catalog replacement.
     let cluster = matches!(command, Command::RestoreCluster { .. });
     let mut published: BTreeMap<u64, Vec<pubs::Publication>> = BTreeMap::new();
-    if tx.column_candidate() {
-        for record in
-            pubs::scan_publications(&tx.open_table(pubs::PUBLICATIONS).map_err(storage)?, None)?
-        {
-            check_cancel(cancel)?;
-            published.entry(record.tenant).or_default().push(record);
-        }
+    for record in
+        pubs::scan_publications(&tx.open_table(pubs::PUBLICATIONS).map_err(storage)?, None)?
+    {
+        check_cancel(cancel)?;
+        published.entry(record.tenant).or_default().push(record);
     }
     let mut restore_publications = Vec::new();
     if cluster {
@@ -336,7 +272,6 @@ pub(super) fn execute(
         }
     }
     let mut plan = Vec::new();
-    let mut row_budget = (0usize, 0usize);
     for (tenant, source_tenant, only, implicit_replacement) in targets {
         let target = View::Write(tx, tenant, None);
         if let Some(source) = implicit_replacement {
@@ -415,19 +350,17 @@ pub(super) fn execute(
                 let schema = target
                     .without_temporary()
                     .schema(&format!("{database}.{table}"))?;
-                if schema.view && tx.column_candidate() {
+                if schema.view {
                     v2::FrozenView::capture(&target.without_temporary(), &database, &table)?;
                     continue;
                 }
-                if schema.view
-                    || !schema.foreign_keys.is_empty()
-                        && (!tx.column_candidate()
-                            || database == "default"
-                            || schema.foreign_keys.iter().any(|fk| {
-                                fk.foreign_table
-                                    .split_once('.')
-                                    .is_none_or(|(db, _)| db != database)
-                            }))
+                if !schema.foreign_keys.is_empty()
+                    && (database == "default"
+                        || schema.foreign_keys.iter().any(|fk| {
+                            fk.foreign_table
+                                .split_once('.')
+                                .is_none_or(|(db, _)| db != database)
+                        }))
                 {
                     return Err(Error::unsupported(
                         "V2 restore requires complete database dependencies",
@@ -454,17 +387,6 @@ pub(super) fn execute(
             };
             let preserve_database = name == "default";
             if existed {
-                for table in target.tables(&name)? {
-                    let qualified = format!("{name}.{table}");
-                    let schema = target.without_temporary().schema(&qualified)?;
-                    charge_legacy_copy(
-                        tx,
-                        &target.key(&qualified),
-                        &schema,
-                        &mut row_budget,
-                        cancel,
-                    )?;
-                }
                 let mut previously_restored = false;
                 if let Some(db) = source {
                     let actual = crate::object_ids::database_id(tx, &target.key(&name))?;
@@ -577,7 +499,7 @@ pub(super) fn execute(
         {
             check_cancel(cancel)?;
             if let v2::RelationStorage::View(_) = &member.storage {
-                if !tx.column_candidate() || creator.role.is_some() || creator.user.is_some() {
+                if creator.role.is_some() || creator.user.is_some() {
                     return Err(Error::unsupported(
                         "restoring a view requires a column administrator",
                     ));
@@ -594,46 +516,26 @@ pub(super) fn execute(
                 views.push((db.tenant, member));
                 continue;
             }
-            if member.schema.view
-                || !member.schema.foreign_keys.is_empty() && !tx.column_candidate()
-            {
+            if member.schema.view {
                 return Err(Error::unsupported(
                     "V2 restore source dependencies are not implemented",
                 ));
             }
             let qualified = format!("{}.{}", member.database, member.table);
             let schema = crate::schema::create_like_schema(member.schema.clone(), &qualified)?;
-            if tx.column_candidate() {
-                crate::write::validate_column_schema(&schema)?;
-                crate::storage::column_catalog::SchemaVersion::new(
-                    1,
-                    member.schema.fields.clone(),
-                    member.schema.indexes.clone(),
-                )
-                .map_err(storage)?;
-            }
-            if matches!(member.storage, v2::RelationStorage::Column { .. })
-                && !tx.column_candidate()
-            {
-                return Err(Error::unsupported(
-                    "V2 column restore requires column layout",
-                ));
-            }
+            crate::write::validate_column_schema(&schema)?;
+            crate::storage::column_catalog::SchemaVersion::new(
+                1,
+                member.schema.fields.clone(),
+                member.schema.indexes.clone(),
+            )
+            .map_err(storage)?;
             v2::validate_restore_column(tx, member, cancel)?;
             if let v2::RelationStorage::LegacyCopy { relation } = &member.storage {
                 let source = View::Write(tx, INTERNAL_TENANT, None);
                 let schema = source.schema(relation)?;
                 if schema.view || !schema.foreign_keys.is_empty() {
                     return Err(storage("invalid V2 frozen relation"));
-                }
-                if !tx.column_candidate() {
-                    charge_legacy_copy(
-                        tx,
-                        &tenant_key(INTERNAL_TENANT, relation),
-                        &schema,
-                        &mut row_budget,
-                        cancel,
-                    )?;
                 }
             }
             if db.tenant == context.tenant
@@ -741,18 +643,12 @@ pub(super) fn execute(
         }
     }
     let mut staged = staged_restore;
-    if tx.column_candidate() {
-        staged
-            .as_deref_mut()
-            .expect("column restore requires autocommit")
-            .get_or_insert_with(Vec::new);
-        crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
-    }
-    let mut budget = RestoreBudget {
-        index_bytes: row_budget.0,
-        index_entries: row_budget.1,
-        ..RestoreBudget::default()
-    };
+    staged
+        .as_deref_mut()
+        .expect("column restore requires autocommit")
+        .get_or_insert_with(Vec::new);
+    crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
+    let mut budget = RestoreBudget::default();
     // No view can depend on another view. Bind after all base tables exist.
     for (tenant, member) in selected.into_iter().chain(views) {
         let target = View::Write(tx, tenant, None);
@@ -802,7 +698,7 @@ pub(super) fn execute(
                     "restored view no longer matches frozen columns",
                 ));
             }
-        } else if tx.column_candidate() {
+        } else {
             let item = stage_column_table_restore(
                 tx,
                 &target,
@@ -819,23 +715,6 @@ pub(super) fn execute(
                 .as_mut()
                 .expect("restore publication initialized")
                 .push(item);
-        } else if let v2::RelationStorage::LegacyCopy { relation } = &member.storage {
-            let source = View::Write(tx, INTERNAL_TENANT, None);
-            clone_table_with_starts(
-                &source,
-                relation,
-                &target,
-                &qualified,
-                tx,
-                sequences,
-                cancel,
-                owner,
-                Some(&member.auto_increment_next),
-            )?;
-        } else {
-            return Err(Error::unsupported(
-                "V2 column restore requires column layout",
-            ));
         }
         let id = target
             .schema(&qualified)?

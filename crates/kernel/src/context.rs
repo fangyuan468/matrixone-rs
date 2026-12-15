@@ -321,15 +321,6 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Rc<Vec<Row>>>;
-    /// Visit distinct integer keys of an independent IN result if its bounded
-    /// membership index supports it. False leaves the ordinary scan in charge.
-    fn for_each_integer_in_key(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        schema: Option<&Schema>,
-        emit: &mut dyn FnMut(i64) -> Result<bool>,
-    ) -> Result<bool>;
     fn exists(
         &self,
         query: &Query,

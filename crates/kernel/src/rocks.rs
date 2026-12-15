@@ -24,15 +24,12 @@ pub(crate) use column_space::column_copy_trace;
 pub(crate) use column_space::column_hot_key_trace;
 #[cfg(test)]
 pub(crate) use column_space::take_column_borrow_cursor_count;
-pub(crate) mod columns;
-pub(crate) mod generation;
 pub(crate) mod history;
 pub(crate) mod sql_writes;
 mod table;
 mod visibility;
 pub(crate) use codec::TableDefinition;
 pub(crate) use table::*;
-pub(crate) type StorageError = io::Error;
 type Result<T> = io::Result<T>;
 type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 
@@ -138,7 +135,6 @@ pub(crate) struct TestSqlStaging {
 
 struct Inner {
     db: TransactionDB,
-    persistent: bool,
     column_object_root: Option<PathBuf>,
     writing: Mutex<WriterState>,
     ready: Condvar,
@@ -150,7 +146,6 @@ struct Inner {
     activity_start: Instant,
     // True after an auxiliary write has an uncertain sync outcome.
     column_aux: Mutex<bool>,
-    column_candidate: AtomicBool,
     column_protection: Mutex<ColumnProtection>,
     block_indexed_cache: Mutex<BlockIndexedCache>,
     #[cfg(test)]
@@ -319,11 +314,9 @@ impl TestClosedGroup<'_> {
             ));
         }
         let pending = tx.column_pending.borrow();
-        if tx.private_generation.is_some()
-            || pending.as_ref().is_some_and(|p| {
-                !p.writes.fragments.is_empty() || !p.writes.retired_fragments.is_empty()
-            })
-            || !tx.test_history_empty()
+        if pending.as_ref().is_some_and(|p| {
+            !p.writes.fragments.is_empty() || !p.writes.retired_fragments.is_empty()
+        }) || !tx.test_history_empty()
         {
             return Err(io::Error::other(
                 "test group excludes private fragments and history",
@@ -495,8 +488,7 @@ impl Builder {
         opts.set_block_based_table_factory(&blocks);
         opts.set_write_buffer_size(self.cache.max(256 * 1024));
         opts.set_max_open_files(128);
-        let persistent = env.is_none();
-        let column_object_root = if persistent {
+        let column_object_root = if env.is_none() {
             let root = if path.file_name().is_some_and(|name| name == "mors.rocks") {
                 path.parent()
                     .unwrap_or(Path::new("."))
@@ -512,7 +504,6 @@ impl Builder {
             .map_err(io::Error::other)?;
         Ok(Database(Arc::new(Inner {
             db,
-            persistent,
             column_object_root,
             writing: Mutex::new(WriterState::default()),
             ready: Condvar::new(),
@@ -523,7 +514,6 @@ impl Builder {
             last_foreground_write: AtomicU64::new(0),
             activity_start: Instant::now(),
             column_aux: Mutex::new(false),
-            column_candidate: AtomicBool::new(false),
             column_protection: Mutex::new(ColumnProtection::default()),
             block_indexed_cache: Mutex::new(BlockIndexedCache::default()),
             #[cfg(test)]
@@ -601,9 +591,6 @@ impl Database {
             || (recent != 0 && self.0.activity_millis().saturating_sub(recent) < 200)
     }
 
-    pub(crate) fn enable_column_candidate(&self) {
-        self.0.column_candidate.store(true, Ordering::Release);
-    }
     #[cfg(test)]
     pub(crate) fn column_safe_watermark(&self) -> Result<u64> {
         let _visible = self.0.visibility.read()?;
@@ -916,10 +903,6 @@ impl Database {
         let mut write = WriteTransaction {
             tx,
             lease,
-            columns: Default::default(),
-            private_generation: None,
-            generation_bytes: 0,
-            generation_count: 0,
             native_savepoint_depth: Cell::new(0),
             native_write_limit: Cell::new(None),
             native_limit_savepoints: RefCell::new(Vec::new()),
@@ -1090,9 +1073,6 @@ impl ReadTransaction {
             id,
         }
     }
-    pub(crate) fn column_candidate(&self) -> bool {
-        self._owner.column_candidate.load(Ordering::Acquire)
-    }
     pub(crate) fn create_column_object_root(&self) -> Result<&Path> {
         self._owner.create_column_object_root()
     }
@@ -1165,10 +1145,6 @@ pub(crate) struct WriteTransaction {
     // Rust drops fields in declaration order. Native keys must be released
     // before private cleanup, and the lease must cover all such cleanup.
     tx: NativeTx,
-    columns: columns::ColumnWrites,
-    private_generation: Option<generation::Reference>,
-    generation_bytes: usize,
-    generation_count: usize,
     native_savepoint_depth: Cell<usize>,
     native_write_limit: Cell<Option<usize>>,
     native_limit_savepoints: RefCell<Vec<Option<usize>>>,
@@ -1317,13 +1293,11 @@ struct SqlSavepoint {
     name: String,
     native: usize,
     column: u64,
-    columns: columns::ColumnWrites,
     history: history::Pending,
     new_column_tables: BTreeMap<(u64, u64), PrivateTableState>,
 }
 struct StatementCheckpoint {
     native: usize,
-    columns: columns::ColumnWrites,
     history: history::Statement,
     column: u64,
     new_column_tables: BTreeMap<(u64, u64), PrivateTableState>,
@@ -1436,7 +1410,7 @@ impl WriteTransaction {
                 .borrow()
                 .clone()
                 .ok_or_else(|| io::Error::other("test native lock recording was not armed"))?,
-            has_fragments: has_fragments || self.private_generation.is_some(),
+            has_fragments,
             history_empty: self.test_history_empty(),
             history_registered: self.history_registered("default.t")?,
             rows,
@@ -2552,7 +2526,6 @@ impl WriteTransaction {
             name,
             native,
             column: self.column_checkpoint(),
-            columns: self.columns.clone(),
             history: self.history.clone(),
             new_column_tables: self.new_column_tables.borrow().clone(),
         });
@@ -2566,7 +2539,6 @@ impl WriteTransaction {
         let point = &points[index];
         self.rollback_native_savepoint(point.native)?;
         self.rollback_column(point.column)?;
-        self.columns.restore(&point.columns);
         self.history.restore(&point.history);
         self.new_column_tables
             .borrow_mut()
@@ -2584,9 +2556,6 @@ impl WriteTransaction {
         self.release_native_savepoint(points[index].native)?;
         points.truncate(index);
         Ok(true)
-    }
-    pub(crate) fn column_candidate(&self) -> bool {
-        self.lease.0.column_candidate.load(Ordering::Acquire)
     }
     #[cfg(test)]
     pub(crate) fn history_pending_rows_for_test(&self) -> usize {
@@ -2639,7 +2608,6 @@ impl WriteTransaction {
         };
         self.statement.replace(Some(StatementCheckpoint {
             native,
-            columns: self.columns.clone(),
             history,
             column: self.column_checkpoint(),
             new_column_tables: self.new_column_tables.borrow().clone(),
@@ -2661,7 +2629,6 @@ impl WriteTransaction {
             return result;
         }
         if rollback {
-            self.columns.restore(&checkpoint.columns);
             self.rollback_column(checkpoint.column)?;
             *self.new_column_tables.borrow_mut() = checkpoint.new_column_tables;
         }
@@ -2879,7 +2846,6 @@ impl WriteTransaction {
         }
         self.history_drop_savepoints.set(count + 1);
         let history = self.history.clone();
-        let columns = self.columns.clone();
         let checkpoint = self.native_savepoint().map_err(crate::types::storage)?;
         match operation() {
             Ok(value) => {
@@ -2894,19 +2860,16 @@ impl WriteTransaction {
                     )));
                 }
                 self.history.restore(&history);
-                self.columns.restore(&columns);
                 Err(error)
             }
         }
     }
     fn put(&self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Result<()> {
-        let key = generation::physical_key(table::Source::Write(self), key.as_ref())?;
-        self.physical_put(key, value.as_ref())?;
+        self.physical_put(key.as_ref(), value.as_ref())?;
         Ok(())
     }
     fn delete(&self, key: impl AsRef<[u8]>) -> Result<()> {
-        let key = generation::physical_key(table::Source::Write(self), key.as_ref())?;
-        self.physical_delete(key)?;
+        self.physical_delete(key.as_ref())?;
         Ok(())
     }
     // Temporary tables alone restore across multiple statement commits. The
@@ -2918,7 +2881,6 @@ impl WriteTransaction {
         if !Arc::ptr_eq(&self.lease.0, &point.0._owner) {
             return Err(io::Error::other("foreign savepoint"));
         }
-        self.columns = Default::default();
         self.history = Default::default();
         for item in self.lease.0.db.iterator(IteratorMode::Start) {
             let (key, _) = item.map_err(io::Error::other)?;

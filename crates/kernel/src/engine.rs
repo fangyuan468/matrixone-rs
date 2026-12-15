@@ -1,7 +1,7 @@
 use crate::context::EvalContext;
 use crate::kv::{Database, ReadTransaction, ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::sequences::Sequences;
-use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
+use crate::storage::{CATALOG, DATABASES, FORMAT, TENANTS, View, tenant_key};
 pub use crate::types::{
     Cell, Column, Error, MAX_NATIVE_REQUEST, MAX_REQUEST, MAX_RESPONSE, MAX_RESULT,
     MAX_SQL_REQUEST, Reply, Result,
@@ -137,7 +137,6 @@ mod cache_config_tests {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VerifyReport {
     pub format_version: u64,
-    pub column_layout: bool,
     pub tables_checked: u64,
     pub blocks_checked: u64,
     pub columns_checked: u64,
@@ -150,7 +149,6 @@ pub struct Engine {
     default_isolation: TransactionIsolation,
     default_display_isolation: TransactionIsolation,
     service: bool,
-    column_candidate: bool,
     execution: crate::execute::route::Route,
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
@@ -403,23 +401,12 @@ impl StagedWriteTxn {
                 return Err(storage("column update missing original identity"));
             }
         }
-        let mut rows = tx.open_table(ROWS).map_err(storage)?;
         let mut entries = tx
             .open_table(crate::storage::SECONDARY_ENTRIES)
             .map_err(storage)?;
         for (key, value) in writes.kv() {
             check_cancel(cancel)?;
-            if let Some(key) = key.strip_prefix(b"\x01rows_v1\0") {
-                let key = std::str::from_utf8(key).map_err(storage)?;
-                match value {
-                    Some(v) => {
-                        rows.insert(key, v.bytes()).map_err(storage)?;
-                    }
-                    None => {
-                        rows.remove(key).map_err(storage)?;
-                    }
-                }
-            } else if let Some(key) = key.strip_prefix(b"\x01secondary_indexes_v1\0") {
+            if let Some(key) = key.strip_prefix(b"\x01secondary_indexes_v1\0") {
                 let key = std::str::from_utf8(key).map_err(storage)?;
                 match value {
                     Some(v) if v.bytes().len() == 1 => {
@@ -523,12 +510,7 @@ impl Engine {
         path: &Path,
         default_isolation: TransactionIsolation,
     ) -> Result<Arc<Self>> {
-        Self::open_configured(path, default_isolation, true, false)
-    }
-
-    /// Open the column layout. `open` and `open_with_isolation` use this layout too.
-    pub fn open_column_candidate(path: &Path) -> Result<Arc<Self>> {
-        Self::open_configured(path, TransactionIsolation::Snapshot, true, false)
+        Self::open_configured(path, default_isolation, false, false)
     }
 
     #[cfg(test)]
@@ -563,38 +545,30 @@ impl Engine {
             }
             Err(error) => return Err(storage(error)),
         };
-        let (version, marker) = read_stored_format(&format)?;
+        let version = read_stored_format(&format)?;
         if version != Some(crate::storage::STORAGE_FORMAT_VERSION) {
             return Err(unsupported_storage_format());
         }
-        let column_layout = marker == Some(1);
-        let mut report = VerifyReport {
+        let stats = crate::storage::column_catalog::inspect_sql_catalog_full_read(
+            &view,
+            crate::storage::STORAGE_FORMAT_VERSION,
+        )
+        .map_err(storage)?;
+        let named_snapshots_checked =
+            crate::storage::column_catalog::inspect_named_roots_full(&view).map_err(storage)?;
+        Ok(VerifyReport {
             format_version: crate::storage::STORAGE_FORMAT_VERSION,
-            column_layout,
-            tables_checked: 0,
-            blocks_checked: 0,
-            columns_checked: 0,
-            named_snapshots_checked: 0,
-        };
-        if column_layout {
-            let stats = crate::storage::column_catalog::inspect_sql_catalog_full_read(
-                &view,
-                crate::storage::STORAGE_FORMAT_VERSION,
-            )
-            .map_err(storage)?;
-            report.tables_checked = stats.tables;
-            report.blocks_checked = stats.blocks;
-            report.columns_checked = stats.columns;
-            report.named_snapshots_checked =
-                crate::storage::column_catalog::inspect_named_roots_full(&view).map_err(storage)?;
-        }
-        Ok(report)
+            tables_checked: stats.tables,
+            blocks_checked: stats.blocks,
+            columns_checked: stats.columns,
+            named_snapshots_checked,
+        })
     }
 
     fn open_configured(
         path: &Path,
         default_isolation: TransactionIsolation,
-        column_candidate: bool,
+        require_empty: bool,
         service: bool,
     ) -> Result<Arc<Self>> {
         let execution = crate::execute::route::Route::configured()?;
@@ -603,9 +577,7 @@ impl Engine {
         let mut builder = Database::builder();
         builder.set_cache_size(rocksdb_cache_bytes);
         let store = path.join(crate::storage::DATABASE_FILE);
-        let require_empty = service && column_candidate;
-        let want_column = service || column_candidate;
-        let (stored_version, marker) = if store.try_exists().map_err(storage)? {
+        let stored_version = if store.try_exists().map_err(storage)? {
             let db = builder.open(&store).map_err(storage)?;
             let view = db.begin_read().map_err(storage)?;
             match view.open_table(FORMAT) {
@@ -619,34 +591,20 @@ impl Engine {
                 Err(error) if missing_format_table(&error) => {
                     drop(view);
                     drop(db);
-                    (None, None)
+                    None
                 }
                 Err(error) => return Err(storage(error)),
             }
         } else {
-            (None, None)
+            None
         };
         if let Some(version) = stored_version
             && version != crate::storage::STORAGE_FORMAT_VERSION
         {
             return Err(unsupported_storage_format());
         }
-        if require_empty && (stored_version.is_some() || marker.is_some()) {
+        if require_empty && stored_version.is_some() {
             return Err(storage("new service database is not empty"));
-        }
-        let column_layout = match (stored_version, marker) {
-            (None, None) => want_column,
-            (Some(_), marker) => marker == Some(1),
-            (None, Some(_)) => {
-                return Err(storage(
-                    "missing storage format metadata in nonempty database",
-                ));
-            }
-        };
-        if stored_version.is_some() && column_layout != want_column {
-            return Err(Error::unsupported(
-                "unsupported column service storage format",
-            ));
         }
         if service {
             builder.use_hyper_clock_cache();
@@ -660,18 +618,15 @@ impl Engine {
         let tx = db.begin_write().map_err(storage)?;
         if stored_version.is_none() {
             validate_unformatted_service(&tx)?;
-            initialize_current_metadata(&tx, column_layout, true)?;
+            initialize_current_metadata(&tx, true)?;
         }
-        if column_layout {
-            crate::storage::column_catalog::inspect_sql_catalog(
-                &tx,
-                crate::storage::STORAGE_FORMAT_VERSION,
-            )
+        crate::storage::column_catalog::inspect_sql_catalog(
+            &tx,
+            crate::storage::STORAGE_FORMAT_VERSION,
+        )
+        .map_err(storage)?;
+        crate::storage::column_catalog::inspect_named_roots(tx.column_read_snapshot())
             .map_err(storage)?;
-            crate::storage::column_catalog::inspect_named_roots(tx.column_read_snapshot())
-                .map_err(storage)?;
-            db.enable_column_candidate();
-        }
         crate::account_privileges::validate_options_version(&tx)?;
         crate::table_privileges::validate_extended_version(&tx)?;
         crate::table_privileges::validate_options_version(&tx)?;
@@ -697,25 +652,19 @@ impl Engine {
         tx.open_table(CATALOG).map_err(storage)?;
         crate::storage::validate_schema_version(&tx)?;
         crate::sequences::validate_slots(&tx)?;
-        tx.open_table(ROWS).map_err(storage)?;
         crate::object_ids::validate_identities(&tx)?;
         let sequences = Sequences::open(path, crate::sequences::expected(&tx)?)?;
         tx.commit().map_err(storage)?;
         db.reclaim_sql_private_fragments().map_err(storage)?;
-        crate::rocks::generation::reclaim_unreferenced(&db).map_err(storage)?;
         let main = db.begin_read().map_err(storage)?;
         let query_results = query_result::Store::open(path, &main)?;
         drop(main);
         let db = Arc::new(db);
         let stopped = Arc::new(AtomicBool::new(false));
-        let column_maintenance = if column_layout {
-            Some(column_maintenance::Maintenance::start(
-                db.clone(),
-                stopped.clone(),
-            )?)
-        } else {
-            None
-        };
+        let column_maintenance = Some(column_maintenance::Maintenance::start(
+            db.clone(),
+            stopped.clone(),
+        )?);
         let instance_budget = Arc::new(crate::rocks::sql_writes::InstanceBudget::default());
         let engine = Arc::new(Self {
             db,
@@ -727,7 +676,6 @@ impl Engine {
             },
             default_display_isolation: default_isolation,
             service,
-            column_candidate: column_layout,
             execution,
             writing: AtomicBool::new(false),
             write_gate: Mutex::default(),
@@ -1253,35 +1201,20 @@ fn missing_format_table(error: &std::io::Error) -> bool {
     error.to_string() == "missing table format"
 }
 
-fn read_stored_format<T>(format: &T) -> Result<(Option<u64>, Option<u64>)>
+fn read_stored_format<T>(format: &T) -> Result<Option<u64>>
 where
     T: crate::kv::ReadableTable<&'static str, u64>,
 {
-    let version = format
+    Ok(format
         .get("version")
         .map_err(storage)?
-        .map(|value| value.value());
-    let marker = format
-        .get("column_service")
-        .map_err(storage)?
-        .map(|value| value.value());
-    if marker.is_some_and(|value| value != 1) {
-        return Err(storage("invalid column service marker"));
-    }
-    Ok((version, marker))
+        .map(|value| value.value()))
 }
 
-/// Stamp version 90, then create every metadata table the current format validates.
-fn initialize_current_metadata(
-    tx: &WriteTransaction,
-    column_service: bool,
-    seed_default: bool,
-) -> Result<()> {
+/// Stamp version 91, then create every metadata table the current format validates.
+fn initialize_current_metadata(tx: &WriteTransaction, seed_default: bool) -> Result<()> {
     {
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        if column_service {
-            format.insert("column_service", 1).map_err(storage)?;
-        }
         format
             .insert("version", crate::storage::STORAGE_FORMAT_VERSION)
             .map_err(storage)?;
@@ -1299,7 +1232,6 @@ fn initialize_current_metadata(
     crate::fulltext::postings::initialize(tx)?;
     crate::snapshots::initialize_branches(tx)?;
     tx.open_table(CATALOG).map_err(storage)?;
-    tx.open_table(ROWS).map_err(storage)?;
     tx.open_table(DATABASES).map_err(storage)?;
     tx.open_table(crate::storage::DATABASE_CREATE_SQL)
         .map_err(storage)?;
@@ -1360,21 +1292,19 @@ fn validate_tenant_format(tx: &WriteTransaction) -> Result<()> {
 
 // No format metadata is only recoverable if no user or column data exists.
 fn validate_unformatted_service(tx: &WriteTransaction) -> Result<()> {
-    for table in [CATALOG, ROWS] {
-        if tx
-            .open_table(table)
-            .map_err(storage)?
-            .iter()
-            .map_err(storage)?
-            .next()
-            .transpose()
-            .map_err(storage)?
-            .is_some()
-        {
-            return Err(storage(
-                "missing storage format metadata in nonempty database",
-            ));
-        }
+    if tx
+        .open_table(CATALOG)
+        .map_err(storage)?
+        .iter()
+        .map_err(storage)?
+        .next()
+        .transpose()
+        .map_err(storage)?
+        .is_some()
+    {
+        return Err(storage(
+            "missing storage format metadata in nonempty database",
+        ));
     }
     for entry in tx
         .open_table(DATABASES)
@@ -2302,13 +2232,11 @@ impl Session {
         let mut statement_logical = None;
         // Snapshot writes take the global lock in write_with_policy. Under
         // READ COMMITTED the row lock classifier must also select Exclusive.
-        let mut exclusive_delete = self.engine.column_candidate
-            && self.autocommit
+        let mut exclusive_delete = self.autocommit
             && self.transaction.is_none()
             && matches!(&command, crate::sql::Command::Delete(d, _) if d.selection.is_none());
         let mut statement_shared = false;
         if !prepare
-            && self.engine.column_candidate
             && self.transaction.is_some()
             && let crate::sql::Command::Create(create, options, inferred, wide_start, _) = &command
             && !create.temporary
@@ -2343,7 +2271,6 @@ impl Session {
             }
         }
         if !prepare
-            && self.engine.column_candidate
             && self.transaction.is_some()
             && matches!(
                 &command,
@@ -2724,10 +2651,7 @@ impl Session {
                         "SAVEPOINT is not supported while a column snapshot restore is pending",
                     ));
                 }
-                if (self.engine.column_candidate
-                    || matches!(self.transaction, Some(Transaction::Staged(_))))
-                    && self.transaction.is_some()
-                {
+                if self.transaction.is_some() {
                     if self.temporary.is_some() || !self.dropped_databases.is_empty() {
                         return Err(Error::unsupported(
                             "column savepoints do not support temporary tables or database drops",
@@ -2778,12 +2702,6 @@ impl Session {
                         self.logical_savepoints.push(name);
                     }
                 }
-                if !self.engine.column_candidate
-                    && self.isolation == TransactionIsolation::ReadCommitted
-                    && matches!(self.transaction, Some(Transaction::Write(_)))
-                {
-                    return Err(Error::unsupported("SAVEPOINT in a promoted transaction"));
-                }
                 Ok(Reply::default())
             }
             crate::sql::Command::ReleaseSavepoint(ref name)
@@ -2794,63 +2712,47 @@ impl Session {
                     ));
                 }
                 let rollback = matches!(command, crate::sql::Command::RollbackTo(_));
-                if !self.engine.column_candidate
-                    && !matches!(self.transaction, Some(Transaction::Staged(_)))
-                {
-                    if self.isolation == TransactionIsolation::ReadCommitted
-                        && matches!(self.transaction, Some(Transaction::Write(_)))
+                let found = if let Some(Transaction::Staged(staged)) = &mut self.transaction {
+                    if let Some(index) = staged
+                        .savepoints
+                        .iter()
+                        .rposition(|point| point.name == *name)
                     {
-                        return Err(Error::unsupported("SAVEPOINT in a promoted transaction"));
-                    }
-                    if rollback {
-                        return Err(Error::unsupported(
-                            "ROLLBACK TO SAVEPOINT is not implemented",
-                        ));
-                    }
-                    Ok(Reply::default())
-                } else {
-                    let found = if let Some(Transaction::Staged(staged)) = &mut self.transaction {
-                        if let Some(index) = staged
-                            .savepoints
-                            .iter()
-                            .rposition(|point| point.name == *name)
-                        {
-                            if rollback {
-                                staged.writes.rollback_to(staged.savepoints[index].undo);
-                            }
-                            staged.savepoints.truncate(index + usize::from(rollback));
-                            staged.compact_undo();
-                            true
-                        } else {
-                            false
-                        }
-                    } else if let Some(Transaction::Write(tx)) = &self.transaction {
                         if rollback {
-                            tx.sql_rollback_to(name)
-                        } else {
-                            tx.sql_release(name)
+                            staged.writes.rollback_to(staged.savepoints[index].undo);
                         }
-                        .map_err(storage)?
-                    } else if self.transaction.is_some() {
-                        if let Some(index) = self
-                            .logical_savepoints
-                            .iter()
-                            .rposition(|point| point == name)
-                        {
-                            self.logical_savepoints
-                                .truncate(index + usize::from(rollback));
-                            true
-                        } else {
-                            false
-                        }
+                        staged.savepoints.truncate(index + usize::from(rollback));
+                        staged.compact_undo();
+                        true
                     } else {
                         false
-                    };
-                    if !found {
-                        return Err(Error::new(1305, "42000", "SAVEPOINT does not exist"));
                     }
-                    Ok(Reply::default())
+                } else if let Some(Transaction::Write(tx)) = &self.transaction {
+                    if rollback {
+                        tx.sql_rollback_to(name)
+                    } else {
+                        tx.sql_release(name)
+                    }
+                    .map_err(storage)?
+                } else if self.transaction.is_some() {
+                    if let Some(index) = self
+                        .logical_savepoints
+                        .iter()
+                        .rposition(|point| point == name)
+                    {
+                        self.logical_savepoints
+                            .truncate(index + usize::from(rollback));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !found {
+                    return Err(Error::new(1305, "42000", "SAVEPOINT does not exist"));
                 }
+                Ok(Reply::default())
             }
             crate::sql::Command::Use(name) => {
                 self.with_view(|view| {
@@ -3658,7 +3560,6 @@ impl Session {
                         let _view_access = matches!(command, crate::sql::Command::CreateView(..))
                             .then(|| view.column_access())
                             .flatten();
-                        let generation_context = context;
                         if matches!(command, crate::sql::Command::CreateView(..)) {
                             self.check_ctes(&cte_checks, &view.without_temporary(), context)?;
                         } else {
@@ -3710,29 +3611,7 @@ impl Session {
                             false,
                             &load_variables,
                         )?;
-                        let generation_plan = crate::write::generation_load_candidate(
-                            &command,
-                            &selected_rows,
-                            tx,
-                            &view,
-                            context,
-                        )?;
                         drop(_load_access);
-                        if let Some(plan) = generation_plan {
-                            drop(subqueries);
-                            drop(_view_access);
-                            let Some(Transaction::Write(tx)) = &mut self.transaction else {
-                                unreachable!("write transaction disappeared")
-                            };
-                            break 'transactional_write crate::write::stage_generation_load(
-                                plan,
-                                command,
-                                selected_rows.expect("generation input"),
-                                tx,
-                                generation_context,
-                                &self.cancel,
-                            );
-                        }
                         let creator = view_creator(&command, &view, self.principal.as_ref())?;
                         let _column_access = matches!(
                             command,
@@ -3921,39 +3800,14 @@ impl Session {
                             &load_variables,
                         )?;
                         let creator = view_creator(&command, &view, self.principal.as_ref())?;
-                        let generation_plan = crate::write::generation_load_candidate(
+                        let column_bulk_plan = crate::write::column_bulk_load_candidate(
                             &command,
                             &selected_rows,
                             &tx,
                             &view,
                             context,
                         )?;
-                        let column_bulk_plan = if generation_plan.is_none() {
-                            crate::write::column_bulk_load_candidate(
-                                &command,
-                                &selected_rows,
-                                &tx,
-                                &view,
-                                context,
-                            )?
-                        } else {
-                            None
-                        };
                         drop(_load_access);
-                        if let Some(plan) = generation_plan {
-                            drop(subqueries);
-                            drop(_ddl_access);
-                            drop(_view_access);
-                            let reply = crate::write::execute_generation_load(
-                                plan,
-                                command,
-                                selected_rows.expect("generation input"),
-                                tx,
-                                generation_context,
-                                &self.cancel,
-                            )?;
-                            break 'persistent_write Ok(reply);
-                        }
                         if let Some(plan) = column_bulk_plan {
                             drop(subqueries);
                             drop(_ddl_access);
@@ -4022,8 +3876,7 @@ impl Session {
                         })?;
                         // Hold admission through commit. A handshake that has already
                         // checked a challenge must revalidate after registering.
-                        let admin_guard = if self.engine.column_candidate
-                            && self.tenant == 0
+                        let admin_guard = if self.tenant == 0
                             && self.principal.is_none()
                             && matches!(
                                 &command,
@@ -4054,8 +3907,7 @@ impl Session {
                             && !crate::snapshots::has_snapshot_or_branch(&tx)?
                         {
                             crate::write::try_whole_delete(&command, &tx, context)?
-                        } else if self.engine.column_candidate
-                            && let crate::sql::Command::Alter(object, operations) = &command
+                        } else if let crate::sql::Command::Alter(object, operations) = &command
                             && matches!(&operations[..], [crate::sql::AlterOperation::DropPrimary])
                             && !crate::snapshots::has_snapshot_or_branch(&tx)?
                         {

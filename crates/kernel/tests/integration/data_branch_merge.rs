@@ -844,7 +844,7 @@ fn diff_unrelated_no_pk_counts_duplicates_and_uses_snapshot_identity() {
 fn column_branch_diff_reads_committed_inputs_with_qualified_names_and_table_grants() {
     use mors_kernel::engine::TransactionIsolation;
 
-    let fixture = Fixture::new_column_service(TransactionIsolation::Snapshot);
+    let fixture = Fixture::new_with_isolation(TransactionIsolation::Snapshot);
     let engine = fixture.engine.as_ref().unwrap();
     let mut owner = fixture.session();
     for statement in [
@@ -982,7 +982,7 @@ fn column_branch_diff_reads_committed_inputs_with_qualified_names_and_table_gran
 fn column_branch_diff_rejects_an_over_budget_retained_input() {
     use mors_kernel::engine::TransactionIsolation;
 
-    let fixture = Fixture::new_column_service(TransactionIsolation::Snapshot);
+    let fixture = Fixture::new_with_isolation(TransactionIsolation::Snapshot);
     let mut session = fixture.session();
     for statement in [
         "CREATE TABLE a(id INT PRIMARY KEY, payload VARCHAR(65535))",

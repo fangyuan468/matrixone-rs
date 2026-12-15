@@ -849,7 +849,7 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
             .get(crate::common::physical::key("format", b"version"))
             .unwrap()
             .unwrap(),
-        90u64.to_le_bytes()
+        91u64.to_le_bytes()
     );
 }
 

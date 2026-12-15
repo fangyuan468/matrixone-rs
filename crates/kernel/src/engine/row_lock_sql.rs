@@ -713,7 +713,6 @@ fn classify_in_context(
                     )
             })
             && (!column || view.column_ids_initialized()?)
-            && (column || !view.table_has_column_blocks(&name)?)
             // Zero may request an auto-generated key depending on SQL mode.
             && !(insert.is_some() && schema.fields[primary].auto_increment && start == 0);
         if write && !schema.indexes.is_empty() && !shared_write {

@@ -701,7 +701,7 @@ fn modify_preserves_foreign_key_dependencies_and_restrict_writes() {
     {
         let db = crate::common::physical::open(&fixture.path);
         let key = crate::common::physical::key("format", b"version");
-        assert_eq!(db.get(&key).unwrap().unwrap(), 90u64.to_le_bytes());
+        assert_eq!(db.get(&key).unwrap().unwrap(), 91u64.to_le_bytes());
         db.put(key, 69u64.to_le_bytes()).unwrap();
     }
     let error = match Engine::open(&fixture.path) {

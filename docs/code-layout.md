@@ -161,15 +161,15 @@ upstream/mo-tester-builtin-cleanup.patch 官方测试器复用内置库保护清
 
 ## 列式存储代码与 SQL 接线
 
-当前 SQL 通过 [engine.rs](../crates/kernel/src/engine.rs) 和 [storage.rs](../crates/kernel/src/storage.rs) 访问权威行数据和[派生列块](../crates/kernel/src/storage/column_blocks.rs)。下表对应 [ADR 0178](adr/0178-rocksdb-column-engine.md) 在集成分支上的权威列布局候选。
+当前 SQL 通过 [engine.rs](../crates/kernel/src/engine.rs) 和 [storage.rs](../crates/kernel/src/storage.rs) 访问统一的列式存储引擎（旧行存 `rows_v1` 与派生列块已整块移除）。下表对应 [ADR 0178](adr/0178-rocksdb-column-engine.md) 和 [ADR 0192](adr/0192-single-column-engine.md) 的列引擎实现。
 
 | 职责 | 代码与覆盖范围 |
 |---|---|
 | 格式和键空间 | [format.rs](../crates/kernel/src/storage/column_engine/format.rs) 定义有序键、MCOL 列值、ZoneMap 与 Bloom 编码。[column_space.rs](../crates/kernel/src/rocks/column_space.rs) 在 RocksDB 默认 CF 中隔离该键空间。 |
-| 写入和封存 | [column_space.rs](../crates/kernel/src/rocks/column_space.rs) 在事务写租约下暂存有界私有片段。[layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) 管理热行、点查定位、排序封存和候选发布。 |
-| 投影和扫描 | [read.rs](../crates/kernel/src/storage/column_engine/read.rs) 在同一快照下读取投影列，合并可见热行和删除版本。逐列持久统计与 SQL 谓词绑定待接线。 |
-| 提交和快照 | [mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) 管理提交水位、目录根和原子发布。候选读视图可借用 SQL 已选定的 RocksDB 快照。 |
-| 目录和门禁 | [catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) 管理稳定列 ID、布局代次、块目录和候选启用标记。[object_ids.rs](../crates/kernel/src/object_ids.rs) 在现有事务内校验持久 ID，不为旧库补写身份。行存 `Engine::open` 与列存 `Engine::open_service` 都只接受存储格式 90；列布局由 `column_service = 1` 决定。见 [ADR 0191](adr/0191-single-storage-format.md)。 |
+| 写入和封存 | [column_space.rs](../crates/kernel/src/rocks/column_space.rs) 在事务写租约下暂存有界私有片段。[layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) 管理热行、点查定位、排序封存和发布。 |
+| 投影和扫描 | [read.rs](../crates/kernel/src/storage/column_engine/read.rs) 在同一快照下读取投影列，合并可见热行和删除版本，并绑定列级谓词裁剪。 |
+| 提交和快照 | [mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) 管理提交水位、目录根和原子发布。读视图可直接借用 SQL 已选定的 RocksDB 快照。 |
+| 目录和门禁 | [catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) 管理稳定列 ID、布局代次与块目录。[object_ids.rs](../crates/kernel/src/object_ids.rs) 在现有事务内校验持久 ID，不为旧库补写身份。`Engine::open` 与 `Engine::open_service` 统一只接受存储格式 91。见 [ADR 0192](adr/0192-single-column-engine.md)。 |
 
 第六轮候选中，目录列键保存校验后的对象范围引用；[rocks.rs](../crates/kernel/src/rocks.rs) 为持久数据库派生专用对象根并同步其父目录。封存对象和 SQL 接入的完整验收仍待合流，见 [ADR 0178](adr/0178-rocksdb-column-engine.md)。
 

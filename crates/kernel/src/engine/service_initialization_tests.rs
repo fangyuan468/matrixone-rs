@@ -465,32 +465,6 @@ fn hot_row_uses_current_format_and_rejects_unmarked_reopen() {
     assert_eq!(&entries[0].1[..6], b"MLAY\x02\x00");
     drop(snapshot);
     drop(engine);
-    let db = Database::builder()
-        .open(path.join(crate::storage::DATABASE_FILE))
-        .unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(FORMAT)
-        .unwrap()
-        .remove("column_service")
-        .unwrap();
-    tx.commit().unwrap();
-    drop(db);
-    assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
-    let db = Database::builder()
-        .open(path.join(crate::storage::DATABASE_FILE))
-        .unwrap();
-    assert_eq!(
-        db.begin_read()
-            .unwrap()
-            .open_table(FORMAT)
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        crate::storage::STORAGE_FORMAT_VERSION
-    );
-    drop(db);
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -554,7 +528,6 @@ fn service_store_creation_survives_failure_and_crash() {
             );
             let engine =
                 Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
-            assert!(engine.column_candidate);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -592,7 +565,6 @@ fn service_recovers_unformatted_rocks_database_as_column_layout() {
         line.split_once("block_cache_name:")
             .is_some_and(|(_, name)| name.trim() == "AutoHyperClockCache")
     }));
-    assert!(engine.column_candidate);
     assert!(
         engine
             .initialize_bootstrap(&"a".repeat(16385), [1; 20])
@@ -600,22 +572,20 @@ fn service_recovers_unformatted_rocks_database_as_column_layout() {
     );
     drop(engine);
     let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
-    assert!(engine.column_candidate);
     engine.initialize_bootstrap("fixture", [1; 20]).unwrap();
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
-fn empty_column_candidate_preserves_service_layout_after_snapshot_upgrade() {
+fn empty_database_preserves_layout_after_snapshot_upgrade() {
     let path = std::env::temp_dir().join(format!(
         "mors-service-empty-column-snapshot-{}",
         std::process::id()
     ));
-    drop(Engine::open_column_candidate(&path).unwrap());
+    drop(Engine::open(&path).unwrap());
     {
         let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
-        assert!(engine.column_candidate);
         let mut session = engine.session();
         let create = "CREATE SNAPSHOT saved FOR DATABASE default";
         session.execute("BEGIN", &[], false).unwrap();
@@ -624,7 +594,6 @@ fn empty_column_candidate_preserves_service_layout_after_snapshot_upgrade() {
         {
             let tx = engine.db.begin_read().unwrap();
             let format = tx.open_table(FORMAT).unwrap();
-            assert_eq!(format.get("column_service").unwrap().unwrap().value(), 1);
             assert_eq!(
                 format.get("version").unwrap().unwrap().value(),
                 crate::storage::STORAGE_FORMAT_VERSION
@@ -633,7 +602,6 @@ fn empty_column_candidate_preserves_service_layout_after_snapshot_upgrade() {
         session.execute(create, &[], false).unwrap();
     }
     let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
-    assert!(engine.column_candidate);
     let mut session = engine.session();
     assert_eq!(
         session
@@ -658,46 +626,22 @@ fn empty_column_candidate_preserves_service_layout_after_snapshot_upgrade() {
 }
 
 #[test]
-fn service_marker_routes_and_rejects_invalid_markers() {
+fn service_routes_keep_isolation() {
     let path = std::env::temp_dir().join(format!("mors-service-marker-{}", std::process::id()));
     let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
     drop(engine);
     let plain = Engine::open(&path).unwrap();
-    assert!(plain.column_candidate);
     assert!(!plain.service);
     assert_eq!(plain.default_isolation, TransactionIsolation::Snapshot);
     drop(plain);
     let displayed =
         Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
-    assert!(displayed.column_candidate);
     assert!(!displayed.service);
     assert_eq!(
         displayed.default_isolation,
         TransactionIsolation::ReadCommitted
     );
     drop(displayed);
-    drop(Engine::open_column_candidate(&path).unwrap());
-    drop(Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap());
-    let db = Database::builder()
-        .create(path.join(crate::storage::DATABASE_FILE))
-        .unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(FORMAT)
-        .unwrap()
-        .insert("column_service", 2)
-        .unwrap();
-    tx.commit().unwrap();
-    drop(db);
-    for error in [
-        Engine::open(&path).err().unwrap(),
-        Engine::open_column_candidate(&path).err().unwrap(),
-        Engine::open_service(&path, TransactionIsolation::Snapshot, false)
-            .err()
-            .unwrap(),
-    ] {
-        assert_eq!(error.code, 1105);
-        assert!(error.message.contains("invalid column service marker"));
-    }
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -705,13 +649,10 @@ fn service_marker_routes_and_rejects_invalid_markers() {
 fn column_entries_share_version_and_keep_service_isolation() {
     let path = std::env::temp_dir().join(format!("mors-column-format-{}", std::process::id()));
     let opened = Engine::open(&path).unwrap();
-    assert!(opened.column_candidate);
     assert!(!opened.service);
     assert_eq!(opened.default_isolation, TransactionIsolation::Snapshot);
     drop(opened);
-    drop(Engine::open_column_candidate(&path).unwrap());
     let service = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
-    assert!(service.column_candidate);
     assert!(service.service);
     assert_eq!(
         service.default_isolation,
@@ -761,12 +702,6 @@ fn service_rejects_unformatted_existing_data_without_writing_marker() {
                     .insert("default.t", b"fixture".as_slice())
                     .unwrap();
             }
-            "rows" => {
-                tx.open_table(ROWS)
-                    .unwrap()
-                    .insert("default.t/1", b"fixture".as_slice())
-                    .unwrap();
-            }
             "databases" => {
                 tx.open_table(DATABASES)
                     .unwrap()
@@ -788,13 +723,6 @@ fn service_rejects_unformatted_existing_data_without_writing_marker() {
         );
         let db = Database::builder().create(&store).unwrap();
         let tx = db.begin_write().unwrap();
-        assert!(
-            tx.open_table(FORMAT)
-                .unwrap()
-                .get("column_service")
-                .unwrap()
-                .is_none()
-        );
         assert!(
             tx.open_table(FORMAT)
                 .unwrap()
@@ -877,13 +805,19 @@ fn service_checks_sealed_objects_and_layout_on_restart() {
     );
     assert!(!orphan.exists());
     drop(engine);
-    for candidate in [false, true] {
-        let engine = if candidate {
-            Engine::open_column_candidate(&path)
-        } else {
-            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
-        }
-        .unwrap();
+    {
+        let engine = Engine::open(&path).unwrap();
+        assert_eq!(
+            engine
+                .session()
+                .execute("SELECT v FROM t", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(10)]]
+        );
+    }
+    {
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
         assert_eq!(
             engine
                 .session()
@@ -912,7 +846,7 @@ fn service_checks_sealed_objects_and_layout_on_restart() {
             Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err(),
             "{damage}"
         );
-        assert!(Engine::open_column_candidate(&path).is_err(), "{damage}");
+        assert!(Engine::open(&path).is_err(), "{damage}");
         std::fs::write(&object, &bytes).unwrap();
     }
     let db = Database::builder()
@@ -924,7 +858,7 @@ fn service_checks_sealed_objects_and_layout_on_restart() {
     tx.commit().unwrap();
     drop(db);
     assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
-    assert!(Engine::open_column_candidate(&path).is_err());
+    assert!(Engine::open(&path).is_err());
     let db = Database::builder()
         .create(path.join(crate::storage::DATABASE_FILE))
         .unwrap();
@@ -938,7 +872,7 @@ fn service_checks_sealed_objects_and_layout_on_restart() {
     tx.commit().unwrap();
     drop(db);
     assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
-    assert!(Engine::open_column_candidate(&path).is_err());
+    assert!(Engine::open(&path).is_err());
     let db = Database::builder()
         .create(path.join(crate::storage::DATABASE_FILE))
         .unwrap();
@@ -953,7 +887,7 @@ fn service_checks_sealed_objects_and_layout_on_restart() {
     tx.commit().unwrap();
     drop(db);
     assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
-    assert!(Engine::open_column_candidate(&path).is_err());
+    assert!(Engine::open(&path).is_err());
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -982,7 +916,7 @@ fn format_u64(path: &std::path::Path, key: &str) -> Option<u64> {
 
 #[test]
 fn foreign_format_versions_are_rejected_without_rewriting_payload() {
-    for version in [1_u64, 83, 89, 91] {
+    for version in [1_u64, 83, 89, 90, 92] {
         let path =
             std::env::temp_dir().join(format!("mors-format-gate-{version}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
@@ -1017,7 +951,7 @@ fn foreign_format_versions_are_rejected_without_rewriting_payload() {
 }
 
 #[test]
-fn new_database_stamps_version_90_across_restart_snapshot_restore_and_damage() {
+fn new_database_stamps_version_91_across_restart_snapshot_restore_and_damage() {
     let path = std::env::temp_dir().join(format!("mors-format-current-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     drop(Engine::open(&path).unwrap());
@@ -1025,13 +959,12 @@ fn new_database_stamps_version_90_across_restart_snapshot_restore_and_damage() {
         format_u64(&path, "version"),
         Some(crate::storage::STORAGE_FORMAT_VERSION)
     );
-    assert_eq!(format_u64(&path, "column_service"), Some(1));
+    assert_eq!(format_u64(&path, "column_service"), None);
     let report = Engine::verify_storage(&path).unwrap();
     assert_eq!(
         report.format_version,
         crate::storage::STORAGE_FORMAT_VERSION
     );
-    assert!(report.column_layout);
 
     let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();
@@ -1077,7 +1010,7 @@ fn new_database_stamps_version_90_across_restart_snapshot_restore_and_damage() {
         let tx = db.begin_write().unwrap();
         tx.open_table(FORMAT)
             .unwrap()
-            .insert("version", 91)
+            .insert("version", 90)
             .unwrap();
         tx.commit().unwrap();
     }
@@ -1091,7 +1024,7 @@ fn new_database_stamps_version_90_across_restart_snapshot_restore_and_damage() {
         assert_eq!(error.code, 1235, "{error:?}");
         assert_eq!(error.message, FOREIGN_FORMAT_MESSAGE);
     }
-    assert_eq!(format_u64(&path, "version"), Some(91));
+    assert_eq!(format_u64(&path, "version"), Some(90));
     {
         let db = Database::builder()
             .open(path.join(crate::storage::DATABASE_FILE))
@@ -1123,7 +1056,7 @@ fn new_database_stamps_version_90_across_restart_snapshot_restore_and_damage() {
         format_u64(&column, "version"),
         Some(crate::storage::STORAGE_FORMAT_VERSION)
     );
-    assert_eq!(format_u64(&column, "column_service"), Some(1));
+    assert_eq!(format_u64(&column, "column_service"), None);
     let engine = Engine::open_service(&column, TransactionIsolation::Snapshot, false).unwrap();
     engine
         .session()
@@ -1149,7 +1082,6 @@ fn new_database_stamps_version_90_across_restart_snapshot_restore_and_damage() {
         report.format_version,
         crate::storage::STORAGE_FORMAT_VERSION
     );
-    assert!(report.column_layout);
     {
         let db = Database::builder()
             .open(column.join(crate::storage::DATABASE_FILE))
@@ -1170,7 +1102,7 @@ fn new_database_stamps_version_90_across_restart_snapshot_restore_and_damage() {
         FOREIGN_FORMAT_MESSAGE
     );
     assert_eq!(format_u64(&column, "version"), None);
-    assert_eq!(format_u64(&column, "column_service"), Some(1));
+    assert_eq!(format_u64(&column, "column_service"), None);
     {
         let db = Database::builder()
             .open(column.join(crate::storage::DATABASE_FILE))

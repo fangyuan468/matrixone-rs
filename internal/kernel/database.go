@@ -116,7 +116,6 @@ func OpenWithTransactionIsolation(path string, isolation string) (*Engine, error
 
 type VerifyReport struct {
 	FormatVersion         uint64 `json:"format_version"`
-	ColumnLayout          bool   `json:"column_layout"`
 	TablesChecked         uint64 `json:"tables_checked"`
 	BlocksChecked         uint64 `json:"blocks_checked"`
 	ColumnsChecked        uint64 `json:"columns_checked"`

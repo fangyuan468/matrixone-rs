@@ -203,7 +203,7 @@ fn fixed_float_metadata_assignment_views_and_format_gate() {
 
     fixture.engine.take();
     {
-        assert_eq!(crate::common::physical::format_version(&fixture.path), 90);
+        assert_eq!(crate::common::physical::format_version(&fixture.path), 91);
         crate::common::physical::downgrade_v67_metadata(&fixture.path, 63);
     }
     assert!(Engine::open(&fixture.path).is_err());
@@ -217,7 +217,7 @@ fn fixed_float_metadata_assignment_views_and_format_gate() {
     crate::common::physical::open(&fixture.path)
         .put(
             crate::common::physical::key("format", b"version"),
-            90u64.to_le_bytes(),
+            91u64.to_le_bytes(),
         )
         .unwrap();
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
