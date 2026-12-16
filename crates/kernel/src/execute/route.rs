@@ -466,7 +466,8 @@ impl Route {
         prepare: bool,
     ) -> Result<Option<Reply>> {
         check_cancel(cancel)?;
-        let (plan, _, _) = match super::compile::compile_select(query, view, context, cancel) {
+        let (plan, _, _) = match super::compile::compile_select(query, view, context, cancel, true)
+        {
             Ok(Some(compiled)) => compiled,
             Ok(None) => return Ok(None),
             Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
@@ -499,7 +500,13 @@ impl Route {
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<Option<Reply>> {
-        self.select_general_inner(query, view, Some(sequences), context, cancel, false)
+        let mode = self.mode;
+        #[cfg(test)]
+        let mode = TEST_MODE.get().unwrap_or(mode);
+        if mode == Mode::Legacy && !is_core_select(query, view, context) {
+            return Ok(None);
+        }
+        self.select_general_inner(query, view, Some(sequences), context, cancel, None)
     }
 
     #[inline(never)]
@@ -510,20 +517,9 @@ impl Route {
         sequences: Option<&crate::sequences::Sequences>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
-        force_vector: bool,
+        sink: Option<&mut crate::types::RowSink<'_>>,
     ) -> Result<Option<Reply>> {
-        let Self { mode, cpu } = *self;
-        #[cfg(test)]
-        let mode = if force_vector {
-            mode
-        } else {
-            TEST_MODE.get().unwrap_or(mode)
-        };
-        #[cfg(not(test))]
-        let _ = force_vector;
-        if mode == Mode::Legacy && !is_core_select(query, view, context) {
-            return Ok(None);
-        }
+        let cpu = self.cpu;
         check_cancel(cancel)?;
         let lock_root = context.lock_trace.filter(|_| !query.locks.is_empty());
         let (unbounded, lock_slice) = if lock_root.is_some() {
@@ -555,6 +551,7 @@ impl Route {
             view,
             context,
             cancel,
+            false,
         ) {
             Ok(Some(compiled)) => compiled,
             Ok(None) => return Ok(None),
@@ -594,6 +591,7 @@ impl Route {
                     cancel,
                     coordinator,
                     &stats,
+                    sink,
                 )
             },
         );
@@ -658,14 +656,13 @@ impl Route {
     ) -> Result<Option<(Reply, Schema)>> {
         check_cancel(cancel)?;
         if prepare {
-            let (plan, schema, columns) =
-                match super::compile::compile_select(query, view, context, cancel) {
+            let (_, schema, columns) =
+                match super::compile::compile_select(query, view, context, cancel, true) {
                     Ok(Some(compiled)) => compiled,
                     Ok(None) => return Ok(None),
                     Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
                     Err(error) => return Err(error),
                 };
-            let _ = plan;
             return Ok(Some((
                 Reply {
                     columns,
@@ -679,8 +676,14 @@ impl Route {
             mode: Mode::Vector,
             cpu: CpuPool::shared(),
         };
+        // Locking reads must reconstruct identities and apply the final slice first.
+        let (stream, deferred) = if context.lock_trace.is_some() {
+            (None, sink)
+        } else {
+            (sink, None)
+        };
         let Some(mut reply) =
-            route.select_general_inner(query, view, sequences, context, cancel, true)?
+            route.select_general_inner(query, view, sequences, context, cancel, stream)?
         else {
             return Ok(None);
         };
@@ -688,7 +691,7 @@ impl Route {
             .result_schema
             .clone()
             .ok_or_else(|| Error::unsupported("query result schema missing"))?;
-        if let Some(sink) = sink {
+        if let Some(sink) = deferred {
             for row in std::mem::take(&mut reply.rows) {
                 if !sink(row)? {
                     break;

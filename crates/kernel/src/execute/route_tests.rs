@@ -165,6 +165,38 @@ fn w4_p1d2_real_sql_shared_spool() {
         assert_eq!(parent.used(), 0);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
     }
+    sql(
+        &mut session,
+        "CREATE VIEW source_view AS SELECT k,p,d,dt FROM source_rows",
+    );
+    let through_view = statement.replace("FROM source_rows WHERE", "FROM source_view WHERE");
+    for mode in [Mode::Legacy, Mode::Vector] {
+        TEST_MODE.set(Some(mode));
+        let parent = Budget::new(128 * 1024 * 1024);
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+        TEST_SPOOL_MATERIALIZATIONS.set(0);
+        crate::engine::DERIVED_EXECUTIONS.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+        let actual = sql(&mut session, &through_view);
+        let executions =
+            crate::engine::DERIVED_EXECUTIONS.with(|trace| trace.borrow_mut().take().unwrap());
+        // The scalar consumer requires preserved order and cannot reuse
+        // the join input that allowed reordering. Views are not spoolable.
+        let orders: Vec<_> = executions
+            .iter()
+            .filter(|(query, _)| query.contains("FROM source_view"))
+            .map(|(_, preserve_order)| *preserve_order)
+            .collect();
+        assert_eq!(orders, [false, true], "{executions:?}");
+        route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(actual.rows, legacy.rows);
+        assert_eq!(
+            serde_json::to_value(actual.columns).unwrap(),
+            serde_json::to_value(&legacy.columns).unwrap()
+        );
+        assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
+        assert!(parent.peak() > 0);
+        assert_eq!(parent.used(), 0);
+    }
     let unqualified = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT k, name, address, phone, total_revenue FROM sellers, revenue WHERE k = supplier_no AND total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY k";
     TEST_MODE.set(Some(Mode::Legacy));
     let expected = sql(&mut session, unqualified);
@@ -314,7 +346,6 @@ fn w4_p1d2_real_sql_shared_spool() {
     TEST_MODE.set(Some(Mode::Vector));
     sql(&mut private_session, "ROLLBACK");
 
-    // TODO(cut-3b): restore CTE-over-view spool test once views unify into execute/.
     sql(
         &mut session,
         "INSERT INTO source_rows VALUES (NULL, 200.00, 0.00, '1996-01-01')",
@@ -1447,4 +1478,35 @@ fn p3a_all_join_variants_route_to_vector_even_in_legacy_mode() {
         assert!(!reply.rows.is_empty(), "{stmt}");
     }
     TEST_MODE.set(None);
+}
+
+#[test]
+fn derived_join_sink_stops_before_later_projection_error() {
+    let _legacy = route::with_legacy_mode();
+    let path = test_path("join-sink-stop");
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE vals(k INT)");
+    sql(
+        &mut session,
+        "INSERT INTO vals SELECT result FROM generate_series(1,10000) g",
+    );
+    sql(&mut session, "CREATE TABLE one_row(k INT)");
+    sql(&mut session, "INSERT INTO one_row VALUES(1)");
+    let query =
+        "SELECT x FROM (SELECT a.k+9223372036854770807 AS x FROM vals a CROSS JOIN one_row b) d";
+    let parent = Budget::new(128 * 1024 * 1024);
+    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1264);
+    assert_eq!(parent.used(), 0);
+    assert_eq!(
+        sql(&mut session, &format!("{query} LIMIT 1")).rows,
+        [[Cell::Int(9223372036854770808)]]
+    );
+    assert!(parent.peak() > 0);
+    assert_eq!(parent.used(), 0);
+    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
 }

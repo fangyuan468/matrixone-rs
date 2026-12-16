@@ -297,6 +297,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         &self,
         query: &Query,
         context: EvalContext<'_>,
+        prepare: bool,
     ) -> Result<(crate::types::Reply, Schema)>;
     fn select_view_leaf(
         &self,

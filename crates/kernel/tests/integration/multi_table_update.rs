@@ -677,3 +677,67 @@ fn with_update_binds_nonrecursive_ctes_as_read_only_sources() {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
 }
+
+pub(super) fn view_write_case(temporary: bool, delete: bool) {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for statement in [
+        "CREATE DATABASE origin_db",
+        "CREATE TABLE origin_db.src(id INT PRIMARY KEY,v INT)",
+        "INSERT INTO origin_db.src VALUES(1,10)",
+        "USE origin_db",
+        "CREATE VIEW vsrc AS SELECT id,v FROM src",
+        "CREATE DATABASE caller_db",
+        "USE caller_db",
+        "CREATE TABLE src(id INT PRIMARY KEY,v INT)",
+        "INSERT INTO src VALUES(1,99)",
+        "CREATE TABLE dst(id INT PRIMARY KEY,v INT)",
+        "INSERT INTO dst VALUES(1,0)",
+    ] {
+        sql(&mut s, statement);
+    }
+    let (source, expected, shadow) = if temporary {
+        sql(&mut s, "CREATE VIEW local_v AS SELECT id,v FROM src");
+        sql(
+            &mut s,
+            "CREATE TEMPORARY TABLE src(id INT PRIMARY KEY,v INT)",
+        );
+        sql(&mut s, "INSERT INTO src VALUES(1,777)");
+        ("local_v", 99, 777)
+    } else {
+        ("origin_db.vsrc", 10, 99)
+    };
+    let row = |v| [[Cell::Int(1), Cell::Int(v)]];
+    assert_eq!(
+        sql(&mut s, &format!("SELECT * FROM {source}")).rows,
+        row(expected)
+    );
+    let join = format!("dst JOIN {source} s ON dst.id=s.id");
+    sql(&mut s, "BEGIN");
+    if delete {
+        for (v, count) in [(shadow, 0), (expected, 1)] {
+            assert_eq!(
+                sql(&mut s, &format!("DELETE dst FROM {join} WHERE s.v={v}")).affected,
+                count
+            );
+            assert_eq!(sql(&mut s, "SELECT * FROM dst").rows.is_empty(), count == 1);
+        }
+    } else {
+        assert_eq!(
+            sql(&mut s, &format!("UPDATE {join} SET dst.v=s.v")).affected,
+            1
+        );
+        assert_eq!(sql(&mut s, "SELECT * FROM dst").rows, row(expected));
+    }
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, "SELECT * FROM dst").rows, row(0));
+}
+
+#[test]
+fn joined_view_update_definition_database() {
+    view_write_case(false, false);
+}
+#[test]
+fn joined_view_update_durable_source() {
+    view_write_case(true, false);
+}

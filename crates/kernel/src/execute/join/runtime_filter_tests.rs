@@ -1027,7 +1027,7 @@ fn derived_group_consumes_join_chain_batches() {
     assert_eq!(run(&mut session, unsupported).rows.len(), 2);
     let overflow = "SELECT q.label,SUM(q.v) FROM (SELECT b.label,p.k+9223372036854775807 AS v FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label";
     let actual_error = session.execute(overflow, &[], false).unwrap_err();
-    assert!(matches!(actual_error.code, 1264 | 1690), "{actual_error:?}");
+    assert_eq!((actual_error.code, actual_error.state), (1264, "22003"));
     run(&mut session, "CREATE TABLE dj_budget(k INT,v INT)");
     run(
         &mut session,
@@ -1324,17 +1324,34 @@ fn external_join_feeds_bounded_mark_group_batches() {
         run(&mut session, sql);
     }
     let sql = "SELECT l.k,COUNT(*) FROM sb_left l JOIN sb_right r ON l.k=r.k WHERE NOT EXISTS (SELECT 1 FROM sb_mark m WHERE m.grp=r.k AND (m.k=l.k OR m.k IS NULL)) GROUP BY l.k";
-    let expected = run(&mut session, sql).rows;
-    assert_eq!(expected.len(), 97);
-    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(1));
-    crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
-    let rows = run(&mut session, sql).rows;
-    crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
-    assert_eq!(rows.len(), expected.len());
-    for row in &expected {
-        assert!(rows.contains(row), "missing {row:?}");
+    let metadata = session.execute(sql, &[], true).unwrap().columns;
+    let expected: Vec<_> = (4..=100)
+        .map(|k| vec![Cell::Int(k), Cell::Int(1)])
+        .collect();
+    for statement in [
+        sql,
+        "SELECT l.k,COUNT(*) FROM sb_left l JOIN sb_right r ON l.k=r.k WHERE l.k NOT IN (SELECT m.k FROM sb_mark m WHERE m.grp=r.k) GROUP BY l.k",
+    ] {
+        for limit in [None, Some(1)] {
+            crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(limit);
+            crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
+            let mut actual = run(&mut session, statement);
+            crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+            actual.rows.sort_by_key(|row| match row[0] {
+                Cell::Int(k) => k,
+                _ => panic!("{row:?}"),
+            });
+            assert_eq!(actual.rows, expected);
+            assert_eq!(
+                serde_json::to_value(actual.columns).unwrap(),
+                serde_json::to_value(&metadata).unwrap()
+            );
+            assert_eq!(
+                crate::execute::route::LAST_STATS.get().0 > 0,
+                limit.is_some()
+            );
+        }
     }
-    assert!(crate::execute::route::LAST_STATS.get().0 > 0);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

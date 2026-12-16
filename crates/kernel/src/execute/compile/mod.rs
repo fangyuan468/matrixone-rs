@@ -84,6 +84,7 @@ impl TableMask {
 }
 
 pub(super) struct SharedCompile {
+    bind_only: bool,
     pub(super) derived_counts: Vec<(Query, usize)>,
     pub(super) spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,
     pub(super) next_scan_id: usize,

@@ -524,12 +524,7 @@ pub(super) fn materialize(
     })
 }
 
-fn expand_views_in_query(
-    session: &Session,
-    query: &Query,
-    view: &View<'_>,
-    context: EvalContext<'_>,
-) -> Result<Query> {
+fn wrap_view_sources(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> Result<Query> {
     let mut expanded = query.clone();
     let SetExpr::Select(select) = expanded.body.as_mut() else {
         return Ok(expanded);
@@ -539,25 +534,28 @@ fn expand_views_in_query(
             return Ok(());
         };
         let full = crate::schema::table_name(name, context.database)?;
-        let Some(def) = crate::views::definition(view, &full)? else {
+        if crate::views::definition(view, &full)?.is_none() {
             return Ok(());
-        };
-        let Statement::Query(view_query) = crate::sql::parse(&def.sql)? else {
-            return Err(Error::unsupported("view definition is not a query"));
-        };
-        let alias_ident = alias
-            .as_ref()
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| name.0.last().unwrap().clone());
+        }
+        // Keep the named view as a leaf. Its ordinary SELECT path owns
+        // definition scope, durable lookup and security transitions.
+        let outer_alias = alias.take().unwrap_or_else(|| TableAlias {
+            name: name.0.last().expect("validated view name").clone(),
+            columns: Vec::new(),
+        });
+        let view_query = crate::sql::bare_query(SetExpr::Select(Box::new(Select {
+            from: vec![TableWithJoins {
+                relation: factor.clone(),
+                joins: Vec::new(),
+            }],
+            projection: vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())],
+            ..empty_select()
+        })));
         *factor = TableFactor::Derived {
             lateral: false,
-            subquery: view_query,
-            alias: Some(sqlparser::ast::TableAlias {
-                name: alias_ident,
-                columns: Vec::new(),
-            }),
+            subquery: Box::new(view_query),
+            alias: Some(outer_alias),
         };
-        let _ = session;
         Ok(())
     };
     for twj in &mut select.from {
@@ -576,7 +574,7 @@ fn project(
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<(Reply, Schema)> {
-    let expanded = expand_views_in_query(session, query, view, context)?;
+    let expanded = wrap_view_sources(query, view, context)?;
     if let SetExpr::Select(select) = query.body.as_ref() {
         let check_derived = |factor: &TableFactor| -> Result<()> {
             if let TableFactor::Derived { subquery, .. } = factor {

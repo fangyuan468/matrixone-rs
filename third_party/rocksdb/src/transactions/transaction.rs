@@ -18,7 +18,8 @@ use std::{marker::PhantomData, ptr};
 use crate::{
     db::{convert_values, DBAccess},
     ffi, AsColumnFamilyRef, DBIteratorWithThreadMode, DBPinnableSlice, DBRawIteratorWithThreadMode,
-    Direction, Error, IteratorMode, ReadOptions, SnapshotWithThreadMode, WriteBatchWithTransaction,
+    Direction, Error, IteratorMode, ReadOptions, SnapshotWithThreadMode, ThreadMode, TransactionDB,
+    WriteBatchWithTransaction,
 };
 use libc::{c_char, c_void, size_t};
 
@@ -77,7 +78,7 @@ impl<DB> DBAccess for Transaction<'_, DB> {
         &self,
         key: K,
         readopts: &ReadOptions,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         self.get_pinned_opt(key, readopts)
     }
 
@@ -86,7 +87,7 @@ impl<DB> DBAccess for Transaction<'_, DB> {
         cf: &impl AsColumnFamilyRef,
         key: K,
         readopts: &ReadOptions,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         self.get_pinned_cf_opt(cf, key, readopts)
     }
 
@@ -192,7 +193,7 @@ impl<DB> Transaction<'_, DB> {
     /// Otherwise, returns a snapshot with `nullptr` inside which doesn't affect read operations.
     ///
     /// [`TransactionOptions`]: crate::TransactionOptions
-    pub fn snapshot(&self) -> SnapshotWithThreadMode<'_, Self> {
+    pub fn snapshot(&self) -> SnapshotWithThreadMode<Self> {
         SnapshotWithThreadMode::new(self)
     }
 
@@ -250,7 +251,7 @@ impl<DB> Transaction<'_, DB> {
         self.get_opt(key, &ReadOptions::default())
     }
 
-    pub fn get_pinned<K: AsRef<[u8]>>(&self, key: K) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    pub fn get_pinned<K: AsRef<[u8]>>(&self, key: K) -> Result<Option<DBPinnableSlice>, Error> {
         self.get_pinned_opt(key, &ReadOptions::default())
     }
 
@@ -271,7 +272,7 @@ impl<DB> Transaction<'_, DB> {
         &self,
         cf: &impl AsColumnFamilyRef,
         key: K,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         self.get_pinned_cf_opt(cf, key, &ReadOptions::default())
     }
 
@@ -295,7 +296,7 @@ impl<DB> Transaction<'_, DB> {
         &self,
         key: K,
         exclusive: bool,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         self.get_pinned_for_update_opt(key, exclusive, &ReadOptions::default())
     }
 
@@ -321,7 +322,7 @@ impl<DB> Transaction<'_, DB> {
         cf: &impl AsColumnFamilyRef,
         key: K,
         exclusive: bool,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         self.get_pinned_for_update_cf_opt(cf, key, exclusive, &ReadOptions::default())
     }
 
@@ -343,7 +344,7 @@ impl<DB> Transaction<'_, DB> {
         &self,
         key: K,
         readopts: &ReadOptions,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         let key = key.as_ref();
         unsafe {
             let val = ffi_try!(ffi::rocksdb_transaction_get_pinned(
@@ -382,7 +383,7 @@ impl<DB> Transaction<'_, DB> {
         cf: &impl AsColumnFamilyRef,
         key: K,
         readopts: &ReadOptions,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         let key = key.as_ref();
         unsafe {
             let val = ffi_try!(ffi::rocksdb_transaction_get_pinned_cf(
@@ -423,7 +424,7 @@ impl<DB> Transaction<'_, DB> {
         key: K,
         exclusive: bool,
         opts: &ReadOptions,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         let key = key.as_ref();
         unsafe {
             let val = ffi_try!(ffi::rocksdb_transaction_get_pinned_for_update(
@@ -486,7 +487,7 @@ impl<DB> Transaction<'_, DB> {
         key: K,
         exclusive: bool,
         opts: &ReadOptions,
-    ) -> Result<Option<DBPinnableSlice<'_>>, Error> {
+    ) -> Result<Option<DBPinnableSlice>, Error> {
         let key = key.as_ref();
         unsafe {
             let val = ffi_try!(ffi::rocksdb_transaction_get_pinned_for_update_cf(

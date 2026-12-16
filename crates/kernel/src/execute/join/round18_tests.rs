@@ -310,6 +310,31 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
         .unwrap();
     assert!(physical < other, "{physical} >= {other}");
     assert_eq!(snapshot_stats().columns_read, 0);
+    // EXPLAIN lists the probe child first and the build child second.
+    for (left, right) in [
+        ("r18_cold", "r18_many_probe"),
+        ("r18_many_probe", "r18_cold"),
+    ] {
+        let plan = run(
+            &mut session,
+            &format!("EXPLAIN SELECT COUNT(*) FROM {left} p JOIN {right} q ON p.k=q.k"),
+        );
+        let scans: Vec<_> = plan
+            .rows
+            .iter()
+            .filter_map(|row| match &row[0] {
+                Cell::Text(t) if t.contains("ColumnScan(") => Some(t.trim()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            scans,
+            [
+                "ColumnScan(default.r18_many_probe)",
+                "ColumnScan(default.r18_cold)"
+            ]
+        );
+    }
     crate::execute::route::LAST_ROUTE.set(None);
     assert_eq!(
         run(
@@ -349,4 +374,64 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn batch_direct_integer_admission_and_row_charge() {
+    use super::{CompactHashTable, KeyLayout};
+    use crate::batch::SlotId;
+    use crate::batch::lease::Budget;
+    use crate::execute::chunk;
+    let budget = Budget::new(1 << 20);
+    let cancel = AtomicBool::new(false);
+    for (build, probe) in [(0, 1), (1, 0)] {
+        let layout =
+            KeyLayout::bind(&[(SlotId(build), Kind::Int32, SlotId(probe), Kind::Int)]).unwrap();
+        assert!(layout.is_int_part(0));
+        let payload = [SlotId(2)];
+        for value in [
+            Cell::Null,
+            Cell::Text(String::new()),
+            Cell::Text("payload".repeat(1024)),
+        ] {
+            let input = chunk(
+                &[
+                    vec![Cell::Int(-5), Cell::Int(7), value],
+                    vec![Cell::Null, Cell::Null, Cell::Null],
+                ],
+                vec![Kind::Int32, Kind::Int32, Kind::Text],
+                &budget,
+            );
+            let baseline = budget.used();
+            let mut table =
+                CompactHashTable::new(&layout, &payload, &budget, ahash::RandomState::new())
+                    .unwrap();
+            table.build(&input, &cancel).unwrap();
+            table.finish().unwrap();
+            assert_eq!(table.rows(), 1);
+            assert_eq!(budget.used() - baseline, table.allocated_bytes());
+            let keys = chunk(
+                &[
+                    vec![Cell::Int(7), Cell::Int(-5)],
+                    vec![Cell::Null, Cell::Null],
+                ],
+                vec![Kind::Int, Kind::Int],
+                &budget,
+            );
+            assert!(
+                table
+                    .contains_probe_row(&keys, 0, &mut Vec::new(), &cancel)
+                    .unwrap()
+            );
+            assert!(
+                !table
+                    .contains_probe_row(&keys, 1, &mut Vec::new(), &cancel)
+                    .unwrap()
+            );
+            drop(keys);
+            drop(table);
+            assert_eq!(budget.used(), baseline);
+        }
+        assert_eq!(budget.used(), 0);
+    }
 }

@@ -524,7 +524,23 @@ fn independent_in_subtree_build_after_leaf_overflow_and_spill() {
     let grouped_rows = session.execute(grouped, &[], false).unwrap().rows;
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     assert_eq!(grouped_rows, grouped_expected);
-    // TODO(cut-3c): restore correlated IN with GROUP BY + HAVING once 3c unifies subqueries.
+    let correlated = "SELECT a.k,b.v,c.v FROM p1_a a JOIN p1_b b ON a.k=b.k JOIN p1_c c ON a.k=c.k WHERE a.k IN (SELECT f.k FROM p1_filter f WHERE f.k=a.k GROUP BY f.k HAVING SUM(f.v)>2) ORDER BY a.k,b.v,c.v";
+    let metadata = session.execute(sql, &[], true).unwrap().columns;
+    for limit in [None, Some(1)] {
+        crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(limit);
+        crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
+        let actual = session.execute(correlated, &[], false).unwrap();
+        crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
+        assert_eq!(actual.rows, expected);
+        assert_eq!(
+            serde_json::to_value(actual.columns).unwrap(),
+            serde_json::to_value(&metadata).unwrap()
+        );
+        assert_eq!(
+            crate::execute::route::LAST_STATS.get().0 > 0,
+            limit.is_some()
+        );
+    }
     {
         let sql = "SELECT a.k,b.v,c.v FROM p1_a a JOIN p1_b b ON a.k=b.k JOIN p1_c c ON a.k=c.k WHERE a.k IN (SELECT k FROM p1_filter) ORDER BY a.k,b.v,c.v";
         let expected = session.execute(sql, &[], false).unwrap().rows;

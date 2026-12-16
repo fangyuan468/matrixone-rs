@@ -303,7 +303,8 @@ pub(super) fn compile_source_factor(
                 let subq = context
                     .subqueries
                     .ok_or_else(crate::row_identity::unsupported)?;
-                let (reply, mut schema) = subq.select_derived(subquery, context)?;
+                let (reply, mut schema) =
+                    subq.select_derived(subquery, context, shared.bind_only)?;
                 schema.fields.push(row_key_field());
                 let est = (reply.rows.len() as u64).max(1);
                 (
@@ -316,7 +317,8 @@ pub(super) fn compile_source_factor(
                     .subqueries
                     .filter(|s| !s.is_view_definition() && shared.is_shared_derived(subquery))
             {
-                let (reply, sub_schema) = subq.select_derived(subquery, context)?;
+                let (reply, sub_schema) =
+                    subq.select_derived(subquery, context, shared.bind_only)?;
                 let est = (reply.rows.len() as u64).max(1);
                 (
                     PhysicalOp::InlineRows(Box::new((sub_schema.clone(), reply.rows))),
@@ -352,7 +354,8 @@ pub(super) fn compile_source_factor(
                     } else if need_rows_hint
                         && let Some(subq) = context.subqueries.filter(|s| !s.is_view_definition())
                     {
-                        let (reply, sub_schema) = subq.select_derived(subquery, context)?;
+                        let (reply, sub_schema) =
+                            subq.select_derived(subquery, context, shared.bind_only)?;
                         let est = (reply.rows.len() as u64).max(1);
                         (
                             PhysicalOp::InlineRows(Box::new((sub_schema.clone(), reply.rows))),
@@ -385,7 +388,8 @@ pub(super) fn compile_source_factor(
                 } else if need_rows_hint
                     && let Some(subq) = context.subqueries.filter(|s| !s.is_view_definition())
                 {
-                    let (reply, sub_schema) = subq.select_derived(subquery, context)?;
+                    let (reply, sub_schema) =
+                        subq.select_derived(subquery, context, shared.bind_only)?;
                     let est = (reply.rows.len() as u64).max(1);
                     (
                         PhysicalOp::InlineRows(Box::new((sub_schema.clone(), reply.rows))),
@@ -444,11 +448,12 @@ pub(super) fn compile_source_factor(
             let Some(series_src) = crate::series::source(&twj)? else {
                 return Ok(None);
             };
-            let (Some(plan), schema) = series_src.plan(context, false)? else {
-                return Ok(None);
+            let (plan, schema) = series_src.plan(context, shared.bind_only)?;
+            let rows: Vec<_> = match plan {
+                Some(plan) => plan.rows(cancel)?.into_iter().map(|(_, row)| row).collect(),
+                None if shared.bind_only => Vec::new(),
+                None => return Ok(None),
             };
-            let rows: Vec<crate::types::Row> =
-                plan.rows(cancel)?.into_iter().map(|(_, row)| row).collect();
             let est_rows = (rows.len() as u64).max(1);
             let alias_name = series_src.alias.to_string();
             if used_aliases
@@ -2786,8 +2791,10 @@ pub(in crate::execute) fn compile_select(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
+    bind_only: bool,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     let mut shared = SharedCompile {
+        bind_only,
         derived_counts: Vec::new(),
         spools: Vec::new(),
         next_scan_id: 0,

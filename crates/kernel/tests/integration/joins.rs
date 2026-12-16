@@ -1465,3 +1465,64 @@ fn joined_date_comparison_after_skipped_stored_columns() {
     }
     assert_eq!(sql(&mut session, "SELECT f.k FROM projection_fact f,projection_gate g WHERE f.s=g.id AND f.receipt_date>f.commit_date").rows, vec![vec![Cell::Int(1)]]);
 }
+
+fn prepare_join(source: &str, key: &str, expected: Option<(u16, &str)>) {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t(k INT)");
+    sql(&mut s, "INSERT INTO t VALUES(1),(2)");
+    sql(&mut s, "CREATE VIEW vt AS SELECT k FROM t");
+    let q = format!("SELECT t.k FROM t JOIN {source} b ON b.{key}=t.k");
+    let explain = s.execute(&format!("EXPLAIN {q}"), &[], false);
+    if source.starts_with("generate_series") {
+        let plan = explain.unwrap();
+        assert_eq!(plan.columns[0].name, "TP QUERY PLAN");
+        assert!(
+            plan.rows
+                .iter()
+                .any(|row| matches!(&row[0],Cell::Text(t) if t.contains("InlineRows(rows=0)")))
+        );
+    } else {
+        // EXPLAIN has no derived fallback executor.
+        let e = explain.unwrap_err();
+        assert_eq!((e.code, e.state), (1235, "0A000"));
+    }
+    let prepared = s.execute(&q, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    assert_eq!(
+        serde_json::to_value(&prepared.columns).unwrap(),
+        serde_json::to_value(sql(&mut s, "SELECT t.k FROM t").columns).unwrap()
+    );
+    assert_eq!(prepared.parameters, 0);
+    let result = s.execute(&q, &[], false);
+    if let Some(error) = expected {
+        let e = result.unwrap_err();
+        assert_eq!((e.code, e.state), error);
+    } else {
+        assert_eq!(result.unwrap().rows, [[Cell::Int(1)], [Cell::Int(2)]]);
+    }
+}
+#[test]
+fn prepare_join_union() {
+    prepare_join(
+        "(SELECT k+9223372036854775807 AS x FROM t UNION ALL SELECT k FROM t)",
+        "x",
+        Some((1264, "22003")),
+    );
+}
+#[test]
+fn prepare_join_view() {
+    prepare_join(
+        "(SELECT k+9223372036854775807 AS x FROM vt)",
+        "x",
+        Some((1264, "22003")),
+    );
+}
+#[test]
+fn prepare_join_zero_step() {
+    prepare_join("generate_series(1,2,0)", "result", Some((20101, "HY000")));
+}
+#[test]
+fn prepare_join_series() {
+    prepare_join("generate_series(1,2,1)", "result", None);
+}

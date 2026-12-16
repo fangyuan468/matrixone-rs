@@ -37,7 +37,7 @@ mod column_maintenance;
 mod column_txn_tests;
 mod derived_query;
 #[cfg(test)]
-pub(crate) use derived_query::DERIVED_LOOKUPS;
+pub(crate) use derived_query::{DERIVED_EXECUTIONS, DERIVED_LOOKUPS};
 mod insert_select;
 mod login_control;
 pub(crate) mod multi_update;

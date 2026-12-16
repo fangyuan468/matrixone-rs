@@ -498,6 +498,7 @@ impl PhysicalPlan {
         cancel: &AtomicBool,
         coordinator: &mut Coordinator<'_>,
         stats: &ExecutionStats,
+        mut sink: Option<&mut crate::types::RowSink<'_>>,
     ) -> Result<Reply> {
         let coordinator = RefCell::new(coordinator);
         let (scalar_values, in_sets) = self.eval_subqueries(
@@ -510,6 +511,7 @@ impl PhysicalPlan {
             stats,
         )?;
         let runtime_filters = RuntimeFilterTable::new();
+        let stop = AtomicBool::new(false);
         let exec = ExecContext {
             view,
             sequences,
@@ -525,9 +527,13 @@ impl PhysicalPlan {
                 context,
                 view: Some(view),
             },
-            limit_stop: None,
+            limit_stop: sink.as_ref().map(|_| &stop),
         };
+        let mut finished = false;
         self.root.execute(&exec, &mut |chunk| {
+            if finished {
+                return Ok(());
+            }
             let count = chunk.selected().len();
             let width = self.output_width.min(chunk.columns().len());
             for row in 0..count {
@@ -536,7 +542,15 @@ impl PhysicalPlan {
                 for col in 0..width {
                     out.push(chunk.value(SlotId(col as u16), row)?.into_cell());
                 }
-                reply.rows.push(out);
+                if let Some(consume) = &mut sink {
+                    if !consume(out)? {
+                        finished = true;
+                        stop.store(true, AtomicOrdering::Release);
+                        break;
+                    }
+                } else {
+                    reply.rows.push(out);
+                }
             }
             Ok(())
         })?;

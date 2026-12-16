@@ -4809,13 +4809,18 @@ impl Subqueries for Execution<'_, '_> {
         )
     }
 
-    fn select_derived(&self, query: &Query, context: EvalContext<'_>) -> Result<(Reply, Schema)> {
+    fn select_derived(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        prepare: bool,
+    ) -> Result<(Reply, Schema)> {
         derived_query::execute(
             self.session,
             query,
             self.view,
             context,
-            false,
+            prepare,
             true,
             None,
             1,

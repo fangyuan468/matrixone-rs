@@ -6,11 +6,9 @@ pub(crate) mod fulltext;
 pub(crate) mod planner;
 
 use crate::batch::BatchRow;
-use crate::context::EvalContext;
-use crate::types::{Cell, Error, Field, Kind, Reply, Result, Row, Schema};
+use crate::types::{Cell, Error, Field, Kind, Result, Row, Schema};
 use sqlparser::ast::{Expr, Ident, Query, TableFactor, VisitMut, VisitorMut};
 use std::ops::{ControlFlow, Range};
-use std::sync::atomic::AtomicBool;
 
 #[cfg(test)]
 thread_local! {
@@ -376,46 +374,4 @@ pub(crate) fn bind_inner_slots_scoped(
         }
     }
     Ok(ranges)
-}
-
-// TODO(cut-3b/3c): retained for `derived_query.rs`.
-pub(crate) type SystemExecutor<'a> = dyn Fn(&str) -> Result<Option<Vec<(String, Row)>>> + 'a;
-
-// TODO(cut-3b/3c): retained for `derived_query.rs`.
-pub(crate) enum ProjectionInput<'a> {
-    Row(&'a [Cell]),
-}
-
-// TODO(cut-3b/3c): retained for `derived_query.rs`.
-pub(crate) type ProjectionVisitor<'a> = dyn FnMut(ProjectionInput<'_>) -> Result<bool> + 'a;
-
-// TODO(cut-3b/3c): retained for `derived_query.rs`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn projected_batches(
-    query: &Query,
-    view: &crate::storage::View<'_>,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-    _depth: usize,
-    _execute_system: &SystemExecutor<'_>,
-    _output: &Schema,
-    consume: &mut ProjectionVisitor<'_>,
-) -> Result<()> {
-    let Some((reply, _)) = crate::execute::route::Route::select_general_for_caller(
-        query, view, None, context, cancel, false, None,
-    )?
-    else {
-        return Err(Error::resource("projected join batches unavailable"));
-    };
-    let mut rows = reply.rows;
-    let _ = Reply {
-        rows: Vec::new(),
-        ..reply
-    };
-    for row in rows.drain(..) {
-        if !consume(ProjectionInput::Row(&row))? {
-            break;
-        }
-    }
-    Ok(())
 }

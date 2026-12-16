@@ -721,6 +721,82 @@ mod tests {
     }
 
     #[test]
+    fn joined_view_security_at_bind_and_execution() {
+        let path =
+            std::env::temp_dir().join(format!("mors-joined-view-acl-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut admin = engine.session();
+        for stmt in [
+            "CREATE DATABASE d",
+            "CREATE TABLE d.src(id INT,v INT)",
+            "INSERT INTO d.src VALUES(1,42)",
+            "CREATE TABLE d.dst(id INT PRIMARY KEY,v INT)",
+            "INSERT INTO d.dst VALUES(1,0)",
+            "CREATE ROLE reader",
+            "CREATE USER r IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+            "GRANT SELECT ON TABLE d.dst TO reader",
+            "GRANT UPDATE ON TABLE d.dst TO reader",
+            "GRANT DELETE ON TABLE d.dst TO reader",
+            "SET view_security_type='INVOKER'",
+            "CREATE VIEW d.vi AS SELECT id,v AS n FROM d.src",
+            "CREATE VIEW d.nested AS SELECT id,n FROM d.vi",
+            "SET view_security_type='DEFINER'",
+            "CREATE VIEW d.vd AS SELECT id,n FROM d.vi",
+            "GRANT SELECT ON VIEW d.vi TO reader",
+            "GRANT SELECT ON VIEW d.nested TO reader",
+            "GRANT SELECT ON VIEW d.vd TO reader",
+        ] {
+            sql(&mut admin, stmt);
+        }
+        let mut reader = user(&engine, "r");
+        for source in ["vd", "nested"] {
+            let join = format!("d.dst a JOIN d.{source} b ON a.id=b.id");
+            let update = format!("UPDATE {join} SET a.v=b.n");
+            let delete = format!("DELETE a FROM {join} WHERE b.n=42");
+            if source == "nested" {
+                for q in [
+                    update.as_str(),
+                    delete.as_str(),
+                    "SELECT a.id FROM d.dst a JOIN (SELECT id FROM d.nested) b ON a.id=b.id",
+                ] {
+                    for prepare in [true, false] {
+                        let e = reader.execute(q, &[], prepare).unwrap_err();
+                        assert_eq!(
+                            (e.code, e.state, e.message),
+                            (20101, "HY000", roles::denied().message)
+                        );
+                        assert_eq!(
+                            sql(&mut admin, "SELECT * FROM d.dst").rows,
+                            [[Cell::Int(1), Cell::Int(0)]]
+                        );
+                    }
+                }
+                sql(&mut admin, "GRANT SELECT ON TABLE d.src TO reader");
+            }
+            sql(&mut reader, "BEGIN");
+            for q in [&update, &delete] {
+                reader.execute(q, &[], true).unwrap();
+                assert_eq!(sql(&mut reader, q).affected, 1);
+                if q == &update {
+                    assert_eq!(
+                        sql(&mut reader, "SELECT v FROM d.dst").rows,
+                        [[Cell::Int(42)]]
+                    );
+                }
+            }
+            sql(&mut reader, "ROLLBACK");
+            assert_eq!(
+                sql(&mut admin, "SELECT * FROM d.dst").rows,
+                [[Cell::Int(1), Cell::Int(0)]]
+            );
+        }
+        drop(reader);
+        drop(admin);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn multi_source_scalar_views_check_each_source_and_reopen() {
         let path =
             std::env::temp_dir().join(format!("mors-view-multi-scalar-{}", std::process::id()));

@@ -1,8 +1,32 @@
 # MO 替代能力矩阵
 
-**阶段 A 第 3a 刀（Implemented）。** 普通多表 SELECT 和多表 UPDATE 的连接读取统一使用向量化物理树。派生表、视图和子查询调用同一 JOIN 入口，主体按第 3b/3c 刀演进。已实现范围见 [ADR 0195](adr/0195-unify-vector-executor-p3a.md)。
+**阶段 A 第 3a 刀（Implemented）。** 普通多表 SELECT 和多表 UPDATE、DELETE 的连接读取统一使用向量化物理树。派生表、视图和子查询调用同一 JOIN 入口，主体按第 3b/3c 刀演进。已实现范围见 [ADR 0195](adr/0195-unify-vector-executor-p3a.md)。
 
-**固定 MO 回放。** 使用 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的原始用例，测试器版本 `309a0ca650e0c55e90292767fd61e4976818d66d`，同一 Linux ARM64 候选二进制 SHA-256 `e12b777cdc721ee4cb06764d3283cb5e1e39a748dcf28b4e4c9359aca9b77f0b`，每个文件使用独立服务、REPEATABLE READ 和严格元数据比较。Verified：`join/rightjoin.sql` 16/16，`join/fullouterjoin.sql` 90/90。Gap：`join/leftjoin.sql` 56/68，9 条 EXPLAIN 文本差异，1 条派生表内带 ORDER BY 的 GROUP_CONCAT 返回不支持，2 条热点键连接触发倾斜保护。首差在第 23 行，MO 消除了 LEFT JOIN，候选仍输出 HashJoin。三个文件共比较 174 条，均无忽略、异常、未执行或基础设施错误。本地证据在 `target/mo-regression/p3a-mo-3bIEboHE-*`。
+**3a 补修的边界。** 以下反例保留主线 `65c1e8ba` 的预期。另用固定源码 `f964de9b` 的本机构建、独立空库和 REPEATABLE READ 做二进制协议及文本 SQL 对照。两边四条 JOIN 均在 PREPARE 返回一列可空 INT，列名 k、字符集 63、宽度 32、小数位 0。固定 MO 的 flags 为 0，本项目为 32896。下列差异仍未对齐。
+
+| 场景 | 本项目的回归断言 | 固定 MO 实测 |
+|---|---|---|
+| 跨库同名表、临时表遮蔽 | 视图分别读 10 和 99。UPDATE 各写 1 行，错误来源值的 DELETE 均为 0 | 分别读 10 和 777。两条 UPDATE 均报 20301 / HY000，DELETE 分别为 0 和 1 |
+| 派生 UNION ALL、视图派生表达式溢出 | 执行报 1264 / 22003 | 执行报 1690 / HY000 |
+| generate_series 零步长 | 执行报 20101 / HY000 | 执行报 20301 / HY000 |
+| generate_series(1,2,1) 等值连接 | 返回 1、2 | 返回 1、1、2、2。两侧单查均为 1、2 |
+
+上表的错误阶段按二进制 PREPARE、EXECUTE 分开核对，普通查询另测。JOIN EXPLAIN 只绑定序列，依赖派生回退的上述两个 EXPLAIN 仍报 1235 / 0A000。无源表权限的 INVOKER 视图参与写入时，`852db609` 曾允许 UPDATE 和 DELETE 各影响 1 行，补修后在准备及执行时均拒绝，目标内容不变。证据保留在 `target/fix852/`。
+
+**3a 补修回放。** 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，tester `309a0ca650e0c55e90292767fd61e4976818d66d`。普通 Linux ARM64 发布构建 SHA-256 为 `bb5cc283709695c0eb5f8c0511b772b57a22c903d18fded192012d3e9e9d77e9`。逐文件独立服务，fixture 用户，REPEATABLE READ，严格比较元数据。与 `852db609` 的同配置报告和错误内容一致。共比较 794 项，751 项匹配，43 项既有差异，另有上游忽略 3 项，无异常或漏跑。
+
+| 原始文件 | 匹配 / 实比 | 忽略 | 退出码 | 既有差异 |
+|---|---:|---:|---:|---|
+| join/rightjoin.sql | 16/16 | 0 | 0 | 无 |
+| join/fullouterjoin.sql | 90/90 | 0 | 0 | 无 |
+| join/leftjoin.sql | 56/68 | 0 | 1 | 第 23、25、27、29、31、33、35、37、129 行 EXPLAIN，第 103 行 GROUP_CONCAT 修饰符，第 113、114 行热点键保护 |
+| join/markjoin.sql | 14/14 | 0 | 0 | 无 |
+| dml/update/update_multiple_table.sql | 76/76 | 0 | 0 | 无 |
+| dml/delete/delete_multiple_table.sql | 89/89 | 2 | 0 | 上游 #5219 |
+| view/view-from-subquery.sql | 130/147 | 0 | 1 | 第 68 行起 17 项，首差为不支持派生来源的视图定义 |
+| prepare/prepare_all.sql | 280/294 | 1 | 1 | 第 36 行起 14 项，上游 #7278 忽略 1 项 |
+
+本地证据 `target/mo-regression/fix852-WKh6zNRv-*`。前三个文件的基线为 `p3a-mo-3bIEboHE-*`，其余文件由同一旧候选 `e12b777c` 补跑至 `fix852-u4R3cDjW-*`。逐行差异见 `target/fix852/release-verify.log` 和各文件的 `error.txt`。
 
 第六十七版普通单来源视图中的条件表达式可在创建时通过全分支绑定并写入 v82 bound 定义。按持久列重绑定并核对来源权限，旧定义读取仍保持原限制。其他标量约束继续生效。见[持久绑定视图](adr/persisted-bound-views.md)。
 

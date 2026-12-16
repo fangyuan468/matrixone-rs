@@ -318,3 +318,12 @@ fn check_joined_delete_privileges(engine: &std::sync::Arc<Engine>) {
     assert_eq!(sql(&mut s, cte).affected, 1);
     assert_eq!(ids(&mut admin, "b"), [[Cell::Int(1)]]);
 }
+
+#[test]
+fn joined_view_delete_definition_database() {
+    super::multi_table_update::view_write_case(false, true);
+}
+#[test]
+fn joined_view_delete_durable_source() {
+    super::multi_table_update::view_write_case(true, true);
+}

@@ -632,7 +632,7 @@ type DerivedLookupTrace = Vec<(String, bool, bool, bool)>;
 
 #[cfg(test)]
 thread_local! {
-    static DERIVED_EXECUTIONS: std::cell::RefCell<Option<Vec<(String, bool)>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static DERIVED_EXECUTIONS: std::cell::RefCell<Option<Vec<(String, bool)>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static DERIVED_LOOKUPS: std::cell::RefCell<Option<DerivedLookupTrace>> = const { std::cell::RefCell::new(None) };
     static DERIVED_MEMO_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1097,17 +1097,22 @@ fn execute_uncached(
                         {
                             let result = plan.execute_group_inputs(
                                 |consume| {
-                                    let execute_system = |name: &str| {
-                                        virtual_system_rows(
-                                            view,
-                                            name,
-                                            &session.engine.sequences,
-                                            &session.cancel,
-                                        )
+                                    let mut sink = |row: crate::types::Row| {
+                                        if let Some(filter) = &filter
+                                            && crate::expr::truth(filter.eval_with_prefilter(
+                                                Some(&schema),
+                                                &row,
+                                                context,
+                                            )?)? != Some(true)
+                                        {
+                                            return Ok(true);
+                                        }
+                                        consume(crate::aggregate::GroupInput::Row(&row))
                                     };
-                                    crate::join::projected_batches(
+                                    crate::execute::route::Route::select_general_for_caller(
                                         inner,
                                         view,
+                                        Some(&session.engine.sequences),
                                         EvalContext {
                                             exists_only: false,
                                             outer: None,
@@ -1115,26 +1120,11 @@ fn execute_uncached(
                                             ..context
                                         },
                                         &session.cancel,
-                                        depth + 1,
-                                        &execute_system,
-                                        &schema,
-                                        &mut |input| match input {
-                                            crate::join::ProjectionInput::Row(row) => {
-                                                if let Some(filter) = &filter
-                                                    && crate::expr::truth(
-                                                        filter.eval_with_prefilter(
-                                                            Some(&schema),
-                                                            row,
-                                                            context,
-                                                        )?,
-                                                    )? != Some(true)
-                                                {
-                                                    return Ok(true);
-                                                }
-                                                consume(crate::aggregate::GroupInput::Row(row))
-                                            }
-                                        },
-                                    )
+                                        false,
+                                        Some(&mut sink),
+                                    )?
+                                    .ok_or_else(|| Error::resource("projected join unavailable"))?;
+                                    Ok(())
                                 },
                                 &schema,
                                 context,
@@ -1146,9 +1136,8 @@ fn execute_uncached(
                                     crate::join::BATCH_DERIVED_TRACE
                                         .with(|trace| trace.borrow_mut().3 += 1);
                                     return {
-                                        let __rows = rows;
-                                        (precheck)(&__rows)?;
-                                        for row in __rows {
+                                        precheck(&rows)?;
+                                        for row in rows {
                                             if !(emit)(row)? {
                                                 return Ok(());
                                             }
