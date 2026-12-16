@@ -2260,26 +2260,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                 CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().push((false, query.to_string())));
             }
         }
-        // Parentheses can introduce a Query around the actual SELECT/UNION.
-        // Remove only clause-free wrappers; clauses on either level must keep
-        // their original evaluation order and validation.
-        let mut query = query;
-        while query.with.is_none()
-            && query.order_by.is_none()
-            && query.limit.is_none()
-            && query.limit_by.is_empty()
-            && query.offset.is_none()
-            && query.fetch.is_none()
-            && query.locks.is_empty()
-            && query.for_clause.is_none()
-            && query.settings.is_none()
-            && query.format_clause.is_none()
-        {
-            let SetExpr::Query(inner) = query.body.as_ref() else {
-                break;
-            };
-            query = inner;
-        }
+        let query = crate::sql::subquery_body(query);
         crate::sql::validate_subquery(query)?;
         let correlated = Counter::new(false);
         let outer = OuterScope {
@@ -3982,6 +3963,8 @@ impl<'a, 'v> Execution<'a, 'v> {
         source: Option<&Schema>,
         row: &[crate::types::Cell],
     ) -> Result<(Rc<Vec<Row>>, bool)> {
+        #[cfg(test)]
+        crate::exec_guard::record_subquery_materialized();
         let (expected, mut correlated) = self.prepare_shared(query, caller, source)?;
         if !correlated
             && let Some(rows) = self
@@ -4934,7 +4917,7 @@ impl Subqueries for Execution<'_, '_> {
         Ok(rows)
     }
 
-    fn any_subquery(
+    fn quantified_subquery(
         &self,
         query: &Query,
         context: EvalContext<'_>,
@@ -4942,8 +4925,9 @@ impl Subqueries for Execution<'_, '_> {
         row: &[Cell],
         value: &Cell,
         op: &BinaryOperator,
+        all: bool,
     ) -> Result<Cell> {
-        if matches!(op, BinaryOperator::Eq) {
+        if !all && matches!(op, BinaryOperator::Eq) {
             return self.in_subquery(
                 query,
                 context,
@@ -4964,28 +4948,15 @@ impl Subqueries for Execution<'_, '_> {
                 unknown = true;
                 continue;
             }
-            let ordering = crate::expr::compare(value, other)?;
-            let matched = match op {
-                BinaryOperator::NotEq => ordering.is_ne(),
-                BinaryOperator::Gt => ordering.is_gt(),
-                BinaryOperator::Lt => ordering.is_lt(),
-                BinaryOperator::GtEq => ordering.is_ge(),
-                BinaryOperator::LtEq => ordering.is_le(),
-                BinaryOperator::Eq => unreachable!("ANY equality uses the IN membership path"),
-                _ => {
-                    return Err(Error::unsupported(
-                        "ANY comparison operator is not implemented",
-                    ));
-                }
-            };
-            if matched {
-                return Ok(Cell::Int(1));
+            let matched = crate::expr::comparison_matches(crate::expr::compare(value, other)?, op)?;
+            if matched != all {
+                return Ok(Cell::Int(i64::from(matched)));
             }
         }
         if unknown {
             Ok(Cell::Null)
         } else {
-            Ok(Cell::Int(0))
+            Ok(Cell::Int(i64::from(all)))
         }
     }
 
@@ -5822,10 +5793,7 @@ mod semi_anti_tests {
             }
             branches.join(" UNION ALL ")
         };
-        // Balanced binary UNION ALL of 35 simple table aliases (depth 6 <= 8,
-        // ~300 B/scope, well under 64 KiB) exercises the 32-item
-        // MAX_ALTERNATIVE_SCOPES count cap; overflow scopes fall back cleanly
-        // to bounded entries and still share rows and membership (1, 1).
+        // The physical UNION shares its closed RHS across alias scopes.
         fn balanced_union(branches: &[String]) -> String {
             if branches.len() == 1 {
                 branches[0].clone()
@@ -5846,11 +5814,16 @@ mod semi_anti_tests {
         CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().clear());
         CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| trace.borrow_mut().clear());
         CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(true));
+        crate::exec_guard::reset_stats();
         let simple_rows = run(&mut session, &many_simple).rows;
         CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(false));
         assert_eq!(simple_rows.len(), 25 * 3);
         let simple_alts = CROSS_SCOPE_MAX_ALTS.with(Counter::get);
-        assert!(simple_alts > 0 && simple_alts <= MAX_ALTERNATIVE_SCOPES);
+        assert_eq!(simple_alts, 0);
+        assert_eq!(
+            crate::exec_guard::snapshot_stats().vector_subquery_builds,
+            1
+        );
         let simple_builds = CROSS_SCOPE_TRACE.with(|trace| {
             trace
                 .borrow()
@@ -5867,8 +5840,8 @@ mod semi_anti_tests {
                 .filter(|query| query.to_ascii_lowercase().starts_with("select k from mid"))
                 .count()
         });
-        assert_eq!(simple_builds, 1);
-        assert_eq!(simple_memberships, 1);
+        assert_eq!(simple_builds, 0);
+        assert_eq!(simple_memberships, 0);
 
         // 20 derived tables (~40 scopes) hit the 64 KiB scope byte cap before
         // reaching 32 alternatives, fall back cleanly, and still build once.
@@ -5892,8 +5865,7 @@ mod semi_anti_tests {
         assert!(CROSS_SCOPE_MAX_ALTS.with(Counter::get) <= MAX_ALTERNATIVE_SCOPES);
 
         // A derived-table scope whose cached origin AST exceeds the 64 KiB
-        // alternative-scope byte budget skips `alternatives` while still
-        // sharing materialized rows and the membership index (1 build, 1 index).
+        // alternative-scope byte budget still shares the physical build.
         let big_lit = "a".repeat(96 * 1024);
         let big_scope_sql = format!(
             "SELECT d1.k FROM (SELECT k FROM outer_a AS b1) AS d1 WHERE d1.k IN (SELECT k FROM mid) \
@@ -5904,6 +5876,7 @@ mod semi_anti_tests {
         CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().clear());
         CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| trace.borrow_mut().clear());
         CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(true));
+        crate::exec_guard::reset_stats();
         let big_rows = run(&mut session, &big_scope_sql).rows;
         CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(false));
         assert_eq!(big_rows.len(), 6);
@@ -5924,8 +5897,12 @@ mod semi_anti_tests {
                 .filter(|query| query.to_ascii_lowercase().starts_with("select k from mid"))
                 .count()
         });
-        assert_eq!(big_builds, 1);
-        assert_eq!(big_memberships, 1);
+        assert_eq!(big_builds, 0);
+        assert_eq!(big_memberships, 0);
+        assert_eq!(
+            crate::exec_guard::snapshot_stats().vector_subquery_builds,
+            1
+        );
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
@@ -6874,7 +6851,18 @@ mod semi_anti_tests {
         run(&mut session, "INSERT INTO ci_inner VALUES(1,99,5,2)");
         let composite = "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a=o.a) ORDER BY o.seq";
         IN_FILTER_BUILDS.with(|n| n.set(0));
+        crate::exec_guard::reset_stats();
         assert_eq!(run(&mut session, composite).rows, vec![vec![Cell::Int(3)]]);
+        assert_eq!(
+            crate::exec_guard::snapshot_stats().vector_subquery_builds,
+            1
+        );
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        let with_residual = composite.replace("i.a=o.a", "i.a=o.a AND i.b<o.b");
+        assert_eq!(
+            run(&mut session, &with_residual).rows,
+            vec![vec![Cell::Int(3)]]
+        );
         assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
         drop(session);
         drop(engine);

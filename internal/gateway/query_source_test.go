@@ -323,3 +323,134 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 		execute(t, "SELECT 1 INTERSECT ALL SELECT 1", nil, [][]any{{1}})
 	})
 }
+
+func TestSingleAndMarkOverPreparedMySQL(t *testing.T) {
+	addr := longDataServer(t)
+	c := joinClient(t, addr, "fixture", "fixture-only", "default")
+	for _, q := range []string{
+		"CREATE TABLE sm_outer(id INT PRIMARY KEY,g INT)",
+		"INSERT INTO sm_outer VALUES(1,1),(2,2),(3,NULL)",
+		"CREATE TABLE sm_inner(id INT PRIMARY KEY,g INT,v INT)",
+		"INSERT INTO sm_inner VALUES(1,1,4),(2,1,NULL),(3,2,7)",
+		"CREATE VIEW sm_view AS SELECT * FROM sm_outer",
+	} {
+		joinExec(t, c, q)
+	}
+	check := func(r *mysql.Result, err error, want any) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if r.RowNumber() != 1 || len(r.Fields) != 2 {
+			t.Fatalf("got fields %v and rows %v", r.Fields, r.Values)
+		}
+		value := r.Fields[0]
+		mark := r.Fields[1]
+		if string(value.Name) != "s" || value.Type != mysql.MYSQL_TYPE_LONG ||
+			value.Flag != mysql.NUM_FLAG|mysql.BINARY_FLAG || value.Charset != 63 || value.ColumnLength != 32 || value.Decimal != 0 ||
+			string(mark.Name) != "m" || mark.Type != mysql.MYSQL_TYPE_TINY ||
+			mark.Flag != 0 || mark.Charset != 63 || mark.ColumnLength != 1 || mark.Decimal != 0 {
+			t.Fatalf("unexpected scalar or mark metadata: %+v %+v", value, mark)
+		}
+		got, err := r.GetInt(0, 0)
+		if err != nil || got != 4 {
+			t.Fatalf("scalar = %d, %v", got, err)
+		}
+		actual, err := r.GetValue(0, 1)
+		if err != nil || (actual == nil) != (want == nil) {
+			t.Fatalf("mark = %v, want %v (%v)", actual, want, err)
+		}
+		if want != nil {
+			number, err := r.GetInt(0, 1)
+			if err != nil || number != want.(int64) {
+				t.Fatalf("mark = %d, want %v (%v)", number, want, err)
+			}
+		}
+	}
+	query := "SELECT (SELECT v FROM sm_inner i WHERE i.g=o.g AND i.id<>2) AS s, " +
+		"CAST(? AS SIGNED)>=ALL(SELECT v FROM sm_inner i WHERE i.g=o.g) AS m FROM sm_view o WHERE o.id=1"
+	r, err := c.Execute(strings.Replace(query, "?", "3", 1))
+	check(r, err, int64(0))
+	stmt, err := c.Prepare(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	r, err = stmt.Execute(3)
+	check(r, err, int64(0))
+	r, err = stmt.Execute(9)
+	check(r, err, nil)
+
+	joinExec(t, c, "PREPARE sm_text FROM '"+query+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE sm_text")
+	joinExec(t, c, "SET @sm_arg=3")
+	r, err = c.Execute("EXECUTE sm_text USING @sm_arg")
+	check(r, err, int64(0))
+	joinExec(t, c, "SET @sm_arg=9")
+	r, err = c.Execute("EXECUTE sm_text USING @sm_arg")
+	check(r, err, nil)
+
+	joinExec(t, c, "BEGIN")
+	joinExec(t, c, "DELETE FROM sm_inner WHERE id=2")
+	r, err = stmt.Execute(9)
+	check(r, err, int64(1))
+	joinExec(t, c, "ROLLBACK")
+	r, err = stmt.Execute(9)
+	check(r, err, nil)
+
+	multi := "SELECT (SELECT v FROM sm_inner i WHERE i.g=o.g) AS s FROM sm_view o WHERE id=1"
+	assertMultiple := func(r *mysql.Result, err error) {
+		t.Helper()
+		if r != nil {
+			r.Close()
+		}
+		var e *mysql.MyError
+		if !errors.As(err, &e) || e.Code != 20101 || e.State != "HY000" ||
+			!strings.Contains(e.Message, "scalar subquery returns more than 1 row") {
+			t.Fatalf("expected execute-time cardinality error, got %v", err)
+		}
+	}
+	r, err = c.Execute(multi)
+	assertMultiple(r, err)
+	multiStmt, err := c.Prepare(multi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer multiStmt.Close()
+	r, err = multiStmt.Execute()
+	assertMultiple(r, err)
+	joinExec(t, c, "PREPARE sm_multi FROM '"+multi+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE sm_multi")
+	r, err = c.Execute("EXECUTE sm_multi")
+	assertMultiple(r, err)
+
+	for _, q := range []string{
+		"CREATE ROLE sm_reader",
+		"CREATE USER sm_user IDENTIFIED BY 'synthetic-user' DEFAULT ROLE sm_reader",
+		"GRANT SELECT ON VIEW default.sm_view TO sm_reader",
+		"GRANT SELECT ON TABLE default.sm_inner TO sm_reader",
+	} {
+		joinExec(t, c, q)
+	}
+	reader := joinClient(t, addr, "sys:sm_user", "synthetic-user", "")
+	qualified := strings.NewReplacer("FROM sm_inner", "FROM default.sm_inner", "FROM sm_view", "FROM default.sm_view").Replace(query)
+	rechecked, err := reader.Prepare(qualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rechecked.Close()
+	r, err = rechecked.Execute(3)
+	check(r, err, int64(0))
+	joinExec(t, c, "REVOKE SELECT ON TABLE default.sm_inner FROM sm_reader")
+	r, err = rechecked.Execute(3)
+	if r != nil {
+		r.Close()
+	}
+	var revoked *mysql.MyError
+	if !errors.As(err, &revoked) || revoked.Code != 20101 || revoked.State != "HY000" ||
+		!strings.Contains(revoked.Message, "do not have privilege") {
+		t.Fatalf("execute after source privilege revoked: %v", err)
+	}
+
+}

@@ -419,7 +419,8 @@ pub(crate) trait Subqueries: RelationStatistics {
         expr: &Expr,
         negated: bool,
     ) -> Result<Option<Vec<Option<bool>>>>;
-    fn any_subquery(
+    #[allow(clippy::too_many_arguments)]
+    fn quantified_subquery(
         &self,
         query: &Query,
         context: EvalContext<'_>,
@@ -427,6 +428,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         row: &[Cell],
         value: &Cell,
         op: &BinaryOperator,
+        all: bool,
     ) -> Result<Cell>;
     /// Same-statement derived/CTE reuse. Runs only for independently evaluable
     /// bodies that can be safely materialized once by the compiler.

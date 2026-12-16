@@ -12,11 +12,12 @@ use super::{
     aggregate::DecimalSum,
     expression::{
         BoundExpr, BoundPredicate, EvalEnv, ExprScratch, FastRowValue, KeyAtom, KeyRef,
-        SubquerySet, canonical_atom,
+        canonical_atom,
     },
     join::{CompactHashTable, KeyLayout, Probe, ProbeState},
     scheduler::Coordinator,
     spill::{self, ExternalSortRuns, HashPartitions, PARTITIONS, read_record},
+    subquery::{SubqueryPlan, SubqueryRuntime},
 };
 use crate::{
     batch::{
@@ -302,234 +303,76 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
 pub(crate) struct PhysicalPlan {
     pub(super) root: PhysicalOp,
     pub(super) output_width: usize,
-    pub(super) scalar_subqueries: Vec<PhysicalPlan>,
-    pub(super) in_subqueries: Vec<PhysicalPlan>,
+    pub(super) subqueries: Vec<SubqueryPlan>,
     pub(super) division_by_zero_is_error: bool,
 }
 
 impl PhysicalPlan {
-    #[allow(clippy::too_many_arguments)]
-    fn eval_subqueries<'b, 'c>(
-        &self,
-        view: &View<'_>,
-        sequences: Option<&Sequences>,
-        context: Option<EvalContext<'_>>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
-        stats: &ExecutionStats,
-    ) -> Result<(Vec<Cell>, Vec<SubquerySet>)> {
-        let mut scalar_values = Vec::with_capacity(self.scalar_subqueries.len());
-        for sub in &self.scalar_subqueries {
-            scalar_values.push(sub.evaluate_scalar(
-                view,
-                sequences,
-                context,
-                budget,
-                cancel,
-                coordinator,
-                stats,
-            )?);
+    pub(super) fn discard_existence_projection(&mut self) {
+        let mut root = &mut self.root;
+        while let PhysicalOp::Limit(limit) = root {
+            root = &mut limit.input;
         }
-        let mut in_sets = Vec::with_capacity(self.in_subqueries.len());
-        for sub in &self.in_subqueries {
-            in_sets.push(sub.evaluate_in_list(
-                view,
-                sequences,
-                context,
-                budget,
-                cancel,
-                coordinator,
-                stats,
-            )?);
+        if let PhysicalOp::Project(project) = root {
+            *root = std::mem::replace(&mut *project.input, PhysicalOp::OneRow);
         }
-        Ok((scalar_values, in_sets))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_scalar<'b, 'c>(
-        &self,
-        view: &View<'_>,
-        sequences: Option<&Sequences>,
-        context: Option<EvalContext<'_>>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
-        stats: &ExecutionStats,
-    ) -> Result<Cell> {
-        if self.output_width != 1 {
-            return Err(Error::new(
-                1241,
-                "21000",
-                "Operand should contain 1 column(s)",
-            ));
-        }
-        let (scalar_values, in_sets) =
-            self.eval_subqueries(view, sequences, context, budget, cancel, coordinator, stats)?;
-        let runtime_filters = RuntimeFilterTable::new();
-        let exec = ExecContext {
-            view,
-            sequences,
-            budget,
-            cancel,
-            coordinator,
-            stats,
-            runtime_filters: &runtime_filters,
-            eval_env: EvalEnv {
-                division_by_zero_is_error: self.division_by_zero_is_error,
-                scalar_subqueries: &scalar_values,
-                in_subqueries: &in_sets,
-                context,
-                view: Some(view),
-            },
-            limit_stop: None,
-        };
-        let mut result: Option<Cell> = None;
-        let mut count = 0usize;
-        self.root.execute(&exec, &mut |chunk| {
-            let selected = chunk.selected().len();
-            if selected == 0 {
-                return Ok(());
-            }
-            if chunk.columns().len() != 1 {
-                return Err(Error::new(
-                    1241,
-                    "21000",
-                    "Operand should contain 1 column(s)",
-                ));
-            }
-            for row in 0..selected {
-                check_cancel(cancel)?;
-                count += 1;
-                if count > 1 {
-                    return Err(Error::new(
-                        20101,
-                        "HY000",
-                        "internal error: scalar subquery returns more than 1 row",
-                    ));
-                }
-                result = Some(chunk.value(SlotId(0), row)?.into_cell());
-            }
-            Ok(())
-        })?;
-        check_cancel(cancel)?;
-        Ok(result.unwrap_or(Cell::Null))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_in_list<'b, 'c>(
-        &self,
-        view: &View<'_>,
-        sequences: Option<&Sequences>,
-        context: Option<EvalContext<'_>>,
-        budget: &Budget,
-        cancel: &AtomicBool,
-        coordinator: &'b RefCell<&'b mut Coordinator<'c>>,
-        stats: &ExecutionStats,
-    ) -> Result<SubquerySet> {
-        if self.output_width != 1 {
-            return Err(Error::new(
-                1241,
-                "21000",
-                "Operand should contain 1 column(s)",
-            ));
-        }
-        let (scalar_values, in_sets) =
-            self.eval_subqueries(view, sequences, context, budget, cancel, coordinator, stats)?;
-        let runtime_filters = RuntimeFilterTable::new();
-        let exec = ExecContext {
-            view,
-            sequences,
-            budget,
-            cancel,
-            coordinator,
-            stats,
-            runtime_filters: &runtime_filters,
-            eval_env: EvalEnv {
-                division_by_zero_is_error: self.division_by_zero_is_error,
-                scalar_subqueries: &scalar_values,
-                in_subqueries: &in_sets,
-                context,
-                view: Some(view),
-            },
-            limit_stop: None,
-        };
-        let mut values = HashSet::new();
-        let mut has_null = false;
-        let mut tickets: Vec<Reservation> = Vec::new();
-        self.root.execute(&exec, &mut |chunk| {
-            let selected = chunk.selected().len();
-            if selected == 0 {
-                return Ok(());
-            }
-            if chunk.columns().len() != 1 {
-                return Err(Error::new(
-                    1241,
-                    "21000",
-                    "Operand should contain 1 column(s)",
-                ));
-            }
-            for row in 0..selected {
-                check_cancel(cancel)?;
-                let cell = chunk.value(SlotId(0), row)?.into_cell();
-                if cell == Cell::Null {
-                    has_null = true;
-                } else {
-                    let atom = canonical_atom(&cell)?;
-                    if values.insert(atom) {
-                        tickets.push(budget.reserve(64)?);
-                    }
+        if let PhysicalOp::Sort(sort) = root
+            && let PhysicalOp::Project(project) = sort.input.as_mut()
+        {
+            // Preserve order keys, including output aliases and ordinals.
+            for (index, expr) in project.exprs.iter_mut().enumerate() {
+                if !sort.keys.iter().any(|(key, _)| {
+                    matches!(key, BoundExpr::Slot { slot, .. } if usize::from(slot.0) == index)
+                }) {
+                    *expr = BoundExpr::Const(
+                        crate::batch::TypedScalar::new(expr.kind().clone(), Cell::Null)
+                            .expect("typed null"),
+                    );
                 }
             }
-            Ok(())
-        })?;
-        check_cancel(cancel)?;
-        Ok(SubquerySet { values, has_null })
+        }
     }
 
-    /// A child owns its subquery slots and its local stop signal. An inner
-    /// LIMIT must not end a sibling branch of the surrounding plan.
+    fn execute_bound(
+        &self,
+        parent: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let runtime = SubqueryRuntime::new(parent, &self.subqueries)?;
+        let exec = ExecContext {
+            eval_env: EvalEnv {
+                division_by_zero_is_error: self.division_by_zero_is_error,
+                subqueries: Some(&runtime),
+                ..parent.eval_env
+            },
+            ..*parent
+        };
+        self.root.execute(&exec, sink)
+    }
+
+    /// A child owns its subquery slots and its local stop signal.
     pub(super) fn execute_subplan(
         &self,
         parent: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        self.execute_subplan_until(parent, &mut |chunk| {
+            sink(chunk)?;
+            Ok(true)
+        })
+    }
+
+    pub(super) fn execute_subplan_until(
+        &self,
+        parent: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<bool>,
+    ) -> Result<()> {
         if is_limit_stopped(parent) {
             return Ok(());
         }
-        let context = parent.eval_env.context;
-        let (scalar_values, in_sets) = self.eval_subqueries(
-            parent.view,
-            parent.sequences,
-            context,
-            parent.budget,
-            parent.cancel,
-            parent.coordinator,
-            parent.stats,
-        )?;
         let local_stop = AtomicBool::new(false);
-        let exec = ExecContext {
-            view: parent.view,
-            sequences: parent.sequences,
-            budget: parent.budget,
-            cancel: parent.cancel,
-            coordinator: parent.coordinator,
-            stats: parent.stats,
-            runtime_filters: parent.runtime_filters,
-            eval_env: EvalEnv {
-                division_by_zero_is_error: self.division_by_zero_is_error,
-                scalar_subqueries: &scalar_values,
-                in_subqueries: &in_sets,
-                context,
-                view: Some(parent.view),
-            },
-            limit_stop: Some(&local_stop),
-        };
-        self.root.execute(&exec, &mut |chunk| {
-            if !is_limit_stopped(parent) {
-                sink(chunk)?;
-            }
-            if is_limit_stopped(parent) {
+        self.execute_bound(&parent.with_limit_stop(&local_stop), &mut |chunk| {
+            if is_limit_stopped(parent) || !sink(chunk)? || is_limit_stopped(parent) {
                 local_stop.store(true, AtomicOrdering::Release);
             }
             Ok(())
@@ -550,15 +393,6 @@ impl PhysicalPlan {
         mut sink: Option<&mut crate::types::RowSink<'_>>,
     ) -> Result<Reply> {
         let coordinator = RefCell::new(coordinator);
-        let (scalar_values, in_sets) = self.eval_subqueries(
-            view,
-            sequences,
-            context,
-            budget,
-            cancel,
-            &coordinator,
-            stats,
-        )?;
         let runtime_filters = RuntimeFilterTable::new();
         let stop = AtomicBool::new(false);
         let exec = ExecContext {
@@ -571,15 +405,14 @@ impl PhysicalPlan {
             runtime_filters: &runtime_filters,
             eval_env: EvalEnv {
                 division_by_zero_is_error: self.division_by_zero_is_error,
-                scalar_subqueries: &scalar_values,
-                in_subqueries: &in_sets,
+                subqueries: None,
                 context,
                 view: Some(view),
             },
             limit_stop: sink.as_ref().map(|_| &stop),
         };
         let mut finished = false;
-        self.root.execute(&exec, &mut |chunk| {
+        self.execute_bound(&exec, &mut |chunk| {
             if finished {
                 return Ok(());
             }
@@ -1891,7 +1724,7 @@ enum SpoolStorage {
 pub(super) struct SpoolNode {
     plan: PhysicalPlan,
     schema: Schema,
-    state: Mutex<Option<SpoolStorage>>,
+    state: Mutex<Option<Arc<SpoolStorage>>>,
 }
 
 impl SpoolNode {
@@ -1912,15 +1745,6 @@ impl SpoolNode {
         let mut ticket = exec.budget.reserve(0)?;
         let mut spilled: Option<HashPartitions> = None;
         let mut rec = Vec::new();
-        let (scalar_values, in_sets) = self.plan.eval_subqueries(
-            exec.view,
-            exec.sequences,
-            exec.eval_env.context,
-            exec.budget,
-            exec.cancel,
-            exec.coordinator,
-            exec.stats,
-        )?;
         let runtime_filters = RuntimeFilterTable::new();
         let build_exec = ExecContext {
             view: exec.view,
@@ -1930,17 +1754,11 @@ impl SpoolNode {
             coordinator: exec.coordinator,
             stats: exec.stats,
             runtime_filters: &runtime_filters,
-            eval_env: EvalEnv {
-                division_by_zero_is_error: self.plan.division_by_zero_is_error,
-                scalar_subqueries: &scalar_values,
-                in_subqueries: &in_sets,
-                context: exec.eval_env.context,
-                view: Some(exec.view),
-            },
+            eval_env: exec.eval_env,
             limit_stop: None,
         };
 
-        self.plan.root.execute(&build_exec, &mut |chunk| {
+        self.plan.execute_bound(&build_exec, &mut |chunk| {
             let count = chunk.selected().len();
             for row in 0..count {
                 check_cancel(exec.cancel)?;
@@ -2013,10 +1831,13 @@ impl SpoolNode {
         if is_limit_stopped(exec) {
             return Ok(());
         }
-        let mut guard = self.state.lock().unwrap();
-        if guard.is_none() {
-            *guard = Some(self.materialize(exec)?);
-        }
+        let storage = {
+            let mut guard = self.state.lock().unwrap();
+            if guard.is_none() {
+                *guard = Some(Arc::new(self.materialize(exec)?));
+            }
+            guard.as_ref().expect("materialized spool").clone()
+        };
         let cols = self.schema.fields.len();
         let make_batch = || -> Result<(DataBatch, Reservation)> {
             let bytes = DataBatch::scan_allocation_bound(&self.schema, cols, CHUNK_ROWS, 0)?;
@@ -2053,7 +1874,7 @@ impl SpoolNode {
             Ok(!is_limit_stopped(exec))
         };
 
-        match guard.as_mut().unwrap() {
+        match storage.as_ref() {
             SpoolStorage::Memory { bytes: mem, .. } => {
                 let mut pos = 0usize;
                 while pos < mem.len() {
@@ -2067,7 +1888,7 @@ impl SpoolNode {
                 }
             }
             SpoolStorage::Spilled(parts) => {
-                if let Some(mut reader) = parts.open_partition(0)? {
+                if let Some(mut reader) = parts.open_finished_partition(0)? {
                     let mut rec = Vec::new();
                     while read_record(&mut reader, &mut rec)? {
                         if !push_rec(&rec)? {

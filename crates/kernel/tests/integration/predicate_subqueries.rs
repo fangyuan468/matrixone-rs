@@ -1967,16 +1967,15 @@ fn grouped_correlated_join_key_filter_shares_materialization_budget() {
     ] {
         sql(&mut session, statement);
     }
-    let unfiltered = session
-        .execute(
-            "SELECT o.k,EXISTS(SELECT 1 FROM budget_inner i WHERE i.k=o.k) \
-             FROM budget_outer o",
-            &[],
-            false,
-        )
-        .unwrap_err();
-    assert_eq!(unfiltered.code, 1037);
     let key = |value| Cell::Text(format!("{value:0>32}"));
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.k,EXISTS(SELECT 1 FROM budget_inner i WHERE i.k=o.k)              FROM budget_outer o ORDER BY o.k",
+        )
+        .rows,
+        vec![vec![key(1), Cell::Int(1)], vec![key(2), Cell::Int(1)], vec![key(150000), Cell::Int(1)]],
+    );
     assert_eq!(
         sql(
             &mut session,
@@ -2400,10 +2399,19 @@ fn independent_in_scan_comparison_budget_remains_bounded() {
         .rows
         .is_empty()
     );
-    // The row-constructor form still compares pairwise and must stay bounded.
+    // A compatible tuple uses the same hash domain. A mixed-domain tuple
+    // still compares pairwise and must stay bounded.
+    assert!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE (id,id) IN (SELECT id,id FROM b)"
+        )
+        .rows
+        .is_empty()
+    );
     let row_error = session
         .execute(
-            "SELECT id FROM a WHERE (id,id) IN (SELECT id,id FROM b)",
+            "SELECT id FROM a WHERE (id,id) IN (SELECT id,CAST(id AS SIGNED) FROM b)",
             &[],
             false,
         )
@@ -2908,4 +2916,80 @@ fn correlated_integer_extrema_upgrade_preserves_large_and_null_values() {
             ]
         );
     }
+}
+
+#[test]
+fn single_and_mark_across_query_sources() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE q_outer(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO q_outer VALUES(1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,NULL)",
+        "CREATE TABLE q_inner(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO q_inner VALUES(1,1,4),(2,1,NULL),(3,2,NULL),(4,NULL,7)",
+        "CREATE VIEW q_view AS SELECT * FROM q_outer",
+    ] {
+        sql(&mut session, statement);
+    }
+    for source in ["q_outer", "q_view", "(SELECT * FROM q_outer)"] {
+        let projected = format!(
+            "SELECT o.id,(SELECT v FROM q_inner i WHERE i.g=o.g AND i.id<>2) AS s,              o.v>=ALL(SELECT v FROM q_inner i WHERE i.g=o.g) AS m,              EXISTS(SELECT 1 FROM q_inner i WHERE i.g=o.g) AS e              FROM {source} o ORDER BY o.id"
+        );
+        let n = Cell::Null;
+        let i = Cell::Int;
+        assert_eq!(
+            sql(&mut session, &projected).rows,
+            vec![
+                vec![i(1), i(4), n.clone(), i(1)],
+                vec![i(2), i(4), n.clone(), i(1)],
+                vec![i(3), n.clone(), n.clone(), i(1)],
+                vec![i(4), n.clone(), i(1), i(0)],
+                vec![i(5), n, i(1), i(0)],
+            ],
+            "{source}"
+        );
+        let multiple = format!(
+            "SELECT CASE WHEN o.id<0 THEN (SELECT v FROM q_inner i WHERE i.g=o.g)              ELSE 0 END FROM {source} o"
+        );
+        assert!(session.execute(&multiple, &[], true).is_ok(), "{source}");
+        let err = session.execute(&multiple, &[], false).unwrap_err();
+        assert_eq!((err.code, err.state), (20101, "HY000"), "{source}");
+    }
+
+    sql(
+        &mut session,
+        "CREATE TABLE q_many(id BIGINT PRIMARY KEY, g BIGINT, v BIGINT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO q_many SELECT result, IF(result IN (1,2049),1,8), 7 FROM generate_series(1,2049,1)",
+    );
+    let across_batches =
+        "SELECT (SELECT v FROM q_many i WHERE i.g=o.g) FROM q_outer o WHERE o.id=1";
+    let err = session.execute(across_batches, &[], false).unwrap_err();
+    assert_eq!((err.code, err.state), (20101, "HY000"));
+    sql(&mut session, "UPDATE q_many SET v=8 WHERE id=2049");
+    let err = session.execute(across_batches, &[], false).unwrap_err();
+    assert_eq!((err.code, err.state), (20101, "HY000"));
+}
+
+#[test]
+fn detached_subquery_reads_the_same_spool_and_compares_float_literals() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let same_spool = "SELECT * FROM (SELECT 1 AS id) b WHERE id IN (SELECT * FROM (SELECT 1 AS id) c ORDER BY id)";
+    assert_eq!(sql(&mut session, same_spool).rows, vec![vec![Cell::Int(1)]]);
+    sql(&mut session, "CREATE TABLE float_rhs(v FLOAT)");
+    sql(
+        &mut session,
+        "INSERT INTO float_rhs VALUES(1.5),(2.5),(NULL)",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 1.5 IN (SELECT v FROM float_rhs), 10.5 IN (SELECT v FROM float_rhs)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Null]]
+    );
 }

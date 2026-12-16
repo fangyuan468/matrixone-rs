@@ -318,16 +318,10 @@ pub(super) fn select_fixed_like(
     SelectionVector::from_indices(&scratch.budget, &selected)
 }
 
-pub(super) struct SubquerySet {
-    pub(super) values: HashSet<KeyAtom>,
-    pub(super) has_null: bool,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct EvalEnv<'a> {
     pub(super) division_by_zero_is_error: bool,
-    pub(super) scalar_subqueries: &'a [Cell],
-    pub(super) in_subqueries: &'a [SubquerySet],
+    pub(super) subqueries: Option<&'a dyn super::subquery::SubqueryResults>,
     pub(super) context: Option<crate::context::EvalContext<'a>>,
     pub(super) view: Option<&'a crate::storage::View<'a>>,
 }
@@ -336,8 +330,7 @@ impl Default for EvalEnv<'_> {
     fn default() -> Self {
         Self {
             division_by_zero_is_error: true,
-            scalar_subqueries: &[],
-            in_subqueries: &[],
+            subqueries: None,
             context: None,
             view: None,
         }
@@ -393,10 +386,9 @@ impl FastRowValue {
     }
 }
 
-#[derive(Clone)]
 pub(super) enum FallbackSource {
     ChunkSlot(SlotId),
-    ScalarSubquery(usize),
+    Subquery(Box<BoundExpr>),
 }
 
 #[derive(Clone)]
@@ -424,7 +416,6 @@ impl ScopeSlot {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct ScalarFallbackExpr {
     pub(super) expr: Expr,
     pub(super) sources: Vec<FallbackSource>,
@@ -440,9 +431,11 @@ pub(super) enum BoundExpr {
         kind: Kind,
     },
     Const(TypedScalar),
-    ScalarSubquery {
+    Subquery {
         index: usize,
         kind: Kind,
+        args: Vec<Self>,
+        hashed: bool,
     },
     Add {
         left: Box<Self>,
@@ -525,6 +518,9 @@ impl BoundExpr {
             | Self::ScalarBinary { left, right, .. } => {
                 Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
             }
+            Self::Subquery { args, .. } => args
+                .iter()
+                .try_fold(depth, |maximum, arg| Ok(maximum.max(arg.depth(depth + 1)?))),
             Self::Year(value) => value.depth(depth + 1),
             Self::Substring {
                 expr, from, len, ..
@@ -610,7 +606,7 @@ impl BoundExpr {
     pub(super) fn kind(&self) -> &Kind {
         match self {
             Self::Slot { kind, .. }
-            | Self::ScalarSubquery { kind, .. }
+            | Self::Subquery { kind, .. }
             | Self::ScalarBinary { kind, .. }
             | Self::Substring { kind, .. }
             | Self::Case { kind, .. } => kind,
@@ -808,11 +804,20 @@ impl BoundExpr {
                 kind,
             )?,
             Self::Const(v) => Self::bounded(v.batch_value(), v.kind())?,
-            Self::ScalarSubquery { index, .. } => env
-                .scalar_subqueries
-                .get(*index)
-                .cloned()
-                .ok_or_else(|| bad("missing scalar subquery result"))?,
+            Self::Subquery {
+                index,
+                args,
+                hashed,
+                ..
+            } => {
+                let values = args
+                    .iter()
+                    .map(|arg| arg.row_with_env(chunk, physical, env, cancel, patterns))
+                    .collect::<Result<Vec<_>>>()?;
+                env.subqueries
+                    .ok_or_else(|| bad("missing subquery execution"))?
+                    .probe(*index, *hashed, &values)?
+            }
             Self::Add {
                 left,
                 right,
@@ -1013,11 +1018,9 @@ impl BoundExpr {
                                 .value(physical)?,
                             &fb.schema.fields[idx].kind,
                         )?,
-                        FallbackSource::ScalarSubquery(sub_idx) => env
-                            .scalar_subqueries
-                            .get(*sub_idx)
-                            .ok_or_else(|| bad("missing scalar subquery result"))?
-                            .clone(),
+                        FallbackSource::Subquery(expr) => {
+                            expr.row_with_env(chunk, physical, env, cancel, patterns)?
+                        }
                     };
                     row.push(cell);
                 }
@@ -1286,11 +1289,6 @@ pub(super) enum BoundPredicate {
         has_null_const: bool,
         negated: bool,
     },
-    InSubquery {
-        expr: Box<BoundExpr>,
-        index: usize,
-        negated: bool,
-    },
     Not(Box<Self>),
     And(Box<Self>, Box<Self>),
     Or(Box<Self>, Box<Self>),
@@ -1354,7 +1352,6 @@ impl BoundPredicate {
                 }
                 Ok(d)
             }
-            Self::InSubquery { expr, .. } => expr.depth(depth + 1),
             Self::Not(inner) => inner.depth(depth + 1),
             Self::And(left, right) | Self::Or(left, right) => {
                 Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?))
@@ -1537,31 +1534,6 @@ impl BoundPredicate {
                 }
                 Ok(if saw_null { None } else { Some(*negated) })
             }
-            Self::InSubquery {
-                expr,
-                index,
-                negated,
-            } => {
-                let set = env
-                    .in_subqueries
-                    .get(*index)
-                    .ok_or_else(|| bad("missing IN subquery result"))?;
-                if set.values.is_empty() && !set.has_null {
-                    return Ok(Some(*negated));
-                }
-                let v = expr.row_with_env(chunk, physical, env, cancel, patterns)?;
-                if v == Cell::Null {
-                    return Ok(None);
-                }
-                let matched = set.values.contains(&canonical_atom(&v)?);
-                Ok(if matched {
-                    Some(!negated)
-                } else if set.has_null {
-                    None
-                } else {
-                    Some(*negated)
-                })
-            }
             Self::Not(inner) => Ok(inner
                 .row_with_env(chunk, physical, env, cancel, patterns)?
                 .map(|b| !b)),
@@ -1607,8 +1579,7 @@ impl BoundPredicate {
             scratch,
             &EvalEnv {
                 division_by_zero_is_error: scratch.division_by_zero_is_error,
-                scalar_subqueries: &[],
-                in_subqueries: &[],
+                subqueries: None,
                 context: None,
                 view: None,
             },

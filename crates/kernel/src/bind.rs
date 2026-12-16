@@ -231,8 +231,44 @@ pub(crate) fn no_tables_used() -> Error {
     Error::new(1064, "HY000", "SQL parser error: No tables used")
 }
 
+pub(crate) fn quantified_left_subquery() -> Error {
+    Error::new(
+        20105,
+        "HY000",
+        "not supported: a quantified subquery's left operand can't contain subquery",
+    )
+}
+
+pub(crate) fn quantified_subquery_column_count() -> Error {
+    Error::new(
+        20301,
+        "HY000",
+        "invalid input: subquery should return 1 column",
+    )
+}
+
+pub(crate) fn in_subquery_row_width(width: usize) -> Error {
+    if width == 1 {
+        scalar_in_column_count()
+    } else {
+        Error::new(
+            1241,
+            "21000",
+            format!("Operand should contain {width} column(s)"),
+        )
+    }
+}
+
 pub(crate) fn scalar_subquery_column_count() -> Error {
     Error::new(1241, "21000", "Operand should contain 1 column(s)")
+}
+
+pub(crate) fn scalar_subquery_multiple_rows() -> Error {
+    Error::new(
+        20101,
+        "HY000",
+        "internal error: scalar subquery returns more than 1 row",
+    )
 }
 
 pub(crate) fn scalar_in_column_count() -> Error {
@@ -684,6 +720,98 @@ pub(crate) fn validate_comparison_operands(
     }
     comparison_operand(left_kind, right, right_kind)?;
     comparison_operand(right_kind, left, left_kind)
+}
+
+pub(crate) fn validate_in_subquery_pair(
+    left_expr: &Expr,
+    left: &Kind,
+    right: &Kind,
+    null_subquery: bool,
+    row_valued: bool,
+) -> Result<()> {
+    let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
+    let scalar = |kind: &Kind| {
+        kind.is_number()
+            || text(kind)
+            || matches!(
+                kind,
+                Kind::Bool | Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_) | Kind::Time(_)
+            )
+    };
+    let signed = |kind: &Kind| {
+        matches!(
+            kind,
+            Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32
+        )
+    };
+    let epoch_numeric = |kind: &Kind| kind.is_integer() || matches!(kind, Kind::Decimal(..));
+    let exact = (left.is_integer() && right.is_integer())
+        || (left == &Kind::Bool && right == &Kind::Bool)
+        || (text(left) && text(right))
+        || matches!(
+            (left, right),
+            (Kind::Float | Kind::Float32, Kind::Float | Kind::Float32)
+        )
+        || matches!((left, right), (Kind::Decimal(..), Kind::Decimal(..)))
+        || matches!(
+            (left, right),
+            (Kind::Date, Kind::Date)
+                | (Kind::DateTime(_), Kind::DateTime(_))
+                | (Kind::Timestamp(_), Kind::Timestamp(_))
+                | (Kind::Time(_), Kind::Time(_))
+        );
+    let direct_numeric = row_valued
+        && (matches!(
+            (left, right),
+            (Kind::Float | Kind::Float32, right) if signed(right)
+        ) || matches!(
+            (left, right),
+            (left, Kind::Float | Kind::Float32) if signed(left)
+        ) || matches!(
+            (left, right),
+            (Kind::Decimal(..), right) if right.is_integer()
+        ) || matches!(
+            (left, right),
+            (left, Kind::Decimal(..)) if left.is_integer()
+        ));
+    let epoch_comparison = (matches!(left, Kind::DateTime(_) | Kind::Timestamp(_))
+        && epoch_numeric(right))
+        || (matches!(right, Kind::DateTime(_) | Kind::Timestamp(_)) && epoch_numeric(left));
+    if !scalar(left)
+        || !scalar(right)
+        || (!null_literal(left_expr)
+            && !null_subquery
+            && !exact
+            && !direct_numeric
+            && !epoch_comparison)
+    {
+        return Err(Error::unsupported(
+            "IN subquery comparison between these types is not implemented",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn subquery_null_projection(query: &sqlparser::ast::Query, index: usize) -> bool {
+    matches!(query.body.as_ref(), SetExpr::Select(select)
+        if matches!(select.projection.get(index), Some(SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }) if null_literal(value)))
+}
+
+pub(crate) fn validate_quantified_pair(
+    left_expr: &Expr,
+    left: &Kind,
+    right: &Kind,
+    null_subquery: bool,
+) -> Result<()> {
+    reject_json(left)?;
+    reject_json(right)?;
+    comparison_operand(right, left_expr, left)?;
+    if !null_literal(left_expr) && !null_subquery && !comparable(left, right) {
+        return Err(Error::unsupported(
+            "ANY subquery comparison between these types is not implemented",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind> {
@@ -1193,6 +1321,11 @@ fn validate_expr_uncached(
             compare_op,
             right,
             ..
+        }
+        | Expr::AllOp {
+            left: left_expr,
+            compare_op,
+            right,
         } => {
             if !matches!(
                 compare_op,
@@ -1207,8 +1340,7 @@ fn validate_expr_uncached(
                     "ANY comparison operator is not implemented",
                 ));
             }
-            let left = validate_expr(left_expr, schema)?;
-            reject_json(&left)?;
+            let left = validate_expr_with(left_expr, schema, validation)?;
             let Expr::Subquery(subquery) = unparenthesized(right) else {
                 return Err(Error::unsupported("ANY requires a subquery"));
             };
@@ -1219,23 +1351,17 @@ fn validate_expr_uncached(
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(subquery, context, schema)?;
             let [field] = output.fields.as_slice() else {
-                return Err(scalar_subquery_column_count());
+                return Err(quantified_subquery_column_count());
             };
             if contains_subquery(left_expr) {
-                return Err(Error::unsupported(
-                    "not supported: a quantified subquery's left operand can't contain subquery",
-                ));
+                return Err(quantified_left_subquery());
             }
-            reject_json(&field.kind)?;
-            comparison_operand(&left, right, &field.kind)?;
-            comparison_operand(&field.kind, left_expr, &left)?;
-            let null_subquery = matches!(subquery.body.as_ref(), SetExpr::Select(select)
-                if matches!(select.projection.first(), Some(SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }) if null_literal(value)));
-            if !null_literal(left_expr) && !null_subquery && !comparable(&left, &field.kind) {
-                return Err(Error::unsupported(
-                    "ANY subquery comparison between these types is not implemented",
-                ));
-            }
+            validate_quantified_pair(
+                left_expr,
+                &left,
+                &field.kind,
+                subquery_null_projection(subquery, 0),
+            )?;
             Ok(Kind::Bool)
         }
         Expr::InSubquery { expr, subquery, .. } => {
@@ -1251,92 +1377,21 @@ fn validate_expr_uncached(
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(subquery, context, schema)?;
             if left.len() != right.fields.len() {
-                if left.len() == 1 {
-                    return Err(scalar_in_column_count());
-                }
-                return Err(Error::new(
-                    1241,
-                    "21000",
-                    format!("Operand should contain {} column(s)", left.len()),
-                ));
+                return Err(in_subquery_row_width(left.len()));
             }
             if contains_subquery(expr) {
-                return Err(Error::unsupported(
-                    "not supported: a quantified subquery's left operand can't contain subquery",
-                ));
+                return Err(quantified_left_subquery());
             }
-            let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
-            let scalar = |kind: &Kind| {
-                kind.is_number()
-                    || text(kind)
-                    || matches!(
-                        kind,
-                        Kind::Bool
-                            | Kind::Date
-                            | Kind::DateTime(_)
-                            | Kind::Timestamp(_)
-                            | Kind::Time(_)
-                    )
-            };
-            let signed = |kind: &Kind| {
-                matches!(
-                    kind,
-                    Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32
-                )
-            };
-            let epoch_numeric =
-                |kind: &Kind| kind.is_integer() || matches!(kind, Kind::Decimal(..));
-            let row_valued = left.len() > 1;
-            for (index, ((left_expr, left), field)) in
+            for (index, ((left_expr, left_kind), field)) in
                 left.iter().zip(&kinds).zip(&right.fields).enumerate()
             {
-                let exact = (left.is_integer() && field.kind.is_integer())
-                    || (left == &Kind::Bool && field.kind == Kind::Bool)
-                    || (text(left) && text(&field.kind))
-                    || matches!(
-                        (left, &field.kind),
-                        (Kind::Float | Kind::Float32, Kind::Float | Kind::Float32)
-                    )
-                    || matches!((left, &field.kind), (Kind::Decimal(..), Kind::Decimal(..)))
-                    || matches!(
-                        (left, &field.kind),
-                        (Kind::Date, Kind::Date)
-                            | (Kind::DateTime(_), Kind::DateTime(_))
-                            | (Kind::Timestamp(_), Kind::Timestamp(_))
-                            | (Kind::Time(_), Kind::Time(_))
-                    );
-                let direct_numeric = row_valued
-                    && (matches!(
-                        (left, &field.kind),
-                        (Kind::Float | Kind::Float32, right) if signed(right)
-                    ) || matches!(
-                        (left, &field.kind),
-                        (left, Kind::Float | Kind::Float32) if signed(left)
-                    ) || matches!(
-                        (left, &field.kind),
-                        (Kind::Decimal(..), right) if right.is_integer()
-                    ) || matches!(
-                        (left, &field.kind),
-                        (left, Kind::Decimal(..)) if left.is_integer()
-                    ));
-                let epoch_comparison = (matches!(left, Kind::DateTime(_) | Kind::Timestamp(_))
-                    && epoch_numeric(&field.kind))
-                    || (matches!(&field.kind, Kind::DateTime(_) | Kind::Timestamp(_))
-                        && epoch_numeric(left));
-                let null_subquery = matches!(subquery.body.as_ref(), SetExpr::Select(select)
-                    if matches!(select.projection.get(index), Some(SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }) if null_literal(value)));
-                if !scalar(left)
-                    || !scalar(&field.kind)
-                    || (!null_literal(left_expr)
-                        && !null_subquery
-                        && !exact
-                        && !direct_numeric
-                        && !epoch_comparison)
-                {
-                    return Err(Error::unsupported(
-                        "IN subquery comparison between these types is not implemented",
-                    ));
-                }
+                validate_in_subquery_pair(
+                    left_expr,
+                    left_kind,
+                    &field.kind,
+                    subquery_null_projection(subquery, index),
+                    left.len() > 1,
+                )?;
             }
             Ok(Kind::Bool)
         }

@@ -37,6 +37,9 @@ pub(crate) struct ExecutionStats {
     pub(crate) batch_mark_batches: usize,
     pub(crate) batch_mark_rows: usize,
     pub(crate) subquery_inner_scans: usize,
+    pub(crate) vector_subquery_builds: usize,
+    pub(crate) subquery_materialized: usize,
+    pub(crate) ordered_selects: usize,
 
     // Join order & secondary index lookup.
     pub(crate) join_source_order: Vec<String>,
@@ -153,6 +156,18 @@ pub(crate) fn record_batch_mark(rows: usize) {
 
 pub(crate) fn record_subquery_inner_scan() {
     STATS.with(|stats| stats.borrow_mut().subquery_inner_scans += 1);
+}
+
+pub(crate) fn record_vector_subquery_build() {
+    STATS.with(|stats| stats.borrow_mut().vector_subquery_builds += 1);
+}
+
+pub(crate) fn record_subquery_materialized() {
+    STATS.with(|stats| stats.borrow_mut().subquery_materialized += 1);
+}
+
+pub(crate) fn record_ordered_select() {
+    STATS.with(|stats| stats.borrow_mut().ordered_selects += 1);
 }
 
 pub(crate) fn record_secondary_index_lookup() {

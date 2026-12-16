@@ -186,6 +186,11 @@ impl PartitionFile {
 
     fn open_reader(&mut self) -> Result<Option<BufReader<File>>> {
         self.finish_writer()?;
+        self.open_finished_reader()
+    }
+
+    fn open_finished_reader(&self) -> Result<Option<BufReader<File>>> {
+        debug_assert!(self.writer.is_none());
         if !self.created || self.rows == 0 {
             return Ok(None);
         }
@@ -281,6 +286,10 @@ impl HashPartitions {
 
     pub(super) fn open_partition(&mut self, part: usize) -> Result<Option<BufReader<File>>> {
         self.files[part].open_reader()
+    }
+
+    pub(super) fn open_finished_partition(&self, part: usize) -> Result<Option<BufReader<File>>> {
+        self.files[part].open_finished_reader()
     }
 
     pub(super) fn remove_partition(&mut self, part: usize) {

@@ -8,6 +8,8 @@ use sqlparser::ast::{
     Select, SelectItem, SetExpr, TableFactor, Value, visit_expressions_mut,
 };
 
+use crate::execute::subquery::SubqueryPlan;
+
 use super::{
     SharedCompile, TableMask,
     aggregate::{AGG_SLOT_PREFIX, PostAggregate, agg_slot_index, contains_aggregate},
@@ -22,9 +24,9 @@ use super::{
         classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
     },
     subquery::{
-        CorrelatedJoinSpec, CorrelatedSubqueryMode, DetachedSubquery, SubqueryScope,
-        compile_correlated_subquery, compute_ranges_and_info, detach_subqueries,
-        replace_corr_placeholders, rewrite_corr_scalar_in_expr, try_extract_exists,
+        CorrelatedJoinSpec, CorrelatedSubqueryMode, SubqueryScope, compile_correlated_subquery,
+        compute_ranges_and_info, detach_subqueries, replace_corr_placeholders,
+        rewrite_corr_scalar_in_expr, try_extract_exists,
     },
 };
 use crate::{
@@ -1580,7 +1582,7 @@ pub(super) fn bind_select_clauses(
     }
 
     for (idx, expr) in all_exprs.iter_mut().enumerate() {
-        if detach_subqueries(expr, scope)?.is_none() {
+        if detach_subqueries(expr, scope, &parsed.inputs)?.is_none() {
             return Ok(None);
         }
         if !(select_start..select_end).contains(&idx) {
@@ -1814,8 +1816,7 @@ pub(super) fn build_output_pipeline(
     has_group_by: bool,
     limit: Option<usize>,
     offset: usize,
-    sub_scalars: Vec<DetachedSubquery>,
-    sub_ins: Vec<DetachedSubquery>,
+    subqueries: Vec<SubqueryPlan>,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
@@ -2213,7 +2214,9 @@ pub(super) fn build_output_pipeline(
         .zip(select_ast)
     {
         field.name = name.clone();
-        if crate::conditional::boolean_expr(s_expr) {
+        if super::subquery::detached_probe(s_expr).is_none()
+            && crate::conditional::boolean_expr(s_expr)
+        {
             field.kind = Kind::Bool;
         }
         if let Some(global) = slot_index(s_expr)
@@ -2234,8 +2237,7 @@ pub(super) fn build_output_pipeline(
     let plan = PhysicalPlan {
         root: root_op,
         output_width: select_ast.len(),
-        scalar_subqueries: sub_scalars.into_iter().map(|(p, _)| p).collect(),
-        in_subqueries: sub_ins.into_iter().map(|(p, _)| p).collect(),
+        subqueries,
         division_by_zero_is_error: cenv.context.division_by_zero_is_error,
     };
     Ok(Some((plan, out_schema, columns)))
@@ -2319,12 +2321,11 @@ pub(super) fn compile_select_with_state(
             "more than 8 nested derived tables",
         ));
     }
-    let mut sub_scalars: Vec<DetachedSubquery> = Vec::new();
     let source_context = EvalContext {
         join_reorder_forbidden: context.join_reorder_forbidden || preserves_source_order(query),
         ..context
     };
-    let mut sub_ins: Vec<DetachedSubquery> = Vec::new();
+    let subqueries;
     let Some(parsed) = parse_select_inputs(query, shared, view, source_context, cancel)? else {
         return Ok(None);
     };
@@ -2350,8 +2351,7 @@ pub(super) fn compile_select_with_state(
             view,
             context,
             cancel,
-            scalars: sub_scalars,
-            ins: sub_ins,
+            plans: Vec::new(),
             allow_raw_subqueries: nested_source
                 || parsed.inputs.len() > 1
                 || parsed.inputs.iter().any(|source| {
@@ -2364,15 +2364,13 @@ pub(super) fn compile_select_with_state(
                     .is_some_and(|subqueries| subqueries.is_view_definition()),
         };
         let clauses = bind_select_clauses(query, &parsed, &mut scope)?;
-        sub_scalars = scope.scalars;
-        sub_ins = scope.ins;
+        subqueries = scope.plans;
         clauses
     }) else {
         return Ok(None);
     };
 
-    let scalar_kinds: Vec<Kind> = sub_scalars.iter().map(|(_, k)| k.clone()).collect();
-    let in_kinds: Vec<Kind> = sub_ins.iter().map(|(_, k)| k.clone()).collect();
+    let bindings: Vec<_> = subqueries.iter().map(|plan| plan.binding.clone()).collect();
     let uses_fulltext = crate::fulltext::needed(query);
     if uses_fulltext && parsed.inputs.len() > 1 {
         for expr in &clauses.all_exprs[clauses.where_range.clone()] {
@@ -2453,34 +2451,24 @@ pub(super) fn compile_select_with_state(
         context,
         ivfflat_query,
         join_correlation_filter: correlation_filter.as_ref(),
-        scalar_kinds: &scalar_kinds,
-        in_kinds: &in_kinds,
+        subqueries: &bindings,
         fulltext_sources: &fulltext_sources,
         outer_columns: &outer_columns,
         binding_complete: !shared.bind_without_outer,
         grouped_scope: None,
     };
-    build_select_plan(
-        parsed,
-        clauses,
-        (sub_scalars, sub_ins),
-        query,
-        view,
-        shared,
-        &cenv,
-    )
+    build_select_plan(parsed, clauses, subqueries, query, view, shared, &cenv)
 }
 
 fn build_select_plan(
     mut parsed: ParsedSelect<'_>,
     mut clauses: BoundClauses,
-    subqueries: (Vec<DetachedSubquery>, Vec<DetachedSubquery>),
+    subqueries: Vec<SubqueryPlan>,
     query: &Query,
     view: &View<'_>,
     shared: &mut SharedCompile,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<CompiledSelectPlan>> {
-    let (sub_scalars, sub_ins) = subqueries;
     let mut top_slots = BTreeSet::new();
     for range in [
         clauses.select_range.clone(),
@@ -2539,8 +2527,7 @@ fn build_select_plan(
             !parsed.group_exprs.is_empty(),
             parsed.limit,
             parsed.offset,
-            sub_scalars,
-            sub_ins,
+            subqueries,
             cenv,
         )?
         else {
@@ -2921,8 +2908,7 @@ fn build_select_plan(
         !parsed.group_exprs.is_empty(),
         parsed.limit,
         parsed.offset,
-        sub_scalars,
-        sub_ins,
+        subqueries,
         cenv,
     )?
     .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
@@ -2943,6 +2929,7 @@ pub(in crate::execute) fn compile_select(
         view_stack: Vec::new(),
         derived_counts: Vec::new(),
         spools: Vec::new(),
+        subquery_builds: Vec::new(),
         next_scan_id: 0,
         in_derived: false,
         set_branch: false,

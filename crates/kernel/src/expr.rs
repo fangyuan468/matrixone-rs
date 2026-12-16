@@ -136,6 +136,22 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     }
 }
 
+pub(crate) fn comparison_matches(order: Ordering, operator: &BinaryOperator) -> Result<bool> {
+    Ok(match operator {
+        BinaryOperator::Eq => order.is_eq(),
+        BinaryOperator::NotEq => order.is_ne(),
+        BinaryOperator::Lt => order.is_lt(),
+        BinaryOperator::LtEq => order.is_le(),
+        BinaryOperator::Gt => order.is_gt(),
+        BinaryOperator::GtEq => order.is_ge(),
+        _ => {
+            return Err(Error::unsupported(
+                "quantified comparison operator is not implemented",
+            ));
+        }
+    })
+}
+
 pub(crate) fn comparison_value(
     expr: &Expr,
     other: &Expr,
@@ -2973,11 +2989,7 @@ fn eval_uncached(
                     "21000",
                     "Operand should contain 1 column(s)",
                 )),
-                _ => Err(Error::new(
-                    20101,
-                    "HY000",
-                    "internal error: scalar subquery returns more than 1 row",
-                )),
+                _ => Err(crate::bind::scalar_subquery_multiple_rows()),
             }
         }
         Expr::Exists { subquery, negated } => {
@@ -2993,6 +3005,11 @@ fn eval_uncached(
             compare_op,
             right,
             ..
+        }
+        | Expr::AllOp {
+            left,
+            compare_op,
+            right,
         } => {
             let Expr::Subquery(query) = crate::bind::unparenthesized(right) else {
                 return Err(Error::unsupported("ANY requires a subquery"));
@@ -3001,7 +3018,15 @@ fn eval_uncached(
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
             let value = recurse(left)?;
-            executor.any_subquery(query, context, schema, row, &value, compare_op)
+            executor.quantified_subquery(
+                query,
+                context,
+                schema,
+                row,
+                &value,
+                compare_op,
+                matches!(expr, Expr::AllOp { .. }),
+            )
         }
         Expr::InSubquery {
             expr,

@@ -752,3 +752,146 @@ fn p2_window_spill_budget_and_no_legacy_fallback() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&path);
 }
+
+#[test]
+fn single_mark_subquery_executes_and_releases_its_column_build() {
+    use crate::batch::lease::Budget;
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::route::TEST_PARENT_BUDGET;
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_COMPARISONS, TEST_STARTS};
+    use std::sync::atomic::Ordering;
+
+    struct ParentGuard;
+    impl Drop for ParentGuard {
+        fn drop(&mut self) {
+            TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
+        }
+    }
+
+    let path = std::env::temp_dir().join(format!("mors-p3c1-trace-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE build_outer(id BIGINT PRIMARY KEY,g BIGINT)",
+        "INSERT INTO build_outer SELECT result,result%16 FROM generate_series(1,16384,1)",
+        "CREATE VIEW build_v AS SELECT * FROM build_outer",
+        "CREATE TABLE build_inner(g BIGINT PRIMARY KEY,v BIGINT)",
+        "INSERT INTO build_inner SELECT result,result FROM generate_series(0,15,1)",
+        "CREATE TABLE build_high(g BIGINT PRIMARY KEY,v BIGINT)",
+        "INSERT INTO build_high SELECT result,result FROM generate_series(0,16383,1)",
+    ] {
+        exec(&mut session, sql);
+    }
+
+    let reset = || {
+        reset_stats();
+        TEST_STARTS.set(0);
+        TEST_BUILD_ROWS.set(0);
+        TEST_COMPARISONS.set(0);
+    };
+    let budget = Budget::new(128 * 1024 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+    let _guard = ParentGuard;
+    for (rows, source) in [
+        (1, "build_outer"),
+        (1024, "build_v"),
+        (16384, "(SELECT * FROM build_outer)"),
+        (16384, "build_outer"),
+    ] {
+        reset();
+        let query = format!(
+            "SELECT o.id, o.g IN (SELECT v FROM build_inner WHERE g=o.g), \
+             (SELECT v FROM build_inner WHERE g=o.g) FROM {source} o WHERE o.id<={rows}"
+        );
+        let result = exec(&mut session, &query);
+        assert_eq!(result.rows.len(), rows);
+        for row in result.rows {
+            let Cell::Int(id) = row[0] else {
+                panic!("{row:?}")
+            };
+            assert_eq!(&row[1..], &[Cell::Int(1), Cell::Int(id % 16)]);
+        }
+        assert_eq!(TEST_STARTS.get(), 2, "{query}");
+        assert_eq!(TEST_BUILD_ROWS.get(), 32, "{query}");
+        assert_eq!(TEST_COMPARISONS.get(), 0, "{query}");
+        let stats = snapshot_stats();
+        assert_eq!(stats.subquery_inner_scans, 0, "{query}");
+        assert_eq!(stats.subquery_materialized, 0, "{query}");
+        assert_eq!(stats.ordered_selects, 0, "{query}");
+        assert_eq!(budget.used(), 0);
+        eprintln!(
+            "outer={rows} builds=2 build_rows=32 comparisons=0 peak_bytes={}",
+            budget.peak()
+        );
+    }
+
+    reset();
+    let reused = "SELECT (SELECT v FROM build_inner WHERE g=1), \
+                  (SELECT v FROM build_inner WHERE g=1) FROM build_outer WHERE id=1";
+    assert_eq!(exec(&mut session, reused).rows, vec![vec![Cell::Int(1); 2]]);
+    assert_eq!(TEST_STARTS.get(), 1);
+
+    reset();
+    let high = "SELECT g IN (SELECT v FROM build_high) FROM build_outer WHERE id<=16384";
+    let result = exec(&mut session, high);
+    assert!(result.rows.iter().all(|row| row == &[Cell::Int(1)]));
+    assert_eq!(result.rows.len(), 16384);
+    assert_eq!(TEST_STARTS.get(), 1);
+    assert_eq!(TEST_BUILD_ROWS.get(), 16384);
+    assert_eq!(TEST_COMPARISONS.get(), 0);
+
+    reset();
+    {
+        let _legacy = crate::execute::route::with_legacy_mode();
+        exec(
+            &mut session,
+            "SELECT (SELECT v FROM build_inner WHERE g<o.g ORDER BY g DESC LIMIT 1) \
+             FROM build_outer o WHERE id<=16",
+        );
+    }
+    let control = snapshot_stats();
+    assert!(control.subquery_materialized > 0, "{control:?}");
+    assert!(control.subquery_inner_scans > 0, "{control:?}");
+    assert!(control.ordered_selects > 0, "{control:?}");
+    assert_eq!(TEST_STARTS.get(), 0);
+    eprintln!("legacy control={control:?}");
+
+    let repeated_spool = "SELECT * FROM (SELECT 1 AS id) b WHERE id IN \
+                          (SELECT * FROM (SELECT 1 AS id) c ORDER BY id)";
+    let expected = exec(&mut session, repeated_spool).rows;
+    crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(1));
+    let spilled = exec(&mut session, repeated_spool).rows;
+    crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
+    let (partitions, bytes, _, _) = crate::execute::route::LAST_STATS.get();
+    assert!(partitions > 0 && bytes > 0, "{partitions}, {bytes}");
+    assert_eq!(spilled, expected);
+    assert_eq!(spilled, vec![vec![Cell::Int(1)]]);
+    assert_eq!(budget.used(), 0);
+    eprintln!("spill_partitions={partitions} spill_bytes={bytes}");
+
+    let tight = Budget::new(128 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tight.clone())));
+    let err = session.execute(high, &[], false).unwrap_err();
+    assert_eq!(err.code, 1037, "{err:?}");
+    assert_eq!(tight.used(), 0);
+    eprintln!("tight_peak_bytes={}", tight.peak());
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+
+    let cancel = session.cancel.clone();
+    crate::execute::route::TEST_READ_HOOK.with(|hook| {
+        hook.replace(Some(Box::new(move |_| {
+            cancel.store(true, Ordering::Release)
+        })));
+    });
+    let err = session.execute(high, &[], false).unwrap_err();
+    crate::execute::route::TEST_READ_HOOK.with(|hook| hook.replace(None));
+    session.cancel.store(false, Ordering::Release);
+    assert_eq!(err.code, 1317, "{err:?}");
+    assert_eq!(budget.used(), 0);
+    assert_eq!(exec(&mut session, reused).rows, vec![vec![Cell::Int(1); 2]]);
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
