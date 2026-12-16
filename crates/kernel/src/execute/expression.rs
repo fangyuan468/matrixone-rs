@@ -2118,6 +2118,7 @@ mod differential_tests {
             spill_budget: None,
             join_reorder_forbidden: false,
             binding_only: false,
+            group_parameter_sources: None,
             lock_trace: None,
         };
         let budget = Budget::new(1_000_000);

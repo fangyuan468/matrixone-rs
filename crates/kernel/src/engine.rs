@@ -2197,21 +2197,29 @@ impl Session {
                 ..reply
             });
         }
-        let (mut command, read_ctes) = if self.remap_hint && self.principal.is_some() {
-            (
+        let (mut command, read_ctes, group_parameter_sources) =
+            if self.remap_hint && self.principal.is_some() {
                 self.with_view(|view| {
                     let rules = self
                         .active_relation_rules(&view)?
                         .expect("checked remap setup");
-                    crate::sql::compile_remapped(sql, params, prepare, &self.database, &rules)
-                })?,
-                None,
-            )
-        } else if self.engine.execution.captures_read_ctes() {
-            crate::sql::compile_with_ctes(sql, params, prepare)?
-        } else {
-            (crate::sql::compile(sql, params, prepare)?, None)
-        };
+                    crate::sql::compile_for_session(
+                        sql,
+                        params,
+                        prepare,
+                        false,
+                        Some((&self.database, &rules)),
+                    )
+                })?
+            } else {
+                crate::sql::compile_for_session(
+                    sql,
+                    params,
+                    prepare,
+                    self.engine.execution.captures_read_ctes(),
+                    None,
+                )?
+            };
         if !prepare && let crate::sql::Command::CreateDatabase(_, _, source) = &mut command {
             *source = Some(crate::sql::database_source(catalog_source)?);
         }
@@ -2697,6 +2705,7 @@ impl Session {
             spill_budget: Some(&spill_budget),
             join_reorder_forbidden: false,
             binding_only: false,
+            group_parameter_sources: Some(&group_parameter_sources),
             lock_trace: None,
         };
         let drops_current = !prepare
@@ -3332,6 +3341,28 @@ impl Session {
                                 context,
                                 &self.cancel,
                             )? {
+                                return Ok(reply);
+                            }
+                        }
+                        if prepare
+                            && !historical
+                            && cte_checks.is_empty()
+                            && !(self.remap_hint && self.principal.is_some())
+                            && let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref()
+                            && crate::sql::grouped_subquery(query, select)
+                        {
+                            authorize_query_relations(self, query, &view)?;
+                            if let Some((reply, _)) =
+                                crate::execute::route::Route::select_general_for_caller(
+                                    query,
+                                    &view,
+                                    Some(&self.engine.sequences),
+                                    context,
+                                    &self.cancel,
+                                    true,
+                                    None,
+                                )?
+                            {
                                 return Ok(reply);
                             }
                         }

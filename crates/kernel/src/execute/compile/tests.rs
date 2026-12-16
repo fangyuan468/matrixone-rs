@@ -826,6 +826,62 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
         );
     }
 
+    for rows in [1, 1024, 16384] {
+        let query = format!(
+            "SELECT o.g IN (SELECT v FROM build_inner i WHERE i.g=o.g) AS x, COUNT(*) \
+             FROM build_outer o WHERE o.id<={rows} GROUP BY x HAVING x=1 ORDER BY x"
+        );
+        let budget = Budget::new(128 * 1024 * 1024);
+        TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+        for prepare in [true, false] {
+            reset();
+            let reply = session.execute(&query, &[], prepare).unwrap();
+            let stats = snapshot_stats();
+            assert_eq!(stats.ordered_selects, 0, "prepare={prepare}: {stats:?}");
+            assert_eq!(
+                stats.subquery_materialized, 0,
+                "prepare={prepare}: {stats:?}"
+            );
+            assert_eq!(
+                stats.subquery_inner_scans, 0,
+                "prepare={prepare}: {stats:?}"
+            );
+            assert_eq!(TEST_STARTS.get(), usize::from(!prepare));
+            assert_eq!(TEST_BUILD_ROWS.get(), if prepare { 0 } else { 16 });
+            assert_eq!(TEST_COMPARISONS.get(), 0);
+            assert_eq!(budget.used(), 0);
+            if prepare {
+                assert!(reply.rows.is_empty());
+                assert_eq!(budget.peak(), 0);
+            } else {
+                assert_eq!(reply.rows, vec![vec![Cell::Int(1), Cell::Int(rows)]]);
+            }
+            eprintln!(
+                "grouped outer={rows} prepare={prepare} starts={} build_rows={} peak_bytes={}",
+                TEST_STARTS.get(),
+                TEST_BUILD_ROWS.get(),
+                budget.peak()
+            );
+        }
+    }
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+
+    reset();
+    let volatile = "SELECT SLEEP(0)+(o.g IN (SELECT v FROM build_inner i WHERE i.g=o.g)) x, \
+                    COUNT(*) FROM build_outer o WHERE o.id<=17 GROUP BY x HAVING x=x ORDER BY x";
+    reset();
+    crate::expr::TEST_SLEEP_CALLS.set(0);
+    session.execute(volatile, &[], true).unwrap();
+    assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0);
+    assert_eq!(TEST_STARTS.get(), 0);
+    assert_eq!(
+        exec(&mut session, volatile).rows,
+        vec![vec![Cell::Int(1), Cell::Int(17)]]
+    );
+    assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 17);
+    assert_eq!(TEST_STARTS.get(), 1);
+    eprintln!("volatile key: 17 evaluations over 17 inputs, one right-side start");
+
     reset();
     let reused = "SELECT (SELECT v FROM build_inner WHERE g=1), \
                   (SELECT v FROM build_inner WHERE g=1) FROM build_outer WHERE id=1";

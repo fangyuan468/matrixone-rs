@@ -1,17 +1,54 @@
 //! Session state needed while evaluating a statement.
 
 use crate::types::{Cell, Error, Kind, Result, Row, Schema, bad};
-use sqlparser::ast::{BinaryOperator, Expr, Ident, Query, SearchModifier, Value, Visit, Visitor};
+use sqlparser::ast::{
+    BinaryOperator, Expr, GroupByExpr, Ident, OrderBy, Query, SearchModifier, Select, SelectItem,
+    Value, Visit, Visitor,
+};
 use std::{
     any::Any,
     cell::{Cell as BudgetCell, RefCell},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ops::ControlFlow,
     rc::Rc,
 };
 
 pub(crate) type SpillBudget = Rc<BudgetCell<usize>>;
 pub(crate) type ExistsFilterPair = (Rc<dyn Any>, Rc<dyn Any>);
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct GroupedClauses {
+    pub projection: Vec<SelectItem>,
+    pub group_by: GroupByExpr,
+    pub having: Option<Expr>,
+    pub order_by: Option<OrderBy>,
+}
+
+impl GroupedClauses {
+    pub(crate) fn of(query: &Query, select: &Select) -> Self {
+        Self {
+            projection: select.projection.clone(),
+            group_by: select.group_by.clone(),
+            having: select.having.clone(),
+            order_by: query.order_by.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GroupParameterSources {
+    pub(crate) clauses: BTreeMap<sqlparser::tokenizer::Span, Vec<(GroupedClauses, GroupedClauses)>>,
+}
+
+impl GroupParameterSources {
+    pub(crate) fn get(&self, query: &Query, select: &Select) -> Option<&GroupedClauses> {
+        let candidates = self.clauses.get(&select.select_token.0.span)?;
+        let plain = GroupedClauses::of(query, select);
+        candidates
+            .iter()
+            .find_map(|(original, annotated)| (original == &plain).then_some(annotated))
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct OuterColumn {
@@ -651,5 +688,6 @@ pub(crate) struct EvalContext<'a> {
     // An enclosing consumer requires the legacy JOIN input order.
     pub join_reorder_forbidden: bool,
     pub binding_only: bool,
+    pub group_parameter_sources: Option<&'a GroupParameterSources>,
     pub lock_trace: Option<&'a crate::row_identity::Trace>,
 }

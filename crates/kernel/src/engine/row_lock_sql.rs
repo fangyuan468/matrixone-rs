@@ -136,6 +136,7 @@ pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'
         spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
         binding_only: false,
+        group_parameter_sources: None,
         lock_trace: None,
     };
     f(context)
@@ -1627,6 +1628,7 @@ pub(super) fn pin_autocommit_update(
         spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
         binding_only: false,
+        group_parameter_sources: None,
         lock_trace: None,
     };
     let found = session.with_view(|view| {

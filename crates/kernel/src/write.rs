@@ -5987,6 +5987,7 @@ mod staged_tests {
             spill_budget: None,
             join_reorder_forbidden: false,
             binding_only: false,
+            group_parameter_sources: None,
             lock_trace: None,
         };
         let creator = crate::views::Creator {

@@ -24,8 +24,16 @@ pub(crate) fn contains_sleep(ast: &impl Visit) -> bool {
     ast.visit(&mut Sleep).is_break()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_SLEEP_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn sleep(value: Cell, context: EvalContext<'_>) -> Result<Cell> {
     use std::time::{Duration, Instant};
+
+    #[cfg(test)]
+    TEST_SLEEP_CALLS.set(TEST_SLEEP_CALLS.get() + 1);
 
     let invalid = |message| {
         Error::new(
@@ -4318,6 +4326,7 @@ mod compact_filter_tests {
             spill_budget: None,
             join_reorder_forbidden: false,
             binding_only: false,
+            group_parameter_sources: None,
             lock_trace: None,
         };
         for op in [
