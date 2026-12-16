@@ -143,27 +143,8 @@ pub(super) fn plain(
     let source = crate::sql::sources(query)?;
     if let [source] = source.as_slice() {
         let name = crate::schema::table_name(crate::sql::relation(source)?, context.database)?;
-        view.schema(&name).map_err(|error| match error.code {
-            1049 => {
-                let database = name.split_once('.').map_or("", |(database, _)| database);
-                Error::new(
-                    error.code,
-                    error.state,
-                    format!("Unknown database {database}"),
-                )
-            }
-            1146 => {
-                let table = name
-                    .rsplit_once('.')
-                    .map_or(name.as_str(), |(_, table)| table);
-                Error::new(
-                    error.code,
-                    error.state,
-                    format!("SQL parser error: table \"{table}\" does not exist"),
-                )
-            }
-            _ => error,
-        })?;
+        view.schema(&name)
+            .map_err(|error| crate::schema::relation_error(&name, error))?;
     }
     crate::query::select_ordered(
         query,

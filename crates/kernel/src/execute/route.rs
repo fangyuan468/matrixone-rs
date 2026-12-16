@@ -544,10 +544,6 @@ impl Route {
         ) {
             Ok(Some(compiled)) => compiled,
             Ok(None) => return Ok(None),
-            // Let the existing query path supply client-facing missing-relation diagnostics.
-            Err(error) if matches!(error.code, 1049 | 1146) && !crate::sql::is_multi(query) => {
-                return Ok(None);
-            }
             Err(error) => return Err(error),
         };
         let reply = Reply {
@@ -673,7 +669,6 @@ impl Route {
                 match super::compile::compile_select(query, view, context, cancel, true) {
                     Ok(Some(compiled)) => compiled,
                     Ok(None) => return Ok(None),
-                    Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
                     Err(error) => return Err(error),
                 };
             return Ok(Some((

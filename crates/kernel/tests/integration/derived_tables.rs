@@ -492,3 +492,77 @@ fn derived_sources_reauthorize_and_read_the_same_transaction_snapshot() {
     sql(&mut admin, "ROLLBACK");
     assert_eq!(sql(&mut admin, derived_join).rows, vec![vec![Cell::Int(1)]]);
 }
+
+#[test]
+fn nested_source_binding_preserves_missing_object_diagnostics() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t(k INT PRIMARY KEY,v INT)");
+    sql(&mut s, "CREATE VIEW vt AS SELECT k,v FROM t");
+    let missing_table = "SQL parser error: table \"missing\" does not exist";
+    for (q, code, state, message) in [
+        (
+            "SELECT * FROM (SELECT * FROM missing) d",
+            1146,
+            "42S02",
+            missing_table,
+        ),
+        (
+            "SELECT 1 UNION ALL SELECT x FROM missing",
+            1146,
+            "42S02",
+            missing_table,
+        ),
+        (
+            "WITH x AS (SELECT * FROM missing) SELECT 1",
+            1146,
+            "42S02",
+            missing_table,
+        ),
+        (
+            "SELECT * FROM (SELECT * FROM missingdb.nosuch) d",
+            1049,
+            "42000",
+            "Unknown database missingdb",
+        ),
+        (
+            "SELECT * FROM vt WHERE no_col=1",
+            20301,
+            "HY000",
+            "invalid input: column no_col does not exist",
+        ),
+        (
+            "SELECT x.bad FROM vt x",
+            20301,
+            "HY000",
+            "invalid input: column bad does not exist",
+        ),
+        (
+            "SELECT no_col FROM t UNION ALL SELECT k FROM t",
+            20301,
+            "HY000",
+            "invalid input: column no_col does not exist",
+        ),
+        (
+            "SELECT * FROM (SELECT * FROM vt) b ORDER BY missing",
+            20301,
+            "HY000",
+            "invalid input: column missing does not exist",
+        ),
+    ] {
+        for prepare in [false, true] {
+            let error = s.execute(q, &[], prepare).unwrap_err();
+            assert_eq!((error.code, error.state), (code, state), "{q}: {error:?}");
+            assert_eq!(error.message, message, "{q}: {error:?}");
+        }
+    }
+    let error = s
+        .execute(
+            "PREPARE bad_stmt FROM 'SELECT * FROM (SELECT * FROM missing) d'",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1146, "42S02"));
+    assert_eq!(error.message, missing_table, "{error:?}");
+}

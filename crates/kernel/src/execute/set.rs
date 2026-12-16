@@ -343,12 +343,12 @@ impl KeyCounts {
         }
     }
 
-    fn matches(&mut self, row: &[Cell], all: bool) -> Result<bool> {
+    fn matches(&mut self, row: &[Cell], consume: bool) -> Result<bool> {
         let key = row.iter().map(equality_key).collect::<Result<Vec<_>>>()?;
         let Some(count) = self.counts.get_mut(&key).filter(|count| **count != 0) else {
             return Ok(false);
         };
-        if all {
+        if consume {
             *count -= 1;
         }
         Ok(true)
@@ -410,8 +410,9 @@ impl SetOp {
             exec,
             &self.schema,
             Some(&mut |row| {
-                let found = counts.matches(row, self.all)?;
-                if found == (self.operator == SetOperator::Intersect) {
+                let intersect = self.operator == SetOperator::Intersect;
+                let found = counts.matches(row, intersect && self.all)?;
+                if found == intersect {
                     unique(row)
                 } else {
                     Ok(false)

@@ -1537,3 +1537,52 @@ fn derived_join_sink_stops_before_later_projection_error() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn derived_topk_probes_only_when_executed() {
+    use crate::ivfflat::DECODED_ENTRIES;
+
+    let path = test_path("ivfflat-derived");
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE vectors(id INT PRIMARY KEY, embedding VECF32(2), KEY vec USING ivfflat(embedding) LISTS=1)",
+        "INSERT INTO vectors VALUES (1,'[3,4]'),(2,'[0,0]'),(3,NULL)",
+    ] {
+        session.execute(statement, &[], false).unwrap();
+    }
+
+    for (query, expected, uses_index) in [
+        (
+            "SELECT * FROM (SELECT id FROM vectors ORDER BY l2_distance(embedding,'[0,0]') LIMIT 1) d",
+            2,
+            true,
+        ),
+        (
+            "SELECT * FROM (SELECT id FROM vectors ORDER BY id LIMIT 1) d",
+            1,
+            false,
+        ),
+        (
+            "SELECT * FROM (SELECT id FROM vectors WHERE id=3) d",
+            3,
+            false,
+        ),
+    ] {
+        DECODED_ENTRIES.set(0);
+        let prepared = session.execute(query, &[], true).unwrap();
+        assert!(prepared.rows.is_empty());
+        assert_eq!(DECODED_ENTRIES.get(), 0, "{query}");
+        assert_eq!(
+            session.execute(query, &[], false).unwrap().rows,
+            vec![vec![Cell::Int(expected)]],
+            "{query}"
+        );
+        assert_eq!(DECODED_ENTRIES.get() > 0, uses_index, "{query}");
+    }
+
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

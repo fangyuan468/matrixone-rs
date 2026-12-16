@@ -197,3 +197,123 @@ fn aggregate_cte_view_matches_select_with_join_and_scalar_reference() {
     let mut session = fixture.session();
     assert_eq!(sql(&mut session, "SELECT * FROM v").rows, expected);
 }
+
+#[test]
+fn view_sources_preserve_outer_correlations_and_row_membership() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for q in [
+        "CREATE TABLE t(k INT PRIMARY KEY,v INT)",
+        "INSERT INTO t VALUES (1,5),(2,6),(3,NULL),(4,6)",
+        "CREATE TABLE u(k INT PRIMARY KEY,v INT)",
+        "INSERT INTO u VALUES (2,62),(5,65),(3,63)",
+        "CREATE VIEW vt AS SELECT k,v FROM t",
+        "CREATE VIEW vv AS SELECT k,v FROM vt",
+    ] {
+        sql(&mut s, q);
+    }
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Null],
+        vec![Cell::Int(2), Cell::Int(62)],
+        vec![Cell::Int(3), Cell::Int(63)],
+        vec![Cell::Int(4), Cell::Null],
+    ];
+    let scalar = "SELECT d.k,(SELECT MAX(u.v) FROM u WHERE u.k=d.k) AS m FROM vt d ORDER BY 1";
+    for q in [
+        scalar,
+        "SELECT d.k,(SELECT MAX(u.v) FROM u WHERE u.k=d.k) AS m FROM vv d ORDER BY 1",
+        "SELECT d.k,(SELECT MAX(u.v) FROM u WHERE u.k=d.k) AS m FROM (SELECT * FROM vt) d ORDER BY 1",
+    ] {
+        let prepared = s.execute(q, &[], true).unwrap();
+        assert_eq!(
+            prepared
+                .columns
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["k", "m"]
+        );
+        assert_eq!(sql(&mut s, q).rows, expected);
+    }
+    assert_eq!(
+        sql(&mut s, &format!("{scalar} LIMIT 2")).rows,
+        expected[..2]
+    );
+    let member = "SELECT k FROM vt WHERE k IN (SELECT u.k FROM u WHERE u.v > vt.v) ORDER BY k";
+    assert_eq!(sql(&mut s, member).rows, vec![vec![Cell::Int(2)]]);
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT k FROM vt WHERE (k,v) IN (SELECT k,v FROM t) ORDER BY k"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(4)]]
+    );
+    sql(&mut s, "BEGIN");
+    assert_eq!(
+        sql(&mut s, &format!("{member} FOR UPDATE")).rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut s, "ROLLBACK");
+    sql(
+        &mut s,
+        "CREATE TABLE temp_dest AS SELECT d.k,(SELECT MAX(u.v) FROM u WHERE u.k=d.k) AS m FROM vt d",
+    );
+    let stored = sql(&mut s, "SELECT * FROM temp_dest ORDER BY k");
+    assert_eq!(stored.rows, expected);
+    assert_eq!(
+        stored
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.kind.as_str()))
+            .collect::<Vec<_>>(),
+        [("k", "int32"), ("m", "int32")]
+    );
+    sql(&mut s, &format!("PREPARE s FROM '{scalar}'"));
+    assert_eq!(sql(&mut s, "EXECUTE s").rows, expected);
+}
+
+#[test]
+fn view_outer_subquery_uses_callers_grants() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = fixture.session();
+    for statement in [
+        "CREATE TABLE t(k INT PRIMARY KEY, v INT)",
+        "INSERT INTO t VALUES (1,5),(2,6)",
+        "CREATE VIEW vt AS SELECT k,v FROM t",
+        "CREATE ROLE reader",
+        "CREATE USER r IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+        "GRANT SELECT ON VIEW default.vt TO reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let mut reader = user(engine, "r");
+    assert_eq!(
+        sql(&mut reader, "SELECT v FROM vt ORDER BY k").rows.len(),
+        2
+    );
+    let query = "SELECT d.k,(SELECT MAX(t.v) FROM t WHERE t.k=d.k) AS m FROM vt d ORDER BY 1";
+    let assert_denied = |reader: &mut Session, query: &str| {
+        for prepare in [false, true] {
+            let error = reader.execute(query, &[], prepare).unwrap_err();
+            assert_eq!(
+                (error.code, error.state),
+                (20101, "HY000"),
+                "{query}: {error:?}"
+            );
+        }
+    };
+    assert_denied(&mut reader, query);
+    assert_denied(&mut reader, "SELECT * FROM (SELECT * FROM missing) d");
+    sql(&mut admin, "GRANT SELECT ON TABLE default.t TO reader");
+    assert_eq!(
+        sql(&mut reader, query).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(5)],
+            vec![Cell::Int(2), Cell::Int(6)]
+        ]
+    );
+    sql(&mut admin, "REVOKE SELECT ON TABLE default.t FROM reader");
+    assert_denied(&mut reader, query);
+}

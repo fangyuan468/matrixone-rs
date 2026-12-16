@@ -2,6 +2,28 @@ use crate::types::*;
 use sqlparser::ast::*;
 use std::collections::HashSet;
 
+pub(crate) fn relation_error(name: &str, error: Error) -> Error {
+    match error.code {
+        1049 => {
+            let database = name.split_once('.').map_or("", |(database, _)| database);
+            Error::new(
+                error.code,
+                error.state,
+                format!("Unknown database {database}"),
+            )
+        }
+        1146 => {
+            let table = name.rsplit_once('.').map_or(name, |(_, table)| table);
+            Error::new(
+                error.code,
+                error.state,
+                format!("SQL parser error: table \"{table}\" does not exist"),
+            )
+        }
+        _ => error,
+    }
+}
+
 pub(crate) fn ident(name: &str) -> Result<String> {
     if name.is_empty()
         || name.chars().count() > 64

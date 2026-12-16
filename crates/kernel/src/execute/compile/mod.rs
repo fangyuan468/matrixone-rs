@@ -92,6 +92,7 @@ pub(super) struct SharedCompile {
     pub(super) next_scan_id: usize,
     pub(super) in_derived: bool,
     pub(super) set_branch: bool,
+    pub(super) bind_without_outer: bool,
 }
 
 impl SharedCompile {

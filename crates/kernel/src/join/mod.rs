@@ -163,7 +163,7 @@ pub(crate) fn bind_inner_slots(
     inputs: &[(TableFactor, Schema)],
     expressions: &mut [Expr],
 ) -> Result<Vec<Range<usize>>> {
-    bind_inner_slots_scoped(inputs, expressions, &[], None)
+    bind_inner_slots_scoped(inputs, expressions, &[], None, false)
 }
 
 pub(crate) fn bind_inner_slots_scoped(
@@ -171,6 +171,7 @@ pub(crate) fn bind_inner_slots_scoped(
     expressions: &mut [Expr],
     on_scopes: &[Option<Range<usize>>],
     outer: Option<&crate::context::OuterScope<'_>>,
+    require_columns: bool,
 ) -> Result<Vec<Range<usize>>> {
     let mut sources: Vec<InnerSource> = Vec::with_capacity(inputs.len());
     let mut ranges = Vec::with_capacity(inputs.len());
@@ -354,6 +355,36 @@ pub(crate) fn bind_inner_slots_scoped(
                     .is_none()
             {
                 return Err(Error::new(1054, "42S22", "unknown column in 'on clause'"));
+            }
+            if require_columns && result.is_none() {
+                let qualified_local = qualifier.is_some_and(|qualifier| {
+                    visible
+                        .iter()
+                        .any(|source| crate::schema::name_eq(&source.alias, &qualifier.value))
+                });
+                if !qualified_local
+                    && crate::context::resolve_outer(
+                        outer,
+                        qualifier.map(|name| name.value.as_str()),
+                        &column.value,
+                    )?
+                    .is_some()
+                {
+                    return Ok(None);
+                }
+                let message = match qualifier {
+                    Some(name)
+                        if !qualified_local
+                            && !crate::context::outer_qualifier_exists(outer, &name.value) =>
+                    {
+                        format!(
+                            "invalid input: missing FROM-clause entry for table '{}'",
+                            name.value
+                        )
+                    }
+                    _ => format!("invalid input: column {} does not exist", column.value),
+                };
+                return Err(Error::new(20301, "HY000", message));
             }
             Ok(result)
         };

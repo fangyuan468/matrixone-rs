@@ -52,15 +52,26 @@ fn distance_range_filters_selected_lists_before_topk() {
     );
     sql(&mut session, "SET probe_limit=1");
     assert!(ids(sql(&mut session, range)).len() < 5);
+    let nested = format!("SELECT * FROM ({range}) d");
+    assert!(ids(sql(&mut session, &nested)).len() < 5);
     sql(&mut session, "SET probe_limit=8");
+    assert_eq!(
+        ids(sql(&mut session, &nested)),
+        vec![101, 102, 103, 104, 105]
+    );
     sql(&mut session, "BEGIN");
     sql(
         &mut session,
         "UPDATE ranged SET embedding='[102.5]' WHERE id=1",
     );
     assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 1, 103, 104]);
+    assert_eq!(ids(sql(&mut session, &nested)), vec![101, 102, 1, 103, 104]);
     sql(&mut session, "ROLLBACK");
     assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 103, 104, 105]);
+    assert_eq!(
+        ids(sql(&mut session, &nested)),
+        vec![101, 102, 103, 104, 105]
+    );
     let disjunction = "SELECT id FROM ranged WHERE l2_distance(embedding,'[0]') > 239 OR id=1 ORDER BY l2_distance(embedding,'[0]') LIMIT 5";
     assert_eq!(ids(sql(&mut session, disjunction)), vec![1, 240]);
 }
@@ -493,6 +504,13 @@ fn clustered_entries_follow_row_versions_tenant_scope_and_named_snapshots() {
     assert_eq!(nearest(&mut writer, "app.v", "[0]", 2), [5, 4]);
     assert_eq!(
         nearest(&mut writer, "app.v {snapshot='saved'}", "[0]", 2),
+        [1, 3]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut writer,
+            "SELECT * FROM (SELECT id FROM app.v {snapshot='saved'} ORDER BY l2_distance(embedding,'[0]') LIMIT 2) d",
+        )),
         [1, 3]
     );
     sql(&mut writer, "RESTORE TABLE app.v{snapshot=saved}");
@@ -938,4 +956,62 @@ fn corrupt_rocks_index(path: &std::path::Path, corruption: &str) {
         }
         _ => unreachable!(),
     }
+}
+
+#[test]
+fn indexed_vector_table_in_query_sources() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for q in [
+        "CREATE TABLE vec(id INT PRIMARY KEY, embedding VECF32(2), KEY ke USING ivfflat(embedding) LISTS=1 OP_TYPE 'vector_l2_ops')",
+        "INSERT INTO vec VALUES (1,'[0,0]'),(2,'[3,4]')",
+    ] {
+        sql(&mut s, q);
+    }
+    let derived = "SELECT id FROM (SELECT id FROM vec WHERE id=2) d";
+    for (q, expected) in [
+        ("SELECT id FROM vec WHERE id=2", vec![2]),
+        ("SELECT * FROM (SELECT id FROM vec WHERE id=2) x", vec![2]),
+        (
+            "SELECT id FROM vec WHERE id=2 UNION ALL SELECT 7",
+            vec![2, 7],
+        ),
+        (
+            "WITH x AS (SELECT id FROM vec WHERE id=2) SELECT * FROM x",
+            vec![2],
+        ),
+        (
+            "SELECT * FROM (SELECT id FROM vec ORDER BY id LIMIT 1) x",
+            vec![1],
+        ),
+        (
+            "SELECT * FROM (SELECT id FROM vec ORDER BY l2_distance(embedding,'[0,0]') LIMIT 1) x",
+            vec![1],
+        ),
+    ] {
+        let prepared = s.execute(q, &[], true).unwrap();
+        assert_eq!(prepared.columns[0].name, "id", "{q}");
+        assert!(prepared.rows.is_empty(), "{q}");
+        assert_eq!(ids(sql(&mut s, q)), expected, "{q}");
+    }
+    sql(&mut s, "CREATE VIEW vf AS SELECT id FROM vec WHERE id=2");
+    assert_eq!(ids(sql(&mut s, "SELECT * FROM vf")), vec![2]);
+    sql(&mut s, "CREATE TABLE result_target (id INT)");
+    assert_eq!(
+        sql(&mut s, &format!("INSERT INTO result_target {derived}")).affected,
+        1
+    );
+    assert_eq!(ids(sql(&mut s, "SELECT * FROM result_target")), vec![2]);
+    sql(&mut s, &format!("PREPARE p FROM '{derived}'"));
+    assert_eq!(ids(sql(&mut s, "EXECUTE p")), vec![2]);
+    let nearest =
+        "SELECT * FROM (SELECT id FROM vec ORDER BY l2_distance(embedding,'[0,0]') LIMIT 3) d";
+    let filtered = "SELECT * FROM (SELECT id FROM vec WHERE id<>1 ORDER BY l2_distance(embedding,'[0,0]') LIMIT 2) d";
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "INSERT INTO vec VALUES (3,'[1,0]'),(4,NULL)");
+    assert_eq!(ids(sql(&mut s, nearest)), vec![1, 3, 2]);
+    assert_eq!(ids(sql(&mut s, filtered)), vec![4, 3]);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(ids(sql(&mut s, nearest)), vec![1, 2]);
+    assert_eq!(ids(sql(&mut s, filtered)), vec![2]);
 }

@@ -40,6 +40,22 @@ pub(super) struct SubqueryScope<'a> {
     pub(super) allow_raw_subqueries: bool,
 }
 
+impl SubqueryScope<'_> {
+    fn bind_independent(
+        &mut self,
+        query: &sqlparser::ast::Query,
+    ) -> Result<Option<super::select::CompiledSelectPlan>> {
+        // The scoped evaluator can validate unresolved names once the
+        // containing row's columns are available.
+        let previous = self.shared.bind_without_outer;
+        self.shared.bind_without_outer = true;
+        let plan =
+            compile_select_with_state(query, self.shared, self.view, self.context, self.cancel);
+        self.shared.bind_without_outer = previous;
+        plan
+    }
+}
+
 pub(super) fn detach_subqueries(
     expr: &mut Expr,
     scope: &mut SubqueryScope<'_>,
@@ -48,20 +64,16 @@ pub(super) fn detach_subqueries(
         Expr::Nested(inner) => detach_subqueries(inner, scope),
         Expr::Subquery(subquery) => {
             let allow_raw = scope.allow_raw_subqueries && scope.context.subqueries.is_some();
-            let compiled = compile_select_with_state(
-                subquery,
-                scope.shared,
-                scope.view,
-                scope.context,
-                scope.cancel,
-            );
+            let compiled = scope.bind_independent(subquery);
             let (plan, schema, _, _) = match compiled {
                 Ok(Some(compiled)) => compiled,
                 // The independent compiler has no binding for the current
                 // row. The scoped evaluator validates potentially outer
                 // columns against that row before executing the subquery.
                 Ok(None) if allow_raw => return Ok(Some(())),
-                Err(error) if allow_raw && error.code == 1054 => return Ok(Some(())),
+                Err(error) if allow_raw && error.code == 1054 => {
+                    return Ok(Some(()));
+                }
                 Ok(None) => return Ok(None),
                 Err(error) => return Err(error),
             };
@@ -100,16 +112,12 @@ pub(super) fn detach_subqueries(
             if allow_raw && scope.shared.set_branch {
                 return Ok(Some(()));
             }
-            let (plan, schema, _, _) = match compile_select_with_state(
-                subquery,
-                scope.shared,
-                scope.view,
-                scope.context,
-                scope.cancel,
-            ) {
+            let (plan, schema, _, _) = match scope.bind_independent(subquery) {
                 Ok(Some(compiled)) => compiled,
                 Ok(None) if allow_raw => return Ok(Some(())),
-                Err(error) if allow_raw && error.code == 1054 => return Ok(Some(())),
+                Err(error) if allow_raw && error.code == 1054 => {
+                    return Ok(Some(()));
+                }
                 Ok(None) => return Ok(None),
                 Err(error) => return Err(error),
             };
@@ -1089,6 +1097,7 @@ pub(super) fn compile_correlated_subquery(
     let inner_scalar_kinds: Vec<Kind> = inner_scalars.iter().map(|(_, k)| k.clone()).collect();
     let inner_in_kinds: Vec<Kind> = inner_ins.iter().map(|(_, k)| k.clone()).collect();
     let inner_cenv = CompileEnv {
+        ivfflat_query: None,
         join_correlation_filter: None,
         context: scope.context,
         scalar_kinds: &inner_scalar_kinds,

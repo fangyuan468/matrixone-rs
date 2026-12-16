@@ -5716,6 +5716,16 @@ fn validate_nested_select_locks(ast: &impl Visit, root: Option<&Query>) -> Resul
     }
 }
 
+pub(crate) fn validate_except_quantifier(
+    op: SetOperator,
+    quantifier: &SetQuantifier,
+) -> Result<()> {
+    if op == SetOperator::Except && *quantifier == SetQuantifier::All {
+        return Err(Error::unsupported("EXCEPT/MINUS ALL clause"));
+    }
+    Ok(())
+}
+
 fn validate_set_operation(
     query: &Query,
     count: usize,
@@ -5738,14 +5748,16 @@ fn validate_set_operation(
     let SetExpr::SetOperation {
         left,
         right,
-        set_quantifier: SetQuantifier::None | SetQuantifier::Distinct | SetQuantifier::All,
-        ..
+        op,
+        set_quantifier:
+            quantifier @ (SetQuantifier::None | SetQuantifier::Distinct | SetQuantifier::All),
     } = query.body.as_ref()
     else {
         return Err(Error::unsupported(
             "set operation quantifier is not implemented",
         ));
     };
+    validate_except_quantifier(*op, quantifier)?;
     for operand in [left, right] {
         let branch = bare_query(operand.as_ref().clone());
         match branch.body.as_ref() {

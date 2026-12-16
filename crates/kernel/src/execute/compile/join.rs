@@ -555,6 +555,7 @@ pub(super) fn build_leaf_node(
         prune: prune_ops,
         output_sources,
         lookup,
+        ivfflat_query: cenv.ivfflat_query.map(|query| Box::new(query.clone())),
         include_row_key: src.include_row_key,
     }));
 

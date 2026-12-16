@@ -470,10 +470,6 @@ fn set_operations_use_aligned_keys_nulls_and_multiplicities() {
             .rows,
         vec![vec![Cell::Int(2)]]
     );
-    for operator in ["EXCEPT ALL", "MINUS ALL"] {
-        let query = format!("SELECT 1 {operator} SELECT 1");
-        assert!(sql(&mut s, &query).rows.is_empty());
-    }
     for q in [
         "SELECT 1 INTERSECT SELECT 1,2",
         "SELECT 1 EXCEPT SELECT * FROM missing",
@@ -679,7 +675,6 @@ fn set_quantifiers_preserve_null_and_non_null_multiplicity() {
     use Cell::{Int, Null};
     for (operator, expected) in [
         ("INTERSECT ALL", vec![Int(1), Int(1), Null]),
-        ("EXCEPT ALL", vec![Int(1), Int(2), Null]),
         (
             "UNION ALL",
             vec![
@@ -698,6 +693,7 @@ fn set_quantifiers_preserve_null_and_non_null_multiplicity() {
         ("UNION", vec![Int(1), Int(2), Int(3), Null]),
         ("INTERSECT", vec![Int(1), Null]),
         ("EXCEPT", vec![Int(2)]),
+        ("MINUS", vec![Int(2)]),
     ] {
         let result = sql(
             &mut session,
@@ -723,4 +719,43 @@ fn set_quantifiers_preserve_null_and_non_null_multiplicity() {
         .rows
         .is_empty()
     );
+}
+
+#[test]
+fn except_and_minus_reject_all_in_nested_and_prepared_queries() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for operator in ["EXCEPT ALL", "MINUS ALL"] {
+        for pair in [("1", "1"), ("1", "2")] {
+            let set = format!("SELECT {} {operator} SELECT {}", pair.0, pair.1);
+            for q in [
+                set.clone(),
+                format!("SELECT * FROM ({set}) d"),
+                format!("WITH c AS ({set}) SELECT 1"),
+            ] {
+                for prepare in [false, true] {
+                    let error = s.execute(&q, &[], prepare).unwrap_err();
+                    assert_eq!(
+                        (error.code, error.state, error.message.as_str()),
+                        (1235, "0A000", "EXCEPT/MINUS ALL clause"),
+                        "{q}"
+                    );
+                }
+            }
+            let error = s
+                .execute(&format!("PREPARE p FROM '{set}'"), &[], false)
+                .unwrap_err();
+            assert_eq!(
+                (error.code, error.state, error.message.as_str()),
+                (1235, "0A000", "EXCEPT/MINUS ALL clause")
+            );
+        }
+    }
+    for q in [
+        "SELECT 1 EXCEPT SELECT 2",
+        "SELECT 1 MINUS SELECT 2",
+        "SELECT 1 INTERSECT ALL SELECT 1",
+    ] {
+        assert_eq!(sql(&mut s, q).rows, vec![vec![Cell::Int(1)]], "{q}");
+    }
 }

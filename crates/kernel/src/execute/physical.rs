@@ -1028,6 +1028,7 @@ pub(super) struct ScanOp {
     pub(super) prune: Vec<(usize, PruneOp)>,
     pub(super) output_sources: Vec<(bool, usize)>,
     pub(super) lookup: Option<ScanLookup>,
+    pub(super) ivfflat_query: Option<Box<sqlparser::ast::Query>>,
     pub(super) include_row_key: bool,
 }
 
@@ -1425,6 +1426,25 @@ impl ScanOp {
                     }
                 }
             };
+        }
+
+        if let Some(query) = &self.ivfflat_query
+            && let Some(context) = exec.eval_env.context
+            && let Some(search) = crate::ivfflat::plan(
+                query,
+                Some(&self.schema),
+                active_view,
+                Some(&self.table),
+                context,
+                exec.cancel,
+            )?
+        {
+            let needed = self.needed_mask();
+            return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
+                search.for_each_row(active_view, &self.table, exec.cancel, &mut |(_, row)| {
+                    emit(row)
+                })
+            });
         }
 
         #[cfg(test)]

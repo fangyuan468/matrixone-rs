@@ -635,6 +635,7 @@ pub(super) struct FulltextSource {
 }
 
 pub(super) struct CompileEnv<'a> {
+    pub(super) ivfflat_query: Option<&'a sqlparser::ast::Query>,
     pub(super) context: EvalContext<'a>,
     pub(super) join_correlation_filter: Option<&'a std::sync::Arc<sqlparser::ast::Query>>,
     pub(super) scalar_kinds: &'a [Kind],

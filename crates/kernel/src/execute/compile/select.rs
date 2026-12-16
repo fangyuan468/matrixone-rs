@@ -272,7 +272,10 @@ pub(super) fn compile_source_factor(
                 (sys.schema()?, true, 1024)
             } else if view.is_snapshot_relation(&table) {
                 (view.schema(&table)?, false, 1024)
-            } else if let Some((_, s)) = view.column_table(&table)? {
+            } else if let Some((_, s)) = view
+                .column_table(&table)
+                .map_err(|error| crate::schema::relation_error(&table, error))?
+            {
                 let est = if need_rows_hint {
                     view.join_cold_rows_hint(&table, cancel)?
                         .unwrap_or(64)
@@ -1481,6 +1484,17 @@ pub(super) fn bind_select_clauses(
     let order_start = all_exprs.len();
     let mut order_specs = Vec::new();
     if let Some(order) = &query.order_by {
+        let historical_schema = match parsed.inputs.as_slice() {
+            [source]
+                if source
+                    .base_table
+                    .as_deref()
+                    .is_some_and(|name| scope.view.is_snapshot_relation(name)) =>
+            {
+                Some(&source.schema)
+            }
+            _ => None,
+        };
         for item in &order.exprs {
             let ordinal = match crate::bind::order_position(
                 crate::bind::unparenthesized(&item.expr),
@@ -1512,7 +1526,18 @@ pub(super) fn bind_select_clauses(
                 )
             };
             all_exprs.push(expr);
-            order_specs.push((item.asc != Some(false), item.nulls_first));
+            let asc = item.asc != Some(false);
+            let nulls_first = item.nulls_first.or_else(|| {
+                (asc && historical_schema.is_some_and(|schema| {
+                    crate::ivfflat::historical_distance_nulls_last(
+                        &item.expr,
+                        &select.projection,
+                        schema,
+                    )
+                }))
+                .then_some(false)
+            });
+            order_specs.push((asc, nulls_first));
         }
     }
     let order_end = all_exprs.len();
@@ -1613,6 +1638,10 @@ pub(super) fn bind_select_clauses(
             &mut all_exprs,
             &on_scopes,
             scope.context.outer,
+            !scope.shared.bind_without_outer
+                && (scope.shared.set_branch
+                    || scope.shared.in_derived
+                    || parsed.inputs.iter().any(|input| input.derived_op.is_some())),
         ) {
             Ok(ranges) => ranges,
             Err(err) if matches!(err.code, 1052 | 1054 | 20301) => return Err(err),
@@ -1628,16 +1657,6 @@ pub(super) fn bind_select_clauses(
         (ranges, global_info)
     };
 
-    if parsed.inputs.iter().any(|input| input.derived_op.is_some()) {
-        for expr in &all_exprs[select_start..select_end] {
-            if let Expr::Identifier(name) = crate::bind::unparenthesized(expr)
-                && !name.value.starts_with("__mors_join_")
-                && !crate::bind::is_unquoted_variable(name)
-            {
-                crate::bind::validate_expr_in(expr, None, scope.context)?;
-            }
-        }
-    }
     for range in &node_on_ranges {
         for expr in &all_exprs[range.clone()] {
             if let Expr::Identifier(name) = crate::bind::unparenthesized(expr)
@@ -2305,20 +2324,6 @@ pub(super) fn compile_select_with_state(
             "SQL syntax error: unsupported constant in ORDER BY",
         ));
     }
-    if parsed.inputs.iter().any(|src| {
-        src.schema
-            .indexes
-            .iter()
-            .any(|idx| idx.algorithm == crate::types::IndexAlgorithm::Ivfflat)
-    }) && (parsed.limit.is_some()
-        || query.order_by.is_some()
-        || matches!(
-            query.body.as_ref(),
-            SetExpr::Select(s) if s.selection.is_some()
-        ))
-    {
-        return Ok(None);
-    }
     let Some(mut clauses) = ({
         let nested_source = shared.set_branch || shared.in_derived;
         let mut scope = SubqueryScope {
@@ -2330,6 +2335,9 @@ pub(super) fn compile_select_with_state(
             ins: sub_ins,
             allow_raw_subqueries: nested_source
                 || parsed.inputs.len() > 1
+                || parsed.inputs.iter().any(|source| {
+                    matches!(&source.derived_op, Some(PhysicalOp::Derived(op)) if op.view_scope.is_some())
+                })
                 || crate::sql::has_derived_source(query)
                 || crate::series::uses(query)
                 || context
@@ -2407,8 +2415,24 @@ pub(super) fn compile_select_with_state(
         } else {
             None
         };
+    let ivfflat_query = match parsed.inputs.as_slice() {
+        [source]
+            if source.base_table.is_some()
+                && query.order_by.is_some()
+                && query.limit.is_some()
+                && source
+                    .schema
+                    .indexes
+                    .iter()
+                    .any(crate::types::Index::is_ivfflat) =>
+        {
+            Some(query)
+        }
+        _ => None,
+    };
     let cenv = CompileEnv {
         context,
+        ivfflat_query,
         join_correlation_filter: correlation_filter.as_ref(),
         scalar_kinds: &scalar_kinds,
         in_kinds: &in_kinds,
@@ -2877,6 +2901,7 @@ pub(in crate::execute) fn compile_select(
         next_scan_id: 0,
         in_derived: false,
         set_branch: false,
+        bind_without_outer: false,
     };
     let context = EvalContext {
         binding_only: bind_only,

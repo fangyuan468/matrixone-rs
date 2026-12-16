@@ -61,6 +61,7 @@ pub(super) fn compile(
     else {
         unreachable!("set compiler requires a set operation");
     };
+    crate::sql::validate_except_quantifier(*op, set_quantifier)?;
     let all = match set_quantifier {
         SetQuantifier::All => true,
         SetQuantifier::None | SetQuantifier::Distinct => false,
@@ -189,6 +190,7 @@ fn apply_outer_clauses(
         .unwrap_or(0);
     let mut keys = Vec::new();
     let env = CompileEnv {
+        ivfflat_query: None,
         context,
         join_correlation_filter: None,
         scalar_kinds: &[],
