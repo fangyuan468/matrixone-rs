@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -22,9 +23,9 @@ use super::{
         classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
     },
     subquery::{
-        CorrelatedJoinSpec, CorrelatedSubqueryMode, SubqueryScope, compile_correlated_subquery,
-        compute_ranges_and_info, detach_subqueries, replace_corr_placeholders,
-        rewrite_corr_scalar_in_expr, try_extract_exists,
+        CorrelatedJoinSpec, CorrelatedSubqueryMode, DetachedSubquery, SubqueryScope,
+        compile_correlated_subquery, compute_ranges_and_info, detach_subqueries,
+        replace_corr_placeholders, rewrite_corr_scalar_in_expr, try_extract_exists,
     },
 };
 use crate::{
@@ -1496,14 +1497,11 @@ pub(super) fn bind_select_clauses(
             _ => None,
         };
         for item in &order.exprs {
-            let ordinal = match crate::bind::order_position(
+            let ordinal = crate::bind::order_position(
                 crate::bind::unparenthesized(&item.expr),
                 select_exprs.len(),
-            ) {
-                Ok(Some(pos)) => Some(select_exprs[pos].clone()),
-                Ok(None) => None,
-                Err(_) => return Ok(None),
-            };
+            )?
+            .map(|pos| select_exprs[pos].clone());
             let expr = if let Some(o) = ordinal {
                 o
             } else if let Expr::Identifier(id) = crate::bind::unparenthesized(&item.expr) {
@@ -1602,9 +1600,7 @@ pub(super) fn bind_select_clauses(
         }
     }
 
-    let (ranges, mut global_info) = if parsed.inputs.is_empty() {
-        (Vec::new(), Vec::new())
-    } else {
+    let (ranges, mut global_info) = {
         let bind_inputs: Vec<(TableFactor, Schema)> = parsed
             .inputs
             .iter()
@@ -1633,15 +1629,22 @@ pub(super) fn bind_select_clauses(
         if let Some(tree) = &parsed.join_tree {
             assign_on_scopes(tree, &node_on_ranges, &mut on_scopes);
         }
+        let binding = if scope.shared.bind_without_outer {
+            crate::join::InnerSlotBinding::WithoutOuterScope
+        } else if scope.shared.set_branch
+            || scope.shared.in_derived
+            || parsed.inputs.iter().any(|input| input.derived_op.is_some())
+        {
+            crate::join::InnerSlotBinding::Strict
+        } else {
+            crate::join::InnerSlotBinding::Permissive
+        };
         let ranges = match crate::join::bind_inner_slots_scoped(
             &bind_inputs,
             &mut all_exprs,
             &on_scopes,
             scope.context.outer,
-            !scope.shared.bind_without_outer
-                && (scope.shared.set_branch
-                    || scope.shared.in_derived
-                    || parsed.inputs.iter().any(|input| input.derived_op.is_some())),
+            binding,
         ) {
             Ok(ranges) => ranges,
             Err(err) if matches!(err.code, 1052 | 1054 | 20301) => return Err(err),
@@ -1812,8 +1815,8 @@ pub(super) fn build_output_pipeline(
     has_group_by: bool,
     limit: Option<usize>,
     offset: usize,
-    sub_scalars: Vec<(PhysicalPlan, Kind)>,
-    sub_ins: Vec<(PhysicalPlan, Kind)>,
+    sub_scalars: Vec<DetachedSubquery>,
+    sub_ins: Vec<DetachedSubquery>,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
@@ -2300,13 +2303,13 @@ pub(super) fn compile_select_with_state(
             "more than 8 nested derived tables",
         ));
     }
-    let mut sub_scalars: Vec<(PhysicalPlan, Kind)> = Vec::new();
+    let mut sub_scalars: Vec<DetachedSubquery> = Vec::new();
     let source_context = EvalContext {
         join_reorder_forbidden: context.join_reorder_forbidden || preserves_source_order(query),
         ..context
     };
-    let mut sub_ins: Vec<(PhysicalPlan, Kind)> = Vec::new();
-    let Some(mut parsed) = parse_select_inputs(query, shared, view, source_context, cancel)? else {
+    let mut sub_ins: Vec<DetachedSubquery> = Vec::new();
+    let Some(parsed) = parse_select_inputs(query, shared, view, source_context, cancel)? else {
         return Ok(None);
     };
     if parsed.distinct
@@ -2324,7 +2327,7 @@ pub(super) fn compile_select_with_state(
             "SQL syntax error: unsupported constant in ORDER BY",
         ));
     }
-    let Some(mut clauses) = ({
+    let Some(clauses) = ({
         let nested_source = shared.set_branch || shared.in_derived;
         let mut scope = SubqueryScope {
             shared,
@@ -2430,6 +2433,7 @@ pub(super) fn compile_select_with_state(
         }
         _ => None,
     };
+    let diagnostic = RefCell::new(None);
     let cenv = CompileEnv {
         context,
         ivfflat_query,
@@ -2438,8 +2442,33 @@ pub(super) fn compile_select_with_state(
         in_kinds: &in_kinds,
         fulltext_sources: &fulltext_sources,
         outer_columns: &outer_columns,
+        scoped_diagnostic: (!shared.bind_without_outer).then_some(&diagnostic),
     };
+    let plan = build_select_plan(
+        parsed,
+        clauses,
+        (sub_scalars, sub_ins),
+        query,
+        view,
+        shared,
+        &cenv,
+    )?;
+    match (plan, diagnostic.into_inner()) {
+        (None, Some(error)) => Err(error),
+        (plan, _) => Ok(plan),
+    }
+}
 
+fn build_select_plan(
+    mut parsed: ParsedSelect<'_>,
+    mut clauses: BoundClauses,
+    subqueries: (Vec<DetachedSubquery>, Vec<DetachedSubquery>),
+    query: &Query,
+    view: &View<'_>,
+    shared: &mut SharedCompile,
+    cenv: &CompileEnv<'_>,
+) -> Result<Option<CompiledSelectPlan>> {
+    let (sub_scalars, sub_ins) = subqueries;
     let mut top_slots = BTreeSet::new();
     for range in [
         clauses.select_range.clone(),
@@ -2457,7 +2486,7 @@ pub(super) fn compile_select_with_state(
     {
         return Ok(None);
     }
-    if !outer_columns.is_empty() {
+    if !cenv.outer_columns.is_empty() {
         for g in 0..clauses.global_info.len() {
             top_slots.insert(g);
         }
@@ -2480,7 +2509,7 @@ pub(super) fn compile_select_with_state(
         let mut root_op = PhysicalOp::OneRow;
         let where_exprs = &clauses.all_exprs[clauses.where_range.clone()];
         if let Some(combined) = combine_conjuncts(where_exprs.to_vec()) {
-            let Some(pred) = compile_bound_predicate(&combined, &|_| None, &cenv) else {
+            let Some(pred) = compile_bound_predicate(&combined, &|_| None, cenv) else {
                 return Ok(None);
             };
             root_op = PhysicalOp::Filter(FilterOp {
@@ -2500,7 +2529,7 @@ pub(super) fn compile_select_with_state(
             parsed.offset,
             sub_scalars,
             sub_ins,
-            &cenv,
+            cenv,
         )?
         else {
             return Ok(None);
@@ -2523,7 +2552,7 @@ pub(super) fn compile_select_with_state(
             0,
             shared.alloc_scan_id(),
             est_rows as f64,
-            &cenv,
+            cenv,
         )?
         else {
             return Ok(None);
@@ -2544,7 +2573,7 @@ pub(super) fn compile_select_with_state(
         {
             let slots = slot_lookup_map(&globals, &clauses.global_info);
             let Some(predicate) =
-                compile_bound_predicate(&expr, &|index| slots.get(&index).cloned(), &cenv)
+                compile_bound_predicate(&expr, &|index| slots.get(&index).cloned(), cenv)
             else {
                 return Ok(None);
             };
@@ -2748,7 +2777,7 @@ pub(super) fn compile_select_with_state(
                 t,
                 scan_id,
                 filtered_rows,
-                &cenv,
+                cenv,
             )?
             else {
                 return Ok(None);
@@ -2766,7 +2795,7 @@ pub(super) fn compile_select_with_state(
             &clauses.global_info,
             corr_joins,
             view,
-            &cenv,
+            cenv,
         )?
         else {
             return Ok(None);
@@ -2832,7 +2861,7 @@ pub(super) fn compile_select_with_state(
                 t,
                 scan_id,
                 filtered_rows,
-                &cenv,
+                cenv,
             )?
             else {
                 return Ok(None);
@@ -2853,7 +2882,7 @@ pub(super) fn compile_select_with_state(
             &clauses.global_info,
             corr_joins,
             view,
-            &cenv,
+            cenv,
         )?
         else {
             return Ok(None);
@@ -2878,7 +2907,7 @@ pub(super) fn compile_select_with_state(
         parsed.offset,
         sub_scalars,
         sub_ins,
-        &cenv,
+        cenv,
     )?
     .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
 }

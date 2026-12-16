@@ -231,6 +231,10 @@ pub(crate) fn no_tables_used() -> Error {
     Error::new(1064, "HY000", "SQL parser error: No tables used")
 }
 
+pub(crate) fn scalar_subquery_column_count() -> Error {
+    Error::new(1241, "21000", "Operand should contain 1 column(s)")
+}
+
 pub(crate) fn scalar_in_column_count() -> Error {
     Error::new(
         20301,
@@ -1163,11 +1167,7 @@ fn validate_expr_uncached(
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(query, context, schema)?;
             let [field] = output.fields.as_slice() else {
-                return Err(Error::new(
-                    1241,
-                    "21000",
-                    "Operand should contain 1 column(s)",
-                ));
+                return Err(scalar_subquery_column_count());
             };
             Ok(field.kind.clone())
         }
@@ -1211,11 +1211,7 @@ fn validate_expr_uncached(
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(subquery, context, schema)?;
             let [field] = output.fields.as_slice() else {
-                return Err(Error::new(
-                    1241,
-                    "21000",
-                    "Operand should contain 1 column(s)",
-                ));
+                return Err(scalar_subquery_column_count());
             };
             if contains_subquery(left_expr) {
                 return Err(Error::unsupported(

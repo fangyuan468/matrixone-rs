@@ -566,3 +566,38 @@ fn nested_source_binding_preserves_missing_object_diagnostics() {
     assert_eq!((error.code, error.state), (1146, "42S02"));
     assert_eq!(error.message, missing_table, "{error:?}");
 }
+
+#[test]
+fn derived_sources_preserve_closed_and_correlated_binding_diagnostics() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t(k INT PRIMARY KEY,v INT)");
+    sql(&mut s, "CREATE VIEW vt AS SELECT k,v FROM t");
+    for (q, code, state, detail) in [
+        (
+            "SELECT * FROM (SELECT bad) d",
+            20301,
+            "HY000",
+            "column bad does not exist",
+        ),
+        (
+            "SELECT d.k, (SELECT max(u.v) FROM t u WHERE u.k=d.bad) m FROM (SELECT * FROM vt) d",
+            20301,
+            "HY000",
+            "bad",
+        ),
+        (
+            "SELECT * FROM (SELECT k FROM vt ORDER BY 99) d",
+            1149,
+            "42000",
+            "ORDER BY position 99 is not in select list",
+        ),
+    ] {
+        for prepare in [false, true] {
+            let error = s.execute(q, &[], prepare).unwrap_err();
+            assert_eq!((error.code, error.state), (code, state), "{q}: {error:?}");
+            assert!(error.message.contains(detail), "{q}: {error:?}");
+            assert!(!error.message.contains("__mors_"), "{q}: {error:?}");
+        }
+    }
+}

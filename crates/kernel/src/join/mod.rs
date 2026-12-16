@@ -156,6 +156,13 @@ struct InnerSource {
     offset: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InnerSlotBinding {
+    Permissive,
+    Strict,
+    WithoutOuterScope,
+}
+
 /// Bind expressions in an inner-join scope using the same name resolution as
 /// the row executor. Each returned range identifies one relation instance in
 /// the flattened slot domain; repeated references to a table remain distinct.
@@ -163,7 +170,7 @@ pub(crate) fn bind_inner_slots(
     inputs: &[(TableFactor, Schema)],
     expressions: &mut [Expr],
 ) -> Result<Vec<Range<usize>>> {
-    bind_inner_slots_scoped(inputs, expressions, &[], None, false)
+    bind_inner_slots_scoped(inputs, expressions, &[], None, InnerSlotBinding::Permissive)
 }
 
 pub(crate) fn bind_inner_slots_scoped(
@@ -171,7 +178,7 @@ pub(crate) fn bind_inner_slots_scoped(
     expressions: &mut [Expr],
     on_scopes: &[Option<Range<usize>>],
     outer: Option<&crate::context::OuterScope<'_>>,
-    require_columns: bool,
+    binding: InnerSlotBinding,
 ) -> Result<Vec<Range<usize>>> {
     let mut sources: Vec<InnerSource> = Vec::with_capacity(inputs.len());
     let mut ranges = Vec::with_capacity(inputs.len());
@@ -354,9 +361,14 @@ pub(crate) fn bind_inner_slots_scoped(
                 && crate::context::resolve_outer(outer, Some(&qualifier.value), &column.value)?
                     .is_none()
             {
+                if binding == InnerSlotBinding::WithoutOuterScope {
+                    // A later local alias is invisible here. An enclosing
+                    // query could still provide the same qualifier.
+                    return Ok(None);
+                }
                 return Err(Error::new(1054, "42S22", "unknown column in 'on clause'"));
             }
-            if require_columns && result.is_none() {
+            if binding == InnerSlotBinding::Strict && result.is_none() {
                 let qualified_local = qualifier.is_some_and(|qualifier| {
                     visible
                         .iter()

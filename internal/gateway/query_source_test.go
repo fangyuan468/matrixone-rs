@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 			}
 		}
 	}
-	check := func(t *testing.T, q string, r *mysql.Result, err error, cols []string, want [][]any) {
+	check := func(t *testing.T, q string, r *mysql.Result, err error, cols []string, want [][]any, unordered ...bool) {
 		t.Helper()
 		if err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -39,6 +40,34 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 		}
 		if r.RowNumber() != len(want) || r.ColumnNumber() != len(want[0]) {
 			t.Fatalf("%s: got %v, want %v", q, r.Values, want)
+		}
+		if len(unordered) > 0 && unordered[0] {
+			counts := make(map[any]int)
+			for _, row := range want {
+				value := row[0]
+				if n, ok := value.(int); ok {
+					value = int64(n)
+				}
+				counts[value]++
+			}
+			got := make(map[any]int)
+			for i := range want {
+				value, err := r.GetValue(i, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if value != nil {
+					value, err = r.GetInt(i, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				got[value]++
+			}
+			if !reflect.DeepEqual(got, counts) {
+				t.Fatalf("%s: got multiset %v, want %v", q, got, counts)
+			}
+			return
 		}
 		for i, row := range want {
 			for j, value := range row {
@@ -55,12 +84,12 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 			}
 		}
 	}
-	execute := func(t *testing.T, q string, cols []string, want [][]any) {
+	execute := func(t *testing.T, q string, cols []string, want [][]any, unordered ...bool) {
 		t.Helper()
 		r, err := c.Execute(q)
-		check(t, q, r, err, cols, want)
+		check(t, q, r, err, cols, want, unordered...)
 	}
-	prepared := func(t *testing.T, q, name string, cols []string, want [][]any) {
+	prepared := func(t *testing.T, q, name string, cols []string, want [][]any, unordered ...bool) {
 		t.Helper()
 		stmt, err := c.Prepare(q)
 		if err != nil {
@@ -76,18 +105,27 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 		}
 		checkFields(t, fields, cols)
 		r, err := stmt.Execute()
-		check(t, q, r, err, cols, want)
+		check(t, q, r, err, cols, want, unordered...)
 		joinExec(t, c, "PREPARE "+name+" FROM '"+q+"'")
-		execute(t, "EXECUTE "+name, cols, want)
+		execute(t, "EXECUTE "+name, cols, want, unordered...)
 		joinExec(t, c, "DEALLOCATE PREPARE "+name)
 	}
-	rejected := func(t *testing.T, q string, code uint16, state, object string) {
+	rejected := func(t *testing.T, q string, code uint16, state string, details ...string) {
 		t.Helper()
 		checkError := func(mode string, err error) {
 			t.Helper()
 			var e *mysql.MyError
-			if !errors.As(err, &e) || e.Code != code || e.State != state || !strings.Contains(e.Message, object) {
-				t.Errorf("%s %s: got %v, want %d/%s containing %q", mode, q, err, code, state, object)
+			if !errors.As(err, &e) || e.Code != code || e.State != state {
+				t.Errorf("%s %s: got %v, want %d/%s", mode, q, err, code, state)
+				return
+			}
+			for _, detail := range details {
+				if !strings.Contains(e.Message, detail) {
+					t.Errorf("%s %s: %q omits %q", mode, q, e.Message, detail)
+				}
+			}
+			if strings.Contains(e.Message, "__mors_") {
+				t.Errorf("%s %s: internal name leaked in %q", mode, q, e.Message)
 			}
 		}
 		if r, err := c.Execute(q); err != nil {
@@ -155,6 +193,50 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 		joinExec(t, c, "CREATE TABLE temp_dest AS "+strings.TrimSuffix(scalar, " ORDER BY 1"))
 		execute(t, "SELECT * FROM temp_dest ORDER BY k", cols, want)
 		prepared(t, scalar, "s", cols, want)
+	})
+
+	t.Run("compiler diagnostics", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, query string
+			code        uint16
+			state       string
+			details     []string
+		}{
+			{"Q1", "SELECT d.k, (SELECT max(u.v) FROM u WHERE u.k=d.bad) m FROM vt d", 20301, "HY000", []string{"column", "bad"}},
+			{"Q2", "SELECT d.k FROM vt d WHERE d.k IN (SELECT u.k FROM u WHERE u.v>d.bad)", 20301, "HY000", []string{"column", "bad"}},
+			{"Q3", "SELECT (SELECT bad FROM u) FROM vt", 20301, "HY000", []string{"column", "bad"}},
+			{"Q4", "SELECT (SELECT d.bad) FROM vt d", 20301, "HY000", []string{"column", "bad"}},
+			{"Q5", "SELECT (SELECT MAX(u.v)+d.k FROM u WHERE u.k=d.k) FROM vt d", 20302, "HY000", []string{"d.k", "GROUP BY", "aggregate"}},
+			{"Q6", "SELECT (SELECT u.v, u.k FROM u) FROM vt d", 1241, "21000", []string{"Operand should contain 1 column(s)"}},
+			{"Q7", "SELECT * FROM vt WHERE k in (SELECT u.k, u.v FROM u)", 20301, "HY000", []string{"subquery returns more than 1 column"}},
+			{"Q9", "SELECT bad UNION ALL SELECT 1", 20301, "HY000", []string{"column", "bad"}},
+			{"Q10", "SELECT * FROM (SELECT bad) d", 20301, "HY000", []string{"column", "bad"}},
+			{"Q11", "SELECT * FROM vt ORDER BY 99", 1149, "42000", []string{"ORDER BY position 99 is not in select list"}},
+			{"Q12", "SELECT * FROM vt WHERE k=(SELECT u.k FROM u WHERE bad=1)", 20301, "HY000", []string{"column", "bad"}},
+			{"Q13", "SELECT d.k, (SELECT max(u.v) FROM u WHERE u.k=x.k) m FROM vt d", 20301, "HY000", []string{"missing FROM-clause entry for table 'x'"}},
+			{"Q14", "SELECT d.k, (SELECT max(u.v) FROM u WHERE u.k=d.bad) m FROM (SELECT * FROM vt) d", 20301, "HY000", []string{"column", "bad"}},
+			{"Q16", "SELECT * FROM (SELECT k FROM vt ORDER BY 99) d", 1149, "42000", []string{"ORDER BY position 99 is not in select list"}},
+			{"Q17", "(SELECT k FROM vt ORDER BY 99) UNION ALL SELECT 7", 1149, "42000", []string{"ORDER BY position 99 is not in select list"}},
+			{"Q18", "SELECT k FROM vt UNION ALL SELECT 7 ORDER BY 99", 1149, "42000", []string{"ORDER BY position 99 is not in select list"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rejected(t, tc.query, tc.code, tc.state, tc.details...)
+			})
+		}
+		t.Run("Q8", func(t *testing.T) {
+			q := "SELECT (SELECT MAX(u.v) FROM u WHERE u.k=d.k) FROM vt d"
+			cols := []string{"(select max(u.v) from u where u.k = d.k)"}
+			rows := [][]any{{nil}, {62}, {63}, {nil}}
+			execute(t, q, cols, rows, true)
+			prepared(t, q, "diag_scalar", cols, rows, true)
+		})
+		t.Run("valid position and outer reference", func(t *testing.T) {
+			q := "SELECT d.k,(SELECT d.k) FROM vt d ORDER BY 1"
+			cols := []string{"k", "(select d.k)"}
+			rows := [][]any{{1, 1}, {2, 2}, {3, 3}, {4, 4}}
+			execute(t, q, cols, rows)
+			prepared(t, q, "diag_outer", cols, rows)
+		})
 	})
 	t.Run("missing objects", func(t *testing.T) {
 		for _, tc := range []struct {

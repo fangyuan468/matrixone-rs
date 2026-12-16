@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -19,7 +20,7 @@ use crate::{
     execute::expression::{
         BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, ScopeSlot, canonical_atom,
     },
-    types::{Cell, Kind, Schema},
+    types::{Cell, Error, Kind, Schema},
 };
 
 pub(super) fn slot_index(expr: &Expr) -> Option<usize> {
@@ -642,6 +643,7 @@ pub(super) struct CompileEnv<'a> {
     pub(super) in_kinds: &'a [Kind],
     pub(super) fulltext_sources: &'a [FulltextSource],
     pub(super) outer_columns: &'a [ScopeSlot],
+    pub(super) scoped_diagnostic: Option<&'a RefCell<Option<Error>>>,
 }
 
 pub(super) fn expr_has_raw_subquery(expr: &Expr) -> bool {
@@ -832,7 +834,8 @@ pub(super) fn compile_scalar_fallback(
         return None;
     }
     let mut outer_columns = Vec::new();
-    if expr_has_raw_subquery(&rewritten) {
+    let has_subquery = expr_has_raw_subquery(&rewritten);
+    if has_subquery {
         let mut slot_indices: HashMap<u16, usize> = sources
             .iter()
             .enumerate()
@@ -866,8 +869,8 @@ pub(super) fn compile_scalar_fallback(
     for (field, name) in schema.fields.iter_mut().zip(names) {
         field.name = name;
     }
-    let kind = if outer_columns.is_empty() {
-        crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context).ok()?
+    let result = if outer_columns.is_empty() {
+        crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context)
     } else {
         let filter = cenv
             .join_correlation_filter
@@ -888,7 +891,21 @@ pub(super) fn compile_scalar_fallback(
             outer: Some(&outer),
             ..cenv.context
         };
-        crate::bind::validate_expr_in(&rewritten, Some(&schema), eval_ctx).ok()?
+        crate::bind::validate_expr_in(&rewritten, Some(&schema), eval_ctx)
+    };
+    let kind = match result {
+        Ok(kind) => kind,
+        Err(error) => {
+            // Plan probes may have pruned columns. Only a validation that saw
+            // the complete enclosing scope can reject a deferred subquery.
+            if has_subquery
+                && outer_columns.len() == cenv.outer_columns.len()
+                && let Some(diagnostic) = cenv.scoped_diagnostic
+            {
+                diagnostic.borrow_mut().get_or_insert(error);
+            }
+            return None;
+        }
     };
     if !supported_column_kind(&kind) {
         return None;

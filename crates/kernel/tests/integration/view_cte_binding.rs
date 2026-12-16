@@ -317,3 +317,81 @@ fn view_outer_subquery_uses_callers_grants() {
     sql(&mut admin, "REVOKE SELECT ON TABLE default.t FROM reader");
     assert_denied(&mut reader, query);
 }
+
+#[test]
+fn view_subqueries_preserve_scoped_binding_diagnostics() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for q in [
+        "CREATE TABLE t(k INT PRIMARY KEY,v INT)",
+        "CREATE TABLE u(k INT PRIMARY KEY,v INT)",
+        "CREATE VIEW vt AS SELECT k,v FROM t",
+    ] {
+        sql(&mut s, q);
+    }
+    for (q, code, state, details) in [
+        (
+            "SELECT d.k, (SELECT max(u.v) FROM u WHERE u.k=d.bad) m FROM vt d",
+            20301,
+            "HY000",
+            &["column", "bad"][..],
+        ),
+        (
+            "SELECT d.k FROM vt d WHERE d.k IN (SELECT u.k FROM u WHERE u.v>d.bad)",
+            20301,
+            "HY000",
+            &["column", "bad"],
+        ),
+        (
+            "SELECT (SELECT bad FROM u) FROM vt",
+            20301,
+            "HY000",
+            &["column", "bad"],
+        ),
+        (
+            "SELECT (SELECT d.bad) FROM vt d",
+            20301,
+            "HY000",
+            &["column", "bad"],
+        ),
+        (
+            "SELECT (SELECT MAX(u.v)+d.k FROM u WHERE u.k=d.k) FROM vt d",
+            20302,
+            "HY000",
+            &["d.k", "GROUP BY", "aggregate"],
+        ),
+        (
+            "SELECT (SELECT u.v, u.k FROM u) FROM vt d",
+            1241,
+            "21000",
+            &["Operand should contain 1 column(s)"],
+        ),
+        (
+            "SELECT * FROM vt WHERE k in (SELECT u.k, u.v FROM u)",
+            20301,
+            "HY000",
+            &["subquery returns more than 1 column"],
+        ),
+        (
+            "SELECT * FROM vt WHERE k=(SELECT u.k FROM u WHERE bad=1)",
+            20301,
+            "HY000",
+            &["column", "bad"],
+        ),
+        (
+            "SELECT d.k, (SELECT max(u.v) FROM u WHERE u.k=x.k) m FROM vt d",
+            20301,
+            "HY000",
+            &["missing FROM-clause entry for table 'x'"],
+        ),
+    ] {
+        for prepare in [false, true] {
+            let error = s.execute(q, &[], prepare).unwrap_err();
+            assert_eq!((error.code, error.state), (code, state), "{q}: {error:?}");
+            for detail in details {
+                assert!(error.message.contains(detail), "{q}: {error:?}");
+            }
+            assert!(!error.message.contains("__mors_"), "{q}: {error:?}");
+        }
+    }
+}

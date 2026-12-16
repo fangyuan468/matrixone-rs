@@ -759,3 +759,41 @@ fn except_and_minus_reject_all_in_nested_and_prepared_queries() {
         assert_eq!(sql(&mut s, q).rows, vec![vec![Cell::Int(1)]], "{q}");
     }
 }
+
+#[test]
+fn set_branches_preserve_no_from_and_order_position_diagnostics() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for (q, code, state, detail) in [
+        (
+            "SELECT bad UNION ALL SELECT 1",
+            20301,
+            "HY000",
+            "column bad does not exist",
+        ),
+        (
+            "(SELECT 1 AS n ORDER BY 99) UNION ALL SELECT 2",
+            1149,
+            "42000",
+            "ORDER BY position 99 is not in select list",
+        ),
+        (
+            "SELECT 1 AS n UNION ALL SELECT 2 ORDER BY 99",
+            1149,
+            "42000",
+            "ORDER BY position 99 is not in select list",
+        ),
+    ] {
+        for prepare in [false, true] {
+            let error = s.execute(q, &[], prepare).unwrap_err();
+            assert_eq!((error.code, error.state), (code, state), "{q}: {error:?}");
+            assert!(error.message.contains(detail), "{q}: {error:?}");
+            assert!(!error.message.contains("__mors_"), "{q}: {error:?}");
+        }
+    }
+    let q = "(SELECT 2 AS n ORDER BY 1) UNION ALL SELECT 1 ORDER BY 1";
+    assert!(s.execute(q, &[], true).unwrap().rows.is_empty());
+    let reply = sql(&mut s, q);
+    assert_eq!(reply.columns[0].name, "n");
+    assert_eq!(reply.rows, vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]);
+}

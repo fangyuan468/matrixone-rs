@@ -30,13 +30,15 @@ use crate::{
     types::{Kind, Result},
 };
 
+pub(super) type DetachedSubquery = (PhysicalPlan, Kind);
+
 pub(super) struct SubqueryScope<'a> {
     pub(super) shared: &'a mut SharedCompile,
     pub(super) view: &'a View<'a>,
     pub(super) context: EvalContext<'a>,
     pub(super) cancel: &'a AtomicBool,
-    pub(super) scalars: Vec<(PhysicalPlan, Kind)>,
-    pub(super) ins: Vec<(PhysicalPlan, Kind)>,
+    pub(super) scalars: Vec<DetachedSubquery>,
+    pub(super) ins: Vec<DetachedSubquery>,
     pub(super) allow_raw_subqueries: bool,
 }
 
@@ -71,14 +73,11 @@ pub(super) fn detach_subqueries(
                 // row. The scoped evaluator validates potentially outer
                 // columns against that row before executing the subquery.
                 Ok(None) if allow_raw => return Ok(Some(())),
-                Err(error) if allow_raw && error.code == 1054 => {
-                    return Ok(Some(()));
-                }
                 Ok(None) => return Ok(None),
                 Err(error) => return Err(error),
             };
             if plan.output_width != 1 || schema.fields.len() != 1 {
-                return Ok(None);
+                return Err(crate::bind::scalar_subquery_column_count());
             }
             let kind = schema.fields[0].kind.clone();
             let index = scope.scalars.len();
@@ -115,9 +114,6 @@ pub(super) fn detach_subqueries(
             let (plan, schema, _, _) = match scope.bind_independent(subquery) {
                 Ok(Some(compiled)) => compiled,
                 Ok(None) if allow_raw => return Ok(Some(())),
-                Err(error) if allow_raw && error.code == 1054 => {
-                    return Ok(Some(()));
-                }
                 Ok(None) => return Ok(None),
                 Err(error) => return Err(error),
             };
@@ -1104,6 +1100,7 @@ pub(super) fn compile_correlated_subquery(
         in_kinds: &inner_in_kinds,
         fulltext_sources: &[],
         outer_columns: &[],
+        scoped_diagnostic: None,
     };
 
     let Some(inner_preds) = classify_inner_predicates(
