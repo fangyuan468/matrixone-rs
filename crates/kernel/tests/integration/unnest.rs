@@ -251,6 +251,23 @@ fn lateral_unnest_binds_stored_derived_and_cross_apply_sources() {
             .map(|index| vec![Cell::Int(2), Cell::Text(format!("$[{index}]"))])
             .collect::<Vec<_>>()
     );
+    for filter in ["u.value > 2", "json_extract_float64(u.value,'$') > 2"] {
+        let text = format!(
+            "SELECT t.b FROM t CROSS APPLY unnest(t.a,'$.b') u WHERE u.`index`=1 AND {filter}"
+        );
+        let error = session.execute(&text, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"));
+        assert_eq!(error.message, "derived join shape is not implemented");
+    }
+    let invalid = session
+        .execute(
+            "SELECT t.b FROM t CROSS APPLY unnest(t.a,'$.b') u WHERE LENGTH(t.b,t.b)>1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((invalid.code, invalid.state), (20203, "HY000"));
+    assert!(invalid.message.contains("length"));
     let prepared = session
         .execute("SELECT f.path FROM t,unnest(t.a,'$.b',false) f", &[], true)
         .unwrap();

@@ -197,7 +197,8 @@ fn apply_outer_clauses(
         in_kinds: &[],
         fulltext_sources: &[],
         outer_columns: &[],
-        scoped_diagnostic: None,
+        binding_complete: true,
+        grouped_scope: None,
     };
     for order in query.order_by.iter().flat_map(|order| &order.exprs) {
         let expression = &order.expr;
@@ -249,7 +250,7 @@ fn apply_outer_clauses(
                     .ok()
                     .map(slot)
             };
-            compile_bound_expr_with_custom(expression, &|_| None, None, &env, Some(&resolve))
+            compile_bound_expr_with_custom(expression, &|_| None, None, &env, Some(&resolve))?
                 .ok_or_else(|| Error::unsupported("set ORDER BY expression is not implemented"))?
         };
         let ascending = order.asc.unwrap_or(true);

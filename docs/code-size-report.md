@@ -14,10 +14,10 @@
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 33 |
 | [crates/kernel/src/account_privileges.rs](../crates/kernel/src/account_privileges.rs) | 285 |
 | [crates/kernel/src/aes_functions.rs](../crates/kernel/src/aes_functions.rs) | 129 |
-| [crates/kernel/src/aggregate.rs](../crates/kernel/src/aggregate.rs) | 4290 |
+| [crates/kernel/src/aggregate.rs](../crates/kernel/src/aggregate.rs) | 4268 |
 | [crates/kernel/src/aggregate/batch_tests.rs](../crates/kernel/src/aggregate/batch_tests.rs) | 184 |
 | [crates/kernel/src/aggregate/bitwise.rs](../crates/kernel/src/aggregate/bitwise.rs) | 94 |
-| [crates/kernel/src/aggregate/core.rs](../crates/kernel/src/aggregate/core.rs) | 346 |
+| [crates/kernel/src/aggregate/core.rs](../crates/kernel/src/aggregate/core.rs) | 367 |
 | [crates/kernel/src/aggregate/external.rs](../crates/kernel/src/aggregate/external.rs) | 765 |
 | [crates/kernel/src/aggregate/median.rs](../crates/kernel/src/aggregate/median.rs) | 144 |
 | [crates/kernel/src/aggregate/statistics.rs](../crates/kernel/src/aggregate/statistics.rs) | 155 |
@@ -25,7 +25,7 @@
 | [crates/kernel/src/batch.rs](../crates/kernel/src/batch.rs) | 2015 |
 | [crates/kernel/src/batch/lease.rs](../crates/kernel/src/batch/lease.rs) | 386 |
 | [crates/kernel/src/binary_storage_tests.rs](../crates/kernel/src/binary_storage_tests.rs) | 215 |
-| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 1927 |
+| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 1935 |
 | [crates/kernel/src/boolean.rs](../crates/kernel/src/boolean.rs) | 47 |
 | [crates/kernel/src/branch_metadata.rs](../crates/kernel/src/branch_metadata.rs) | 76 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 578 |
@@ -90,13 +90,13 @@
 | [crates/kernel/src/exec_guard.rs](../crates/kernel/src/exec_guard.rs) | 160 |
 | [crates/kernel/src/exec_guard_tests.rs](../crates/kernel/src/exec_guard_tests.rs) | 1149 |
 | [crates/kernel/src/execute/aggregate.rs](../crates/kernel/src/execute/aggregate.rs) | 697 |
-| [crates/kernel/src/execute/compile/aggregate.rs](../crates/kernel/src/execute/compile/aggregate.rs) | 634 |
-| [crates/kernel/src/execute/compile/expr.rs](../crates/kernel/src/execute/compile/expr.rs) | 1795 |
-| [crates/kernel/src/execute/compile/join.rs](../crates/kernel/src/execute/compile/join.rs) | 1444 |
+| [crates/kernel/src/execute/compile/aggregate.rs](../crates/kernel/src/execute/compile/aggregate.rs) | 441 |
+| [crates/kernel/src/execute/compile/expr.rs](../crates/kernel/src/execute/compile/expr.rs) | 1725 |
+| [crates/kernel/src/execute/compile/join.rs](../crates/kernel/src/execute/compile/join.rs) | 1445 |
 | [crates/kernel/src/execute/compile/mod.rs](../crates/kernel/src/execute/compile/mod.rs) | 250 |
-| [crates/kernel/src/execute/compile/select.rs](../crates/kernel/src/execute/compile/select.rs) | 2944 |
-| [crates/kernel/src/execute/compile/set.rs](../crates/kernel/src/execute/compile/set.rs) | 281 |
-| [crates/kernel/src/execute/compile/subquery.rs](../crates/kernel/src/execute/compile/subquery.rs) | 1550 |
+| [crates/kernel/src/execute/compile/select.rs](../crates/kernel/src/execute/compile/select.rs) | 2960 |
+| [crates/kernel/src/execute/compile/set.rs](../crates/kernel/src/execute/compile/set.rs) | 282 |
+| [crates/kernel/src/execute/compile/subquery.rs](../crates/kernel/src/execute/compile/subquery.rs) | 1503 |
 | [crates/kernel/src/execute/compile/tests.rs](../crates/kernel/src/execute/compile/tests.rs) | 754 |
 | [crates/kernel/src/execute/expression.rs](../crates/kernel/src/execute/expression.rs) | 2454 |
 | [crates/kernel/src/execute/join.rs](../crates/kernel/src/execute/join.rs) | 2708 |
@@ -124,7 +124,7 @@
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1815 |
 | [crates/kernel/src/join/budget.rs](../crates/kernel/src/join/budget.rs) | 71 |
 | [crates/kernel/src/join/fulltext.rs](../crates/kernel/src/join/fulltext.rs) | 30 |
-| [crates/kernel/src/join/mod.rs](../crates/kernel/src/join/mod.rs) | 412 |
+| [crates/kernel/src/join/mod.rs](../crates/kernel/src/join/mod.rs) | 417 |
 | [crates/kernel/src/join/planner.rs](../crates/kernel/src/join/planner.rs) | 376 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 1106 |
 | [crates/kernel/src/keys.rs](../crates/kernel/src/keys.rs) | 128 |
@@ -184,7 +184,7 @@
 | [crates/kernel/src/temporal_components.rs](../crates/kernel/src/temporal_components.rs) | 214 |
 | [crates/kernel/src/temporal_conversion.rs](../crates/kernel/src/temporal_conversion.rs) | 844 |
 | [crates/kernel/src/temporal_extract.rs](../crates/kernel/src/temporal_extract.rs) | 153 |
-| [crates/kernel/src/temporal_interval.rs](../crates/kernel/src/temporal_interval.rs) | 1120 |
+| [crates/kernel/src/temporal_interval.rs](../crates/kernel/src/temporal_interval.rs) | 1119 |
 | [crates/kernel/src/text_tests.rs](../crates/kernel/src/text_tests.rs) | 337 |
 | [crates/kernel/src/time.rs](../crates/kernel/src/time.rs) | 178 |
 | [crates/kernel/src/time_zone.rs](../crates/kernel/src/time_zone.rs) | 110 |
@@ -206,7 +206,7 @@
 | [crates/kernel/tests/integration/account_drop.rs](../crates/kernel/tests/integration/account_drop.rs) | 175 |
 | [crates/kernel/tests/integration/account_management_grants.rs](../crates/kernel/tests/integration/account_management_grants.rs) | 227 |
 | [crates/kernel/tests/integration/account_management_options.rs](../crates/kernel/tests/integration/account_management_options.rs) | 233 |
-| [crates/kernel/tests/integration/aggregate.rs](../crates/kernel/tests/integration/aggregate.rs) | 1503 |
+| [crates/kernel/tests/integration/aggregate.rs](../crates/kernel/tests/integration/aggregate.rs) | 1745 |
 | [crates/kernel/tests/integration/alter_column_reshape.rs](../crates/kernel/tests/integration/alter_column_reshape.rs) | 354 |
 | [crates/kernel/tests/integration/alter_modify_column.rs](../crates/kernel/tests/integration/alter_modify_column.rs) | 712 |
 | [crates/kernel/tests/integration/alter_multi_operation.rs](../crates/kernel/tests/integration/alter_multi_operation.rs) | 213 |
@@ -358,7 +358,7 @@
 | [crates/kernel/tests/integration/transaction_snapshots.rs](../crates/kernel/tests/integration/transaction_snapshots.rs) | 212 |
 | [crates/kernel/tests/integration/truncate.rs](../crates/kernel/tests/integration/truncate.rs) | 101 |
 | [crates/kernel/tests/integration/unicode_identifiers.rs](../crates/kernel/tests/integration/unicode_identifiers.rs) | 323 |
-| [crates/kernel/tests/integration/unnest.rs](../crates/kernel/tests/integration/unnest.rs) | 349 |
+| [crates/kernel/tests/integration/unnest.rs](../crates/kernel/tests/integration/unnest.rs) | 366 |
 | [crates/kernel/tests/integration/unsigned_bigint.rs](../crates/kernel/tests/integration/unsigned_bigint.rs) | 170 |
 | [crates/kernel/tests/integration/update_order_by.rs](../crates/kernel/tests/integration/update_order_by.rs) | 438 |
 | [crates/kernel/tests/integration/user_ddl_boundaries.rs](../crates/kernel/tests/integration/user_ddl_boundaries.rs) | 167 |
@@ -371,7 +371,7 @@
 | [crates/kernel/tests/integration/vector_ops.rs](../crates/kernel/tests/integration/vector_ops.rs) | 190 |
 | [crates/kernel/tests/integration/vector_slice.rs](../crates/kernel/tests/integration/vector_slice.rs) | 206 |
 | [crates/kernel/tests/integration/vector_unary.rs](../crates/kernel/tests/integration/vector_unary.rs) | 124 |
-| [crates/kernel/tests/integration/view_cte_binding.rs](../crates/kernel/tests/integration/view_cte_binding.rs) | 397 |
+| [crates/kernel/tests/integration/view_cte_binding.rs](../crates/kernel/tests/integration/view_cte_binding.rs) | 459 |
 | [crates/kernel/tests/integration/view_ddl_grants.rs](../crates/kernel/tests/integration/view_ddl_grants.rs) | 283 |
 | [crates/kernel/tests/integration/view_grant_options.rs](../crates/kernel/tests/integration/view_grant_options.rs) | 248 |
 | [crates/kernel/tests/integration/view_having.rs](../crates/kernel/tests/integration/view_having.rs) | 139 |
@@ -444,7 +444,7 @@
 | [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 251 |
 | [internal/gateway/password_policy_test.go](../internal/gateway/password_policy_test.go) | 65 |
 | [internal/gateway/primary_key_update_test.go](../internal/gateway/primary_key_update_test.go) | 44 |
-| [internal/gateway/query_source_test.go](../internal/gateway/query_source_test.go) | 270 |
+| [internal/gateway/query_source_test.go](../internal/gateway/query_source_test.go) | 325 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 561 |
 | [internal/gateway/result_frame_test.go](../internal/gateway/result_frame_test.go) | 34 |
 | [internal/gateway/rocks_load_crash_test.go](../internal/gateway/rocks_load_crash_test.go) | 224 |
@@ -556,6 +556,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 549 个代码文件，334591 行。
+合计 549 个代码文件，334686 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

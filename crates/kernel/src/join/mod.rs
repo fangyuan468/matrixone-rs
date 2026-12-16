@@ -285,6 +285,14 @@ pub(crate) fn bind_inner_slots_scoped(
             self.query_depth = self.query_depth.saturating_sub(1);
             ControlFlow::Continue(())
         }
+        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+            if self.query_depth == 0
+                && let Expr::Function(function) = expr
+            {
+                crate::temporal_interval::normalize_unit_argument(function);
+            }
+            ControlFlow::Continue(())
+        }
         fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
             if self.query_depth > 0 {
                 return ControlFlow::Continue(());
@@ -389,10 +397,7 @@ pub(crate) fn bind_inner_slots_scoped(
                         if !qualified_local
                             && !crate::context::outer_qualifier_exists(outer, &name.value) =>
                     {
-                        format!(
-                            "invalid input: missing FROM-clause entry for table '{}'",
-                            name.value
-                        )
+                        return Err(crate::bind::missing_table_qualifier(&name.value));
                     }
                     _ => format!("invalid input: column {} does not exist", column.value),
                 };

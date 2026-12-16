@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -20,7 +19,7 @@ use crate::{
     execute::expression::{
         BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, ScopeSlot, canonical_atom,
     },
-    types::{Cell, Error, Kind, Schema},
+    types::{Cell, Error, Kind, Result, Schema},
 };
 
 pub(super) fn slot_index(expr: &Expr) -> Option<usize> {
@@ -45,75 +44,16 @@ pub(super) fn placeholder_index(expr: &Expr, prefix: &str) -> Option<usize> {
 }
 
 pub(super) fn expr_has_column_or_subquery(expr: &Expr) -> bool {
-    if slot_index(expr).is_some()
-        || placeholder_index(expr, SCALAR_PLACEHOLDER_PREFIX).is_some()
-        || placeholder_index(expr, INSUB_PLACEHOLDER_PREFIX).is_some()
-    {
-        return true;
-    }
-    match crate::bind::unparenthesized(expr) {
+    visit_expressions(expr, |node| match node {
         Expr::Identifier(_)
         | Expr::CompoundIdentifier(_)
         | Expr::Subquery(_)
         | Expr::InSubquery { .. }
-        | Expr::Exists { .. } => true,
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull(expr)
-        | Expr::IsNotNull(expr)
-        | Expr::Extract { expr, .. } => expr_has_column_or_subquery(expr),
-        Expr::BinaryOp { left, right, .. } => {
-            expr_has_column_or_subquery(left) || expr_has_column_or_subquery(right)
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            expr_has_column_or_subquery(expr)
-                || expr_has_column_or_subquery(low)
-                || expr_has_column_or_subquery(high)
-        }
-        Expr::InList { expr, list, .. } => {
-            expr_has_column_or_subquery(expr) || list.iter().any(expr_has_column_or_subquery)
-        }
-        Expr::Like { expr, pattern, .. } => {
-            expr_has_column_or_subquery(expr) || expr_has_column_or_subquery(pattern)
-        }
-        Expr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            expr_has_column_or_subquery(expr)
-                || substring_from
-                    .as_deref()
-                    .is_some_and(expr_has_column_or_subquery)
-                || substring_for
-                    .as_deref()
-                    .is_some_and(expr_has_column_or_subquery)
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            operand.as_deref().is_some_and(expr_has_column_or_subquery)
-                || conditions.iter().any(expr_has_column_or_subquery)
-                || results.iter().any(expr_has_column_or_subquery)
-                || else_result
-                    .as_deref()
-                    .is_some_and(expr_has_column_or_subquery)
-        }
-        Expr::Function(f) => match &f.args {
-            FunctionArguments::List(args) => args.args.iter().any(|arg| match arg {
-                FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => expr_has_column_or_subquery(e),
-                _ => false,
-            }),
-            _ => false,
-        },
-        Expr::Interval(interval) => expr_has_column_or_subquery(&interval.value),
-        _ => false,
-    }
+        | Expr::Exists { .. }
+        | Expr::Value(Value::Placeholder(_)) => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .is_break()
 }
 
 pub(super) fn cell_to_ast(cell: &Cell) -> Option<Expr> {
@@ -643,7 +583,8 @@ pub(super) struct CompileEnv<'a> {
     pub(super) in_kinds: &'a [Kind],
     pub(super) fulltext_sources: &'a [FulltextSource],
     pub(super) outer_columns: &'a [ScopeSlot],
-    pub(super) scoped_diagnostic: Option<&'a RefCell<Option<Error>>>,
+    pub(super) binding_complete: bool,
+    pub(super) grouped_scope: Option<&'a crate::context::OuterScope<'a>>,
 }
 
 pub(super) fn expr_has_raw_subquery(expr: &Expr) -> bool {
@@ -676,18 +617,18 @@ pub(super) fn compile_bound_expr(
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
     expected_kind: Option<&Kind>,
     cenv: &CompileEnv<'_>,
-) -> Option<BoundExpr> {
+) -> Result<Option<BoundExpr>> {
     compile_bound_expr_with_custom(expr, slot_lookup, expected_kind, cenv, None)
 }
 
-pub(super) fn compile_scalar_fallback(
+fn compile_scalar_fallback(
     expr: &Expr,
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
-) -> Option<BoundExpr> {
+) -> Result<Option<BoundExpr>> {
     if contains_aggregate(expr) {
-        return None;
+        return Ok(None);
     }
     let mut rewritten = expr.clone();
     let mut sources: Vec<FallbackSource> = Vec::new();
@@ -831,7 +772,7 @@ pub(super) fn compile_scalar_fallback(
         },
     );
     if flow.is_break() {
-        return None;
+        return Ok(None);
     }
     let mut outer_columns = Vec::new();
     let has_subquery = expr_has_raw_subquery(&rewritten);
@@ -869,7 +810,23 @@ pub(super) fn compile_scalar_fallback(
     for (field, name) in schema.fields.iter_mut().zip(names) {
         field.name = name;
     }
-    let result = if outer_columns.is_empty() {
+    let result = if has_subquery && let Some(scope) = cenv.grouped_scope {
+        scope.correlated.set(false);
+        let kind = crate::bind::validate_expr_in(
+            &rewritten,
+            Some(&schema),
+            EvalContext {
+                outer: Some(scope),
+                ..cenv.context
+            },
+        );
+        match kind {
+            Ok(_) if scope.correlated.get() => Err(Error::unsupported(
+                "correlated subquery after grouping is not implemented",
+            )),
+            result => result,
+        }
+    } else if outer_columns.is_empty() {
         crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context)
     } else {
         let filter = cenv
@@ -896,28 +853,29 @@ pub(super) fn compile_scalar_fallback(
     let kind = match result {
         Ok(kind) => kind,
         Err(error) => {
-            // Plan probes may have pruned columns. Only a validation that saw
-            // the complete enclosing scope can reject a deferred subquery.
-            if has_subquery
-                && outer_columns.len() == cenv.outer_columns.len()
-                && let Some(diagnostic) = cenv.scoped_diagnostic
+            // Partial slot lookups and independent subquery probes cannot
+            // reject a name that may be bound by the enclosing query.
+            if cenv.binding_complete
+                && (!has_subquery || outer_columns.len() == cenv.outer_columns.len())
             {
-                diagnostic.borrow_mut().get_or_insert(error);
+                return Err(error);
             }
-            return None;
+            return Ok(None);
         }
     };
     if !supported_column_kind(&kind) {
-        return None;
+        return Ok(None);
     }
-    Some(BoundExpr::ScalarFallback(Box::new(ScalarFallbackExpr {
-        expr: rewritten,
-        sources,
-        schema,
-        kind,
-        outer_columns,
-        join_correlation_filter: cenv.join_correlation_filter.cloned(),
-    })))
+    Ok(Some(BoundExpr::ScalarFallback(Box::new(
+        ScalarFallbackExpr {
+            expr: rewritten,
+            sources,
+            schema,
+            kind,
+            outer_columns,
+            join_correlation_filter: cenv.join_correlation_filter.cloned(),
+        },
+    ))))
 }
 
 pub(super) fn compile_bound_expr_with_custom(
@@ -926,12 +884,12 @@ pub(super) fn compile_bound_expr_with_custom(
     expected_kind: Option<&Kind>,
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
-) -> Option<BoundExpr> {
+) -> Result<Option<BoundExpr>> {
     if let Some(bound) = compile_bound_expr_fast(expr, slot_lookup, expected_kind, cenv, custom) {
-        return Some(bound);
+        return Ok(Some(bound));
     }
-    if let Some(bound) = compile_scalar_fallback(expr, slot_lookup, cenv, custom) {
-        return Some(bound);
+    if let Some(bound) = compile_scalar_fallback(expr, slot_lookup, cenv, custom)? {
+        return Ok(Some(bound));
     }
     if let Expr::InList { list, .. } = crate::bind::unparenthesized(expr)
         && list
@@ -939,9 +897,24 @@ pub(super) fn compile_bound_expr_with_custom(
             .any(|item| placeholder_index(item, INSUB_PLACEHOLDER_PREFIX).is_some())
         && let Some(pred) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom)
     {
-        return Some(BoundExpr::PredicateInt(Box::new(pred)));
+        return Ok(Some(BoundExpr::PredicateInt(Box::new(pred))));
     }
-    None
+    if let Some(pred) = compile_logical_predicate(expr, slot_lookup, cenv, custom)? {
+        return Ok(Some(BoundExpr::PredicateInt(Box::new(pred))));
+    }
+    Ok(None)
+}
+
+fn probe_bound_expr(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    expected_kind: Option<&Kind>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundExpr> {
+    compile_bound_expr_with_custom(expr, slot_lookup, expected_kind, cenv, custom)
+        .ok()
+        .flatten()
 }
 
 fn compile_match_against(
@@ -1041,13 +1014,7 @@ pub(super) fn compile_bound_expr_fast(
             expr: inner,
             ..
         } => {
-            let inner = compile_bound_expr_with_custom(
-                inner,
-                slot_lookup,
-                Some(&Kind::Date),
-                cenv,
-                custom,
-            )?;
+            let inner = probe_bound_expr(inner, slot_lookup, Some(&Kind::Date), cenv, custom)?;
             if *inner.kind() != Kind::Date {
                 return None;
             }
@@ -1059,17 +1026,11 @@ pub(super) fn compile_bound_expr_fast(
             substring_for,
             ..
         } => {
-            let target = compile_bound_expr_with_custom(
-                inner,
-                slot_lookup,
-                Some(&Kind::Text),
-                cenv,
-                custom,
-            )?;
+            let target = probe_bound_expr(inner, slot_lookup, Some(&Kind::Text), cenv, custom)?;
             if !target.kind().is_text() {
                 return None;
             }
-            let from = compile_bound_expr_with_custom(
+            let from = probe_bound_expr(
                 substring_from.as_deref()?,
                 slot_lookup,
                 Some(&Kind::Int),
@@ -1080,7 +1041,7 @@ pub(super) fn compile_bound_expr_fast(
                 return None;
             }
             let len = match substring_for.as_deref() {
-                Some(e) => Some(compile_bound_expr_with_custom(
+                Some(e) => Some(probe_bound_expr(
                     e,
                     slot_lookup,
                     Some(&Kind::Int),
@@ -1124,28 +1085,18 @@ pub(super) fn compile_bound_expr_fast(
                     };
                     expr_args.push(e);
                 }
-                let target = compile_bound_expr_with_custom(
-                    expr_args[0],
-                    slot_lookup,
-                    Some(&Kind::Text),
-                    cenv,
-                    custom,
-                )?;
+                let target =
+                    probe_bound_expr(expr_args[0], slot_lookup, Some(&Kind::Text), cenv, custom)?;
                 if !target.kind().is_text() {
                     return None;
                 }
-                let from = compile_bound_expr_with_custom(
-                    expr_args[1],
-                    slot_lookup,
-                    Some(&Kind::Int),
-                    cenv,
-                    custom,
-                )?;
+                let from =
+                    probe_bound_expr(expr_args[1], slot_lookup, Some(&Kind::Int), cenv, custom)?;
                 if !from.kind().is_integer() {
                     return None;
                 }
                 let len = if expr_args.len() == 3 {
-                    let l = compile_bound_expr_with_custom(
+                    let l = probe_bound_expr(
                         expr_args[2],
                         slot_lookup,
                         Some(&Kind::Int),
@@ -1179,8 +1130,7 @@ pub(super) fn compile_bound_expr_fast(
             op: UnaryOperator::Minus,
             expr: inner,
         } => {
-            let inner_bound =
-                compile_bound_expr_with_custom(inner, slot_lookup, expected_kind, cenv, custom)?;
+            let inner_bound = probe_bound_expr(inner, slot_lookup, expected_kind, cenv, custom)?;
             let kind = inner_bound.kind().clone();
             if !matches!(kind, Kind::Decimal(1..=38, _)) {
                 return None;
@@ -1217,8 +1167,8 @@ pub(super) fn compile_bound_expr_fast(
                     | BinaryOperator::Divide
             ) =>
         {
-            let l_bound = compile_bound_expr_with_custom(left, slot_lookup, None, cenv, custom)?;
-            let r_bound = compile_bound_expr_with_custom(right, slot_lookup, None, cenv, custom)?;
+            let l_bound = probe_bound_expr(left, slot_lookup, None, cenv, custom)?;
+            let r_bound = probe_bound_expr(right, slot_lookup, None, cenv, custom)?;
             let l_kind = l_bound.kind().clone();
             let r_kind = r_bound.kind().clone();
             if let Some(plan) =
@@ -1290,28 +1240,16 @@ pub(super) fn compile_bound_expr_fast(
                 return None;
             }
             let bound_op = match operand.as_deref() {
-                Some(op) => Some(compile_bound_expr_with_custom(
-                    op,
-                    slot_lookup,
-                    None,
-                    cenv,
-                    custom,
-                )?),
+                Some(op) => Some(probe_bound_expr(op, slot_lookup, None, cenv, custom)?),
                 None => None,
             };
             let mut bound_results = Vec::with_capacity(results.len());
             let mut bound_conds = Vec::with_capacity(conditions.len());
             for (cond, res) in conditions.iter().zip(results) {
                 let pred = if let Some(op_expr) = operand.as_deref() {
-                    let op_left =
-                        compile_bound_expr_with_custom(op_expr, slot_lookup, None, cenv, custom)?;
-                    let val_right = compile_bound_expr_with_custom(
-                        cond,
-                        slot_lookup,
-                        Some(op_left.kind()),
-                        cenv,
-                        custom,
-                    )?;
+                    let op_left = probe_bound_expr(op_expr, slot_lookup, None, cenv, custom)?;
+                    let val_right =
+                        probe_bound_expr(cond, slot_lookup, Some(op_left.kind()), cenv, custom)?;
                     let op_is_bool =
                         *op_left.kind() == Kind::Bool || crate::conditional::boolean_expr(op_expr);
                     let cond_is_bool =
@@ -1327,10 +1265,10 @@ pub(super) fn compile_bound_expr_fast(
                         right: Box::new(val_right),
                     }
                 } else {
-                    compile_bound_predicate_with_custom(cond, slot_lookup, cenv, custom)?
+                    probe_bound_predicate(cond, slot_lookup, cenv, custom)?
                 };
                 bound_conds.push(pred);
-                bound_results.push(compile_bound_expr_with_custom(
+                bound_results.push(probe_bound_expr(
                     res,
                     slot_lookup,
                     expected_kind,
@@ -1339,7 +1277,7 @@ pub(super) fn compile_bound_expr_fast(
                 )?);
             }
             let else_bound = if let Some(e) = else_result.as_deref() {
-                compile_bound_expr_with_custom(e, slot_lookup, expected_kind, cenv, custom)?
+                probe_bound_expr(e, slot_lookup, expected_kind, cenv, custom)?
             } else {
                 let null_kind = bound_results[0].kind().clone();
                 BoundExpr::Const(TypedScalar::new(null_kind, Cell::Null).ok()?)
@@ -1387,7 +1325,7 @@ pub(super) fn compile_bound_predicate(
     expr: &Expr,
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
     cenv: &CompileEnv<'_>,
-) -> Option<BoundPredicate> {
+) -> Result<Option<BoundPredicate>> {
     compile_bound_predicate_with_custom(expr, slot_lookup, cenv, None)
 }
 
@@ -1396,21 +1334,37 @@ pub(super) fn compile_bound_predicate_with_custom(
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
-) -> Option<BoundPredicate> {
+) -> Result<Option<BoundPredicate>> {
     if let Some(bound) = compile_match_against(expr, slot_lookup, cenv, true) {
-        return Some(BoundPredicate::Expr(Box::new(bound)));
+        return Ok(Some(BoundPredicate::Expr(Box::new(bound))));
     }
     if let Some(pred) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom) {
-        return Some(pred);
+        return Ok(Some(pred));
     }
-    let bound = compile_scalar_fallback(expr, slot_lookup, cenv, custom)?;
+    if let Some(pred) = compile_logical_predicate(expr, slot_lookup, cenv, custom)? {
+        return Ok(Some(pred));
+    }
+    let Some(bound) = compile_scalar_fallback(expr, slot_lookup, cenv, custom)? else {
+        return Ok(None);
+    };
     if matches!(
         bound.kind(),
         Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
     ) {
-        return None;
+        return Ok(None);
     }
-    Some(BoundPredicate::Expr(Box::new(bound)))
+    Ok(Some(BoundPredicate::Expr(Box::new(bound))))
+}
+
+fn probe_bound_predicate(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Option<BoundPredicate> {
+    compile_bound_predicate_with_custom(expr, slot_lookup, cenv, custom)
+        .ok()
+        .flatten()
 }
 
 pub(super) fn balance_boolean_chains(root: &mut Expr) {
@@ -1503,6 +1457,45 @@ pub(super) fn fold_balanced<T>(mut layer: Vec<T>, combine: impl Fn(T, T) -> T) -
     layer.into_iter().next()
 }
 
+fn compile_logical_predicate(
+    expr: &Expr,
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Result<Option<BoundPredicate>> {
+    match crate::bind::unparenthesized(expr) {
+        Expr::BinaryOp { op, .. } if matches!(op, BinaryOperator::And | BinaryOperator::Or) => {
+            let parts = collect_bool_chain(expr, op);
+            let mut compiled = Vec::with_capacity(parts.len());
+            for part in &parts {
+                if let Some(predicate) =
+                    compile_bound_predicate_with_custom(part, slot_lookup, cenv, custom)?
+                {
+                    compiled.push(predicate);
+                }
+            }
+            if compiled.len() != parts.len() {
+                return Ok(None);
+            }
+            Ok(fold_balanced(compiled, |a, b| {
+                if *op == BinaryOperator::And {
+                    BoundPredicate::And(Box::new(a), Box::new(b))
+                } else {
+                    BoundPredicate::Or(Box::new(a), Box::new(b))
+                }
+            }))
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr: inner,
+        } => Ok(
+            compile_bound_predicate_with_custom(inner, slot_lookup, cenv, custom)?
+                .map(|predicate| BoundPredicate::Not(Box::new(predicate))),
+        ),
+        _ => Ok(None),
+    }
+}
+
 pub(super) fn compile_bound_predicate_fast(
     expr: &Expr,
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
@@ -1510,48 +1503,6 @@ pub(super) fn compile_bound_predicate_fast(
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundPredicate> {
     match crate::bind::unparenthesized(expr) {
-        Expr::BinaryOp {
-            op: BinaryOperator::And,
-            ..
-        } => {
-            let parts = collect_bool_chain(expr, &BinaryOperator::And);
-            let mut compiled = Vec::with_capacity(parts.len());
-            for part in parts {
-                compiled.push(compile_bound_predicate_with_custom(
-                    part,
-                    slot_lookup,
-                    cenv,
-                    custom,
-                )?);
-            }
-            fold_balanced(compiled, |a, b| {
-                BoundPredicate::And(Box::new(a), Box::new(b))
-            })
-        }
-        Expr::BinaryOp {
-            op: BinaryOperator::Or,
-            ..
-        } => {
-            let parts = collect_bool_chain(expr, &BinaryOperator::Or);
-            let mut compiled = Vec::with_capacity(parts.len());
-            for part in parts {
-                compiled.push(compile_bound_predicate_with_custom(
-                    part,
-                    slot_lookup,
-                    cenv,
-                    custom,
-                )?);
-            }
-            fold_balanced(compiled, |a, b| {
-                BoundPredicate::Or(Box::new(a), Box::new(b))
-            })
-        }
-        Expr::UnaryOp {
-            op: UnaryOperator::Not,
-            expr: inner,
-        } => Some(BoundPredicate::Not(Box::new(
-            compile_bound_predicate_with_custom(inner, slot_lookup, cenv, custom)?,
-        ))),
         Expr::BinaryOp { left, op, right }
             if matches!(
                 op,
@@ -1563,28 +1514,16 @@ pub(super) fn compile_bound_predicate_fast(
                     | BinaryOperator::GtEq
             ) =>
         {
-            let l_probe = compile_bound_expr_with_custom(left, slot_lookup, None, cenv, custom);
-            let r_probe = compile_bound_expr_with_custom(right, slot_lookup, None, cenv, custom);
+            let l_probe = probe_bound_expr(left, slot_lookup, None, cenv, custom);
+            let r_probe = probe_bound_expr(right, slot_lookup, None, cenv, custom);
             let (l, r) = match (l_probe, r_probe) {
                 (Some(l), Some(r)) => (l, r),
                 (Some(l), None) => {
-                    let r = compile_bound_expr_with_custom(
-                        right,
-                        slot_lookup,
-                        Some(l.kind()),
-                        cenv,
-                        custom,
-                    )?;
+                    let r = probe_bound_expr(right, slot_lookup, Some(l.kind()), cenv, custom)?;
                     (l, r)
                 }
                 (None, Some(r)) => {
-                    let l = compile_bound_expr_with_custom(
-                        left,
-                        slot_lookup,
-                        Some(r.kind()),
-                        cenv,
-                        custom,
-                    )?;
+                    let l = probe_bound_expr(left, slot_lookup, Some(r.kind()), cenv, custom)?;
                     (l, r)
                 }
                 (None, None) => return None,
@@ -1609,11 +1548,9 @@ pub(super) fn compile_bound_predicate_fast(
             low,
             high,
         } => {
-            let t = compile_bound_expr_with_custom(target, slot_lookup, None, cenv, custom)?;
-            let lo =
-                compile_bound_expr_with_custom(low, slot_lookup, Some(t.kind()), cenv, custom)?;
-            let hi =
-                compile_bound_expr_with_custom(high, slot_lookup, Some(t.kind()), cenv, custom)?;
+            let t = probe_bound_expr(target, slot_lookup, None, cenv, custom)?;
+            let lo = probe_bound_expr(low, slot_lookup, Some(t.kind()), cenv, custom)?;
+            let hi = probe_bound_expr(high, slot_lookup, Some(t.kind()), cenv, custom)?;
             if !same_comparison_domain(t.kind(), lo.kind())
                 || !same_comparison_domain(t.kind(), hi.kind())
                 || !supported_key_kind(t.kind())
@@ -1632,7 +1569,7 @@ pub(super) fn compile_bound_predicate_fast(
             list,
             negated,
         } => {
-            let t = compile_bound_expr_with_custom(target, slot_lookup, None, cenv, custom)?;
+            let t = probe_bound_expr(target, slot_lookup, None, cenv, custom)?;
             if !supported_key_kind(t.kind()) {
                 return None;
             }
@@ -1640,7 +1577,18 @@ pub(super) fn compile_bound_predicate_fast(
                 && let Some(index) = placeholder_index(single, INSUB_PLACEHOLDER_PREFIX)
             {
                 let sub_kind = cenv.in_kinds.get(index)?;
-                if !same_comparison_domain(t.kind(), sub_kind) {
+                // Hash membership compares canonical keys without coercing
+                // cells across integer, float and decimal representations.
+                let kind = t.kind();
+                let same_key_domain = kind == sub_kind
+                    || (kind.is_integer() && sub_kind.is_integer())
+                    || (kind.is_text() && sub_kind.is_text())
+                    || matches!(
+                        (kind, sub_kind),
+                        (Kind::Float | Kind::Float32, Kind::Float | Kind::Float32)
+                    )
+                    || matches!((kind, sub_kind), (Kind::Decimal(..), Kind::Decimal(..)));
+                if !same_key_domain {
                     return None;
                 }
                 return Some(BoundPredicate::InSubquery {
@@ -1653,13 +1601,7 @@ pub(super) fn compile_bound_predicate_fast(
             let mut const_atoms = Some(HashSet::new());
             let mut has_null_const = false;
             for item in list {
-                let b = compile_bound_expr_with_custom(
-                    item,
-                    slot_lookup,
-                    Some(t.kind()),
-                    cenv,
-                    custom,
-                )?;
+                let b = probe_bound_expr(item, slot_lookup, Some(t.kind()), cenv, custom)?;
                 if !same_comparison_domain(t.kind(), b.kind()) {
                     return None;
                 }
@@ -1693,23 +1635,11 @@ pub(super) fn compile_bound_predicate_fast(
             })
         }
         Expr::IsNull(inner) => Some(BoundPredicate::IsNull {
-            expr: Box::new(compile_bound_expr_with_custom(
-                inner,
-                slot_lookup,
-                None,
-                cenv,
-                custom,
-            )?),
+            expr: Box::new(probe_bound_expr(inner, slot_lookup, None, cenv, custom)?),
             negated: false,
         }),
         Expr::IsNotNull(inner) => Some(BoundPredicate::IsNull {
-            expr: Box::new(compile_bound_expr_with_custom(
-                inner,
-                slot_lookup,
-                None,
-                cenv,
-                custom,
-            )?),
+            expr: Box::new(probe_bound_expr(inner, slot_lookup, None, cenv, custom)?),
             negated: true,
         }),
         Expr::Like {
@@ -1719,7 +1649,7 @@ pub(super) fn compile_bound_predicate_fast(
             pattern,
             escape_char,
         } => {
-            let target = compile_bound_expr_with_custom(target, slot_lookup, None, cenv, custom)?;
+            let target = probe_bound_expr(target, slot_lookup, None, cenv, custom)?;
             if !target.kind().is_text() {
                 return None;
             }

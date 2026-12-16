@@ -690,6 +690,14 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
     validate_expr_with(expr, schema, None)
 }
 
+pub(crate) fn missing_table_qualifier(table: &str) -> Error {
+    Error::new(
+        20301,
+        "HY000",
+        format!("invalid input: missing FROM-clause entry for table '{table}'"),
+    )
+}
+
 pub(crate) fn validate_expr_in(
     expr: &Expr,
     schema: Option<&Schema>,
@@ -897,7 +905,7 @@ fn validate_expr_uncached(
                 if outer_qualifier_exists(validation.and_then(|context| context.outer), table) {
                     format!("invalid input: column '{column}' does not exist")
                 } else {
-                    format!("invalid input: missing FROM-clause entry for table '{table}'")
+                    return Err(missing_table_qualifier(table));
                 };
             Err(Error::new(20301, "HY000", message))
         }

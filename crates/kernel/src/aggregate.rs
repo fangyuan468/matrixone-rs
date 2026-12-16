@@ -27,22 +27,6 @@ fn contains_aggregate(expr: &Expr) -> bool {
     find_aggregate(expr).is_some()
 }
 
-fn reject_where_aggregate(expr: &Expr) -> Result<()> {
-    if let Some(name) = find_aggregate(expr) {
-        let (code, state) = if requires_group_binding(&name) {
-            (1149, "42000")
-        } else {
-            (20302, "HY000")
-        };
-        return Err(Error::new(
-            code,
-            state,
-            format!("SQL syntax error: aggregate function {name} not allowed in WHERE clause"),
-        ));
-    }
-    Ok(())
-}
-
 struct Aggregate {
     expression: Expr,
     argument: Option<Expr>,
@@ -159,13 +143,7 @@ impl VisitorMut for Binder<'_, '_> {
                 } else {
                     expr.to_string()
                 };
-                return ControlFlow::Break(Error::new(
-                    20302,
-                    "HY000",
-                    format!(
-                        "SQL syntax error: column {label:?} must appear in the GROUP BY clause or be used in an aggregate function"
-                    ),
-                ));
+                return ControlFlow::Break(ungrouped_column(&label));
             }
             return ControlFlow::Continue(());
         }

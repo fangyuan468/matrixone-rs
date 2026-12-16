@@ -584,8 +584,7 @@ pub(crate) fn supports(name: &str) -> bool {
     )
 }
 
-// The aggregate visitor treats every remaining identifier as a column. Preserve
-// a valid unit marker as a value before it descends into TIMESTAMPADD/DIFF.
+// Bind bare TIMESTAMPADD/DIFF unit keywords as values before visiting column names.
 pub(crate) fn normalize_unit_argument(function: &mut Function) {
     if !matches!(
         function.name.to_string().to_ascii_lowercase().as_str(),

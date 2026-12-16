@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::ControlFlow};
 
 use sqlparser::ast::{
     DuplicateTreatment, Expr, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
-    FunctionArguments, Value,
+    FunctionArguments, Query, Value, VisitMut, VisitorMut,
 };
 
 use super::expr::{CompileEnv, compile_bound_expr};
 use crate::{
+    aggregate::core::{self, Operation},
     batch::{SlotId, TypedScalar},
     execute::{expression::BoundExpr, physical::AggregateSpec},
     types::{Error, Kind, Result},
@@ -47,27 +48,7 @@ pub(super) fn is_distinct_function(f: &sqlparser::ast::Function) -> Option<bool>
 }
 
 pub(super) fn is_aggregate_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "count"
-            | "sum"
-            | "avg"
-            | "min"
-            | "max"
-            | "median"
-            | "group_concat"
-            | "any_value"
-            | "bit_and"
-            | "bit_or"
-            | "bit_xor"
-            | "var_pop"
-            | "variance"
-            | "var_samp"
-            | "std"
-            | "stddev"
-            | "stddev_pop"
-            | "stddev_samp"
-    )
+    Operation::named(&name.to_ascii_lowercase()).is_some()
 }
 
 pub(super) fn is_aggregate_call(expr: &Expr) -> Option<&sqlparser::ast::Function> {
@@ -88,56 +69,7 @@ pub(super) fn is_aggregate_call(expr: &Expr) -> Option<&sqlparser::ast::Function
 }
 
 pub(super) fn contains_aggregate(expr: &Expr) -> bool {
-    if is_aggregate_call(expr).is_some() {
-        return true;
-    }
-    match crate::bind::unparenthesized(expr) {
-        Expr::UnaryOp { expr, .. }
-        | Expr::Extract { expr, .. }
-        | Expr::Cast { expr, .. }
-        | Expr::IsNull(expr)
-        | Expr::IsNotNull(expr)
-        | Expr::IsTrue(expr)
-        | Expr::IsNotTrue(expr)
-        | Expr::IsFalse(expr)
-        | Expr::IsNotFalse(expr)
-        | Expr::IsUnknown(expr)
-        | Expr::IsNotUnknown(expr) => contains_aggregate(expr),
-        Expr::BinaryOp { left, right, .. } => contains_aggregate(left) || contains_aggregate(right),
-        Expr::Between {
-            expr, low, high, ..
-        } => contains_aggregate(expr) || contains_aggregate(low) || contains_aggregate(high),
-        Expr::InList { expr, list, .. } => {
-            contains_aggregate(expr) || list.iter().any(contains_aggregate)
-        }
-        Expr::Like { expr, .. } | Expr::Substring { expr, .. } => contains_aggregate(expr),
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            operand.as_deref().is_some_and(contains_aggregate)
-                || conditions.iter().any(contains_aggregate)
-                || results.iter().any(contains_aggregate)
-                || else_result.as_deref().is_some_and(contains_aggregate)
-        }
-        Expr::Function(f) => {
-            let in_args = match &f.args {
-                FunctionArguments::List(args) => args.args.iter().any(|arg| match arg {
-                    FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => contains_aggregate(e),
-                    _ => false,
-                }),
-                _ => false,
-            };
-            let in_over = matches!(&f.over, Some(sqlparser::ast::WindowType::WindowSpec(spec)) if {
-                spec.partition_by.iter().any(contains_aggregate)
-                    || spec.order_by.iter().any(|o| contains_aggregate(&o.expr))
-            });
-            in_args || in_over
-        }
-        _ => false,
-    }
+    core::find_aggregate(expr).is_some()
 }
 
 pub(super) fn is_null_literal(expr: &Expr) -> bool {
@@ -173,7 +105,7 @@ pub(super) fn compile_agg_arg(
         let scalar = TypedScalar::new(decimal_kind.clone(), value)?;
         return Ok(Some((BoundExpr::Const(scalar), decimal_kind)));
     }
-    let Some(bound) = compile_bound_expr(arg, slot_lookup, None, cenv) else {
+    let Some(bound) = compile_bound_expr(arg, slot_lookup, None, cenv)? else {
         return Ok(None);
     };
     let kind = bound.kind().clone();
@@ -412,223 +344,98 @@ pub(super) fn agg_slot_index(expr: &Expr) -> Option<usize> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn rewrite_post_agg_expr(
-    expr: &Expr,
-    group_ast: &[Expr],
-    group_kinds: &[Kind],
-    base_slots: &HashMap<usize, (SlotId, Kind)>,
-    cenv: &CompileEnv<'_>,
-    agg_specs: &mut Vec<AggregateSpec>,
-    agg_kinds: &mut Vec<Kind>,
-    agg_ast_keys: &mut Vec<Expr>,
-) -> Result<Option<Expr>> {
-    let norm = crate::bind::unparenthesized(expr);
-    if let Some(pos) = group_ast
-        .iter()
-        .position(|g| crate::bind::unparenthesized(g) == norm)
-    {
-        return Ok(Some(Expr::Value(Value::Placeholder(format!(
-            "{AGG_SLOT_PREFIX}{pos}"
-        )))));
-    }
-    if is_aggregate_call(norm).is_some() {
-        let slot_idx = if let Some(prev) = agg_ast_keys.iter().position(|k| k == norm) {
-            group_kinds.len() + prev
-        } else {
-            let Some((spec, kind)) = parse_aggregate(norm, &|g| base_slots.get(&g).cloned(), cenv)?
-            else {
-                return Ok(None);
-            };
-            let idx = group_kinds.len() + agg_specs.len();
-            agg_specs.push(spec);
-            agg_kinds.push(kind);
-            agg_ast_keys.push(norm.clone());
-            idx
-        };
-        return Ok(Some(Expr::Value(Value::Placeholder(format!(
-            "{AGG_SLOT_PREFIX}{slot_idx}"
-        )))));
-    }
-    macro_rules! rec {
-        ($e:expr) => {
-            match rewrite_post_agg_expr(
-                $e,
-                group_ast,
-                group_kinds,
-                base_slots,
-                cenv,
-                agg_specs,
-                agg_kinds,
-                agg_ast_keys,
-            )? {
-                Some(v) => v,
-                None => return Ok(None),
-            }
-        };
-    }
-    Ok(Some(match norm {
-        Expr::Identifier(_) => return Ok(None),
-        Expr::Value(_) | Expr::TypedString { .. } | Expr::Interval(_) | Expr::Exists { .. } => {
-            norm.clone()
+pub(super) struct PostAggregate<'a> {
+    pub(super) group_keys: &'a [Expr],
+    pub(super) group_count: usize,
+    pub(super) base_slots: &'a HashMap<usize, (SlotId, Kind)>,
+    pub(super) cenv: &'a CompileEnv<'a>,
+    pub(super) column_label: Option<&'a dyn Fn(usize) -> Option<String>>,
+    pub(super) specs: Vec<AggregateSpec>,
+    pub(super) kinds: Vec<Kind>,
+    pub(super) keys: Vec<Expr>,
+}
+
+impl PostAggregate<'_> {
+    pub(super) fn rewrite(&mut self, expr: &Expr) -> Result<Option<Expr>> {
+        struct Rewrite<'a, 'b> {
+            plan: &'a mut PostAggregate<'b>,
+            depth: usize,
         }
-        Expr::UnaryOp { op, expr: inner } => Expr::UnaryOp {
-            op: *op,
-            expr: Box::new(rec!(inner)),
-        },
-        Expr::BinaryOp { left, op, right } => Expr::BinaryOp {
-            left: Box::new(rec!(left)),
-            op: op.clone(),
-            right: Box::new(rec!(right)),
-        },
-        Expr::Between {
-            expr: target,
-            negated,
-            low,
-            high,
-        } => Expr::Between {
-            expr: Box::new(rec!(target)),
-            negated: *negated,
-            low: Box::new(rec!(low)),
-            high: Box::new(rec!(high)),
-        },
-        Expr::InList {
-            expr: target,
-            list,
-            negated,
-        } => {
-            let mut items = Vec::with_capacity(list.len());
-            for item in list {
-                items.push(rec!(item));
+        impl VisitorMut for Rewrite<'_, '_> {
+            type Break = Option<Error>;
+
+            fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Self::Break> {
+                self.depth += 1;
+                ControlFlow::Continue(())
             }
-            Expr::InList {
-                expr: Box::new(rec!(target)),
-                list: items,
-                negated: *negated,
+
+            fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<Self::Break> {
+                self.depth -= 1;
+                ControlFlow::Continue(())
             }
-        }
-        Expr::IsNull(inner) => Expr::IsNull(Box::new(rec!(inner))),
-        Expr::IsNotNull(inner) => Expr::IsNotNull(Box::new(rec!(inner))),
-        Expr::IsTrue(inner) => Expr::IsTrue(Box::new(rec!(inner))),
-        Expr::IsNotTrue(inner) => Expr::IsNotTrue(Box::new(rec!(inner))),
-        Expr::IsFalse(inner) => Expr::IsFalse(Box::new(rec!(inner))),
-        Expr::IsNotFalse(inner) => Expr::IsNotFalse(Box::new(rec!(inner))),
-        Expr::IsUnknown(inner) => Expr::IsUnknown(Box::new(rec!(inner))),
-        Expr::IsNotUnknown(inner) => Expr::IsNotUnknown(Box::new(rec!(inner))),
-        Expr::Cast {
-            kind,
-            expr: inner,
-            data_type,
-            format,
-        } => Expr::Cast {
-            kind: kind.clone(),
-            expr: Box::new(rec!(inner)),
-            data_type: data_type.clone(),
-            format: format.clone(),
-        },
-        Expr::Tuple(items) => {
-            let mut next = Vec::with_capacity(items.len());
-            for item in items {
-                next.push(rec!(item));
-            }
-            Expr::Tuple(next)
-        }
-        Expr::Like {
-            negated,
-            any,
-            expr: target,
-            pattern,
-            escape_char,
-        } => Expr::Like {
-            negated: *negated,
-            any: *any,
-            expr: Box::new(rec!(target)),
-            pattern: pattern.clone(),
-            escape_char: escape_char.clone(),
-        },
-        Expr::Extract {
-            field,
-            syntax,
-            expr: inner,
-        } => Expr::Extract {
-            field: field.clone(),
-            syntax: syntax.clone(),
-            expr: Box::new(rec!(inner)),
-        },
-        Expr::Substring {
-            expr: target,
-            substring_from,
-            substring_for,
-            special,
-        } => Expr::Substring {
-            expr: Box::new(rec!(target)),
-            substring_from: match substring_from.as_deref() {
-                Some(f) => Some(Box::new(rec!(f))),
-                None => None,
-            },
-            substring_for: match substring_for.as_deref() {
-                Some(l) => Some(Box::new(rec!(l))),
-                None => None,
-            },
-            special: *special,
-        },
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            let new_op = match operand.as_deref() {
-                Some(op) => Some(Box::new(rec!(op))),
-                None => None,
-            };
-            let mut new_conds = Vec::with_capacity(conditions.len());
-            for c in conditions {
-                new_conds.push(rec!(c));
-            }
-            let mut new_results = Vec::with_capacity(results.len());
-            for r in results {
-                new_results.push(rec!(r));
-            }
-            let new_else = match else_result.as_deref() {
-                Some(e) => Some(Box::new(rec!(e))),
-                None => None,
-            };
-            Expr::Case {
-                operand: new_op,
-                conditions: new_conds,
-                results: new_results,
-                else_result: new_else,
-            }
-        }
-        Expr::Function(f) => {
-            let FunctionArguments::List(args) = &f.args else {
-                return Ok(None);
-            };
-            let mut next_args = args.args.clone();
-            for arg in &mut next_args {
-                match arg {
-                    FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {
-                        *e = rec!(e);
+
+            fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
+                if self.depth != 0 {
+                    return ControlFlow::Continue(());
+                }
+                match self.plan.replacement(expr) {
+                    Ok(Some(slot)) => {
+                        *expr = Expr::Value(Value::Placeholder(format!("{AGG_SLOT_PREFIX}{slot}")));
                     }
-                    FunctionArg::Unnamed(FunctionArgExpr::Wildcard) if f.over.is_some() => {}
-                    _ => return Ok(None),
+                    Ok(None) => {}
+                    Err(error) => return ControlFlow::Break(error),
                 }
+                ControlFlow::Continue(())
             }
-            let mut next_f = f.clone();
-            let mut next_list = args.clone();
-            next_list.args = next_args;
-            next_f.args = FunctionArguments::List(next_list);
-            if let Some(sqlparser::ast::WindowType::WindowSpec(spec)) = &mut next_f.over {
-                for p in &mut spec.partition_by {
-                    *p = rec!(p);
-                }
-                for o in &mut spec.order_by {
-                    o.expr = rec!(&o.expr);
-                }
-            }
-            Expr::Function(next_f)
         }
-        _ => return Ok(None),
-    }))
+        let mut rewritten = expr.clone();
+        match rewritten.visit(&mut Rewrite {
+            plan: self,
+            depth: 0,
+        }) {
+            ControlFlow::Continue(()) => Ok(Some(rewritten)),
+            ControlFlow::Break(None) => Ok(None),
+            ControlFlow::Break(Some(error)) => Err(error),
+        }
+    }
+
+    fn replacement(&mut self, expr: &Expr) -> std::result::Result<Option<usize>, Option<Error>> {
+        let is_aggregate = core::aggregate(crate::bind::unparenthesized(expr));
+        if is_aggregate || !self.group_keys.is_empty() {
+            let norm = core::normalized(expr);
+            if let Some(index) = self.group_keys.iter().position(|group| group == &norm) {
+                return Ok(Some(index));
+            }
+            if is_aggregate {
+                if let Some(index) = self.keys.iter().position(|key| key == &norm) {
+                    return Ok(Some(self.group_count + index));
+                }
+                let (spec, kind) =
+                    parse_aggregate(expr, &|g| self.base_slots.get(&g).cloned(), self.cenv)
+                        .map_err(Some)?
+                        .ok_or(None)?;
+                let index = self.group_count + self.specs.len();
+                self.specs.push(spec);
+                self.kinds.push(kind);
+                self.keys.push(norm);
+                return Ok(Some(index));
+            }
+        }
+        if let Some(global) = super::expr::slot_index(expr) {
+            return Err(self
+                .column_label
+                .and_then(|label| label(global))
+                .map(|label| core::ungrouped_column(&label)));
+        }
+        if self.column_label.is_some()
+            && self.cenv.context.outer.is_some()
+            && matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+            && crate::bind::outer_reference(expr, self.cenv.context.outer)
+                .map_err(Some)?
+                .is_some()
+        {
+            return Err(Some(core::ungrouped_column(&expr.to_string())));
+        }
+        Ok(None)
+    }
 }

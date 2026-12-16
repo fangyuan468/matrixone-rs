@@ -106,7 +106,7 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 		checkFields(t, fields, cols)
 		r, err := stmt.Execute()
 		check(t, q, r, err, cols, want, unordered...)
-		joinExec(t, c, "PREPARE "+name+" FROM '"+q+"'")
+		joinExec(t, c, "PREPARE "+name+" FROM '"+strings.ReplaceAll(q, "'", "''")+"'")
 		execute(t, "EXECUTE "+name, cols, want, unordered...)
 		joinExec(t, c, "DEALLOCATE PREPARE "+name)
 	}
@@ -140,7 +140,7 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 			stmt.Close()
 			checkError("binary prepare", nil)
 		}
-		if r, err := c.Execute("PREPARE bad_stmt FROM '" + q + "'"); err != nil {
+		if r, err := c.Execute("PREPARE bad_stmt FROM '" + strings.ReplaceAll(q, "'", "''") + "'"); err != nil {
 			checkError("SQL prepare", err)
 		} else {
 			r.Close()
@@ -237,6 +237,61 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 			execute(t, q, cols, rows)
 			prepared(t, q, "diag_outer", cols, rows)
 		})
+	})
+	t.Run("aggregate expressions", func(t *testing.T) {
+		for _, source := range []string{"vt", "(SELECT k,v FROM t) d"} {
+			t.Run(source, func(t *testing.T) {
+				rejected(t, "SELECT v,COUNT(*) FROM "+source, 20302, "HY000", "v", "GROUP BY")
+				rejected(t, "SELECT k FROM "+source+" WHERE SUM(bad)>0", 1149, "HY000", "aggregate function sum")
+				rejected(t, "SELECT COUNT(*) FROM "+source+" WHERE k IN (SELECT k FROM t) AND LENGTH(k,v)>1", 20203, "HY000", "length")
+				rejected(t, "SELECT COUNT(*),(SELECT bad) FROM "+source, 20301, "HY000", "bad")
+				rejected(t, "SELECT LOWER(k,k) FROM "+source, 20203, "HY000", "lower")
+				rejected(t, "SELECT x.* FROM "+source, 20301, "HY000", "table 'x'")
+				q := "SELECT SUBSTRING('abcdef',MAX(k)) AS a FROM " + source
+				checkText := func(t *testing.T, r *mysql.Result, err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer r.Close()
+					if r.RowNumber() != 1 || len(r.Fields) != 1 {
+						t.Fatalf("%s: got %v with %d columns", q, r.Values, len(r.Fields))
+					}
+					field := r.Fields[0]
+					if string(field.Name) != "a" || field.Type != mysql.MYSQL_TYPE_VAR_STRING ||
+						field.Flag != 0 || field.Charset != 33 || field.Decimal != 0 {
+						t.Fatalf("%s: got field %+v", q, field)
+					}
+					value, err := r.GetString(0, 0)
+					if err != nil || value != "def" {
+						t.Fatalf("%s: got %q (%v), want def", q, value, err)
+					}
+				}
+				t.Run("text", func(t *testing.T) {
+					r, err := c.Execute(q)
+					checkText(t, r, err)
+				})
+				t.Run("SQL PREPARE", func(t *testing.T) {
+					joinExec(t, c, "PREPARE agg_text FROM '"+strings.ReplaceAll(q, "'", "''")+"'")
+					defer joinExec(t, c, "DEALLOCATE PREPARE agg_text")
+					r, err := c.Execute("EXECUTE agg_text")
+					checkText(t, r, err)
+				})
+				t.Run("binary PREPARE", func(t *testing.T) {
+					stmt, err := c.Prepare(q)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer stmt.Close()
+					fields, err := stmt.GetColumnFields()
+					if err != nil || len(fields) != 1 || fields[0].Type != mysql.MYSQL_TYPE_VAR_STRING || string(fields[0].Name) != "a" || fields[0].Charset != 33 {
+						t.Fatalf("prepared metadata = %+v (%v)", fields, err)
+					}
+					r, err := stmt.Execute()
+					checkText(t, r, err)
+				})
+			})
+		}
 	})
 	t.Run("missing objects", func(t *testing.T) {
 		for _, tc := range []struct {

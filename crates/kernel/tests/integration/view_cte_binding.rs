@@ -395,3 +395,65 @@ fn view_subqueries_preserve_scoped_binding_diagnostics() {
         }
     }
 }
+
+#[test]
+fn computed_aggregate_sources_write_atomically_and_reopen() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE marks(bucket INT, tag INT, pts INT)",
+        "INSERT INTO marks VALUES (1,3,2),(1,3,4),(1,3,4),(2,4,5)",
+        "CREATE VIEW stored_marks AS SELECT bucket,tag,pts FROM marks",
+        "CREATE TABLE sink(a VARCHAR(12))",
+    ] {
+        sql(&mut session, statement);
+    }
+    let insert = "INSERT INTO sink SELECT SUBSTRING('abcdef',MAX(pts)) AS a FROM stored_marks";
+    session.execute(insert, &[], true).unwrap();
+    assert!(sql(&mut session, "SELECT a FROM sink").rows.is_empty());
+    assert_eq!(sql(&mut session, insert).affected, 1);
+    sql(
+        &mut session,
+        "CREATE TABLE copy AS SELECT TRIM(CAST(MAX(pts) AS CHAR)) AS a FROM stored_marks",
+    );
+    sql(
+        &mut session,
+        "CREATE VIEW computed AS SELECT SUBSTRING('abcdef',MAX(pts)) AS a FROM stored_marks",
+    );
+    let bad = "INSERT INTO sink SELECT CAST(pts AS DECIMAL(2,3)) FROM stored_marks";
+    for prepare in [true, false] {
+        let error = session.execute(bad, &[], prepare).unwrap_err();
+        assert_eq!((error.code, error.state), (1064, "42000"));
+        assert!(error.message.contains("DECIMAL precision"));
+    }
+    let grouped = "WITH c AS (SELECT * FROM stored_marks) \
+        SELECT (bucket+tag) AS b, SUBSTRING('abcdef',COUNT(DISTINCT pts)+1) AS a FROM c \
+        GROUP BY 1,tag HAVING COUNT(DISTINCT pts)>? ORDER BY COUNT(DISTINCT pts),1";
+    assert_eq!(
+        session.execute(grouped, &[], true).unwrap().columns[1].name,
+        "a"
+    );
+    assert_eq!(
+        session
+            .execute(grouped, &[Cell::Int(1)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(4), Cell::Text("cdef".into())]]
+    );
+    let branches = "SELECT * FROM (SELECT TRIM(CAST(MAX(pts) AS CHAR)) AS a FROM marks) d \
+        UNION ALL SELECT 'q'";
+    assert_eq!(
+        sql(&mut session, branches).rows,
+        vec![vec![Cell::Text("5".into())], vec![Cell::Text("q".into())]]
+    );
+
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    for (table, want) in [("computed", "ef"), ("sink", "ef"), ("copy", "5")] {
+        let read = sql(&mut session, &format!("SELECT a FROM {table}"));
+        assert_eq!(read.columns[0].name, "a");
+        assert_eq!(read.rows, vec![vec![Cell::Text(want.into())]]);
+    }
+}

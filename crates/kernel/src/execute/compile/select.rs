@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -11,7 +10,7 @@ use sqlparser::ast::{
 
 use super::{
     SharedCompile, TableMask,
-    aggregate::{AGG_SLOT_PREFIX, agg_slot_index, contains_aggregate, rewrite_post_agg_expr},
+    aggregate::{AGG_SLOT_PREFIX, PostAggregate, agg_slot_index, contains_aggregate},
     expr::{
         CompileEnv, balance_boolean_chains, collect_slots, combine_conjuncts, compile_bound_expr,
         compile_bound_expr_with_custom, compile_bound_predicate,
@@ -1278,6 +1277,10 @@ pub(super) fn bind_select_clauses(
     scope: &mut SubqueryScope<'_>,
 ) -> Result<Option<BoundClauses>> {
     let select = parsed.select;
+    if let Some(selection) = &select.selection {
+        crate::aggregate::core::reject_where_aggregate(selection)?;
+    }
+
     if parsed.inputs.is_empty()
         && select
             .projection
@@ -1332,7 +1335,7 @@ pub(super) fn bind_select_clauses(
                     .iter()
                     .find(|src| crate::schema::name_eq(&src.alias, target_alias))
                 else {
-                    return Ok(None);
+                    return Err(crate::bind::missing_table_qualifier(target_alias));
                 };
                 if parsed.inputs.len() == 1
                     && src.is_virtual_system
@@ -1639,17 +1642,13 @@ pub(super) fn bind_select_clauses(
         } else {
             crate::join::InnerSlotBinding::Permissive
         };
-        let ranges = match crate::join::bind_inner_slots_scoped(
+        let ranges = crate::join::bind_inner_slots_scoped(
             &bind_inputs,
             &mut all_exprs,
             &on_scopes,
             scope.context.outer,
             binding,
-        ) {
-            Ok(ranges) => ranges,
-            Err(err) if matches!(err.code, 1052 | 1054 | 20301) => return Err(err),
-            Err(_) => return Ok(None),
-        };
+        )?;
         let mut global_info: Vec<(usize, usize, Kind)> = Vec::new();
         for (table_idx, (src, range)) in parsed.inputs.iter().zip(&ranges).enumerate() {
             debug_assert_eq!(range.start, global_info.len());
@@ -1825,7 +1824,8 @@ pub(super) fn build_output_pipeline(
     let having_ast = clauses.having_index.map(|i| &clauses.all_exprs[i]);
     let has_aggregates = has_group_by
         || select_ast.iter().any(contains_aggregate)
-        || having_ast.is_some_and(contains_aggregate);
+        || having_ast.is_some_and(contains_aggregate)
+        || order_ast.iter().any(contains_aggregate);
     if !has_aggregates && having_ast.is_some() {
         let mut ungrouped_col = None;
         for expr in select_ast.iter().chain(having_ast) {
@@ -1845,13 +1845,7 @@ pub(super) fn build_output_pipeline(
             }
         }
         if let Some(label) = ungrouped_col {
-            return Err(Error::new(
-                20302,
-                "HY000",
-                format!(
-                    "SQL syntax error: column {label:?} must appear in the GROUP BY clause or be used in an aggregate function"
-                ),
-            ));
+            return Err(crate::aggregate::core::ungrouped_column(&label));
         }
         return Err(crate::types::Error::unsupported(
             "HAVING without grouping or an aggregate is not implemented",
@@ -1878,7 +1872,7 @@ pub(super) fn build_output_pipeline(
                 ));
             }
             let Some(bound) =
-                compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None, cenv)
+                compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None, cenv)?
             else {
                 return Ok(None);
             };
@@ -1887,39 +1881,38 @@ pub(super) fn build_output_pipeline(
             bound_groups.push(bound);
         }
 
-        let mut agg_specs = Vec::new();
-        let mut agg_kinds = Vec::new();
-        let mut agg_ast_keys = Vec::new();
+        let group_keys = group_ast
+            .iter()
+            .map(crate::aggregate::core::normalized)
+            .collect::<Vec<_>>();
+        let column_label = |global: usize| {
+            let &(input, column, _) = clauses.global_info.get(global)?;
+            let source = &inputs[input];
+            Some(format!(
+                "{}.{}",
+                source.alias, source.schema.fields[column].name
+            ))
+        };
+        let mut aggregates = PostAggregate {
+            group_keys: &group_keys,
+            group_count: group_kinds.len(),
+            base_slots,
+            cenv,
+            column_label: Some(&column_label),
+            specs: Vec::new(),
+            kinds: Vec::new(),
+            keys: Vec::new(),
+        };
         let mut rewritten_selects = Vec::with_capacity(select_ast.len());
         for s_expr in select_ast {
-            let Some(rewritten) = rewrite_post_agg_expr(
-                s_expr,
-                group_ast,
-                &group_kinds,
-                base_slots,
-                cenv,
-                &mut agg_specs,
-                &mut agg_kinds,
-                &mut agg_ast_keys,
-            )?
-            else {
+            let Some(rewritten) = aggregates.rewrite(s_expr)? else {
                 return Ok(None);
             };
             rewritten_selects.push(rewritten);
         }
         let rewritten_having = match having_ast {
             Some(h) => {
-                let Some(rewritten) = rewrite_post_agg_expr(
-                    h,
-                    group_ast,
-                    &group_kinds,
-                    base_slots,
-                    cenv,
-                    &mut agg_specs,
-                    &mut agg_kinds,
-                    &mut agg_ast_keys,
-                )?
-                else {
+                let Some(rewritten) = aggregates.rewrite(h)? else {
                     return Ok(None);
                 };
                 Some(rewritten)
@@ -1948,17 +1941,7 @@ pub(super) fn build_output_pipeline(
                 if distinct {
                     return Err(distinct_order_err());
                 }
-                let Some(rewritten) = rewrite_post_agg_expr(
-                    o_expr,
-                    group_ast,
-                    &group_kinds,
-                    base_slots,
-                    cenv,
-                    &mut agg_specs,
-                    &mut agg_kinds,
-                    &mut agg_ast_keys,
-                )?
-                else {
+                let Some(rewritten) = aggregates.rewrite(o_expr)? else {
                     return Ok(None);
                 };
                 let extra_pos = select_ast.len() + extra_order_rewritten.len();
@@ -1968,13 +1951,43 @@ pub(super) fn build_output_pipeline(
         }
 
         let mut post_agg_kinds = group_kinds;
-        post_agg_kinds.extend(agg_kinds);
+        post_agg_kinds.extend(aggregates.kinds);
         let mut agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
             input: Box::new(input_op),
             group_by: bound_groups,
-            aggregates: agg_specs,
+            aggregates: aggregates.specs,
             output_schema: crate::execute::schema(post_agg_kinds.clone()),
         });
+        // Bind deferred subqueries against the complete source columns.
+        // These columns are never materialized for post-aggregate evaluation.
+        let mut source_schema = crate::execute::schema(
+            clauses
+                .global_info
+                .iter()
+                .map(|(_, _, kind)| kind.clone())
+                .collect(),
+        );
+        let source_columns: Vec<_> = cenv
+            .outer_columns
+            .iter()
+            .map(|slot| slot.column(None))
+            .collect();
+        let correlated = std::cell::Cell::new(false);
+        for column in &source_columns {
+            source_schema.fields[column.index].name = column.storage_name.clone();
+        }
+        let grouped_scope = crate::context::OuterScope {
+            schema: Some(&source_schema),
+            columns: &source_columns,
+            row: None,
+            parent: cenv.context.outer,
+            correlated: &correlated,
+        };
+        let post_cenv = CompileEnv {
+            outer_columns: &[],
+            grouped_scope: Some(&grouped_scope),
+            ..*cenv
+        };
         if let Some(having_rewritten) = rewritten_having {
             let post_agg_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
                 let idx = agg_slot_index(idx_expr)?;
@@ -1983,9 +1996,10 @@ pub(super) fn build_output_pipeline(
             let Some(pred) = compile_bound_predicate_with_custom(
                 &having_rewritten,
                 &|_| None,
-                cenv,
+                &post_cenv,
                 Some(&post_agg_lookup),
-            ) else {
+            )?
+            else {
                 return Ok(None);
             };
             agg_op = PhysicalOp::Filter(FilterOp {
@@ -2023,9 +2037,10 @@ pub(super) fn build_output_pipeline(
                 &expr,
                 &|_| None,
                 None,
-                cenv,
+                &post_cenv,
                 Some(&post_win_lookup),
-            ) else {
+            )?
+            else {
                 return Ok(None);
             };
             proj_kinds.push(bound.kind().clone());
@@ -2096,7 +2111,8 @@ pub(super) fn build_output_pipeline(
                 None,
                 cenv,
                 Some(&win_lookup),
-            ) else {
+            )?
+            else {
                 return Ok(None);
             };
             proj_kinds.push(bound.kind().clone());
@@ -2433,7 +2449,6 @@ pub(super) fn compile_select_with_state(
         }
         _ => None,
     };
-    let diagnostic = RefCell::new(None);
     let cenv = CompileEnv {
         context,
         ivfflat_query,
@@ -2442,9 +2457,10 @@ pub(super) fn compile_select_with_state(
         in_kinds: &in_kinds,
         fulltext_sources: &fulltext_sources,
         outer_columns: &outer_columns,
-        scoped_diagnostic: (!shared.bind_without_outer).then_some(&diagnostic),
+        binding_complete: !shared.bind_without_outer,
+        grouped_scope: None,
     };
-    let plan = build_select_plan(
+    build_select_plan(
         parsed,
         clauses,
         (sub_scalars, sub_ins),
@@ -2452,11 +2468,7 @@ pub(super) fn compile_select_with_state(
         view,
         shared,
         &cenv,
-    )?;
-    match (plan, diagnostic.into_inner()) {
-        (None, Some(error)) => Err(error),
-        (plan, _) => Ok(plan),
-    }
+    )
 }
 
 fn build_select_plan(
@@ -2509,7 +2521,7 @@ fn build_select_plan(
         let mut root_op = PhysicalOp::OneRow;
         let where_exprs = &clauses.all_exprs[clauses.where_range.clone()];
         if let Some(combined) = combine_conjuncts(where_exprs.to_vec()) {
-            let Some(pred) = compile_bound_predicate(&combined, &|_| None, cenv) else {
+            let Some(pred) = compile_bound_predicate(&combined, &|_| None, cenv)? else {
                 return Ok(None);
             };
             root_op = PhysicalOp::Filter(FilterOp {
@@ -2572,10 +2584,14 @@ fn build_select_plan(
             combine_conjuncts(clauses.all_exprs[clauses.where_range.clone()].to_vec())
         {
             let slots = slot_lookup_map(&globals, &clauses.global_info);
-            let Some(predicate) =
-                compile_bound_predicate(&expr, &|index| slots.get(&index).cloned(), cenv)
-            else {
-                return Ok(None);
+            let predicate = match compile_bound_predicate(&expr, &|i| slots.get(&i).cloned(), cenv)
+            {
+                Ok(Some(predicate)) => predicate,
+                // Unsupported filter features leave this APPLY shape unavailable.
+                // Binding errors still propagate through the shared compiler.
+                Ok(None) => return Ok(None),
+                Err(error) if error.state == "0A000" => return Ok(None),
+                Err(error) => return Err(error),
             };
             op = PhysicalOp::Filter(FilterOp {
                 input: Box::new(op),
