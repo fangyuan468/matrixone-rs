@@ -93,13 +93,7 @@ pub(crate) fn bound_schema(
             .select_view_derived(query, context, true, true, None)?
     } else if crate::sql::is_multi(query) {
         crate::execute::route::Route::select_general_for_caller(
-            query,
-            &durable,
-            None,
-            context,
-            cancel,
-            true,
-            None,
+            query, &durable, None, context, cancel, true, None,
         )?
         .ok_or_else(|| Error::unsupported("joining views is not implemented"))?
     } else {

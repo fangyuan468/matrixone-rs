@@ -381,9 +381,6 @@ pub(crate) struct Route {
 }
 
 fn is_core_select(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> bool {
-    if crate::sql::is_multi(query) {
-        return true;
-    }
     if query.with.is_some() || crate::bind::has_subquery(query) {
         return false;
     }
@@ -423,6 +420,13 @@ fn is_core_select(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> b
                 .iter()
                 .all(|j| factor_is_core(&j.relation, view, context))
     })
+}
+
+pub(super) fn is_legacy_env() -> bool {
+    matches!(
+        std::env::var("MORS_EXEC_ENGINE").as_deref(),
+        Ok("legacy" | "LEGACY")
+    )
 }
 
 impl Route {
@@ -471,7 +475,10 @@ impl Route {
         let mut lines = Vec::new();
         plan.root.explain_lines(0, &mut lines);
         Ok(Some(Reply {
-            columns: vec![crate::types::Column::new("TP QUERY PLAN".into(), &Kind::Text)],
+            columns: vec![crate::types::Column::new(
+                "TP QUERY PLAN".into(),
+                &Kind::Text,
+            )],
             rows: if prepare {
                 vec![]
             } else {
@@ -492,7 +499,7 @@ impl Route {
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<Option<Reply>> {
-        self.select_general_inner(query, view, Some(sequences), context, cancel)
+        self.select_general_inner(query, view, Some(sequences), context, cancel, false)
     }
 
     #[inline(never)]
@@ -503,24 +510,60 @@ impl Route {
         sequences: Option<&crate::sequences::Sequences>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
+        force_vector: bool,
     ) -> Result<Option<Reply>> {
         let Self { mode, cpu } = *self;
         #[cfg(test)]
-        let mode = TEST_MODE.get().unwrap_or(mode);
+        let mode = if force_vector {
+            mode
+        } else {
+            TEST_MODE.get().unwrap_or(mode)
+        };
+        #[cfg(not(test))]
+        let _ = force_vector;
         if mode == Mode::Legacy && !is_core_select(query, view, context) {
             return Ok(None);
         }
         check_cancel(cancel)?;
-        let (plan, schema, columns) =
-            match super::compile::compile_select(query, view, context, cancel) {
-                Ok(Some(compiled)) => compiled,
-                Ok(None) => return Ok(None),
-                // Let the existing query path supply client-facing missing-relation diagnostics.
-                Err(error) if matches!(error.code, 1049 | 1146) && !crate::sql::is_multi(query) => {
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
+        let lock_root = context.lock_trace.filter(|_| !query.locks.is_empty());
+        let (unbounded, lock_slice) = if lock_root.is_some() {
+            let limit = query
+                .limit
+                .as_ref()
+                .map(|expr| crate::expr::row_count(expr, context, "LIMIT"))
+                .transpose()?
+                .unwrap_or(u64::MAX);
+            let offset = query
+                .offset
+                .as_ref()
+                .map(|offset| crate::expr::row_count(&offset.value, context, "OFFSET"))
+                .transpose()?
+                .unwrap_or(0);
+            if limit == 0 {
+                (None, None)
+            } else {
+                let mut unbounded = query.clone();
+                unbounded.limit = None;
+                unbounded.offset = None;
+                (Some(unbounded), Some((offset, limit)))
+            }
+        } else {
+            (None, None)
+        };
+        let (plan, schema, columns) = match super::compile::compile_select(
+            unbounded.as_ref().unwrap_or(query),
+            view,
+            context,
+            cancel,
+        ) {
+            Ok(Some(compiled)) => compiled,
+            Ok(None) => return Ok(None),
+            // Let the existing query path supply client-facing missing-relation diagnostics.
+            Err(error) if matches!(error.code, 1049 | 1146) && !crate::sql::is_multi(query) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         let reply = Reply {
             columns,
             result_schema: Some(schema),
@@ -556,61 +599,104 @@ impl Route {
         );
         #[cfg(test)]
         LAST_STATS.set((
-            stats.spill_partitions.load(std::sync::atomic::Ordering::Relaxed),
+            stats
+                .spill_partitions
+                .load(std::sync::atomic::Ordering::Relaxed),
             stats.spill_bytes.load(std::sync::atomic::Ordering::Relaxed),
-            stats.runtime_filters.load(std::sync::atomic::Ordering::Relaxed),
-            stats.rf_pruned_rows.load(std::sync::atomic::Ordering::Relaxed),
+            stats
+                .runtime_filters
+                .load(std::sync::atomic::Ordering::Relaxed),
+            stats
+                .rf_pruned_rows
+                .load(std::sync::atomic::Ordering::Relaxed),
         ));
-        result.map(Some)
+        let mut reply = result?;
+        if let Some(trace) = context.lock_trace {
+            let key_count = crate::sql::sources(query)?.len();
+            let width = reply
+                .columns
+                .len()
+                .checked_sub(key_count)
+                .ok_or_else(crate::row_identity::unsupported)?;
+            reply.columns.truncate(width);
+            if let Some(schema) = &mut reply.result_schema {
+                schema.fields.truncate(width);
+            }
+            for row in &mut reply.rows {
+                let mut key = String::new();
+                for cell in row.drain(width..) {
+                    match cell {
+                        crate::types::Cell::Text(part) => key.push_str(&part),
+                        crate::types::Cell::Null => {}
+                        _ => return Err(crate::row_identity::unsupported()),
+                    }
+                }
+                if lock_root.is_some() {
+                    trace.record(&key)?;
+                } else {
+                    row.push(crate::types::Cell::Text(key));
+                }
+            }
+            if let Some((offset, limit)) = lock_slice {
+                let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+                let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+                reply.rows.drain(..offset.min(reply.rows.len()));
+                reply.rows.truncate(limit);
+            }
+        }
+        Ok(Some(reply))
     }
 
     pub(crate) fn select_general_for_caller(
-    query: &Query,
-    view: &View<'_>,
-    sequences: Option<&crate::sequences::Sequences>,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-    prepare: bool,
-    sink: Option<&mut crate::types::RowSink<'_>>,
-) -> Result<Option<(Reply, Schema)>> {
-    check_cancel(cancel)?;
-    if prepare {
-        let (plan, schema, columns) = match super::compile::compile_select(query, view, context, cancel) {
-            Ok(Some(compiled)) => compiled,
-            Ok(None) => return Ok(None),
-            Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
-            Err(error) => return Err(error),
+        query: &Query,
+        view: &View<'_>,
+        sequences: Option<&crate::sequences::Sequences>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        prepare: bool,
+        sink: Option<&mut crate::types::RowSink<'_>>,
+    ) -> Result<Option<(Reply, Schema)>> {
+        check_cancel(cancel)?;
+        if prepare {
+            let (plan, schema, columns) =
+                match super::compile::compile_select(query, view, context, cancel) {
+                    Ok(Some(compiled)) => compiled,
+                    Ok(None) => return Ok(None),
+                    Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+            let _ = plan;
+            return Ok(Some((
+                Reply {
+                    columns,
+                    result_schema: Some(schema.clone()),
+                    ..Reply::default()
+                },
+                schema,
+            )));
+        }
+        let route = Route {
+            mode: Mode::Vector,
+            cpu: CpuPool::shared(),
         };
-        let _ = plan;
-        return Ok(Some((
-            Reply {
-                columns,
-                result_schema: Some(schema.clone()),
-                ..Reply::default()
-            },
-            schema,
-        )));
-    }
-    let route = Route {
-        mode: Mode::Vector,
-        cpu: CpuPool::shared(),
-    };
-    let Some(mut reply) = route.select_general_inner(query, view, sequences, context, cancel)? else {
-        return Ok(None);
-    };
-    let schema = reply
-        .result_schema
-        .clone()
-        .ok_or_else(|| Error::unsupported("query result schema missing"))?;
-    if let Some(sink) = sink {
-        for row in std::mem::take(&mut reply.rows) {
-            if !sink(row)? {
-                break;
+        let Some(mut reply) =
+            route.select_general_inner(query, view, sequences, context, cancel, true)?
+        else {
+            return Ok(None);
+        };
+        let schema = reply
+            .result_schema
+            .clone()
+            .ok_or_else(|| Error::unsupported("query result schema missing"))?;
+        if let Some(sink) = sink {
+            for row in std::mem::take(&mut reply.rows) {
+                if !sink(row)? {
+                    break;
+                }
             }
         }
+        Ok(Some((reply, schema)))
     }
-    Ok(Some((reply, schema)))
-}
 
     pub(crate) fn select(
         &self,
@@ -624,6 +710,11 @@ impl Route {
         #[cfg(test)]
         let mode = TEST_MODE.get().unwrap_or(mode);
         let _ = mode;
+        // The single-table path handles indexed candidates and filters
+        // projected MATCH scores to documents that match the search.
+        if !crate::sql::is_multi(query) && crate::fulltext::needed(query) {
+            return Ok(None);
+        }
         let Some((name, _, _)) = candidate(query) else {
             return self.select_general(query, view, sequences, context, cancel);
         };

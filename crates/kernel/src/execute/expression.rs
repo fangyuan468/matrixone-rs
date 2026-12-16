@@ -405,6 +405,8 @@ pub(super) struct ScalarFallbackExpr {
     pub(super) sources: Vec<FallbackSource>,
     pub(super) schema: Schema,
     pub(super) kind: Kind,
+    pub(super) outer_columns: Vec<(Option<String>, String, usize)>,
+    pub(super) join_correlation_filter: Option<std::sync::Arc<sqlparser::ast::Query>>,
 }
 
 pub(super) enum BoundExpr {
@@ -472,6 +474,7 @@ pub(super) enum BoundExpr {
         kind: Kind,
     },
     ScalarFallback(Box<ScalarFallbackExpr>),
+    PredicateInt(Box<BoundPredicate>),
     MatchAgainst {
         table_name: Option<String>,
         table_schema: Schema,
@@ -587,6 +590,7 @@ impl BoundExpr {
             | Self::Substring { kind, .. }
             | Self::Case { kind, .. } => kind,
             Self::ScalarFallback(fb) => &fb.kind,
+            Self::PredicateInt(_) => &Kind::Int,
             Self::MatchAgainst {
                 as_filter: true, ..
             } => &Kind::Int,
@@ -992,7 +996,48 @@ impl BoundExpr {
                     };
                     row.push(cell);
                 }
-                return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx);
+                if fb.outer_columns.is_empty() {
+                    return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx);
+                }
+                let filter = fb
+                    .join_correlation_filter
+                    .as_ref()
+                    .map(|query| std::rc::Rc::new(query.as_ref().clone()));
+                let outer_cols: Vec<crate::context::OuterColumn> = fb
+                    .outer_columns
+                    .iter()
+                    .map(|(qualifier, name, idx)| crate::context::OuterColumn {
+                        origin: None,
+                        qualifier: qualifier.clone(),
+                        name: name.clone(),
+                        storage_name: format!("__mors_sf_{idx}"),
+                        index: *idx,
+                        correlation_filter: filter.clone(),
+                        join_correlation_filter: filter.clone(),
+                    })
+                    .collect();
+                let correlated = std::cell::Cell::new(false);
+                let outer = crate::context::OuterScope {
+                    schema: Some(&fb.schema),
+                    columns: &outer_cols,
+                    row: Some(&row),
+                    parent: ctx.outer,
+                    correlated: &correlated,
+                };
+                let eval_ctx = crate::context::EvalContext {
+                    outer: Some(&outer),
+                    ..ctx
+                };
+                return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, eval_ctx);
+            }
+            Self::PredicateInt(pred) => {
+                return Ok(
+                    match pred.row_with_env(chunk, physical, env, cancel, patterns)? {
+                        Some(true) => Cell::Int(1),
+                        Some(false) => Cell::Int(0),
+                        None => Cell::Null,
+                    },
+                );
             }
             Self::MatchAgainst {
                 table_name,
@@ -1018,11 +1063,8 @@ impl BoundExpr {
                         .value(physical)?;
                     row[tbl_col] = Self::bounded(val, &table_schema.fields[tbl_col].kind)?;
                 }
-                let stmt = crate::fulltext::Statement::new(
-                    view,
-                    table_name.clone(),
-                    Some(table_schema),
-                );
+                let stmt =
+                    crate::fulltext::Statement::new(view, table_name.clone(), Some(table_schema));
                 let mut eval_ctx = ctx;
                 eval_ctx.fulltext_filter = *as_filter;
                 use crate::context::Fulltext as _;

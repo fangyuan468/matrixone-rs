@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 
 use sqlparser::ast::{
     BinaryOperator, DataType, DateTimeField, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
-    Ident, UnaryOperator, Value, visit_expressions, visit_expressions_mut,
+    Ident, UnaryOperator, Value, visit_expressions,
 };
 
 use super::{
@@ -285,46 +285,75 @@ pub(super) fn collect_slots(expr: &Expr, out: &mut BTreeSet<usize>) -> bool {
 pub(super) fn collect_slots_with(
     expr: &Expr,
     out: &mut BTreeSet<usize>,
-    mut outer_out: Option<&mut BTreeSet<usize>>,
+    outer_out: Option<&mut BTreeSet<usize>>,
 ) -> bool {
-    let flow = visit_expressions(expr, |node| match node {
-        Expr::MatchAgainst { columns, .. } => {
-            for col in columns {
-                if let Some(index) = col
-                    .value
-                    .strip_prefix("__mors_join_")
-                    .and_then(|s| s.parse::<usize>().ok())
-                {
-                    out.insert(index);
-                }
-            }
+    let mut query_depth = 0usize;
+    struct SlotCollector<'a> {
+        query_depth: &'a mut usize,
+        out: &'a mut BTreeSet<usize>,
+        outer_out: Option<&'a mut BTreeSet<usize>>,
+    }
+    impl sqlparser::ast::Visitor for SlotCollector<'_> {
+        type Break = ();
+        fn pre_visit_query(&mut self, _: &sqlparser::ast::Query) -> ControlFlow<()> {
+            *self.query_depth += 1;
             ControlFlow::Continue(())
         }
-        Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. } => ControlFlow::Break(()),
-        Expr::Identifier(id) => {
-            if let Some(index) = id
-                .value
-                .strip_prefix("__mors_join_")
-                .and_then(|s| s.parse::<usize>().ok())
-            {
-                out.insert(index);
-                ControlFlow::Continue(())
-            } else if let Some(outer_set) = outer_out.as_deref_mut()
-                && let Some(index) = id
-                    .value
-                    .strip_prefix(OUTER_SLOT_PREFIX)
-                    .and_then(|s| s.parse::<usize>().ok())
-            {
-                outer_set.insert(index);
-                ControlFlow::Continue(())
-            } else if id.value.starts_with('@') {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
+        fn post_visit_query(&mut self, _: &sqlparser::ast::Query) -> ControlFlow<()> {
+            *self.query_depth = self.query_depth.saturating_sub(1);
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_expr(&mut self, node: &Expr) -> ControlFlow<()> {
+            if *self.query_depth > 0 {
+                return ControlFlow::Continue(());
+            }
+            match node {
+                Expr::MatchAgainst { columns, .. } => {
+                    for col in columns {
+                        if let Some(index) = col
+                            .value
+                            .strip_prefix("__mors_join_")
+                            .and_then(|s| s.parse::<usize>().ok())
+                        {
+                            self.out.insert(index);
+                        }
+                    }
+                    ControlFlow::Continue(())
+                }
+                Expr::Identifier(id) => {
+                    if let Some(index) = id
+                        .value
+                        .strip_prefix("__mors_join_")
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        self.out.insert(index);
+                        ControlFlow::Continue(())
+                    } else if let Some(outer_set) = self.outer_out.as_deref_mut()
+                        && let Some(index) = id
+                            .value
+                            .strip_prefix(OUTER_SLOT_PREFIX)
+                            .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        outer_set.insert(index);
+                        ControlFlow::Continue(())
+                    } else if id.value.starts_with('@') {
+                        ControlFlow::Continue(())
+                    } else {
+                        ControlFlow::Break(())
+                    }
+                }
+                _ => ControlFlow::Continue(()),
             }
         }
-        _ => ControlFlow::Continue(()),
-    });
+    }
+    let flow = sqlparser::ast::Visit::visit(
+        expr,
+        &mut SlotCollector {
+            query_depth: &mut query_depth,
+            out,
+            outer_out,
+        },
+    );
     flow.is_continue()
 }
 
@@ -604,9 +633,26 @@ pub(super) struct FulltextSource {
 
 pub(super) struct CompileEnv<'a> {
     pub(super) context: EvalContext<'a>,
+    pub(super) join_correlation_filter: Option<&'a std::sync::Arc<sqlparser::ast::Query>>,
     pub(super) scalar_kinds: &'a [Kind],
     pub(super) in_kinds: &'a [Kind],
     pub(super) fulltext_sources: &'a [FulltextSource],
+    pub(super) outer_columns: &'a [(usize, String, String)],
+}
+
+pub(super) fn expr_has_raw_subquery(expr: &Expr) -> bool {
+    let mut found = false;
+    let _ = visit_expressions(expr, |node| {
+        if matches!(
+            node,
+            Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. }
+        ) {
+            found = true;
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    found
 }
 
 pub(super) fn same_comparison_domain(l: &Kind, r: &Kind) -> bool {
@@ -644,107 +690,210 @@ pub(super) fn compile_scalar_fallback(
     let mut chunk_slots: HashMap<u16, String> = HashMap::new();
     let mut sub_slots: HashMap<usize, String> = HashMap::new();
 
-    let flow = visit_expressions_mut(&mut rewritten, |node| {
-        if matches!(
-            node,
-            Expr::Subquery(_)
-                | Expr::InSubquery { .. }
-                | Expr::Exists { .. }
-                | Expr::Value(
+    let mut query_depth = 0usize;
+    struct Rewrite<'a, 'b> {
+        query_depth: &'a mut usize,
+        cenv: &'a CompileEnv<'b>,
+        custom: Option<&'a CustomSlotLookup<'a>>,
+        slot_lookup: &'a dyn Fn(usize) -> Option<(SlotId, Kind)>,
+        sources: &'a mut Vec<FallbackSource>,
+        kinds: &'a mut Vec<Kind>,
+        names: &'a mut Vec<String>,
+        chunk_slots: &'a mut HashMap<u16, String>,
+        sub_slots: &'a mut HashMap<usize, String>,
+    }
+    impl sqlparser::ast::VisitorMut for Rewrite<'_, '_> {
+        type Break = ();
+        fn pre_visit_query(&mut self, _: &mut sqlparser::ast::Query) -> ControlFlow<()> {
+            *self.query_depth += 1;
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &mut sqlparser::ast::Query) -> ControlFlow<()> {
+            *self.query_depth = self.query_depth.saturating_sub(1);
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_expr(&mut self, node: &mut Expr) -> ControlFlow<()> {
+            if *self.query_depth > 0 {
+                return ControlFlow::Continue(());
+            }
+            if matches!(
+                node,
+                Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. }
+            ) && self.cenv.context.subqueries.is_none()
+            {
+                return ControlFlow::Break(());
+            }
+            if matches!(
+                node,
+                Expr::Value(
                     Value::SingleQuotedByteStringLiteral(_)
                         | Value::DoubleQuotedByteStringLiteral(_)
                         | Value::HexStringLiteral(_)
                 )
-        ) {
-            return ControlFlow::Break(());
-        }
-        if let Expr::Identifier(id) = node
-            && id.value.starts_with('@')
-        {
-            return ControlFlow::Break(());
-        }
-        if let Expr::CompoundIdentifier(parts) = node
-            && parts.first().is_some_and(|p| p.value.starts_with('@'))
-        {
-            return ControlFlow::Break(());
-        }
-        if let Expr::Function(f) = node {
-            if f.over.is_some() {
-                return ControlFlow::Break(());
-            }
-            let fname = f.name.to_string().to_ascii_lowercase();
-            if matches!(
-                fname.as_str(),
-                "char" | "serial_extract" | "encode" | "decode" | "split_part"
             ) {
                 return ControlFlow::Break(());
             }
-        }
-        if placeholder_index(node, INSUB_PLACEHOLDER_PREFIX).is_some()
-            || placeholder_index(node, CORR_PLACEHOLDER_PREFIX).is_some()
-        {
-            return ControlFlow::Break(());
-        }
-        if let Some(lookup) = custom
-            && let Some((slot, kind)) = lookup(node)
-        {
-            if !supported_column_kind(&kind) {
+            if let Expr::Identifier(id) = node
+                && id.value.starts_with('@')
+            {
                 return ControlFlow::Break(());
             }
-            let name = chunk_slots.entry(slot.0).or_insert_with(|| {
-                let name = format!("__mors_sf_{}", sources.len());
-                sources.push(FallbackSource::ChunkSlot(slot));
-                kinds.push(kind);
-                names.push(name.clone());
-                name
-            });
-            *node = Expr::Identifier(Ident::new(name.as_str()));
-            return ControlFlow::Continue(());
-        }
-        if let Some(global) = slot_index(node) {
-            let Some((slot, kind)) = slot_lookup(global) else {
-                return ControlFlow::Break(());
-            };
-            if !supported_column_kind(&kind) {
+            if let Expr::CompoundIdentifier(parts) = node
+                && parts.first().is_some_and(|p| p.value.starts_with('@'))
+            {
                 return ControlFlow::Break(());
             }
-            let name = chunk_slots.entry(slot.0).or_insert_with(|| {
-                let name = format!("__mors_sf_{}", sources.len());
-                sources.push(FallbackSource::ChunkSlot(slot));
-                kinds.push(kind);
-                names.push(name.clone());
-                name
-            });
-            *node = Expr::Identifier(Ident::new(name.as_str()));
-            return ControlFlow::Continue(());
-        }
-        if let Some(index) = placeholder_index(node, SCALAR_PLACEHOLDER_PREFIX) {
-            let Some(kind) = cenv.scalar_kinds.get(index).cloned() else {
-                return ControlFlow::Break(());
-            };
-            if !supported_column_kind(&kind) {
+            if let Expr::Function(f) = node {
+                if f.over.is_some() {
+                    return ControlFlow::Break(());
+                }
+                let fname = f.name.to_string().to_ascii_lowercase();
+                if matches!(
+                    fname.as_str(),
+                    "char" | "serial_extract" | "encode" | "decode" | "split_part"
+                ) {
+                    return ControlFlow::Break(());
+                }
+            }
+            if placeholder_index(node, INSUB_PLACEHOLDER_PREFIX).is_some()
+                || placeholder_index(node, CORR_PLACEHOLDER_PREFIX).is_some()
+            {
                 return ControlFlow::Break(());
             }
-            let name = sub_slots.entry(index).or_insert_with(|| {
-                let name = format!("__mors_sf_{}", sources.len());
-                sources.push(FallbackSource::ScalarSubquery(index));
-                kinds.push(kind);
-                names.push(name.clone());
-                name
-            });
-            *node = Expr::Identifier(Ident::new(name.as_str()));
-            return ControlFlow::Continue(());
+            if let Some(lookup) = self.custom
+                && let Some((slot, kind)) = lookup(node)
+            {
+                if !supported_column_kind(&kind) {
+                    return ControlFlow::Break(());
+                }
+                let name = self.chunk_slots.entry(slot.0).or_insert_with(|| {
+                    let name = format!("__mors_sf_{}", self.sources.len());
+                    self.sources.push(FallbackSource::ChunkSlot(slot));
+                    self.kinds.push(kind);
+                    self.names.push(name.clone());
+                    name
+                });
+                *node = Expr::Identifier(Ident::new(name.as_str()));
+                return ControlFlow::Continue(());
+            }
+            if let Some(global) = slot_index(node) {
+                let Some((slot, kind)) = (self.slot_lookup)(global) else {
+                    return ControlFlow::Break(());
+                };
+                if !supported_column_kind(&kind) {
+                    return ControlFlow::Break(());
+                }
+                let name = self.chunk_slots.entry(slot.0).or_insert_with(|| {
+                    let name = format!("__mors_sf_{}", self.sources.len());
+                    self.sources.push(FallbackSource::ChunkSlot(slot));
+                    self.kinds.push(kind);
+                    self.names.push(name.clone());
+                    name
+                });
+                *node = Expr::Identifier(Ident::new(name.as_str()));
+                return ControlFlow::Continue(());
+            }
+            if let Some(index) = placeholder_index(node, SCALAR_PLACEHOLDER_PREFIX) {
+                let Some(kind) = self.cenv.scalar_kinds.get(index).cloned() else {
+                    return ControlFlow::Break(());
+                };
+                if !supported_column_kind(&kind) {
+                    return ControlFlow::Break(());
+                }
+                let name = self.sub_slots.entry(index).or_insert_with(|| {
+                    let name = format!("__mors_sf_{}", self.sources.len());
+                    self.sources.push(FallbackSource::ScalarSubquery(index));
+                    self.kinds.push(kind);
+                    self.names.push(name.clone());
+                    name
+                });
+                *node = Expr::Identifier(Ident::new(name.as_str()));
+                return ControlFlow::Continue(());
+            }
+            ControlFlow::Continue(())
         }
-        ControlFlow::Continue(())
-    });
+    }
+    let flow = sqlparser::ast::VisitMut::visit(
+        &mut rewritten,
+        &mut Rewrite {
+            query_depth: &mut query_depth,
+            cenv,
+            custom,
+            slot_lookup,
+            sources: &mut sources,
+            kinds: &mut kinds,
+            names: &mut names,
+            chunk_slots: &mut chunk_slots,
+            sub_slots: &mut sub_slots,
+        },
+    );
     if flow.is_break() {
         return None;
+    }
+    let mut outer_columns: Vec<(Option<String>, String, usize)> = Vec::new();
+    if expr_has_raw_subquery(&rewritten) {
+        let mut slot_indices: HashMap<u16, usize> = sources
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, src)| match src {
+                FallbackSource::ChunkSlot(slot) => Some((slot.0, idx)),
+                FallbackSource::ScalarSubquery(_) => None,
+            })
+            .collect();
+        for (g, alias, col_name) in cenv.outer_columns {
+            let Some((slot, kind)) = slot_lookup(*g) else {
+                continue;
+            };
+            if !supported_column_kind(&kind) {
+                continue;
+            }
+            let idx = *slot_indices.entry(slot.0).or_insert_with(|| {
+                let idx = sources.len();
+                let name = format!("__mors_sf_{idx}");
+                sources.push(FallbackSource::ChunkSlot(slot));
+                kinds.push(kind);
+                names.push(name);
+                idx
+            });
+            outer_columns.push((Some(alias.clone()), col_name.clone(), idx));
+        }
     }
     let mut schema = crate::execute::schema(kinds);
     for (field, name) in schema.fields.iter_mut().zip(names) {
         field.name = name;
     }
-    let kind = crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context).ok()?;
+    let kind = if outer_columns.is_empty() {
+        crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context).ok()?
+    } else {
+        let filter = cenv
+            .join_correlation_filter
+            .map(|query| std::rc::Rc::new(query.as_ref().clone()));
+        let outer_cols: Vec<crate::context::OuterColumn> = outer_columns
+            .iter()
+            .map(|(qualifier, name, idx)| crate::context::OuterColumn {
+                origin: None,
+                qualifier: qualifier.clone(),
+                name: name.clone(),
+                storage_name: format!("__mors_sf_{idx}"),
+                index: *idx,
+                correlation_filter: filter.clone(),
+                join_correlation_filter: filter.clone(),
+            })
+            .collect();
+        let correlated = std::cell::Cell::new(false);
+        let outer = crate::context::OuterScope {
+            schema: Some(&schema),
+            columns: &outer_cols,
+            row: None,
+            parent: cenv.context.outer,
+            correlated: &correlated,
+        };
+        let eval_ctx = EvalContext {
+            outer: Some(&outer),
+            ..cenv.context
+        };
+        crate::bind::validate_expr_in(&rewritten, Some(&schema), eval_ctx).ok()?
+    };
     if !supported_column_kind(&kind) {
         return None;
     }
@@ -753,6 +902,8 @@ pub(super) fn compile_scalar_fallback(
         sources,
         schema,
         kind,
+        outer_columns,
+        join_correlation_filter: cenv.join_correlation_filter.cloned(),
     })))
 }
 
@@ -766,7 +917,18 @@ pub(super) fn compile_bound_expr_with_custom(
     if let Some(bound) = compile_bound_expr_fast(expr, slot_lookup, expected_kind, cenv, custom) {
         return Some(bound);
     }
-    compile_scalar_fallback(expr, slot_lookup, cenv, custom)
+    if let Some(bound) = compile_scalar_fallback(expr, slot_lookup, cenv, custom) {
+        return Some(bound);
+    }
+    if let Expr::InList { list, .. } = crate::bind::unparenthesized(expr)
+        && list
+            .iter()
+            .any(|item| placeholder_index(item, INSUB_PLACEHOLDER_PREFIX).is_some())
+        && let Some(pred) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom)
+    {
+        return Some(BoundExpr::PredicateInt(Box::new(pred)));
+    }
+    None
 }
 
 fn compile_match_against(
@@ -785,7 +947,11 @@ fn compile_match_against(
     };
     let mut globals = Vec::with_capacity(columns.len());
     for col in columns {
-        let g = col.value.strip_prefix("__mors_join_")?.parse::<usize>().ok()?;
+        let g = col
+            .value
+            .strip_prefix("__mors_join_")?
+            .parse::<usize>()
+            .ok()?;
         globals.push(g);
     }
     let first_g = *globals.first()?;

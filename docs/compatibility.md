@@ -1,5 +1,9 @@
 # MO 替代能力矩阵
 
+**阶段 A 第 3a 刀（Implemented）。** 普通多表 SELECT 和多表 UPDATE 的连接读取统一使用向量化物理树。派生表、视图和子查询调用同一 JOIN 入口，主体按第 3b/3c 刀演进。已实现范围见 [ADR 0195](adr/0195-unify-vector-executor-p3a.md)。
+
+**固定 MO 回放。** 使用 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的原始用例，测试器版本 `309a0ca650e0c55e90292767fd61e4976818d66d`，同一 Linux ARM64 候选二进制 SHA-256 `e12b777cdc721ee4cb06764d3283cb5e1e39a748dcf28b4e4c9359aca9b77f0b`，每个文件使用独立服务、REPEATABLE READ 和严格元数据比较。Verified：`join/rightjoin.sql` 16/16，`join/fullouterjoin.sql` 90/90。Gap：`join/leftjoin.sql` 56/68，9 条 EXPLAIN 文本差异，1 条派生表内带 ORDER BY 的 GROUP_CONCAT 返回不支持，2 条热点键连接触发倾斜保护。首差在第 23 行，MO 消除了 LEFT JOIN，候选仍输出 HashJoin。三个文件共比较 174 条，均无忽略、异常、未执行或基础设施错误。本地证据在 `target/mo-regression/p3a-mo-3bIEboHE-*`。
+
 第六十七版普通单来源视图中的条件表达式可在创建时通过全分支绑定并写入 v82 bound 定义。按持久列重绑定并核对来源权限，旧定义读取仍保持原限制。其他标量约束继续生效。见[持久绑定视图](adr/persisted-bound-views.md)。
 
 第六十五版显式主键全整数 INSERT SELECT 满足条件时可把最多 8 个 8192 行块写入同一 MOBJ v2。受 2 MiB 分组容量与原元数据预算限制，保留逐块校验、待提交保护及重叠时刷出查重。LOAD 和恢复写入沿用单块。第六十六版已支持的 mo_ctl 命令共用 VARCHAR 返回列，沿用现有网关映射。

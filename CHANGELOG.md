@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-12-16 — 阶段 A 第 3a 刀收口 JOIN 执行
+
+- **Added** `execute/` 补齐哈希及嵌套循环连接、外连接匹配跟踪、有预算约束的溢写，以及连接条件绑定、运行时过滤和物理计划路由。相关表函数通过有候选预算的 APPLY 算子执行。溢写子进程测试实跑并检查临时文件清理。
+- **Changed** 普通多表 SELECT、多表 UPDATE 的连接读取和 3b/3c 调用方统一进入向量执行器。运行时过滤守卫同时核对 SQL 结果、过滤发布与裁剪以及 EXPLAIN。修复 JOIN 范围内的关联列解析、分组子查询候选键预算、全文绑定及锁定读的行身份传递。单表 MATCH 投影和谓词继续复用倒排候选扫描。修正仓库内 RocksDB 的隐式生命周期写法、无调用导入与无效宏属性。
+- **Removed** 退役旧 `join.rs`、`join/external.rs` 和 `join/codec.rs`，移除失去调用方的扫描、表达式及统计辅助代码。保留 `join/mod.rs` 中仍有调用方的共用辅助代码。
+- **Docs** 相对 `65c1e8ba`，55 个文件增加 5,724 行、删除 12,788 行，净减 7,064 行。`execute/` 中 `return Ok(None)` 由 140 处变为 162 处。`make inventory` 刷新 544 个文件的行数。[ADR 0195](docs/adr/0195-unify-vector-executor-p3a.md) · [兼容矩阵](docs/compatibility.md) · [代码清单](docs/code-size-report.md)
+- **Validation** 最终 `make check-docker` 退出码 `0`，墙钟耗时 22 分 05.40 秒。Python 58 项通过（0.774 秒）。Rust 共 1,972 项通过、40 项忽略、0 项失败，其中 bridge 5 项通过、1 项忽略（1.91 秒），内核单元 860 项通过、37 项忽略（456.93 秒），内核集成 1,107 项通过、2 项忽略（741.34 秒）。共享 CTE 物化复用、真实 MySQL 客户端和进程恢复检查通过。Go 竞态检查 5 个包通过，另 1 个包无测试。`cargo fmt` 检查、Clippy、`go vet` 与版本探测均通过。`python3 scripts/code_inventory.py` 退出码 `0`。
+
 ### 2026-12-15 — 阶段 A 第 2 刀收口：拆分 `execute/compile/`、抽离 `aggregate/core.rs`、`execute/window.rs` 接入 `Budget`/spill 并整文件删除 `window.rs`
 
 - Added：新增 `crates/kernel/src/aggregate/core.rs` 抽离纯聚合累加器/精度/键/荷载辅助逻辑（`Operation`、`decimal_sum_result`、`decimal_avg_result`、`scalar_key`、`payload`、`charge`、`numeric_add`、`finish_avg_cell` 等），由 `execute/` 与 `aggregate.rs` 共用；新增 `crates/kernel/src/execute/window.rs`（`WindowPlan`、`needed`、`contains_in_current_query`、`plan`、`execute`、`execute_rows`），接入 `batch/lease.rs` 的 `Budget` 与 `execute/spill.rs`（`ExternalSortRuns::merge_with_keys`），移除原 4 MiB 硬上限；将 `execute/compile.rs`（7,002 行）机械拆分为 `crates/kernel/src/execute/compile/{mod,aggregate,expr,join,select,subquery,tests}.rs` 目录。

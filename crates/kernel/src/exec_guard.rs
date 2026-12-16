@@ -135,39 +135,6 @@ pub(crate) fn record_batch_agg_fallback() {
     STATS.with(|stats| stats.borrow_mut().batch_agg_fallbacks += 1);
 }
 
-pub(crate) fn record_batch_probe(batches: usize, rows_in: usize, rows_out: usize) {
-    STATS.with(|stats| {
-        let mut stats = stats.borrow_mut();
-        stats.batch_probe_batches += batches;
-        stats.batch_probe_rows_in += rows_in;
-        stats.batch_probe_rows_out += rows_out;
-    });
-}
-
-pub(crate) fn record_batch_join_group_hit() {
-    STATS.with(|stats| stats.borrow_mut().batch_join_group_hits += 1);
-}
-
-pub(crate) fn record_batch_join_group_fallback() {
-    STATS.with(|stats| stats.borrow_mut().batch_join_group_fallbacks += 1);
-}
-
-pub(crate) fn record_rf_drop_op() {
-    STATS.with(|stats| stats.borrow_mut().rf_drop_ops += 1);
-}
-
-pub(crate) fn record_rf_in_op() {
-    STATS.with(|stats| stats.borrow_mut().rf_in_ops += 1);
-}
-
-pub(crate) fn record_rf_unfiltered_op() {
-    STATS.with(|stats| stats.borrow_mut().rf_unfiltered_ops += 1);
-}
-
-pub(crate) fn record_rf_probe_rows(rows: usize) {
-    STATS.with(|stats| stats.borrow_mut().rf_probe_rows += rows);
-}
-
 pub(crate) fn record_batch_exists(rows: usize) {
     STATS.with(|stats| {
         let mut stats = stats.borrow_mut();
@@ -186,14 +153,6 @@ pub(crate) fn record_batch_mark(rows: usize) {
 
 pub(crate) fn record_subquery_inner_scan() {
     STATS.with(|stats| stats.borrow_mut().subquery_inner_scans += 1);
-}
-
-pub(crate) fn set_join_source_order(order: Vec<String>) {
-    STATS.with(|stats| stats.borrow_mut().join_source_order = order);
-}
-
-pub(crate) fn record_hash_build(aliases: Vec<String>) {
-    STATS.with(|stats| stats.borrow_mut().hash_build_aliases.push(aliases));
 }
 
 pub(crate) fn record_secondary_index_lookup() {

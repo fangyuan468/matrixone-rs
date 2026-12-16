@@ -5,7 +5,7 @@ pub(crate) mod budget;
 pub(crate) mod fulltext;
 pub(crate) mod planner;
 
-use crate::batch::{BatchRow, DataBatch as Batch};
+use crate::batch::BatchRow;
 use crate::context::EvalContext;
 use crate::types::{Cell, Error, Field, Kind, Reply, Result, Row, Schema};
 use sqlparser::ast::{Expr, Ident, Query, TableFactor, VisitMut, VisitorMut};
@@ -173,6 +173,15 @@ pub(crate) fn bind_inner_slots(
     inputs: &[(TableFactor, Schema)],
     expressions: &mut [Expr],
 ) -> Result<Vec<Range<usize>>> {
+    bind_inner_slots_scoped(inputs, expressions, &[], None)
+}
+
+pub(crate) fn bind_inner_slots_scoped(
+    inputs: &[(TableFactor, Schema)],
+    expressions: &mut [Expr],
+    on_scopes: &[Option<Range<usize>>],
+    outer: Option<&crate::context::OuterScope<'_>>,
+) -> Result<Vec<Range<usize>>> {
     let mut sources: Vec<InnerSource> = Vec::with_capacity(inputs.len());
     let mut ranges = Vec::with_capacity(inputs.len());
     let mut offset = 0usize;
@@ -209,7 +218,10 @@ pub(crate) fn bind_inner_slots(
         offset = end;
     }
 
-    let resolve = |qualifier: Option<&Ident>, column: &Ident| -> Result<Option<Expr>> {
+    let resolve = |visible: &[InnerSource],
+                   qualifier: Option<&Ident>,
+                   column: &Ident|
+     -> Result<Option<Expr>> {
         if column.value.starts_with("__mors_join_") {
             return Err(Error::unsupported("reserved column name"));
         }
@@ -217,7 +229,7 @@ pub(crate) fn bind_inner_slots(
             let Some(qualifier) = qualifier else {
                 return Ok(None);
             };
-            for source in &sources {
+            for source in visible {
                 if source
                     .fields
                     .last()
@@ -235,7 +247,7 @@ pub(crate) fn bind_inner_slots(
             ));
         }
         let mut matched: Option<usize> = None;
-        for source in &sources {
+        for source in visible {
             if let Some(qualifier) = qualifier
                 && !crate::schema::name_eq(&source.alias, &qualifier.value)
             {
@@ -260,15 +272,45 @@ pub(crate) fn bind_inner_slots(
         Ok(matched.map(|slot| Expr::Identifier(Ident::new(format!("__mors_join_{slot}")))))
     };
 
+    type ResolveIdent<'a> = &'a dyn Fn(Option<&Ident>, &Ident) -> Result<Option<Expr>>;
     struct FixedColumns<'a> {
-        resolve: &'a dyn Fn(Option<&Ident>, &Ident) -> Result<Option<Expr>>,
+        resolve: ResolveIdent<'a>,
+        query_depth: usize,
     }
     impl VisitorMut for FixedColumns<'_> {
         type Break = Error;
         fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
-            ControlFlow::Break(Error::unsupported("subquery in fixed inner graph"))
+            self.query_depth += 1;
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+            self.query_depth = self.query_depth.saturating_sub(1);
+            ControlFlow::Continue(())
         }
         fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+            if self.query_depth > 0 {
+                return ControlFlow::Continue(());
+            }
+            if let Expr::MatchAgainst { columns, .. } = expr {
+                for col in columns.iter_mut() {
+                    if let Some((q, n)) = crate::fulltext::column_parts(col) {
+                        let q_ident = Ident::new(q);
+                        let n_ident = Ident::new(n);
+                        match (self.resolve)(Some(&q_ident), &n_ident) {
+                            Ok(Some(Expr::Identifier(id))) => col.value = id.value,
+                            Ok(_) => {}
+                            Err(error) => return ControlFlow::Break(error),
+                        }
+                    } else {
+                        match (self.resolve)(None, col) {
+                            Ok(Some(Expr::Identifier(id))) => col.value = id.value,
+                            Ok(_) => {}
+                            Err(error) => return ControlFlow::Break(error),
+                        }
+                    }
+                }
+                return ControlFlow::Continue(());
+            }
             let found = match expr {
                 Expr::Identifier(name) if !crate::bind::is_unquoted_variable(name) => {
                     (self.resolve)(None, name)
@@ -304,8 +346,31 @@ pub(crate) fn bind_inner_slots(
         }
     }
 
-    let mut visitor = FixedColumns { resolve: &resolve };
-    for expr in expressions {
+    for (index, expr) in expressions.iter_mut().enumerate() {
+        let range = on_scopes.get(index).and_then(Option::as_ref);
+        let visible = range.map_or(sources.as_slice(), |range| &sources[range.clone()]);
+        let resolve_expr = |qualifier: Option<&Ident>, column: &Ident| {
+            let result = resolve(visible, qualifier, column)?;
+            if result.is_none()
+                && range.is_some()
+                && let Some(qualifier) = qualifier
+                && !visible
+                    .iter()
+                    .any(|source| crate::schema::name_eq(&source.alias, &qualifier.value))
+                && sources
+                    .iter()
+                    .any(|source| crate::schema::name_eq(&source.alias, &qualifier.value))
+                && crate::context::resolve_outer(outer, Some(&qualifier.value), &column.value)?
+                    .is_none()
+            {
+                return Err(Error::new(1054, "42S22", "unknown column in 'on clause'"));
+            }
+            Ok(result)
+        };
+        let mut visitor = FixedColumns {
+            resolve: &resolve_expr,
+            query_depth: 0,
+        };
         if let ControlFlow::Break(error) = expr.visit(&mut visitor) {
             return Err(error);
         }
@@ -318,7 +383,6 @@ pub(crate) type SystemExecutor<'a> = dyn Fn(&str) -> Result<Option<Vec<(String, 
 
 // TODO(cut-3b/3c): retained for `derived_query.rs`.
 pub(crate) enum ProjectionInput<'a> {
-    Batch(&'a Batch),
     Row(&'a [Cell]),
 }
 

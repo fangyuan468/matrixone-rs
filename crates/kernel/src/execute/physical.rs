@@ -570,6 +570,7 @@ impl PhysicalPlan {
 
 pub(super) enum PhysicalOp {
     OneRow,
+    Apply(Box<ApplyOp>),
     InlineRows(Box<(Schema, Vec<crate::types::Row>)>),
     ColumnScan(Box<ScanOp>),
     Filter(FilterOp),
@@ -588,9 +589,19 @@ impl PhysicalOp {
         let indent = "  ".repeat(depth);
         match self {
             Self::OneRow => out.push(format!("{indent}OneRow")),
-            Self::InlineRows(data) => out.push(format!("{indent}InlineRows(rows={})", data.1.len())),
+            Self::Apply(op) => {
+                out.push(format!("{indent}CrossApply"));
+                op.input.explain_lines(depth + 1, out);
+            }
+            Self::InlineRows(data) => {
+                out.push(format!("{indent}InlineRows(rows={})", data.1.len()))
+            }
             Self::ColumnScan(op) => {
-                let pred = if op.predicate.is_some() { " [filter]" } else { "" };
+                let pred = if op.predicate.is_some() {
+                    " [filter]"
+                } else {
+                    ""
+                };
                 out.push(format!("{indent}ColumnScan({}){pred}", op.table));
             }
             Self::Filter(op) => {
@@ -674,6 +685,7 @@ impl PhysicalOp {
         check_cancel(exec.cancel)?;
         match self {
             Self::OneRow => execute_one_row(exec, sink),
+            Self::Apply(op) => op.execute(exec, sink),
             Self::InlineRows(data) => execute_inline_rows(&data.0, &data.1, exec, sink),
             Self::ColumnScan(op) => op.execute(exec, sink),
             Self::Filter(op) => op.execute(exec, sink),
@@ -686,6 +698,82 @@ impl PhysicalOp {
             Self::Window(op) => op.execute(exec, sink),
             Self::Sort(op) => op.execute(exec, sink),
         }
+    }
+}
+
+pub(super) struct ApplyOp {
+    pub(super) input: Box<PhysicalOp>,
+    pub(super) table: sqlparser::ast::TableWithJoins,
+    pub(super) left_schema: Schema,
+    pub(super) output_schema: Schema,
+    pub(super) column: String,
+}
+
+fn apply_candidate_limit(message: &str) -> Error {
+    let mut error = Error::resource(message);
+    error.join_candidate_limit = true;
+    error
+}
+
+impl ApplyOp {
+    fn execute(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let mut source = crate::series::source(&self.table)?.expect("compiled APPLY source");
+        source.set_column(&self.column);
+        let mut gather = ChunkGather::new(self.output_schema.clone(), exec.budget);
+        let mut pairs = 0usize;
+        let mut bytes = 0usize;
+        self.input.execute(exec, &mut |chunk| {
+            for row in 0..chunk.selected().len() {
+                if is_limit_stopped(exec) {
+                    break;
+                }
+                check_cancel(exec.cancel)?;
+                let mut left = (0..self.left_schema.fields.len())
+                    .map(|col| {
+                        chunk
+                            .value(SlotId(col as u16), row)
+                            .map(|value| value.into_cell())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let (generated, _) = source.plan_at(
+                    exec.eval_env.context.expect("APPLY evaluation context"),
+                    false,
+                    Some(&self.left_schema),
+                    &left,
+                )?;
+                let width = left.len();
+                let left_bytes = crate::join::row_size(&left);
+                generated.expect("runtime APPLY plan").for_each(
+                    exec.cancel,
+                    &mut |(_, right)| {
+                        pairs += 1;
+                        if pairs > 1_000_000 {
+                            return Err(apply_candidate_limit(
+                                "join exceeds 1000000 candidate pairs",
+                            ));
+                        }
+                        bytes = bytes
+                            .saturating_add(left_bytes)
+                            .saturating_add(crate::join::row_size(&right));
+                        if bytes > 128 * 1024 * 1024 {
+                            return Err(apply_candidate_limit(
+                                "join candidate processing exceeds 128 MiB",
+                            ));
+                        }
+                        left.extend(right);
+                        gather.push_cells(&left, exec.cancel, sink)?;
+                        left.truncate(width);
+                        Ok(!is_limit_stopped(exec))
+                    },
+                )?;
+            }
+            Ok(())
+        })?;
+        gather.flush(exec.cancel, sink)
     }
 }
 
@@ -1061,6 +1149,18 @@ impl ScanOp {
         }
 
         if self.include_row_key {
+            let trace = exec.eval_env.context.and_then(|context| context.lock_trace);
+            let lock_source = trace
+                .map(|trace| crate::query::lock_source(trace, active_view, &self.table))
+                .transpose()?;
+            let append_key = |row: &mut crate::types::Row, key: String| -> Result<()> {
+                let key = match (trace, lock_source) {
+                    (Some(trace), Some(id)) => trace.key(id, &key)?,
+                    _ => key,
+                };
+                row.push(Cell::Text(key));
+                Ok(())
+            };
             let needed = self.needed_mask();
             let base_schema = Schema {
                 fields: self.schema.fields[..self.schema.fields.len().saturating_sub(1)].to_vec(),
@@ -1075,7 +1175,7 @@ impl ScanOp {
                         exec.cancel,
                         None,
                         &mut |(key, mut row)| {
-                            row.push(Cell::Text(key));
+                            append_key(&mut row, key)?;
                             emit(row)
                         },
                     )
@@ -1087,7 +1187,7 @@ impl ScanOp {
                         None,
                         None,
                         &mut |(key, mut row)| {
-                            row.push(Cell::Text(key));
+                            append_key(&mut row, key)?;
                             emit(row)
                         },
                     )
@@ -1153,11 +1253,7 @@ impl ScanOp {
         let disable_pruning = crate::exec_guard::block_pruning_disabled();
         #[cfg(not(test))]
         let disable_pruning = false;
-        let prune = if disable_pruning {
-            Vec::new()
-        } else {
-            prune
-        };
+        let prune = if disable_pruning { Vec::new() } else { prune };
         if !active_view.is_committed_read() {
             let needed = self.needed_mask();
             return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
@@ -1583,7 +1679,7 @@ impl LimitOp {
 
 #[cfg(test)]
 std::thread_local! {
-    pub(super) static TEST_SPOOL_MATERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static TEST_SPOOL_MATERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 enum SpoolStorage {
@@ -1927,7 +2023,9 @@ impl HashJoinOp {
         gather.push_row_with(cancel, sink, |batch, payload| {
             for (col, source) in self.output_sources.iter().enumerate() {
                 match *source {
-                    JoinOutputSlot::Probe(_) => batch.push_projected_fixed(col, BatchValue::Null)?,
+                    JoinOutputSlot::Probe(_) => {
+                        batch.push_projected_fixed(col, BatchValue::Null)?
+                    }
                     JoinOutputSlot::Build(bcol) => {
                         matched.push_to_batch(bcol, batch, col, payload)?;
                     }
@@ -2156,29 +2254,28 @@ impl HashJoinOp {
                 self.join_type,
                 JoinType::Left | JoinType::Right | JoinType::Full
             );
-            let mut flush_matches =
-                |chunk: DataChunk,
-                 pairs: &mut Vec<(usize, usize)>,
-                 build_matched: &mut Option<&mut [bool]>|
-                 -> Result<()> {
-                    let selected =
-                        residual.select_with_env(&chunk, scratch, &exec.eval_env, exec.cancel)?;
-                    for idx in 0..selected.len() {
-                        let sel_row = selected.get(idx)? as usize;
-                        let (p_row, b_row) = pairs[sel_row];
-                        matched_flags[p_row] = true;
-                        if let Some(bm) = build_matched.as_deref_mut() {
-                            bm[b_row] = true;
-                        }
+            let mut flush_matches = |chunk: DataChunk,
+                                     pairs: &mut Vec<(usize, usize)>,
+                                     build_matched: &mut Option<&mut [bool]>|
+             -> Result<()> {
+                let selected =
+                    residual.select_with_env(&chunk, scratch, &exec.eval_env, exec.cancel)?;
+                for idx in 0..selected.len() {
+                    let sel_row = selected.get(idx)? as usize;
+                    let (p_row, b_row) = pairs[sel_row];
+                    matched_flags[p_row] = true;
+                    if let Some(bm) = build_matched.as_deref_mut() {
+                        bm[b_row] = true;
                     }
-                    pairs.clear();
-                    if !emit_matched_pairs || selected.len() == 0 {
-                        return Ok(());
-                    }
-                    let mut filtered = chunk;
-                    filtered.select(selected)?;
-                    sink(filtered)
-                };
+                }
+                pairs.clear();
+                if !emit_matched_pairs || selected.len() == 0 {
+                    return Ok(());
+                }
+                let mut filtered = chunk;
+                filtered.select(selected)?;
+                sink(filtered)
+            };
 
             let mut probe = Probe {
                 table,
@@ -3226,7 +3323,7 @@ impl HashJoinOp {
             self.probe_chunk_into(
                 &table,
                 &probe_chunk,
-                bm_opt.as_deref_mut(),
+                bm_opt,
                 exec,
                 gather,
                 scratch,

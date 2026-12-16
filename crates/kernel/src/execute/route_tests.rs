@@ -149,8 +149,8 @@ fn w4_p1d2_real_sql_shared_spool() {
         let parent = Budget::new(128 * 1024 * 1024);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
         crate::exec_guard::reset_stats();
-                let actual = sql(&mut session, statement);
-                assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        let actual = sql(&mut session, statement);
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
         assert_eq!(crate::exec_guard::snapshot_stats().subquery_inner_scans, 0);
         assert_eq!(actual.rows, legacy.rows);
         assert_eq!(
@@ -478,7 +478,7 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
         legacy.rows[1],
         [Cell::Text("NZ".into()), Cell::Null, Cell::Null]
     );
-        let prepared = session.execute(statement, &[], true).unwrap();
+    let prepared = session.execute(statement, &[], true).unwrap();
     assert!(prepared.rows.is_empty());
     assert_eq!(
         serde_json::to_value(&prepared.columns).unwrap(),
@@ -497,7 +497,7 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     );
     assert!(parent.peak() > 0);
     assert_eq!(parent.used(), 0);
-    
+
     // A synthetic legacy DATE can exist in stored rows although current
     // SQL assignment rejects it. Its YEAR error must remain unreachable
     // until both the order and nation join predicates match.
@@ -579,13 +579,13 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     assert_eq!(sql(&mut session, &subset).rows, subset_legacy.rows);
     assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     let cancel = session.cancel.clone();
-        cancel.store(true, Ordering::Release);
+    cancel.store(true, Ordering::Release);
     assert_eq!(
         session.execute(statement, &[], false).unwrap_err().code,
         1317
     );
     cancel.store(false, Ordering::Release);
-        route::TEST_READ_HOOK.with(|slot| {
+    route::TEST_READ_HOOK.with(|slot| {
         let cancel = cancel.clone();
         *slot.borrow_mut() = Some(Box::new(move |_| cancel.store(true, Ordering::Release)));
     });
@@ -644,11 +644,11 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
         .session;
     let mut reader = engine.session_for_user(identity).unwrap();
     LAST_ROUTE.set(None);
-        assert_eq!(
+    assert_eq!(
         reader.execute(statement, &[], false).unwrap_err().code,
         20101
     );
-        assert_eq!(LAST_ROUTE.get(), None);
+    assert_eq!(LAST_ROUTE.get(), None);
     sql(
         &mut session,
         "GRANT SELECT ON TABLE default.nation TO profit_reader",
@@ -675,7 +675,7 @@ fn w4_p1c3_prepare_comma_metadata_and_explain_sampling() {
     }
     let query = "SELECT x.av AS amount, y.bv AS label, z.cv AS day FROM a x, b y, c z WHERE x.id=y.id AND y.id=z.id";
     let executed = sql(&mut session, query);
-        let prepared = session.execute(query, &[], true).unwrap();
+    let prepared = session.execute(query, &[], true).unwrap();
     assert_eq!(
         serde_json::to_value(prepared.columns).unwrap(),
         serde_json::to_value(executed.columns).unwrap()
@@ -694,7 +694,7 @@ fn w4_p1c3_prepare_comma_metadata_and_explain_sampling() {
         .unwrap();
     assert_eq!(explain.columns[0].name, "TP QUERY PLAN");
     assert!(!explain.rows.is_empty());
-    }
+}
 
 #[test]
 fn w4_p1c3_small_orders_avoid_detail_build_budget() {
@@ -1403,12 +1403,30 @@ fn p3a_all_join_variants_route_to_vector_even_in_legacy_mode() {
     let engine = Engine::open(&test_path("p3a-join-variants")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
-    sql(&mut session, "CREATE TABLE ja (id INT PRIMARY KEY, k INT, v INT)");
-    sql(&mut session, "CREATE TABLE jb (id INT PRIMARY KEY, k INT, w INT)");
-    sql(&mut session, "CREATE TABLE jc (id INT PRIMARY KEY, k INT, z INT)");
-    sql(&mut session, "INSERT INTO ja VALUES (1, 10, 100), (2, 20, 200)");
-    sql(&mut session, "INSERT INTO jb VALUES (2, 20, 2000), (3, 30, 3000)");
-    sql(&mut session, "INSERT INTO jc VALUES (2, 20, 20000), (4, 40, 40000)");
+    sql(
+        &mut session,
+        "CREATE TABLE ja (id INT PRIMARY KEY, k INT, v INT)",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE jb (id INT PRIMARY KEY, k INT, w INT)",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE jc (id INT PRIMARY KEY, k INT, z INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO ja VALUES (1, 10, 100), (2, 20, 200)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO jb VALUES (2, 20, 2000), (3, 30, 3000)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO jc VALUES (2, 20, 20000), (4, 40, 40000)",
+    );
 
     TEST_MODE.set(Some(Mode::Legacy));
     for stmt in [

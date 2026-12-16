@@ -272,9 +272,7 @@ impl KeyLayout {
                     BatchValue::Float(v) => v,
                     BatchValue::Int(v) if !unsigned => v as f64,
                     BatchValue::UInt(v) if unsigned => v as f64,
-                    BatchValue::Decimal(d) => {
-                        (d.coefficient as f64) / 10f64.powi(d.scale as i32)
-                    }
+                    BatchValue::Decimal(d) => (d.coefficient as f64) / 10f64.powi(d.scale as i32),
                     BatchValue::DecimalText(s) => s.trim().parse::<f64>().unwrap_or(f64::NAN),
                     _ => {
                         return Err(Error::unsupported(
@@ -874,7 +872,7 @@ impl<'a> CompactHashTable<'a> {
         }
     }
 
-pub(super) fn for_each_unmatched_build(
+    pub(super) fn for_each_unmatched_build(
         &self,
         matched: &[bool],
         cancel: &AtomicBool,
@@ -1177,9 +1175,8 @@ impl<'a> MatchRef<'a> {
             }
             5 => {
                 let bytes = rest.get(..4).ok_or_else(|| bad("invalid join payload"))?;
-                let days = i32::from_le_bytes(
-                    bytes.try_into().map_err(|_| bad("invalid join payload"))?,
-                );
+                let days =
+                    i32::from_le_bytes(bytes.try_into().map_err(|_| bad("invalid join payload"))?);
                 *rest = &rest[4..];
                 BatchValue::DateDays(days)
             }
@@ -1190,8 +1187,7 @@ impl<'a> MatchRef<'a> {
                 *rest = &rest[8..];
                 let data = rest.get(..len).ok_or_else(|| bad("invalid join payload"))?;
                 *rest = &rest[len..];
-                let s = std::str::from_utf8(data)
-                    .map_err(|_| bad("invalid join payload UTF-8"))?;
+                let s = std::str::from_utf8(data).map_err(|_| bad("invalid join payload UTF-8"))?;
                 match tag {
                     6 => BatchValue::Date(s),
                     9 => BatchValue::DateTime(s),
@@ -1437,6 +1433,7 @@ impl NestedLoopJoinOp {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_pair(
         &self,
         probe_chunk: &DataChunk,
@@ -1548,7 +1545,8 @@ impl NestedLoopJoinOp {
             } else {
                 &self.output_sources
             };
-            let mut eval_gather = super::physical::ChunkGather::new(eval_schema.clone(), exec.budget);
+            let mut eval_gather =
+                super::physical::ChunkGather::new(eval_schema.clone(), exec.budget);
             let mut pending_pairs: Vec<(usize, usize, usize)> =
                 Vec::with_capacity(super::physical::CHUNK_ROWS);
             let mut flush_eval = |chunk: DataChunk,
@@ -1627,9 +1625,9 @@ impl NestedLoopJoinOp {
                 flush_eval(chunk, &mut pending_pairs, build_matched, probe_matched)
             })?;
         } else {
-            for p_row in 0..probe_rows {
+            for (p_row, pm) in probe_matched.iter_mut().enumerate().take(probe_rows) {
                 check_cancel(exec.cancel)?;
-                probe_matched[p_row] = true;
+                *pm = true;
                 for (b_chunk_idx, b_chunk) in build_chunks.iter().enumerate() {
                     let b_rows = b_chunk.selected().len();
                     for b_row in 0..b_rows {
@@ -1825,37 +1823,38 @@ impl NestedLoopJoinOp {
         let mut probe_spiller: Option<HashPartitions> = None;
         let probe_cols = self.probe_schema.fields.len();
 
-        self.probe.execute(&exec.without_limit_stop(), &mut |chunk| {
-            let count = chunk.selected().len();
-            if count == 0 {
-                return Ok(());
-            }
-            probe_rows += count;
-            if let Some(spiller) = &mut probe_spiller {
-                for row in 0..count {
-                    check_cancel(exec.cancel)?;
-                    rec_buf.clear();
-                    spill::encode_chunk_row_cells(&chunk, row, probe_cols, &mut rec_buf)?;
-                    spiller.write_record(0, &rec_buf)?;
+        self.probe
+            .execute(&exec.without_limit_stop(), &mut |chunk| {
+                let count = chunk.selected().len();
+                if count == 0 {
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            probe_bytes += count * probe_cols.max(1) * 32;
-            probe_chunks.push(chunk);
-            if probe_bytes > threshold {
-                let mut parts = HashPartitions::new("mors-exec-nlj-p", 1)?;
-                for pc in probe_chunks.drain(..) {
-                    for row in 0..pc.selected().len() {
+                probe_rows += count;
+                if let Some(spiller) = &mut probe_spiller {
+                    for row in 0..count {
                         check_cancel(exec.cancel)?;
                         rec_buf.clear();
-                        spill::encode_chunk_row_cells(&pc, row, probe_cols, &mut rec_buf)?;
-                        parts.write_record(0, &rec_buf)?;
+                        spill::encode_chunk_row_cells(&chunk, row, probe_cols, &mut rec_buf)?;
+                        spiller.write_record(0, &rec_buf)?;
                     }
+                    return Ok(());
                 }
-                probe_spiller = Some(parts);
-            }
-            Ok(())
-        })?;
+                probe_bytes += count * probe_cols.max(1) * 32;
+                probe_chunks.push(chunk);
+                if probe_bytes > threshold {
+                    let mut parts = HashPartitions::new("mors-exec-nlj-p", 1)?;
+                    for pc in probe_chunks.drain(..) {
+                        for row in 0..pc.selected().len() {
+                            check_cancel(exec.cancel)?;
+                            rec_buf.clear();
+                            spill::encode_chunk_row_cells(&pc, row, probe_cols, &mut rec_buf)?;
+                            parts.write_record(0, &rec_buf)?;
+                        }
+                    }
+                    probe_spiller = Some(parts);
+                }
+                Ok(())
+            })?;
         if let Some(sp) = &mut probe_spiller {
             sp.finish_writers()?;
         }
@@ -1937,8 +1936,7 @@ impl NestedLoopJoinOp {
                             CHUNK_ROWS,
                             0,
                         )?)?;
-                        p_holder =
-                            Some((DataBatch::new_empty(&self.probe_schema, None)?, ticket));
+                        p_holder = Some((DataBatch::new_empty(&self.probe_schema, None)?, ticket));
                     }
                     let (batch, _) = p_holder.as_mut().unwrap();
                     let mut cur = spill::Cursor::new(&p_rec);
@@ -2029,8 +2027,7 @@ impl NestedLoopJoinOp {
                             CHUNK_ROWS,
                             0,
                         )?)?;
-                        p_holder =
-                            Some((DataBatch::new_empty(&self.probe_schema, None)?, ticket));
+                        p_holder = Some((DataBatch::new_empty(&self.probe_schema, None)?, ticket));
                     }
                     let (batch, _) = p_holder.as_mut().unwrap();
                     let mut cur = spill::Cursor::new(&p_rec);

@@ -6,7 +6,6 @@ use serde::de::{Error as _, Visitor};
 use serde::{Deserialize, Deserializer};
 
 pub(crate) const BATCH_ROWS: usize = 1024;
-pub(crate) const PHYSICAL_ROWS: usize = 8192;
 pub(crate) const BATCH_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, serde::Serialize, Deserialize)]
@@ -820,6 +819,7 @@ impl DataBatch {
         Self::with_capacity(schema, projection, 0)
     }
 
+    #[cfg(test)]
     pub(crate) fn new_gather(schema: &Schema) -> Result<Self> {
         Self::with_capacity(schema, None, 0)
     }
@@ -851,6 +851,7 @@ impl DataBatch {
 
     /// Materialize only key vectors from an intermediate row group. The rows
     /// remain owned by the caller for residual evaluation and output.
+    #[cfg(test)]
     pub(crate) fn from_key_rows(
         schema: &Schema,
         keys: &[usize],
@@ -878,74 +879,6 @@ impl DataBatch {
             batch.rows += 1;
         }
         Ok(batch)
-    }
-
-    // Gather matched columns directly from the probe vectors and selected
-    // build row. The temporary joined row used for ON evaluation is not the
-    // input to this batch.
-    pub(crate) fn push_join_match(
-        &mut self,
-        probe: BatchRow<'_>,
-        probe_columns: Option<&[usize]>,
-        build: &[Cell],
-        build_right: bool,
-    ) -> Result<()> {
-        let probe_width = probe_columns.map_or(probe.batch.columns.len(), <[usize]>::len);
-        if self.columns.len() != probe_width + build.len() {
-            return Err(bad("invalid joined batch width"));
-        }
-        for (index, vector) in self.columns.iter_mut().enumerate() {
-            let (is_probe, offset) = if build_right {
-                (
-                    index < probe_width,
-                    if index < probe_width {
-                        index
-                    } else {
-                        index - probe_width
-                    },
-                )
-            } else {
-                (
-                    index >= build.len(),
-                    if index >= build.len() {
-                        index - build.len()
-                    } else {
-                        index
-                    },
-                )
-            };
-            let value = if is_probe {
-                probe.value(probe_columns.map_or(offset, |columns| columns[offset]))?
-            } else {
-                BatchValue::from_cell(&build[offset])
-            };
-            if let (Vector::Text(text), BatchValue::Text(value)) = (&mut *vector, value) {
-                text.push(Some(value));
-                continue;
-            }
-            let value = match value {
-                BatchValue::Null => StoredValue::Null,
-                BatchValue::Int(v) => StoredValue::Int(v),
-                BatchValue::UInt(v) => StoredValue::UInt(v),
-                BatchValue::Float(v) => StoredValue::Float(v),
-                BatchValue::Decimal(v) => {
-                    StoredValue::Decimal(StoredDecimal(DecimalValue::Fixed(v)))
-                }
-                BatchValue::DecimalText(v) => {
-                    StoredValue::Decimal(StoredDecimal(DecimalValue::Wide(v.to_owned())))
-                }
-                BatchValue::Date(v) => StoredValue::Date(v.to_owned()),
-                BatchValue::DateDays(v) => StoredValue::Date(date_from_days(v)),
-                BatchValue::DateTime(v) => StoredValue::DateTime(v.to_owned()),
-                BatchValue::Timestamp(v) => StoredValue::Timestamp(v.to_owned()),
-                BatchValue::Time(v) => StoredValue::Time(v),
-                BatchValue::Text(v) => StoredValue::Text(v.to_owned()),
-                BatchValue::Cell(v) => stored_cell(v)?,
-            };
-            vector.push(value).map_err(storage)?;
-        }
-        self.rows += 1;
-        Ok(())
     }
 
     // Projection evaluates directly into the destination vectors. A failed
@@ -1419,16 +1352,6 @@ enum StoredValue {
     Binary(Vec<u8>),
     Vector(Vec<f32>),
     Vector64(Vec<f64>),
-}
-
-fn stored_cell(value: &Cell) -> Result<StoredValue> {
-    Ok(match value {
-        Cell::Json(v) => StoredValue::Json(v.clone()),
-        Cell::Binary(v) => StoredValue::Binary(v.clone()),
-        Cell::Vector(v) => StoredValue::Vector(v.clone()),
-        Cell::Vector64(v) => StoredValue::Vector64(v.clone()),
-        _ => return Err(bad("unsupported joined batch value")),
-    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

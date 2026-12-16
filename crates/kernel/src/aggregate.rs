@@ -63,7 +63,7 @@ fn null_literal(expr: &Expr) -> bool {
     }
 }
 
-// TODO(cut-3a/3b): legacy aggregate plan shell retained for `join.rs`, `derived_query.rs`, and `query.rs`.
+// TODO(cut-3b/3c): legacy aggregate plan used by `derived_query.rs` and `query.rs`.
 pub(crate) struct Plan {
     groups: Vec<Expr>,
     aggregates: Vec<Aggregate>,
@@ -418,7 +418,7 @@ impl VisitorMut for Binder<'_, '_> {
     }
 }
 
-// TODO(cut-3a/3b): retained for `join.rs`, `derived_query.rs`, and `query.rs`.
+// TODO(cut-3b/3c): retained for `derived_query.rs` and `query.rs`.
 pub(crate) fn plan(
     query: &Query,
     source: Option<&Schema>,
@@ -1473,7 +1473,7 @@ impl crate::storage::ParallelBlockReducer for AggregateReducer<'_> {
 type AggregateRowVisitor<'a> = dyn FnMut(crate::batch::RowRef<'_>) -> Result<bool> + 'a;
 type AggregateBatchVisitor<'a> = dyn FnMut(&crate::batch::DataBatch, &[u32]) -> Result<bool> + 'a;
 
-// TODO(cut-3a/3b): retained for `join.rs` and `derived_query.rs`.
+// TODO(cut-3b/3c): `derived_query.rs` still feeds projected rows into batch grouping.
 pub(crate) enum GroupInput<'a> {
     Batch(&'a crate::batch::DataBatch, &'a [u32]),
     Row(&'a [Cell]),

@@ -293,6 +293,11 @@ pub(crate) trait Subqueries: RelationStatistics {
         charge_result: bool,
         sink: Option<&mut crate::types::RowSink<'_>>,
     ) -> Result<(crate::types::Reply, Schema)>;
+    fn select_derived(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+    ) -> Result<(crate::types::Reply, Schema)>;
     fn select_view_leaf(
         &self,
         query: &Query,

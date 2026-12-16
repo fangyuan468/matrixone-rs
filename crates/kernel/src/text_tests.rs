@@ -295,7 +295,9 @@ fn text_group_right_join_and_union_order() {
         &mut session,
         "SELECT * FROM t11 RIGHT JOIN t12 ON t11.a!=t12.b",
     );
-    let expected = ["aaa", "bbb", "ccc"]
+    let mut actual_rows = reply.rows;
+    actual_rows.sort_by_key(|row| format!("{row:?}"));
+    let mut expected = ["aaa", "bbb", "ccc"]
         .into_iter()
         .flat_map(|right| {
             ["111", "222", "333"]
@@ -303,7 +305,8 @@ fn text_group_right_join_and_union_order() {
                 .map(move |left| vec![Cell::Text(left.into()), Cell::Text(right.into())])
         })
         .collect::<Vec<_>>();
-    assert_eq!(reply.rows, expected);
+    expected.sort_by_key(|row| format!("{row:?}"));
+    assert_eq!(actual_rows, expected);
 
     let union = "SELECT * FROM t11 UNION SELECT * FROM t12 ORDER BY a";
     let prepared = session.execute(union, &[], true).unwrap();

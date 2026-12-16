@@ -843,7 +843,10 @@ fn inner_cascade_filters_before_external_partition() {
     let (spill_actual, spill_stats) = execute(&mut session, date_sql, false, 4096);
     assert_eq!(spill_actual, spill_expected);
     assert!(spill_stats.0 > 0);
-    assert_eq!(execute(&mut session, date_sql, false, 4096).0, spill_expected);
+    assert_eq!(
+        execute(&mut session, date_sql, false, 4096).0,
+        spill_expected
+    );
     run(&mut session, "DELETE FROM cascade_fact WHERE k=7 AND n=99");
     run(&mut session, "DELETE FROM cascade_keys WHERE k IN (8,9,10)");
     let flipped = "SELECT f.k FROM cascade_fact f JOIN cascade_join j ON f.n=j.n JOIN cascade_keys d ON j.n=d.k ORDER BY f.k";

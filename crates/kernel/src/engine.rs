@@ -2996,13 +2996,21 @@ impl Session {
                         )?;
                     }
                     let result = if apply {
-                        self.engine.execution.select_general(
+                        if crate::execute::route::Route::select_general_for_caller(
                             &query,
                             &view,
-                            &self.engine.sequences,
+                            Some(&self.engine.sequences),
                             context,
                             &self.cancel,
-                        )?;
+                            true,
+                            None,
+                        )?
+                        .is_none()
+                        {
+                            return Err(Error::unsupported(
+                                "EXPLAIN for this APPLY shape is not implemented",
+                            ));
+                        }
                         crate::query::explain_apply(&query, &self.database, prepare)
                     } else if crate::sql::sources(&query)?.len() > 1 {
                         if let Some(reply) = self.engine.execution.explain_general(
@@ -3211,7 +3219,8 @@ impl Session {
                                 return Ok(reply);
                             }
                         }
-                        if crate::sql::derived(query).is_some()
+                        if query.with.is_some()
+                            || crate::sql::derived(query).is_some()
                             || crate::series::uses(query)
                             || matches!(
                                 query.body.as_ref(),
@@ -3282,6 +3291,7 @@ impl Session {
                                     return Ok(reply);
                                 }
                             }
+                            authorize_query_relations(self, query, &view)?;
                             if let Some((reply, _)) =
                                 crate::execute::route::Route::select_general_for_caller(
                                     query,

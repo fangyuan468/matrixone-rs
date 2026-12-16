@@ -261,7 +261,11 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         crate::execute::route::LAST_ROUTE.get(),
         Some(crate::execute::route::Mode::Vector)
     );
-    assert!(pruned_rows.iter().all(|row| matches!(row.first(), Some(Cell::Int(id)) if *id >= 1024)));
+    assert!(
+        pruned_rows
+            .iter()
+            .all(|row| matches!(row.first(), Some(Cell::Int(id)) if *id >= 1024))
+    );
     let mut expected = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_batch_probe: true,
@@ -651,16 +655,26 @@ fn external_column_frames_reach_sql_group_and_match_row_spill() {
         let temp =
             std::env::temp_dir().join(format!("mors-column-spill-isolated-{}", std::process::id()));
         std::fs::create_dir(&temp).unwrap();
+        let qualified_name = concat!(
+            module_path!(),
+            "::external_column_frames_reach_sql_group_and_match_row_spill"
+        );
+        let (_, test_name) = qualified_name.split_once("::").unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "join::runtime_filter_tests::external_column_frames_reach_sql_group_and_match_row_spill", "--nocapture"])
+            .args(["--exact", test_name, "--nocapture"])
             .env("MORS_COLUMN_SPILL_TEST_CHILD", "1")
             .env("TMPDIR", &temp)
             .status()
             .unwrap();
+        let spill_files_cleaned = std::fs::read_dir(&temp).unwrap().next().is_none();
         std::fs::remove_dir_all(temp).unwrap();
         assert!(
             status.success(),
             "isolated column spill test failed: {status}"
+        );
+        assert!(
+            spill_files_cleaned,
+            "isolated column spill left temporary files"
         );
         return;
     }
@@ -1486,8 +1500,8 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         let sql = format!(
             "SELECT b.k,t.k FROM bp_build b {mode} JOIN bp_text_build t ON b.k=t.k AND t.label='abc' AND b.flag<=t.flag ORDER BY b.k,t.k"
         );
-            let expected = run(&mut session, &sql).rows;
-            assert_eq!(run(&mut session, &sql).rows, expected);
+        let expected = run(&mut session, &sql).rows;
+        assert_eq!(run(&mut session, &sql).rows, expected);
         assert_eq!(
             crate::execute::route::LAST_ROUTE.get(),
             Some(crate::execute::route::Mode::Vector),

@@ -292,6 +292,14 @@ pub(crate) enum Plan {
 }
 
 impl Source<'_> {
+    pub(crate) fn column(&self) -> &str {
+        &self.column
+    }
+
+    pub(crate) fn set_column(&mut self, column: &str) {
+        self.column = column.to_owned();
+    }
+
     pub(crate) fn independent_datetime_arguments(&self) -> bool {
         self.kind == SourceKind::Series
             && self.args.len() == 3
@@ -312,21 +320,6 @@ impl Source<'_> {
             }
         }
         self.kind == SourceKind::Series && self.args.iter().all(|arg| literal(arg))
-    }
-
-    pub(crate) fn preserve_column(&mut self, table: &TableWithJoins) {
-        if self.kind != SourceKind::Unnest {
-            return;
-        }
-        let TableFactor::Table {
-            args: Some(args), ..
-        } = &table.relation
-        else {
-            return;
-        };
-        if let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(expression))) = args.args.first() {
-            self.column = crate::unnest::column_name(expression);
-        }
     }
 
     pub(crate) fn plan(

@@ -581,11 +581,7 @@ fn project(
         let check_derived = |factor: &TableFactor| -> Result<()> {
             if let TableFactor::Derived { subquery, .. } = factor {
                 super::derived_query::authorize_inner_sources(
-                    session,
-                    subquery,
-                    view,
-                    context,
-                    false,
+                    session, subquery, view, context, false,
                 )?;
             }
             Ok(())

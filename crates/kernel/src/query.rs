@@ -12,7 +12,7 @@ use std::{
     cmp::Ordering, collections::BTreeSet, ops::ControlFlow, rc::Rc, sync::atomic::AtomicBool,
 };
 
-// TODO(cut-3b): `has_json_expression` and `projection_column` remain for legacy `query` / `derived_query` / `join`.
+// TODO(cut-3b/3c): move these projection helpers out of the query shell.
 pub(crate) fn has_json_expression(ast: &impl Visit) -> bool {
     struct Find;
     impl Visitor for Find {
@@ -253,7 +253,7 @@ pub(crate) fn explain_apply(query: &Query, database: &str, prepare: bool) -> Res
 }
 
 pub(crate) use crate::types::{RowSink, RowVisitor};
-// TODO(cut-3a/3b/3c): legacy query shell retained for `join.rs`, `view_query.rs`, `subquery.rs`, `views.rs`, and historical `snapshot_query`.
+// TODO(cut-3b/3c): retained by the row pipeline used by `derived_query.rs`.
 pub(crate) type RowPrecheck<'a> = dyn Fn(&[(String, Row)]) -> Result<()> + 'a;
 
 // TODO(cut-3b/3c): retained for `query.rs`.
@@ -611,7 +611,8 @@ thread_local! {
     pub(crate) static PRIMARY_PREFIX_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-// TODO(cut-3a/3b): retained for `join.rs` and `execute/compile/select.rs`.
+// TODO(cut-3b/3c): move the shared scan predicate out of the query shell
+// once the remaining callers migrate. Vector scans already use it.
 pub(crate) struct ParallelPredicate {
     nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
     len: usize,

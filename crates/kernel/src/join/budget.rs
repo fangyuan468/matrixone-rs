@@ -39,11 +39,6 @@ impl Reservation {
         self.bytes = own;
         Ok(())
     }
-
-    #[cfg(test)]
-    pub(crate) fn bytes(&self) -> usize {
-        self.bytes
-    }
 }
 
 impl Drop for Reservation {

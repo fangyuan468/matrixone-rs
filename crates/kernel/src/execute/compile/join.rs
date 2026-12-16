@@ -189,8 +189,16 @@ pub(super) fn classify_inner_predicates(
         if !collect_slots(&expr, &mut slots) {
             return None;
         }
-        let (mut mask, has_synthetic) =
-            predicate_slot_mask(&slots, table_count, global_info, corr_joins)?;
+        let has_raw_subquery = super::expr::expr_has_raw_subquery(&expr);
+        let (mut mask, has_synthetic) = if has_raw_subquery {
+            let mut all = TableMask::default();
+            for i in 0..table_count {
+                all.insert(i);
+            }
+            (all, true)
+        } else {
+            predicate_slot_mask(&slots, table_count, global_info, corr_joins)?
+        };
         if has_synthetic || mask.is_empty() {
             if mask.is_empty() && table_count > 0 {
                 mask.insert(0);
@@ -383,10 +391,7 @@ pub(super) fn plan_join_order(
         comp_plans.push((comp_rows, global_order));
     }
     comp_plans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let order = comp_plans
-        .into_iter()
-        .flat_map(|(_, ord)| ord)
-        .collect();
+    let order = comp_plans.into_iter().flat_map(|(_, ord)| ord).collect();
     Some(JoinOrderPlan {
         order,
         est_rows,
@@ -464,7 +469,7 @@ pub(super) fn build_leaf_node(
             Some(ScanLookup::PrimaryPrefix(values))
         } else if !src.include_row_key
             && let Some((index, values)) =
-            crate::expr::secondary_lookup(Some(&local_where), schema, cenv.context)
+                crate::expr::secondary_lookup(Some(&local_where), schema, cenv.context)
         {
             let sorted_int_pk = schema.single_primary().is_some_and(|pos| {
                 matches!(
@@ -1134,6 +1139,7 @@ pub(super) fn assemble_outer_join_tree(
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn build_node(
         node: &JoinTree,
         leaf_nodes: &mut [Option<LeafNode>],
@@ -1239,11 +1245,13 @@ pub(super) fn assemble_outer_join_tree(
                 let mut output_sources = Vec::new();
                 let mut output_kinds = Vec::new();
                 for (i, &g) in probe_globals.iter().enumerate() {
-                    if above_needed.contains(&g) || step_residuals.iter().any(|e| {
-                        let mut s = BTreeSet::new();
-                        collect_slots(e, &mut s);
-                        s.contains(&g)
-                    }) {
+                    if above_needed.contains(&g)
+                        || step_residuals.iter().any(|e| {
+                            let mut s = BTreeSet::new();
+                            collect_slots(e, &mut s);
+                            s.contains(&g)
+                        })
+                    {
                         new_globals.push(g);
                         output_sources.push(JoinOutputSlot::Probe(i));
                         output_kinds.push(global_info[g].2.clone());

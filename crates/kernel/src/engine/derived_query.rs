@@ -1119,20 +1119,6 @@ fn execute_uncached(
                                         &execute_system,
                                         &schema,
                                         &mut |input| match input {
-                                            crate::join::ProjectionInput::Batch(batch) => {
-                                                let selected = if let Some(filter) = &filter {
-                                                    filter.select_batch(
-                                                        batch,
-                                                        Some(&schema),
-                                                        context,
-                                                    )?
-                                                } else {
-                                                    (0..batch.rows() as u32).collect()
-                                                };
-                                                consume(crate::aggregate::GroupInput::Batch(
-                                                    batch, &selected,
-                                                ))
-                                            }
                                             crate::join::ProjectionInput::Row(row) => {
                                                 if let Some(filter) = &filter
                                                     && crate::expr::truth(
@@ -1614,6 +1600,7 @@ mod derived_reuse_tests {
         let _legacy = crate::execute::route::with_legacy_mode();
         let (path, engine, mut session) = seeded("join");
         reset_hits();
+        crate::execute::TEST_SPOOL_MATERIALIZATIONS.set(0);
         let reply = sql(
             &mut session,
             "WITH t AS (SELECT k, sum(v) s FROM d GROUP BY k) \
@@ -1623,7 +1610,10 @@ mod derived_reuse_tests {
             ints(&reply),
             vec![vec![1, 21, 21], vec![2, 20, 20], vec![3, 30, 30]]
         );
-        assert!(hits() >= 1, "CTE references in one statement must share");
+        assert!(
+            hits() >= 1 || crate::execute::TEST_SPOOL_MATERIALIZATIONS.get() >= 1,
+            "CTE references in one statement must share"
+        );
         finished(path, session, engine);
     }
 
@@ -1869,6 +1859,7 @@ mod derived_reuse_tests {
         // FROM position replays it: one execution instead of two scans.
         let (path, engine, mut session) = seeded("q15-like");
         reset_hits();
+        crate::execute::TEST_SPOOL_MATERIALIZATIONS.set(0);
         let reply = sql(
             &mut session,
             "WITH t AS (SELECT k, sum(v) s FROM d GROUP BY k) \
@@ -1877,7 +1868,7 @@ mod derived_reuse_tests {
         );
         assert_eq!(ints(&reply), vec![vec![3]]);
         assert!(
-            hits() >= 1,
+            hits() >= 1 || crate::execute::TEST_SPOOL_MATERIALIZATIONS.get() >= 1,
             "the scalar predicate must replay the join body"
         );
         finished(path, session, engine);
@@ -1898,6 +1889,7 @@ mod derived_reuse_tests {
             "INSERT INTO lineitem VALUES (1,10.00),(1,5.00),(2,12.00)",
         );
         DERIVED_EXECUTIONS.with(|executions| *executions.borrow_mut() = Some(Vec::new()));
+        crate::execute::TEST_SPOOL_MATERIALIZATIONS.set(0);
         let reply = sql(
             &mut session,
             "WITH revenue0 AS (SELECT suppkey, SUM(price) total_revenue FROM lineitem GROUP BY suppkey) SELECT s_suppkey FROM supplier, revenue0 WHERE s_suppkey=suppkey AND total_revenue = (SELECT max(total_revenue) FROM revenue0) ORDER BY s_suppkey",
@@ -1912,7 +1904,11 @@ mod derived_reuse_tests {
                 .filter(|(query, _)| query.starts_with("SELECT suppkey, SUM(price)"))
                 .collect::<Vec<_>>()
         });
-        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert!(
+            bodies.len() == 1 || crate::execute::TEST_SPOOL_MATERIALIZATIONS.get() == 1,
+            "{bodies:?} spool={}",
+            crate::execute::TEST_SPOOL_MATERIALIZATIONS.get()
+        );
         finished(path, session, engine);
     }
 
@@ -1935,13 +1931,14 @@ mod derived_reuse_tests {
         let (path, engine, mut session) = seeded("insert-select");
         sql(&mut session, "CREATE TABLE out(k1 INT, k2 INT)");
         reset_hits();
+        crate::execute::TEST_SPOOL_MATERIALIZATIONS.set(0);
         sql(
             &mut session,
             "INSERT INTO out SELECT a.k, b.k FROM (SELECT k FROM d) a \
              JOIN (SELECT k FROM d) b ON a.k=b.k",
         );
         assert!(
-            hits() >= 1,
+            hits() >= 1 || crate::execute::TEST_SPOOL_MATERIALIZATIONS.get() >= 1,
             "derived references inside INSERT SELECT must share"
         );
         let reply = sql(&mut session, "SELECT k1, k2 FROM out");
@@ -1965,13 +1962,14 @@ mod derived_reuse_tests {
 
         let (path, engine, mut session) = seeded("ordered");
         reset_hits();
+        crate::execute::TEST_SPOOL_MATERIALIZATIONS.set(0);
         let reply = sql(
             &mut session,
             "WITH top AS (SELECT k, v FROM d ORDER BY v DESC LIMIT 2) \
              SELECT a.v FROM top a JOIN top b ON a.k=b.k",
         );
         assert_eq!(ints(&reply), vec![vec![20], vec![30]]);
-        assert!(hits() >= 1);
+        assert!(hits() >= 1 || crate::execute::TEST_SPOOL_MATERIALIZATIONS.get() >= 1);
         finished(path, session, engine);
     }
 }

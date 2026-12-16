@@ -18,6 +18,8 @@ pub(crate) mod spill;
 mod spill;
 pub(crate) mod window;
 
+#[cfg(test)]
+pub(crate) use physical::TEST_SPOOL_MATERIALIZATIONS;
 pub(crate) use window::needed as window_needed;
 
 #[derive(Debug, PartialEq)]

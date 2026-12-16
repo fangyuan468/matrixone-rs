@@ -1752,43 +1752,6 @@ pub(crate) fn scan_rows(
     )
 }
 
-/// Like `scan_rows`, but split output before exceeding the byte target and
-/// deliver an oversized projected row separately from the column batch.
-/// This entry accepts only coverage inputs; hot rows are streamed by its caller.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn scan_rows_bounded(
-    view: &super::column_mvcc::ReadView<'_>,
-    tenant: u64,
-    table: u64,
-    request: ScanRowsRequest<'_>,
-    may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
-    predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
-    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
-    batch_bytes: usize,
-    wide: &mut WideRowVisitor<'_>,
-) -> Result<ReadTrace> {
-    if !request.private.is_empty() || !request.scan.inputs.deltas.is_empty() {
-        return Err(corrupt(
-            "bounded column probe requires coverage-only inputs",
-        ));
-    }
-    scan_rows_impl(
-        view,
-        tenant,
-        table,
-        request,
-        may_match,
-        predicate,
-        emit,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some((batch_bytes, wide)),
-    )
-}
-
 /// Scan one named root using its committed directory and frozen private rows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_rows_bounded_at(

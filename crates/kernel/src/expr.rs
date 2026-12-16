@@ -746,68 +746,6 @@ impl CompiledFilter {
         out
     }
 
-    fn storage_columns(&self, columns: &mut [bool]) -> bool {
-        match &self.kind {
-            CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) => operands
-                .iter()
-                .all(|operand| operand.storage_columns(columns)),
-            CompiledFilterKind::Date(date) => {
-                columns[date.column] = true;
-                true
-            }
-            CompiledFilterKind::Comparison { left, right, .. } => {
-                left.storage_columns(columns) && right.storage_columns(columns)
-            }
-            CompiledFilterKind::Between {
-                value, low, high, ..
-            } => {
-                value.storage_columns(columns)
-                    && low.storage_columns(columns)
-                    && high.storage_columns(columns)
-            }
-            CompiledFilterKind::InList { value, list, .. } => {
-                value.storage_columns(columns)
-                    && list.iter().all(|item| item.storage_columns(columns))
-            }
-            CompiledFilterKind::InSubquery { .. }
-            | CompiledFilterKind::ExistsFilter { .. }
-            | CompiledFilterKind::Other(_) => false,
-        }
-    }
-
-    /// A leading deterministic conjunct can reject rows before wider decoding.
-    /// Unknown remains a candidate for the complete predicate and its NULL rules.
-    pub(crate) fn leading_column_prefilter(
-        expr: &Expr,
-        schema: &Schema,
-        context: EvalContext<'_>,
-        output_columns: usize,
-    ) -> Option<(Self, Vec<bool>)> {
-        let mut conjuncts = Vec::new();
-        let mut pending = vec![expr];
-        while let Some(expr) = pending.pop() {
-            match crate::bind::unparenthesized(expr) {
-                Expr::BinaryOp {
-                    left,
-                    op: BinaryOperator::And,
-                    right,
-                } => {
-                    pending.push(right);
-                    pending.push(left);
-                }
-                expr => conjuncts.push(expr),
-            }
-        }
-        let candidate = conjuncts.into_iter().next()?;
-        let filter = Self::compile(candidate, Some(schema), context);
-        let mut projection = vec![false; schema.fields.len()];
-        if !filter.storage_columns(&mut projection) {
-            return None;
-        }
-        let columns = projection.iter().filter(|&&selected| selected).count();
-        (columns > 0 && columns < output_columns).then_some((filter, projection))
-    }
-
     /// An uncorrelated IN conjunct can reject a row using only its key columns.
     /// Unknown remains a candidate for the complete predicate and its NULL rules.
     pub(crate) fn independent_in_prefilter(
@@ -2297,23 +2235,6 @@ pub(crate) enum CompiledExpr {
 }
 
 impl CompiledExpr {
-    fn storage_columns(&self, columns: &mut [bool]) -> bool {
-        match self {
-            Self::Remainder(plan) => {
-                columns[plan.column] = true;
-                true
-            }
-            Self::Column(index) => {
-                columns[*index] = true;
-                true
-            }
-            Self::Constant { .. } => true,
-            Self::Decimal { left, right, .. } => {
-                left.storage_columns(columns) && right.storage_columns(columns)
-            }
-        }
-    }
-
     fn filter_value<'a>(
         &'a self,
         row: &'a [Cell],

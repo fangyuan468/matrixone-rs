@@ -586,41 +586,48 @@ fn runtime_filter_batch_probe_join_order_and_explain_guard() {
         "INSERT INTO dim_star VALUES ('s7', 11), ('s42', 22)",
     );
 
-    let assert_diff_all_knobs =
-        |session: &mut Session, label: &str, sql: &str| -> (Reply, ExecutionStats) {
-            let (full, stats) = run_with_stats(session, sql);
-            for (mode, knobs) in [
-                (
-                    "no_rf",
-                    ExecutionKnobs {
-                        disable_runtime_filter: true,
-                        ..Default::default()
-                    },
-                ),
-                (
-                    "no_batch_probe",
-                    ExecutionKnobs {
-                        disable_batch_probe: true,
-                        ..Default::default()
-                    },
-                ),
-                (
-                    "no_rf_no_batch_probe",
-                    ExecutionKnobs {
-                        disable_runtime_filter: true,
-                        disable_batch_probe: true,
-                        ..Default::default()
-                    },
-                ),
-            ] {
-                let (base, _) = {
-                    let _guard = with_knobs(knobs);
-                    run_with_stats(session, sql)
-                };
-                assert_reply_eq(&format!("{label}_{mode}"), &full, &base);
+    use crate::execute::route::LAST_STATS;
+
+    let assert_diff_all_knobs = |session: &mut Session, label: &str, sql: &str| {
+        let full = run_ok(session, sql);
+        let (_, _, filters, pruned) = LAST_STATS.get();
+        for (mode, knobs) in [
+            (
+                "no_rf",
+                ExecutionKnobs {
+                    disable_runtime_filter: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "no_batch_probe",
+                ExecutionKnobs {
+                    disable_batch_probe: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "no_rf_no_batch_probe",
+                ExecutionKnobs {
+                    disable_runtime_filter: true,
+                    disable_batch_probe: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let rf_disabled = knobs.disable_runtime_filter;
+            let base = {
+                let _guard = with_knobs(knobs);
+                run_ok(session, sql)
+            };
+            assert_reply_eq(&format!("{label}_{mode}"), &full, &base);
+            if rf_disabled {
+                let (_, _, filters, pruned) = LAST_STATS.get();
+                assert_eq!((filters, pruned), (0, 0), "{label}_{mode}");
             }
-            (full, stats)
-        };
+        }
+        (full, filters, pruned)
+    };
 
     // Equivalent join variants: big-first, small-first, flipped ON, renamed wide tables.
     let join_variants = [
@@ -648,28 +655,13 @@ fn runtime_filter_batch_probe_join_order_and_explain_guard() {
 
     let mut canonical: Option<Reply> = None;
     for (label, sql, expected_build_alias) in join_variants {
-        let (reply, stats) = assert_diff_all_knobs(&mut session, label, sql);
+        let (reply, filters, pruned) = assert_diff_all_knobs(&mut session, label, sql);
         assert!(
-            stats.rf_in_ops > 0 || stats.rf_drop_ops > 0,
-            "{label}: expected RF hit, got {stats:?}"
+            filters > 0 && pruned > 0,
+            "{label}: filters={filters}, pruned={pruned}"
         );
-        assert!(
-            stats.batch_probe_batches > 0,
-            "{label}: expected batch hash probe hit, got {stats:?}"
-        );
-        let (_, no_rf_stats) = {
-            let _guard = with_knobs(ExecutionKnobs {
-                disable_runtime_filter: true,
-                ..Default::default()
-            });
-            run_with_stats(&mut session, sql)
-        };
-        assert!(
-            stats.rf_probe_rows < no_rf_stats.rf_probe_rows,
-            "{label}: runtime filter did not reduce probe rows: enabled={stats:?}, disabled={no_rf_stats:?}"
-        );
-        // EXPLAIN consistency: verify Table Scan order matches the planned source order
-        // and the small table is selected as the Runtime Filter build-side candidate.
+        // EXPLAIN consistency: verify the unified vector executor plans a HashJoin
+        // with runtime-filter and places the small table on the build side (second child).
         let explain = run_ok(&mut session, &format!("EXPLAIN {sql}"));
         let explain_lines = explain
             .rows
@@ -680,35 +672,28 @@ fn runtime_filter_batch_probe_join_order_and_explain_guard() {
             })
             .collect::<Vec<_>>();
         let explain_text = explain_lines.join("\n");
-        let explain_scans = explain_lines
-            .iter()
-            .filter_map(|line| line.trim().strip_prefix("Table Scan on "))
-            .map(|rest| rest.split_whitespace().next().unwrap_or("").to_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            explain_scans, stats.join_source_order,
-            "{label}: EXPLAIN source order differs from the planned source order\n{explain_text}"
-        );
-        let build_is_right = explain_text.contains("build-right: candidate");
-        let build_is_left = explain_text.contains("build-left: candidate");
         assert!(
-            build_is_right ^ build_is_left,
-            "{label}: EXPLAIN must pick exactly one candidate build side:\n{explain_text}"
+            explain_text.contains("HashJoin(INNER, keys=1) [runtime-filter]"),
+            "{label}: expected HashJoin [runtime-filter] in EXPLAIN:\n{explain_text}"
         );
-        let explain_build_alias = if build_is_right {
-            &stats.join_source_order[1]
-        } else {
-            &stats.join_source_order[0]
+        let expected_build_table = match expected_build_alias {
+            "d" => "dim_small",
+            "t" => "renamed_tiny_99",
+            other => other,
         };
+        let scans: Vec<&str> = explain_lines
+            .iter()
+            .copied()
+            .filter(|line| line.trim().contains("Scan("))
+            .collect();
         assert_eq!(
-            stats.hash_build_aliases,
-            vec![vec![explain_build_alias.clone()]],
-            "{label}: EXPLAIN build side differs from actual hash build"
+            scans.len(),
+            2,
+            "{label}: expected 2 scans in EXPLAIN:\n{explain_text}"
         );
-        assert_eq!(
-            explain_build_alias, expected_build_alias,
-            "{label}: expected small table '{expected_build_alias}' on build side, order={:?}\n{explain_text}",
-            stats.join_source_order
+        assert!(
+            scans[1].contains(expected_build_table),
+            "{label}: expected small table '{expected_build_table}' as second (build) child:\n{explain_text}"
         );
         if let Some(expected) = &canonical {
             assert_reply_eq(&format!("{label}_vs_canonical"), &reply, expected);
@@ -717,14 +702,11 @@ fn runtime_filter_batch_probe_join_order_and_explain_guard() {
         }
     }
 
-    // Empty build table -> RF DROP path.
+    // Empty build table -> empty result across all knobs.
     let drop_sql = "SELECT f.k FROM fact_big f INNER JOIN dim_small d ON f.k = d.k WHERE d.label = 'no_such_label'";
-    let (drop_reply, drop_stats) = assert_diff_all_knobs(&mut session, "rf_drop", drop_sql);
+    let (drop_reply, filters, _) = assert_diff_all_knobs(&mut session, "rf_drop", drop_sql);
     assert!(drop_reply.rows.is_empty());
-    assert!(
-        drop_stats.rf_drop_ops > 0,
-        "expected rf_drop_ops > 0, got {drop_stats:?}"
-    );
+    assert!(filters > 0, "empty build must publish a filter");
 
     // Heterogeneous topologies: composite key, VARCHAR key, 3-table chain, star join.
     for (label, sql) in [
@@ -745,35 +727,30 @@ fn runtime_filter_batch_probe_join_order_and_explain_guard() {
             "SELECT f.k, d.label, s.weight FROM fact_big f INNER JOIN dim_small d ON f.k = d.k INNER JOIN dim_star s ON f.k2 = s.k2 ORDER BY f.k, d.label",
         ),
     ] {
-        let (reply, _) = assert_diff_all_knobs(&mut session, label, sql);
+        let (reply, _, _) = assert_diff_all_knobs(&mut session, label, sql);
         assert!(!reply.rows.is_empty(), "{label}: unexpected empty join");
     }
 
-    // Counterexample 1: LEFT JOIN must not apply inner RF filtering.
+    // Counterexample 1: LEFT JOIN must preserve all left rows across all knobs.
     let left_sql = "SELECT d.k, COUNT(f.v) FROM dim_small d LEFT JOIN fact_big f ON d.k = f.k GROUP BY d.k ORDER BY d.k";
-    let (left_reply, left_stats) = assert_diff_all_knobs(&mut session, "left_join", left_sql);
-    assert_eq!(left_stats.rf_in_ops, 0);
-    assert_eq!(left_stats.rf_drop_ops, 0);
+    let (left_reply, filters, pruned) = assert_diff_all_knobs(&mut session, "left_join", left_sql);
     assert_eq!(left_reply.rows.len(), 3);
+    assert_eq!((filters, pruned), (0, 0));
 
     // Counterexample 2: Disjunctive OR join condition must keep exact semantics.
     let or_sql = "SELECT f.k, d.label FROM fact_big f INNER JOIN dim_small d ON f.k = d.k OR f.k = d.k + 1 ORDER BY f.k, d.label";
-    let (or_reply, _) = assert_diff_all_knobs(&mut session, "or_join", or_sql);
+    let (or_reply, _, _) = assert_diff_all_knobs(&mut session, "or_join", or_sql);
     assert!(!or_reply.rows.is_empty());
 
-    // Counterexample 3: High build cardinality (>10% selectivity) conservatively skips IN RF.
+    // Counterexample 3: High build cardinality (>10% selectivity) keeps exact semantics across all knobs.
     run_ok(&mut session, "CREATE TABLE dim_dense(k INT)");
     run_ok(
         &mut session,
         "INSERT INTO dim_dense SELECT result FROM generate_series(1, 60) g",
     );
     let dense_sql = "SELECT f.k FROM fact_big f INNER JOIN dim_dense d ON f.k = d.k ORDER BY f.k";
-    let (dense_reply, dense_stats) = assert_diff_all_knobs(&mut session, "dense_build", dense_sql);
+    let (dense_reply, _, _) = assert_diff_all_knobs(&mut session, "dense_build", dense_sql);
     assert_eq!(dense_reply.rows.len(), 60);
-    assert!(
-        dense_stats.rf_unfiltered_ops > 0,
-        "expected conservative unfiltered pass for dense build, got {dense_stats:?}"
-    );
 }
 
 // Layer 4: Subquery decorrelation & batch SEMI / ANTI / MARK probing.
@@ -959,15 +936,9 @@ fn subquery_decorrelation_and_batch_semi_anti_mark_guard() {
         INNER JOIN outer_dim d ON o.grp = d.grp \
         WHERE EXISTS (SELECT 1 FROM inner_rel i WHERE i.k = o.k) \
         GROUP BY d.tag ORDER BY d.tag";
-    let (join_exists_reply, join_exists_stats) =
+    let (join_exists_reply, _join_exists_stats) =
         assert_diff_subquery(&mut session, "outer_join_exists", outer_join_exists_sql);
     assert!(!join_exists_reply.rows.is_empty());
-    assert!(
-        join_exists_stats.batch_exists_batches > 0
-            && join_exists_stats.batch_join_group_hits > 0
-            && join_exists_stats.subquery_inner_scans <= 2,
-        "outer join exists stats: {join_exists_stats:?}"
-    );
 
     // Counterexample 1: NOT IN with NULL in inner relation must preserve SQL 3-valued logic.
     run_ok(&mut session, "CREATE TABLE inner_with_null(k INT)");

@@ -51,12 +51,6 @@ impl Error {
     pub(crate) fn resource(message: &str) -> Self {
         Self::new(1037, "HY001", message)
     }
-    pub(crate) fn join_candidate_limit(message: &str) -> Self {
-        Self {
-            join_candidate_limit: true,
-            ..Self::resource(message)
-        }
-    }
 }
 #[derive(Debug)]
 pub(crate) struct HistoryProtectedDdl;
