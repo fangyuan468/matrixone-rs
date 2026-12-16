@@ -86,20 +86,12 @@ pub(crate) fn bound_schema(
     cancel: &AtomicBool,
 ) -> Result<Schema> {
     let durable = view.without_temporary();
-    let (_, mut schema) = if crate::sql::has_derived_source(query) {
-        context
-            .subqueries
-            .ok_or_else(|| Error::unsupported("view binding context required"))?
-            .select_view_derived(query, context, true, true, None)?
-    } else if crate::sql::is_multi(query) {
-        crate::execute::route::Route::select_general_for_caller(
-            query, &durable, None, context, cancel, true, None,
-        )?
-        .ok_or_else(|| Error::unsupported("joining views is not implemented"))?
-    } else {
-        // TODO(cut-3b): replace with execute/ prepare once view queries are unified.
-        crate::query::select(query, &durable, context, cancel, true, |_| Ok(None))?
-    };
+    let mut schema = crate::execute::route::Route::bind_query(query, &durable, context, cancel)?;
+    normalize_schema(&mut schema)?;
+    Ok(schema)
+}
+
+pub(crate) fn normalize_schema(schema: &mut Schema) -> Result<()> {
     if schema.fields.is_empty() || schema.fields.len() > 64 {
         return Err(Error::unsupported("view requires 1..64 columns"));
     }
@@ -120,7 +112,7 @@ pub(crate) fn bound_schema(
         field.comment.clear();
     }
     schema.view = true;
-    Ok(schema)
+    Ok(())
 }
 
 /// Validate the complete single-source chain before a definition is committed.
@@ -644,9 +636,9 @@ pub(crate) fn schema(
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
-    cancel: &AtomicBool,
+    _cancel: &AtomicBool,
 ) -> Result<Schema> {
-    schema_inner(query, view, context, cancel, false).map(|(schema, _)| schema)
+    schema_inner(query, view, context.database, false).map(|(schema, _)| schema)
 }
 
 pub(crate) fn schema_for_create(
@@ -655,14 +647,14 @@ pub(crate) fn schema_for_create(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<(Schema, bool)> {
-    schema_inner(query, view, context, cancel, true)
+    crate::execute::route::Route::bind_query(query, view, context, cancel)?;
+    schema_inner(query, view, context.database, true)
 }
 
 fn schema_inner(
     query: &Query,
     view: &View<'_>,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
+    database: &str,
     allow_bound: bool,
 ) -> Result<(Schema, bool)> {
     struct Between;
@@ -763,16 +755,13 @@ fn schema_inner(
             "stored grouped/aggregate views are not implemented",
         ));
     }
-    // Reuse the execution binder so unsupported clauses and expressions fail at CREATE.
-    // TODO(cut-3b): replace with execute/ prepare once view queries are unified.
-    crate::query::select(query, view, context, cancel, true, |_| Ok(None))?;
     let SetExpr::Select(select) = query.body.as_ref() else {
         return Err(Error::unsupported("view query is not implemented"));
     };
     let source = select
         .from
         .first()
-        .map(|from| table_name(relation(from)?, context.database))
+        .map(|from| table_name(relation(from)?, database))
         .transpose()?;
     let source = source.as_ref().map(|name| view.schema(name)).transpose()?;
     // Older readers cannot execute scalar division or string addition.

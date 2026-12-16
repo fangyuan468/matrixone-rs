@@ -135,6 +135,7 @@ pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
+        binding_only: false,
         lock_trace: None,
     };
     f(context)
@@ -1625,6 +1626,7 @@ pub(super) fn pin_autocommit_update(
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
+        binding_only: false,
         lock_trace: None,
     };
     let found = session.with_view(|view| {

@@ -17,7 +17,7 @@ use crate::{
     batch::{SlotId, TypedScalar},
     context::EvalContext,
     execute::expression::{
-        BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, canonical_atom,
+        BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, ScopeSlot, canonical_atom,
     },
     types::{Cell, Kind, Schema},
 };
@@ -162,7 +162,8 @@ pub(super) fn fold_constant_expr(
     if let Some(scalar) = literal_scalar(expr, expected) {
         return Some(scalar);
     }
-    if expr_has_column_or_subquery(expr)
+    if context.binding_only
+        || expr_has_column_or_subquery(expr)
         || contains_aggregate(expr)
         || crate::expr::contains_sleep(expr)
     {
@@ -177,10 +178,12 @@ pub(super) fn fold_constant_expr(
 }
 
 pub(super) fn fold_constant_ast(expr: &mut Expr, context: EvalContext<'_>) {
-    if matches!(
-        crate::bind::unparenthesized(expr),
-        Expr::Value(_) | Expr::TypedString { .. }
-    ) {
+    if context.binding_only
+        || matches!(
+            crate::bind::unparenthesized(expr),
+            Expr::Value(_) | Expr::TypedString { .. }
+        )
+    {
         return;
     }
     if !expr_has_column_or_subquery(expr)
@@ -336,10 +339,10 @@ pub(super) fn collect_slots_with(
                     {
                         outer_set.insert(index);
                         ControlFlow::Continue(())
-                    } else if id.value.starts_with('@') {
-                        ControlFlow::Continue(())
                     } else {
-                        ControlFlow::Break(())
+                        // The scalar binder resolves remaining names in the enclosing
+                        // scope. They do not refer to slots in this input batch.
+                        ControlFlow::Continue(())
                     }
                 }
                 _ => ControlFlow::Continue(()),
@@ -637,7 +640,7 @@ pub(super) struct CompileEnv<'a> {
     pub(super) scalar_kinds: &'a [Kind],
     pub(super) in_kinds: &'a [Kind],
     pub(super) fulltext_sources: &'a [FulltextSource],
-    pub(super) outer_columns: &'a [(usize, String, String)],
+    pub(super) outer_columns: &'a [ScopeSlot],
 }
 
 pub(super) fn expr_has_raw_subquery(expr: &Expr) -> bool {
@@ -748,10 +751,7 @@ pub(super) fn compile_scalar_fallback(
                     return ControlFlow::Break(());
                 }
                 let fname = f.name.to_string().to_ascii_lowercase();
-                if matches!(
-                    fname.as_str(),
-                    "char" | "serial_extract" | "encode" | "decode" | "split_part"
-                ) {
+                if matches!(fname.as_str(), "char" | "encode" | "decode" | "split_part") {
                     return ControlFlow::Break(());
                 }
             }
@@ -830,7 +830,7 @@ pub(super) fn compile_scalar_fallback(
     if flow.is_break() {
         return None;
     }
-    let mut outer_columns: Vec<(Option<String>, String, usize)> = Vec::new();
+    let mut outer_columns = Vec::new();
     if expr_has_raw_subquery(&rewritten) {
         let mut slot_indices: HashMap<u16, usize> = sources
             .iter()
@@ -840,8 +840,8 @@ pub(super) fn compile_scalar_fallback(
                 FallbackSource::ScalarSubquery(_) => None,
             })
             .collect();
-        for (g, alias, col_name) in cenv.outer_columns {
-            let Some((slot, kind)) = slot_lookup(*g) else {
+        for column in cenv.outer_columns {
+            let Some((slot, kind)) = slot_lookup(column.index) else {
                 continue;
             };
             if !supported_column_kind(&kind) {
@@ -855,7 +855,10 @@ pub(super) fn compile_scalar_fallback(
                 names.push(name);
                 idx
             });
-            outer_columns.push((Some(alias.clone()), col_name.clone(), idx));
+            outer_columns.push(ScopeSlot {
+                index: idx,
+                ..column.clone()
+            });
         }
     }
     let mut schema = crate::execute::schema(kinds);
@@ -870,15 +873,7 @@ pub(super) fn compile_scalar_fallback(
             .map(|query| std::rc::Rc::new(query.as_ref().clone()));
         let outer_cols: Vec<crate::context::OuterColumn> = outer_columns
             .iter()
-            .map(|(qualifier, name, idx)| crate::context::OuterColumn {
-                origin: None,
-                qualifier: qualifier.clone(),
-                name: name.clone(),
-                storage_name: format!("__mors_sf_{idx}"),
-                index: *idx,
-                correlation_filter: filter.clone(),
-                join_correlation_filter: filter.clone(),
-            })
+            .map(|slot| slot.column(filter.as_ref()))
             .collect();
         let correlated = std::cell::Cell::new(false);
         let outer = crate::context::OuterScope {

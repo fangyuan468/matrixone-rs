@@ -12,7 +12,7 @@ use std::{
     cmp::Ordering, collections::BTreeSet, ops::ControlFlow, rc::Rc, sync::atomic::AtomicBool,
 };
 
-// TODO(cut-3b/3c): move these projection helpers out of the query shell.
+// TODO(cut-4): move these projection helpers out of the query shell.
 pub(crate) fn has_json_expression(ast: &impl Visit) -> bool {
     struct Find;
     impl Visitor for Find {
@@ -253,10 +253,10 @@ pub(crate) fn explain_apply(query: &Query, database: &str, prepare: bool) -> Res
 }
 
 pub(crate) use crate::types::{RowSink, RowVisitor};
-// TODO(cut-3b/3c): retained by the row pipeline used by `derived_query.rs`.
+// TODO(cut-4): retained by the row SELECT pipeline.
 pub(crate) type RowPrecheck<'a> = dyn Fn(&[(String, Row)]) -> Result<()> + 'a;
 
-// TODO(cut-3b/3c): retained for `query.rs`.
+// TODO(cut-4): retained for `query.rs`.
 pub(crate) fn lock_source(
     trace: &crate::row_identity::Trace,
     view: &View<'_>,
@@ -303,35 +303,9 @@ fn scan_select_rows(
     }
 }
 
-// TODO(cut-3b/3c): retained for `views.rs` and `view_query.rs`.
-pub(crate) fn select<F>(
-    query: &Query,
-    view: &View<'_>,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-    prepare: bool,
-    virtual_rows: F,
-) -> Result<(Reply, Schema)>
-where
-    F: FnOnce(&str) -> Result<Option<Vec<(String, Row)>>>,
-{
-    select_with_options(
-        query,
-        view,
-        context,
-        cancel,
-        prepare,
-        false,
-        true,
-        None,
-        None,
-        virtual_rows,
-    )
-}
-
 /// Execute an ordinary stored table with optional primary-key scan ordering.
 #[allow(clippy::too_many_arguments)]
-// TODO(cut-3b/3c): retained for `engine.rs` snapshot_query, `view_query.rs`, and `subquery.rs`.
+// TODO(cut-3c/4): used by ordinary SELECT fallback, snapshot catalog reads and raw subqueries.
 pub(crate) fn select_ordered(
     query: &Query,
     view: &View<'_>,
@@ -611,7 +585,7 @@ thread_local! {
     pub(crate) static PRIMARY_PREFIX_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-// TODO(cut-3b/3c): move the shared scan predicate out of the query shell
+// TODO(cut-4): move the shared scan predicate out of the query shell
 // once the remaining callers migrate. Vector scans already use it.
 pub(crate) struct ParallelPredicate {
     nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
@@ -1881,7 +1855,7 @@ where
 // JSON expression plans use MySQL display widths for their companion scalar
 // columns. Apply that result-only contract to the whole query, including when
 // JSON appears only in a predicate or subquery, without changing stored kinds.
-// TODO(cut-3b/3c): retained for `derived_query.rs` and `query.rs`.
+// TODO(cut-4): retained by row SELECT and independent INSERT projection.
 pub(crate) fn json_result_metadata(
     query: &Query,
     source: Option<&Schema>,
@@ -1968,7 +1942,7 @@ pub(crate) fn json_result_metadata(
 }
 
 #[allow(clippy::too_many_arguments)]
-// TODO(cut-3b/3c): retained for `derived_query.rs` and `query.rs`.
+// TODO(cut-4): retained by row SELECT and independent INSERT projection.
 pub(crate) fn select_rows_with<F>(
     query: &Query,
     schema: Option<Schema>,

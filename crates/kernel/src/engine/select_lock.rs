@@ -96,7 +96,7 @@ impl Session {
                     subqueries: Some(&subqueries),
                     ..context
                 };
-                derived_query::select(self, query, &view, context, false).map(|(reply, _)| reply)
+                select_source::select(self, query, &view, context, false).map(|(reply, _)| reply)
             })?;
             let (sources, rows) = trace.finish();
             Ok(Some(Captured {
@@ -120,7 +120,7 @@ impl Session {
             return Ok(None);
         }
         let capture = |session: &Self| match session.capture_select_row_locks(query, checks) {
-            Err(error) if !error.fatal && error.code != 1317 => Ok(None),
+            Err(error) if !error.fatal && !matches!(error.code, 1317 | 20101) => Ok(None),
             result => result,
         };
         let Some(mut next) = capture(self)? else {

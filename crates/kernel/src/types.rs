@@ -21,8 +21,6 @@ pub struct Error {
     #[serde(skip)]
     pub(crate) fatal: bool,
     #[serde(skip)]
-    pub(crate) no_batch_retry: bool,
-    #[serde(skip)]
     pub(crate) join_candidate_limit: bool,
     #[serde(skip)]
     pub(crate) aggregate_spill_limit: bool,
@@ -37,7 +35,6 @@ impl Error {
             state,
             message: message.into(),
             fatal: false,
-            no_batch_retry: false,
             join_candidate_limit: false,
             aggregate_spill_limit: false,
         }

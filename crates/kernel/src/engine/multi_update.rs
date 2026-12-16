@@ -524,49 +524,6 @@ pub(super) fn materialize(
     })
 }
 
-fn wrap_view_sources(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> Result<Query> {
-    let mut expanded = query.clone();
-    let SetExpr::Select(select) = expanded.body.as_mut() else {
-        return Ok(expanded);
-    };
-    let expand_factor = |factor: &mut TableFactor| -> Result<()> {
-        let TableFactor::Table { name, alias, .. } = factor else {
-            return Ok(());
-        };
-        let full = crate::schema::table_name(name, context.database)?;
-        if crate::views::definition(view, &full)?.is_none() {
-            return Ok(());
-        }
-        // Keep the named view as a leaf. Its ordinary SELECT path owns
-        // definition scope, durable lookup and security transitions.
-        let outer_alias = alias.take().unwrap_or_else(|| TableAlias {
-            name: name.0.last().expect("validated view name").clone(),
-            columns: Vec::new(),
-        });
-        let view_query = crate::sql::bare_query(SetExpr::Select(Box::new(Select {
-            from: vec![TableWithJoins {
-                relation: factor.clone(),
-                joins: Vec::new(),
-            }],
-            projection: vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())],
-            ..empty_select()
-        })));
-        *factor = TableFactor::Derived {
-            lateral: false,
-            subquery: Box::new(view_query),
-            alias: Some(outer_alias),
-        };
-        Ok(())
-    };
-    for twj in &mut select.from {
-        expand_factor(&mut twj.relation)?;
-        for j in &mut twj.joins {
-            expand_factor(&mut j.relation)?;
-        }
-    }
-    Ok(expanded)
-}
-
 fn project(
     session: &Session,
     query: &Query,
@@ -574,11 +531,10 @@ fn project(
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<(Reply, Schema)> {
-    let expanded = wrap_view_sources(query, view, context)?;
     if let SetExpr::Select(select) = query.body.as_ref() {
         let check_derived = |factor: &TableFactor| -> Result<()> {
             if let TableFactor::Derived { subquery, .. } = factor {
-                super::derived_query::authorize_inner_sources(
+                super::select_source::authorize_inner_sources(
                     session, subquery, view, context, false,
                 )?;
             }
@@ -592,7 +548,7 @@ fn project(
         }
     }
     crate::execute::route::Route::select_general_for_caller(
-        &expanded,
+        query,
         view,
         Some(&session.engine.sequences),
         context,

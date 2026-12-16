@@ -34,7 +34,7 @@ use crate::{
     types::{Cell, Error, Kind, Reply, Result, Schema, bad, check_cancel},
 };
 
-pub(super) const CHUNK_ROWS: usize = 1024;
+pub(crate) const CHUNK_ROWS: usize = 1024;
 const JOIN_SPILL_THRESHOLD_BYTES: usize = 224 * 1024 * 1024;
 const JOIN_HEADROOM_BYTES: usize = 16 * 1024 * 1024;
 const AGG_SPILL_THRESHOLD_BYTES: usize = 360 * 1024 * 1024;
@@ -299,7 +299,7 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
     }
 }
 
-pub(super) struct PhysicalPlan {
+pub(crate) struct PhysicalPlan {
     pub(super) root: PhysicalOp,
     pub(super) output_width: usize,
     pub(super) scalar_subqueries: Vec<PhysicalPlan>,
@@ -487,6 +487,55 @@ impl PhysicalPlan {
         Ok(SubquerySet { values, has_null })
     }
 
+    /// A child owns its subquery slots and its local stop signal. An inner
+    /// LIMIT must not end a sibling branch of the surrounding plan.
+    pub(super) fn execute_subplan(
+        &self,
+        parent: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        if is_limit_stopped(parent) {
+            return Ok(());
+        }
+        let context = parent.eval_env.context;
+        let (scalar_values, in_sets) = self.eval_subqueries(
+            parent.view,
+            parent.sequences,
+            context,
+            parent.budget,
+            parent.cancel,
+            parent.coordinator,
+            parent.stats,
+        )?;
+        let local_stop = AtomicBool::new(false);
+        let exec = ExecContext {
+            view: parent.view,
+            sequences: parent.sequences,
+            budget: parent.budget,
+            cancel: parent.cancel,
+            coordinator: parent.coordinator,
+            stats: parent.stats,
+            runtime_filters: parent.runtime_filters,
+            eval_env: EvalEnv {
+                division_by_zero_is_error: self.division_by_zero_is_error,
+                scalar_subqueries: &scalar_values,
+                in_subqueries: &in_sets,
+                context,
+                view: Some(parent.view),
+            },
+            limit_stop: Some(&local_stop),
+        };
+        self.root.execute(&exec, &mut |chunk| {
+            if !is_limit_stopped(parent) {
+                sink(chunk)?;
+            }
+            if is_limit_stopped(parent) {
+                local_stop.store(true, AtomicOrdering::Release);
+            }
+            Ok(())
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run(
         &self,
@@ -585,7 +634,9 @@ impl PhysicalPlan {
 pub(super) enum PhysicalOp {
     OneRow,
     Apply(Box<ApplyOp>),
-    InlineRows(Box<(Schema, Vec<crate::types::Row>)>),
+    TableFunction(Box<TableFunctionOp>),
+    Derived(Box<DerivedOp>),
+    Set(Box<super::set::SetOp>),
     ColumnScan(Box<ScanOp>),
     Filter(FilterOp),
     Project(ProjectOp),
@@ -607,8 +658,22 @@ impl PhysicalOp {
                 out.push(format!("{indent}CrossApply"));
                 op.input.explain_lines(depth + 1, out);
             }
-            Self::InlineRows(data) => {
-                out.push(format!("{indent}InlineRows(rows={})", data.1.len()))
+            Self::TableFunction(op) => {
+                out.push(format!("{indent}TableFunction({})", op.table.relation))
+            }
+            Self::Derived(op) => {
+                if op.view_scope.is_some() {
+                    out.push(format!("{indent}View"));
+                    op.plan.root.explain_lines(depth + 1, out);
+                } else {
+                    op.plan.root.explain_lines(depth, out);
+                }
+            }
+            Self::Set(op) => {
+                let quantifier = if op.all { "ALL" } else { "DISTINCT" };
+                out.push(format!("{indent}{:?}({quantifier})", op.operator));
+                op.left.plan.root.explain_lines(depth + 1, out);
+                op.right.plan.root.explain_lines(depth + 1, out);
             }
             Self::ColumnScan(op) => {
                 let pred = if op.predicate.is_some() {
@@ -700,8 +765,10 @@ impl PhysicalOp {
         match self {
             Self::OneRow => execute_one_row(exec, sink),
             Self::Apply(op) => op.execute(exec, sink),
-            Self::InlineRows(data) => execute_inline_rows(&data.0, &data.1, exec, sink),
+            Self::TableFunction(op) => op.execute(exec, sink),
+            Self::Derived(op) => op.execute(exec, sink),
             Self::ColumnScan(op) => op.execute(exec, sink),
+            Self::Set(op) => op.execute(exec, sink),
             Self::Filter(op) => op.execute(exec, sink),
             Self::Project(op) => op.execute(exec, sink),
             Self::Limit(op) => op.execute(exec, sink),
@@ -712,6 +779,45 @@ impl PhysicalOp {
             Self::Window(op) => op.execute(exec, sink),
             Self::Sort(op) => op.execute(exec, sink),
         }
+    }
+}
+
+pub(super) struct TableFunctionOp {
+    pub(super) table: sqlparser::ast::TableWithJoins,
+    pub(super) schema: Schema,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static TEST_FUNCTION_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl TableFunctionOp {
+    fn execute(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        if is_limit_stopped(exec) {
+            return Ok(());
+        }
+        let source = crate::series::source(&self.table)?.expect("bound table function");
+        let (plan, _) = source.plan(
+            exec.eval_env
+                .context
+                .expect("table function evaluation context"),
+            false,
+        )?;
+        let plan = plan.expect("runtime table function plan");
+        let _saved_result = exec.budget.reserve(plan.saved_result_bytes())?;
+        let mut gather = ChunkGather::new(self.schema.clone(), exec.budget);
+        plan.for_each(exec.cancel, &mut |(_, row)| {
+            #[cfg(test)]
+            TEST_FUNCTION_ROWS.set(TEST_FUNCTION_ROWS.get() + 1);
+            gather.push_cells(&row, exec.cancel, sink)?;
+            Ok(!is_limit_stopped(exec))
+        })?;
+        gather.flush(exec.cancel, sink)
     }
 }
 
@@ -805,39 +911,97 @@ fn execute_one_row(
     sink(DataChunk::from_batch(batch, ticket)?)
 }
 
-fn execute_inline_rows(
-    schema: &Schema,
-    rows: &[crate::types::Row],
-    exec: &ExecContext<'_, '_, '_>,
-    sink: &mut dyn FnMut(DataChunk) -> Result<()>,
-) -> Result<()> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let width = schema.fields.len();
-    for slice in rows.chunks(crate::batch::BATCH_ROWS) {
-        check_cancel(exec.cancel)?;
-        if is_limit_stopped(exec) {
-            break;
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static TEST_DERIVED_EXECUTIONS: std::cell::RefCell<Option<Vec<(String, bool)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) struct DerivedOp {
+    #[cfg(test)]
+    pub(super) trace: Option<(String, bool)>,
+    pub(super) plan: PhysicalPlan,
+    pub(super) identity_schema: Option<Schema>,
+    pub(super) view_scope: Option<crate::context::ViewScope>,
+}
+
+impl DerivedOp {
+    fn execute(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(scope) = &self.view_scope {
+            let context = exec
+                .eval_env
+                .context
+                .ok_or_else(|| Error::unsupported("view context required"))?;
+            let subqueries = context
+                .subqueries
+                .ok_or_else(|| Error::unsupported("view context required"))?;
+            return subqueries.with_view_scope(scope, exec.view, context, &mut |view, context| {
+                let scoped = ExecContext {
+                    view,
+                    eval_env: EvalEnv {
+                        context: Some(context),
+                        view: Some(view),
+                        ..exec.eval_env
+                    },
+                    ..*exec
+                };
+                self.execute_plan(&scoped, sink)
+            });
         }
-        let mut batch = DataBatch::new_empty(schema, None)?;
-        let mut payload_bytes = 0usize;
-        for row in slice {
-            for (col, cell) in row.iter().enumerate() {
-                payload_bytes = payload_bytes.saturating_add(cell_payload_bytes(cell));
-                batch.push_projected_exec_value(col, cell)?;
+        self.execute_plan(exec, sink)
+    }
+
+    fn execute_plan(
+        &self,
+        exec: &ExecContext<'_, '_, '_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        #[cfg(test)]
+        if !is_limit_stopped(exec)
+            && let Some((query, ordered)) = &self.trace
+        {
+            TEST_DERIVED_EXECUTIONS.with(|executions| {
+                if let Some(trace) = executions.borrow_mut().as_mut() {
+                    trace.push((query.clone(), *ordered));
+                }
+            });
+        }
+        let Some(schema) = &self.identity_schema else {
+            return self.plan.execute_subplan(exec, sink);
+        };
+        let columns = schema.fields.len() - 1;
+        let mut gather = ChunkGather::new(schema.clone(), exec.budget);
+        self.plan.execute_subplan(exec, &mut |chunk| {
+            for row in 0..chunk.selected().len() {
+                check_cancel(exec.cancel)?;
+                let mut values = (0..columns)
+                    .map(|col| {
+                        chunk
+                            .value(SlotId(col as u16), row)
+                            .map(|val| val.into_cell())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mut key = String::new();
+                for col in columns..chunk.columns().len() {
+                    match chunk.value(SlotId(col as u16), row)?.into_cell() {
+                        Cell::Text(part) => key.push_str(&part),
+                        Cell::Null => (),
+                        _ => return Err(crate::row_identity::unsupported()),
+                    }
+                }
+                values.push(Cell::Text(key));
+                gather.push_cells(&values, exec.cancel, sink)?;
+                if is_limit_stopped(exec) {
+                    break;
+                }
             }
-            batch.finish_projected_row();
-        }
-        let ticket = exec.budget.reserve(DataBatch::scan_allocation_bound(
-            schema,
-            slice.len(),
-            width,
-            payload_bytes,
-        )?)?;
-        sink(DataChunk::from_batch(batch, ticket)?)?;
+            gather.flush(exec.cancel, sink)
+        })
     }
-    Ok(())
 }
 
 pub(super) fn is_limit_stopped(exec: &ExecContext<'_, '_, '_>) -> bool {
@@ -1725,6 +1889,7 @@ impl SpoolNode {
         let cols = self.schema.fields.len();
         let threshold = agg_spill_threshold();
         let mut mem: Vec<u8> = Vec::new();
+        let mut ticket = exec.budget.reserve(0)?;
         let mut spilled: Option<HashPartitions> = None;
         let mut rec = Vec::new();
         let (scalar_values, in_sets) = self.plan.eval_subqueries(
@@ -1766,7 +1931,13 @@ impl SpoolNode {
                     continue;
                 }
                 let need = mem.len().saturating_add(4).saturating_add(rec.len());
-                if need >= threshold || exec.budget.available() < AGG_HEADROOM_BYTES {
+                let allocation = need.max(mem.capacity().saturating_mul(2));
+                let growth_unavailable =
+                    need > mem.capacity() && ticket.resize(allocation).is_err();
+                if need >= threshold
+                    || exec.budget.available() < AGG_HEADROOM_BYTES
+                    || growth_unavailable
+                {
                     let mut parts = HashPartitions::new("mors-exec-spool", 1)?;
                     let mut pos = 0usize;
                     while pos < mem.len() {
@@ -1777,11 +1948,16 @@ impl SpoolNode {
                         pos += rlen;
                     }
                     mem = Vec::new();
+                    ticket.resize(0)?;
                     parts.write_record(0, &rec)?;
                     spilled = Some(parts);
                 } else {
                     let rlen = u32::try_from(rec.len())
                         .map_err(|_| Error::resource("spool record exceeds 4 GiB"))?;
+                    if need > mem.capacity() {
+                        mem.try_reserve_exact(allocation - mem.len())
+                            .map_err(|_| Error::resource("spool allocation failed"))?;
+                    }
                     mem.extend_from_slice(&rlen.to_le_bytes());
                     mem.extend_from_slice(&rec);
                 }
@@ -1801,7 +1977,7 @@ impl SpoolNode {
                 .fetch_add(parts.total_bytes() as u64, AtomicOrdering::Relaxed);
             Ok(SpoolStorage::Spilled(parts))
         } else {
-            let ticket = exec.budget.reserve(mem.len())?;
+            ticket.resize(mem.capacity())?;
             Ok(SpoolStorage::Memory {
                 bytes: mem,
                 _ticket: ticket,
@@ -1814,6 +1990,9 @@ impl SpoolNode {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        if is_limit_stopped(exec) {
+            return Ok(());
+        }
         let mut guard = self.state.lock().unwrap();
         if guard.is_none() {
             *guard = Some(self.materialize(exec)?);
@@ -1826,7 +2005,8 @@ impl SpoolNode {
                 exec.budget.reserve(bytes)?,
             ))
         };
-        let mut holder = Some(make_batch()?);
+        let mut holder = None;
+        let mut payload = 0usize;
         let mut push_rec = |rec: &[u8]| -> Result<bool> {
             check_cancel(exec.cancel)?;
             if is_limit_stopped(exec) {
@@ -1835,12 +2015,20 @@ impl SpoolNode {
             if holder.is_none() {
                 holder = Some(make_batch()?);
             }
-            let (batch, _) = holder.as_mut().unwrap();
+            payload = payload.saturating_add(rec.len());
+            let (batch, ticket) = holder.as_mut().unwrap();
+            ticket.resize(DataBatch::scan_allocation_bound(
+                &self.schema,
+                cols,
+                CHUNK_ROWS,
+                payload,
+            )?)?;
             let mut cur = spill::Cursor::new(rec);
             cur.push_to_batch(batch, cols)?;
-            if batch.rows() == CHUNK_ROWS {
-                let (b, t) = holder.take().unwrap();
-                sink(DataChunk::from_batch(b, t)?)?;
+            if batch.rows() == CHUNK_ROWS || payload >= 1_048_576 {
+                let (batch, ticket) = holder.take().unwrap();
+                sink(DataChunk::from_batch(batch, ticket)?)?;
+                payload = 0;
             }
             Ok(!is_limit_stopped(exec))
         };
@@ -4888,15 +5076,17 @@ impl<'a> ChunkGather<'a> {
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
         self.ensure_batch()?;
-        let added_payload: usize = values
-            .iter()
-            .map(|v| match v {
-                Cell::Text(s) | Cell::Date(s) | Cell::Decimal(s) => s.len(),
-                _ => 0,
-            })
-            .sum();
+        let added_payload = values.iter().map(cell_payload_bytes).sum::<usize>();
         self.payload_bytes = self.payload_bytes.saturating_add(added_payload);
-        let (batch, _) = self.batch.as_mut().unwrap();
+        let (batch, ticket) = self.batch.as_mut().unwrap();
+        if added_payload != 0 {
+            ticket.resize(DataBatch::scan_allocation_bound(
+                &self.schema,
+                self.schema.fields.len(),
+                CHUNK_ROWS,
+                self.payload_bytes,
+            )?)?;
+        }
         for (slot, value) in values.iter().enumerate() {
             batch.push_projected_exec_value(slot, value)?;
         }

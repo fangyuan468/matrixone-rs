@@ -470,9 +470,11 @@ fn set_operations_use_aligned_keys_nulls_and_multiplicities() {
             .rows,
         vec![vec![Cell::Int(2)]]
     );
+    for operator in ["EXCEPT ALL", "MINUS ALL"] {
+        let query = format!("SELECT 1 {operator} SELECT 1");
+        assert!(sql(&mut s, &query).rows.is_empty());
+    }
     for q in [
-        "SELECT 1 EXCEPT ALL SELECT 1",
-        "SELECT 1 MINUS ALL SELECT 1",
         "SELECT 1 INTERSECT SELECT 1,2",
         "SELECT 1 EXCEPT SELECT * FROM missing",
     ] {
@@ -660,4 +662,65 @@ fn set_alignment_unary_minus_binds_character_operands_as_signed_integers() {
     ] {
         assert_eq!(s.execute(q, &[], false).unwrap_err().code, code);
     }
+}
+
+#[test]
+fn set_quantifiers_preserve_null_and_non_null_multiplicity() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE set_left (val INT)",
+        "CREATE TABLE set_right (val INT)",
+        "INSERT INTO set_left VALUES (1),(1),(1),(2),(NULL),(NULL)",
+        "INSERT INTO set_right VALUES (1),(1),(3),(NULL)",
+    ] {
+        sql(&mut session, statement);
+    }
+    use Cell::{Int, Null};
+    for (operator, expected) in [
+        ("INTERSECT ALL", vec![Int(1), Int(1), Null]),
+        ("EXCEPT ALL", vec![Int(1), Int(2), Null]),
+        (
+            "UNION ALL",
+            vec![
+                Int(1),
+                Int(1),
+                Int(1),
+                Int(1),
+                Int(1),
+                Int(2),
+                Int(3),
+                Null,
+                Null,
+                Null,
+            ],
+        ),
+        ("UNION", vec![Int(1), Int(2), Int(3), Null]),
+        ("INTERSECT", vec![Int(1), Null]),
+        ("EXCEPT", vec![Int(2)]),
+    ] {
+        let result = sql(
+            &mut session,
+            &format!(
+                "SELECT val AS left_val FROM set_left {operator} SELECT val AS right_val FROM set_right ORDER BY left_val NULLS LAST"
+            ),
+        );
+        assert_eq!(result.columns[0].name, "left_val");
+        assert_eq!(
+            result.rows,
+            expected
+                .into_iter()
+                .map(|value| vec![value])
+                .collect::<Vec<_>>(),
+            "{operator}"
+        );
+    }
+    assert!(
+        sql(
+            &mut session,
+            "(SELECT val FROM set_left LIMIT 0) INTERSECT ALL SELECT val FROM set_right"
+        )
+        .rows
+        .is_empty()
+    );
 }

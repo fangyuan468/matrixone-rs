@@ -309,7 +309,8 @@ impl DataBatch {
                     Vector::Binary(v)
                     | Vector::Json(v)
                     | Vector::Float32(v)
-                    | Vector::Vector64(v) => data_bytes(v, |v| v.0.as_ref().map_or(0, cell_bytes)),
+                    | Vector::Vector64(v)
+                    | Vector::Projected(v) => data_bytes(v, |v| v.0.as_ref().map_or(0, cell_bytes)),
                 })
                 .sum::<usize>()
     }

@@ -33,7 +33,9 @@ fn having_subqueries_match_select_and_survive_reopen() {
     for (i, query) in queries.iter().enumerate() {
         let rows = sql(&mut session, query).rows;
         let create = format!("CREATE VIEW d.v{i} AS {query}");
-        session.execute(&create, &[], true).unwrap();
+        session
+            .execute(&create, &[], true)
+            .unwrap_or_else(|error| panic!("{create}: {error:?}"));
         sql(&mut session, &create);
         let read = format!("SELECT * FROM d.v{i}");
         session.execute(&read, &[], true).unwrap();

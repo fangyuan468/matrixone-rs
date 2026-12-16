@@ -89,21 +89,32 @@ pub(super) fn detach_subqueries(
             if detach_subqueries(target, scope)?.is_none() {
                 return Ok(None);
             }
-            let Some((plan, schema, _, _)) = compile_select_with_state(
+            let allow_raw = scope.allow_raw_subqueries && scope.context.subqueries.is_some();
+            // The physical membership slot is scalar. Row operands still use
+            // the scoped evaluator's arity, NULL and comparison rules.
+            if matches!(crate::bind::unparenthesized(target), Expr::Tuple(_)) {
+                return Ok(allow_raw.then_some(()));
+            }
+            // The scoped evaluator can reuse a closed membership subquery
+            // across independently executing set branches.
+            if allow_raw && scope.shared.set_branch {
+                return Ok(Some(()));
+            }
+            let (plan, schema, _, _) = match compile_select_with_state(
                 subquery,
                 scope.shared,
                 scope.view,
                 scope.context,
                 scope.cancel,
-            )?
-            else {
-                if scope.allow_raw_subqueries && scope.context.subqueries.is_some() {
-                    return Ok(Some(()));
-                }
-                return Ok(None);
+            ) {
+                Ok(Some(compiled)) => compiled,
+                Ok(None) if allow_raw => return Ok(Some(())),
+                Err(error) if allow_raw && error.code == 1054 => return Ok(Some(())),
+                Ok(None) => return Ok(None),
+                Err(error) => return Err(error),
             };
             if plan.output_width != 1 || schema.fields.len() != 1 {
-                return Ok(None);
+                return Err(crate::bind::scalar_in_column_count());
             }
             let kind = schema.fields[0].kind.clone();
             let index = scope.ins.len();
@@ -453,7 +464,7 @@ pub(super) fn remap_op_subquery_indices(op: &mut PhysicalOp, scalar_off: usize, 
         PhysicalOp::Window(w) => {
             remap_op_subquery_indices(&mut w.input, scalar_off, in_off);
         }
-        PhysicalOp::InlineRows(_) => {}
+        PhysicalOp::Derived(_) | PhysicalOp::Set(_) | PhysicalOp::TableFunction(_) => {}
     }
 }
 
@@ -904,8 +915,6 @@ pub(super) fn compile_correlated_subquery(
     let Some(mut inner_parsed) = parse_select_inputs(
         subquery,
         scope.shared,
-        &mut inner_scalars,
-        &mut inner_ins,
         scope.view,
         scope.context,
         scope.cancel,

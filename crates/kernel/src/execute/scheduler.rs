@@ -65,6 +65,21 @@ impl CpuPool {
         self.limit >= 2 && !self.worker.load(Ordering::Acquire)
     }
 
+    /// A raw correlated subquery can invoke another column plan on the
+    /// producer thread. It runs synchronously under the producer's permit.
+    pub(super) fn run_nested<T>(
+        &self,
+        cancel: &AtomicBool,
+        produce: impl FnOnce(&mut Coordinator<'_>) -> Result<T>,
+    ) -> Result<T> {
+        check_cancel(cancel)?;
+        produce(&mut Coordinator {
+            pool: self,
+            cancel,
+            permit: None,
+        })
+    }
+
     pub(super) fn run_ready<I: Send, O: Send, T>(
         &self,
         cancel: &AtomicBool,
@@ -126,7 +141,7 @@ impl Coordinator<'_> {
         produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
     ) -> Result<T> {
         let (pool, cancel) = (self.pool, self.cancel);
-        if pool.limit < 2 || pool.worker.swap(true, Ordering::AcqRel) {
+        if self.permit.is_none() || pool.limit < 2 || pool.worker.swap(true, Ordering::AcqRel) {
             return produce(self, None);
         }
         let _worker = WorkerSlot(&pool.worker);
@@ -179,6 +194,9 @@ impl Coordinator<'_> {
 
     pub(super) fn pause<T>(&mut self, wait: impl FnOnce() -> Result<T>) -> Result<T> {
         check_cancel(self.cancel)?;
+        if self.permit.is_none() {
+            return wait();
+        }
         drop(self.permit.take());
         let result = wait()?;
         self.permit = Some(self.pool.acquire(self.cancel)?);

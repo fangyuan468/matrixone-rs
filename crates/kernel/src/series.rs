@@ -1,5 +1,5 @@
 //! Generated table sources: series, seeded random rows and JSON UNNEST.
-use crate::context::EvalContext;
+use crate::context::{EvalContext, SavedRows};
 use crate::random_go::Rand;
 use crate::types::*;
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
@@ -288,7 +288,71 @@ pub(crate) enum Plan {
     Datetime(DateRange),
     Random(RandomPlan),
     Unnest(crate::unnest::Plan),
-    SavedRows(Vec<Row>),
+    SavedRows(SavedRows),
+}
+
+impl SavedRows {
+    fn for_each(
+        &self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
+        use serde::de::{Error as _, SeqAccess, Visitor};
+        let Self::Data { json, width, count } = self else {
+            if let Self::Metadata(row) = self {
+                check_cancel(cancel)?;
+                emit((String::new(), row.clone()))?;
+            }
+            return Ok(());
+        };
+        struct Rows<'a> {
+            cancel: &'a AtomicBool,
+            width: usize,
+            count: u64,
+            emit: &'a mut dyn FnMut((String, Row)) -> Result<bool>,
+            stopped: &'a mut Option<Result<()>>,
+        }
+        impl<'de> Visitor<'de> for Rows<'_> {
+            type Value = ();
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fmt.write_str("saved query result rows")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
+                let mut rows = 0;
+                while let Some(row) = seq.next_element::<Row>()? {
+                    rows += 1;
+                    if row.len() != self.width || rows > self.count {
+                        return Err(A::Error::custom("invalid query result record"));
+                    }
+                    match check_cancel(self.cancel).and_then(|()| (self.emit)((String::new(), row)))
+                    {
+                        Ok(true) => (),
+                        outcome => {
+                            *self.stopped = Some(outcome.map(|_| ()));
+                            return Err(A::Error::custom("result scan stopped"));
+                        }
+                    }
+                }
+                if rows != self.count {
+                    return Err(A::Error::custom("invalid query result row count"));
+                }
+                Ok(())
+            }
+        }
+        let mut stopped = None;
+        let result = serde::Deserializer::deserialize_seq(
+            &mut serde_json::Deserializer::from_str(json.get()),
+            Rows {
+                cancel,
+                width: *width,
+                count: *count,
+                emit,
+                stopped: &mut stopped,
+            },
+        );
+        stopped.unwrap_or_else(|| result.map_err(crate::types::storage))
+    }
 }
 
 impl Source<'_> {
@@ -399,12 +463,11 @@ impl Source<'_> {
                 ));
             }
         };
-        let (schema, rows) = results.scan(&query_id, metadata)?;
         if prepare {
-            Ok((None, schema))
-        } else {
-            Ok((Some(Plan::SavedRows(rows)), schema))
+            return Ok((None, results.result_schema(&query_id)?));
         }
+        let (schema, rows) = results.scan(&query_id, metadata)?;
+        Ok((Some(Plan::SavedRows(rows)), schema))
     }
 
     fn series(
@@ -716,6 +779,14 @@ impl Source<'_> {
 }
 
 impl Plan {
+    pub(crate) fn saved_result_bytes(&self) -> usize {
+        match self {
+            Self::SavedRows(SavedRows::Data { json, .. }) => json.get().len(),
+            Self::SavedRows(SavedRows::Metadata(row)) => crate::join::row_size(row),
+            _ => 0,
+        }
+    }
+
     /// Only admit text that preserves every distinct generated instant.
     /// The iterator also advances once after emitting the last value.
     pub(crate) fn unique_datetime_text_width(&self) -> Option<usize> {
@@ -792,29 +863,8 @@ impl Plan {
             Self::Datetime(range) => range.for_each(cancel, emit),
             Self::Random(random) => random.for_each(cancel, emit),
             Self::Unnest(unnest) => unnest.for_each(cancel, emit),
-            Self::SavedRows(rows) => {
-                for row in rows {
-                    check_cancel(cancel)?;
-                    if !emit((String::new(), row.clone()))? {
-                        break;
-                    }
-                }
-                Ok(())
-            }
+            Self::SavedRows(rows) => rows.for_each(cancel, emit),
         }
-    }
-
-    pub(crate) fn rows(&self, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
-        let capacity = match self {
-            Self::Integer(range) => range.len.min(100_000),
-            _ => 0,
-        };
-        let mut rows = Vec::with_capacity(capacity);
-        self.for_each(cancel, &mut |row| {
-            rows.push(row);
-            Ok(true)
-        })?;
-        Ok(rows)
     }
 }
 

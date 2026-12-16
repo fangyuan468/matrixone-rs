@@ -63,7 +63,7 @@ fn null_literal(expr: &Expr) -> bool {
     }
 }
 
-// TODO(cut-3b/3c): legacy aggregate plan used by `derived_query.rs` and `query.rs`.
+// TODO(cut-4): row aggregate plan used by query.rs.
 pub(crate) struct Plan {
     groups: Vec<Expr>,
     aggregates: Vec<Aggregate>,
@@ -418,7 +418,7 @@ impl VisitorMut for Binder<'_, '_> {
     }
 }
 
-// TODO(cut-3b/3c): retained for `derived_query.rs` and `query.rs`.
+// TODO(cut-4): retained by the row SELECT planner in query.rs.
 pub(crate) fn plan(
     query: &Query,
     source: Option<&Schema>,
@@ -721,7 +721,7 @@ struct Group {
 // Independent block states and the accumulated state each have explicit
 // limits. The deliberately conservative charge covers vector/hash capacities,
 // keys, counts and the normal Group state needed when producing results.
-// TODO(cut-3b): retained for `query.rs` (`q15_parallel_attempt_and_fallback`).
+// TODO(cut-4): retained for parallel grouped counts in `query.rs`.
 pub(crate) struct ParallelCountGroups {
     groups: Vec<(Row, Vec<i64>)>,
     indices: HashMap<Vec<Key>, usize>,
@@ -804,7 +804,7 @@ impl ParallelCountGroups {
 }
 
 // Block-local prefix states use the same reducer as external aggregation.
-// TODO(cut-3b): retained for `query.rs` (`q15_parallel_attempt_and_fallback`).
+// TODO(cut-4): retained for parallel grouped aggregates in `query.rs`.
 pub(crate) struct ParallelAggregates {
     groups: Vec<Group>,
     indices: HashMap<Vec<Key>, usize>,
@@ -874,7 +874,7 @@ pub(crate) struct ParallelAggregateInput {
     mixed: Vec<Option<ParallelMixedExpr>>,
 }
 
-// TODO(cut-3b): retained for `query.rs`.
+// TODO(cut-4): retained for `query.rs`.
 pub(crate) fn parallel_has_variable(expr: &Expr) -> bool {
     struct Variables;
     impl Visitor for Variables {
@@ -1422,7 +1422,7 @@ impl ParallelAggregates {
     }
 }
 
-// TODO(cut-3b): retained for `query.rs`.
+// TODO(cut-4): retained for `query.rs`.
 pub(crate) struct CountGroupReducer<'a> {
     pub groups: &'a [usize],
     pub columns: &'a [Option<usize>],
@@ -1444,7 +1444,7 @@ impl crate::storage::ParallelBlockReducer for CountGroupReducer<'_> {
     }
 }
 
-// TODO(cut-3b): retained for `query.rs`.
+// TODO(cut-4): retained for `query.rs`.
 pub(crate) struct AggregateReducer<'a> {
     pub plan: &'a Plan,
     pub input: &'a ParallelAggregateInput,
@@ -1472,12 +1472,6 @@ impl crate::storage::ParallelBlockReducer for AggregateReducer<'_> {
 
 type AggregateRowVisitor<'a> = dyn FnMut(crate::batch::RowRef<'_>) -> Result<bool> + 'a;
 type AggregateBatchVisitor<'a> = dyn FnMut(&crate::batch::DataBatch, &[u32]) -> Result<bool> + 'a;
-
-// TODO(cut-3b/3c): `derived_query.rs` still feeds projected rows into batch grouping.
-pub(crate) enum GroupInput<'a> {
-    Batch(&'a crate::batch::DataBatch, &'a [u32]),
-    Row(&'a [Cell]),
-}
 
 fn compact_group_hash(
     row: crate::batch::BatchRow<'_>,
@@ -1674,57 +1668,6 @@ fn eval_input(
 }
 
 impl Plan {
-    // The accumulator uses checked arithmetic. Signed and decimal sums can
-    // overflow at an intermediate step depending on row order, even if their
-    // mathematical final sum fits. Floating sums are order-sensitive too.
-    pub(crate) fn join_direction_reorderable(&self) -> bool {
-        fn stable_input(expr: &Expr) -> bool {
-            match expr {
-                Expr::Identifier(_) | Expr::Value(_) => true,
-                Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => stable_input(inner),
-                _ => false,
-            }
-        }
-        self.groups.iter().all(stable_input)
-            && self.aggregates.iter().all(|aggregate| {
-                aggregate.argument.as_ref().is_none_or(stable_input)
-                    && match aggregate.operation {
-                        Operation::Count => true,
-                        Operation::Min | Operation::Max => matches!(
-                            aggregate.argument_kind,
-                            Some(
-                                Kind::Int
-                                    | Kind::Int8
-                                    | Kind::Int16
-                                    | Kind::Int24
-                                    | Kind::Int32
-                                    | Kind::Uint8
-                                    | Kind::Uint16
-                                    | Kind::Uint24
-                                    | Kind::Uint32
-                                    | Kind::Uint64
-                                    | Kind::Date
-                            )
-                        ),
-                        Operation::Sum => matches!(
-                            aggregate.argument_kind,
-                            Some(
-                                Kind::Uint8
-                                    | Kind::Uint16
-                                    | Kind::Uint24
-                                    | Kind::Uint32
-                                    | Kind::Uint64
-                            )
-                        ),
-                        Operation::Avg
-                        | Operation::Concat
-                        | Operation::Any
-                        | Operation::Bitwise(_)
-                        | Operation::Median
-                        | Operation::Statistic(_) => false,
-                    }
-            })
-    }
     fn group(&self, keys: Row, bytes: &mut usize) -> Result<Group> {
         // Charge tree nodes and cell/set headers conservatively, plus text payloads.
         charge(
@@ -3570,24 +3513,6 @@ impl Plan {
     where
         F: FnOnce(&mut AggregateBatchVisitor<'_>) -> Result<()>,
     {
-        self.execute_group_inputs(
-            |consume| input(&mut |batch, selection| consume(GroupInput::Batch(batch, selection))),
-            source,
-            context,
-            cancel,
-        )
-    }
-
-    pub(crate) fn execute_group_inputs<F>(
-        &self,
-        input: F,
-        source: &Schema,
-        context: EvalContext<'_>,
-        cancel: &AtomicBool,
-    ) -> Result<Vec<(String, Row)>>
-    where
-        F: FnOnce(&mut dyn FnMut(GroupInput<'_>) -> Result<bool>) -> Result<()>,
-    {
         let columns = self
             .groups
             .iter()
@@ -3617,35 +3542,8 @@ impl Plan {
                     && aggregate.compiled.is_none()
                     && aggregate.constant.is_none()
             });
-        input(&mut |input| {
+        input(&mut |batch, selection| {
             check_cancel(cancel)?;
-            let (batch, selection) = match input {
-                GroupInput::Batch(batch, selection) => (batch, selection),
-                GroupInput::Row(row) => {
-                    let values = columns
-                        .iter()
-                        .map(|&column| row[column].clone())
-                        .collect::<Row>();
-                    let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
-                    let id = if let Some(&id) = indices.get(&keys) {
-                        id
-                    } else {
-                        let id = groups.len();
-                        groups.push(self.group(values, &mut bytes)?);
-                        indices.insert(keys, id);
-                        id
-                    };
-                    self.add_row(
-                        &mut groups[id],
-                        crate::batch::RowRef::Cells(row),
-                        Some(source),
-                        context,
-                        &mut bytes,
-                    )?;
-                    rows += 1;
-                    return Ok(true);
-                }
-            };
             if columns.is_empty()
                 && self
                     .aggregates

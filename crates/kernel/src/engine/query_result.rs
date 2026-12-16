@@ -45,7 +45,7 @@ impl Default for Settings {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+struct Record<R = Vec<Row>> {
     query_id: String,
     statement: String,
     account_id: u64,
@@ -69,7 +69,7 @@ struct Record {
     column_map: String,
     saved_row_count: u64,
     query_row_count: u64,
-    rows: Vec<Row>,
+    rows: R,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -208,17 +208,34 @@ fn decode_settings(value: &[u8]) -> Result<Settings> {
 }
 
 fn validate_record(key_value: &str, value: &[u8], live: &BTreeMap<u64, bool>) -> Result<Record> {
+    let record: Record = decode_record(key_value, value, live)?;
+    if record.saved_row_count != record.rows.len() as u64
+        || record
+            .rows
+            .iter()
+            .any(|row| row.len() != record.schema.fields.len())
+    {
+        return Err(storage("invalid query result record"));
+    }
+    Ok(record)
+}
+
+fn decode_record<R: serde::de::DeserializeOwned>(
+    key_value: &str,
+    value: &[u8],
+    live: &BTreeMap<u64, bool>,
+) -> Result<Record<R>> {
     if value.len() > MAX_RECORD {
         return Err(storage("oversized query result record"));
     }
-    let record: Record = serde_json::from_slice(value).map_err(storage)?;
+    let record: Record<R> = serde_json::from_slice(value).map_err(storage)?;
     if !canonical_uuid(&record.query_id)
         || key_value != key(record.account_id, &record.query_id)
         || !live.contains_key(&record.account_id)
         || record.statement.len() > MAX_SQL_REQUEST
         || record.database.len() > MAX_REQUEST
         || record.schema.fields.len() > 4096
-        || record.rows.len() > 100_000
+        || record.saved_row_count > 100_000
         || record.dependencies.len() > 64
         || record.historical_sources.as_ref().is_some_and(|sources| {
             sources.historical.is_empty()
@@ -250,13 +267,7 @@ fn validate_record(key_value: &str, value: &[u8], live: &BTreeMap<u64, bool>) ->
         || !record.result_size.is_finite()
         || record.result_size < 0.0
         || record.expired_micros < record.created_micros
-        || record.saved_row_count != record.rows.len() as u64
         || record.query_row_count < record.saved_row_count
-        || record
-            .rows
-            .iter()
-            .any(|row| row.len() != record.schema.fields.len())
-        || (record.rows.is_empty() && record.saved_row_count != 0)
     {
         return Err(storage("invalid query result record"));
     }
@@ -542,7 +553,12 @@ impl Store {
         Ok(())
     }
 
-    fn load(&self, tenant: u64, query_id: &str) -> Result<Record> {
+    fn load<R>(
+        &self,
+        tenant: u64,
+        query_id: &str,
+        decode: impl FnOnce(&str, &[u8], &BTreeMap<u64, bool>) -> Result<Record<R>>,
+    ) -> Result<Record<R>> {
         if !canonical_uuid(query_id) {
             return Err(Error::new(
                 20101,
@@ -551,18 +567,14 @@ impl Store {
             ));
         }
         let tx = self.db.begin_read().map_err(storage)?;
-        let value = tx
-            .open_table(RECORDS)
-            .map_err(storage)?
-            .get(key(tenant, query_id).as_str())
-            .map_err(storage)?
-            .map(|value| value.value().to_vec());
-        let Some(value) = value else {
+        let table = tx.open_table(RECORDS).map_err(storage)?;
+        let record_key = key(tenant, query_id);
+        let Some(value) = table.get(record_key.as_str()).map_err(storage)? else {
             return Err(not_found(query_id));
         };
         let mut live = BTreeMap::new();
         live.insert(tenant, true);
-        let record = validate_record(&key(tenant, query_id), &value, &live)?;
+        let record = decode(&record_key, value.value(), &live)?;
         if record.expired_micros <= now_micros()? {
             return Err(not_found(query_id));
         }
@@ -653,7 +665,7 @@ fn uint32(value: u64) -> Result<Cell> {
     )?)))
 }
 
-fn metadata_row(record: &Record) -> Result<Row> {
+fn metadata_row<R>(record: &Record<R>) -> Result<Row> {
     Ok(vec![
         Cell::Text(record.query_id.clone()),
         Cell::Text(record.statement.clone()),
@@ -785,11 +797,15 @@ fn tables(statement: &str, database: &str) -> Vec<String> {
 }
 
 impl Reader<'_> {
-    fn authorize(&self, record: &Record) -> Result<()> {
+    fn authorize<R>(&self, record: &Record<R>) -> Result<()> {
         self.authorize_record(record, &mut BTreeSet::new())
     }
 
-    fn authorize_record(&self, record: &Record, visited: &mut BTreeSet<String>) -> Result<()> {
+    fn authorize_record<R>(
+        &self,
+        record: &Record<R>,
+        visited: &mut BTreeSet<String>,
+    ) -> Result<()> {
         if visited.len() >= 64 {
             return Err(Error::resource(
                 "saved query result authorization dependency budget exceeded",
@@ -865,7 +881,11 @@ impl Reader<'_> {
             }
         }
         for dependency in &record.dependencies {
-            let record = self.engine.query_results.load(self.tenant, dependency)?;
+            let record = self.engine.query_results.load(
+                self.tenant,
+                dependency,
+                decode_record::<serde::de::IgnoredAny>,
+            )?;
             self.authorize_record(&record, visited)?;
         }
         Ok(())
@@ -912,26 +932,13 @@ impl QueryResults for Reader<'_> {
         metadata_schema()
     }
 
-    fn scan(&self, query_id: &str, metadata: bool) -> Result<(Schema, Vec<Row>)> {
-        if !self.configured() {
-            return Err(Error::new(
-                20101,
-                "HY000",
-                "no configure: save query result",
-            ));
-        }
-        let record = self.engine.query_results.load(self.tenant, query_id)?;
+    fn result_schema(&self, query_id: &str) -> Result<Schema> {
+        let record = self.engine.query_results.load(
+            self.tenant,
+            query_id,
+            decode_record::<serde::de::IgnoredAny>,
+        )?;
         self.authorize(&record)?;
-        self.state
-            .dependencies
-            .borrow_mut()
-            .insert(record.query_id.clone());
-        if metadata {
-            if self.principal.map_or(0, |identity| identity.role_id) != record.role_id {
-                return Err(roles::denied());
-            }
-            return Ok((metadata_schema(), vec![metadata_row(&record)?]));
-        }
         if record.result_path.is_empty() {
             return Err(Error::new(
                 20101,
@@ -939,7 +946,61 @@ impl QueryResults for Reader<'_> {
                 "invalid input: empty query result",
             ));
         }
-        Ok((record.schema, record.rows))
+        Ok(record.schema)
+    }
+
+    fn scan(&self, query_id: &str, metadata: bool) -> Result<(Schema, crate::context::SavedRows)> {
+        use crate::context::SavedRows;
+        if !self.configured() {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "no configure: save query result",
+            ));
+        }
+        let store = &self.engine.query_results;
+        if metadata {
+            let record = store.load(
+                self.tenant,
+                query_id,
+                decode_record::<serde::de::IgnoredAny>,
+            )?;
+            self.authorize(&record)?;
+            self.state
+                .dependencies
+                .borrow_mut()
+                .insert(record.query_id.clone());
+            if self.principal.map_or(0, |identity| identity.role_id) != record.role_id {
+                return Err(roles::denied());
+            }
+            return Ok((
+                metadata_schema(),
+                SavedRows::Metadata(metadata_row(&record)?),
+            ));
+        }
+        let record = store.load(
+            self.tenant,
+            query_id,
+            decode_record::<Box<serde_json::value::RawValue>>,
+        )?;
+        self.authorize(&record)?;
+        self.state
+            .dependencies
+            .borrow_mut()
+            .insert(record.query_id.clone());
+        if record.result_path.is_empty() {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "invalid input: empty query result",
+            ));
+        }
+        let rows = SavedRows::Data {
+            json: record.rows.into(),
+            width: record.schema.fields.len(),
+            count: record.saved_row_count,
+        };
+        Ok((record.schema, rows))
     }
 }
 

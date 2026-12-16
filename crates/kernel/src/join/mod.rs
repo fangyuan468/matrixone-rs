@@ -10,15 +10,7 @@ use crate::types::{Cell, Error, Field, Kind, Result, Row, Schema};
 use sqlparser::ast::{Expr, Ident, Query, TableFactor, VisitMut, VisitorMut};
 use std::ops::{ControlFlow, Range};
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static BATCH_DERIVED_TRACE: std::cell::RefCell<(usize, usize, usize, usize)> =
-        const { std::cell::RefCell::new((0, 0, 0, 0)) };
-    pub(crate) static BATCH_DERIVED_FALLBACK_TRACE: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-}
-
-// TODO(cut-3b/3c): retained for `derived_query.rs` and `snapshots.rs`.
+// Used by snapshot and raw subquery row accounting.
 fn row_cell_payload(cell: &Cell) -> usize {
     match cell {
         Cell::Decimal(v)
@@ -32,7 +24,7 @@ fn row_cell_payload(cell: &Cell) -> usize {
     }
 }
 
-// TODO(cut-3b/3c): retained for `derived_query.rs` and `snapshots.rs`.
+// Used by snapshot and raw subquery row accounting.
 pub(crate) fn row_size(row: &Row) -> usize {
     let payload: usize = row.iter().map(row_cell_payload).sum();
     std::mem::size_of::<Row>()
@@ -40,7 +32,7 @@ pub(crate) fn row_size(row: &Row) -> usize {
         .saturating_add(payload)
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HashKind {
     Signed,
@@ -71,7 +63,7 @@ fn hash_kind(kind: &Kind) -> Option<HashKind> {
     }
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 pub(crate) fn hash_compatible(left: &Kind, right: &Kind) -> bool {
     if (matches!(left, Kind::Uint64) && right.is_integer() && !matches!(right, Kind::Uint64))
         || (matches!(right, Kind::Uint64) && left.is_integer() && !matches!(left, Kind::Uint64))
@@ -91,7 +83,7 @@ pub(crate) fn hash_compatible(left: &Kind, right: &Kind) -> bool {
     }
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) enum HashKey {
     Scalar(crate::keys::EqualityKey),
@@ -115,7 +107,7 @@ fn join_equality_key(cell: &Cell) -> Result<crate::keys::EqualityKey> {
     crate::keys::equality_key(cell)
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey>> {
     if let [column] = columns {
         let cell = &row[*column];
@@ -135,7 +127,7 @@ pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey
     Ok(Some(HashKey::Row(key)))
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 pub(crate) fn batch_hash_key(row: BatchRow<'_>, columns: &[usize]) -> Result<Option<HashKey>> {
     if let [column] = columns {
         let value = row.value(*column)?;

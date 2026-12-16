@@ -48,6 +48,16 @@ fn cte_view_binds_repeated_sources_and_rechecks_access_after_reopen() {
     sql(&mut admin, "GRANT SELECT ON VIEW d.v TO reader");
     assert_eq!(sql(&mut reader, "SELECT * FROM d.v").rows, expected);
     reader.execute("SELECT * FROM d.v", &[], true).unwrap();
+    for prepare in [true, false] {
+        let error = reader
+            .execute("EXPLAIN ANALYZE SELECT COUNT(*) FROM d.v", &[], prepare)
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"));
+        assert_eq!(
+            error.message,
+            "EXPLAIN table scan is only supported for column tables"
+        );
+    }
     for table in ["a", "b"] {
         sql(
             &mut admin,

@@ -8,7 +8,7 @@ use std::ops::ControlFlow;
 struct Source {
     name: Option<String>,
     table: Option<Ident>,
-    origin: Option<std::rc::Rc<TableFactor>>,
+    origin: Option<std::sync::Arc<TableFactor>>,
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +54,7 @@ impl Source {
         Ok(Self {
             name,
             table: persistent_table,
-            origin: table.map(|table| std::rc::Rc::new(table.relation.clone())),
+            origin: table.map(|table| std::sync::Arc::new(table.relation.clone())),
         })
     }
 

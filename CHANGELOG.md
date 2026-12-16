@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-16 — 阶段 A 第 3b 刀统一查询来源
+
+- **Added** 集合多重集运算支持 EXCEPT ALL 和 MINUS ALL。新增重复度、位置列头及 UNION ALL 提前停止覆盖。
+- **Changed** 集合、表函数、派生查询、非递归 CTE 和视图接入向量化物理计划。集合状态和共享派生结果使用语句预算。视图按持久定义的库、快照和安全身份绑定。CTAS、INSERT SELECT、连接写入和锁定读沿统一来源入口。保留普通多表 SELECT 直接连接持久视图的既有拒绝。
+- **Removed** 删除旧派生和视图查询执行文件、InlineRows、派生结果 memo 及视图重复包装。保留关联求值和普通查询回退供后续刀次迁移。
+- **Validation** 以同一个普通构建回放固定 MO 的 13 份原例，逐语句对照 1,251 项匹配及 53 项历史差异。Q15 保留原 SQL，检查物理聚合在内存及溢写条件下的结果、取消恢复和预算归还。固定 MO 拒绝 EXCEPT ALL 和 MINUS ALL，兼容差异已登记。证据路径见 [ADR 0196](docs/adr/0196-unify-vector-executor-p3b.md)。
+
 ### 2026-12-16 — 修复 3a JOIN 回归
 
 - **Fixed** 多表 UPDATE 和 DELETE 按视图定义库、持久来源和权限链读取，阻止因同名表或临时表造成的误写、误删及 INVOKER 权限绕过。JOIN PREPARE 只绑定派生输入与序列，溢出和零步长延至执行时报错。

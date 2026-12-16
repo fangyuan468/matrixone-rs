@@ -30,7 +30,7 @@ object_store = { version = "=0.14.2", default-features = false, features = ["aws
 parquet = { version = "=60.1.0", default-features = false, features = ["brotli", "flate2-zlib-rs", "json", "lz4", "snap", "zstd"] }
 regex = "=1.13.1"
 regex-syntax = "=0.8.11"
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 serde = { version = "1", features = ["derive"] }
 sha1 = "=0.10.6"
 sha2 = "=0.10.9"

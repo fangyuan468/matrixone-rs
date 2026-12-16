@@ -646,6 +646,7 @@ enum Vector {
     Json(VectorData<RawCell>),
     Float32(VectorData<RawCell>),
     Vector64(VectorData<RawCell>),
+    Projected(VectorData<RawCell>),
 }
 
 impl Vector {
@@ -664,7 +665,7 @@ impl Vector {
             Self::Binary(values) => values.values.len(),
             Self::Json(values) => values.values.len(),
             Self::Float32(values) => values.values.len(),
-            Self::Vector64(values) => values.values.len(),
+            Self::Vector64(values) | Self::Projected(values) => values.values.len(),
         }
     }
 
@@ -770,6 +771,10 @@ impl Vector {
                 .get(row)?
                 .map_or(BatchValue::Null, |value| BatchValue::Time(*value)),
             Self::Text(values) => values.get(row)?.map_or(BatchValue::Null, BatchValue::Text),
+            Self::Projected(values) => values
+                .get(row)?
+                .and_then(|raw| raw.0.as_ref())
+                .map_or(BatchValue::Null, BatchValue::Cell),
             Self::Binary(values)
             | Self::Json(values)
             | Self::Float32(values)
@@ -917,22 +922,27 @@ impl DataBatch {
     }
 
     pub(crate) fn push_projected_exec_value(&mut self, column: usize, value: &Cell) -> Result<()> {
-        if let (Some(Vector::Text(_)), Cell::Binary(_)) = (self.columns.get(column), value) {
-            let old = std::mem::replace(&mut self.columns[column], Vector::Ignored);
-            let Vector::Text(text_col) = old else {
-                unreachable!()
-            };
-            let mut raw = VectorData::<RawCell>::new(text_col.views.len() + 1);
-            for i in 0..text_col.views.len() {
-                let cell = text_col
-                    .get(i)?
-                    .map(|s| RawCell(Some(Cell::Text(s.to_owned()))));
-                raw.push(cell);
+        // SQL projections can carry text and binary byte strings in the
+        // same column. Saved SHOW results can also carry numeric cells under
+        // a text heading. Preserve their values without changing metadata.
+        if matches!(
+            (self.columns.get(column), value),
+            (
+                Some(Vector::Text(_)),
+                Cell::Binary(_) | Cell::Int(_) | Cell::UInt(_) | Cell::Float(_)
+            ) | (Some(Vector::Binary(_)), Cell::Text(_))
+                | (Some(Vector::Int(_)), Cell::UInt(_))
+        ) {
+            let old = &self.columns[column];
+            let mut raw = VectorData::new(old.len() + 1);
+            for row in 0..old.len() {
+                let cell = old.value(row)?;
+                raw.push((!cell.is_null()).then(|| RawCell(Some(cell.into_cell()))));
             }
-            self.columns[column] = Vector::Binary(raw);
+            self.columns[column] = Vector::Projected(raw);
         }
-        if let (Some(Vector::Binary(raw)), Cell::Text(s)) = (self.columns.get_mut(column), value) {
-            raw.push(Some(RawCell(Some(Cell::Text(s.clone())))));
+        if let Some(Vector::Projected(raw)) = self.columns.get_mut(column) {
+            raw.push((*value != Cell::Null).then(|| RawCell(Some(value.clone()))));
             return Ok(());
         }
         self.push_projected_value(column, value)
@@ -965,7 +975,7 @@ impl DataBatch {
             values.push(Some(DecimalValue::Fixed(value)));
             return Ok(());
         }
-        self.push_projected_value(column, &value.into_cell())
+        self.push_projected_exec_value(column, &value.into_cell())
     }
 
     pub(crate) fn empty_projection(schema: &Schema, mask: &[bool], rows: usize) -> Result<Self> {

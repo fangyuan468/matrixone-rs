@@ -1,5 +1,5 @@
 //! Physical row identities carried by the executor during bounded locking reads.
-use crate::types::{Cell, Error, Result, Row, storage};
+use crate::types::{Error, Result, storage};
 use std::{
     cell::{Cell as Counter, RefCell},
     collections::BTreeSet,
@@ -55,18 +55,4 @@ fn invalid_key() -> Error {
 
 pub(crate) fn unsupported() -> Error {
     Error::unsupported("row identities unavailable for this locking query")
-}
-
-// Only executor-to-executor rows carry the trailing identity (including through
-// the sorter). It is never part of the query's schema or wildcard expansion.
-pub(crate) fn take_key(mut row: Row, tracing: bool) -> Result<(String, Row)> {
-    let key = if tracing {
-        match row.pop() {
-            Some(Cell::Text(key)) => key,
-            _ => return Err(invalid_key()),
-        }
-    } else {
-        String::new()
-    };
-    Ok((key, row))
 }

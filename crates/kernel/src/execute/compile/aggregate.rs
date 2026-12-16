@@ -307,9 +307,6 @@ pub(super) fn parse_aggregate(
             }
         }
         "sum" => {
-            if matches!(kind, Kind::Decimal(39.., _)) {
-                return Ok(None);
-            }
             if distinct {
                 crate::aggregate::core::scalar_key(&kind)?;
             }
@@ -324,9 +321,6 @@ pub(super) fn parse_aggregate(
             )))
         }
         "avg" => {
-            if matches!(kind, Kind::Decimal(39.., _)) {
-                return Ok(None);
-            }
             if distinct {
                 crate::aggregate::core::scalar_key(&kind)?;
             }
@@ -475,7 +469,9 @@ pub(super) fn rewrite_post_agg_expr(
     }
     Ok(Some(match norm {
         Expr::Identifier(_) => return Ok(None),
-        Expr::Value(_) | Expr::TypedString { .. } | Expr::Interval(_) => norm.clone(),
+        Expr::Value(_) | Expr::TypedString { .. } | Expr::Interval(_) | Expr::Exists { .. } => {
+            norm.clone()
+        }
         Expr::UnaryOp { op, expr: inner } => Expr::UnaryOp {
             op: *op,
             expr: Box::new(rec!(inner)),

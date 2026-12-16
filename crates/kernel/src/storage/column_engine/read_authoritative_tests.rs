@@ -597,9 +597,12 @@ fn retry_only_proven_budget_failures() {
 
 #[test]
 fn q15_parallel_attempt_and_fallback() {
+    use crate::batch::lease::Budget;
     use crate::engine::Engine;
+    use crate::execute::route::{LAST_STATS, TEST_PARENT_BUDGET, TEST_READ_HOOK};
     use crate::storage::View;
     use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+    use crate::types::Cell;
     use std::sync::atomic::Ordering;
 
     if std::thread::available_parallelism().unwrap().get() < 2 {
@@ -668,46 +671,55 @@ fn q15_parallel_attempt_and_fallback() {
     drop(catalog);
     drop(tx);
     let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k, s.name, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY s.k";
-    PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(false));
+    let parent = Budget::new(64 * 1024 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
     let expected = session.execute(statement, &[], false).unwrap();
+    assert_eq!(
+        expected.rows,
+        [(1, "one"), (2, "two")].map(|(key, name)| {
+            vec![
+                Cell::Int(key),
+                Cell::Text(name.into()),
+                Cell::Text("address".into()),
+                Cell::Text(key.to_string()),
+                Cell::Decimal("72.0000".into()),
+            ]
+        })
+    );
     println!(
-        "q15 serial result {}",
+        "q15 in-memory result {}",
         serde_json::to_string(&expected).unwrap()
     );
-    PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(true));
-    PARALLEL_COUNT_TEST_LIMIT.with(|v| v.set(Some(2)));
-    for budget in [None, Some(1)] {
-        PARALLEL_OUTCOME.with(|v| v.set(0));
-        PARALLEL_GROUP_BUDGET.with(|v| v.set(budget));
+    for threshold in [0, 1] {
+        crate::sort::TEST_DISTINCT_MEMORY.with(|slot| slot.set(threshold));
         let actual = session.execute(statement, &[], false).unwrap();
         assert_eq!(
             serde_json::to_vec(&actual).unwrap(),
             serde_json::to_vec(&expected).unwrap()
         );
-        println!(
-            "q15 result budget={budget:?} {}",
-            serde_json::to_string(&actual).unwrap()
-        );
-        let outcome = PARALLEL_OUTCOME.with(|v| v.get());
-        if budget.is_some() {
-            assert_eq!(outcome & 19, 19);
-        } else {
-            assert_eq!(outcome & 7, 5);
-        }
+        let (parts, bytes, _, _) = LAST_STATS.get();
+        assert_eq!(parts > 0 && bytes > 0, threshold > 0);
+        assert_eq!(parent.used(), 0);
+        println!("q15 threshold={threshold} spill_partitions={parts} spill_bytes={bytes}");
     }
-    PARALLEL_GROUP_BUDGET.with(|v| v.set(None));
-    PARALLEL_AGGREGATE_ATTEMPTS.with(|v| v.borrow_mut().clear());
-    PARALLEL_COUNT_CANCEL.with(|v| v.set(true));
-    let error = session.execute(statement, &[], false).unwrap_err();
-    PARALLEL_COUNT_CANCEL.with(|v| v.set(false));
-    assert_eq!(error.code, 1317);
-    PARALLEL_AGGREGATE_ATTEMPTS.with(|v| {
-        let attempts = v.borrow();
-        assert_eq!((attempts[0].0, attempts[0].1), (2, 2));
+    crate::sort::TEST_DISTINCT_MEMORY.with(|slot| slot.set(0));
+    let cancel = session.cancel.clone();
+    TEST_READ_HOOK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_| cancel.store(true, Ordering::Release)));
     });
+    let error = session.execute(statement, &[], false).unwrap_err();
+    TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(error.code, 1317);
+    assert_eq!(parent.used(), 0);
     session.cancel.store(false, Ordering::Release);
+    let repeated = session.execute(statement, &[], false).unwrap();
+    assert_eq!(repeated.rows, expected.rows);
+    assert_eq!(parent.used(), 0);
+    TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
     // Exercise failures after scan completion with a real cold view and workers.
     // This is a controlled reducer test, separate from the SQL budget injection.
+    PARALLEL_COUNT_TEST_ENABLED.with(|v| v.set(true));
+    PARALLEL_COUNT_TEST_LIMIT.with(|v| v.set(Some(2)));
     struct FailAt(&'static str);
     impl crate::storage::ParallelBlockReducer for FailAt {
         type State = ();
