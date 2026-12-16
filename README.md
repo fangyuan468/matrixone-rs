@@ -2,7 +2,7 @@
   <img src="docs/assets/matrixone-rs.svg" alt="matrixone-rs" width="380">
 </h1>
 
-<p align="center"><strong>用 Rust 构建数据库内核，以 MatrixOne 的 SQL 行为为准。</strong></p>
+<p align="center"><strong>Go 协议网关 · Rust 数据库内核 · 向量化执行</strong></p>
 
 <p align="center">
   <a href="#docker-快速开始">本地试跑</a> ·
@@ -12,7 +12,9 @@
   <a href="#开发路线">开发路线</a>
 </p>
 
-**matrixone-rs** 是一个独立实现的单机数据库。只需启动一个 `mors` 进程，就能用 MySQL 客户端建表、执行事务、做多表分析和向量检索，无需另起 MatrixOne（MO）服务。
+**matrixone-rs 是一个以替代 MatrixOne（MO）为目标的独立数据库系统。** 我们以 MO 的客户端协议、SQL 语义和事务行为为兼容标准，用 Rust 重新设计存储引擎、查询执行器和事务机制。
+
+当前单机版将 Go 网关和 Rust 内核集成在一个 `mors` 进程中。你可以用 MySQL 客户端建表、执行事务、做多表分析和向量检索。
 
 ```mermaid
 flowchart LR
