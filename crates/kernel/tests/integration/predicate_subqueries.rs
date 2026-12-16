@@ -3330,3 +3330,222 @@ fn grouped_having_subqueries_bind_in_prepare_and_execute() {
         }
     }
 }
+
+#[test]
+fn group_identity_ordinary_grouping_matches_all_sources() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for stmt in [
+        "USE `default`",
+        "create table oo(id int primary key, g int, v int)",
+        "insert into oo values (1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,4),(6,1,NULL),(7,1,8)",
+        "create table ii(id int primary key, g int, v int)",
+        "insert into ii values (1,1,4),(2,1,NULL),(3,2,7),(4,NULL,4)",
+        "create view ov as select * from oo",
+    ] {
+        sql(&mut session, stmt);
+    }
+    let cases = [
+        (
+            "R01",
+            "select `default`.oo.v+1 as x,count(*) as n from oo group by v+1 order by 1",
+            false,
+        ),
+        (
+            "R02",
+            "select `default`.ov.v+1 as x,count(*) as n from ov group by v+1 order by 1",
+            false,
+        ),
+        (
+            "R03",
+            "select `default`.src.v+1 as x,count(*) as n from (select * from oo) src group by v+1 order by 1",
+            false,
+        ),
+        (
+            "R04",
+            "select v+1 as x,count(*) as n from oo group by `default`.oo.v+1 order by 1",
+            false,
+        ),
+        (
+            "R05",
+            "select v+1 as x,count(*) as n from ov group by `default`.ov.v+1 order by 1",
+            false,
+        ),
+        (
+            "R06",
+            "select v+1 as x,count(*) as n from (select * from oo) src group by `default`.src.v+1 order by 1",
+            false,
+        ),
+        (
+            "R07",
+            "select v+1 as x,count(*) as n from oo group by v+(1+0) order by 1",
+            false,
+        ),
+        (
+            "R08",
+            "select v+1 as x,count(*) as n from ov group by v+(1+0) order by 1",
+            false,
+        ),
+        (
+            "R09",
+            "select v+1 as x,count(*) as n from (select * from oo) src group by v+(1+0) order by 1",
+            false,
+        ),
+        (
+            "R10",
+            "select v+sleep(0) as x,count(*) as n from oo group by v+sleep(0) order by 1",
+            true,
+        ),
+        (
+            "R11",
+            "select v+sleep(0) as x,count(*) as n from ov group by v+sleep(0) order by 1",
+            true,
+        ),
+        (
+            "R12",
+            "select v+sleep(0) as x,count(*) as n from (select * from oo) src group by v+sleep(0) order by 1",
+            true,
+        ),
+        (
+            "R13",
+            "select sleep(0)+v as x,count(*) as n from oo group by sleep(0)+v order by 1",
+            true,
+        ),
+        (
+            "R14",
+            "select sleep(0)+v as x,count(*) as n from ov group by sleep(0)+v order by 1",
+            true,
+        ),
+        (
+            "R15",
+            "select sleep(0)+v as x,count(*) as n from (select * from oo) src group by sleep(0)+v order by 1",
+            true,
+        ),
+        (
+            "R16",
+            "select v+1 as x,count(*) as n from oo group by v+(2-1) order by 1",
+            false,
+        ),
+        (
+            "R17",
+            "select v+1 as x,count(*) as n from ov group by v+(2-1) order by 1",
+            false,
+        ),
+        (
+            "R18",
+            "select v+1 as x,count(*) as n from (select * from oo) src group by v+(2-1) order by 1",
+            false,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, query, volatile) in cases {
+        let offset = i64::from(!volatile);
+        let expected = vec![
+            vec![Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(4 + offset), Cell::Int(5)],
+            vec![Cell::Int(8 + offset), Cell::Int(1)],
+        ];
+        match session.execute(query, &[], true) {
+            Ok(reply) => assert_eq!(reply.columns.len(), 2, "{name} prepare"),
+            Err(error) => failures.push(format!("{name} prepare: {error:?}")),
+        }
+        match session.execute(query, &[], false) {
+            Ok(reply) => assert_eq!(reply.rows, expected, "{name} execute"),
+            Err(error) => failures.push(format!("{name} execute: {error:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn group_identity_preserves_scope_and_typed_constant_errors() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for stmt in [
+        "CREATE TABLE keys(id INT PRIMARY KEY,v INT NOT NULL)",
+        "INSERT INTO keys VALUES (1,2),(2,3),(3,3)",
+        "CREATE DATABASE side_db",
+        "CREATE TABLE side_db.keys(id INT PRIMARY KEY,v INT NOT NULL)",
+        "INSERT INTO side_db.keys VALUES (1,20)",
+    ] {
+        sql(&mut session, stmt);
+    }
+    let expected = vec![
+        vec![Cell::Int(3), Cell::Int(1)],
+        vec![Cell::Int(4), Cell::Int(2)],
+    ];
+    for query in [
+        "SELECT (((v)+(1+0))) AS x,COUNT(*) FROM keys GROUP BY v+1 HAVING ((v)+(3-2))>0 ORDER BY ((v)+(2-1))",
+        "SELECT `default`.o.`v`+1 AS x,COUNT(*) FROM keys o GROUP BY o.v+1 HAVING ((v+1))>0 ORDER BY `default`.o.v+1",
+        "SELECT v+(2*1-1) AS x,COUNT(*) FROM keys GROUP BY ((v)+((2*1)-1)) HAVING x>0 ORDER BY x",
+        "SELECT o.v+1 AS x,COUNT(*) FROM keys o JOIN keys b USING(id,v) GROUP BY v+(1+0) ORDER BY 1",
+    ] {
+        assert!(session.execute(query, &[], true).is_ok(), "{query}");
+        assert_eq!(sql(&mut session, query).rows, expected, "{query}");
+    }
+    let cross = "SELECT side_db.b.v+1 AS x,COUNT(*) FROM keys a JOIN side_db.keys b ON a.id=b.id GROUP BY b.v+1 ORDER BY 1";
+    assert!(session.execute(cross, &[], true).is_ok());
+    assert_eq!(
+        sql(&mut session, cross).rows,
+        vec![vec![Cell::Int(21), Cell::Int(1)]]
+    );
+
+    for (query, code, object) in [
+        (
+            "SELECT wrong.keys.v+1,COUNT(*) FROM keys GROUP BY v+1",
+            20302,
+            "keys.v",
+        ),
+        (
+            "SELECT absent.v+1,COUNT(*) FROM keys GROUP BY v+1",
+            20301,
+            "absent",
+        ),
+        (
+            "SELECT keys.missing+1,COUNT(*) FROM keys GROUP BY v+1",
+            20301,
+            "missing",
+        ),
+        (
+            "SELECT a.v+1,COUNT(*) FROM keys a JOIN keys b ON a.id=b.id GROUP BY v+1",
+            1052,
+            "ambiguous",
+        ),
+        (
+            "SELECT a.v+1,COUNT(*) FROM keys a JOIN keys b ON a.id=b.id GROUP BY b.v+1",
+            20302,
+            "a.v",
+        ),
+        (
+            "SELECT `default`.b.v+1,COUNT(*) FROM keys a JOIN side_db.keys b ON a.id=b.id GROUP BY b.v+1",
+            20302,
+            "b.v",
+        ),
+        ("SELECT v+2,COUNT(*) FROM keys GROUP BY v+1", 20302, "v"),
+        (
+            "SELECT v+1,COUNT(*) FROM keys GROUP BY v+CAST(1 AS SIGNED)",
+            20302,
+            "v",
+        ),
+        ("SELECT v+1,COUNT(*) FROM keys GROUP BY v+1.0", 20302, "v"),
+        ("SELECT v+1,COUNT(*) FROM keys GROUP BY v+(1/0)", 20302, "v"),
+        (
+            "SELECT v+1,COUNT(*) FROM keys GROUP BY v+(NULL+1)",
+            20302,
+            "v",
+        ),
+    ] {
+        for prepare in [true, false] {
+            let error = session.execute(query, &[], prepare).expect_err(query);
+            assert_eq!(error.code, code, "{query}: {error:?}");
+            assert!(error.message.contains(object), "{query}: {error:?}");
+        }
+    }
+    let overflow =
+        "SELECT v+(9223372036854775807+1),COUNT(*) FROM keys GROUP BY v+(9223372036854775807+1)";
+    session.execute(overflow, &[], true).unwrap();
+    assert_eq!(
+        session.execute(overflow, &[], false).unwrap_err().code,
+        1264
+    );
+}

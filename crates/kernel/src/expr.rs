@@ -2154,7 +2154,7 @@ impl CompiledValue {
     }
 }
 
-fn signed_arithmetic(op: &BinaryOperator, a: i64, b: i64) -> Result<Cell> {
+pub(crate) fn signed_arithmetic(op: &BinaryOperator, a: i64, b: i64) -> Result<Cell> {
     match op {
         BinaryOperator::Plus => a.checked_add(b),
         BinaryOperator::Minus => a.checked_sub(b),

@@ -1461,6 +1461,7 @@ pub(super) fn bind_select_clauses(
         _ => parsed.group_exprs,
     };
     let mut group_projection = vec![None; select_exprs.len()];
+    let mut explicit_key = Vec::with_capacity(group_exprs.len());
     for (group_index, g_expr) in group_exprs.iter().enumerate() {
         let source = match crate::bind::unparenthesized(g_expr) {
             Expr::Value(Value::Number(n, _)) => {
@@ -1474,6 +1475,7 @@ pub(super) fn bind_select_clauses(
             }
             _ => resolve_alias(g_expr),
         };
+        explicit_key.push(source.is_none());
         let resolved = if let Some(index) = source {
             let expr = &select_exprs[index];
             group_projection[index].get_or_insert(group_index);
@@ -1592,6 +1594,7 @@ pub(super) fn bind_select_clauses(
         let (projection, keys) = before.split_at_mut(group_start);
         super::group::bind_references(
             keys,
+            &explicit_key,
             &group_projection,
             &input_projections,
             projection[select_start..select_end].iter_mut().chain(after),

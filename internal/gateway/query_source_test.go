@@ -502,6 +502,12 @@ func TestGroupedSubqueriesOverPreparedMySQL(t *testing.T) {
 		{"equivalent-group-key", strings.Replace(grouped, "GROUP BY x",
 			"GROUP BY ((k)) IN (SELECT (i.v) FROM gh_inner i WHERE i.g2=(o.g))", 1),
 			[][]any{{int64(1), int64(6)}}},
+		{"qualified-ordinary-group", "SELECT `default`.gh_outer.v+1 AS x,COUNT(*) AS n FROM gh_outer GROUP BY v+1 ORDER BY 1",
+			[][]any{{int64(2), int64(3)}, {int64(3), int64(2)}, {int64(4), int64(1)}}},
+		{"constant-ordinary-group", "SELECT v+1 AS x,COUNT(*) AS n FROM gh_outer GROUP BY v+(2-1) HAVING v+(1+0)>1 ORDER BY v+(1+0)",
+			[][]any{{int64(2), int64(3)}, {int64(3), int64(2)}, {int64(4), int64(1)}}},
+		{"volatile-ordinary-group", "SELECT SLEEP(0)+v AS x,COUNT(*) AS n FROM gh_outer GROUP BY SLEEP(0)+v HAVING x>0 ORDER BY SLEEP(0)+v",
+			[][]any{{int64(1), int64(3)}, {int64(2), int64(2)}, {int64(3), int64(1)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := c.Execute(tc.query)

@@ -4510,8 +4510,7 @@ fn visit_group_blocks(
                 &mut query.body,
                 query.order_by.as_ref(),
                 &mut |select, order| {
-                    if matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if !keys.is_empty())
-                    {
+                    if has_group_keys(select) {
                         (self.0)(select, order);
                     }
                 },
@@ -4642,12 +4641,8 @@ fn has_group_parameter(node: &impl Visit) -> bool {
     node.visit(&mut Find).is_break()
 }
 
-pub(crate) fn grouped_subquery(query: &Query, select: &Select) -> bool {
+pub(crate) fn has_group_keys(select: &Select) -> bool {
     matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if !keys.is_empty())
-        && (crate::bind::has_subquery(&select.projection)
-            || crate::bind::has_subquery(&select.group_by)
-            || crate::bind::has_subquery(&select.having)
-            || crate::bind::has_subquery(&query.order_by))
 }
 
 struct Bind<'a> {

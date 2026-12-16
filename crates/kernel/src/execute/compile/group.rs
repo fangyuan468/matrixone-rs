@@ -1,15 +1,20 @@
 use std::{ops::ControlFlow, sync::atomic::AtomicBool};
 
-use sqlparser::ast::{Expr, Ident, Query, SetExpr, Value, VisitMut, VisitorMut};
+use sqlparser::ast::{Expr, Ident, Query, SetExpr, TableFactor, Value, VisitMut, VisitorMut};
 
 use super::{
     SharedCompile,
     aggregate::AGG_SLOT_PREFIX,
-    expr::placeholder_index,
+    expr::{fold_group_integer, placeholder_index},
     select::{ParsedSelect, ParsedSource, parse_select_inputs},
-    subquery::{ScopeLookup, SubqueryScope, compute_ranges_and_info, resolve_in_scope},
+    subquery::{SubqueryScope, compute_ranges_and_info, resolve_in_scope},
 };
-use crate::{context::EvalContext, storage::View, types::Result};
+use crate::{
+    context::EvalContext,
+    join::{ColumnLookup, column_reference},
+    storage::View,
+    types::Result,
+};
 
 const PROJECTION_PREFIX: &str = "__mors_group_projection_";
 
@@ -23,6 +28,7 @@ fn reference(prefix: &str, index: usize) -> Expr {
 
 pub(super) fn bind_references<'a>(
     keys: &[Expr],
+    explicit_key: &[bool],
     projection_groups: &[Option<usize>],
     input_projections: &[Expr],
     expressions: impl IntoIterator<Item = &'a mut Expr>,
@@ -33,7 +39,7 @@ pub(super) fn bind_references<'a>(
         return Ok(());
     }
 
-    let root = Columns::new(parsed);
+    let root = Columns::new(parsed, scope.context.database);
     let mut binder = IdentityBinder {
         shared: SharedCompile {
             check_stored_prepare: scope.shared.check_stored_prepare,
@@ -49,9 +55,10 @@ pub(super) fn bind_references<'a>(
     };
     let mut identities = Vec::new();
     for (index, key) in keys.iter().enumerate() {
-        // Alias/ordinal references below preserve the exact projection even
-        // when other independent expressions contain another volatile call.
-        if !crate::expr::contains_sleep(key) {
+        // An expression in GROUP BY can be referenced by repeating it.
+        // For a volatile key selected by alias or ordinal, only references to
+        // that particular projection share its evaluation.
+        if explicit_key[index] || !crate::expr::contains_sleep(key) {
             identities.push((index, binder.identity(key, &[&root])?));
         }
     }
@@ -142,18 +149,29 @@ fn same_root(key: &Expr, candidate: &Expr) -> bool {
 
 struct Columns<'a> {
     inputs: &'a [ParsedSource],
+    database: &'a str,
     ranges: Vec<std::ops::Range<usize>>,
     merged: &'a std::collections::HashMap<String, Expr>,
 }
 
 impl<'a> Columns<'a> {
-    fn new(parsed: &'a ParsedSelect<'_>) -> Self {
+    fn new(parsed: &'a ParsedSelect<'_>, database: &'a str) -> Self {
         let (ranges, _) = compute_ranges_and_info(&parsed.inputs);
         Self {
             inputs: &parsed.inputs,
+            database,
             ranges,
             merged: &parsed.merged_using_exprs,
         }
+    }
+
+    fn source_database(&self, relation: usize) -> &str {
+        if let TableFactor::Table { name, .. } = &self.inputs[relation].binding_factor
+            && let [database, _] = name.0.as_slice()
+        {
+            return &database.value;
+        }
+        self.database
     }
 }
 
@@ -208,20 +226,15 @@ impl IdentityBinder<'_> {
                 while let Expr::Nested(inner) = expr {
                     *expr = std::mem::replace(inner.as_mut(), Expr::Value(Value::Null));
                 }
-                let (qualifier, column) = match expr {
-                    Expr::Identifier(id) if !crate::bind::is_unquoted_variable(id) => (None, &*id),
-                    Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
-                        let [qualifier, column] = parts.as_slice() else {
-                            unreachable!()
-                        };
-                        (Some(qualifier), column)
-                    }
-                    _ => return ControlFlow::Continue(()),
+                let Some(reference) = column_reference(expr) else {
+                    return ControlFlow::Continue(());
                 };
                 for (index, columns) in self.scopes.iter().enumerate().rev() {
                     let depth = self.depth_offset + self.scopes.len() - 1 - index;
-                    if qualifier.is_none()
-                        && let Some(merged) = columns.merged.get(&column.value.to_ascii_lowercase())
+                    if reference.qualifier.is_none()
+                        && let Some(merged) = columns
+                            .merged
+                            .get(&reference.column.value.to_ascii_lowercase())
                     {
                         let mut replacement = merged.clone();
                         if let Err(error) =
@@ -233,16 +246,40 @@ impl IdentityBinder<'_> {
                         *expr = replacement;
                         break;
                     }
-                    match resolve_in_scope(qualifier, column, columns.inputs, &columns.ranges) {
-                        ScopeLookup::Found(slot) => {
+                    match resolve_in_scope(
+                        reference.qualifier,
+                        reference.column,
+                        columns.inputs,
+                        &columns.ranges,
+                    ) {
+                        ColumnLookup::Found { slot, relation } => {
+                            if let Some(database) = reference.database
+                                && !crate::schema::name_eq(
+                                    &database.value,
+                                    columns.source_database(relation),
+                                )
+                            {
+                                // Keep the original spelling for the existing
+                                // execution binder and its qualifier diagnostics.
+                                break;
+                            }
                             // This identifier only exists in the comparison
                             // tree. Slot offsets distinguish relation instances.
                             *expr = Expr::Identifier(Ident::new(format!("\0{depth}:{slot}")));
                             break;
                         }
-                        ScopeLookup::AmbiguousOrMissingInScope => break,
-                        ScopeLookup::NotFound => {}
+                        ColumnLookup::Ambiguous | ColumnLookup::MissingInRelation => break,
+                        ColumnLookup::NotFound => {}
                     }
+                }
+                ControlFlow::Continue(())
+            }
+
+            fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
+                if self.query_depth == 0
+                    && let Some(literal) = fold_group_integer(expr)
+                {
+                    *expr = literal;
                 }
                 ControlFlow::Continue(())
             }
@@ -292,7 +329,7 @@ impl IdentityBinder<'_> {
         else {
             return Ok(());
         };
-        let input = Columns::new(&parsed);
+        let input = Columns::new(&parsed, self.context.database);
         let mut scopes = outer.to_vec();
         scopes.push(&input);
         let SetExpr::Select(select) = query.body.as_mut() else {

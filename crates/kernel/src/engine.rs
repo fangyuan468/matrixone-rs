@@ -3348,8 +3348,8 @@ impl Session {
                             && !historical
                             && !(self.remap_hint && self.principal.is_some())
                             && let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref()
-                            && (crate::sql::grouped_subquery(query, select)
-                                || group_bindings.get(select).is_some())
+                            && crate::sql::has_group_keys(select)
+                            && (crate::sql::is_multi(query) || !crate::fulltext::needed(query))
                         {
                             authorize_query_relations(self, query, &view)?;
                             if let Some((reply, _)) =

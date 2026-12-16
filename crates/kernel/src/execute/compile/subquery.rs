@@ -28,6 +28,7 @@ use crate::{
         physical::{AggregateSpec, HashAggregateOp, JoinType, PhysicalOp, ProjectOp},
         subquery::{SubqueryBinding, SubqueryMode, SubqueryPlan, same_hash_domain},
     },
+    join::ColumnLookup,
     storage::View,
     types::{Kind, Result},
 };
@@ -629,41 +630,23 @@ pub(super) enum CorrelatedSubqueryMode {
     ScalarAgg,
 }
 
-pub(super) enum ScopeLookup {
-    Found(usize),
-    AmbiguousOrMissingInScope,
-    NotFound,
-}
-
 pub(super) fn resolve_in_scope(
-    qual: Option<&Ident>,
-    col: &Ident,
+    qualifier: Option<&Ident>,
+    column: &Ident,
     inputs: &[ParsedSource],
     ranges: &[std::ops::Range<usize>],
-) -> ScopeLookup {
-    let mut saw_alias = false;
-    let mut found = None;
-    for (source, range) in inputs.iter().zip(ranges) {
-        if let Some(qualifier) = qual {
-            if !crate::schema::name_eq(&source.alias, &qualifier.value) {
-                continue;
-            }
-            saw_alias = true;
-        }
-        for (index, field) in source.schema.fields.iter().enumerate() {
-            if field.name == "__mors_row_key" || !crate::schema::name_eq(&field.name, &col.value) {
-                continue;
-            }
-            if found.replace(range.start + index).is_some() {
-                return ScopeLookup::AmbiguousOrMissingInScope;
-            }
-        }
-    }
-    match (found, saw_alias) {
-        (Some(slot), _) => ScopeLookup::Found(slot),
-        (None, true) => ScopeLookup::AmbiguousOrMissingInScope,
-        (None, false) => ScopeLookup::NotFound,
-    }
+) -> ColumnLookup {
+    crate::join::resolve_column_slot(
+        qualifier,
+        column,
+        inputs.iter().zip(ranges).map(|(source, range)| {
+            (
+                source.alias.as_str(),
+                source.schema.fields.as_slice(),
+                range.start,
+            )
+        }),
+    )
 }
 
 pub(super) fn bind_correlated_expr(
@@ -683,52 +666,29 @@ pub(super) fn bind_correlated_expr(
             outer_ranges,
             used_outer,
         ),
-        Expr::Identifier(id) => {
-            if crate::bind::is_unquoted_variable(id) {
+        Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
+            let Some(reference) = crate::join::column_reference(expr) else {
+                return false;
+            };
+            if reference.database.is_some() {
                 return false;
             }
-            match resolve_in_scope(None, id, inner_inputs, inner_ranges) {
-                ScopeLookup::Found(ig) => {
-                    *expr = Expr::Identifier(Ident::new(format!("__mors_join_{ig}")));
-                    true
-                }
-                ScopeLookup::AmbiguousOrMissingInScope => false,
-                ScopeLookup::NotFound => {
-                    match resolve_in_scope(None, id, outer_inputs, outer_ranges) {
-                        ScopeLookup::Found(og) => {
-                            *used_outer = true;
-                            *expr =
-                                Expr::Identifier(Ident::new(format!("{OUTER_SLOT_PREFIX}{og}")));
-                            true
-                        }
-                        ScopeLookup::AmbiguousOrMissingInScope | ScopeLookup::NotFound => false,
+            let resolve = |inputs, ranges| {
+                resolve_in_scope(reference.qualifier, reference.column, inputs, ranges)
+            };
+            let reference = match resolve(inner_inputs, inner_ranges) {
+                ColumnLookup::Found { slot, .. } => format!("__mors_join_{slot}"),
+                ColumnLookup::NotFound => match resolve(outer_inputs, outer_ranges) {
+                    ColumnLookup::Found { slot, .. } => {
+                        *used_outer = true;
+                        format!("{OUTER_SLOT_PREFIX}{slot}")
                     }
-                }
-            }
-        }
-        Expr::CompoundIdentifier(parts) => {
-            if parts.len() != 2 || crate::bind::is_unquoted_variable(&parts[0]) {
-                return false;
-            }
-            let (qual, col) = (&parts[0], &parts[1]);
-            match resolve_in_scope(Some(qual), col, inner_inputs, inner_ranges) {
-                ScopeLookup::Found(ig) => {
-                    *expr = Expr::Identifier(Ident::new(format!("__mors_join_{ig}")));
-                    true
-                }
-                ScopeLookup::AmbiguousOrMissingInScope => false,
-                ScopeLookup::NotFound => {
-                    match resolve_in_scope(Some(qual), col, outer_inputs, outer_ranges) {
-                        ScopeLookup::Found(og) => {
-                            *used_outer = true;
-                            *expr =
-                                Expr::Identifier(Ident::new(format!("{OUTER_SLOT_PREFIX}{og}")));
-                            true
-                        }
-                        ScopeLookup::AmbiguousOrMissingInScope | ScopeLookup::NotFound => false,
-                    }
-                }
-            }
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            *expr = Expr::Identifier(Ident::new(reference));
+            true
         }
         Expr::Value(_) | Expr::TypedString { .. } | Expr::Interval(_) => true,
         Expr::UnaryOp { expr: inner, .. }

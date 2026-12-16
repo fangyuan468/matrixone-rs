@@ -96,6 +96,30 @@ pub(super) fn cell_to_ast(cell: &Cell) -> Option<Expr> {
     })
 }
 
+/// Normalize checked, type-preserving integer arithmetic in a comparison
+/// tree. Binding never executes a SQL expression or folds a runtime error.
+pub(super) fn fold_group_integer(expr: &Expr) -> Option<Expr> {
+    let Expr::BinaryOp { left, op, right } = expr else {
+        return None;
+    };
+    if !matches!(
+        op,
+        BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+    ) {
+        return None;
+    }
+    let left = literal_scalar(left, None)?;
+    let right = literal_scalar(right, None)?;
+    let (Cell::Int(left), Cell::Int(right)) = (left.value(), right.value()) else {
+        return None;
+    };
+    let result = crate::expr::signed_arithmetic(op, *left, *right).ok()?;
+    let literal = cell_to_ast(&result)?;
+    (crate::bind::validate_expr(expr, None).ok()? == Kind::Int
+        && crate::bind::validate_expr(&literal, None).ok()? == Kind::Int)
+        .then_some(literal)
+}
+
 pub(super) fn fold_constant_expr(
     expr: &Expr,
     expected: Option<&Kind>,

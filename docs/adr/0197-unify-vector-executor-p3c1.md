@@ -47,3 +47,13 @@ SINGLE 保留零、一、多行三种状态，真实探测到多行时返回多�
 本轮证据目录为 `target/p3c1-fix2-f90E9Rb9/`。固定 MO 的对照确认分组子查询返回 20102。D2 和 D4 的 COM_STMT_PREPARE 返回零参数，SQL EXECUTE 带参返回 20301。按输入列分组的 D6 报告一个参数并能换值执行。源码中格式化和参数遍历的观察用于解释设计取舍，运行结果用于记录外部差异。
 
 等价谓词分组的查询级测试固定右表 16 行。外层分别为 1、1024、16384 行时，准备期零次启动、零构建、零查询预算峰值。执行期均启动右侧一次、构建 16 行、旧子查询逐行扫描和物化均为零。易变分组别名对 17 个输入求值 17 次。旧路径正对照记录 16 次内表扫描、16 次物化、17 次有序查询。小预算、溢写、取消及错误释放继续由列批专项检查。
+
+## 普通分组的绑定与结果引用
+
+`1c012f80` 的三入口复现表明，分组比较与实际绑定分别拆解列名，且只在执行路径折叠非投影常量。分组比较还跳过整个含易变调用的分组键。三处差异都会让聚合后的表达式失去本应读取的分组槽。普通 GROUP BY 的准备和执行使用同一个列批编译器判断分组合法性。准备仅推导模式，保留历史、专用路由和权限检查。
+
+- 共用列引用拆解和可见列槽查找。比较树使用已解析的关系实例、列位置及相关深度。三级引用的库名须与解析来源一致，才与短写归一。已有执行器对部分三级引用只检查别名，本次保留其原有诊断和鉴权，比较器也保留不匹配库名的原结构。视图和派生别名使用其在当前块的可见来源，JOIN USING 使用既有合并列。
+- 在两侧比较树上使用同样的无副作用整数算术。沿用有符号整数的类型规则和检查溢出的算术。仅对可证明同型、成功的纯整数子树做规范化。保留参数位置、CAST、除法、溢出、NULL、其他数值精度及会话或运行时表达式。实际分组键、标题和类型仍由原表达式验证，准备不调用 SQL 求值器。
+- 确认同一个分组键后读取聚合结果槽。显式表达式键可被结构相同的聚合后引用使用，含易变调用也按输入行只计算该键。由别名或序号选中的易变投影仍只由该投影的显式引用复用，独立的投影和聚合参数继续在各自位置求值。没有启用计划上的通用易变表达式去重。
+
+固定 [MO 列名解析](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/bind_context.go#L463)、[投影分组槽](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/projection_binder.go#L52) 与 [常量资格](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/rule/constant_fold.go#L183) 分开处理名称、分组位置与折叠。DuckDB [分组绑定](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/expression_binder/base_select_binder.cpp#L78) 先限定列，再读分组位置，[常量优化](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/optimizer/rule/constant_folding.cpp#L32) 单独判定可求值性，[易变分组](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/query_node/bind_select_node.cpp#L784) 保留一次求值。本库已有按安全整数等价式分组的直查能力，因此在比较树中加入同样的受限规范化。保留基于列槽和参数位置的身份。

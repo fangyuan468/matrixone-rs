@@ -883,6 +883,115 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     assert_eq!(TEST_STARTS.get(), 1);
     eprintln!("volatile key: 17 evaluations over 17 inputs, one right-side start");
 
+    let selected = "FROM build_outer WHERE id<=257 AND g=1";
+    for (projection, key, having, order, calls, value) in [
+        (
+            "g+SLEEP(0) AS x",
+            "g+SLEEP(0)",
+            "g+SLEEP(0)>0",
+            "g+SLEEP(0)",
+            17,
+            1,
+        ),
+        ("SLEEP(0)+g AS x", "SLEEP(0)+g", "x>0", "1", 17, 1),
+        ("g+SLEEP(0) AS x", "x", "x>0", "x", 17, 1),
+        ("SLEEP(0)+g AS x", "1", "x>0", "x", 17, 1),
+        // The same syntax inside COUNT reads the input, independently of
+        // the group slot read by the result and the remaining clauses.
+        (
+            "g+SLEEP(0)+COUNT(SLEEP(0)) AS x",
+            "g+SLEEP(0)",
+            "g+SLEEP(0)>0",
+            "1",
+            34,
+            18,
+        ),
+    ] {
+        reset();
+        crate::expr::TEST_SLEEP_CALLS.set(0);
+        let query = format!(
+            "SELECT {projection},COUNT(*) {selected} GROUP BY {key} HAVING {having} ORDER BY {order}"
+        );
+        let prepared = session.execute(&query, &[], true).unwrap();
+        assert!(prepared.rows.is_empty(), "{query}");
+        assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0, "{query}");
+        assert_eq!(snapshot_stats().ordered_selects, 0, "{query}");
+        assert_eq!(
+            exec(&mut session, &query).rows,
+            vec![vec![Cell::Int(value), Cell::Int(17)]],
+            "{query}"
+        );
+        assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), calls, "{query}");
+        assert_eq!(snapshot_stats().ordered_selects, 0, "{query}");
+        eprintln!("group key: {calls} evaluations over 17 inputs: {query}");
+    }
+    for (projection, group, calls) in [
+        ("SLEEP(0) AS x,SLEEP(0) AS y", "x", 18),
+        ("g+SLEEP(0) AS x,g+SLEEP(0) AS y", "1,2", 34),
+    ] {
+        reset();
+        crate::expr::TEST_SLEEP_CALLS.set(0);
+        let query =
+            format!("SELECT {projection},COUNT(*) {selected} GROUP BY {group} ORDER BY x,y");
+        session.execute(&query, &[], true).unwrap();
+        assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0, "{query}");
+        let reply = exec(&mut session, &query);
+        assert_eq!(reply.rows.len(), 1, "{query}");
+        assert_eq!(reply.rows[0][2], Cell::Int(17), "{query}");
+        assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), calls, "{query}");
+        assert_eq!(snapshot_stats().ordered_selects, 0, "{query}");
+        eprintln!("independent calls: {calls} evaluations over 17 inputs: {query}");
+    }
+
+    exec(&mut session, "CREATE TABLE build_nullable(g BIGINT)");
+    exec(
+        &mut session,
+        "INSERT INTO build_nullable VALUES (NULL),(1),(1)",
+    );
+    for key in ["g+SLEEP(0)", "SLEEP(0)+g"] {
+        for grouped_by in [key, "x"] {
+            reset();
+            crate::expr::TEST_SLEEP_CALLS.set(0);
+            let query = format!(
+                "SELECT {key} AS x,COUNT(*) FROM build_nullable GROUP BY {grouped_by} ORDER BY 1"
+            );
+            session.execute(&query, &[], true).unwrap();
+            assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0, "{query}");
+            assert_eq!(
+                exec(&mut session, &query).rows,
+                vec![
+                    vec![Cell::Null, Cell::Int(1)],
+                    vec![Cell::Int(1), Cell::Int(2)]
+                ],
+                "{query}"
+            );
+            assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 3, "{query}");
+        }
+    }
+    eprintln!("nullable group keys: three evaluations over three inputs, for either operand order");
+
+    reset();
+    crate::expr::TEST_SLEEP_CALLS.set(0);
+    let separate_scope = format!(
+        "SELECT SLEEP(0) AS x,(SELECT SLEEP(0) FROM build_inner WHERE g=1) AS y,COUNT(*) {selected} GROUP BY x"
+    );
+    session.execute(&separate_scope, &[], true).unwrap();
+    assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0);
+    assert_eq!(
+        exec(&mut session, &separate_scope).rows,
+        vec![vec![Cell::Int(0), Cell::Int(0), Cell::Int(17)]]
+    );
+    assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 18);
+    assert_eq!(TEST_STARTS.get(), 1);
+    assert_eq!(snapshot_stats().ordered_selects, 0);
+    eprintln!("separate scope: 17 outer key evaluations and one independently bound inner call");
+
+    let invalid = format!("SELECT g+SLEEP(?),COUNT(*) {selected} GROUP BY g+SLEEP(?)");
+    crate::expr::TEST_SLEEP_CALLS.set(0);
+    let error = session.execute(&invalid, &[], true).unwrap_err();
+    assert_eq!(error.code, 20302, "{error:?}");
+    assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0);
+
     reset();
     let reused = "SELECT (SELECT v FROM build_inner WHERE g=1), \
                   (SELECT v FROM build_inner WHERE g=1) FROM build_outer WHERE id=1";
