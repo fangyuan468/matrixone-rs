@@ -3,12 +3,12 @@
 use crate::types::{Cell, Error, Kind, Result, Row, Schema, bad};
 use sqlparser::ast::{
     BinaryOperator, Expr, GroupByExpr, Ident, OrderBy, Query, SearchModifier, Select, SelectItem,
-    Value, Visit, Visitor,
+    SetExpr, Value, Visit, Visitor,
 };
 use std::{
     any::Any,
     cell::{Cell as BudgetCell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     ops::ControlFlow,
     rc::Rc,
 };
@@ -16,37 +16,57 @@ use std::{
 pub(crate) type SpillBudget = Rc<BudgetCell<usize>>;
 pub(crate) type ExistsFilterPair = (Rc<dyn Any>, Rc<dyn Any>);
 
-#[derive(Clone, PartialEq)]
-pub(crate) struct GroupedClauses {
+// Logical expressions use the statement's parameter offsets. The ordinary SQL
+// tree contains values for the existing binders and for execution.
+#[derive(Clone)]
+pub(crate) struct GroupExpressions {
     pub projection: Vec<SelectItem>,
     pub group_by: GroupByExpr,
     pub having: Option<Expr>,
     pub order_by: Option<OrderBy>,
 }
 
-impl GroupedClauses {
-    pub(crate) fn of(query: &Query, select: &Select) -> Self {
-        Self {
-            projection: select.projection.clone(),
-            group_by: select.group_by.clone(),
-            having: select.having.clone(),
-            order_by: query.order_by.clone(),
-        }
-    }
-}
-
 #[derive(Default)]
-pub(crate) struct GroupParameterSources {
-    pub(crate) clauses: BTreeMap<sqlparser::tokenizer::Span, Vec<(GroupedClauses, GroupedClauses)>>,
+pub(crate) struct GroupBindings {
+    pub(crate) blocks: Vec<Option<GroupExpressions>>,
+    pub(crate) values: Vec<Expr>,
 }
 
-impl GroupParameterSources {
-    pub(crate) fn get(&self, query: &Query, select: &Select) -> Option<&GroupedClauses> {
-        let candidates = self.clauses.get(&select.select_token.0.span)?;
-        let plain = GroupedClauses::of(query, select);
-        candidates
-            .iter()
-            .find_map(|(original, annotated)| (original == &plain).then_some(annotated))
+impl GroupBindings {
+    pub(crate) fn block_index(select: &Select) -> Option<usize> {
+        let sqlparser::tokenizer::Token::Placeholder(id) = &select.select_token.0.token else {
+            return None;
+        };
+        id.parse().ok()
+    }
+
+    pub(crate) fn get(&self, select: &Select) -> Option<&GroupExpressions> {
+        self.blocks.get(Self::block_index(select)?)?.as_ref()
+    }
+
+    pub(crate) fn in_query(&self, query: &Query) -> bool {
+        fn in_body(bindings: &GroupBindings, body: &SetExpr) -> bool {
+            match body {
+                SetExpr::Select(select) => bindings.get(select).is_some(),
+                SetExpr::SetOperation { left, right, .. } => {
+                    in_body(bindings, left) || in_body(bindings, right)
+                }
+                _ => false,
+            }
+        }
+
+        struct Find<'a>(&'a GroupBindings);
+        impl Visitor for Find<'_> {
+            type Break = ();
+
+            fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+                if in_body(self.0, &query.body) {
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        query.visit(&mut Find(self)).is_break()
     }
 }
 
@@ -688,6 +708,6 @@ pub(crate) struct EvalContext<'a> {
     // An enclosing consumer requires the legacy JOIN input order.
     pub join_reorder_forbidden: bool,
     pub binding_only: bool,
-    pub group_parameter_sources: Option<&'a GroupParameterSources>,
+    pub group_bindings: Option<&'a GroupBindings>,
     pub lock_trace: Option<&'a crate::row_identity::Trace>,
 }

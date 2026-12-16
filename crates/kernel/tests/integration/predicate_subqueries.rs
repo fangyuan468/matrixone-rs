@@ -3155,6 +3155,116 @@ fn grouped_subqueries_bind_and_project_the_group_key() {
 }
 
 #[test]
+fn group_identity_resolves_equivalent_columns_inside_subqueries() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for stmt in [
+        "CREATE TABLE oo(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO oo VALUES(1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,4),(6,1,NULL),(7,1,8)",
+        "CREATE TABLE ii(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO ii VALUES(1,1,4),(2,1,NULL),(3,2,7),(4,NULL,4)",
+        "CREATE VIEW ov AS SELECT * FROM oo",
+    ] {
+        sql(&mut session, stmt);
+    }
+    let mark = "o.v IN (SELECT i.v FROM ii i WHERE i.g=o.g)";
+    for source in ["oo", "ov", "(SELECT * FROM oo)"] {
+        for key in [
+            "v IN (SELECT v FROM ii i WHERE i.g=(o.g))",
+            "(o.v) IN (SELECT (i.v) FROM ii i WHERE (i.g)=(o.g))",
+        ] {
+            let query = format!(
+                "SELECT (({mark})) AS x,COUNT(*) AS n FROM {source} o GROUP BY {key} \
+                 HAVING {mark} IS NOT NULL ORDER BY {mark}"
+            );
+            assert!(session.execute(&query, &[], true).is_ok(), "{query}");
+            assert_eq!(
+                sql(&mut session, &query).rows,
+                vec![
+                    vec![Cell::Int(0), Cell::Int(3)],
+                    vec![Cell::Int(1), Cell::Int(2)]
+                ],
+                "{query}"
+            );
+        }
+    }
+
+    let from = "oo o JOIN oo b ON b.id=1";
+    let key = "(o.v) IN (SELECT (v) FROM ii i WHERE i.g=(o.g))";
+    let query = format!("SELECT {mark} AS x,COUNT(*) AS n FROM {from} GROUP BY {key} ORDER BY x");
+    assert_eq!(
+        sql(&mut session, &query).rows,
+        vec![
+            vec![Cell::Null, Cell::Int(2)],
+            vec![Cell::Int(0), Cell::Int(3)],
+            vec![Cell::Int(1), Cell::Int(2)],
+        ]
+    );
+    for (key, code, message) in [
+        (key.replace("o.", "b."), 20302, "o.g"),
+        (key.replace("o.v", "v"), 1052, "ambiguous"),
+        (
+            key.replace("i.g=(o.g)", "i.g=(missing.g)"),
+            20301,
+            "missing FROM-clause entry",
+        ),
+        (
+            key.replace("i.g=(o.g)", "i.g=(o.missing)"),
+            20301,
+            "does not exist",
+        ),
+    ] {
+        let query = format!("SELECT {mark},COUNT(*) FROM {from} GROUP BY {key}");
+        for prepare in [true, false] {
+            let error = session.execute(&query, &[], prepare).expect_err(&query);
+            assert_eq!(error.code, code, "{query}: {error:?}");
+            assert!(error.message.contains(message), "{query}: {error:?}");
+        }
+    }
+}
+
+#[test]
+fn group_identity_keeps_independent_parameters_in_all_query_blocks() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE oo(id INT PRIMARY KEY,g INT,v INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO oo VALUES(1,1,4),(2,2,8),(3,1,NULL)",
+    );
+    sql(&mut session, "CREATE TABLE ii(g INT,v INT)");
+    sql(&mut session, "INSERT INTO ii VALUES(1,4),(2,8)");
+    let mark = "o.v IN (SELECT v FROM ii i WHERE i.g=o.g AND i.v>=?)";
+    for (select, zero) in [
+        ("SELECT v+? AS x,COUNT(*) AS n FROM oo GROUP BY v+?".to_owned(), "SELECT 0,0"),
+        (format!("SELECT {mark} AS x,COUNT(*) AS n FROM oo o GROUP BY {mark}"), "SELECT 0,0"),
+        ("SELECT o.v+? AS y,o.v IN (SELECT v FROM ii i WHERE i.g=o.g) AS x,COUNT(*) AS n FROM oo o GROUP BY o.v+?,x".to_owned(), "SELECT 0,0,0"),
+    ] {
+        let mut queries = vec![select.clone()];
+        for op in ["UNION ALL", "UNION", "INTERSECT", "EXCEPT"] {
+            queries.extend([
+                format!("{select} {op} {zero}"),
+                format!("{zero} {op} ({select})"),
+            ]);
+        }
+        for query in queries {
+            for (prepare, params) in [
+                (true, &[][..]),
+                (false, &[Cell::Int(1), Cell::Int(1)][..]),
+                (false, &[Cell::Int(1), Cell::Int(9)][..]),
+                (false, &[Cell::Null, Cell::Null][..]),
+            ] {
+                let err = session.execute(&query, params, prepare).expect_err(&query);
+                assert_eq!((err.code, err.state), (20302, "HY000"), "{query}: {err:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn grouped_having_subqueries_bind_in_prepare_and_execute() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -829,7 +829,8 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     for rows in [1, 1024, 16384] {
         let query = format!(
             "SELECT o.g IN (SELECT v FROM build_inner i WHERE i.g=o.g) AS x, COUNT(*) \
-             FROM build_outer o WHERE o.id<={rows} GROUP BY x HAVING x=1 ORDER BY x"
+             FROM build_outer o WHERE o.id<={rows} \
+             GROUP BY (g) IN (SELECT (v) FROM build_inner i WHERE i.g=(o.g)) HAVING x=1 ORDER BY x"
         );
         let budget = Budget::new(128 * 1024 * 1024);
         TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));

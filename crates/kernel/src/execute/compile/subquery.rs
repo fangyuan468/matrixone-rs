@@ -641,38 +641,29 @@ pub(super) fn resolve_in_scope(
     inputs: &[ParsedSource],
     ranges: &[std::ops::Range<usize>],
 ) -> ScopeLookup {
-    if let Some(q) = qual {
-        let mut saw_alias = false;
-        let mut found = None;
-        for (idx, (src, range)) in inputs.iter().zip(ranges).enumerate() {
-            if !crate::schema::name_eq(&src.alias, &q.value) {
+    let mut saw_alias = false;
+    let mut found = None;
+    for (source, range) in inputs.iter().zip(ranges) {
+        if let Some(qualifier) = qual {
+            if !crate::schema::name_eq(&source.alias, &qualifier.value) {
                 continue;
             }
             saw_alias = true;
-            if let Ok(col_idx) = crate::schema::field_index(&src.schema, &col.value) {
-                if found.is_some() {
-                    return ScopeLookup::AmbiguousOrMissingInScope;
-                }
-                found = Some((idx, range.start + col_idx));
-            }
         }
-        return match (saw_alias, found) {
-            (_, Some((_, g))) => ScopeLookup::Found(g),
-            (true, None) => ScopeLookup::AmbiguousOrMissingInScope,
-            (false, None) => ScopeLookup::NotFound,
-        };
-    }
-
-    let mut found = None;
-    for (src, range) in inputs.iter().zip(ranges) {
-        if let Ok(col_idx) = crate::schema::field_index(&src.schema, &col.value) {
-            if found.is_some() {
+        for (index, field) in source.schema.fields.iter().enumerate() {
+            if field.name == "__mors_row_key" || !crate::schema::name_eq(&field.name, &col.value) {
+                continue;
+            }
+            if found.replace(range.start + index).is_some() {
                 return ScopeLookup::AmbiguousOrMissingInScope;
             }
-            found = Some(range.start + col_idx);
         }
     }
-    found.map_or(ScopeLookup::NotFound, ScopeLookup::Found)
+    match (found, saw_alias) {
+        (Some(slot), _) => ScopeLookup::Found(slot),
+        (None, true) => ScopeLookup::AmbiguousOrMissingInScope,
+        (None, false) => ScopeLookup::NotFound,
+    }
 }
 
 pub(super) fn bind_correlated_expr(
@@ -1350,7 +1341,7 @@ pub(super) fn compile_correlated_subquery(
                 bound_groups.push(BoundExpr::Slot { slot, kind });
             }
             let mut aggregate = PostAggregate {
-                group_keys: &[],
+                group_columns: &[],
                 group_count: group_kinds.len(),
                 base_slots: &inner_base_slots,
                 cenv: &inner_cenv,

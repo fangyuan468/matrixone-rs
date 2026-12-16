@@ -4326,7 +4326,7 @@ mod compact_filter_tests {
             spill_budget: None,
             join_reorder_forbidden: false,
             binding_only: false,
-            group_parameter_sources: None,
+            group_bindings: None,
             lock_trace: None,
         };
         for op in [

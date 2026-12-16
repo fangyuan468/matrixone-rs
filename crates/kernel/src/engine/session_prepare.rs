@@ -313,7 +313,7 @@ fn evaluate_in_view(
         spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
         binding_only: false,
-        group_parameter_sources: None,
+        group_bindings: None,
         lock_trace: None,
     };
     // An earlier assignment can change a later subquery's variable bindings.

@@ -4703,7 +4703,7 @@ impl Subqueries for Execution<'_, '_> {
         let checked = definition
             .source
             .as_deref()
-            .map(crate::sql::cte_check_queries)
+            .map(|sql| crate::sql::cte_check_queries(sql, None))
             .transpose()
             .map_err(|_| storage("invalid stored view CTE declaration"))?
             .unwrap_or_default();

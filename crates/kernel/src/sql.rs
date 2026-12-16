@@ -1,5 +1,5 @@
 use crate::bind::validate_expr;
-use crate::context::{GroupParameterSources, GroupedClauses};
+use crate::context::{GroupBindings, GroupExpressions};
 use crate::schema::{ident, schema};
 use crate::types::*;
 use sqlparser::{
@@ -1470,7 +1470,7 @@ fn bind_captured_ctes(
     marked_checks: Option<Vec<Query>>,
 ) -> Option<ReadSelectCtes> {
     let mut bind = Bind {
-        mark_parameters: false,
+        parameter_output: BoundParameters::Values,
         params,
         count: 0,
         prepare: false,
@@ -1536,7 +1536,7 @@ fn bind_captured_ctes(
                 return None;
             }
             let mut bind = Bind {
-                mark_parameters: false,
+                parameter_output: BoundParameters::Values,
                 params: &selected.values,
                 count: 0,
                 prepare: false,
@@ -1584,7 +1584,10 @@ pub(crate) fn cte_check_input(query: Query, alias: TableAlias) -> Query {
     bare_query(SetExpr::Select(Box::new(select)))
 }
 
-pub(crate) fn cte_check_queries(sql: &str) -> Result<Vec<Query>> {
+pub(crate) fn cte_check_queries(
+    sql: &str,
+    mut group_bindings: Option<&mut GroupBindings>,
+) -> Result<Vec<Query>> {
     let (mut statement, _, _, _) = parse_details(sql, false)?;
     let mut checks = Vec::new();
     lower_nonrecursive_with(&mut statement, Some(&mut checks), true)?;
@@ -1594,7 +1597,7 @@ pub(crate) fn cte_check_queries(sql: &str) -> Result<Vec<Query>> {
             let mut statement = Statement::Query(Box::new(cte_check_input(query, alias)));
             let mut shape = statement.clone();
             let mut shape_bind = Bind {
-                mark_parameters: false,
+                parameter_output: BoundParameters::Values,
                 params: &[],
                 count: 0,
                 prepare: true,
@@ -1607,8 +1610,14 @@ pub(crate) fn cte_check_queries(sql: &str) -> Result<Vec<Query>> {
             classify(shape, shape_bind.count, true)?;
             normalize_dual(&mut statement)?;
             crate::labels::preserve_parameter_headings(&mut statement);
+            let parameter_output = group_parameter_output(
+                &mut statement,
+                group_bindings.as_deref_mut(),
+                &shape_bind,
+                true,
+            )?;
             let mut bind = Bind {
-                mark_parameters: false,
+                parameter_output,
                 params: &[],
                 count: 0,
                 prepare: true,
@@ -4472,66 +4481,165 @@ impl VisitorMut for NormalizeParenthesizedIn {
     }
 }
 
-// Keep parameter identity in a private copy of grouped clauses. The ordinary
-// bound SQL tree, including any legacy fallback, receives only the values.
-const GROUP_PARAMETER_SOURCE: char = '\0';
-
-fn strip_group_parameter_source(expr: &mut Expr) {
-    if let Expr::Named { expr: value, name } = expr
-        && name.quote_style == Some(GROUP_PARAMETER_SOURCE)
-    {
-        *expr = std::mem::replace(value.as_mut(), Expr::Value(Value::Null));
+fn visit_select_blocks(
+    body: &mut SetExpr,
+    order: Option<&OrderBy>,
+    visit: &mut impl FnMut(&mut Select, Option<&OrderBy>),
+) {
+    match body {
+        SetExpr::Select(select) => visit(select, order),
+        SetExpr::SetOperation { left, right, .. } => {
+            visit_select_blocks(left, None, visit);
+            visit_select_blocks(right, None, visit);
+        }
+        // A parenthesized branch has a Query visited in its own right.
+        _ => {}
     }
 }
 
-pub(crate) fn strip_group_parameter_sources(node: &mut impl VisitMut) {
-    struct Strip;
-    impl VisitorMut for Strip {
+fn visit_group_blocks(
+    statement: &mut Statement,
+    mut visit: impl FnMut(&mut Select, Option<&OrderBy>),
+) {
+    struct Blocks<F>(F);
+    impl<F: FnMut(&mut Select, Option<&OrderBy>)> VisitorMut for Blocks<F> {
         type Break = ();
 
-        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
-            strip_group_parameter_source(expr);
+        fn post_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+            visit_select_blocks(
+                &mut query.body,
+                query.order_by.as_ref(),
+                &mut |select, order| {
+                    if matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if !keys.is_empty())
+                    {
+                        (self.0)(select, order);
+                    }
+                },
+            );
             ControlFlow::Continue(())
         }
     }
-    let _ = node.visit(&mut Strip);
+    let _ = statement.visit(&mut Blocks(&mut visit));
 }
 
-impl GroupedClauses {
-    fn strip_parameter_sources(&mut self) {
-        strip_group_parameter_sources(&mut self.projection);
-        strip_group_parameter_sources(&mut self.group_by);
-        strip_group_parameter_sources(&mut self.having);
-        strip_group_parameter_sources(&mut self.order_by);
-    }
-}
+pub(crate) fn materialize_group_parameters(node: &mut impl VisitMut, bindings: &GroupBindings) {
+    struct Values<'a>(&'a [Expr]);
+    impl VisitorMut for Values<'_> {
+        type Break = ();
 
-impl GroupParameterSources {
-    fn capture(&mut self, statement: &Statement) {
-        struct Capture<'a>(&'a mut GroupParameterSources);
-        impl Visitor for Capture<'_> {
-            type Break = ();
-
-            fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-                if let SetExpr::Select(select) = query.body.as_ref()
-                    && grouped_subquery(query, select)
-                {
-                    let tagged = GroupedClauses::of(query, select);
-                    let mut plain = tagged.clone();
-                    plain.strip_parameter_sources();
-                    if tagged != plain {
-                        self.0
-                            .clauses
-                            .entry(select.select_token.0.span)
-                            .or_default()
-                            .push((plain, tagged));
-                    }
-                }
-                ControlFlow::Continue(())
+        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            let name = match expr {
+                Expr::Value(Value::Placeholder(name))
+                | Expr::MatchAgainst {
+                    match_value: Value::Placeholder(name),
+                    ..
+                } => name,
+                _ => return ControlFlow::Continue(()),
+            };
+            let Some(value) = name
+                .strip_prefix(BIND_PARAMETER_PREFIX)
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|i| self.0.get(i))
+            else {
+                return ControlFlow::Continue(());
+            };
+            if let Expr::MatchAgainst { match_value, .. } = expr {
+                let Expr::Value(value) = value else {
+                    unreachable!("MATCH parameter was checked during SQL binding");
+                };
+                *match_value = value.clone();
+            } else {
+                *expr = value.clone();
             }
+            ControlFlow::Continue(())
         }
-        let _ = statement.visit(&mut Capture(self));
     }
+    let _ = node.visit(&mut Values(&bindings.values));
+}
+
+const BIND_PARAMETER_PREFIX: &str = "__mors_parameter_";
+
+enum BoundParameters<'a> {
+    Values,
+    RememberValues(&'a mut Vec<Expr>),
+    Positions { base: usize },
+}
+
+fn group_parameter_output<'a>(
+    statement: &mut Statement,
+    bindings: Option<&'a mut GroupBindings>,
+    shape: &Bind<'_>,
+    prepare: bool,
+) -> Result<BoundParameters<'a>> {
+    let Some(bindings) = bindings.filter(|_| shape.count != 0) else {
+        return Ok(BoundParameters::Values);
+    };
+    let start = bindings.blocks.len();
+    visit_group_blocks(statement, |select, order| {
+        if !has_group_parameter(&select.projection)
+            && !has_group_parameter(&select.group_by)
+            && !has_group_parameter(&select.having)
+            && !order.is_some_and(has_group_parameter)
+        {
+            return;
+        }
+        let index = bindings.blocks.len();
+        // Attached tokens are metadata and excluded from AST equality and SQL
+        // formatting. Keep the original source span for CTE bookkeeping.
+        select.select_token.0.token = Token::Placeholder(index.to_string());
+        bindings.blocks.push(None);
+    });
+    if bindings.blocks.len() == start {
+        return Ok(BoundParameters::Values);
+    }
+
+    let mut logical = statement.clone();
+    let mut bind = Bind {
+        parameter_output: BoundParameters::Positions {
+            base: bindings.values.len(),
+        },
+        params: shape.params,
+        count: 0,
+        prepare,
+        shape: false,
+        cte_check: shape.cte_check,
+    };
+    if let ControlFlow::Break(error) = VisitMut::visit(&mut logical, &mut bind) {
+        return Err(error);
+    }
+    visit_group_blocks(&mut logical, |select, order| {
+        let Some(index) = GroupBindings::block_index(select) else {
+            return;
+        };
+        bindings.blocks[index] = Some(GroupExpressions {
+            projection: select.projection.clone(),
+            group_by: select.group_by.clone(),
+            having: select.having.clone(),
+            order_by: order.cloned(),
+        });
+    });
+    Ok(BoundParameters::RememberValues(&mut bindings.values))
+}
+
+fn has_group_parameter(node: &impl Visit) -> bool {
+    struct Find;
+    impl Visitor for Find {
+        type Break = ();
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if let Expr::Value(Value::Placeholder(name))
+            | Expr::MatchAgainst {
+                match_value: Value::Placeholder(name),
+                ..
+            } = expr
+                && name == "?"
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    node.visit(&mut Find).is_break()
 }
 
 pub(crate) fn grouped_subquery(query: &Query, select: &Select) -> bool {
@@ -4543,7 +4651,7 @@ pub(crate) fn grouped_subquery(query: &Query, select: &Select) -> bool {
 }
 
 struct Bind<'a> {
-    mark_parameters: bool,
+    parameter_output: BoundParameters<'a>,
     params: &'a [Cell],
     count: usize,
     prepare: bool,
@@ -4551,17 +4659,17 @@ struct Bind<'a> {
     cte_check: bool,
 }
 impl Bind<'_> {
-    fn parameter_source(&self, value: Expr, index: usize) -> Expr {
-        if self.mark_parameters {
-            Expr::Named {
-                expr: Box::new(value),
-                name: Ident {
-                    quote_style: Some(GROUP_PARAMETER_SOURCE),
-                    ..Ident::new(index.to_string())
-                },
+    fn parameter_result(&mut self, value: Expr) -> Expr {
+        match &mut self.parameter_output {
+            BoundParameters::Values => value,
+            BoundParameters::RememberValues(values) => {
+                values.push(value.clone());
+                value
             }
-        } else {
-            value
+            BoundParameters::Positions { base } => Expr::Value(Value::Placeholder(format!(
+                "{BIND_PARAMETER_PREFIX}{}",
+                *base + self.count - 1
+            ))),
         }
     }
 }
@@ -4576,8 +4684,8 @@ impl VisitorMut for Bind<'_> {
             let mut defer = |expression: &mut Expr| {
                 if matches!(expression, Expr::Value(Value::Placeholder(name)) if name == "?") {
                     let value = Expr::Value(Value::Number("0".into(), false));
-                    *expression = self.parameter_source(value, self.count);
                     self.count += 1;
+                    *expression = self.parameter_result(value);
                 }
             };
             if let Some(limit) = query.limit.as_mut() {
@@ -4607,18 +4715,22 @@ impl VisitorMut for Bind<'_> {
                     "only positional ? parameters are supported",
                 ));
             }
-            if self.prepare {
+            if self.prepare || matches!(self.parameter_output, BoundParameters::Positions { .. }) {
                 let Expr::MatchAgainst { match_value, .. } = expr else {
                     unreachable!()
                 };
-                *match_value = Value::SingleQuotedString("fulltext".into());
                 self.count += 1;
+                let Expr::Value(value) = self
+                    .parameter_result(Expr::Value(Value::SingleQuotedString("fulltext".into())))
+                else {
+                    unreachable!();
+                };
+                *match_value = value;
             } else {
                 let mut bound = Expr::Value(Value::Placeholder(name.clone()));
                 if let ControlFlow::Break(error) = self.pre_visit_expr(&mut bound) {
                     return ControlFlow::Break(error);
                 }
-                strip_group_parameter_source(&mut bound);
                 let Expr::Value(value) = bound else {
                     return ControlFlow::Break(Error::unsupported(
                         "MATCH AGAINST requires a string literal",
@@ -4629,9 +4741,6 @@ impl VisitorMut for Bind<'_> {
                 };
                 *match_value = value;
             }
-        }
-        if match_placeholder.is_some() && self.mark_parameters {
-            *expr = self.parameter_source(expr.clone(), self.count - 1);
         }
         // MO binds CURRENT_ROLE() at prepare time. Until the prepared-plan
         // owner retains that value, reject it rather than return a live role.
@@ -4657,7 +4766,9 @@ impl VisitorMut for Bind<'_> {
                     "only positional ? parameters are supported",
                 ));
             }
-            let value = if self.prepare {
+            let value = if self.prepare
+                || matches!(self.parameter_output, BoundParameters::Positions { .. })
+            {
                 Cell::Null
             } else {
                 match self.params.get(self.count) {
@@ -4709,7 +4820,7 @@ impl VisitorMut for Bind<'_> {
                 }
                 _ => return ControlFlow::Break(bad("non-finite parameter")),
             };
-            *expr = self.parameter_source(value, self.count - 1);
+            *expr = self.parameter_result(value);
         }
         ControlFlow::Continue(())
     }
@@ -5106,9 +5217,9 @@ pub(crate) fn compile_for_session(
     prepare: bool,
     capture_ctes: bool,
     rewrites: Option<(&str, &BTreeMap<String, Query>)>,
-) -> Result<(Command, Option<ReadSelectCtes>, GroupParameterSources)> {
+) -> Result<(Command, Option<ReadSelectCtes>, GroupBindings)> {
     let mut ctes = None;
-    let mut sources = GroupParameterSources::default();
+    let mut sources = GroupBindings::default();
     let command = compile_with_legacy_strings(
         sql,
         params,
@@ -5207,7 +5318,7 @@ pub(crate) fn prepare_session_expression(
     }
     normalize_dual_sources(expression)?;
     let mut bind = Bind {
-        mark_parameters: false,
+        parameter_output: BoundParameters::Values,
         params: &[],
         count: 0,
         prepare: false,
@@ -5248,7 +5359,7 @@ pub(crate) fn validate_subquery(query: &Query) -> Result<()> {
     // be reconstructed as SQL, and unsupported inner clauses must not vanish.
     let mut shape = Statement::Query(Box::new(query.clone()));
     let mut bind = Bind {
-        mark_parameters: false,
+        parameter_output: BoundParameters::Values,
         params: &[],
         count: 0,
         prepare: true,
@@ -5275,7 +5386,7 @@ fn compile_with_legacy_strings(
     legacy: bool,
     rewrites: Option<(&str, &BTreeMap<String, Query>)>,
     captured: Option<&mut Option<ReadSelectCtes>>,
-    group_sources: Option<&mut GroupParameterSources>,
+    group_bindings: Option<&mut GroupBindings>,
 ) -> Result<Command> {
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
@@ -5491,7 +5602,7 @@ fn compile_with_legacy_strings(
     }
     let mut shape = statement.clone();
     let mut shape_bind = Bind {
-        mark_parameters: false,
+        parameter_output: BoundParameters::Values,
         params: &[],
         count: 0,
         prepare: true,
@@ -5518,10 +5629,10 @@ fn compile_with_legacy_strings(
     if prepare {
         crate::labels::preserve_parameter_headings(&mut statement);
     }
-    let mark_parameters =
-        group_sources.is_some() && shape_bind.count != 0 && crate::bind::has_subquery(&statement);
+    let parameter_output =
+        group_parameter_output(&mut statement, group_bindings, &shape_bind, prepare)?;
     let mut bind = Bind {
-        mark_parameters,
+        parameter_output,
         params,
         count: 0,
         prepare,
@@ -5530,12 +5641,6 @@ fn compile_with_legacy_strings(
     };
     if let ControlFlow::Break(error) = VisitMut::visit(&mut statement, &mut bind) {
         return Err(error);
-    }
-    if mark_parameters {
-        if let Some(sources) = group_sources {
-            sources.capture(&statement);
-        }
-        strip_group_parameter_sources(&mut statement);
     }
     if !prepare {
         struct NullMathScale;

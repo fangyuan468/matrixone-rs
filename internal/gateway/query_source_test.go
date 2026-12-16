@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -498,6 +499,9 @@ func TestGroupedSubqueriesOverPreparedMySQL(t *testing.T) {
 	}{
 		{"having", having, [][]any{{int64(1), int64(1)}, {int64(1), int64(3)}}},
 		{"group-key", grouped, [][]any{{int64(1), int64(6)}}},
+		{"equivalent-group-key", strings.Replace(grouped, "GROUP BY x",
+			"GROUP BY ((k)) IN (SELECT (i.v) FROM gh_inner i WHERE i.g2=(o.g))", 1),
+			[][]any{{int64(1), int64(6)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := c.Execute(tc.query)
@@ -539,6 +543,66 @@ func TestGroupedSubqueriesOverPreparedMySQL(t *testing.T) {
 	checkUngrouped(err)
 	_, err = c.Prepare(invalid)
 	checkUngrouped(err)
+
+	for _, tc := range []struct {
+		name, query, column string
+	}{
+		{"ordinary", "SELECT v+? AS x, COUNT(*) FROM gh_outer GROUP BY v+?", "v"},
+		{"typed", "SELECT v+CAST(? AS SIGNED) AS x, COUNT(*) FROM gh_outer GROUP BY v+CAST(? AS SIGNED)", "v"},
+		{"constant", "SELECT v+1 AS x, COUNT(*) FROM gh_outer GROUP BY v+?", "v"},
+		{"mixed", "SELECT o.v+? AS y, o.k IN (SELECT v FROM gh_inner i WHERE i.g2=o.g) AS x, COUNT(*) FROM gh_outer o GROUP BY o.v+?,x", "o.v"},
+		{"bare-set", "SELECT o.k IN (SELECT v FROM gh_inner i WHERE i.g2=o.g AND v>=?) AS x, COUNT(*) FROM gh_outer o GROUP BY o.k IN (SELECT v FROM gh_inner i WHERE i.g2=o.g AND v>=?) UNION ALL SELECT 0,0", "o.g"},
+	} {
+		t.Run("independent-parameters/"+tc.name, func(t *testing.T) {
+			check := func(err error) {
+				t.Helper()
+				var e *mysql.MyError
+				if !errors.As(err, &e) || e.Code != 20302 || e.State != "HY000" ||
+					!strings.Contains(e.Message, tc.column) || !strings.Contains(e.Message, "GROUP BY") {
+					t.Fatalf("expected ungrouped %s at prepare, got %v", tc.column, err)
+				}
+			}
+			_, err := c.Execute("PREPARE gh_invalid FROM '" + tc.query + "'")
+			check(err)
+			_, err = c.Prepare(tc.query)
+			check(err)
+		})
+	}
+	for _, group := range []string{"1", "x", "v"} {
+		t.Run("rebind-group-"+group, func(t *testing.T) {
+			q := "SELECT v+? AS x, COUNT(*) AS n FROM gh_outer GROUP BY " + group + " ORDER BY 1"
+			stmt, err := c.Prepare(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			if stmt.ParamNum() != 1 {
+				t.Fatalf("want one parameter, got %d", stmt.ParamNum())
+			}
+			joinExec(t, c, "PREPARE gh_rebind FROM '"+q+"'")
+			defer joinExec(t, c, "DEALLOCATE PREPARE gh_rebind")
+			for _, value := range []int64{1, 9, 1} {
+				argument := strconv.FormatInt(value, 10)
+				joinExec(t, c, "SET @gh_argument="+argument)
+				r, err := c.Execute(strings.Replace(q, "?", argument, 1))
+				direct, fields := read(t, r, err)
+				want := [][]any{{value + 1, int64(3)}, {value + 2, int64(2)}, {value + 3, int64(1)}}
+				if !reflect.DeepEqual(direct, want) {
+					t.Fatalf("argument %d text rows %v, want %v", value, direct, want)
+				}
+				check := func(r *mysql.Result, err error) {
+					t.Helper()
+					rows, columns := read(t, r, err)
+					if !reflect.DeepEqual(rows, want) || !reflect.DeepEqual(columns, fields) {
+						t.Fatalf("argument %d got rows %v fields %v, want %v and %v",
+							value, rows, columns, want, fields)
+					}
+				}
+				check(c.Execute("EXECUTE gh_rebind USING @gh_argument"))
+				check(stmt.Execute(value))
+			}
+		})
+	}
 
 	parameterized := strings.Replace(having, "g2=gh_outer.g", "g2=gh_outer.g AND v>=?", 1)
 	stmt, err := c.Prepare(parameterized)

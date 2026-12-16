@@ -2197,7 +2197,7 @@ impl Session {
                 ..reply
             });
         }
-        let (mut command, read_ctes, group_parameter_sources) =
+        let (mut command, read_ctes, mut group_bindings) =
             if self.remap_hint && self.principal.is_some() {
                 self.with_view(|view| {
                     let rules = self
@@ -2241,7 +2241,7 @@ impl Session {
                 | crate::sql::Command::Delete(..)
                 | crate::sql::Command::CreateView(..)
         ) {
-            crate::sql::cte_check_queries(sql)?
+            crate::sql::cte_check_queries(sql, Some(&mut group_bindings))?
         } else {
             Vec::new()
         };
@@ -2705,7 +2705,7 @@ impl Session {
             spill_budget: Some(&spill_budget),
             join_reorder_forbidden: false,
             binding_only: false,
-            group_parameter_sources: Some(&group_parameter_sources),
+            group_bindings: Some(&group_bindings),
             lock_trace: None,
         };
         let drops_current = !prepare
@@ -3346,10 +3346,10 @@ impl Session {
                         }
                         if prepare
                             && !historical
-                            && cte_checks.is_empty()
                             && !(self.remap_hint && self.principal.is_some())
                             && let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref()
-                            && crate::sql::grouped_subquery(query, select)
+                            && (crate::sql::grouped_subquery(query, select)
+                                || group_bindings.get(select).is_some())
                         {
                             authorize_query_relations(self, query, &view)?;
                             if let Some((reply, _)) =

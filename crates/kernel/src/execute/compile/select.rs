@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use sqlparser::ast::{
     BinaryOperator, Distinct, Expr, GroupByExpr, Ident, JoinConstraint, JoinOperator, Query,
-    Select, SelectItem, SetExpr, TableFactor, Value, VisitMut, VisitorMut, visit_expressions_mut,
+    Select, SelectItem, SetExpr, TableFactor, Value, visit_expressions_mut,
 };
 
 use crate::execute::subquery::SubqueryPlan;
@@ -238,7 +238,7 @@ pub(super) fn compile_source_factor(
                     shared.check_stored_prepare,
                     &mut |query, view, context| {
                         let context = EvalContext {
-                            group_parameter_sources: None,
+                            group_bindings: None,
                             ..context
                         };
                         Ok(
@@ -372,6 +372,9 @@ pub(super) fn compile_source_factor(
                 ..context
             };
             let share = !tracing
+                && !context
+                    .group_bindings
+                    .is_some_and(|groups| groups.in_query(subquery))
                 && shared.is_shared_derived(subquery)
                 && context.subqueries.is_some_and(|subqueries| {
                     subqueries.derived_safe_to_share(subquery, inner_context)
@@ -1295,10 +1298,8 @@ pub(super) fn bind_select_clauses(
     {
         return Err(crate::bind::no_tables_used());
     }
-    let parameter_sources = scope
-        .context
-        .group_parameter_sources
-        .and_then(|sources| sources.get(query, select));
+    let bindings = scope.context.group_bindings;
+    let parameter_sources = bindings.and_then(|sources| sources.get(select));
     let projection = parameter_sources.map_or(&select.projection, |sources| &sources.projection);
     let mut expanded_items: Vec<SelectItem> = Vec::with_capacity(projection.len());
     for item in projection {
@@ -1377,9 +1378,11 @@ pub(super) fn bind_select_clauses(
     let mut select_aliases: Vec<Option<String>> = Vec::with_capacity(expanded_items.len());
     let mut select_names = Vec::with_capacity(expanded_items.len());
     for (i, item) in expanded_items.iter().enumerate() {
-        if parameter_sources.is_some() && matches!(item, SelectItem::UnnamedExpr(_)) {
+        if let Some(bindings) = bindings.filter(|_| parameter_sources.is_some())
+            && matches!(item, SelectItem::UnnamedExpr(_))
+        {
             let mut plain = item.clone();
-            crate::sql::strip_group_parameter_sources(&mut plain);
+            crate::sql::materialize_group_parameters(&mut plain, bindings);
             select_names.push(select_item_name(&plain, i));
         } else {
             select_names.push(select_item_name(item, i));
@@ -1473,9 +1476,7 @@ pub(super) fn bind_select_clauses(
         };
         let resolved = if let Some(index) = source {
             let expr = &select_exprs[index];
-            if crate::bind::has_subquery(expr) {
-                group_projection[index].get_or_insert(group_index);
-            }
+            group_projection[index].get_or_insert(group_index);
             expr.clone()
         } else {
             g_expr.clone()
@@ -1483,22 +1484,16 @@ pub(super) fn bind_select_clauses(
         all_exprs.push(resolved);
     }
     let group_end = all_exprs.len();
-    for (index, group) in group_projection.into_iter().enumerate() {
-        let Some(group) = group else { continue };
-        let referenced = Expr::Named {
-            expr: Box::new(select_exprs[index].clone()),
-            name: Ident {
-                quote_style: Some(GROUP_PROJECTION_SOURCE),
-                ..Ident::new(group.to_string())
-            },
-        };
+    let input_projections = select_exprs.clone();
+    for (index, group) in group_projection.iter().enumerate() {
+        if group.is_none() {
+            continue;
+        }
+        let referenced = super::group::projection_ref(index);
         all_exprs[select_start + index] = referenced.clone();
         select_exprs[index] = referenced.clone();
-        match &mut expanded_items[index] {
-            SelectItem::ExprWithAlias { expr, .. } | SelectItem::UnnamedExpr(expr) => {
-                *expr = referenced;
-            }
-            _ => unreachable!("projection has already expanded wildcards"),
+        if let SelectItem::ExprWithAlias { expr, .. } = &mut expanded_items[index] {
+            *expr = referenced;
         }
     }
 
@@ -1592,25 +1587,20 @@ pub(super) fn bind_select_clauses(
     }
     let order_end = all_exprs.len();
 
-    let grouped_subqueries: Vec<_> = all_exprs[group_start..group_end]
-        .iter()
-        .enumerate()
-        .filter(|(_, expr)| crate::bind::has_subquery(*expr))
-        .map(|(index, expr)| (index, expr.clone()))
-        .collect();
-    if !grouped_subqueries.is_empty() {
-        let (projection, rest) = all_exprs.split_at_mut(group_end);
-        for expr in projection[select_start..select_end].iter_mut().chain(rest) {
-            let _ = expr.visit(&mut GroupSubqueryReferences {
-                groups: &grouped_subqueries,
-                query_depth: 0,
-                aggregate_depth: 0,
-            });
-        }
+    if group_start != group_end {
+        let (before, after) = all_exprs.split_at_mut(group_end);
+        let (projection, keys) = before.split_at_mut(group_start);
+        super::group::bind_references(
+            keys,
+            &group_projection,
+            &input_projections,
+            projection[select_start..select_end].iter_mut().chain(after),
+            parsed,
+            scope,
+        )?;
     }
-
-    if parameter_sources.is_some() {
-        crate::sql::strip_group_parameter_sources(&mut all_exprs);
+    if let Some(bindings) = bindings.filter(|_| parameter_sources.is_some()) {
+        crate::sql::materialize_group_parameters(&mut all_exprs, bindings);
     }
     let (outer_ranges, outer_info) = compute_ranges_and_info(&parsed.inputs);
     let mut has_json_widths = false;
@@ -1778,70 +1768,6 @@ pub(super) fn bind_select_clauses(
         has_json_widths,
         corr_joins,
     }))
-}
-
-// Retain the projection chosen by a GROUP BY alias or ordinal, even when
-// another projection has the same syntax.
-const GROUP_PROJECTION_SOURCE: char = '\u{1}';
-
-// Bind a group result before detaching subqueries into plan-local slots.
-// Aggregate arguments still see input rows. A nested query has its own scope.
-struct GroupSubqueryReferences<'a> {
-    groups: &'a [(usize, Expr)],
-    query_depth: usize,
-    aggregate_depth: usize,
-}
-
-impl VisitorMut for GroupSubqueryReferences<'_> {
-    type Break = ();
-
-    fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<()> {
-        self.query_depth += 1;
-        ControlFlow::Continue(())
-    }
-
-    fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<()> {
-        self.query_depth -= 1;
-        ControlFlow::Continue(())
-    }
-
-    fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
-        if self.query_depth != 0 {
-            return ControlFlow::Continue(());
-        }
-        if let Expr::Named { expr: input, name } = expr
-            && name.quote_style == Some(GROUP_PROJECTION_SOURCE)
-        {
-            if self.aggregate_depth == 0 {
-                *expr = Expr::Value(Value::Placeholder(format!(
-                    "{AGG_SLOT_PREFIX}{}",
-                    name.value
-                )));
-                return ControlFlow::Continue(());
-            }
-            *expr = std::mem::replace(input.as_mut(), Expr::Value(Value::Null));
-        }
-        if crate::aggregate::core::aggregate(expr) {
-            self.aggregate_depth += 1;
-        } else if self.aggregate_depth == 0 {
-            let source = crate::bind::unparenthesized(expr);
-            if let Some((index, _)) = self
-                .groups
-                .iter()
-                .find(|(_, group)| crate::bind::unparenthesized(group) == source)
-            {
-                *expr = Expr::Value(Value::Placeholder(format!("{AGG_SLOT_PREFIX}{index}")));
-            }
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
-        if self.query_depth == 0 && crate::aggregate::core::aggregate(expr) {
-            self.aggregate_depth -= 1;
-        }
-        ControlFlow::Continue(())
-    }
 }
 
 pub(super) fn window_slot_index(expr: &Expr) -> Option<usize> {
@@ -2013,10 +1939,7 @@ pub(super) fn build_output_pipeline(
             bound_groups.push(bound);
         }
 
-        let group_keys = group_ast
-            .iter()
-            .map(crate::aggregate::core::normalized)
-            .collect::<Vec<_>>();
+        let group_columns = group_ast.iter().map(slot_index).collect::<Vec<_>>();
         let column_label = |global: usize| {
             let &(input, column, _) = clauses.global_info.get(global)?;
             let source = &inputs[input];
@@ -2026,7 +1949,7 @@ pub(super) fn build_output_pipeline(
             ))
         };
         let mut aggregates = PostAggregate {
-            group_keys: &group_keys,
+            group_columns: &group_columns,
             group_count: group_kinds.len(),
             base_slots,
             cenv,
@@ -3057,14 +2980,7 @@ pub(in crate::execute) fn compile_select(
             && !context
                 .subqueries
                 .is_some_and(|subqueries| subqueries.is_view_definition()),
-        view_stack: Vec::new(),
-        derived_counts: Vec::new(),
-        spools: Vec::new(),
-        subquery_builds: Vec::new(),
-        next_scan_id: 0,
-        in_derived: false,
-        set_branch: false,
-        bind_without_outer: false,
+        ..SharedCompile::default()
     };
     let context = EvalContext {
         binding_only: bind_only,

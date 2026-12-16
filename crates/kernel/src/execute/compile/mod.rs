@@ -11,6 +11,7 @@ use crate::types::Schema;
 
 mod aggregate;
 mod expr;
+mod group;
 mod join;
 mod select;
 mod set;
@@ -83,6 +84,7 @@ impl TableMask {
     }
 }
 
+#[derive(Default)]
 pub(super) struct SharedCompile {
     check_stored_prepare: bool,
     view_stack: Vec<String>,
