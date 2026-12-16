@@ -319,7 +319,7 @@ fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
         .unwrap();
     let mixed_inner =
         "SELECT b.v FROM route_a a JOIN route_mixed b ON a.k=b.k JOIN route_three c ON a.k=c.k";
-    crate::engine::DERIVED_LOOKUPS.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+    crate::execute::TEST_DERIVED_EXECUTIONS.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
     let mixed = format!("WITH t AS ({mixed_inner}) SELECT v FROM t UNION ALL SELECT SUM(v) FROM t");
     let mixed_rows = session.execute(&mixed, &[], false).unwrap().rows;
     assert_eq!(mixed_rows.len(), 4);
@@ -329,25 +329,15 @@ fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
             "99999999999999999999999999999999999999".into()
         )])
     );
-    let lookups = crate::engine::DERIVED_LOOKUPS.with(|trace| trace.borrow_mut().take().unwrap());
-    let body_lookups: Vec<_> = lookups
+    let lookups =
+        crate::execute::TEST_DERIVED_EXECUTIONS.with(|trace| trace.borrow_mut().take().unwrap());
+    let orders: Vec<_> = lookups
         .iter()
-        .filter(|(query, _, _, _)| query.starts_with("SELECT b.v FROM route_a"))
+        .filter(|(query, _)| query.starts_with("SELECT b.v FROM route_a"))
+        .map(|(_, protected)| *protected)
         .collect();
-    assert!(
-        body_lookups
-            .iter()
-            .any(|(_, constrained, hit, _)| !constrained && !hit),
-        "{lookups:?}"
-    );
-    assert!(
-        body_lookups
-            .iter()
-            .any(|(_, constrained, hit, unprotected_exists)| *constrained
-                && !hit
-                && *unprotected_exists),
-        "{lookups:?}"
-    );
+    assert_eq!(orders, [false, true], "{lookups:?}");
+
     session
         .execute("CREATE TABLE one_row(k INT)", &[], false)
         .unwrap();

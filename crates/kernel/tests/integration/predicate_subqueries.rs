@@ -1012,6 +1012,16 @@ fn union_in_subqueries_preserves_membership_and_outer_scopes() {
         .rows,
         vec![vec![Cell::Null, Cell::Int(1)]]
     );
+    let statement =
+        "SELECT d.matched FROM (SELECT (1,2) IN (SELECT 1,2 UNION SELECT 3,4) AS matched) d";
+    let prepared = session.execute(statement, &[], true).unwrap();
+    let reply = sql(&mut session, statement);
+    assert_eq!(
+        serde_json::to_value(&reply.columns).unwrap(),
+        serde_json::to_value(&prepared.columns).unwrap()
+    );
+    assert_eq!(reply.columns[0].name, "matched");
+    assert_eq!(reply.rows, vec![vec![Cell::Int(1)]]);
 }
 
 #[test]

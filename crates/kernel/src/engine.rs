@@ -35,9 +35,6 @@ thread_local! {
 mod column_maintenance;
 #[cfg(test)]
 mod column_txn_tests;
-mod derived_query;
-#[cfg(test)]
-pub(crate) use derived_query::{DERIVED_EXECUTIONS, DERIVED_LOOKUPS};
 mod insert_select;
 mod login_control;
 pub(crate) mod multi_update;
@@ -57,6 +54,7 @@ mod roles;
 mod row_lock_sql;
 mod row_locks;
 mod select_lock;
+mod select_source;
 mod session_prepare;
 mod session_roles;
 mod session_vars;
@@ -66,7 +64,7 @@ mod sync_commit;
 mod system_catalog;
 mod temporary;
 mod user_locks;
-mod view_query;
+mod view_binding;
 pub use accounts::InternalAccountIdentity;
 pub use login_control::AuthAttempt;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
@@ -2698,6 +2696,7 @@ impl Session {
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: Some(&spill_budget),
             join_reorder_forbidden: false,
+            binding_only: false,
             lock_trace: None,
         };
         let drops_current = !prepare
@@ -2955,36 +2954,15 @@ impl Session {
             crate::sql::Command::ExplainSelect(query, parameters, analyze) => {
                 self.with_view(|view| {
                     let _column_access = view.column_access();
+                    let subqueries = subquery::Execution::new(self, &view, context);
+                    let context = EvalContext {
+                        subqueries: Some(&subqueries),
+                        ..context
+                    };
                     let apply = crate::series::is_apply(&query);
-                    if apply || crate::sql::is_multi(&query) {
-                        for source in crate::sql::sources(&query)? {
-                            if crate::series::source(&source)?.is_some()
-                                || crate::sql::derived_source(&source)?.is_some()
-                            {
-                                continue;
-                            }
-                            let name = crate::schema::table_name(
-                                crate::sql::relation(&source)?,
-                                &self.database,
-                            )?;
-                            view.check_system_table_visibility(&name)?;
-                            if let Some(principal) = &self.principal {
-                                let mut one = query.clone();
-                                let sqlparser::ast::SetExpr::Select(select) = one.body.as_mut()
-                                else {
-                                    unreachable!()
-                                };
-                                select.from = vec![source];
-                                roles::authorize(
-                                    &view,
-                                    principal,
-                                    &crate::sql::Command::Select(one, parameters),
-                                    &self.database,
-                                    self.secondary_roles,
-                                    &self.cancel,
-                                )?;
-                            }
-                        }
+                    let vector = select_source::needs_vector(&query, &view, context.database)?;
+                    if vector {
+                        authorize_query_relations(self, &query, &view)?;
                     } else if let Some(principal) = &self.principal {
                         roles::authorize(
                             &view,
@@ -3012,7 +2990,7 @@ impl Session {
                             ));
                         }
                         crate::query::explain_apply(&query, &self.database, prepare)
-                    } else if crate::sql::sources(&query)?.len() > 1 {
+                    } else if vector && !analyze {
                         if let Some(reply) = self.engine.execution.explain_general(
                             &query,
                             &view,
@@ -3219,36 +3197,16 @@ impl Session {
                                 return Ok(reply);
                             }
                         }
-                        if query.with.is_some()
-                            || crate::sql::derived(query).is_some()
+                        if crate::sql::has_derived_source(query)
                             || crate::series::uses(query)
-                            || matches!(
-                                query.body.as_ref(),
-                                sqlparser::ast::SetExpr::SetOperation { .. }
-                            )
+                            || (!crate::sql::is_multi(query)
+                                && select_source::needs_vector(query, &view, context.database)?)
                         {
-                            if !prepare {
-                                if (!historical || crate::sql::is_multi(query))
-                                    && !self.remap_hint
-                                    && (cte_checks.is_empty() || historical)
-                                {
-                                    authorize_query_relations(self, query, &view)?;
-                                    if let Some(reply) = self.engine.execution.select_general(
-                                        query,
-                                        &view,
-                                        &self.engine.sequences,
-                                        context,
-                                        &self.cancel,
-                                    )? {
-                                        return Ok(reply);
-                                    }
-                                }
-                                self.engine.execution.record_legacy_derived();
-                            }
-                            return derived_query::select(self, query, &view, context, prepare)
+                            return select_source::select(self, query, &view, context, prepare)
                                 .map(|(reply, _)| reply);
                         }
                         if crate::sql::is_multi(query) {
+                            let mut joins_stored_view = false;
                             for source in crate::sql::sources(query)? {
                                 if crate::sql::derived_source(&source)?.is_some() {
                                     continue;
@@ -3274,6 +3232,11 @@ impl Session {
                                         &self.cancel,
                                     )?;
                                 }
+                                joins_stored_view |=
+                                    crate::views::definition(&view, &name)?.is_some();
+                            }
+                            if joins_stored_view {
+                                return Err(Error::unsupported("join shape is not implemented"));
                             }
                             if !prepare
                                 && !historical
@@ -3372,7 +3335,7 @@ impl Session {
                                 return Ok(reply);
                             }
                         }
-                        view_query::select(self, query, &view, context, prepare)
+                        select_source::plain(query, &view, context, prepare, true, None)
                             .map(|(reply, _)| reply)
                     })
                     .map(|mut r| {
@@ -3442,7 +3405,7 @@ impl Session {
                                 || crate::bind::has_subquery(query)
                                 || crate::sql::has_derived(query))
                         {
-                            view_query::authorize_create_subqueries(self, &view, query, context)?;
+                            view_binding::authorize_create_subqueries(self, &view, query, context)?;
                             let target = crate::schema::table_name(name, context.database)?;
                             crate::views::validate_dependencies(
                                 query,
@@ -3631,7 +3594,7 @@ impl Session {
                             self.check_ctes(&cte_checks, &view, context)?;
                         }
                         if let crate::sql::Command::CreateView(_, query, _) = &command {
-                            view_query::authorize_create_subqueries(self, &view, query, context)?;
+                            view_binding::authorize_create_subqueries(self, &view, query, context)?;
                         }
                         let subqueries = if matches!(command, crate::sql::Command::CreateView(..)) {
                             subquery::Execution::for_view(self, &view, context)
@@ -3767,7 +3730,7 @@ impl Session {
                     }
                     let generation_context = context;
                     if let crate::sql::Command::CreateView(_, query, _) = &command {
-                        view_query::authorize_create_subqueries(self, &view, query, context)?;
+                        view_binding::authorize_create_subqueries(self, &view, query, context)?;
                     }
                     let subqueries = if matches!(command, crate::sql::Command::CreateView(..)) {
                         subquery::Execution::for_view(self, &view, context)
@@ -3797,7 +3760,7 @@ impl Session {
                     'persistent_write: {
                         let source = if matches!(command, crate::sql::Command::Insert(..)) {
                             insert_select::source(&command).and_then(|query| {
-                                derived_query::independent_source(self, query, &view, context)
+                                insert_select::independent_source(self, query, &view, context)
                             })
                         } else {
                             None
@@ -4182,7 +4145,7 @@ impl Session {
                 ..context
             };
             for query in checks {
-                derived_query::select(self, query, view, context, true)?;
+                select_source::select(self, query, view, context, true)?;
             }
         }
         Ok(())
@@ -4202,7 +4165,7 @@ impl Session {
         };
         let mut schemas = Vec::with_capacity(checks.len());
         for (check, declaration) in checks.iter().zip(&ctes.declarations) {
-            let (_, schema) = derived_query::select(self, check, view, context, true)?;
+            let (_, schema) = select_source::select(self, check, view, context, true)?;
             let input =
                 crate::sql::cte_check_input(declaration.input.clone(), declaration.alias.clone());
             schemas.push((input == *check).then_some(schema));
@@ -4215,7 +4178,7 @@ impl Session {
                     declaration.input.clone(),
                     declaration.alias.clone(),
                 );
-                let Ok((_, rebound)) = derived_query::select(self, &query, view, context, true)
+                let Ok((_, rebound)) = select_source::select(self, &query, view, context, true)
                 else {
                     return Ok(None);
                 };

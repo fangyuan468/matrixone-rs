@@ -12,6 +12,7 @@ mod physical;
 pub(crate) mod plan;
 pub(crate) mod route;
 mod scheduler;
+mod set;
 #[cfg(test)]
 pub(crate) mod spill;
 #[cfg(not(test))]
@@ -19,8 +20,19 @@ mod spill;
 pub(crate) mod window;
 
 #[cfg(test)]
-pub(crate) use physical::TEST_SPOOL_MATERIALIZATIONS;
+pub(crate) use physical::CHUNK_ROWS as TEST_CHUNK_ROWS;
+pub(crate) use physical::PhysicalPlan;
+#[cfg(test)]
+pub(crate) use physical::{
+    TEST_DERIVED_EXECUTIONS, TEST_FUNCTION_ROWS, TEST_SPOOL_MATERIALIZATIONS,
+};
 pub(crate) use window::needed as window_needed;
+
+pub(crate) struct BoundView {
+    pub(crate) plan: PhysicalPlan,
+    pub(crate) schema: Schema,
+    pub(crate) rows: u64,
+}
 
 #[derive(Debug, PartialEq)]
 enum Flow {

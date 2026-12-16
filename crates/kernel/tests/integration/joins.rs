@@ -709,8 +709,11 @@ fn join_tenants_and_views_remain_isolated() {
     sql(&mut system, "CREATE TABLE t(id INT)");
     sql(&mut system, "CREATE VIEW v AS SELECT id FROM t");
     let query = "SELECT * FROM t JOIN v ON t.id=v.id";
-    assert!(system.execute(query, &[], false).is_err(), "{query}");
-    assert!(system.execute(query, &[], true).is_err(), "{query}");
+    for prepare in [false, true] {
+        let error = system.execute(query, &[], prepare).unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"), "{query}");
+        assert_eq!(error.message, "join shape is not implemented", "{query}");
+    }
     assert!(
         sql(&mut system, "SELECT * FROM t,mo_catalog.mo_user")
             .rows
@@ -1473,20 +1476,23 @@ fn prepare_join(source: &str, key: &str, expected: Option<(u16, &str)>) {
     sql(&mut s, "INSERT INTO t VALUES(1),(2)");
     sql(&mut s, "CREATE VIEW vt AS SELECT k FROM t");
     let q = format!("SELECT t.k FROM t JOIN {source} b ON b.{key}=t.k");
-    let explain = s.execute(&format!("EXPLAIN {q}"), &[], false);
-    if source.starts_with("generate_series") {
-        let plan = explain.unwrap();
-        assert_eq!(plan.columns[0].name, "TP QUERY PLAN");
-        assert!(
-            plan.rows
-                .iter()
-                .any(|row| matches!(&row[0],Cell::Text(t) if t.contains("InlineRows(rows=0)")))
-        );
+    let explain = sql(&mut s, &format!("EXPLAIN {q}"));
+    assert_eq!(explain.columns[0].name, "TP QUERY PLAN");
+    let operator = if source.starts_with("generate_series") {
+        "TableFunction"
+    } else if source.contains("UNION ALL") {
+        "Union(ALL)"
     } else {
-        // EXPLAIN has no derived fallback executor.
-        let e = explain.unwrap_err();
-        assert_eq!((e.code, e.state), (1235, "0A000"));
-    }
+        "View"
+    };
+    assert!(
+        explain
+            .rows
+            .iter()
+            .any(|row| matches!(&row[0], Cell::Text(plan) if plan.contains(operator))),
+        "{:?}",
+        explain.rows
+    );
     let prepared = s.execute(&q, &[], true).unwrap();
     assert!(prepared.rows.is_empty());
     assert_eq!(

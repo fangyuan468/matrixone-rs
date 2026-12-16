@@ -3,7 +3,7 @@ use super::*;
 use crate::sql::Command;
 use crate::types::{Row, Schema};
 use crate::write::WriteInput;
-use sqlparser::ast::{Expr, Insert, SelectItem, SetExpr};
+use sqlparser::ast::{Expr, Insert, Query, SelectItem, SetExpr};
 
 #[cfg(test)]
 thread_local! {
@@ -191,7 +191,7 @@ pub(super) fn materialize(
         };
         // CTAS derives its table from the complete source query. LIMIT and
         // OFFSET therefore remain query clauses, including for empty input.
-        let (_, schema) = derived_query::select(session, &query, view, context, true)?;
+        let (_, schema) = select_source::select(session, &query, view, context, true)?;
         let schema = crate::schema::ctas_schema(schema)?;
         let Command::Create(_, _, inferred, _, _) = &mut command else {
             unreachable!();
@@ -201,7 +201,7 @@ pub(super) fn materialize(
             return Ok((command, Some(WriteInput::Rows(Vec::new()))));
         }
         let (reply, actual) =
-            derived_query::select_unbounded(session, &query, view, context, false)?;
+            select_source::select_unbounded(session, &query, view, context, false)?;
         if schema.fields.len() != actual.fields.len()
             || schema
                 .fields
@@ -236,7 +236,7 @@ pub(super) fn materialize(
     };
     // Bind and authorize even for an empty source. A zero-row SELECT must not
     // hide an invalid column count or a revoked source privilege.
-    let (_, schema) = derived_query::select(session, &query, view, context, true)?;
+    let (_, schema) = select_source::select(session, &query, view, context, true)?;
     if columns.len() != schema.fields.len() {
         return Err(crate::write::value_count(1));
     }
@@ -248,7 +248,7 @@ pub(super) fn materialize(
     if prepare {
         return Ok((command, Some(WriteInput::Rows(Vec::new()))));
     }
-    let (reply, actual) = derived_query::select_unbounded(session, &query, view, context, false)?;
+    let (reply, actual) = select_source::select_unbounded(session, &query, view, context, false)?;
     validate_output(&schema, &actual)?;
     let mut rows = reply.rows;
     #[cfg(test)]
@@ -490,7 +490,7 @@ pub(super) fn stage_direct_copy(
     let Some(query) = source(command) else {
         return Ok(None);
     };
-    let Some(select) = derived_query::plain_projection(query) else {
+    let Some(select) = plain_projection(query) else {
         return Ok(None);
     };
     if !select.projection.iter().all(|item| match item {
@@ -547,7 +547,7 @@ pub(super) fn stage_direct_copy(
     if columns.len() != target.fields.len() {
         return Ok(None);
     }
-    let (_, output) = derived_query::select(session, query, view, context, true)?;
+    let (_, output) = select_source::select(session, query, view, context, true)?;
     if columns.len() != output.fields.len() {
         return Err(crate::write::value_count(1));
     }
@@ -734,7 +734,7 @@ pub(super) fn stage_independent_series(
     let Some(query) = source(command) else {
         return Ok(None);
     };
-    let Some((select, series)) = derived_query::independent_series(query) else {
+    let Some((select, series)) = independent_series(query) else {
         return Ok(None);
     };
     if !series.independent_integer_arguments() {
@@ -781,7 +781,7 @@ pub(super) fn stage_independent_series(
     if columns.len() != target.fields.len() {
         return Ok(None);
     }
-    let (_, output) = derived_query::select(session, query, view, context, true)?;
+    let (_, output) = select_source::select(session, query, view, context, true)?;
     if columns.len() != output.fields.len() {
         return Err(crate::write::value_count(1));
     }
@@ -891,7 +891,7 @@ pub(super) fn stage_independent_series(
         count,
         scope,
         |visit| {
-            let (_, actual) = derived_query::execute(
+            let (_, actual) = select_source::execute(
                 session,
                 query,
                 view,
@@ -902,10 +902,243 @@ pub(super) fn stage_independent_series(
                     assignments.apply(&mut row, context)?;
                     visit(row)
                 }),
-                0,
             )?;
             validate_output(&output, &actual)
         },
     )
     .map(Some)
+}
+
+/// A view-independent literal series with a bounded projection. It is prepared in
+/// the statement view, then consumed without retaining the writer's borrow.
+pub(super) struct IndependentSource {
+    query: Query,
+    source: crate::series::Plan,
+    input: Schema,
+    output: Schema,
+    projection: Vec<crate::series::Projection>,
+}
+
+impl IndependentSource {
+    pub(super) fn projection(&self) -> &[crate::series::Projection] {
+        &self.projection
+    }
+
+    pub(super) fn plan(&self) -> &crate::series::Plan {
+        &self.source
+    }
+
+    pub(super) fn execute(
+        &self,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        sink: &mut crate::query::RowSink<'_>,
+    ) -> Result<()> {
+        // independent_series excludes predicates, ordering, limits and joins.
+        // Binding has verified that every output here is the single integer
+        // input. Pass it directly to the same bounded INSERT sink.
+        if let crate::series::Plan::Integer(range) = self.source
+            && self
+                .projection
+                .iter()
+                .all(|p| *p == crate::series::Projection::Identity)
+            && self
+                .output
+                .fields
+                .iter()
+                .all(|field| field.kind == Kind::Int && field.float_display.is_none())
+        {
+            return range.for_each_value(cancel, |value| {
+                sink(vec![Cell::Int(value); self.projection.len()])
+            });
+        }
+        let scope = crate::relation_bind::scope_columns(&self.query, Some(&self.input))?;
+        let context = EvalContext {
+            scope_columns: Some(&scope),
+            subqueries: None,
+            ..context
+        };
+        let SetExpr::Select(select) = self.query.body.as_ref() else {
+            unreachable!("bound independent source is a SELECT")
+        };
+        self.source.for_each(cancel, &mut |(_, input)| {
+            let mut output = Vec::with_capacity(select.projection.len());
+            for item in &select.projection {
+                match item {
+                    SelectItem::Wildcard(_) => output.extend_from_slice(&input),
+                    SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                        output.push(crate::expr::eval(expr, Some(&self.input), &input, context)?);
+                    }
+                    _ => unreachable!("bound independent source projection"),
+                }
+            }
+            sink(output)
+        })
+    }
+}
+
+fn int32_literal(expr: &Expr) -> Option<i32> {
+    use sqlparser::ast::{UnaryOperator, Value};
+    let (literal, negate) = match expr {
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => (expr.as_ref(), true),
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus,
+            expr,
+        } => (expr.as_ref(), false),
+        _ => (expr, false),
+    };
+    let Expr::Value(Value::Number(n, false)) = literal else {
+        return None;
+    };
+    let magnitude = n.parse::<u32>().ok()?;
+    let value = i64::from(magnitude);
+    i32::try_from(if negate { -value } else { value }).ok()
+}
+
+// Only closed text expressions with a known non-NULL result. Use the
+// ordinary evaluator for actual values, including encoding and SQL modes.
+fn constant_text_bytes(expr: &Expr) -> Option<usize> {
+    use sqlparser::ast::Value;
+    match expr {
+        Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) => {
+            Some(text.len())
+        }
+        Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("repeat") => {
+            let args = crate::bind::args(f).ok()?;
+            let [
+                Expr::Value(Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)),
+                count,
+            ] = args.as_slice()
+            else {
+                return None;
+            };
+            text.len()
+                .checked_mul(int32_literal(count)?.max(0) as usize)
+                .filter(|size| *size <= 65535)
+        }
+        _ => None,
+    }
+}
+
+// CONCAT of a fixed prefix, one canonical signed decimal and a fixed
+// suffix preserves distinct series values. SQL || binds to the same call.
+fn affixed_integer_bytes(expr: &Expr, direct: impl Fn(&Expr) -> bool) -> Option<usize> {
+    let mut pending = vec![expr];
+    let mut bytes = 0usize;
+    let mut found = false;
+    while let Some(part) = pending.pop() {
+        if direct(part) {
+            if found {
+                return None;
+            }
+            found = true;
+        } else if let Expr::Function(f) = part
+            && f.name.to_string().eq_ignore_ascii_case("concat")
+        {
+            pending.extend(crate::bind::args(f).ok()?);
+        } else {
+            bytes = bytes.checked_add(constant_text_bytes(part)?)?;
+        }
+    }
+    found.then_some(bytes)
+}
+
+pub(super) fn independent_source(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Option<IndependentSource> {
+    let (select_body, series) = independent_series(query)?;
+    if !series.independent_integer_arguments() && !series.independent_datetime_arguments() {
+        return None;
+    }
+    let (source, input) = series.plan(context, false).ok()?;
+    let source = source?;
+    let integer = source.integer_fits_i32();
+    if !integer && source.unique_datetime_text_width().is_none() {
+        return None;
+    }
+    // A positive divisor cannot cause divide-by-zero or MIN % -1.
+    // Remainders can repeat, so retain the exact positions of the inputs
+    // that are known to be injective after binding.
+    let [field] = input.fields.as_slice() else {
+        return None;
+    };
+    let direct = |expr: &Expr| matches!(expr,Expr::Identifier(id) if crate::schema::column_ident(id).is_ok_and(|name| name==field.name));
+    use crate::series::Projection;
+    let mut projection = Vec::with_capacity(select_body.projection.len());
+    for item in &select_body.projection {
+        let expr = match item {
+            SelectItem::Wildcard(options) if *options == Default::default() => {
+                projection.push(Projection::Identity);
+                continue;
+            }
+            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
+            _ => return None,
+        };
+        projection.push(match expr {
+            expr if direct(expr) => Projection::Identity,
+            expr if int32_literal(expr).is_some() => Projection::Integer,
+            Expr::Value(sqlparser::ast::Value::Null) if integer => Projection::Null,
+            Expr::BinaryOp {
+                left,
+                op: sqlparser::ast::BinaryOperator::Modulo,
+                right,
+            } if integer
+                && direct(left)
+                && matches!(right.as_ref(),Expr::Value(sqlparser::ast::Value::Number(n,false)) if n.parse::<i32>().is_ok_and(|v|v>0)) =>
+            {
+                Projection::Integer
+            }
+            expr if integer => match constant_text_bytes(expr) {
+                Some(bytes) => Projection::ConstantText(bytes),
+                None => Projection::AffixedInteger(affixed_integer_bytes(expr, direct)?),
+            },
+            _ => return None,
+        });
+    }
+    let (_, output) = super::select_source::select(session, query, view, context, true).ok()?;
+    if output.fields.len() != projection.len() {
+        return None;
+    }
+    let query = crate::relation_bind::query(query, false).ok()?;
+    Some(IndependentSource {
+        query,
+        source,
+        input,
+        output,
+        projection,
+    })
+}
+
+pub(super) fn plain_projection(query: &Query) -> Option<&sqlparser::ast::Select> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let mut shape = query.clone();
+    *shape.body = SetExpr::Select(Box::new(crate::sql::empty_select()));
+    if shape != crate::sql::bare_query(SetExpr::Select(Box::new(crate::sql::empty_select()))) {
+        return None;
+    }
+    let mut shape = (**select).clone();
+    shape.select_token = crate::sql::empty_select().select_token;
+    shape.from.clear();
+    shape.projection.clear();
+    if shape != crate::sql::empty_select() || select.from.len() != 1 || select.projection.is_empty()
+    {
+        return None;
+    }
+    Some(select)
+}
+
+pub(super) fn independent_series(
+    query: &Query,
+) -> Option<(&sqlparser::ast::Select, crate::series::Source<'_>)> {
+    let select = plain_projection(query)?;
+    let series = crate::series::source(&select.from[0]).ok()??;
+    Some((select, series))
 }

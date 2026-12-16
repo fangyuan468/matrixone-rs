@@ -141,7 +141,32 @@ fn w4_p1d2_real_sql_shared_spool() {
         );
     }
     let legacy = sql(&mut session, statement);
-    assert_eq!(legacy.rows.len(), 3);
+    let expected = [
+        (1, "one", "address one", "123"),
+        (1, "duplicate", "addr", "456"),
+        (2, "two", "address two", "789"),
+    ];
+    for (row, (id, name, address, phone)) in legacy.rows.iter().zip(expected) {
+        assert_eq!(
+            &row[..4],
+            [
+                Cell::Int(id),
+                Cell::Text(name.into()),
+                Cell::Text(address.into()),
+                Cell::Text(phone.into()),
+            ]
+        );
+        assert!(matches!(&row[4], Cell::Decimal(value) if value.parse::<f64>() == Ok(18.0)));
+    }
+    assert_eq!(legacy.rows.len(), expected.len());
+    assert_eq!(
+        legacy
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        ["k", "name", "address", "phone", "total_revenue"],
+    );
     for mode in [Mode::Auto, Mode::Vector] {
         TEST_MODE.set(Some(mode));
         LAST_ROUTE.set(None);
@@ -175,17 +200,19 @@ fn w4_p1d2_real_sql_shared_spool() {
         let parent = Budget::new(128 * 1024 * 1024);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
         TEST_SPOOL_MATERIALIZATIONS.set(0);
-        crate::engine::DERIVED_EXECUTIONS.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+        crate::execute::TEST_DERIVED_EXECUTIONS
+            .with(|trace| *trace.borrow_mut() = Some(Vec::new()));
         let actual = sql(&mut session, &through_view);
-        let executions =
-            crate::engine::DERIVED_EXECUTIONS.with(|trace| trace.borrow_mut().take().unwrap());
+        let executions = crate::execute::TEST_DERIVED_EXECUTIONS
+            .with(|trace| trace.borrow_mut().take().unwrap());
         // The scalar consumer requires preserved order and cannot reuse
         // the join input that allowed reordering. Views are not spoolable.
-        let orders: Vec<_> = executions
+        let mut orders: Vec<_> = executions
             .iter()
             .filter(|(query, _)| query.contains("FROM source_view"))
             .map(|(_, preserve_order)| *preserve_order)
             .collect();
+        orders.sort_unstable();
         assert_eq!(orders, [false, true], "{executions:?}");
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
         assert_eq!(actual.rows, legacy.rows);
@@ -406,7 +433,7 @@ fn w4_p1c3_inner_binding_tracks_instances_and_rejects_unbound_names() {
 }
 
 #[test]
-fn w4_p1c3_unsupported_derived_sql_records_legacy_only_on_execute() {
+fn derived_set_records_vector_execution_only_when_executed() {
     let engine = Engine::open(&test_path("derived-route")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
@@ -420,7 +447,7 @@ fn w4_p1c3_unsupported_derived_sql_records_legacy_only_on_execute() {
     assert_eq!(LAST_ROUTE.get(), None);
     let reply = sql(&mut session, statement);
     assert_eq!(reply.rows, vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
     TEST_MODE.set(None);
 }
 
@@ -1506,6 +1533,55 @@ fn derived_join_sink_stops_before_later_projection_error() {
     assert!(parent.peak() > 0);
     assert_eq!(parent.used(), 0);
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn derived_topk_probes_only_when_executed() {
+    use crate::ivfflat::DECODED_ENTRIES;
+
+    let path = test_path("ivfflat-derived");
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE vectors(id INT PRIMARY KEY, embedding VECF32(2), KEY vec USING ivfflat(embedding) LISTS=1)",
+        "INSERT INTO vectors VALUES (1,'[3,4]'),(2,'[0,0]'),(3,NULL)",
+    ] {
+        session.execute(statement, &[], false).unwrap();
+    }
+
+    for (query, expected, uses_index) in [
+        (
+            "SELECT * FROM (SELECT id FROM vectors ORDER BY l2_distance(embedding,'[0,0]') LIMIT 1) d",
+            2,
+            true,
+        ),
+        (
+            "SELECT * FROM (SELECT id FROM vectors ORDER BY id LIMIT 1) d",
+            1,
+            false,
+        ),
+        (
+            "SELECT * FROM (SELECT id FROM vectors WHERE id=3) d",
+            3,
+            false,
+        ),
+    ] {
+        DECODED_ENTRIES.set(0);
+        let prepared = session.execute(query, &[], true).unwrap();
+        assert!(prepared.rows.is_empty());
+        assert_eq!(DECODED_ENTRIES.get(), 0, "{query}");
+        assert_eq!(
+            session.execute(query, &[], false).unwrap().rows,
+            vec![vec![Cell::Int(expected)]],
+            "{query}"
+        );
+        assert_eq!(DECODED_ENTRIES.get() > 0, uses_index, "{query}");
+    }
+
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

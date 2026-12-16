@@ -1101,7 +1101,7 @@ fn binds_direct_recursive_cte(body: &SetExpr, with: &With) -> bool {
 
 // MatrixOne query_builder.go strips parenthesized selects before binding
 // ORDER BY and LIMIT. Keep a UNION operand's clauses local to its branch.
-fn flatten_select(query: &mut Query) -> Result<()> {
+pub(crate) fn flatten_select(query: &mut Query) -> Result<()> {
     while let SetExpr::Query(inner) = query.body.as_mut() {
         if query.with.is_some()
             || !query.locks.is_empty()
@@ -4077,23 +4077,6 @@ pub(crate) fn has_derived_source(query: &Query) -> bool {
         })
 }
 
-pub(crate) fn derived(query: &Query) -> Option<(&Query, Option<&TableAlias>)> {
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return None;
-    };
-    let [table] = select.from.as_slice() else {
-        return None;
-    };
-    match &table.relation {
-        TableFactor::Derived {
-            lateral: false,
-            subquery,
-            alias,
-        } if table.joins.is_empty() => Some((subquery, alias.as_ref())),
-        _ => None,
-    }
-}
-
 pub(crate) fn aliased_schema(mut schema: Schema, alias: Option<&TableAlias>) -> Result<Schema> {
     let columns = alias.map_or(&[][..], |alias| alias.columns.as_slice());
     if columns.len() > schema.fields.len() {
@@ -5733,6 +5716,16 @@ fn validate_nested_select_locks(ast: &impl Visit, root: Option<&Query>) -> Resul
     }
 }
 
+pub(crate) fn validate_except_quantifier(
+    op: SetOperator,
+    quantifier: &SetQuantifier,
+) -> Result<()> {
+    if op == SetOperator::Except && *quantifier == SetQuantifier::All {
+        return Err(Error::unsupported("EXCEPT/MINUS ALL clause"));
+    }
+    Ok(())
+}
+
 fn validate_set_operation(
     query: &Query,
     count: usize,
@@ -5764,9 +5757,7 @@ fn validate_set_operation(
             "set operation quantifier is not implemented",
         ));
     };
-    if *op == SetOperator::Except && *quantifier == SetQuantifier::All {
-        return Err(Error::unsupported("EXCEPT/MINUS ALL clause"));
-    }
+    validate_except_quantifier(*op, quantifier)?;
     for operand in [left, right] {
         let branch = bare_query(operand.as_ref().clone());
         match branch.body.as_ref() {
@@ -6022,7 +6013,11 @@ fn classify_with_index_options(
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Err(Error::unsupported("EXPLAIN only supports scalar SELECT"));
             };
-            if crate::series::is_apply(query) || sources(query)?.len() > 1 {
+            if crate::series::is_apply(query)
+                || sources(query)?.len() > 1
+                || has_derived_source(query)
+                || crate::series::uses(query)
+            {
                 if !matches!(
                     classify(inner.as_ref().clone(), count, check_shape)?,
                     Command::Select(_, _)

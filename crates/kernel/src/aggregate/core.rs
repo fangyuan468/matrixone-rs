@@ -94,6 +94,27 @@ pub(crate) fn find_aggregate(expr: &Expr) -> Option<String> {
     }
 }
 
+pub(crate) fn reject_where_aggregate(expr: &Expr) -> Result<()> {
+    if let Some(name) = find_aggregate(expr) {
+        return Err(Error::new(
+            1149,
+            "HY000",
+            format!("SQL syntax error: aggregate function {name} not allowed in WHERE clause"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn ungrouped_column(label: &str) -> Error {
+    Error::new(
+        20302,
+        "HY000",
+        format!(
+            "SQL syntax error: column {label:?} must appear in the GROUP BY clause or be used in an aggregate function"
+        ),
+    )
+}
+
 pub(crate) fn normalized(expr: &Expr) -> Expr {
     struct Normalize;
     impl VisitorMut for Normalize {

@@ -10,7 +10,7 @@ use sqlparser::ast::{
 
 use super::{
     SharedCompile, TableMask,
-    aggregate::{AGG_SLOT_PREFIX, agg_slot_index, contains_aggregate, rewrite_post_agg_expr},
+    aggregate::{AGG_SLOT_PREFIX, PostAggregate, agg_slot_index, contains_aggregate},
     expr::{
         CompileEnv, balance_boolean_chains, collect_slots, combine_conjuncts, compile_bound_expr,
         compile_bound_expr_with_custom, compile_bound_predicate,
@@ -22,8 +22,8 @@ use super::{
         classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
     },
     subquery::{
-        CorrelatedJoinSpec, CorrelatedSubqueryMode, SubqueryScope, compile_correlated_subquery,
-        compute_ranges_and_info, detach_subqueries, remap_op_subquery_indices,
+        CorrelatedJoinSpec, CorrelatedSubqueryMode, DetachedSubquery, SubqueryScope,
+        compile_correlated_subquery, compute_ranges_and_info, detach_subqueries,
         replace_corr_placeholders, rewrite_corr_scalar_in_expr, try_extract_exists,
     },
 };
@@ -31,10 +31,11 @@ use crate::{
     batch::SlotId,
     context::EvalContext,
     execute::{
-        expression::BoundExpr,
+        expression::{BoundExpr, ScopeSlot},
         physical::{
-            ApplyOp, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType, LimitOp, PhysicalOp,
-            PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode, WindowOp,
+            ApplyOp, DerivedOp, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType, LimitOp,
+            PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode, TableFunctionOp,
+            WindowOp,
         },
     },
     sort::SortDirection,
@@ -58,7 +59,9 @@ pub(super) fn plain_select(query: &Query) -> Option<&Select> {
     let mut shell = query.clone();
     *shell.body = SetExpr::Select(Box::new(remainder));
     shell.order_by = None;
-    if crate::sql::is_multi(query) {
+    if crate::sql::select_for_update(query).ok()? {
+        // The session owns lock acquisition. The physical plan only adds row
+        // identities when the caller requests a lock trace.
         shell.locks.clear();
     }
     shell.limit = None;
@@ -133,6 +136,7 @@ impl JoinTree {
 pub(super) struct ParsedSource {
     pub(super) alias: String,
     pub(super) binding_factor: TableFactor,
+    origin: Option<Arc<TableFactor>>,
     pub(super) schema: Schema,
     pub(super) base_table: Option<String>,
     pub(super) is_virtual_system: bool,
@@ -195,8 +199,6 @@ pub(super) fn compile_source_factor(
     join_type: JoinType,
     used_aliases: &mut Vec<String>,
     shared: &mut SharedCompile,
-    sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
-    sub_ins: &mut Vec<(PhysicalPlan, Kind)>,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
@@ -214,28 +216,77 @@ pub(super) fn compile_source_factor(
             ..
         } if partitions.is_empty() => {
             let table = crate::schema::table_name(name, context.database)?;
-            if crate::views::definition(view, &table)?.is_some() {
-                return Ok(None);
-            }
-            let (mut schema, is_virtual_system, est_rows) =
-                if let Some(temp_view) = view.temporary(&table)? {
-                    (temp_view.schema(&table)?, false, 1024)
-                } else if let Some(sys) = view.virtual_system_table(&table)? {
-                    (sys.schema()?, true, 1024)
-                } else if view.is_snapshot_relation(&table) {
-                    (view.schema(&table)?, false, 1024)
-                } else if let Some((_, s)) = view.column_table(&table)? {
-                    let est = if need_rows_hint {
-                        view.join_cold_rows_hint(&table, cancel)?
-                            .unwrap_or(64)
-                            .max(1)
-                    } else {
-                        64
-                    };
-                    (s, false, est)
-                } else {
-                    return Ok(None);
+            let definition = if view.temporary(&table)?.is_none() {
+                crate::views::definition(view, &table)?
+            } else {
+                None
+            };
+            let mut derived_op = None;
+            let (mut schema, is_virtual_system, est_rows) = if definition.is_some() {
+                if shared.view_stack.len() >= 32 || shared.view_stack.contains(&table) {
+                    return Err(Error::unsupported("cyclic or excessively nested view"));
+                }
+                let subqueries = context
+                    .subqueries
+                    .ok_or_else(|| Error::unsupported("view binding context required"))?;
+                shared.view_stack.push(table.clone());
+                let bound = subqueries.bind_view(
+                    &table,
+                    context,
+                    shared.check_stored_prepare,
+                    &mut |query, view, context| {
+                        Ok(
+                            compile_select_with_state(query, shared, view, context, cancel)?.map(
+                                |(plan, schema, _, rows)| super::super::BoundView {
+                                    plan,
+                                    schema,
+                                    rows,
+                                },
+                            ),
+                        )
+                    },
+                );
+                shared.view_stack.pop();
+                let Some((bound, scope)) = bound? else {
+                    return Err(Error::unsupported("view query is not implemented"));
                 };
+                let mut schema = view.schema(&table)?;
+                let identity_schema = if context.lock_trace.is_some() {
+                    schema.fields.push(row_key_field());
+                    (bound.schema.fields.len() > schema.fields.len()).then(|| schema.clone())
+                } else {
+                    None
+                };
+                derived_op = Some(PhysicalOp::Derived(Box::new(DerivedOp {
+                    #[cfg(test)]
+                    trace: None,
+                    plan: bound.plan,
+                    identity_schema,
+                    view_scope: Some(scope),
+                })));
+                (schema, false, bound.rows)
+            } else if let Some(temp_view) = view.temporary(&table)? {
+                (temp_view.schema(&table)?, false, 1024)
+            } else if let Some(sys) = view.virtual_system_table(&table)? {
+                view.check_system_table_visibility(&table)?;
+                (sys.schema()?, true, 1024)
+            } else if view.is_snapshot_relation(&table) {
+                (view.schema(&table)?, false, 1024)
+            } else if let Some((_, s)) = view
+                .column_table(&table)
+                .map_err(|error| crate::schema::relation_error(&table, error))?
+            {
+                let est = if need_rows_hint {
+                    view.join_cold_rows_hint(&table, cancel)?
+                        .unwrap_or(64)
+                        .max(1)
+                } else {
+                    64
+                };
+                (s, false, est)
+            } else {
+                return Ok(None);
+            };
             if !with_hints.is_empty() {
                 let twj = sqlparser::ast::TableWithJoins {
                     relation: factor.clone(),
@@ -248,6 +299,9 @@ pub(super) fn compile_source_factor(
                 .map(|a| a.name.value.clone())
                 .or_else(|| name.0.last().map(|id| id.value.clone()))
                 .ok_or_else(|| crate::types::bad("empty relation name"))?;
+            let identity = (derived_op.is_some() && context.lock_trace.is_some())
+                .then(|| schema.fields.pop())
+                .flatten();
             if let Some(a) = alias
                 && !a.columns.is_empty()
             {
@@ -264,6 +318,7 @@ pub(super) fn compile_source_factor(
             {
                 return Ok(None);
             }
+            schema.fields.extend(identity);
             used_aliases.push(alias_name.clone());
             let mut binding_factor = factor.clone();
             if let TableFactor::Table { alias: Some(a), .. } = &mut binding_factor {
@@ -272,10 +327,15 @@ pub(super) fn compile_source_factor(
             Ok(Some(ParsedSource {
                 alias: alias_name,
                 binding_factor,
+                origin: None,
                 schema,
-                base_table: Some(table),
+                base_table: if derived_op.is_some() {
+                    None
+                } else {
+                    Some(table)
+                },
                 is_virtual_system,
-                derived_op: None,
+                derived_op,
                 est_rows,
                 join_type,
                 include_row_key: false,
@@ -299,118 +359,69 @@ pub(super) fn compile_source_factor(
             used_aliases.push(alias_name.clone());
 
             let tracing = context.lock_trace.is_some();
-            let (op, mut schema, est_rows) = if tracing {
-                let subq = context
-                    .subqueries
-                    .ok_or_else(crate::row_identity::unsupported)?;
-                let (reply, mut schema) =
-                    subq.select_derived(subquery, context, shared.bind_only)?;
-                schema.fields.push(row_key_field());
-                let est = (reply.rows.len() as u64).max(1);
-                (
-                    PhysicalOp::InlineRows(Box::new((schema.clone(), reply.rows))),
-                    schema,
-                    est,
-                )
-            } else if crate::execute::route::is_legacy_env()
-                && let Some(subq) = context
-                    .subqueries
-                    .filter(|s| !s.is_view_definition() && shared.is_shared_derived(subquery))
-            {
-                let (reply, sub_schema) =
-                    subq.select_derived(subquery, context, shared.bind_only)?;
-                let est = (reply.rows.len() as u64).max(1);
-                (
-                    PhysicalOp::InlineRows(Box::new((sub_schema.clone(), reply.rows))),
-                    sub_schema,
-                    est,
-                )
-            } else if shared.is_shared_derived(subquery) {
-                if let Some((_, spool, cached_schema, est)) = shared
-                    .spools
-                    .iter()
-                    .find(|(q, _, _, _)| q == subquery.as_ref())
-                {
-                    (
-                        PhysicalOp::Spool(spool.clone()),
-                        cached_schema.clone(),
-                        *est,
-                    )
-                } else {
-                    let prev_hint = shared.force_rows_hint;
-                    shared.force_rows_hint = true;
-                    let compiled =
-                        compile_select_with_state(subquery, shared, view, context, cancel);
-                    shared.force_rows_hint = prev_hint;
-                    if let Some((plan, sub_schema, _, est)) = compiled? {
-                        let spool = Arc::new(SpoolNode::new(plan, sub_schema.clone()));
-                        shared.spools.push((
-                            subquery.as_ref().clone(),
-                            spool.clone(),
-                            sub_schema.clone(),
-                            est,
-                        ));
-                        (PhysicalOp::Spool(spool), sub_schema, est)
-                    } else if need_rows_hint
-                        && let Some(subq) = context.subqueries.filter(|s| !s.is_view_definition())
-                    {
-                        let (reply, sub_schema) =
-                            subq.select_derived(subquery, context, shared.bind_only)?;
-                        let est = (reply.rows.len() as u64).max(1);
-                        (
-                            PhysicalOp::InlineRows(Box::new((sub_schema.clone(), reply.rows))),
-                            sub_schema,
-                            est,
-                        )
-                    } else {
-                        return Ok(None);
-                    }
-                }
+            let inner_context = EvalContext {
+                outer: None,
+                scope_columns: None,
+                exists_only: false,
+                ..context
+            };
+            let share = !tracing
+                && shared.is_shared_derived(subquery)
+                && context.subqueries.is_some_and(|subqueries| {
+                    subqueries.derived_safe_to_share(subquery, inner_context)
+                });
+            let cached = share
+                .then(|| {
+                    shared
+                        .spools
+                        .iter()
+                        .find(|(query, ..)| query == subquery.as_ref())
+                })
+                .flatten();
+            let (op, mut schema, est_rows) = if let Some((_, spool, schema, rows)) = cached {
+                (PhysicalOp::Spool(spool.clone()), schema.clone(), *rows)
             } else {
-                let prev_hint = shared.force_rows_hint;
-                shared.force_rows_hint = true;
-                let compiled = compile_select_with_state(subquery, shared, view, context, cancel);
-                shared.force_rows_hint = prev_hint;
-                if let Some((mut plan, sub_schema, _, est)) = compiled? {
-                    // Remap subqueries inside non-spooled derived sources into the outer plan env.
-                    let scalar_offset = sub_scalars.len();
-                    let in_offset = sub_ins.len();
-                    if scalar_offset > 0 || in_offset > 0 {
-                        remap_op_subquery_indices(&mut plan.root, scalar_offset, in_offset);
-                    }
-                    for s in plan.scalar_subqueries {
-                        sub_scalars.push((s, Kind::Int));
-                    }
-                    for s in plan.in_subqueries {
-                        sub_ins.push((s, Kind::Int));
-                    }
-                    (plan.root, sub_schema, est)
-                } else if need_rows_hint
-                    && let Some(subq) = context.subqueries.filter(|s| !s.is_view_definition())
-                {
-                    let (reply, sub_schema) =
-                        subq.select_derived(subquery, context, shared.bind_only)?;
-                    let est = (reply.rows.len() as u64).max(1);
-                    (
-                        PhysicalOp::InlineRows(Box::new((sub_schema.clone(), reply.rows))),
-                        sub_schema,
-                        est,
-                    )
-                } else {
+                let previous = std::mem::replace(&mut shared.in_derived, true);
+                let compiled =
+                    compile_select_with_state(subquery, shared, view, inner_context, cancel);
+                shared.in_derived = previous;
+                let Some((plan, mut schema, _, rows)) = compiled? else {
                     return Ok(None);
-                }
+                };
+                let op = if share {
+                    let spool = Arc::new(SpoolNode::new(plan, schema.clone()));
+                    shared.spools.push((
+                        subquery.as_ref().clone(),
+                        spool.clone(),
+                        schema.clone(),
+                        rows,
+                    ));
+                    PhysicalOp::Spool(spool)
+                } else {
+                    let identity_schema = if tracing {
+                        let keys = crate::sql::sources(subquery)?.len();
+                        schema
+                            .fields
+                            .truncate(schema.fields.len().saturating_sub(keys));
+                        schema.fields.push(row_key_field());
+                        (keys > 1).then(|| schema.clone())
+                    } else {
+                        None
+                    };
+                    PhysicalOp::Derived(Box::new(DerivedOp {
+                        #[cfg(test)]
+                        trace: Some((subquery.to_string(), context.join_reorder_forbidden)),
+                        plan,
+                        identity_schema,
+                        view_scope: None,
+                    }))
+                };
+                (op, schema, rows)
             };
 
-            if let Some(a) = alias
-                && !a.columns.is_empty()
-            {
-                if a.columns.len() + usize::from(tracing) != schema.fields.len() {
-                    return Ok(None);
-                }
-                for (field, col_ident) in schema.fields.iter_mut().zip(&a.columns) {
-                    field.name = col_ident.name.value.clone();
-                }
-            }
+            let identity = tracing.then(|| schema.fields.pop()).flatten();
+            schema = crate::sql::aliased_schema(schema, alias.as_ref())?;
+            schema.fields.extend(identity);
             let binding_factor = TableFactor::Table {
                 name: sqlparser::ast::ObjectName(vec![Ident::new(&alias_name)]),
                 alias: None,
@@ -424,6 +435,7 @@ pub(super) fn compile_source_factor(
             Ok(Some(ParsedSource {
                 alias: alias_name,
                 binding_factor,
+                origin: Some(Arc::new(factor.clone())),
                 schema,
                 base_table: None,
                 is_virtual_system: false,
@@ -440,7 +452,7 @@ pub(super) fn compile_source_factor(
             partitions,
             json_path: None,
             ..
-        } if need_rows_hint && with_hints.is_empty() && partitions.is_empty() => {
+        } if with_hints.is_empty() && partitions.is_empty() => {
             let twj = sqlparser::ast::TableWithJoins {
                 relation: factor.clone(),
                 joins: Vec::new(),
@@ -448,13 +460,8 @@ pub(super) fn compile_source_factor(
             let Some(series_src) = crate::series::source(&twj)? else {
                 return Ok(None);
             };
-            let (plan, schema) = series_src.plan(context, shared.bind_only)?;
-            let rows: Vec<_> = match plan {
-                Some(plan) => plan.rows(cancel)?.into_iter().map(|(_, row)| row).collect(),
-                None if shared.bind_only => Vec::new(),
-                None => return Ok(None),
-            };
-            let est_rows = (rows.len() as u64).max(1);
+            let (_, schema) = series_src.plan(context, true)?;
+            let est_rows = 64;
             let alias_name = series_src.alias.to_string();
             if used_aliases
                 .iter()
@@ -476,10 +483,14 @@ pub(super) fn compile_source_factor(
             Ok(Some(ParsedSource {
                 alias: alias_name,
                 binding_factor,
+                origin: None,
                 schema: schema.clone(),
                 base_table: None,
                 is_virtual_system: false,
-                derived_op: Some(PhysicalOp::InlineRows(Box::new((schema, rows)))),
+                derived_op: Some(PhysicalOp::TableFunction(Box::new(TableFunctionOp {
+                    table: twj,
+                    schema,
+                }))),
                 est_rows,
                 join_type,
                 include_row_key: false,
@@ -492,8 +503,6 @@ pub(super) fn compile_source_factor(
 pub(super) fn parse_select_inputs<'a>(
     query: &'a Query,
     shared: &mut SharedCompile,
-    sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
-    sub_ins: &mut Vec<(PhysicalPlan, Kind)>,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
@@ -546,8 +555,7 @@ pub(super) fn parse_select_inputs<'a>(
     let mut hidden_using_cols = std::collections::HashSet::new();
     let mut merged_using_exprs = std::collections::HashMap::new();
     let mut full_coalesce_cols = std::collections::HashMap::new();
-    let need_rows_hint =
-        shared.force_rows_hint || query.with.is_some() || crate::sql::is_multi(query);
+    let need_rows_hint = shared.in_derived || query.with.is_some() || crate::sql::is_multi(query);
 
     fn resolve_using_col(
         inputs: &[ParsedSource],
@@ -605,8 +613,6 @@ pub(super) fn parse_select_inputs<'a>(
         merged_using_exprs: &mut std::collections::HashMap<String, Expr>,
         full_coalesce_cols: &mut std::collections::HashMap<(usize, usize), (String, Expr)>,
         shared: &mut SharedCompile,
-        sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
-        sub_ins: &mut Vec<(PhysicalPlan, Kind)>,
         view: &View<'_>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
@@ -627,8 +633,6 @@ pub(super) fn parse_select_inputs<'a>(
                 merged_using_exprs,
                 full_coalesce_cols,
                 shared,
-                sub_scalars,
-                sub_ins,
                 view,
                 context,
                 cancel,
@@ -640,8 +644,6 @@ pub(super) fn parse_select_inputs<'a>(
             join_type,
             used_aliases,
             shared,
-            sub_scalars,
-            sub_ins,
             view,
             context,
             cancel,
@@ -666,8 +668,6 @@ pub(super) fn parse_select_inputs<'a>(
         merged_using_exprs: &mut std::collections::HashMap<String, Expr>,
         full_coalesce_cols: &mut std::collections::HashMap<(usize, usize), (String, Expr)>,
         shared: &mut SharedCompile,
-        sub_scalars: &mut Vec<(PhysicalPlan, Kind)>,
-        sub_ins: &mut Vec<(PhysicalPlan, Kind)>,
         view: &View<'_>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
@@ -684,8 +684,6 @@ pub(super) fn parse_select_inputs<'a>(
             merged_using_exprs,
             full_coalesce_cols,
             shared,
-            sub_scalars,
-            sub_ins,
             view,
             context,
             cancel,
@@ -721,8 +719,6 @@ pub(super) fn parse_select_inputs<'a>(
                 merged_using_exprs,
                 full_coalesce_cols,
                 shared,
-                sub_scalars,
-                sub_ins,
                 view,
                 context,
                 cancel,
@@ -925,8 +921,6 @@ pub(super) fn parse_select_inputs<'a>(
             JoinType::Inner,
             &mut used_aliases,
             shared,
-            sub_scalars,
-            sub_ins,
             view,
             context,
             cancel,
@@ -978,6 +972,7 @@ pub(super) fn parse_select_inputs<'a>(
         inputs.push(ParsedSource {
             alias,
             binding_factor: right.clone(),
+            origin: None,
             schema,
             base_table: None,
             is_virtual_system: false,
@@ -999,8 +994,6 @@ pub(super) fn parse_select_inputs<'a>(
             &mut merged_using_exprs,
             &mut full_coalesce_cols,
             shared,
-            sub_scalars,
-            sub_ins,
             view,
             context,
             cancel,
@@ -1169,6 +1162,13 @@ pub(super) fn trace_output_runtime_target(
                 kind,
             })
         }
+        PhysicalOp::Derived(op) => {
+            if op.view_scope.is_some() {
+                None
+            } else {
+                trace_output_runtime_target(&op.plan.root, out_slot, view)
+            }
+        }
         PhysicalOp::Filter(f) => trace_output_runtime_target(&f.input, out_slot, view),
         PhysicalOp::Project(p) => match p.exprs.get(out_slot)? {
             BoundExpr::Slot { slot, .. } => {
@@ -1200,7 +1200,8 @@ pub(super) fn trace_output_runtime_target(
         },
         PhysicalOp::OneRow
         | PhysicalOp::Apply(_)
-        | PhysicalOp::InlineRows(_)
+        | PhysicalOp::TableFunction(_)
+        | PhysicalOp::Set(_)
         | PhysicalOp::Limit(_)
         | PhysicalOp::Spool(_)
         | PhysicalOp::Window(_)
@@ -1276,6 +1277,18 @@ pub(super) fn bind_select_clauses(
     scope: &mut SubqueryScope<'_>,
 ) -> Result<Option<BoundClauses>> {
     let select = parsed.select;
+    if let Some(selection) = &select.selection {
+        crate::aggregate::core::reject_where_aggregate(selection)?;
+    }
+
+    if parsed.inputs.is_empty()
+        && select
+            .projection
+            .iter()
+            .any(|item| matches!(item, SelectItem::Wildcard(_)))
+    {
+        return Err(crate::bind::no_tables_used());
+    }
     let mut expanded_items: Vec<SelectItem> = Vec::with_capacity(select.projection.len());
     for item in &select.projection {
         match item {
@@ -1322,7 +1335,7 @@ pub(super) fn bind_select_clauses(
                     .iter()
                     .find(|src| crate::schema::name_eq(&src.alias, target_alias))
                 else {
-                    return Ok(None);
+                    return Err(crate::bind::missing_table_qualifier(target_alias));
                 };
                 if parsed.inputs.len() == 1
                     && src.is_virtual_system
@@ -1475,15 +1488,23 @@ pub(super) fn bind_select_clauses(
     let order_start = all_exprs.len();
     let mut order_specs = Vec::new();
     if let Some(order) = &query.order_by {
+        let historical_schema = match parsed.inputs.as_slice() {
+            [source]
+                if source
+                    .base_table
+                    .as_deref()
+                    .is_some_and(|name| scope.view.is_snapshot_relation(name)) =>
+            {
+                Some(&source.schema)
+            }
+            _ => None,
+        };
         for item in &order.exprs {
-            let ordinal = match crate::bind::order_position(
+            let ordinal = crate::bind::order_position(
                 crate::bind::unparenthesized(&item.expr),
                 select_exprs.len(),
-            ) {
-                Ok(Some(pos)) => Some(select_exprs[pos].clone()),
-                Ok(None) => None,
-                Err(_) => return Ok(None),
-            };
+            )?
+            .map(|pos| select_exprs[pos].clone());
             let expr = if let Some(o) = ordinal {
                 o
             } else if let Expr::Identifier(id) = crate::bind::unparenthesized(&item.expr) {
@@ -1506,7 +1527,18 @@ pub(super) fn bind_select_clauses(
                 )
             };
             all_exprs.push(expr);
-            order_specs.push((item.asc != Some(false), item.nulls_first));
+            let asc = item.asc != Some(false);
+            let nulls_first = item.nulls_first.or_else(|| {
+                (asc && historical_schema.is_some_and(|schema| {
+                    crate::ivfflat::historical_distance_nulls_last(
+                        &item.expr,
+                        &select.projection,
+                        schema,
+                    )
+                }))
+                .then_some(false)
+            });
+            order_specs.push((asc, nulls_first));
         }
     }
     let order_end = all_exprs.len();
@@ -1571,9 +1603,7 @@ pub(super) fn bind_select_clauses(
         }
     }
 
-    let (ranges, mut global_info) = if parsed.inputs.is_empty() {
-        (Vec::new(), Vec::new())
-    } else {
+    let (ranges, mut global_info) = {
         let bind_inputs: Vec<(TableFactor, Schema)> = parsed
             .inputs
             .iter()
@@ -1602,16 +1632,23 @@ pub(super) fn bind_select_clauses(
         if let Some(tree) = &parsed.join_tree {
             assign_on_scopes(tree, &node_on_ranges, &mut on_scopes);
         }
-        let ranges = match crate::join::bind_inner_slots_scoped(
+        let binding = if scope.shared.bind_without_outer {
+            crate::join::InnerSlotBinding::WithoutOuterScope
+        } else if scope.shared.set_branch
+            || scope.shared.in_derived
+            || parsed.inputs.iter().any(|input| input.derived_op.is_some())
+        {
+            crate::join::InnerSlotBinding::Strict
+        } else {
+            crate::join::InnerSlotBinding::Permissive
+        };
+        let ranges = crate::join::bind_inner_slots_scoped(
             &bind_inputs,
             &mut all_exprs,
             &on_scopes,
             scope.context.outer,
-        ) {
-            Ok(ranges) => ranges,
-            Err(err) if matches!(err.code, 1052 | 1054 | 20301) => return Err(err),
-            Err(_) => return Ok(None),
-        };
+            binding,
+        )?;
         let mut global_info: Vec<(usize, usize, Kind)> = Vec::new();
         for (table_idx, (src, range)) in parsed.inputs.iter().zip(&ranges).enumerate() {
             debug_assert_eq!(range.start, global_info.len());
@@ -1777,8 +1814,8 @@ pub(super) fn build_output_pipeline(
     has_group_by: bool,
     limit: Option<usize>,
     offset: usize,
-    sub_scalars: Vec<(PhysicalPlan, Kind)>,
-    sub_ins: Vec<(PhysicalPlan, Kind)>,
+    sub_scalars: Vec<DetachedSubquery>,
+    sub_ins: Vec<DetachedSubquery>,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
@@ -1787,7 +1824,8 @@ pub(super) fn build_output_pipeline(
     let having_ast = clauses.having_index.map(|i| &clauses.all_exprs[i]);
     let has_aggregates = has_group_by
         || select_ast.iter().any(contains_aggregate)
-        || having_ast.is_some_and(contains_aggregate);
+        || having_ast.is_some_and(contains_aggregate)
+        || order_ast.iter().any(contains_aggregate);
     if !has_aggregates && having_ast.is_some() {
         let mut ungrouped_col = None;
         for expr in select_ast.iter().chain(having_ast) {
@@ -1807,13 +1845,7 @@ pub(super) fn build_output_pipeline(
             }
         }
         if let Some(label) = ungrouped_col {
-            return Err(Error::new(
-                20302,
-                "HY000",
-                format!(
-                    "SQL syntax error: column {label:?} must appear in the GROUP BY clause or be used in an aggregate function"
-                ),
-            ));
+            return Err(crate::aggregate::core::ungrouped_column(&label));
         }
         return Err(crate::types::Error::unsupported(
             "HAVING without grouping or an aggregate is not implemented",
@@ -1840,7 +1872,7 @@ pub(super) fn build_output_pipeline(
                 ));
             }
             let Some(bound) =
-                compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None, cenv)
+                compile_bound_expr(g_expr, &|g| base_slots.get(&g).cloned(), None, cenv)?
             else {
                 return Ok(None);
             };
@@ -1849,39 +1881,38 @@ pub(super) fn build_output_pipeline(
             bound_groups.push(bound);
         }
 
-        let mut agg_specs = Vec::new();
-        let mut agg_kinds = Vec::new();
-        let mut agg_ast_keys = Vec::new();
+        let group_keys = group_ast
+            .iter()
+            .map(crate::aggregate::core::normalized)
+            .collect::<Vec<_>>();
+        let column_label = |global: usize| {
+            let &(input, column, _) = clauses.global_info.get(global)?;
+            let source = &inputs[input];
+            Some(format!(
+                "{}.{}",
+                source.alias, source.schema.fields[column].name
+            ))
+        };
+        let mut aggregates = PostAggregate {
+            group_keys: &group_keys,
+            group_count: group_kinds.len(),
+            base_slots,
+            cenv,
+            column_label: Some(&column_label),
+            specs: Vec::new(),
+            kinds: Vec::new(),
+            keys: Vec::new(),
+        };
         let mut rewritten_selects = Vec::with_capacity(select_ast.len());
         for s_expr in select_ast {
-            let Some(rewritten) = rewrite_post_agg_expr(
-                s_expr,
-                group_ast,
-                &group_kinds,
-                base_slots,
-                cenv,
-                &mut agg_specs,
-                &mut agg_kinds,
-                &mut agg_ast_keys,
-            )?
-            else {
+            let Some(rewritten) = aggregates.rewrite(s_expr)? else {
                 return Ok(None);
             };
             rewritten_selects.push(rewritten);
         }
         let rewritten_having = match having_ast {
             Some(h) => {
-                let Some(rewritten) = rewrite_post_agg_expr(
-                    h,
-                    group_ast,
-                    &group_kinds,
-                    base_slots,
-                    cenv,
-                    &mut agg_specs,
-                    &mut agg_kinds,
-                    &mut agg_ast_keys,
-                )?
-                else {
+                let Some(rewritten) = aggregates.rewrite(h)? else {
                     return Ok(None);
                 };
                 Some(rewritten)
@@ -1910,17 +1941,7 @@ pub(super) fn build_output_pipeline(
                 if distinct {
                     return Err(distinct_order_err());
                 }
-                let Some(rewritten) = rewrite_post_agg_expr(
-                    o_expr,
-                    group_ast,
-                    &group_kinds,
-                    base_slots,
-                    cenv,
-                    &mut agg_specs,
-                    &mut agg_kinds,
-                    &mut agg_ast_keys,
-                )?
-                else {
+                let Some(rewritten) = aggregates.rewrite(o_expr)? else {
                     return Ok(None);
                 };
                 let extra_pos = select_ast.len() + extra_order_rewritten.len();
@@ -1930,13 +1951,43 @@ pub(super) fn build_output_pipeline(
         }
 
         let mut post_agg_kinds = group_kinds;
-        post_agg_kinds.extend(agg_kinds);
+        post_agg_kinds.extend(aggregates.kinds);
         let mut agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
             input: Box::new(input_op),
             group_by: bound_groups,
-            aggregates: agg_specs,
+            aggregates: aggregates.specs,
             output_schema: crate::execute::schema(post_agg_kinds.clone()),
         });
+        // Bind deferred subqueries against the complete source columns.
+        // These columns are never materialized for post-aggregate evaluation.
+        let mut source_schema = crate::execute::schema(
+            clauses
+                .global_info
+                .iter()
+                .map(|(_, _, kind)| kind.clone())
+                .collect(),
+        );
+        let source_columns: Vec<_> = cenv
+            .outer_columns
+            .iter()
+            .map(|slot| slot.column(None))
+            .collect();
+        let correlated = std::cell::Cell::new(false);
+        for column in &source_columns {
+            source_schema.fields[column.index].name = column.storage_name.clone();
+        }
+        let grouped_scope = crate::context::OuterScope {
+            schema: Some(&source_schema),
+            columns: &source_columns,
+            row: None,
+            parent: cenv.context.outer,
+            correlated: &correlated,
+        };
+        let post_cenv = CompileEnv {
+            outer_columns: &[],
+            grouped_scope: Some(&grouped_scope),
+            ..*cenv
+        };
         if let Some(having_rewritten) = rewritten_having {
             let post_agg_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
                 let idx = agg_slot_index(idx_expr)?;
@@ -1945,9 +1996,10 @@ pub(super) fn build_output_pipeline(
             let Some(pred) = compile_bound_predicate_with_custom(
                 &having_rewritten,
                 &|_| None,
-                cenv,
+                &post_cenv,
                 Some(&post_agg_lookup),
-            ) else {
+            )?
+            else {
                 return Ok(None);
             };
             agg_op = PhysicalOp::Filter(FilterOp {
@@ -1985,9 +2037,10 @@ pub(super) fn build_output_pipeline(
                 &expr,
                 &|_| None,
                 None,
-                cenv,
+                &post_cenv,
                 Some(&post_win_lookup),
-            ) else {
+            )?
+            else {
                 return Ok(None);
             };
             proj_kinds.push(bound.kind().clone());
@@ -2058,7 +2111,8 @@ pub(super) fn build_output_pipeline(
                 None,
                 cenv,
                 Some(&win_lookup),
-            ) else {
+            )?
+            else {
                 return Ok(None);
             };
             proj_kinds.push(bound.kind().clone());
@@ -2207,6 +2261,44 @@ pub(super) fn derived_nesting_depth(query: &Query) -> usize {
     max_depth
 }
 
+fn preserves_source_order(query: &Query) -> bool {
+    use sqlparser::ast::{Visit, Visitor};
+    struct OrderSensitive(usize);
+    impl Visitor for OrderSensitive {
+        fn pre_visit_query(&mut self, _: &Query) -> std::ops::ControlFlow<()> {
+            self.0 += 1;
+            std::ops::ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &Query) -> std::ops::ControlFlow<()> {
+            self.0 -= 1;
+            std::ops::ControlFlow::Continue(())
+        }
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
+            if self.0 == 0
+                && matches!(expr, Expr::Function(f) if f.over.is_some() || [
+                "sum", "avg", "min", "max", "group_concat", "any_value", "median",
+                "variance", "stddev", "stddev_pop", "stddev_samp", "var_pop", "var_samp",
+            ].iter().any(|name| f.name.to_string().eq_ignore_ascii_case(name)))
+            {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        }
+    }
+    if query.limit.is_some() || query.offset.is_some() {
+        return true;
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    select.projection.iter().any(|item| {
+        matches!(item, SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias {expr, ..}
+            if Visit::visit(expr, &mut OrderSensitive(0)).is_break())
+    })
+}
+
 pub(super) fn compile_select_with_state(
     query: &Query,
     shared: &mut SharedCompile,
@@ -2214,23 +2306,26 @@ pub(super) fn compile_select_with_state(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<CompiledSelectPlan>> {
+    if matches!(query.body.as_ref(), SetExpr::Query(_)) {
+        let mut query = query.clone();
+        crate::sql::flatten_select(&mut query)?;
+        return compile_select_with_state(&query, shared, view, context, cancel);
+    }
+    if matches!(query.body.as_ref(), SetExpr::SetOperation { .. }) {
+        return super::set::compile(query, shared, view, context, cancel);
+    }
     if derived_nesting_depth(query) > 8 {
         return Err(crate::types::Error::resource(
             "more than 8 nested derived tables",
         ));
     }
-    let mut sub_scalars: Vec<(PhysicalPlan, Kind)> = Vec::new();
-    let mut sub_ins: Vec<(PhysicalPlan, Kind)> = Vec::new();
-    let Some(mut parsed) = parse_select_inputs(
-        query,
-        shared,
-        &mut sub_scalars,
-        &mut sub_ins,
-        view,
-        context,
-        cancel,
-    )?
-    else {
+    let mut sub_scalars: Vec<DetachedSubquery> = Vec::new();
+    let source_context = EvalContext {
+        join_reorder_forbidden: context.join_reorder_forbidden || preserves_source_order(query),
+        ..context
+    };
+    let mut sub_ins: Vec<DetachedSubquery> = Vec::new();
+    let Some(parsed) = parse_select_inputs(query, shared, view, source_context, cancel)? else {
         return Ok(None);
     };
     if parsed.distinct
@@ -2248,21 +2343,8 @@ pub(super) fn compile_select_with_state(
             "SQL syntax error: unsupported constant in ORDER BY",
         ));
     }
-    if parsed.inputs.iter().any(|src| {
-        src.schema
-            .indexes
-            .iter()
-            .any(|idx| idx.algorithm == crate::types::IndexAlgorithm::Ivfflat)
-    }) && (parsed.limit.is_some()
-        || query.order_by.is_some()
-        || matches!(
-            query.body.as_ref(),
-            SetExpr::Select(s) if s.selection.is_some()
-        ))
-    {
-        return Ok(None);
-    }
-    let Some(mut clauses) = ({
+    let Some(clauses) = ({
+        let nested_source = shared.set_branch || shared.in_derived;
         let mut scope = SubqueryScope {
             shared,
             view,
@@ -2270,7 +2352,16 @@ pub(super) fn compile_select_with_state(
             cancel,
             scalars: sub_scalars,
             ins: sub_ins,
-            allow_raw_subqueries: parsed.inputs.len() > 1,
+            allow_raw_subqueries: nested_source
+                || parsed.inputs.len() > 1
+                || parsed.inputs.iter().any(|source| {
+                    matches!(&source.derived_op, Some(PhysicalOp::Derived(op)) if op.view_scope.is_some())
+                })
+                || crate::sql::has_derived_source(query)
+                || crate::series::uses(query)
+                || context
+                    .subqueries
+                    .is_some_and(|subqueries| subqueries.is_view_definition()),
         };
         let clauses = bind_select_clauses(query, &parsed, &mut scope)?;
         sub_scalars = scope.scalars;
@@ -2313,15 +2404,24 @@ pub(super) fn compile_select_with_state(
     } else {
         Vec::new()
     };
-    let outer_columns: Vec<(usize, String, String)> = if clauses
+    let outer_columns = if clauses
         .all_exprs
         .iter()
         .any(super::expr::expr_has_raw_subquery)
     {
         let mut cols = Vec::new();
         for (src, range) in parsed.inputs.iter().zip(&clauses.ranges) {
+            let origin = src
+                .origin
+                .clone()
+                .unwrap_or_else(|| Arc::new(src.binding_factor.clone()));
             for (g, field) in range.clone().zip(&src.schema.fields) {
-                cols.push((g, src.alias.clone(), field.name.clone()));
+                cols.push(ScopeSlot {
+                    index: g,
+                    alias: src.alias.clone(),
+                    name: field.name.clone(),
+                    origin: origin.clone(),
+                });
             }
         }
         cols
@@ -2334,15 +2434,53 @@ pub(super) fn compile_select_with_state(
         } else {
             None
         };
+    let ivfflat_query = match parsed.inputs.as_slice() {
+        [source]
+            if source.base_table.is_some()
+                && query.order_by.is_some()
+                && query.limit.is_some()
+                && source
+                    .schema
+                    .indexes
+                    .iter()
+                    .any(crate::types::Index::is_ivfflat) =>
+        {
+            Some(query)
+        }
+        _ => None,
+    };
     let cenv = CompileEnv {
         context,
+        ivfflat_query,
         join_correlation_filter: correlation_filter.as_ref(),
         scalar_kinds: &scalar_kinds,
         in_kinds: &in_kinds,
         fulltext_sources: &fulltext_sources,
         outer_columns: &outer_columns,
+        binding_complete: !shared.bind_without_outer,
+        grouped_scope: None,
     };
+    build_select_plan(
+        parsed,
+        clauses,
+        (sub_scalars, sub_ins),
+        query,
+        view,
+        shared,
+        &cenv,
+    )
+}
 
+fn build_select_plan(
+    mut parsed: ParsedSelect<'_>,
+    mut clauses: BoundClauses,
+    subqueries: (Vec<DetachedSubquery>, Vec<DetachedSubquery>),
+    query: &Query,
+    view: &View<'_>,
+    shared: &mut SharedCompile,
+    cenv: &CompileEnv<'_>,
+) -> Result<Option<CompiledSelectPlan>> {
+    let (sub_scalars, sub_ins) = subqueries;
     let mut top_slots = BTreeSet::new();
     for range in [
         clauses.select_range.clone(),
@@ -2360,7 +2498,7 @@ pub(super) fn compile_select_with_state(
     {
         return Ok(None);
     }
-    if !outer_columns.is_empty() {
+    if !cenv.outer_columns.is_empty() {
         for g in 0..clauses.global_info.len() {
             top_slots.insert(g);
         }
@@ -2383,7 +2521,7 @@ pub(super) fn compile_select_with_state(
         let mut root_op = PhysicalOp::OneRow;
         let where_exprs = &clauses.all_exprs[clauses.where_range.clone()];
         if let Some(combined) = combine_conjuncts(where_exprs.to_vec()) {
-            let Some(pred) = compile_bound_predicate(&combined, &|_| None, &cenv) else {
+            let Some(pred) = compile_bound_predicate(&combined, &|_| None, cenv)? else {
                 return Ok(None);
             };
             root_op = PhysicalOp::Filter(FilterOp {
@@ -2403,7 +2541,7 @@ pub(super) fn compile_select_with_state(
             parsed.offset,
             sub_scalars,
             sub_ins,
-            &cenv,
+            cenv,
         )?
         else {
             return Ok(None);
@@ -2426,7 +2564,7 @@ pub(super) fn compile_select_with_state(
             0,
             shared.alloc_scan_id(),
             est_rows as f64,
-            &cenv,
+            cenv,
         )?
         else {
             return Ok(None);
@@ -2446,10 +2584,14 @@ pub(super) fn compile_select_with_state(
             combine_conjuncts(clauses.all_exprs[clauses.where_range.clone()].to_vec())
         {
             let slots = slot_lookup_map(&globals, &clauses.global_info);
-            let Some(predicate) =
-                compile_bound_predicate(&expr, &|index| slots.get(&index).cloned(), &cenv)
-            else {
-                return Ok(None);
+            let predicate = match compile_bound_predicate(&expr, &|i| slots.get(&i).cloned(), cenv)
+            {
+                Ok(Some(predicate)) => predicate,
+                // Unsupported filter features leave this APPLY shape unavailable.
+                // Binding errors still propagate through the shared compiler.
+                Ok(None) => return Ok(None),
+                Err(error) if error.state == "0A000" => return Ok(None),
+                Err(error) => return Err(error),
             };
             op = PhysicalOp::Filter(FilterOp {
                 input: Box::new(op),
@@ -2651,7 +2793,7 @@ pub(super) fn compile_select_with_state(
                 t,
                 scan_id,
                 filtered_rows,
-                &cenv,
+                cenv,
             )?
             else {
                 return Ok(None);
@@ -2669,7 +2811,7 @@ pub(super) fn compile_select_with_state(
             &clauses.global_info,
             corr_joins,
             view,
-            &cenv,
+            cenv,
         )?
         else {
             return Ok(None);
@@ -2735,7 +2877,7 @@ pub(super) fn compile_select_with_state(
                 t,
                 scan_id,
                 filtered_rows,
-                &cenv,
+                cenv,
             )?
             else {
                 return Ok(None);
@@ -2756,7 +2898,7 @@ pub(super) fn compile_select_with_state(
             &clauses.global_info,
             corr_joins,
             view,
-            &cenv,
+            cenv,
         )?
         else {
             return Ok(None);
@@ -2781,7 +2923,7 @@ pub(super) fn compile_select_with_state(
         parsed.offset,
         sub_scalars,
         sub_ins,
-        &cenv,
+        cenv,
     )?
     .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
 }
@@ -2794,11 +2936,21 @@ pub(in crate::execute) fn compile_select(
     bind_only: bool,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     let mut shared = SharedCompile {
-        bind_only,
+        check_stored_prepare: bind_only
+            && !context
+                .subqueries
+                .is_some_and(|subqueries| subqueries.is_view_definition()),
+        view_stack: Vec::new(),
         derived_counts: Vec::new(),
         spools: Vec::new(),
         next_scan_id: 0,
-        force_rows_hint: false,
+        in_derived: false,
+        set_branch: false,
+        bind_without_outer: false,
+    };
+    let context = EvalContext {
+        binding_only: bind_only,
+        ..context
     };
     shared.count_in_query(query);
     Ok(

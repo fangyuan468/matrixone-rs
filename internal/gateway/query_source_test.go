@@ -1,0 +1,325 @@
+package gateway
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/go-mysql-org/go-mysql/mysql"
+)
+
+func TestQuerySourcesOverMySQL(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	setup := func(t *testing.T, queries ...string) {
+		t.Helper()
+		for _, q := range queries {
+			joinExec(t, c, q)
+		}
+	}
+	checkFields := func(t *testing.T, got []*mysql.Field, want []string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("column count = %d, want %d", len(got), len(want))
+		}
+		for i, f := range got {
+			if string(f.Name) != want[i] || f.Type != mysql.MYSQL_TYPE_LONG ||
+				f.Flag != mysql.NUM_FLAG|mysql.BINARY_FLAG || f.Charset != 63 || f.ColumnLength != 32 || f.Decimal != 0 {
+				t.Fatalf("column %d = %+v, want %+v", i, f, want[i])
+			}
+		}
+	}
+	check := func(t *testing.T, q string, r *mysql.Result, err error, cols []string, want [][]any, unordered ...bool) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		defer r.Close()
+		if cols != nil {
+			checkFields(t, r.Fields, cols)
+		}
+		if r.RowNumber() != len(want) || r.ColumnNumber() != len(want[0]) {
+			t.Fatalf("%s: got %v, want %v", q, r.Values, want)
+		}
+		if len(unordered) > 0 && unordered[0] {
+			counts := make(map[any]int)
+			for _, row := range want {
+				value := row[0]
+				if n, ok := value.(int); ok {
+					value = int64(n)
+				}
+				counts[value]++
+			}
+			got := make(map[any]int)
+			for i := range want {
+				value, err := r.GetValue(i, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if value != nil {
+					value, err = r.GetInt(i, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				got[value]++
+			}
+			if !reflect.DeepEqual(got, counts) {
+				t.Fatalf("%s: got multiset %v, want %v", q, got, counts)
+			}
+			return
+		}
+		for i, row := range want {
+			for j, value := range row {
+				got, err := r.GetValue(i, j)
+				if err != nil || (got == nil) != (value == nil) {
+					t.Fatalf("%s row %d column %d: got %v, want %v (%v)", q, i, j, got, value, err)
+				}
+				if value != nil {
+					number, err := r.GetInt(i, j)
+					if err != nil || number != int64(value.(int)) {
+						t.Fatalf("%s row %d column %d: got %v, want %v (%v)", q, i, j, got, value, err)
+					}
+				}
+			}
+		}
+	}
+	execute := func(t *testing.T, q string, cols []string, want [][]any, unordered ...bool) {
+		t.Helper()
+		r, err := c.Execute(q)
+		check(t, q, r, err, cols, want, unordered...)
+	}
+	prepared := func(t *testing.T, q, name string, cols []string, want [][]any, unordered ...bool) {
+		t.Helper()
+		stmt, err := c.Prepare(q)
+		if err != nil {
+			t.Fatalf("binary prepare %s: %v", q, err)
+		}
+		defer stmt.Close()
+		if stmt.ParamNum() != 0 || stmt.ColumnNum() != len(cols) {
+			t.Fatalf("binary prepare %s: %d parameters, %d columns", q, stmt.ParamNum(), stmt.ColumnNum())
+		}
+		fields, err := stmt.GetColumnFields()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkFields(t, fields, cols)
+		r, err := stmt.Execute()
+		check(t, q, r, err, cols, want, unordered...)
+		joinExec(t, c, "PREPARE "+name+" FROM '"+strings.ReplaceAll(q, "'", "''")+"'")
+		execute(t, "EXECUTE "+name, cols, want, unordered...)
+		joinExec(t, c, "DEALLOCATE PREPARE "+name)
+	}
+	rejected := func(t *testing.T, q string, code uint16, state string, details ...string) {
+		t.Helper()
+		checkError := func(mode string, err error) {
+			t.Helper()
+			var e *mysql.MyError
+			if !errors.As(err, &e) || e.Code != code || e.State != state {
+				t.Errorf("%s %s: got %v, want %d/%s", mode, q, err, code, state)
+				return
+			}
+			for _, detail := range details {
+				if !strings.Contains(e.Message, detail) {
+					t.Errorf("%s %s: %q omits %q", mode, q, e.Message, detail)
+				}
+			}
+			if strings.Contains(e.Message, "__mors_") {
+				t.Errorf("%s %s: internal name leaked in %q", mode, q, e.Message)
+			}
+		}
+		if r, err := c.Execute(q); err != nil {
+			checkError("text", err)
+		} else {
+			r.Close()
+			checkError("text", nil)
+		}
+		if stmt, err := c.Prepare(q); err != nil {
+			checkError("binary prepare", err)
+		} else {
+			stmt.Close()
+			checkError("binary prepare", nil)
+		}
+		if r, err := c.Execute("PREPARE bad_stmt FROM '" + strings.ReplaceAll(q, "'", "''") + "'"); err != nil {
+			checkError("SQL prepare", err)
+		} else {
+			r.Close()
+			joinExec(t, c, "DEALLOCATE PREPARE bad_stmt")
+			checkError("SQL prepare", nil)
+		}
+	}
+
+	t.Run("IVFFlat", func(t *testing.T) {
+		setup(t,
+			"CREATE TABLE vec(id INT PRIMARY KEY, embedding VECF32(2), KEY ke USING ivfflat(embedding) LISTS=1 OP_TYPE 'vector_l2_ops')",
+			"INSERT INTO vec VALUES (1,'[0,0]'),(2,'[3,4]')",
+			"CREATE VIEW vf AS SELECT id FROM vec WHERE id=2",
+			"CREATE TABLE result_target (id INT)",
+		)
+		derived := "SELECT id FROM (SELECT id FROM vec WHERE id=2) d"
+		for _, q := range []string{
+			"SELECT id FROM vec WHERE id=2", derived, "WITH x AS (SELECT id FROM vec WHERE id=2) SELECT * FROM x", "SELECT * FROM vf",
+		} {
+			execute(t, q, nil, [][]any{{2}})
+		}
+		execute(t, "SELECT id FROM vec WHERE id=2 UNION ALL SELECT 7", nil, [][]any{{2}, {7}})
+		execute(t, "SELECT * FROM (SELECT id FROM vec ORDER BY id LIMIT 1) x", nil, [][]any{{1}})
+		execute(t, "SELECT * FROM (SELECT id FROM vec ORDER BY l2_distance(embedding,'[0,0]') LIMIT 1) x", nil, [][]any{{1}})
+		if n := joinExec(t, c, "INSERT INTO result_target "+derived); n != 1 {
+			t.Fatalf("INSERT SELECT affected %d rows", n)
+		}
+		execute(t, "SELECT * FROM result_target", []string{"id"}, [][]any{{2}})
+		prepared(t, derived, "p", []string{"id"}, [][]any{{2}})
+	})
+	t.Run("view correlation", func(t *testing.T) {
+		setup(t,
+			"CREATE TABLE t(k INT PRIMARY KEY,v INT)", "INSERT INTO t VALUES (1,5),(2,6),(3,NULL),(4,6)",
+			"CREATE TABLE u(k INT PRIMARY KEY,v INT)", "INSERT INTO u VALUES (2,62),(5,65),(3,63)",
+			"CREATE VIEW vt AS SELECT k,v FROM t", "CREATE VIEW vv AS SELECT k,v FROM vt",
+		)
+		scalar := "SELECT d.k,(SELECT MAX(u.v) FROM u WHERE u.k=d.k) AS m FROM vt d ORDER BY 1"
+		cols := []string{"k", "m"}
+		want := [][]any{{1, nil}, {2, 62}, {3, 63}, {4, nil}}
+		execute(t, scalar, cols, want)
+		execute(t, strings.Replace(scalar, "FROM vt", "FROM vv", 1), cols, want)
+		execute(t, strings.Replace(scalar, "FROM vt", "FROM (SELECT * FROM vt)", 1), cols, want)
+		execute(t, scalar+" LIMIT 2", cols, want[:2])
+		member := "SELECT k FROM vt WHERE k IN (SELECT u.k FROM u WHERE u.v > vt.v) ORDER BY k"
+		execute(t, member, nil, [][]any{{2}})
+		execute(t, "SELECT k FROM vt WHERE (k,v) IN (SELECT k,v FROM t) ORDER BY k", nil, [][]any{{1}, {2}, {4}})
+		joinExec(t, c, "BEGIN")
+		execute(t, member+" FOR UPDATE", nil, [][]any{{2}})
+		joinExec(t, c, "ROLLBACK")
+		joinExec(t, c, "CREATE TABLE temp_dest AS "+strings.TrimSuffix(scalar, " ORDER BY 1"))
+		execute(t, "SELECT * FROM temp_dest ORDER BY k", cols, want)
+		prepared(t, scalar, "s", cols, want)
+	})
+
+	t.Run("compiler diagnostics", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, query string
+			code        uint16
+			state       string
+			details     []string
+		}{
+			{"Q1", "SELECT d.k, (SELECT max(u.v) FROM u WHERE u.k=d.bad) m FROM vt d", 20301, "HY000", []string{"column", "bad"}},
+			{"Q2", "SELECT d.k FROM vt d WHERE d.k IN (SELECT u.k FROM u WHERE u.v>d.bad)", 20301, "HY000", []string{"column", "bad"}},
+			{"Q3", "SELECT (SELECT bad FROM u) FROM vt", 20301, "HY000", []string{"column", "bad"}},
+			{"Q4", "SELECT (SELECT d.bad) FROM vt d", 20301, "HY000", []string{"column", "bad"}},
+			{"Q5", "SELECT (SELECT MAX(u.v)+d.k FROM u WHERE u.k=d.k) FROM vt d", 20302, "HY000", []string{"d.k", "GROUP BY", "aggregate"}},
+			{"Q6", "SELECT (SELECT u.v, u.k FROM u) FROM vt d", 1241, "21000", []string{"Operand should contain 1 column(s)"}},
+			{"Q7", "SELECT * FROM vt WHERE k in (SELECT u.k, u.v FROM u)", 20301, "HY000", []string{"subquery returns more than 1 column"}},
+			{"Q9", "SELECT bad UNION ALL SELECT 1", 20301, "HY000", []string{"column", "bad"}},
+			{"Q10", "SELECT * FROM (SELECT bad) d", 20301, "HY000", []string{"column", "bad"}},
+			{"Q11", "SELECT * FROM vt ORDER BY 99", 1149, "42000", []string{"ORDER BY position 99 is not in select list"}},
+			{"Q12", "SELECT * FROM vt WHERE k=(SELECT u.k FROM u WHERE bad=1)", 20301, "HY000", []string{"column", "bad"}},
+			{"Q13", "SELECT d.k, (SELECT max(u.v) FROM u WHERE u.k=x.k) m FROM vt d", 20301, "HY000", []string{"missing FROM-clause entry for table 'x'"}},
+			{"Q14", "SELECT d.k, (SELECT max(u.v) FROM u WHERE u.k=d.bad) m FROM (SELECT * FROM vt) d", 20301, "HY000", []string{"column", "bad"}},
+			{"Q16", "SELECT * FROM (SELECT k FROM vt ORDER BY 99) d", 1149, "42000", []string{"ORDER BY position 99 is not in select list"}},
+			{"Q17", "(SELECT k FROM vt ORDER BY 99) UNION ALL SELECT 7", 1149, "42000", []string{"ORDER BY position 99 is not in select list"}},
+			{"Q18", "SELECT k FROM vt UNION ALL SELECT 7 ORDER BY 99", 1149, "42000", []string{"ORDER BY position 99 is not in select list"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rejected(t, tc.query, tc.code, tc.state, tc.details...)
+			})
+		}
+		t.Run("Q8", func(t *testing.T) {
+			q := "SELECT (SELECT MAX(u.v) FROM u WHERE u.k=d.k) FROM vt d"
+			cols := []string{"(select max(u.v) from u where u.k = d.k)"}
+			rows := [][]any{{nil}, {62}, {63}, {nil}}
+			execute(t, q, cols, rows, true)
+			prepared(t, q, "diag_scalar", cols, rows, true)
+		})
+		t.Run("valid position and outer reference", func(t *testing.T) {
+			q := "SELECT d.k,(SELECT d.k) FROM vt d ORDER BY 1"
+			cols := []string{"k", "(select d.k)"}
+			rows := [][]any{{1, 1}, {2, 2}, {3, 3}, {4, 4}}
+			execute(t, q, cols, rows)
+			prepared(t, q, "diag_outer", cols, rows)
+		})
+	})
+	t.Run("aggregate expressions", func(t *testing.T) {
+		for _, source := range []string{"vt", "(SELECT k,v FROM t) d"} {
+			t.Run(source, func(t *testing.T) {
+				rejected(t, "SELECT v,COUNT(*) FROM "+source, 20302, "HY000", "v", "GROUP BY")
+				rejected(t, "SELECT k FROM "+source+" WHERE SUM(bad)>0", 1149, "HY000", "aggregate function sum")
+				rejected(t, "SELECT COUNT(*) FROM "+source+" WHERE k IN (SELECT k FROM t) AND LENGTH(k,v)>1", 20203, "HY000", "length")
+				rejected(t, "SELECT COUNT(*),(SELECT bad) FROM "+source, 20301, "HY000", "bad")
+				rejected(t, "SELECT LOWER(k,k) FROM "+source, 20203, "HY000", "lower")
+				rejected(t, "SELECT x.* FROM "+source, 20301, "HY000", "table 'x'")
+				q := "SELECT SUBSTRING('abcdef',MAX(k)) AS a FROM " + source
+				checkText := func(t *testing.T, r *mysql.Result, err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer r.Close()
+					if r.RowNumber() != 1 || len(r.Fields) != 1 {
+						t.Fatalf("%s: got %v with %d columns", q, r.Values, len(r.Fields))
+					}
+					field := r.Fields[0]
+					if string(field.Name) != "a" || field.Type != mysql.MYSQL_TYPE_VAR_STRING ||
+						field.Flag != 0 || field.Charset != 33 || field.Decimal != 0 {
+						t.Fatalf("%s: got field %+v", q, field)
+					}
+					value, err := r.GetString(0, 0)
+					if err != nil || value != "def" {
+						t.Fatalf("%s: got %q (%v), want def", q, value, err)
+					}
+				}
+				t.Run("text", func(t *testing.T) {
+					r, err := c.Execute(q)
+					checkText(t, r, err)
+				})
+				t.Run("SQL PREPARE", func(t *testing.T) {
+					joinExec(t, c, "PREPARE agg_text FROM '"+strings.ReplaceAll(q, "'", "''")+"'")
+					defer joinExec(t, c, "DEALLOCATE PREPARE agg_text")
+					r, err := c.Execute("EXECUTE agg_text")
+					checkText(t, r, err)
+				})
+				t.Run("binary PREPARE", func(t *testing.T) {
+					stmt, err := c.Prepare(q)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer stmt.Close()
+					fields, err := stmt.GetColumnFields()
+					if err != nil || len(fields) != 1 || fields[0].Type != mysql.MYSQL_TYPE_VAR_STRING || string(fields[0].Name) != "a" || fields[0].Charset != 33 {
+						t.Fatalf("prepared metadata = %+v (%v)", fields, err)
+					}
+					r, err := stmt.Execute()
+					checkText(t, r, err)
+				})
+			})
+		}
+	})
+	t.Run("missing objects", func(t *testing.T) {
+		for _, tc := range []struct {
+			query  string
+			code   uint16
+			state  string
+			object string
+		}{
+			{"SELECT * FROM (SELECT * FROM missing) d", 1146, "42S02", "missing"},
+			{"SELECT 1 UNION ALL SELECT x FROM missing", 1146, "42S02", "missing"},
+			{"WITH x AS (SELECT * FROM missing) SELECT 1", 1146, "42S02", "missing"},
+			{"SELECT * FROM (SELECT * FROM missingdb.nosuch) d", 1049, "42000", "missingdb"},
+			{"SELECT * FROM vt WHERE no_col=1", 20301, "HY000", "no_col"},
+			{"SELECT x.bad FROM vt x", 20301, "HY000", "bad"},
+			{"SELECT no_col FROM t UNION ALL SELECT k FROM t", 20301, "HY000", "no_col"},
+			{"SELECT * FROM (SELECT * FROM vt) b ORDER BY missing", 20301, "HY000", "missing"},
+		} {
+			rejected(t, tc.query, tc.code, tc.state, tc.object)
+		}
+	})
+	t.Run("set quantifiers", func(t *testing.T) {
+		for _, op := range []string{"EXCEPT", "MINUS"} {
+			q := "SELECT 1 " + op + " ALL SELECT 2"
+			for _, shape := range []string{q, "SELECT * FROM (" + q + ") d", "WITH x AS (" + q + ") SELECT 1"} {
+				rejected(t, shape, 1235, "0A000", "EXCEPT/MINUS ALL clause")
+			}
+			execute(t, "SELECT 1 "+op+" SELECT 2", nil, [][]any{{1}})
+		}
+		execute(t, "SELECT 1 INTERSECT ALL SELECT 1", nil, [][]any{{1}})
+	})
+}

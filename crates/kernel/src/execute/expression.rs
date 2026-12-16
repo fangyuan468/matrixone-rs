@@ -400,12 +400,37 @@ pub(super) enum FallbackSource {
 }
 
 #[derive(Clone)]
+pub(super) struct ScopeSlot {
+    pub(super) index: usize,
+    pub(super) alias: String,
+    pub(super) name: String,
+    pub(super) origin: std::sync::Arc<sqlparser::ast::TableFactor>,
+}
+
+impl ScopeSlot {
+    pub(super) fn column(
+        &self,
+        filter: Option<&std::rc::Rc<sqlparser::ast::Query>>,
+    ) -> crate::context::OuterColumn {
+        crate::context::OuterColumn {
+            origin: Some(self.origin.clone()),
+            qualifier: Some(self.alias.clone()),
+            name: self.name.clone(),
+            storage_name: format!("__mors_sf_{}", self.index),
+            index: self.index,
+            correlation_filter: filter.cloned(),
+            join_correlation_filter: filter.cloned(),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct ScalarFallbackExpr {
     pub(super) expr: Expr,
     pub(super) sources: Vec<FallbackSource>,
     pub(super) schema: Schema,
     pub(super) kind: Kind,
-    pub(super) outer_columns: Vec<(Option<String>, String, usize)>,
+    pub(super) outer_columns: Vec<ScopeSlot>,
     pub(super) join_correlation_filter: Option<std::sync::Arc<sqlparser::ast::Query>>,
 }
 
@@ -1006,15 +1031,7 @@ impl BoundExpr {
                 let outer_cols: Vec<crate::context::OuterColumn> = fb
                     .outer_columns
                     .iter()
-                    .map(|(qualifier, name, idx)| crate::context::OuterColumn {
-                        origin: None,
-                        qualifier: qualifier.clone(),
-                        name: name.clone(),
-                        storage_name: format!("__mors_sf_{idx}"),
-                        index: *idx,
-                        correlation_filter: filter.clone(),
-                        join_correlation_filter: filter.clone(),
-                    })
+                    .map(|slot| slot.column(filter.as_ref()))
                     .collect();
                 let correlated = std::cell::Cell::new(false);
                 let outer = crate::context::OuterScope {
@@ -2129,6 +2146,7 @@ mod differential_tests {
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: None,
             join_reorder_forbidden: false,
+            binding_only: false,
             lock_trace: None,
         };
         let budget = Budget::new(1_000_000);

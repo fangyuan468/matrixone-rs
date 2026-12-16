@@ -231,6 +231,10 @@ pub(crate) fn no_tables_used() -> Error {
     Error::new(1064, "HY000", "SQL parser error: No tables used")
 }
 
+pub(crate) fn scalar_subquery_column_count() -> Error {
+    Error::new(1241, "21000", "Operand should contain 1 column(s)")
+}
+
 pub(crate) fn scalar_in_column_count() -> Error {
     Error::new(
         20301,
@@ -686,6 +690,14 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
     validate_expr_with(expr, schema, None)
 }
 
+pub(crate) fn missing_table_qualifier(table: &str) -> Error {
+    Error::new(
+        20301,
+        "HY000",
+        format!("invalid input: missing FROM-clause entry for table '{table}'"),
+    )
+}
+
 pub(crate) fn validate_expr_in(
     expr: &Expr,
     schema: Option<&Schema>,
@@ -893,7 +905,7 @@ fn validate_expr_uncached(
                 if outer_qualifier_exists(validation.and_then(|context| context.outer), table) {
                     format!("invalid input: column '{column}' does not exist")
                 } else {
-                    format!("invalid input: missing FROM-clause entry for table '{table}'")
+                    return Err(missing_table_qualifier(table));
                 };
             Err(Error::new(20301, "HY000", message))
         }
@@ -1163,11 +1175,7 @@ fn validate_expr_uncached(
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(query, context, schema)?;
             let [field] = output.fields.as_slice() else {
-                return Err(Error::new(
-                    1241,
-                    "21000",
-                    "Operand should contain 1 column(s)",
-                ));
+                return Err(scalar_subquery_column_count());
             };
             Ok(field.kind.clone())
         }
@@ -1211,11 +1219,7 @@ fn validate_expr_uncached(
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(subquery, context, schema)?;
             let [field] = output.fields.as_slice() else {
-                return Err(Error::new(
-                    1241,
-                    "21000",
-                    "Operand should contain 1 column(s)",
-                ));
+                return Err(scalar_subquery_column_count());
             };
             if contains_subquery(left_expr) {
                 return Err(Error::unsupported(

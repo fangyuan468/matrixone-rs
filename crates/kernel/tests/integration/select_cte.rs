@@ -471,8 +471,6 @@ fn set_operations_use_aligned_keys_nulls_and_multiplicities() {
         vec![vec![Cell::Int(2)]]
     );
     for q in [
-        "SELECT 1 EXCEPT ALL SELECT 1",
-        "SELECT 1 MINUS ALL SELECT 1",
         "SELECT 1 INTERSECT SELECT 1,2",
         "SELECT 1 EXCEPT SELECT * FROM missing",
     ] {
@@ -660,4 +658,142 @@ fn set_alignment_unary_minus_binds_character_operands_as_signed_integers() {
     ] {
         assert_eq!(s.execute(q, &[], false).unwrap_err().code, code);
     }
+}
+
+#[test]
+fn set_quantifiers_preserve_null_and_non_null_multiplicity() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE set_left (val INT)",
+        "CREATE TABLE set_right (val INT)",
+        "INSERT INTO set_left VALUES (1),(1),(1),(2),(NULL),(NULL)",
+        "INSERT INTO set_right VALUES (1),(1),(3),(NULL)",
+    ] {
+        sql(&mut session, statement);
+    }
+    use Cell::{Int, Null};
+    for (operator, expected) in [
+        ("INTERSECT ALL", vec![Int(1), Int(1), Null]),
+        (
+            "UNION ALL",
+            vec![
+                Int(1),
+                Int(1),
+                Int(1),
+                Int(1),
+                Int(1),
+                Int(2),
+                Int(3),
+                Null,
+                Null,
+                Null,
+            ],
+        ),
+        ("UNION", vec![Int(1), Int(2), Int(3), Null]),
+        ("INTERSECT", vec![Int(1), Null]),
+        ("EXCEPT", vec![Int(2)]),
+        ("MINUS", vec![Int(2)]),
+    ] {
+        let result = sql(
+            &mut session,
+            &format!(
+                "SELECT val AS left_val FROM set_left {operator} SELECT val AS right_val FROM set_right ORDER BY left_val NULLS LAST"
+            ),
+        );
+        assert_eq!(result.columns[0].name, "left_val");
+        assert_eq!(
+            result.rows,
+            expected
+                .into_iter()
+                .map(|value| vec![value])
+                .collect::<Vec<_>>(),
+            "{operator}"
+        );
+    }
+    assert!(
+        sql(
+            &mut session,
+            "(SELECT val FROM set_left LIMIT 0) INTERSECT ALL SELECT val FROM set_right"
+        )
+        .rows
+        .is_empty()
+    );
+}
+
+#[test]
+fn except_and_minus_reject_all_in_nested_and_prepared_queries() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for operator in ["EXCEPT ALL", "MINUS ALL"] {
+        for pair in [("1", "1"), ("1", "2")] {
+            let set = format!("SELECT {} {operator} SELECT {}", pair.0, pair.1);
+            for q in [
+                set.clone(),
+                format!("SELECT * FROM ({set}) d"),
+                format!("WITH c AS ({set}) SELECT 1"),
+            ] {
+                for prepare in [false, true] {
+                    let error = s.execute(&q, &[], prepare).unwrap_err();
+                    assert_eq!(
+                        (error.code, error.state, error.message.as_str()),
+                        (1235, "0A000", "EXCEPT/MINUS ALL clause"),
+                        "{q}"
+                    );
+                }
+            }
+            let error = s
+                .execute(&format!("PREPARE p FROM '{set}'"), &[], false)
+                .unwrap_err();
+            assert_eq!(
+                (error.code, error.state, error.message.as_str()),
+                (1235, "0A000", "EXCEPT/MINUS ALL clause")
+            );
+        }
+    }
+    for q in [
+        "SELECT 1 EXCEPT SELECT 2",
+        "SELECT 1 MINUS SELECT 2",
+        "SELECT 1 INTERSECT ALL SELECT 1",
+    ] {
+        assert_eq!(sql(&mut s, q).rows, vec![vec![Cell::Int(1)]], "{q}");
+    }
+}
+
+#[test]
+fn set_branches_preserve_no_from_and_order_position_diagnostics() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for (q, code, state, detail) in [
+        (
+            "SELECT bad UNION ALL SELECT 1",
+            20301,
+            "HY000",
+            "column bad does not exist",
+        ),
+        (
+            "(SELECT 1 AS n ORDER BY 99) UNION ALL SELECT 2",
+            1149,
+            "42000",
+            "ORDER BY position 99 is not in select list",
+        ),
+        (
+            "SELECT 1 AS n UNION ALL SELECT 2 ORDER BY 99",
+            1149,
+            "42000",
+            "ORDER BY position 99 is not in select list",
+        ),
+    ] {
+        for prepare in [false, true] {
+            let error = s.execute(q, &[], prepare).unwrap_err();
+            assert_eq!((error.code, error.state), (code, state), "{q}: {error:?}");
+            assert!(error.message.contains(detail), "{q}: {error:?}");
+            assert!(!error.message.contains("__mors_"), "{q}: {error:?}");
+        }
+    }
+    let q = "(SELECT 2 AS n ORDER BY 1) UNION ALL SELECT 1 ORDER BY 1";
+    assert!(s.execute(q, &[], true).unwrap().rows.is_empty());
+    let reply = sql(&mut s, q);
+    assert_eq!(reply.columns[0].name, "n");
+    assert_eq!(reply.rows, vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]);
 }

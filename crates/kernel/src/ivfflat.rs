@@ -384,7 +384,7 @@ fn entry_centroid(bytes: &[u8]) -> Result<u64> {
 
 #[cfg(test)]
 thread_local! {
-    static DECODED_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DECODED_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn decode_entry(bytes: &[u8], wide: bool) -> Result<(u64, Vec<f64>)> {

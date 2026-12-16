@@ -1,15 +1,16 @@
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
 use sqlparser::ast::{
     BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, Query,
-    SelectItem, UnaryOperator, Value,
+    SelectItem, UnaryOperator, Value, VisitMut, VisitorMut,
 };
 
 use super::{
     CORR_PLACEHOLDER_PREFIX, INSUB_PLACEHOLDER_PREFIX, OUTER_SLOT_PREFIX,
     SCALAR_PLACEHOLDER_PREFIX, SharedCompile,
-    aggregate::{agg_slot_index, contains_aggregate, rewrite_post_agg_expr, simple_function_args},
+    aggregate::{PostAggregate, agg_slot_index, contains_aggregate, simple_function_args},
     expr::{
         CompileEnv, collect_slots, collect_slots_with, compile_bound_expr_with_custom,
         fold_constant_ast, outer_slot_index, placeholder_index, slot_index, slot_lookup_map,
@@ -30,43 +31,123 @@ use crate::{
     types::{Kind, Result},
 };
 
+pub(super) type DetachedSubquery = (PhysicalPlan, Kind);
+
 pub(super) struct SubqueryScope<'a> {
     pub(super) shared: &'a mut SharedCompile,
     pub(super) view: &'a View<'a>,
     pub(super) context: EvalContext<'a>,
     pub(super) cancel: &'a AtomicBool,
-    pub(super) scalars: Vec<(PhysicalPlan, Kind)>,
-    pub(super) ins: Vec<(PhysicalPlan, Kind)>,
+    pub(super) scalars: Vec<DetachedSubquery>,
+    pub(super) ins: Vec<DetachedSubquery>,
     pub(super) allow_raw_subqueries: bool,
+}
+
+impl SubqueryScope<'_> {
+    fn bind_independent(
+        &mut self,
+        query: &sqlparser::ast::Query,
+    ) -> Result<Option<super::select::CompiledSelectPlan>> {
+        // The scoped evaluator can validate unresolved names once the
+        // containing row's columns are available.
+        let previous = self.shared.bind_without_outer;
+        self.shared.bind_without_outer = true;
+        let plan =
+            compile_select_with_state(query, self.shared, self.view, self.context, self.cancel);
+        self.shared.bind_without_outer = previous;
+        plan
+    }
 }
 
 pub(super) fn detach_subqueries(
     expr: &mut Expr,
     scope: &mut SubqueryScope<'_>,
 ) -> Result<Option<()>> {
+    struct Detach<'a, 'b> {
+        scope: &'a mut SubqueryScope<'b>,
+        depth: usize,
+        quantified_rhs: Option<*const Expr>,
+    }
+
+    impl VisitorMut for Detach<'_, '_> {
+        type Break = Option<crate::types::Error>;
+
+        fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Self::Break> {
+            self.depth += 1;
+            ControlFlow::Continue(())
+        }
+
+        fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<Self::Break> {
+            self.depth -= 1;
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, node: &mut Expr) -> ControlFlow<Self::Break> {
+            if self.depth != 0 {
+                return ControlFlow::Continue(());
+            }
+            let target = match &*node {
+                Expr::AnyOp { left, .. } | Expr::AllOp { left, .. } => Some(left.as_ref()),
+                Expr::InSubquery { expr, .. } => Some(expr.as_ref()),
+                _ => None,
+            };
+            if target.is_some_and(crate::bind::has_subquery) {
+                return ControlFlow::Break(Some(crate::types::Error::unsupported(
+                    "not supported: a quantified subquery's left operand can't contain subquery",
+                )));
+            }
+            if let Expr::AnyOp { right, .. } | Expr::AllOp { right, .. } = node
+                && let subquery @ Expr::Subquery(_) = crate::bind::unparenthesized(right)
+            {
+                // The scalar evaluator binds this query as a set, including its NULLs.
+                self.quantified_rhs = Some(std::ptr::from_ref(subquery));
+            }
+            ControlFlow::Continue(())
+        }
+
+        fn post_visit_expr(&mut self, node: &mut Expr) -> ControlFlow<Self::Break> {
+            if self.depth != 0 {
+                return ControlFlow::Continue(());
+            }
+            if self.quantified_rhs == Some(std::ptr::from_ref(node)) {
+                self.quantified_rhs = None;
+                return ControlFlow::Continue(());
+            }
+            match detach_subquery(node, self.scope) {
+                Ok(Some(())) => ControlFlow::Continue(()),
+                Ok(None) => ControlFlow::Break(None),
+                Err(error) => ControlFlow::Break(Some(error)),
+            }
+        }
+    }
+
+    match expr.visit(&mut Detach {
+        scope,
+        depth: 0,
+        quantified_rhs: None,
+    }) {
+        ControlFlow::Continue(()) => Ok(Some(())),
+        ControlFlow::Break(None) => Ok(None),
+        ControlFlow::Break(Some(error)) => Err(error),
+    }
+}
+
+fn detach_subquery(expr: &mut Expr, scope: &mut SubqueryScope<'_>) -> Result<Option<()>> {
     match expr {
-        Expr::Nested(inner) => detach_subqueries(inner, scope),
         Expr::Subquery(subquery) => {
             let allow_raw = scope.allow_raw_subqueries && scope.context.subqueries.is_some();
-            let compiled = compile_select_with_state(
-                subquery,
-                scope.shared,
-                scope.view,
-                scope.context,
-                scope.cancel,
-            );
+            let compiled = scope.bind_independent(subquery);
             let (plan, schema, _, _) = match compiled {
                 Ok(Some(compiled)) => compiled,
                 // The independent compiler has no binding for the current
                 // row. The scoped evaluator validates potentially outer
                 // columns against that row before executing the subquery.
                 Ok(None) if allow_raw => return Ok(Some(())),
-                Err(error) if allow_raw && error.code == 1054 => return Ok(Some(())),
                 Ok(None) => return Ok(None),
                 Err(error) => return Err(error),
             };
             if plan.output_width != 1 || schema.fields.len() != 1 {
-                return Ok(None);
+                return Err(crate::bind::scalar_subquery_column_count());
             }
             let kind = schema.fields[0].kind.clone();
             let index = scope.scalars.len();
@@ -81,29 +162,23 @@ pub(super) fn detach_subqueries(
             subquery,
             negated,
         } => {
-            if crate::bind::has_subquery(target) {
-                return Err(crate::types::Error::unsupported(
-                    "not supported: a quantified subquery's left operand can't contain subquery",
-                ));
+            let allow_raw = scope.allow_raw_subqueries && scope.context.subqueries.is_some();
+            // Scoped membership already caches its right-hand side. Keep the
+            // original expression available to the scalar binder, including
+            // row arity, comparison domains and nested scalar consumers.
+            if allow_raw {
+                return Ok(Some(()));
             }
-            if detach_subqueries(target, scope)?.is_none() {
+            if matches!(crate::bind::unparenthesized(target), Expr::Tuple(_)) {
                 return Ok(None);
             }
-            let Some((plan, schema, _, _)) = compile_select_with_state(
-                subquery,
-                scope.shared,
-                scope.view,
-                scope.context,
-                scope.cancel,
-            )?
-            else {
-                if scope.allow_raw_subqueries && scope.context.subqueries.is_some() {
-                    return Ok(Some(()));
-                }
-                return Ok(None);
+            let (plan, schema, _, _) = match scope.bind_independent(subquery) {
+                Ok(Some(compiled)) => compiled,
+                Ok(None) => return Ok(None),
+                Err(error) => return Err(error),
             };
             if plan.output_width != 1 || schema.fields.len() != 1 {
-                return Ok(None);
+                return Err(crate::bind::scalar_in_column_count());
             }
             let kind = schema.fields[0].kind.clone();
             let index = scope.ins.len();
@@ -189,113 +264,6 @@ pub(super) fn detach_subqueries(
                 },
                 right: Box::new(Expr::Value(Value::Number("0".into(), false))),
             };
-            Ok(Some(()))
-        }
-        Expr::UnaryOp { expr: inner, .. }
-        | Expr::IsNull(inner)
-        | Expr::IsNotNull(inner)
-        | Expr::Extract { expr: inner, .. } => detach_subqueries(inner, scope),
-        Expr::BinaryOp { left, right, .. } => {
-            if detach_subqueries(left, scope)?.is_none() {
-                return Ok(None);
-            }
-            detach_subqueries(right, scope)
-        }
-        Expr::Between {
-            expr: target,
-            low,
-            high,
-            ..
-        } => {
-            if detach_subqueries(target, scope)?.is_none()
-                || detach_subqueries(low, scope)?.is_none()
-            {
-                return Ok(None);
-            }
-            detach_subqueries(high, scope)
-        }
-        Expr::InList {
-            expr: target, list, ..
-        } => {
-            if detach_subqueries(target, scope)?.is_none() {
-                return Ok(None);
-            }
-            for item in list {
-                if detach_subqueries(item, scope)?.is_none() {
-                    return Ok(None);
-                }
-            }
-            Ok(Some(()))
-        }
-        Expr::Like {
-            expr: target,
-            pattern,
-            ..
-        } => {
-            if detach_subqueries(target, scope)?.is_none() {
-                return Ok(None);
-            }
-            detach_subqueries(pattern, scope)
-        }
-        Expr::Substring {
-            expr: target,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            if detach_subqueries(target, scope)?.is_none() {
-                return Ok(None);
-            }
-            if let Some(f) = substring_from.as_deref_mut()
-                && detach_subqueries(f, scope)?.is_none()
-            {
-                return Ok(None);
-            }
-            if let Some(l) = substring_for.as_deref_mut()
-                && detach_subqueries(l, scope)?.is_none()
-            {
-                return Ok(None);
-            }
-            Ok(Some(()))
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            if let Some(op) = operand.as_deref_mut()
-                && detach_subqueries(op, scope)?.is_none()
-            {
-                return Ok(None);
-            }
-            for c in conditions {
-                if detach_subqueries(c, scope)?.is_none() {
-                    return Ok(None);
-                }
-            }
-            for r in results {
-                if detach_subqueries(r, scope)?.is_none() {
-                    return Ok(None);
-                }
-            }
-            if let Some(e) = else_result.as_deref_mut()
-                && detach_subqueries(e, scope)?.is_none()
-            {
-                return Ok(None);
-            }
-            Ok(Some(()))
-        }
-        Expr::Function(f) => {
-            if let FunctionArguments::List(args) = &mut f.args {
-                for arg in &mut args.args {
-                    if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg
-                        && detach_subqueries(e, scope)?.is_none()
-                    {
-                        return Ok(None);
-                    }
-                }
-            }
             Ok(Some(()))
         }
         _ => Ok(Some(())),
@@ -453,7 +421,7 @@ pub(super) fn remap_op_subquery_indices(op: &mut PhysicalOp, scalar_off: usize, 
         PhysicalOp::Window(w) => {
             remap_op_subquery_indices(&mut w.input, scalar_off, in_off);
         }
-        PhysicalOp::InlineRows(_) => {}
+        PhysicalOp::Derived(_) | PhysicalOp::Set(_) | PhysicalOp::TableFunction(_) => {}
     }
 }
 
@@ -904,8 +872,6 @@ pub(super) fn compile_correlated_subquery(
     let Some(mut inner_parsed) = parse_select_inputs(
         subquery,
         scope.shared,
-        &mut inner_scalars,
-        &mut inner_ins,
         scope.view,
         scope.context,
         scope.cancel,
@@ -1080,12 +1046,15 @@ pub(super) fn compile_correlated_subquery(
     let inner_scalar_kinds: Vec<Kind> = inner_scalars.iter().map(|(_, k)| k.clone()).collect();
     let inner_in_kinds: Vec<Kind> = inner_ins.iter().map(|(_, k)| k.clone()).collect();
     let inner_cenv = CompileEnv {
+        ivfflat_query: None,
         join_correlation_filter: None,
         context: scope.context,
         scalar_kinds: &inner_scalar_kinds,
         in_kinds: &inner_in_kinds,
         fulltext_sources: &[],
         outer_columns: &[],
+        binding_complete: false,
+        grouped_scope: None,
     };
 
     let Some(inner_preds) = classify_inner_predicates(
@@ -1200,28 +1169,26 @@ pub(super) fn compile_correlated_subquery(
                 group_kinds.push(kind.clone());
                 bound_groups.push(BoundExpr::Slot { slot, kind });
             }
-            let mut agg_specs = Vec::new();
-            let mut agg_kinds = Vec::new();
-            let mut agg_ast_keys = Vec::new();
-            let Some(rewritten_proj) = rewrite_post_agg_expr(
-                &bound_proj,
-                &[],
-                &group_kinds,
-                &inner_base_slots,
-                &inner_cenv,
-                &mut agg_specs,
-                &mut agg_kinds,
-                &mut agg_ast_keys,
-            )?
-            else {
+            let mut aggregate = PostAggregate {
+                group_keys: &[],
+                group_count: group_kinds.len(),
+                base_slots: &inner_base_slots,
+                cenv: &inner_cenv,
+                column_label: None,
+                specs: Vec::new(),
+                kinds: Vec::new(),
+                keys: Vec::new(),
+            };
+            let Some(rewritten_proj) = aggregate.rewrite(&bound_proj)? else {
                 return Ok(None);
             };
+            let agg_kinds = aggregate.kinds;
             let mut post_agg_kinds = group_kinds.clone();
             post_agg_kinds.extend(agg_kinds.iter().cloned());
             let agg_op = PhysicalOp::HashAggregate(HashAggregateOp {
                 input: Box::new(inner_op),
                 group_by: bound_groups,
-                aggregates: agg_specs,
+                aggregates: aggregate.specs,
                 output_schema: crate::execute::schema(post_agg_kinds.clone()),
             });
             let (final_op, agg_kind) = if agg_slot_index(&rewritten_proj)
@@ -1240,7 +1207,8 @@ pub(super) fn compile_correlated_subquery(
                     None,
                     &inner_cenv,
                     Some(&post_agg_lookup),
-                ) else {
+                )?
+                else {
                     return Ok(None);
                 };
                 let out_kind = post_expr.kind().clone();

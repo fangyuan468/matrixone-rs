@@ -10,15 +10,7 @@ use crate::types::{Cell, Error, Field, Kind, Result, Row, Schema};
 use sqlparser::ast::{Expr, Ident, Query, TableFactor, VisitMut, VisitorMut};
 use std::ops::{ControlFlow, Range};
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static BATCH_DERIVED_TRACE: std::cell::RefCell<(usize, usize, usize, usize)> =
-        const { std::cell::RefCell::new((0, 0, 0, 0)) };
-    pub(crate) static BATCH_DERIVED_FALLBACK_TRACE: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-}
-
-// TODO(cut-3b/3c): retained for `derived_query.rs` and `snapshots.rs`.
+// Used by snapshot and raw subquery row accounting.
 fn row_cell_payload(cell: &Cell) -> usize {
     match cell {
         Cell::Decimal(v)
@@ -32,7 +24,7 @@ fn row_cell_payload(cell: &Cell) -> usize {
     }
 }
 
-// TODO(cut-3b/3c): retained for `derived_query.rs` and `snapshots.rs`.
+// Used by snapshot and raw subquery row accounting.
 pub(crate) fn row_size(row: &Row) -> usize {
     let payload: usize = row.iter().map(row_cell_payload).sum();
     std::mem::size_of::<Row>()
@@ -40,7 +32,7 @@ pub(crate) fn row_size(row: &Row) -> usize {
         .saturating_add(payload)
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HashKind {
     Signed,
@@ -71,7 +63,7 @@ fn hash_kind(kind: &Kind) -> Option<HashKind> {
     }
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 pub(crate) fn hash_compatible(left: &Kind, right: &Kind) -> bool {
     if (matches!(left, Kind::Uint64) && right.is_integer() && !matches!(right, Kind::Uint64))
         || (matches!(right, Kind::Uint64) && left.is_integer() && !matches!(left, Kind::Uint64))
@@ -91,7 +83,7 @@ pub(crate) fn hash_compatible(left: &Kind, right: &Kind) -> bool {
     }
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) enum HashKey {
     Scalar(crate::keys::EqualityKey),
@@ -115,7 +107,7 @@ fn join_equality_key(cell: &Cell) -> Result<crate::keys::EqualityKey> {
     crate::keys::equality_key(cell)
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey>> {
     if let [column] = columns {
         let cell = &row[*column];
@@ -135,7 +127,7 @@ pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey
     Ok(Some(HashKey::Row(key)))
 }
 
-// TODO(cut-3b/3c): retained for `subquery.rs`.
+// TODO(cut-3c): retained for `subquery.rs`.
 pub(crate) fn batch_hash_key(row: BatchRow<'_>, columns: &[usize]) -> Result<Option<HashKey>> {
     if let [column] = columns {
         let value = row.value(*column)?;
@@ -164,6 +156,13 @@ struct InnerSource {
     offset: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InnerSlotBinding {
+    Permissive,
+    Strict,
+    WithoutOuterScope,
+}
+
 /// Bind expressions in an inner-join scope using the same name resolution as
 /// the row executor. Each returned range identifies one relation instance in
 /// the flattened slot domain; repeated references to a table remain distinct.
@@ -171,7 +170,7 @@ pub(crate) fn bind_inner_slots(
     inputs: &[(TableFactor, Schema)],
     expressions: &mut [Expr],
 ) -> Result<Vec<Range<usize>>> {
-    bind_inner_slots_scoped(inputs, expressions, &[], None)
+    bind_inner_slots_scoped(inputs, expressions, &[], None, InnerSlotBinding::Permissive)
 }
 
 pub(crate) fn bind_inner_slots_scoped(
@@ -179,6 +178,7 @@ pub(crate) fn bind_inner_slots_scoped(
     expressions: &mut [Expr],
     on_scopes: &[Option<Range<usize>>],
     outer: Option<&crate::context::OuterScope<'_>>,
+    binding: InnerSlotBinding,
 ) -> Result<Vec<Range<usize>>> {
     let mut sources: Vec<InnerSource> = Vec::with_capacity(inputs.len());
     let mut ranges = Vec::with_capacity(inputs.len());
@@ -285,6 +285,14 @@ pub(crate) fn bind_inner_slots_scoped(
             self.query_depth = self.query_depth.saturating_sub(1);
             ControlFlow::Continue(())
         }
+        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+            if self.query_depth == 0
+                && let Expr::Function(function) = expr
+            {
+                crate::temporal_interval::normalize_unit_argument(function);
+            }
+            ControlFlow::Continue(())
+        }
         fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
             if self.query_depth > 0 {
                 return ControlFlow::Continue(());
@@ -361,7 +369,39 @@ pub(crate) fn bind_inner_slots_scoped(
                 && crate::context::resolve_outer(outer, Some(&qualifier.value), &column.value)?
                     .is_none()
             {
+                if binding == InnerSlotBinding::WithoutOuterScope {
+                    // A later local alias is invisible here. An enclosing
+                    // query could still provide the same qualifier.
+                    return Ok(None);
+                }
                 return Err(Error::new(1054, "42S22", "unknown column in 'on clause'"));
+            }
+            if binding == InnerSlotBinding::Strict && result.is_none() {
+                let qualified_local = qualifier.is_some_and(|qualifier| {
+                    visible
+                        .iter()
+                        .any(|source| crate::schema::name_eq(&source.alias, &qualifier.value))
+                });
+                if !qualified_local
+                    && crate::context::resolve_outer(
+                        outer,
+                        qualifier.map(|name| name.value.as_str()),
+                        &column.value,
+                    )?
+                    .is_some()
+                {
+                    return Ok(None);
+                }
+                let message = match qualifier {
+                    Some(name)
+                        if !qualified_local
+                            && !crate::context::outer_qualifier_exists(outer, &name.value) =>
+                    {
+                        return Err(crate::bind::missing_table_qualifier(&name.value));
+                    }
+                    _ => format!("invalid input: column {} does not exist", column.value),
+                };
+                return Err(Error::new(20301, "HY000", message));
             }
             Ok(result)
         };

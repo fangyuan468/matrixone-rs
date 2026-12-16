@@ -13,6 +13,7 @@ mod aggregate;
 mod expr;
 mod join;
 mod select;
+mod set;
 mod subquery;
 #[cfg(test)]
 mod tests;
@@ -84,11 +85,14 @@ impl TableMask {
 }
 
 pub(super) struct SharedCompile {
-    bind_only: bool,
+    check_stored_prepare: bool,
+    view_stack: Vec<String>,
     pub(super) derived_counts: Vec<(Query, usize)>,
     pub(super) spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,
     pub(super) next_scan_id: usize,
-    pub(super) force_rows_hint: bool,
+    pub(super) in_derived: bool,
+    pub(super) set_branch: bool,
+    pub(super) bind_without_outer: bool,
 }
 
 impl SharedCompile {
@@ -178,8 +182,16 @@ impl SharedCompile {
     }
 
     fn count_in_query(&mut self, query: &Query) {
-        let SetExpr::Select(select) = query.body.as_ref() else {
-            return;
+        let select = match query.body.as_ref() {
+            SetExpr::Select(select) => select,
+            SetExpr::Query(inner) => return self.count_in_query(inner),
+            SetExpr::SetOperation { left, right, .. } => {
+                for branch in [left, right] {
+                    self.count_in_query(&crate::sql::bare_query(branch.as_ref().clone()));
+                }
+                return;
+            }
+            _ => return,
         };
         for item in &select.from {
             let mut factors = vec![&item.relation];

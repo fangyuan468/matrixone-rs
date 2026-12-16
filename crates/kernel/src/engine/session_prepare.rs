@@ -312,6 +312,7 @@ fn evaluate_in_view(
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
         join_reorder_forbidden: false,
+        binding_only: false,
         lock_trace: None,
     };
     // An earlier assignment can change a later subquery's variable bindings.

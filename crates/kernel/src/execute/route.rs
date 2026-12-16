@@ -422,13 +422,6 @@ fn is_core_select(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> b
     })
 }
 
-pub(super) fn is_legacy_env() -> bool {
-    matches!(
-        std::env::var("MORS_EXEC_ENGINE").as_deref(),
-        Ok("legacy" | "LEGACY")
-    )
-}
-
 impl Route {
     pub(crate) fn captures_read_ctes(&self) -> bool {
         let _ = self.mode;
@@ -444,11 +437,6 @@ impl Route {
 
     pub(crate) fn wake(&self) {
         self.cpu.wake();
-    }
-
-    pub(crate) fn record_legacy_derived(&self) {
-        #[cfg(test)]
-        LAST_ROUTE.set(Some(Mode::Legacy));
     }
 
     fn has_index_lookup(filter: Option<&Expr>, schema: &Schema, context: EvalContext<'_>) -> bool {
@@ -535,10 +523,11 @@ impl Route {
                 .map(|offset| crate::expr::row_count(&offset.value, context, "OFFSET"))
                 .transpose()?
                 .unwrap_or(0);
+            let mut unbounded = query.clone();
+            unbounded.locks.clear();
             if limit == 0 {
-                (None, None)
+                (Some(unbounded), None)
             } else {
-                let mut unbounded = query.clone();
                 unbounded.limit = None;
                 unbounded.offset = None;
                 (Some(unbounded), Some((offset, limit)))
@@ -555,10 +544,6 @@ impl Route {
         ) {
             Ok(Some(compiled)) => compiled,
             Ok(None) => return Ok(None),
-            // Let the existing query path supply client-facing missing-relation diagnostics.
-            Err(error) if matches!(error.code, 1049 | 1146) && !crate::sql::is_multi(query) => {
-                return Ok(None);
-            }
             Err(error) => return Err(error),
         };
         let reply = Reply {
@@ -566,35 +551,47 @@ impl Route {
             result_schema: Some(schema),
             ..Reply::default()
         };
-        let (shared, _admission) = shared_budget(cancel)?;
-        let budget = Budget::with_parent(QUERY_BUDGET_BYTES, &shared);
+        let enclosing_budget = ACTIVE_PLAN_BUDGET.with(|slot| slot.borrow().clone());
+        let (budget, _admission) = if let Some(parent) = &enclosing_budget {
+            (Budget::with_parent(QUERY_BUDGET_BYTES, parent), None)
+        } else {
+            let (shared, admission) = shared_budget(cancel)?;
+            (Budget::with_parent(QUERY_BUDGET_BYTES, &shared), admission)
+        };
         #[cfg(test)]
         LAST_ROUTE.set(Some(Mode::Vector));
         let stats = super::physical::ExecutionStats::default();
-        let result = cpu.run_ready(
-            cancel,
-            false,
-            |()| Ok(()),
-            |coordinator, _| {
-                #[cfg(test)]
-                record_test_read(&budget);
-                #[cfg(test)]
-                if TEST_READ_ERROR.get() {
-                    return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
-                }
-                plan.run(
-                    reply,
-                    view,
-                    sequences,
-                    Some(context),
-                    &budget,
-                    cancel,
-                    coordinator,
-                    &stats,
-                    sink,
-                )
-            },
-        );
+        let run = |coordinator: &mut super::scheduler::Coordinator<'_>| {
+            let previous = ACTIVE_PLAN_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+            let _scope = ActivePlanBudget(previous);
+            #[cfg(test)]
+            record_test_read(&budget);
+            #[cfg(test)]
+            if TEST_READ_ERROR.get() {
+                return Err(Error::new(1205, "HY000", "injected scan I/O failure"));
+            }
+            plan.run(
+                reply,
+                view,
+                sequences,
+                Some(context),
+                &budget,
+                cancel,
+                coordinator,
+                &stats,
+                sink,
+            )
+        };
+        let result = if enclosing_budget.is_some() {
+            cpu.run_nested(cancel, run)
+        } else {
+            cpu.run_ready(
+                cancel,
+                false,
+                |()| Ok(()),
+                |coordinator, _| run(coordinator),
+            )
+        };
         #[cfg(test)]
         LAST_STATS.set((
             stats
@@ -645,6 +642,18 @@ impl Route {
         Ok(Some(reply))
     }
 
+    pub(crate) fn bind_query(
+        query: &Query,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Schema> {
+        check_cancel(cancel)?;
+        super::compile::compile_select(query, view, context, cancel, true)?
+            .map(|(_, schema, _)| schema)
+            .ok_or_else(|| Error::unsupported("query shape is not implemented"))
+    }
+
     pub(crate) fn select_general_for_caller(
         query: &Query,
         view: &View<'_>,
@@ -660,7 +669,6 @@ impl Route {
                 match super::compile::compile_select(query, view, context, cancel, true) {
                     Ok(Some(compiled)) => compiled,
                     Ok(None) => return Ok(None),
-                    Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
                     Err(error) => return Err(error),
                 };
             return Ok(Some((
@@ -898,6 +906,18 @@ impl Route {
         check_cancel(cancel)?;
         reply.rows.push(vec![sum.finish()?.value().clone()]);
         Ok(Some(reply))
+    }
+}
+
+thread_local! {
+    static ACTIVE_PLAN_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
+}
+
+struct ActivePlanBudget(Option<Budget>);
+
+impl Drop for ActivePlanBudget {
+    fn drop(&mut self) {
+        ACTIVE_PLAN_BUDGET.with(|slot| slot.replace(self.0.take()));
     }
 }
 

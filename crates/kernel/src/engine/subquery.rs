@@ -1,6 +1,9 @@
 //! Bounded correlated and independent subqueries in the caller's transaction view.
 use super::*;
-use crate::context::{ExistsFilterPair, OuterColumn, OuterScope, RelationStatistics, Subqueries};
+use crate::context::{
+    ExistsFilterPair, OuterColumn, OuterScope, RelationStatistics, Subqueries, ViewBinder,
+    ViewIdentity, ViewScope,
+};
 use crate::keys::EqualityKey as Key;
 use crate::types::{Cell, Row, Schema, bad};
 use sqlparser::ast::{
@@ -783,7 +786,7 @@ impl ScopeKey {
                     .saturating_add(column.name.capacity())
                     .saturating_add(column.storage_name.capacity());
                 if let Some(origin) = &column.origin
-                    && seen_origins.insert(Rc::as_ptr(origin) as usize)
+                    && seen_origins.insert(std::sync::Arc::as_ptr(origin) as usize)
                 {
                     bytes = bytes
                         .saturating_add(std::mem::size_of::<sqlparser::ast::TableFactor>())
@@ -1461,28 +1464,17 @@ fn scan_cache_bytes(
         }))
 }
 
-/// Shared derived bodies per statement, mirroring the independent subquery cap.
-const SHARED_DERIVED_LIMIT: usize = 32;
-
-/// A body's materialized rows plus the schema its execution produced.
-type SharedDerived = (Rc<Vec<Row>>, Schema, usize);
-
 pub(super) struct Execution<'a, 'v> {
     session: &'a Session,
     view: &'a View<'v>,
     view_definition: bool,
-    view_security: Option<view_query::SecurityContext<'a>>,
+    view_security: Option<view_binding::SecurityContext<'a>>,
     select_scope: Option<(String, bool, u64)>,
     select_context: Option<EvalContext<'a>>,
     entries: RefCell<Vec<Entry>>,
     // Optional independent candidate rows may be reused by another grouped
     // EXISTS in this statement. They are evicted before required results.
     joined_candidate: RefCell<Option<JoinedCandidate>>,
-    // Same-statement derived/CTE bodies that ran as independent FROM scans.
-    // A CTE inlined into several derived positions deep-equals on its Query
-    // AST (sqlparser derives Eq/Hash), so the first execution can be shared
-    // with every later reference instead of rescanning the base tables.
-    derived: RefCell<HashMap<(Query, bool), SharedDerived>>,
     depth: Counter<usize>,
     bytes: Counter<usize>,
     hash_bytes: Counter<usize>,
@@ -1513,7 +1505,6 @@ impl<'a, 'v> Execution<'a, 'v> {
             select_context: None,
             entries: RefCell::new(Vec::new()),
             joined_candidate: RefCell::new(None),
-            derived: RefCell::new(HashMap::new()),
             depth: Counter::new(0),
             bytes: Counter::new(0),
             hash_bytes: Counter::new(0),
@@ -1556,7 +1547,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             session,
             view,
             context,
-            view_query::session_security(session),
+            view_binding::session_security(session),
         )
     }
 
@@ -1564,7 +1555,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         session: &'a Session,
         view: &'a View<'v>,
         context: EvalContext<'a>,
-        security: view_query::SecurityContext<'a>,
+        security: view_binding::SecurityContext<'a>,
     ) -> Self {
         let mut execution = Self::new(session, view, context);
         execution.view_definition = true;
@@ -2194,7 +2185,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                 Some(&mut sink),
             )
         } else {
-            derived_query::execute(
+            select_source::execute(
                 self.session,
                 &build,
                 self.view,
@@ -2202,7 +2193,6 @@ impl<'a, 'v> Execution<'a, 'v> {
                 false,
                 false,
                 Some(&mut sink),
-                0,
             )
         };
         match result {
@@ -2306,44 +2296,8 @@ impl<'a, 'v> Execution<'a, 'v> {
             exists_only,
             ..caller
         };
-        let (reply, schema) = if self.view_definition {
-            let durable = self.view.without_temporary();
-            if crate::sql::has_derived_source(query) {
-                derived_query::execute(
-                    self.session,
-                    query,
-                    &durable,
-                    context,
-                    prepare,
-                    true,
-                    None,
-                    0,
-                )?
-            } else if crate::sql::is_multi(query) {
-                crate::execute::route::Route::select_general_for_caller(
-                    query,
-                    &durable,
-                    Some(&self.session.engine.sequences),
-                    context,
-                    &self.session.cancel,
-                    prepare,
-                    None,
-                )?
-                .ok_or_else(|| Error::unsupported("view subquery join shape is not implemented"))?
-            } else {
-                crate::query::select_ordered(
-                    query,
-                    &durable,
-                    context,
-                    &self.session.cancel,
-                    prepare,
-                    true,
-                    None,
-                )?
-            }
-        } else {
-            derived_query::select(self.session, query, self.view, context, prepare)?
-        };
+        let (reply, schema) =
+            select_source::select(self.session, query, self.view, context, prepare)?;
         Ok((reply, schema, correlated.get()))
     }
 
@@ -2497,12 +2451,30 @@ impl<'a, 'v> Execution<'a, 'v> {
             || caller.division_by_zero_is_error != base.division_by_zero_is_error
             || !std::ptr::eq(caller.time_zone, base.time_zone)
             || caller.candidate_primary_in.is_some()
+            || !self.deterministic_sources(query, caller, false)
         {
             return Ok(false);
         }
+        let probe = Execution::new(self.session, self.view, caller);
+        probe.depth.set(self.depth.get());
+        let context = EvalContext {
+            outer: None,
+            scope_columns: None,
+            candidate_primary_in: None,
+            ..caller
+        };
+        match probe.execute(query, true, false, context, None, None) {
+            Ok((_, _, false)) => Ok(true),
+            Err(error) if error.code == 1317 => Err(error),
+            _ => Ok(false),
+        }
+    }
+
+    fn deterministic_sources(&self, query: &Query, caller: EvalContext<'_>, spool: bool) -> bool {
         struct Safe<'a, 'v, 'c> {
             execution: &'a Execution<'a, 'v>,
             database: &'c str,
+            spool: bool,
         }
         impl Visitor for Safe<'_, '_, '_> {
             type Break = ();
@@ -2510,9 +2482,12 @@ impl<'a, 'v> Execution<'a, 'v> {
                 let SetExpr::Select(select) = query.body.as_ref() else {
                     return ControlFlow::Break(());
                 };
-                if query.with.is_some()
+                // Distinct consumers of joins may demand different processing
+                // orders. Only single-source plans have a reusable order here.
+                if (self.spool && crate::sql::is_multi(query))
+                    || query.with.is_some()
                     || !query.locks.is_empty()
-                    || query.limit.is_some()
+                    || (query.limit.is_some() && !(self.spool && query.order_by.is_some()))
                     || !query.limit_by.is_empty()
                     || query.offset.is_some()
                     || query.fetch.is_some()
@@ -2607,28 +2582,13 @@ impl<'a, 'v> Execution<'a, 'v> {
                 ControlFlow::Continue(())
             }
         }
-        if query
+        query
             .visit(&mut Safe {
                 execution: self,
                 database: caller.database,
+                spool,
             })
-            .is_break()
-        {
-            return Ok(false);
-        }
-        let probe = Execution::new(self.session, self.view, caller);
-        probe.depth.set(self.depth.get());
-        let context = EvalContext {
-            outer: None,
-            scope_columns: None,
-            candidate_primary_in: None,
-            ..caller
-        };
-        match probe.execute(query, true, false, context, None, None) {
-            Ok((_, _, false)) => Ok(true),
-            Err(error) if error.code == 1317 => Err(error),
-            _ => Ok(false),
-        }
+            .is_continue()
     }
 
     fn charge_bytes(&self, amount: usize) -> Result<()> {
@@ -2657,18 +2617,6 @@ impl<'a, 'v> Execution<'a, 'v> {
                 }) {
                     current = current.saturating_sub(candidate.take().unwrap().bytes);
                 }
-            }
-            if amount > MAX_RESULT.saturating_sub(current) {
-                let needed = amount - MAX_RESULT.saturating_sub(current);
-                let mut released = 0usize;
-                self.derived.borrow_mut().retain(|_, (rows, _, bytes)| {
-                    if released >= needed || Rc::strong_count(rows) > 1 {
-                        return true;
-                    }
-                    released = released.saturating_add(*bytes);
-                    false
-                });
-                current = current.saturating_sub(released);
             }
             self.bytes.set(current);
         }
@@ -2710,49 +2658,6 @@ impl<'a, 'v> Execution<'a, 'v> {
             self.charge_bytes((allocated - additional).saturating_mul(size))?;
         }
         Ok(())
-    }
-
-    /// Share the materialized rows of an independently evaluable derived body
-    /// within this statement. Charging keeps the memo inside the execution's
-    /// existing materialization budget; the count cap and budget overruns
-    /// leave the body unshared and later references keep streaming it.
-    fn share_derived(
-        &self,
-        query: &Query,
-        reorder_forbidden: bool,
-        rows: Rc<Vec<Row>>,
-        schema: &Schema,
-    ) -> Result<()> {
-        if self.derived.borrow().len() >= SHARED_DERIVED_LIMIT {
-            return Ok(());
-        }
-        let bytes = serde_json::to_vec(&*rows).map_err(storage)?.len();
-        self.charge_bytes(bytes)?;
-        if let Some((_, _, old_bytes)) = self.derived.borrow_mut().insert(
-            (query.clone(), reorder_forbidden),
-            (rows, schema.clone(), bytes),
-        ) {
-            self.bytes.set(self.bytes.get().saturating_sub(old_bytes));
-        }
-        Ok(())
-    }
-
-    fn shared_derived(
-        &self,
-        query: &Query,
-        reorder_forbidden: bool,
-    ) -> Option<crate::context::DerivedRows> {
-        let derived = self.derived.borrow();
-        // An order-preserving execution can serve an unconstrained consumer.
-        // Never replay a reordered execution for an order-sensitive consumer.
-        derived
-            .get(&(query.clone(), reorder_forbidden))
-            .or_else(|| {
-                (!reorder_forbidden)
-                    .then(|| derived.get(&(query.clone(), true)))
-                    .flatten()
-            })
-            .map(|(rows, schema, _)| (rows.clone(), schema.clone()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3099,7 +3004,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         if CROSS_SCOPE_TRACE_ENABLED.with(Counter::get) {
             CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().push((true, query.to_string())));
         }
-        let (_, grouped_schema) = derived_query::execute(
+        let (_, grouped_schema) = select_source::execute(
             self.session,
             &grouped,
             self.view,
@@ -3107,7 +3012,6 @@ impl<'a, 'v> Execution<'a, 'v> {
             false,
             false,
             Some(&mut sink),
-            0,
         )?;
         if grouped_schema.fields.len() != key_width + value_width
             || (!exists_only && grouped_schema.fields[key_width].kind != expected.fields[0].kind)
@@ -3174,7 +3078,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             };
             empty_select.selection = Some(Expr::Value(Value::Boolean(false)));
             let (reply, schema) =
-                derived_query::select(self.session, &empty, self.view, independent, false)?;
+                select_source::select(self.session, &empty, self.view, independent, false)?;
             self.charge_rows(&reply.rows)?;
             if schema.fields.len() != 1
                 || schema.fields[0].kind != expected.fields[0].kind
@@ -3316,7 +3220,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             for field in schema.fields {
                 let index = target.fields.len();
                 columns.push(OuterColumn {
-                    origin: Some(Rc::new(table.relation.clone())),
+                    origin: Some(std::sync::Arc::new(table.relation.clone())),
                     qualifier: Some(qualifier.clone()),
                     name: field.name.clone(),
                     storage_name: field.name.clone(),
@@ -3590,7 +3494,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         let _depth = self.enter()?;
         #[cfg(test)]
         crate::exec_guard::record_subquery_inner_scan();
-        let result = derived_query::execute(
+        let result = select_source::execute(
             self.session,
             &build,
             self.view,
@@ -3598,7 +3502,6 @@ impl<'a, 'v> Execution<'a, 'v> {
             false,
             false,
             Some(&mut sink),
-            0,
         );
         let (_, schema) = match result {
             Err(error)
@@ -4781,74 +4684,205 @@ impl RelationStatistics for Execution<'_, '_> {
 }
 
 impl Subqueries for Execution<'_, '_> {
+    fn bind_view(
+        &self,
+        table: &str,
+        context: EvalContext<'_>,
+        prepare: bool,
+        bind: &mut ViewBinder<'_>,
+    ) -> Result<Option<(crate::execute::BoundView, ViewScope)>> {
+        use view_binding::SecurityContext;
+        let durable = self.view.without_temporary();
+        let definition = crate::views::definition(&durable, table)?
+            .ok_or_else(|| storage("view definition missing from bound snapshot"))?;
+        let cancel = &self.session.cancel;
+        let crate::sql::Command::Select(query, 0) =
+            crate::sql::compile_stored(&definition.sql, false)
+                .map_err(|_| storage("invalid stored view query"))?
+        else {
+            return Err(storage("invalid stored view query"));
+        };
+        if prepare {
+            crate::sql::compile_stored(&definition.sql, true)?;
+        }
+        if context.lock_trace.is_some() {
+            select_lock::check_query(&query, false)?;
+        }
+        if crate::bind::has_subquery(&query) || crate::sql::has_derived(&query) {
+            crate::views::validate_dependencies(
+                &query,
+                &durable,
+                &definition.database,
+                table,
+                cancel,
+            )?;
+        }
+        let checked = definition
+            .source
+            .as_deref()
+            .map(crate::sql::cte_check_queries)
+            .transpose()
+            .map_err(|_| storage("invalid stored view CTE declaration"))?
+            .unwrap_or_default();
+        let inner_context = EvalContext {
+            database: &definition.database,
+            outer: None,
+            scope_columns: None,
+            exists_only: false,
+            ..context
+        };
+        let attempt = |invoker, bind: &mut ViewBinder<'_>| {
+            let security = if definition.invoker {
+                invoker
+            } else {
+                definition
+                    .role
+                    .map_or(SecurityContext::Administrator, SecurityContext::Definer)
+            };
+            let inner_subqueries =
+                Execution::for_view_security(self.session, &durable, inner_context, security);
+            let inner_context = EvalContext {
+                subqueries: Some(&inner_subqueries),
+                ..inner_context
+            };
+            for check in &checked {
+                view_binding::authorize_derived_sources(
+                    &durable,
+                    check,
+                    inner_context,
+                    cancel,
+                    security,
+                    &mut HashSet::new(),
+                )?;
+                crate::execute::route::Route::bind_query(check, &durable, inner_context, cancel)?;
+            }
+            view_binding::authorize_derived_sources(
+                &durable,
+                &query,
+                inner_context,
+                cancel,
+                security,
+                &mut HashSet::new(),
+            )?;
+            let Some(bound) = bind(&query, &durable, inner_context)? else {
+                return Ok(None);
+            };
+            let stored = durable.schema(table)?;
+            let current = if definition.bound {
+                let mut schema = bound.schema.clone();
+                if inner_context.lock_trace.is_some() {
+                    let keys = crate::sql::sources(&query)?.len();
+                    schema
+                        .fields
+                        .truncate(schema.fields.len().saturating_sub(keys));
+                }
+                crate::views::normalize_schema(&mut schema)?;
+                schema
+            } else {
+                crate::views::schema(&query, &durable, inner_context, cancel)?
+            };
+            if !view_binding::same_columns(&stored, &current) {
+                return Err(Error::unsupported(
+                    "view definition no longer matches its source columns",
+                ));
+            }
+            let identity = match security {
+                SecurityContext::Administrator => ViewIdentity::Administrator,
+                SecurityContext::Session(identity) => ViewIdentity::Session {
+                    role_id: identity.role_id,
+                    role: identity.role.clone(),
+                },
+                SecurityContext::Definer(role) => ViewIdentity::Definer(role),
+            };
+            Ok(Some((
+                bound,
+                ViewScope {
+                    database: definition.database.clone(),
+                    identity,
+                },
+            )))
+        };
+        if let Some(security) = self.view_security {
+            return attempt(security, bind);
+        }
+        let Some(identity) = &self.session.principal else {
+            return attempt(SecurityContext::Administrator, bind);
+        };
+        if !self.session.secondary_roles || !definition.invoker {
+            return attempt(SecurityContext::Session(identity), bind);
+        }
+        let mut candidates = vec![identity.clone()];
+        if identity.role_id != roles::PUBLIC_ROLE_ID {
+            candidates.push(roles::select(self.view, identity, "public", cancel)?);
+        }
+        candidates.extend(roles::direct_roles(self.view, identity, cancel)?);
+        let name = ObjectName(table.split('.').map(Ident::new).collect());
+        let command = crate::sql::compile_stored(&format!("SELECT * FROM {name}"), false)?;
+        for candidate in &candidates {
+            let result = roles::authorize(
+                self.view,
+                candidate,
+                &command,
+                context.database,
+                false,
+                cancel,
+            )
+            .and_then(|()| attempt(SecurityContext::Session(candidate), bind));
+            match result {
+                Err(error) if error.code == 20101 && !error.fatal => (),
+                result => return result,
+            }
+        }
+        Err(roles::denied())
+    }
+
+    fn with_view_scope(
+        &self,
+        scope: &ViewScope,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        run: &mut dyn FnMut(&View<'_>, EvalContext<'_>) -> Result<()>,
+    ) -> Result<()> {
+        use view_binding::SecurityContext;
+        let durable = view.without_temporary();
+        let context = EvalContext {
+            database: &scope.database,
+            outer: None,
+            scope_columns: None,
+            exists_only: false,
+            ..context
+        };
+        let scoped_session;
+        let security = match &scope.identity {
+            ViewIdentity::Administrator => SecurityContext::Administrator,
+            ViewIdentity::Session { role_id, role } => {
+                scoped_session = self
+                    .session
+                    .principal
+                    .as_ref()
+                    .map(|identity| {
+                        let mut identity = identity.clone();
+                        identity.role_id = *role_id;
+                        identity.role.clone_from(role);
+                        identity
+                    })
+                    .ok_or_else(roles::denied)?;
+                SecurityContext::Session(&scoped_session)
+            }
+            ViewIdentity::Definer(role) => SecurityContext::Definer(*role),
+        };
+        let subqueries = Execution::for_view_security(self.session, &durable, context, security);
+        run(
+            &durable,
+            EvalContext {
+                subqueries: Some(&subqueries),
+                ..context
+            },
+        )
+    }
+
     fn is_view_definition(&self) -> bool {
         self.view_definition
-    }
-
-    fn select_view_derived(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        prepare: bool,
-        charge_result: bool,
-        sink: Option<&mut crate::types::RowSink<'_>>,
-    ) -> Result<(Reply, Schema)> {
-        if !self.view_definition {
-            return Err(Error::unsupported("view execution context required"));
-        }
-        let durable = self.view.without_temporary();
-        derived_query::execute(
-            self.session,
-            query,
-            &durable,
-            context,
-            prepare,
-            charge_result,
-            sink,
-            0,
-        )
-    }
-
-    fn select_derived(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        prepare: bool,
-    ) -> Result<(Reply, Schema)> {
-        derived_query::execute(
-            self.session,
-            query,
-            self.view,
-            context,
-            prepare,
-            true,
-            None,
-            1,
-        )
-    }
-
-    fn select_view_leaf(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        prepare: bool,
-        charge_result: bool,
-        sink: Option<&mut crate::types::RowSink<'_>>,
-    ) -> Result<(Reply, Schema)> {
-        let security = self
-            .view_security
-            .ok_or_else(|| Error::unsupported("view execution context required"))?;
-        let durable = self.view.without_temporary();
-        view_query::execute_view_leaf(
-            self.session,
-            query,
-            &durable,
-            context,
-            prepare,
-            charge_result,
-            sink,
-            security,
-        )
     }
 
     fn scan_cache(&self) -> &dyn crate::storage::StatementScanCache {
@@ -5338,7 +5372,7 @@ impl Subqueries for Execution<'_, '_> {
                 Ok(true)
             };
             let _depth = self.enter()?;
-            derived_query::execute(
+            select_source::execute(
                 self.session,
                 &build,
                 self.view,
@@ -5346,7 +5380,6 @@ impl Subqueries for Execution<'_, '_> {
                 false,
                 false,
                 Some(&mut sink),
-                0,
             )?;
             drop(_depth);
             // These simple branches have no nested subqueries. Restore any
@@ -5624,26 +5657,11 @@ impl Subqueries for Execution<'_, '_> {
         Ok(Some(matches))
     }
 
-    fn derived_safe_to_share(&self, query: &Query, context: EvalContext<'_>) -> Result<bool> {
-        self.closed_deterministic_query(query, context)
-    }
-
-    fn derived_rows(
-        &self,
-        query: &Query,
-        reorder_forbidden: bool,
-    ) -> Result<Option<crate::context::DerivedRows>> {
-        Ok(self.shared_derived(query, reorder_forbidden))
-    }
-
-    fn remember_derived(
-        &self,
-        query: &Query,
-        reorder_forbidden: bool,
-        rows: Rc<Vec<Row>>,
-        schema: &Schema,
-    ) -> Result<()> {
-        self.share_derived(query, reorder_forbidden, rows, schema)
+    fn derived_safe_to_share(&self, query: &Query, context: EvalContext<'_>) -> bool {
+        !self.view_definition
+            && context.outer.is_none()
+            && context.candidate_primary_in.is_none()
+            && self.deterministic_sources(query, context, true)
     }
 }
 

@@ -1501,3 +1501,245 @@ fn single_argument_aggregate_reports_the_delimiter_after_the_complete_expression
         vec![vec![Cell::Float(1.0)]]
     );
 }
+
+#[test]
+fn vector_aggregate_rewrites_complete_scalar_expressions() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE scores(id INT, grade INT)");
+    sql(
+        &mut session,
+        "INSERT INTO scores VALUES (1,5),(2,NULL),(3,5),(4,6)",
+    );
+    sql(&mut session, "CREATE VIEW report AS SELECT * FROM scores");
+    for (text, want) in [
+        (
+            "SELECT SUBSTRING('abcdef' FROM MAX(((id))) FOR 2) AS a FROM report",
+            vec![Cell::Text("de".into())],
+        ),
+        (
+            "SELECT '4' LIKE CONCAT('%',MAX(id)) AS a FROM report",
+            vec![Cell::Int(1)],
+        ),
+        (
+            "SELECT TRIM(LEADING 'a' FROM MAX('abc')) AS a FROM report",
+            vec![Cell::Text("bc".into())],
+        ),
+        (
+            "SELECT '4' REGEXP CAST(MAX(id) AS CHAR) AS a FROM report",
+            vec![Cell::Int(1)],
+        ),
+        (
+            "SELECT DATE_ADD('2026-01-01',INTERVAL MAX(id) DAY) AS a FROM report",
+            vec![Cell::Text("2026-01-05".into())],
+        ),
+        (
+            "SELECT TIMESTAMPADD(DAY,MAX(id),DATE '2026-01-01') AS a FROM report",
+            vec![Cell::Date("2026-01-05".into())],
+        ),
+        (
+            "SELECT TIMESTAMPDIFF(DAY,DATE '2026-01-01',MAX(DATE '2026-01-05')) AS a FROM report",
+            vec![Cell::Int(4)],
+        ),
+        (
+            "SELECT (MAX(id),MIN(id)) IN (SELECT id,id-3 FROM scores) AS a FROM report",
+            vec![Cell::Int(1)],
+        ),
+        (
+            "SELECT (MAX(id),MIN(id)) IN (SELECT id,grade FROM scores) AS a FROM report",
+            vec![Cell::Int(0)],
+        ),
+        (
+            "SELECT CONCAT(MAX(id) IN (SELECT id FROM scores),'a') AS a FROM report",
+            vec![Cell::Text("1a".into())],
+        ),
+        (
+            "SELECT SUBSTRING('abcdef',MAX(id)) AS a FROM report WHERE id<0",
+            vec![Cell::Null],
+        ),
+        (
+            "SELECT SUBSTRING('abcdef',MAX(grade)) AS a FROM report WHERE grade IS NULL",
+            vec![Cell::Null],
+        ),
+        (
+            "SELECT TRIM(CAST(MAX(id) AS CHAR)) AS a FROM report HAVING MAX(id)=4 ORDER BY MAX(id)",
+            vec![Cell::Text("4".into())],
+        ),
+    ] {
+        let bound = session
+            .execute(text, &[], true)
+            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let result = session
+            .execute(text, &[], false)
+            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        assert_eq!(result.rows, vec![want], "{text}");
+        assert_eq!(bound.columns[0].name, "a", "{text}");
+        assert_eq!(bound.columns[0].kind, result.columns[0].kind, "{text}");
+    }
+}
+
+#[test]
+fn vector_aggregate_uses_order_by_at_the_current_query_level() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE scores(id INT)");
+    sql(&mut session, "INSERT INTO scores VALUES (1),(2),(3)");
+    sql(&mut session, "CREATE VIEW report AS SELECT * FROM scores");
+    for (text, want) in [
+        ("SELECT 1 FROM report ORDER BY COUNT(*)", 1),
+        ("SELECT 1 FROM report WHERE id<0 ORDER BY MAX(id)", 1),
+        (
+            "SELECT 1 FROM report ORDER BY (SELECT MAX(id) FROM scores)",
+            3,
+        ),
+        ("SELECT MAX(id) OVER () FROM report ORDER BY id", 3),
+        ("SELECT SUM(MAX(id)) OVER () FROM report", 1),
+    ] {
+        let result = session
+            .execute(text, &[], false)
+            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        assert_eq!(result.rows.len(), want, "{text}");
+    }
+}
+
+#[test]
+fn vector_aggregate_preserves_grouping_and_scalar_binding_errors() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE scores(id INT, grade INT)");
+    sql(&mut session, "CREATE VIEW report AS SELECT * FROM scores");
+    for (text, code, state, detail) in [
+        (
+            "SELECT grade, COUNT(*) FROM report",
+            20302,
+            "HY000",
+            "report.grade",
+        ),
+        (
+            "SELECT id FROM report GROUP BY id HAVING grade>1",
+            20302,
+            "HY000",
+            "report.grade",
+        ),
+        (
+            "SELECT id FROM report GROUP BY id ORDER BY grade",
+            20302,
+            "HY000",
+            "report.grade",
+        ),
+        (
+            "SELECT id FROM report WHERE SUM(bad)>0",
+            1149,
+            "HY000",
+            "aggregate function sum",
+        ),
+        (
+            "SELECT id FROM report WHERE BIT_OR(id)>0",
+            1149,
+            "HY000",
+            "aggregate function bit_or",
+        ),
+        (
+            "SELECT MAX(grade), (SELECT d.bad) FROM report d",
+            20301,
+            "HY000",
+            "bad",
+        ),
+        (
+            "SELECT COUNT(*),(SELECT bad) FROM report",
+            20301,
+            "HY000",
+            "bad",
+        ),
+        ("SELECT orphan.* FROM report", 20301, "HY000", "orphan"),
+        (
+            "SELECT AVG(LOWER(id,id)) FROM report",
+            20203,
+            "HY000",
+            "lower",
+        ),
+        (
+            "SELECT id FROM report GROUP BY id HAVING IFNULL(COUNT(*))",
+            20203,
+            "HY000",
+            "ifnull",
+        ),
+        (
+            "SELECT COUNT(*) FROM report WHERE IFNULL(id)",
+            20203,
+            "HY000",
+            "ifnull",
+        ),
+        (
+            "SELECT COUNT(*) FROM report WHERE id IN (SELECT id FROM scores) AND LENGTH(id,grade)>1",
+            20203,
+            "HY000",
+            "length",
+        ),
+        (
+            "SELECT id IN (SELECT id FROM scores) AND LENGTH(id,grade)>1 FROM report",
+            20203,
+            "HY000",
+            "length",
+        ),
+        (
+            "SELECT CASE WHEN id IN (SELECT id FROM scores) THEN LENGTH(id,grade) ELSE 1 END FROM report",
+            20203,
+            "HY000",
+            "length",
+        ),
+        (
+            "SELECT CAST(id IN (SELECT id FROM scores) AS DECIMAL(2,3)) FROM report",
+            1064,
+            "42000",
+            "DECIMAL precision",
+        ),
+        (
+            "SELECT id IN (SELECT CAST(id AS DECIMAL(6,2)) FROM scores) FROM report",
+            1235,
+            "0A000",
+            "IN subquery comparison between these types",
+        ),
+        (
+            "SELECT r.id,(SELECT AVG(s.id)+r.id FROM (SELECT id FROM scores) s WHERE s.id=r.id) FROM report r",
+            20302,
+            "HY000",
+            "r.id",
+        ),
+        (
+            "SELECT COUNT(*),(SELECT MAX(s.id) FROM scores s WHERE s.id=r.id) FROM report r",
+            1235,
+            "0A000",
+            "correlated subquery after grouping",
+        ),
+        (
+            "SELECT id FROM report ORDER BY LENGTH(id,grade)",
+            20203,
+            "HY000",
+            "length",
+        ),
+        (
+            "SELECT CAST(grade AS DECIMAL(2,3)) FROM report LIMIT 0",
+            1064,
+            "42000",
+            "DECIMAL precision",
+        ),
+        (
+            "SELECT id IN ((1,2)) FROM report",
+            1064,
+            "42000",
+            "IN row values",
+        ),
+    ] {
+        for prepare in [true, false] {
+            let error = session.execute(text, &[], prepare).unwrap_err();
+            assert_eq!(
+                (error.code, error.state),
+                (code, state),
+                "{text}: {error:?}"
+            );
+            assert!(error.message.contains(detail), "{text}: {error:?}");
+            assert!(!error.message.contains("__mors_"), "{text}: {error:?}");
+        }
+    }
+}

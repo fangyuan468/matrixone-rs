@@ -421,7 +421,7 @@ pub(super) fn build_leaf_node(
         if let Some(combined) = combine_conjuncts(leaf_predicates.to_vec()) {
             let slot_map = slot_lookup_map(&globals, global_info);
             let Some(pred) =
-                compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+                compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)?
             else {
                 return Ok(None);
             };
@@ -555,12 +555,13 @@ pub(super) fn build_leaf_node(
         prune: prune_ops,
         output_sources,
         lookup,
+        ivfflat_query: cenv.ivfflat_query.map(|query| Box::new(query.clone())),
         include_row_key: src.include_row_key,
     }));
 
     if let Some(combined) = combine_conjuncts(residual_leaf_exprs) {
         let slot_map = slot_lookup_map(&leaf_output_globals, global_info);
-        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)?
         else {
             return Ok(None);
         };
@@ -597,7 +598,7 @@ pub(super) fn apply_ready_residuals(
     }
     if let Some(combined) = combine_conjuncts(ready) {
         let slot_map = slot_lookup_map(current_globals, global_info);
-        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)?
         else {
             return Ok(None);
         };
@@ -749,7 +750,8 @@ pub(super) fn attach_correlated_joins(
                     &|ig| inner_res_map.get(&ig).cloned(),
                     cenv,
                     Some(&custom),
-                ) else {
+                )?
+                else {
                     return Ok(None);
                 };
                 residual = Some(pred);
@@ -954,7 +956,7 @@ pub(super) fn assemble_join_pipeline(
         let residual = if let Some(combined) = combine_conjuncts(step_residuals) {
             let slot_map = slot_lookup_map(&new_globals, global_info);
             let Some(pred) =
-                compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+                compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)?
             else {
                 return Ok(None);
             };
@@ -1092,7 +1094,7 @@ pub(super) fn assemble_join_pipeline(
     }
     if let Some(combined) = combine_conjuncts(unplaced) {
         let slot_map = slot_lookup_map(&current_globals, global_info);
-        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)?
         else {
             return Ok(None);
         };
@@ -1282,7 +1284,7 @@ pub(super) fn assemble_outer_join_tree(
                 let residual = if let Some(combined) = combine_conjuncts(step_residuals) {
                     let slot_map = slot_lookup_map(&new_globals, global_info);
                     let Some(pred) =
-                        compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+                        compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)?
                     else {
                         return Ok(None);
                     };
@@ -1429,7 +1431,7 @@ pub(super) fn assemble_outer_join_tree(
     }
     if let Some(combined) = combine_conjuncts(unplaced) {
         let slot_map = slot_lookup_map(&current_globals, global_info);
-        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)
+        let Some(pred) = compile_bound_predicate(&combined, &|g| slot_map.get(&g).cloned(), cenv)?
         else {
             return Ok(None);
         };

@@ -12,11 +12,10 @@ use std::{
 
 pub(crate) type SpillBudget = Rc<BudgetCell<usize>>;
 pub(crate) type ExistsFilterPair = (Rc<dyn Any>, Rc<dyn Any>);
-pub(crate) type DerivedRows = (Rc<Vec<Row>>, Schema);
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct OuterColumn {
-    pub origin: Option<Rc<sqlparser::ast::TableFactor>>,
+    pub origin: Option<std::sync::Arc<sqlparser::ast::TableFactor>>,
     pub qualifier: Option<String>,
     pub name: String,
     pub storage_name: String,
@@ -283,30 +282,40 @@ pub(crate) fn independently_evaluable(
     independent.valid
 }
 
+pub(crate) enum ViewIdentity {
+    Administrator,
+    Session { role_id: u64, role: String },
+    Definer(u64),
+}
+
+pub(crate) struct ViewScope {
+    pub(crate) database: String,
+    pub(crate) identity: ViewIdentity,
+}
+
+pub(crate) type ViewBinder<'a> = dyn FnMut(
+        &Query,
+        &crate::storage::View<'_>,
+        EvalContext<'_>,
+    ) -> Result<Option<crate::execute::BoundView>>
+    + 'a;
+
 pub(crate) trait Subqueries: RelationStatistics {
     fn is_view_definition(&self) -> bool;
-    fn select_view_derived(
+    fn bind_view(
         &self,
-        query: &Query,
+        table: &str,
         context: EvalContext<'_>,
         prepare: bool,
-        charge_result: bool,
-        sink: Option<&mut crate::types::RowSink<'_>>,
-    ) -> Result<(crate::types::Reply, Schema)>;
-    fn select_derived(
+        bind: &mut ViewBinder<'_>,
+    ) -> Result<Option<(crate::execute::BoundView, ViewScope)>>;
+    fn with_view_scope(
         &self,
-        query: &Query,
+        scope: &ViewScope,
+        view: &crate::storage::View<'_>,
         context: EvalContext<'_>,
-        prepare: bool,
-    ) -> Result<(crate::types::Reply, Schema)>;
-    fn select_view_leaf(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        prepare: bool,
-        charge_result: bool,
-        sink: Option<&mut crate::types::RowSink<'_>>,
-    ) -> Result<(crate::types::Reply, Schema)>;
+        run: &mut dyn FnMut(&crate::storage::View<'_>, EvalContext<'_>) -> Result<()>,
+    ) -> Result<()>;
     fn scan_cache(&self) -> &dyn crate::storage::StatementScanCache;
     fn schema(
         &self,
@@ -420,26 +429,18 @@ pub(crate) trait Subqueries: RelationStatistics {
         op: &BinaryOperator,
     ) -> Result<Cell>;
     /// Same-statement derived/CTE reuse. Runs only for independently evaluable
-    /// bodies; implementors without a statement-scoped memo keep returning None.
-    fn derived_safe_to_share(&self, _query: &Query, _context: EvalContext<'_>) -> Result<bool> {
-        Ok(false)
-    }
-    fn derived_rows(
-        &self,
-        _query: &Query,
-        _reorder_forbidden: bool,
-    ) -> Result<Option<DerivedRows>> {
-        Ok(None)
-    }
-    fn remember_derived(
-        &self,
-        _query: &Query,
-        _reorder_forbidden: bool,
-        _rows: Rc<Vec<Row>>,
-        _schema: &Schema,
-    ) -> Result<()> {
-        Ok(())
-    }
+    /// bodies that can be safely materialized once by the compiler.
+    fn derived_safe_to_share(&self, query: &Query, context: EvalContext<'_>) -> bool;
+}
+
+#[derive(Clone)]
+pub(crate) enum SavedRows {
+    Metadata(Row),
+    Data {
+        json: std::sync::Arc<serde_json::value::RawValue>,
+        width: usize,
+        count: u64,
+    },
 }
 
 pub(crate) trait QueryResults {
@@ -447,7 +448,8 @@ pub(crate) trait QueryResults {
     fn variable(&self, name: &str, global: bool) -> Cell;
     fn last_query_id(&self, offset: i64) -> Result<Cell>;
     fn metadata_schema(&self) -> Schema;
-    fn scan(&self, query_id: &str, metadata: bool) -> Result<(Schema, Vec<Row>)>;
+    fn result_schema(&self, query_id: &str) -> Result<Schema>;
+    fn scan(&self, query_id: &str, metadata: bool) -> Result<(Schema, SavedRows)>;
 }
 
 pub(crate) trait RelationStatistics {
@@ -646,5 +648,6 @@ pub(crate) struct EvalContext<'a> {
     pub spill_budget: Option<&'a SpillBudget>,
     // An enclosing consumer requires the legacy JOIN input order.
     pub join_reorder_forbidden: bool,
+    pub binding_only: bool,
     pub lock_trace: Option<&'a crate::row_identity::Trace>,
 }
