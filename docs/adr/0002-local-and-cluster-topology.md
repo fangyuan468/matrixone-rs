@@ -2,8 +2,8 @@
 
 - 日期：2026-11-10
 - 状态：本地分层已确定；集群拓扑为推荐方向，协议/库选型及性能待实验
-- 上下文：[MO 复用与拓扑评估](../mo-reuse-and-topology-assessment.md)
-- 范围：部署职责设计；组件选型证据见 [实验](../../experiments/README.md)，本 ADR 本身不交付实现；本地服务后续见 ADR 0003，集群尚无实现
+- 上下文：[MO 复用与拓扑评估](../archive/2026-12-17/mo-reuse-and-topology-assessment.md)
+- 范围：部署职责设计；组件选型证据见历史实验记录（原路径 `experiments/README.md`），本 ADR 本身不交付实现；本地服务后续见 ADR 0003，集群尚无实现
 
 ## 决策
 

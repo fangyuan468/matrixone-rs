@@ -1,9 +1,11 @@
 # MO 复用、切换与 CN/TN/LogService 评估
 
+> **历史归档 · 2026-12-17**　来自 `089da878` 的旧版材料。文中的“当前”、操作命令、候选和阶段编号仅限原记录。现行入口见[系统架构](../../architecture.md)、[开发路线](../../roadmap.md)和[归档说明](../../archive/README.md)。
+
 日期：2026-11-10。基线：MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，本项目架构基线 `8e0be69`。
 本次检查源码调用链与官方行业资料，没有运行 MO 差分、迁移或分布式故障实验。
-后续已完成可执行依赖图、FFI、存储及向量组件实验，见 [实测记录](../experiments/README.md)；不改变上述未验范围。
-本文为设计评估；后续本地 alpha 已实现，当前 ABI/能力位见[原生接口](native-api.md)，验收范围见[能力矩阵](compatibility.md)。
+后续已完成可执行依赖图、FFI、存储及向量组件实验，见 实测记录（历史路径 `../experiments/README.md`）；不改变上述未验范围。
+本文为设计评估；后续本地 alpha 已实现，当前 ABI/能力位见[原生接口](native-api.md)，验收范围见[能力矩阵](../../compatibility.md)。
 
 ## 1. 评估结论
 
@@ -95,7 +97,7 @@ driver 批量提交调用 `client.Append`，服务端 `handleAppend` → `store.
 | [Apache DataFusion](https://datafusion.apache.org/user-guide/introduction.html) | 可扩展 Rust 查询框架，提供优化、批量执行与数据源扩展 | 优先做查询能力接入实验，减少重写成熟算子；MO 类型/方言与事务仍由本项目负责 | 不把现成 query engine 等同于 MO 完整数据库 |
 | [raft-rs](https://github.com/tikv/raft-rs#design) | 提供共识核心；日志、状态机、传输仍需集成 | 集群共识候选之一，选型后验证持久化顺序、快照、成员变更与恢复 | 不认为引入 crate 就完成 LogService 或高可用数据库 |
 
-2026-11-14 已将这些名称从拓扑建议收敛到 [ADR 0122 的逐项决策与候选登记](adr/0122-single-node-transaction-evolution.md#按决策记录取舍候选与采用门禁)：分别记录适用场景、官方机制、许可证、维护成本、当前采用边界和失败条件。本表仍负责 MO 职责与拓扑对照，候选是否采用及协议互斥约束以 ADR 0122 为准；当前没有新增这些运行时依赖。
+2026-11-14 已将这些名称从拓扑建议收敛到 [ADR 0122 的逐项决策与候选登记](../../adr/0122-single-node-transaction-evolution.md#按决策记录取舍候选与采用门禁)：分别记录适用场景、官方机制、许可证、维护成本、当前采用边界和失败条件。本表仍负责 MO 职责与拓扑对照，候选是否采用及协议互斥约束以 ADR 0122 为准；当前没有新增这些运行时依赖。
 
 ## 6. 建议融入的拓扑
 
@@ -137,7 +139,7 @@ Rust 分片 owner：MVCC + 索引 + 数据段 + 复制日志
 独立共享日志为云端场景备选：只有弹性计算启停、独立扩容或恢复指标证明确有收益时，才替换对应持久提交路径。
 不在同一事务热路径无依据叠加“存储 Raft 确认 + 独立日志 quorum 确认”两套提交权威。
 不能将“复制日志与存储共同部署”曲解为禁止派生数据做必要的恢复落盘。
-完整责任和门禁见 [ADR 0002](adr/0002-local-and-cluster-topology.md)。
+完整责任和门禁见 [ADR 0002](../../adr/0002-local-and-cluster-topology.md)。
 
 ## 7. 最先做的工程验证
 

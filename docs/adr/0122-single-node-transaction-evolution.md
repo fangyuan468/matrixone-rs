@@ -175,7 +175,7 @@ Rust 在验证和准备阶段检查取消；有界行应用开始后完成该语
 ### D5：单进程合并与 CN/TN/LogService 部署边界
 
 1. **场景约束。** 当前本地启动只要求一个数据目录 owner，合并进程减少当前部署与调用路径；未来计算扩展、数据分片、复制恢复和运维能力仍需完整交付。
-2. **MO 固定机制。** [CN server][mo-cn]装配事务客户端与锁服务，[TN factory][mo-tn]配置 WAL、checkpoint、GC、merge 和 logtail，[LogService][mo-logservice]承担复制 append 与 lease；既有[拓扑评估](../mo-reuse-and-topology-assessment.md#4-mo-三类服务实际做什么)记录了这些调用链。它们说明三类服务各自拥有实质职责，不能只按进程数量评价。
+2. **MO 固定机制。** [CN server][mo-cn]装配事务客户端与锁服务，[TN factory][mo-tn]配置 WAL、checkpoint、GC、merge 和 logtail，[LogService][mo-logservice]承担复制 append 与 lease；既有[拓扑评估](../archive/2026-12-17/mo-reuse-and-topology-assessment.md#4-mo-三类服务实际做什么)记录了这些调用链。它们说明三类服务各自拥有实质职责，不能只按进程数量评价。
 3. **取舍与理由。** 当前**保留** Go 协议入口与 Rust 内核的单进程合并，Rust 内仍分离查询、事务目录和持久提交职责。**不沿用** MO 的固定进程划分是当前部署选择，不是删除 CN 计算、TN 存储或 LogService 持久/控制职责。仓库没有相同负载下的 RSS、CPU、延迟或运维对照，独立服务的净成本与收益均为 **Unverified**；本记录不将其称为历史包袱。
 4. **场景匹配候选。** TiKV Multi-Raft 提供分片存储与复制共同部署参照；Neon 提供独立 WAL/物化职责参照；raft-rs 只是共同或独立部署均可使用的共识组件。它们只支持拓扑设计，不证明任何一种部署在本项目更快或许可证/依赖成本已消失。
 5. **本项目边界。** ADR 0002 的职责表保持权威：本地直接调用，集群优先实验分片 owner 与复制日志共同部署，独立共享日志只在计算/持久化独立扩缩容或恢复指标证明收益后采用。逻辑 catalog、事务 decision、复制日志、应用和元数据 owner 必须明确，不能硬编码“一个进程永远足够”或“每职责一个微服务”。两种拓扑都保留备份、PITR、CDC、监控、升级、故障恢复与安全回收水位。

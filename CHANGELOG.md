@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-17 — 单机架构与开发顺序
+
+- **Changed** 按主线梳理[架构](docs/architecture.md)、[代码导览](docs/code-layout.md)与 [ABI 15.3](docs/native-api.md)，发布 [A–F 开发路线](docs/roadmap.md)，[归档旧方案](docs/archive/README.md)。
+- **Validation** 文档变更，核对源码、文档链接和门禁入口。未变更运行行为，未据此提升能力状态。
+
 ### 2026-12-17 — 阶段 A 第 3c-1 刀补修常量分组
 
 - **Fixed** 分组比较与执行折叠共用类型化常量求值。确定且有界的同型表达式可匹配同一分组值，参数、会话依赖、易变调用和运行时错误保留原语义。
@@ -343,7 +348,7 @@
 ### 2026-12-12 — 集群成员变更及整库外键恢复
 
 - Added 集群快照按名称区分历史成员和当前账号，支持定向恢复。完整集群恢复可以清理无业务对象且没有额外安全状态的空闲新增租户。恢复前校验整库外键依赖，保留引用列、父表和约束动作。
-- Validation Linux 定向恢复、发布失败回滚、目录损坏及集群集成测试共五项通过。普通构建及完整强杀门禁仍在验证，涉及默认库外键、视图或复杂账号时保留限制。[交接页](docs/mo-regression-handoff.md)汇总当前证据和下一步。
+- Validation Linux 定向恢复、发布失败回滚、目录损坏及集群集成测试共五项通过。普通构建及完整强杀门禁仍在验证，涉及默认库外键、视图或复杂账号时保留限制。[交接页](docs/archive/2026-12-17/mo-regression-handoff.md)汇总当前证据和下一步。
 
 ### 2026-12-12 — 账号快照重建、事务删库及列名
 
@@ -430,13 +435,13 @@
 
 ### 2026-12-12 — 并发性能与客户端契约的实测记录
 
-- Changed：汇入[混合读写实测](docs/plan/mixed-workload-optimization.md)和[文本多语句的参考契约](docs/adr/0190-mysql-text-multi-statements.md)。前者记录共享回放候选在满载时点查吞吐的退化，后者记录固定 MO 与普通服务的协议差异。
+- Changed：汇入[混合读写实测](docs/archive/2026-12-17/plan/mixed-workload-optimization.md)和[文本多语句的参考契约](docs/adr/0190-mysql-text-multi-statements.md)。前者记录共享回放候选在满载时点查吞吐的退化，后者记录固定 MO 与普通服务的协议差异。
 - Validation：核对两组报告的制品范围、预期与实际结果。文档描述历史候选，产品验收沿用各自的证据。
 
 ### 2026-12-12 — 登记 MOI 空库启动和 SQL 回归缺口
 
 - Added：归档 local-dev 的 MOI 首表事务 DDL 失败、MO 4.2.8 对照、两轮固定 MO 回放的文件与错误位置，以及 Codex 修复任务。
-- Changed：修复任务以固定 MO 的公开契约为清单，增加双向覆盖核对、按依赖选批及三项独立签收条件。[执行提示词](docs/plan/moi-parity-repair-prompt.md)。
+- Changed：修复任务以固定 MO 的公开契约为清单，增加双向覆盖核对、按依赖选批及三项独立签收条件。[执行提示词](docs/archive/2026-12-17/plan/moi-parity-repair-prompt.md)。
 - Validation：核对 1,009 份全套文件和 8 份定向文件的状态、计数及错误块行号。两轮冻结版本独立登记，业务后续路径待验。[证据](compatibility/results/2026-12-12-moi-bootstrap/README.md)。
 
 ### 2026-12-11 — JSON 构造字段和角色语句末尾注释
@@ -453,7 +458,7 @@
 
 ### 2026-12-10 — 固定 MO 全部对外能力的执行与签收
 
-- Changed：更新[全能力对齐执行文档](docs/plan/mo-capability-alignment.md)，从普通服务 `11adf666…` 的[全套摘要](compatibility/results/2026-12-10-mo-suite-11adf666-summary.json)列出首批任务，规定能力清单、非 SQL 专项及发布签收条件。
+- Changed：更新[全能力对齐执行文档](docs/archive/2026-12-17/plan/mo-capability-alignment.md)，从普通服务 `11adf666…` 的[全套摘要](compatibility/results/2026-12-10-mo-suite-11adf666-summary.json)列出首批任务，规定能力清单、非 SQL 专项及发布签收条件。
 - Validation：核对基线计数、固定源码与原文件、回放入口及文档链接；仅更新实施指导与证据，产品能力状态保持原样。
 
 ### 2026-12-11 — 单语句执行式 SQL 注释
@@ -717,7 +722,7 @@
 
 ### 2026-12-09 — MO 全能力对齐执行文档
 
-- Added：新增[分阶段执行文档](docs/plan/mo-capability-alignment.md)，从固定 MO 源码枚举对外契约并映射到 Go/Rust，以 `ANY` 子查询示范如何借鉴共享机制并复验原文件，说明源码与镜像不一致时的取证规则；列出首批回归阻塞、全部原始用例领域及业务替换和回退验收。
+- Added：新增[分阶段执行文档](docs/archive/2026-12-17/plan/mo-capability-alignment.md)，从固定 MO 源码枚举对外契约并映射到 Go/Rust，以 `ANY` 子查询示范如何借鉴共享机制并复验原文件，说明源码与镜像不一致时的取证规则；列出首批回归阻塞、全部原始用例领域及业务替换和回退验收。
 - Validation：在固定 MO 提交核对 30 处源码路径、示例调用链及原始 SQL/result，并核对 Rust 的绑定与求值入口；1,009 份原文件的 72 个领域各归属一次。已检查文档链接、Bash 语法与回归脚本参数；21 项回归编排单测通过，临时报告验证了超时文件筛选、缺报拒绝及单文件复跑参数。
 - Limitations：仅交付执行步骤，不更改产品或现有兼容性结论。
 

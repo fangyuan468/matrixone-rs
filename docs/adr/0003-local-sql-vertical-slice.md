@@ -1,5 +1,7 @@
 # ADR 0003：本地 SQL、事务与精确向量纵向实现
 
+> 早期实现快照。服务端隔离、存储格式、索引和执行路径已演进，当前边界见[系统架构](../architecture.md)。
+
 - 日期：2026-11-10
 - 状态：本地 alpha 已实现，完整 MO 替代门禁未完成
 - 基线：源码仍固定于 upstream/matrixone.toml；只读观察本机容器为 matrixorigin/matrixone:4.2.8，不宣称二者同版

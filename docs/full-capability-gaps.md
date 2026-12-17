@@ -1,5 +1,7 @@
 # MO 全功能缺口账本
 
+> 这里保留分版本的回放证据和未解决项。历史候选的通过数不能相加，也不能当作 main 当前结果。复验使用[开发门禁](development-gates.md)，工作顺序见[开发路线](roadmap.md)。
+
 第六十七版单跑 index.test 118 匹配、11 差异、无异常，较第六十五版新增 5 条，余下包括 EXPLAIN、MASTER、CLUSTER BY 及 300 万行二级索引预算。case_when、func_coalesce_1、view 单跑分别仍有 3、1、21 条差异。第六十六版 DDL 5148/2102/2/90，比第六十三版少 2 条匹配，2000 万行主键写入后删除主键与向事务表复制均超时。
 
 第六十三版正式 sixtythird-full 退出 1。72 域 5 过、63 失败、4 超时。1009 份 237 过、605 差异、25 仅异常、134 未报告、7 上游忽略、1 无语句。82350 条 56348 匹配、19606 差异、5797 异常、599 忽略。可比 875 份比第五十八版整份 +1/-0，语句 +8/-0。25 条读超时，DML 49、optimistic 22、optimizer 21、pessimistic_transaction 42 未报告。snapshot 77 份 6 过、46 差异、25 仅异常，17706 条 9586 匹配、2330 差异、5790 异常。第六十五版 insert_ignore 单跑第 76 行已匹配，仍余 3 条分区相关差异。第六十三版有 26 条失败记录同时出现 mo_ctl 和预期、实际列宽 -1、0，收益待正式核实。
@@ -56,7 +58,7 @@
 
 第十二版独立原件已消除集群快照恢复及百万复合键首个超时。账号恢复仍有 SHOW ACCOUNTS 差异。snapshot 单域连接失败后有 5790 条异常，原始会话指令与固定解析器的空格处理不匹配。第十三批处理 blockfilter.test 第 75 行文本时间序列。delete.test 第 191、196 行是大表稀疏删除，第 214、223 行为事务内大范围删除，第十六版独立原件这些语句均匹配。
 
-**[现场交接与续跑命令](mo-regression-handoff.md)**。第三版全套新增通过 7 份，原通过文件退化 0，新增匹配 1932、失去 14，365 份未报告。第四版单跑账号快照登录异常已消除，集群快照首个阻塞为整库外键。第五版单域新增 4602 条匹配，未损失匹配，剩余 42 份零比较。第七版 Linux 调试构建解决本库视图前置失败，整域下一个中断来自集群恢复时的发布库。zz_accesscontrol 单域的改密后登录已正常，剩余 389 条差异。第八批复合主键写入已过定向测试。第九批发布关系恢复 11 项内核测试、28 项调试插桩强杀通过。snapshot 调试域 90 秒超时，77 份未报告，等待普通构建原件复验。
+**[历史回放交接](archive/2026-12-17/mo-regression-handoff.md)**。第三版全套新增通过 7 份，原通过文件退化 0，新增匹配 1932、失去 14，365 份未报告。第四版单跑账号快照登录异常已消除，集群快照首个阻塞为整库外键。第五版单域新增 4602 条匹配，未损失匹配，剩余 42 份零比较。第七版 Linux 调试构建解决本库视图前置失败，整域下一个中断来自集群恢复时的发布库。zz_accesscontrol 单域的改密后登录已正常，剩余 389 条差异。第八批复合主键写入已过定向测试。第九批发布关系恢复 11 项内核测试、28 项调试插桩强杀通过。snapshot 调试域 90 秒超时，77 份未报告，等待普通构建原件复验。
 
 本轮 main 普通构建按 72 域原件回放，5 域通过、62 域失败、5 域阻塞，112 份文件通过、404 失败、122 仅异常、365 未报告、6 上游忽略。P0 首先处理 snapshot 账号登录链和外键快照、DDL 事务内临时写集，以及超时域的批量发布。第二版单跑 ddl 新增匹配 1504 条、通过 5 份，原始有效文件零比较从 25 降到 0。第三版单跑恢复已删除账号的快照原件，异常从 21 降到 4。pessimistic_transaction/create_table.sql 的第 65 行发生退化，第四版已补空暂存事务处理，服务原件已通过，须核对完整回放。以上范围不得合并计为全量结果。
 
@@ -609,7 +611,7 @@
 | `FK-ALTER-ADD-VALIDATE-EXISTING-ROWS`、`FK-ALTER-DROP-DISABLES-CHECK` | 增约束校验表中已有行；移除约束后允许原先拒绝的新写。 | 先完成隔离参考对照，涉及持久定义或既有行的实现另获授权。 |
 | `FK-CATALOG-SCHEMA-BY-TENANT`、`CATALOG-SHOW-FIELDS-BY-TENANT` | `mo_foreign_keys` 及其他系统关系的 SHOW COLUMNS / DESC，在系统和普通租户中各自检查。 | 分开核对列元数据、可见行和基表授权；系统租户与普通租户结果分存。 |
 
-2026-12-12：local-dev 的现役 MOI 在两个独立空库均于第一张系统表建表失败，原版 MO 4.2.8 创建 226 张表。见[复现、对照与官方回放逐文件清单](../compatibility/results/2026-12-12-moi-bootstrap/README.md)及[Codex 修复任务](plan/moi-parity-repair-prompt.md)。
+2026-12-12：local-dev 的现役 MOI 在两个独立空库均于第一张系统表建表失败，原版 MO 4.2.8 创建 226 张表。见[复现、对照与官方回放逐文件清单](../compatibility/results/2026-12-12-moi-bootstrap/README.md)及[Codex 修复任务](archive/2026-12-17/plan/moi-parity-repair-prompt.md)。
 
 ## 2026-12-10 全能力对齐第一批
 
@@ -655,7 +657,7 @@
 | `WIRE-FIELD-LIST-SESSION` · **Implemented** | 固定 MO `pkg/frontend/mysql_cmd_executor.go:3625–3634`。原普通 `194a3577…` 返回 1235；固定 MO 无库返回 1046/HY000，有库返回空 EOF，事务和自动提交位随连接状态，且表名、通配符和无 SELECT 的角色都沿用这一路径。C 客户端把空字段结果报告为 2008/HY000。 | Go 网关复用 Rust 会话当前库及现有状态位。普通 `f3f36ec9…` 六项 Go race、两次真实线包、15.1/15.2 双向混链通过；`metadata` 34/34，`database` 179/23/1（与上件一致）。同件 `make check` 已通过并完成源码和制品字节核对；正式 `field-list-suite` 退出 1，72 域和 1,009 对原件身份核对通过，三个领域超时、308 份无比较。`mysqlshow` 可通过 SQL 读到列表；Collation、Privileges 以及独立列目录授权仍为 `Gap`。见[证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#字段列表使用当前库状态)。 |
 | 停用的函数样例与孤立结果 | `function/udf.sql` 只有注释及空行，`function-empty` 零比对；同名历史结果文件仍在。套件另列只有结果文件的 `function/func_args_length.result`。 | 官方输入覆盖空白，`Unverified`。保留原文件，另用固定 MO 对照各 UDF 公开类型与执行权限；按实际函数签名补证据。 |
 
-71 份缺执行覆盖记录的文件均已单独回放（已有标签加 `missing-001` 至 `missing-064`）：10 通过、60 失败、1 阻塞（`function/udf.sql` 零比对）。`isolate/records.json` 记录全部 254 份异常文件的独立回放：27 通过、227 失败，0 超时及漏报；其中 59 份仍有不完整执行、9 份有基础设施错误、224 份有比较差异（分类可重叠）。这些补充结果和套件原报告独立保留。`fixture-dump` 用原文件要求的合成身份回放 `optimistic/transaction_enhance.sql`，异常从 202 降至 1，剩余 64 项失败，首差为事务内列生命周期 DDL 拒绝。`fixture-root` 回放 `tenant/privilege/alter_user_password.sql` 为 65 匹配、5 差异，首差为未实现的 `ALTER USER` 选项。协议、权限、并发事务、恢复、工具、运维、集群和官方 SQL 未覆盖的契约继续按[对齐计划](plan/mo-capability-alignment.md#3-能力清单谁负责什么算覆盖)逐项取证。云或闭源行为在能取得对应契约与可用环境前保持 `Unverified`。
+71 份缺执行覆盖记录的文件均已单独回放（已有标签加 `missing-001` 至 `missing-064`）：10 通过、60 失败、1 阻塞（`function/udf.sql` 零比对）。`isolate/records.json` 记录全部 254 份异常文件的独立回放：27 通过、227 失败，0 超时及漏报；其中 59 份仍有不完整执行、9 份有基础设施错误、224 份有比较差异（分类可重叠）。这些补充结果和套件原报告独立保留。`fixture-dump` 用原文件要求的合成身份回放 `optimistic/transaction_enhance.sql`，异常从 202 降至 1，剩余 64 项失败，首差为事务内列生命周期 DDL 拒绝。`fixture-root` 回放 `tenant/privilege/alter_user_password.sql` 为 65 匹配、5 差异，首差为未实现的 `ALTER USER` 选项。协议、权限、并发事务、恢复、工具、运维、集群和官方 SQL 未覆盖的契约继续按[对齐计划](archive/2026-12-17/plan/mo-capability-alignment.md#3-能力清单谁负责什么算覆盖)逐项取证。云或闭源行为在能取得对应契约与可用环境前保持 `Unverified`。
 
 固定 MO 多表删除的参考锚点：`pkg/sql/plan/build_delete.go:25–96` 绑定目标并建立逐表删除计划，`build_constraint_util.go:888–954` 从原 JOIN/WHERE 投影，`build_dml_util.go:2822` 执行写前投影/去重，`pkg/frontend/authenticate.go:6559–6602` 对物理目标要求 DELETE、其他来源要求 SELECT。`reference-probe/delete-join-cte` 表明，单目标带 JOIN 而没有 `WHERE` 时，固定 MO 的 SELECT 只匹配键 1，DELETE 却删除键 1 和 3；CTE 与普通派生源均复现。`build_delete.go:69` 的清空表准入只检查目标数量、WHERE 和 LIMIT。`reference-probe/delete-join-truncate-control` 确认 `delete_opt_to_truncate` 默认启用，关闭后相同 CTE DELETE 保留未匹配的键 3，显式 `WHERE` 的 `USING` 形式在默认开关下也保留键 3。候选按 JOIN 匹配行删除；默认开关的差异单列为 `Gap`。`reference-probe/delete-join-contract` 记录 RESTRICT 拒绝后两张表保持原状；固定 MO 返回 20101/HY000，候选沿用外键 1451/23000。诊断与事务完整对齐均保留 `Gap`。
 

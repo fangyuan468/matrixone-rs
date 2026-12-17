@@ -1,12 +1,14 @@
 # 混合写入归因与优化执行计划
 
+> **历史归档 · 2026-12-17**　来自 `089da878` 的旧版材料。文中的“当前”、操作命令、候选和阶段编号仅限原记录。现行入口见[系统架构](../../../architecture.md)、[开发路线](../../../roadmap.md)和[归档说明](../../../archive/README.md)。
+
 基线版本：MatrixOne-RS `b6469bde`，普通同步 WAL、配对 WAL 关闭。目标是在可重复的混合读写下提高成功吞吐并控制长尾，保留提交、锁和恢复契约。当前候选只调整写者准入，放行取决于配对复测和分段诊断。
 
 ## 从哪里开始
 
-[同机 P0 全量基线](../../README.md#与-matrixone-429-对比)：Linux ARM64，2 vCPU / 4 GiB，10 张仅主键表各 100,000 行。`update_pk` 是 **按主键定位，更新非键列 `k`**。Rust 的混合更新三轮 5 / 1 / 4 TPS，MO 371 / 273 / 259 TPS。Rust 第二轮 713 次成功、15 次客户端约 100 秒读超时。分析侧的耗时中位数为 27.398 / 10.456 秒（Rust / MO）。优先处理每轮都复现的混合写差距。
+[同机 P0 全量基线](https://github.com/fangyuan468/matrixone-rs/blob/b762c685f4fffaf2f541ae9be98669cf5c29dad8/README.md#与-matrixone-429-对比)：Linux ARM64，2 vCPU / 4 GiB，10 张仅主键表各 100,000 行。`update_pk` 是 **按主键定位，更新非键列 `k`**。Rust 的混合更新三轮 5 / 1 / 4 TPS，MO 371 / 273 / 259 TPS。Rust 第二轮 713 次成功、15 次客户端约 100 秒读超时。分析侧的耗时中位数为 27.398 / 10.456 秒（Rust / MO）。优先处理每轮都复现的混合写差距。
 
-**隔离边界。** Rust 的 `Engine::open_service` 调用 `open_configured(..., service=true)`；[`engine.rs`](../../crates/kernel/src/engine.rs) 将 `default_isolation` 固定为 `ReadCommitted`，显示值保留启动配置。`new_session` 各自复制；[`session_vars.rs`](../../crates/kernel/src/engine/session_vars.rs) 在服务模式只更新显示值。因此两端报告 RR 只证明配置表象；正式数据保留，用于评估当前产品。做跨引擎同语义对照前加两连接行为探针：A 开事务读取，B 更新提交，A 重读；同时测读己之写和回滚。另开两端均声明 RC 的批次，保存实际读值。若要实现真正 RR，先定公开语义、更新 ADR 并另行验收，不混入性能改动。
+**隔离边界。** Rust 的 `Engine::open_service` 调用 `open_configured(..., service=true)`；[`engine.rs`](../../../../crates/kernel/src/engine.rs) 将 `default_isolation` 固定为 `ReadCommitted`，显示值保留启动配置。`new_session` 各自复制；[`session_vars.rs`](../../../../crates/kernel/src/engine/session_vars.rs) 在服务模式只更新显示值。因此两端报告 RR 只证明配置表象；正式数据保留，用于评估当前产品。做跨引擎同语义对照前加两连接行为探针：A 开事务读取，B 更新提交，A 重读；同时测读己之写和回滚。另开两端均声明 RC 的批次，保存实际读值。若要实现真正 RR，先定公开语义、更新 ADR 并另行验收，不混入性能改动。
 
 ## 源码借鉴与移植边界
 
@@ -52,7 +54,7 @@ MO 固定在仓库 `upstream/matrixone.toml` 的版本；测速使用 4.2.9 镜�
 
 ### 删除插入降速：如何区分准入与提交成本
 
-公平队列重新分配同一扇门的许可：旧版可连续授予排他事务，候选允许排队较早的共享点写批次先进入。若 UPDATE 加速而删除插入降速，先核对删除插入的排他等待是否上升、拿到许可后的持有时间是否变化；两项可以同时发生。用冻结旧版和候选各跑一遍相同的混合负载，分别记录暂存 `COMMIT` 的外层门等待、原生写事务打开后的许可持有时间、重放、发布和原生提交。`replay_into` 的行 ID 预留和 `commit_sql_write` 的事务 ID 预留都会经 [`column_reserve_ids` → `column_sync`](../../crates/kernel/src/rocks/column_space.rs) 单独发出同步写；从重放和发布中单列这两段。ID 预留和原生提交计时均包含写入与同步，可用来判断同步写路径的整体成本；确认 `fsync` 占比需要单独计时。结合客户端成功与错误数校对样本；释放许可后记录日志，避免把诊断输出算进排他持有时间。
+公平队列重新分配同一扇门的许可：旧版可连续授予排他事务，候选允许排队较早的共享点写批次先进入。若 UPDATE 加速而删除插入降速，先核对删除插入的排他等待是否上升、拿到许可后的持有时间是否变化；两项可以同时发生。用冻结旧版和候选各跑一遍相同的混合负载，分别记录暂存 `COMMIT` 的外层门等待、原生写事务打开后的许可持有时间、重放、发布和原生提交。`replay_into` 的行 ID 预留和 `commit_sql_write` 的事务 ID 预留都会经 [`column_reserve_ids` → `column_sync`](../../../../crates/kernel/src/rocks/column_space.rs) 单独发出同步写；从重放和发布中单列这两段。ID 预留和原生提交计时均包含写入与同步，可用来判断同步写路径的整体成本；确认 `fsync` 占比需要单独计时。结合客户端成功与错误数校对样本；释放许可后记录日志，避免把诊断输出算进排他持有时间。
 
 - **MO：按冲突保护，按阶段确认。** [`handleLockConflictLocked`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/lockservice/lock_table_local.go#L509-L542) 把等待者挂到实际冲突键；[`preWal`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/tae/txn/txnbase/txnmgr.go#L643-L664) 先查冲突、挂接多版本状态，再分配准备时间戳；[`WaitWalAndTail`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/tae/txn/txnimpl/store.go#L777-L794) 等日志及事务变更流收集后才进入应用阶段。借鉴粒度和阶段划分：本项目继续用逻辑行锁保护实际冲突；放宽排他许可前证明目录、行身份、索引和写入代次各有保护。MO 参考源码里的并发边界由其多版本存储和日志共同支撑。
 - **DuckDB：私有准备前移，发布顺序与持久确认分开。** [`CommitTransaction`](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/transaction/duck_transaction_manager.cpp#L419-L480) 在进入提交锁前预刷事务私有批量追加块；进入提交阶段时允许其他事务继续运行，并保留独立的提交锁来排序。其 [`SyncUpTo`](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/write_ahead_log.cpp#L577-L625) 以日志偏移合并持久确认；成功才推进水位，失败则阻断后续同步。对应到 `StagedWriteTxn::replay_into`，写集快照提取、字节量估算和内存预留属于可先测量的私有准备；表身份及主索引、当前行版本、实际原生写入和发布继续在受保护边界内校验。只有实测确认纯同步等待主导，并证明 RocksDB 的发布、快照和恢复边界后，才评估组提交。
@@ -105,7 +107,7 @@ MO 固定在仓库 `upstream/matrixone.toml` 的版本；测速使用 4.2.9 镜�
 | 谓词重验、赋值、编码和写集合并 | 7.83%／9.46% |
 | 暂存时重查旧行身份、预期版本及解码 | 3.62%／4.69% |
 
-写集分流区间的截尾 p95 为 5.57／4.91 ms，其中 22.76%／21.58% 的累计时间与其他共享写的原生提交重叠。该打点区间包含目标表定位和布局检查，以及 [`foreign_keys::dependents`](../../crates/kernel/src/foreign_keys.rs) 的反向外键查询。当前查询先遍历目录筛出同库表，再为每张表读取约束元数据和布局标记，即使没有引用项也执行。普通共享写在 [`row_lock_sql::candidate`](../../crates/kernel/src/engine/row_lock_sql.rs) 已检查正、反向外键，获取逻辑锁后又重验；执行时仍会扫描。目录扫描是首要待隔离项；本轮计时覆盖整个分流，尚未给出扫描单独的耗时。重叠时间也不能用来认定分流正在等待持久化。
+写集分流区间的截尾 p95 为 5.57／4.91 ms，其中 22.76%／21.58% 的累计时间与其他共享写的原生提交重叠。该打点区间包含目标表定位和布局检查，以及 [`foreign_keys::dependents`](../../../../crates/kernel/src/foreign_keys.rs) 的反向外键查询。当前查询先遍历目录筛出同库表，再为每张表读取约束元数据和布局标记，即使没有引用项也执行。普通共享写在 [`row_lock_sql::candidate`](../../../../crates/kernel/src/engine/row_lock_sql.rs) 已检查正、反向外键，获取逻辑锁后又重验；执行时仍会扫描。目录扫描是首要待隔离项；本轮计时覆盖整个分流，尚未给出扫描单独的耗时。重叠时间也不能用来认定分流正在等待持久化。
 
 同窗口实测 UPDATE 等门 p95 为 401.62／406.07 ms。固定时间轴回放对每批每个写者扣除目标成本，再取最晚释放，保留排他到达时刻和其他调度。扣一半分流成本，p95 少 15.70／11.16 ms；整段扣除，少 30.50／21.95 ms。全扣绑定、主键查行、求值编码、重查身份和解码的单项节省分别为 1.06–1.74、2.95–6.02、1.87–3.32、0.43–1.73 ms。整段分流与两处打开阶段等待同时全扣，少 51.42／36.16 ms；任一数字均不代表实现收益，也不与前一批的 39.43 ms 差额直接相减。原始记录见 `short.QJdMDs/shared-exec.uePi7F/{exec-summary,critical-replay}.tsv`。
 
@@ -129,7 +131,7 @@ MO 固定在仓库 `upstream/matrixone.toml` 的版本；测速使用 4.2.9 镜�
 
 **固定写入速率拆分点查损失。** 在同镜像、同夹具、同两核配额下，用相同的写入节奏对照开关，点查仍不限速。四组各 25 秒，零错误；删插中位速率为 49.24 → 49.14 笔/s，UPDATE 为 49.22 → 49.20 笔/s。点查吞吐从 4,450.40 降至 4,320.31 笔/s（−2.92%），p50 基本持平（3.838 → 3.828 ms），p95 和 p99 分别增加 4.27% 和 28.12%。两类写入速率持平后，点查差距明显收窄；定速也改变了共享写批次和排队形态，无法用差值精确分配写入量和排队各自的影响。四组读门耗时为零，快照和全局门 p95 基本持平；点查样本内核 p95 从 1.035 增至 1.254 ms。容器 CPU 限流时间从 3.25 增至 4.08 秒，且开启组之一出现明显写尾部波动。限流由全容器共享，尚无证据将剩余差距归因到某个锁或某段 CPU 代码。不限速八组也显示读门耗时为零，全局门 p95 不变；内核已计量的快照、主键和列存读取阶段解释不了大部分差距。证据见 `short.QJdMDs/fk-scan-reuse.yX6pfR/point-paced.Dxyhyx/{paced-phases,full-load-phases}.tsv`。
 
-**普通 SQL 的公共入口成本。** [`HandleQuery`](../../internal/gateway/server.go) 每条文本命令先调用 [`Session.LocalInfile`](../../internal/kernel/local_load.go)，独立重置取消状态、启停取消协程，并通过 JSON 跨 Go/Rust 调用 `reset_cancel` 和 `local_inspect`。两次调用各要查 Rust 全局句柄表、登记并释放返回缓冲。普通 SQL 在 Rust 只做 LOAD 前缀判定，随后 `Session.Execute` 又独立重置取消及执行。MatrixOne 在[已解析的 `tree.Load` 且 `st.Local` 时](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/mysql_cmd_executor.go#L3192-L3195) 创建本地上传管道；DuckDB [从解析器推进到语句执行](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/main/client_context.cpp#L940-L959)，将导入分流放在 [`CopyStatement` 绑定](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/statement/bind_copy.cpp#L946-L963)。本轮只验证消除可静态排除 LOAD 的语句的探测，Rust 继续负责 LOAD 语法、注释和上传校验；不改 ABI、会话并发、提交、取消和恢复接口。
+**普通 SQL 的公共入口成本。** [`HandleQuery`](../../../../internal/gateway/server.go) 每条文本命令先调用 [`Session.LocalInfile`](../../../../internal/kernel/local_load.go)，独立重置取消状态、启停取消协程，并通过 JSON 跨 Go/Rust 调用 `reset_cancel` 和 `local_inspect`。两次调用各要查 Rust 全局句柄表、登记并释放返回缓冲。普通 SQL 在 Rust 只做 LOAD 前缀判定，随后 `Session.Execute` 又独立重置取消及执行。MatrixOne 在[已解析的 `tree.Load` 且 `st.Local` 时](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/mysql_cmd_executor.go#L3192-L3195) 创建本地上传管道；DuckDB [从解析器推进到语句执行](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/main/client_context.cpp#L940-L959)，将导入分流放在 [`CopyStatement` 绑定](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/statement/bind_copy.cpp#L946-L963)。本轮只验证消除可静态排除 LOAD 的语句的探测，Rust 继续负责 LOAD 语法、注释和上传校验；不改 ABI、会话并发、提交、取消和恢复接口。
 
 **入口原型的满载交叉对照。** 使用同一个候选镜像、同样的内核、夹具和 20+20+20 并发，反序复测四种开关组合，每组 25 秒，八组零错误。下表是各配置两个窗口的中位数；全部指标按实际完成量计，常速并发下各组完成的写量不同。
 
@@ -149,7 +151,7 @@ MO 固定在仓库 `upstream/matrixone.toml` 的版本；测速使用 4.2.9 镜�
 
 **固定 CPU 的同配置预检。** 保持 20 个点查客户端、同镜像和合成夹具，服务固定在 Colima 虚拟 CPU 0–1，Go 并行度为 2，客户端固定在虚拟 CPU 2，通过同一网络命名空间的 TCP loopback 访问。去掉 Docker CPU 时间配额和 macOS 转发；两个新实例分别预热 6 秒，再各跑三个 15 秒窗口。六组零请求错误、零 cgroup CPU 限流。实例中位吞吐为 6,114.61／6,315.08 笔/s（+3.28%），服务 CPU 每请求中位为 302.42／293.15 µs（−3.07%）。三个对应窗口的吞吐差为 −7.78%、+3.52%、−3.18%，六个窗口的最大最小比差为 16.10%；这组环境仍只能用来评估充分超过该波动的吞吐变化。与此前跨宿主机、CPU 时间配额下的绝对吞吐分开看。证据见 `gateway-preflight.3ThATh/noise-cpu.YMjsS1/aa-summary.tsv`。
 
-**点查 CPU 分段。** 同样的 CPU 固定配置下，网关探测开关各采 20 秒，共 3,928 条 Rust 线程 CPU 样本，对应 251,433 次成功点查、零错误。`Session::execute` 平均 254.86–258.92 µs/次，其中 `SELECT` 分支（含视图固定、权限检查、绑定与执行）209.16–210.66 µs，占内核 81%–82%；首轮编译 20.50–21.47 µs；随后 [`cte_check_queries`](../../crates/kernel/src/sql.rs) 对普通 `SELECT` 再走 `parse_details`，单独花 6.08–6.15 µs，约占服务每请求 CPU 的 2%。Go CPU 采样中，开关关闭时 `Session.LocalInfile` 累计 0.53 秒，占样本 1.45%，按完成量折算约 4.3 µs/次；跳过后该调用栈消失。Go 采样包含跨语言调用，不能将 `runtime.cgocall` 的样本作为 Go 自身成本。证据见同目录 `cpu-summary.tsv` 和 `cpu{0,1}/go-cumulative.txt`。
+**点查 CPU 分段。** 同样的 CPU 固定配置下，网关探测开关各采 20 秒，共 3,928 条 Rust 线程 CPU 样本，对应 251,433 次成功点查、零错误。`Session::execute` 平均 254.86–258.92 µs/次，其中 `SELECT` 分支（含视图固定、权限检查、绑定与执行）209.16–210.66 µs，占内核 81%–82%；首轮编译 20.50–21.47 µs；随后 [`cte_check_queries`](../../../../crates/kernel/src/sql.rs) 对普通 `SELECT` 再走 `parse_details`，单独花 6.08–6.15 µs，约占服务每请求 CPU 的 2%。Go CPU 采样中，开关关闭时 `Session.LocalInfile` 累计 0.53 秒，占样本 1.45%，按完成量折算约 4.3 µs/次；跳过后该调用栈消失。Go 采样包含跨语言调用，不能将 `runtime.cgocall` 的样本作为 Go 自身成本。证据见同目录 `cpu-summary.tsv` 和 `cpu{0,1}/go-cumulative.txt`。
 
 **去掉新采样后的网关反序对照。** 复用原诊断镜像，四组各 15 秒、同合成夹具、零错误、零 CPU 限流。中位点查吞吐为 5,972.51 → 6,121.61 笔/s（+2.50%），服务 CPU 306.69 → 295.14 µs/次（−3.77%），两对吞吐差分别为 −3.58% 和 +8.53%。同配置预检中的吞吐和每请求 CPU 波动与这些变化同量级。本轮确认网关探测和 CTE 重解析各有可移除的小额成本，现有证据不足以将任一项作为混合点查退化的主要修复。下一项优先拆 `SELECT` 分支的授权、目录/schema 绑定与真正读取；先用线程 CPU 计时定位，再考虑共享机制。清理 CTE 重解析时可参考 MatrixOne 直接读取[已解析 `stmt.With`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/query_builder.go#L2881-L2911) 和 DuckDB 直接绑定[已解析 `SelectStatement` 的查询树](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/statement/bind_select.cpp#L8-L11)，在单次解析中保留声明及原有绑定、权限、未引用声明校验；本轮只测量。证据见同目录 `decision.tsv` 和 `unprofiled-ab-summary.tsv`。P0 继续保留隔离原型，正式三轮与远端 README 暂缓。
 

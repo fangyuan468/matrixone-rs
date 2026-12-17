@@ -156,6 +156,8 @@ Rust 官方 q1/q6 的直接错误是 `unknown database tpch`。前置 `11_select
 
 ## 7. 设计来源、agent 适配与实测边界
 
+> 以下描述第 6 节冻结候选当时的实现。现行主线已有列批执行、溢写与结果分帧，见[架构](architecture.md)和[原生接口](native-api.md)。
+
 ### 实际采用与未采用
 
 | 来源 | 当前实际采用 | 边界 |
@@ -165,7 +167,7 @@ Rust 官方 q1/q6 的直接错误是 `unknown database tpch`。前置 `11_select
 | sqlparser-rs 0.53.0 | Rust SQL AST、MO 方言适配和显式绑定检查 | 未支持语法继续显式失败 |
 | redb 4.5.0 | Immediate COW B+tree，本地目录、行和同步索引同事务提交 | 单机单写者及本地持久契约，不是复制日志、quorum 或完整 MO 隔离证明 |
 | PostgreSQL 文档 | RC/SI/Serializable 的区别及序号空洞语义参考 | 未引入 PostgreSQL 服务器或代码 |
-| 进程内版本化 C ABI | Go 与 Rust 以有界 JSON 整批结果交互 | 当前仍是 `Row=Vec<Cell>`，没有 Arrow 流、列式/向量化执行器或 spill |
+| 进程内版本化 C ABI | Go 与 Rust 以有界 JSON 整批结果交互 | 当时仍是 `Row=Vec<Cell>`，没有 Arrow 流、列式/向量化执行器或 spill |
 
 SQLite WAL 仅用于存储组件实验，USearch 仅用于 ANN、过滤和可见性实验。DuckDB Vector/DataChunk、DataFusion/Arrow、TiKV Percolator/Multi-Raft、Neon WAL quorum/pageserver、Raft 论文及 raft-rs 是未来设计参考或候选，均未接入本次生产路径。当前没有已实现并可据此宣称的分布式论文协议。
 

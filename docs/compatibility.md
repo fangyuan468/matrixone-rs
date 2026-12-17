@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+> [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
+
 **阶段 A 第 3c-1 刀。** 独立标量、EXISTS、IN 及单列六种常规比较的 ANY、SOME、ALL 接入列批。同一查询块中单层、单内表的等值关联支持上述结果，纯内表过滤在计数前执行。标量零行返回对应类型的 NULL，第二条匹配触发 20101 / HY000。关联键为 NULL 时没有等值候选，个别组内的 NULL 只影响该组的比较。关联聚合、非等值关联或每组 LIMIT 继续沿已有执行能力处理。多来源关联 EXISTS 仍可使用有界候选键过滤。CREATE VIEW 中持久化量词表达式沿用独立限制。固定 MO 原例、保留差异和验证数据见 [ADR 0197](adr/0197-unify-vector-executor-p3c1.md)。
 
 **分组绑定。** 普通表、视图和派生表使用同一查询块内的列和分组位置。等价括号和限定符写法具有相同结果，分组后使用的 SELECT、HAVING 和 ORDER BY 可读取已求值的键。原始问号各有独立身份。在普通查询和集合分支中，引用未分组列的独立参数表达式在 SQL 和二进制准备期报 20302 / HY000。别名或序号引用同一投影时仍可复用一个参数，按列分组后的合法运算支持重新绑定。固定 MO 在分组子查询返回 20102，部分重复参数表达式的报告参数数量亦有差异。参照实例和适用边界见 [ADR 0197](adr/0197-unify-vector-executor-p3c1.md)。
@@ -98,7 +100,7 @@
 
 **ALTER ACCOUNT（验证中）。** 支持系统管理员对普通账号执行单独的 COMMENT 或 ADMIN_NAME ... IDENTIFIED BY，支持 IF EXISTS 及账号、用户名、口令参数。应用目标租户现有口令策略和历史检查。暂停、限制、重新开放及完整授权管理尚未覆盖。见 [ADR 0016](adr/0016-internal-account-directory.md)。
 
-**集群快照（部分实现）。** 按 [ADR 0180](adr/0180-column-named-snapshots.md) 在完整普通库中恢复同库列存外键。集群快照可定向恢复成员。完整恢复仅允许移除空闲、无额外授权状态且没有用户对象的新增账号。缺失账号需要可校验的重建材料。单表依赖、默认库外键、非空新增账号、视图及复杂权限状态仍有限制。见[交接页](mo-regression-handoff.md)。
+**集群快照（部分实现）。** 按 [ADR 0180](adr/0180-column-named-snapshots.md) 在完整普通库中恢复同库列存外键。集群快照可定向恢复成员。完整恢复仅允许移除空闲、无额外授权状态且没有用户对象的新增账号。缺失账号需要可校验的重建材料。单表依赖、默认库外键、非空新增账号、视图及复杂权限状态仍有限制。见[交接页](archive/2026-12-17/mo-regression-handoff.md)。
 
 **账号快照、列名及删库（开发验证中）。** V2 账号快照中的可选重建材料只覆盖初始管理员及可完整表达的授权状态。系统管理员可在源账号删除后读取快照，并恢复到新分配的租户。隐式恢复到同名新账号须校验目标数据库身份。管理员名相同且凭据不同时，拒绝带有活跃管理员会话的恢复。显式 TO 要求目标存在，目标权限与凭据保持现态。默认库用户对象、复杂安全配置、不同管理员和跨账号完整授权还原仍有差距。新建表和新增列保留声明拼写供 DESC 使用，旧记录不猜测原大小写。事务删库要求没有待发布的列存行，空暂存事务仍检查写升级和保存点。见 [ADR 0178](adr/0178-rocksdb-column-engine.md)、[ADR 0180](adr/0180-column-named-snapshots.md)。
 
@@ -2528,7 +2530,7 @@ Confirmed：未提交冻结候选 `e62c97ac…` 的四份直接官方原文件�
 最终目标是 MO 的对外能力对齐；以下分期顺序不构成永久删减。
 当前有真实 MySQL 客户端可连接的本地 SQL/事务/精确向量子集，**不能替代 MO**。
 领域缺口、原始 case、依赖与竞品取舍见[全功能缺口账本](full-capability-gaps.md)。
-尚无通过完整业务验收的可切换应用；源码/用例复用与数据库切换分别评估，见 [MO 复用与拓扑评估](mo-reuse-and-topology-assessment.md)。
+尚无通过完整业务验收的可切换应用；源码/用例复用与数据库切换分别评估，见 [历史 MO 复用与拓扑评估](archive/2026-12-17/mo-reuse-and-topology-assessment.md)。
 最终争取已验收应用只调整连接配置，但已有数据/权限/历史仍需迁移。旧 CN/TN/LogService 混跑、磁盘格式和原集群滚动升级不属于内部兼容目标。
 
 ## 基线与证据口径
@@ -2584,11 +2586,11 @@ SELECT 中独立及相关的 `EXISTS` / `NOT EXISTS`、单列和行值 `IN` / `N
 ## 能力与替代门禁
 
 下表源码路径均相对 MO 参考提交；测试目录相对 `test/distributed/cases/`。
-P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时补入，不视为默认不支持。
+下表中的 P0–P7 沿用[历史计划](archive/2026-12-17/roadmap.md)。当前顺序及阶段门槛见[开发路线](roadmap.md)。未列出的新能力应在跟进上游时补入，不视为默认不支持。
 
 | 对外能力 | 已核对的基线位置 / 测试目录 | 本项目状态 | 验收重点 / 阶段 |
 |---|---|---|---|
-| Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测、[ABI 13/14 双向交叉链接](adr/0119-string-expansion.md)、[历史版本实验](adr/0038-system-bootstrap-credentials.md) | 当前未提交候选 ABI 14.0；13.x Go/14.x Rust 及 14.x Go/13.x Rust 均启动拒绝，同版本控制组通过；历史版本混用范围见相应 ADR | Go 检查主版本；能力位只覆盖本地 SQL/精确 f32/f64 向量/signed 自增/VARCHAR 子集；P0/P1 |
+| Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测、[ABI 13/14 双向交叉链接](adr/0119-string-expansion.md)、[历史版本实验](adr/0038-system-bootstrap-credentials.md) | [主线 ABI 15.3](native-api.md)。以下是历史 ABI 14.0 候选记录。13.x Go/14.x Rust 及 14.x Go/13.x Rust 均启动拒绝，同版本控制组通过；历史版本混用范围见相应 ADR | Go 检查主版本；能力位只覆盖本地 SQL/精确 f32/f64 向量/signed 自增/VARCHAR 子集；P0/P1 |
 | MySQL 协议、驱动与 ORM | `pkg/frontend/`；`prepare`、`system_variable` | Connector/J 8.0.15 默认会话状态选项下的基础事务子集 Verified；服务端预处理复用类型时逐次解码参数，[ADR 0082](adr/0082-decimal-columns.md)；完整能力 Planned | 握手/认证、包边界、字符编码、预处理、metadata、错误；单 wire 命令和 SQL 文本各固定 4 MiB、native JSON 请求固定 8 MiB、每语句长参数固定 4 MiB、单次 native 帧固定 8 MiB；语句结果按帧续传，不再以 8 MiB 作为排序工作集或结果总量，见 [ADR 0183](adr/0183-sort-workspace-and-result-frames.md)。超限行为及静态 `max_allowed_packet=4194304` 与 MO 动态语义不一致；连接数默认 32、启动可设 1–64，超限断连且无 SQL 动态设置；P1/P2，[ADR 0017](adr/0017-mysql-packet-budget.md)、[ADR 0029](adr/0029-public-and-role-membership.md) |
 | SQL 方言、类型、NULL、转换 | `pkg/sql/parsers/`、`pkg/sql/plan/`；`dtype`、`expression`、`charset_collation`、`pg_cast` | 子集 Verified；完整类型 Gap | 不止语法，含精度、排序、时区和错误；P1/P2 |
 | DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | 建库/删库/建表与目录查询子集 Verified；普通自动提交重名建库准入单独取证；系统表/DDL 提交 Gap | 冻结普通件 `aafc5cfb…` 在鉴权后按当前租户目录快速拒绝重名，`atomicity.sql:130` 恢复严格比较。新库、显式事务与 `IF NOT EXISTS` 均沿用原写路径。[证据](../compatibility/results/2026-12-10-mo-runner-blockers-macos-arm64.md#普通重名建库的写者准入)。大小写、metadata、建库影响行数、显式 DROP 后重建及完整目录语义仍有差异；P1/P2 |

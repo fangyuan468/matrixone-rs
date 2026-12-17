@@ -129,16 +129,19 @@ make build
 
 三轮 TPC-H 的 22 条查询均通过结果校验。混合更新差距最大，matrixone-rs 第二轮出现 15 次超时。两侧会话都显示可重复读，但当时的 Rust 服务实际按读已提交执行，事务隔离条件未证实等价。
 
-[三轮原始明细与测试条件](https://github.com/fangyuan468/matrixone-rs/blob/b762c685f4fffaf2f541ae9be98669cf5c29dad8/README.md#与-matrixone-429-对比) · [混合写入分析](docs/plan/mixed-workload-optimization.md)
+[三轮原始明细与测试条件](https://github.com/fangyuan468/matrixone-rs/blob/b762c685f4fffaf2f541ae9be98669cf5c29dad8/README.md#与-matrixone-429-对比) · [历史混合写入分析](docs/archive/2026-12-17/plan/mixed-workload-optimization.md)
 
 ## 开发路线
 
-| 进度 | 目标 |
-|---|---|
-| **已完成** | [统一存储](docs/adr/0192-single-column-engine.md)，将[窗口函数](docs/adr/0194-unify-vector-executor-p2.md)和 [JOIN](docs/adr/0195-unify-vector-executor-p3a.md) 迁入向量化执行器 |
-| **进行中** | 让集合运算、表函数、派生表和视图直接传递列批，随后统一子查询，删除剩余逐行执行路径 |
-| **下一步** | 减少并发读写等待，提高多核利用率，降低 Go 与 Rust 之间传递查询结果的开销 |
-| **单机验收** | 实现可重复读，回放 MO 原始用例，完善查询优化器和列压缩，在相同条件下复测性能 |
-| **后续** | 单机能力和性能达标后，再推进分布式高可用与读写扩展 |
+**已合入**　[统一列存](docs/adr/0192-single-column-engine.md)、[JOIN](docs/adr/0195-unify-vector-executor-p3a.md)、[集合与派生来源](docs/adr/0196-unify-vector-executor-p3b.md)和[基础子查询](docs/adr/0197-unify-vector-executor-p3c1.md)。复杂子查询仍在迁移。
 
-[架构设计](docs/architecture.md) · [代码导览](docs/code-layout.md) · [MO 回归方法](docs/development-gates.md) · [变更日志](CHANGELOG.md) · [Apache 2.0](LICENSE) · [第三方声明](NOTICE)
+| 阶段 | 要解决的问题 |
+|---|---|
+| **A · 当前** | 统一子查询和预处理，移除旧执行器与回退开关 |
+| **B · 事务** | 降低读写等待，验证真正的可重复读 |
+| **C · 计算** | 多核调度、跨语言二进制批量传输与成本优化 |
+| **D · 检索** | 完善已有的 IVFFlat，实现目前尚不支持的 HNSW，验证向量与全文混合查询 |
+| **E · 单机验收** | 回放固定 MO 用例，检查业务、性能、存储与恢复 |
+| **F · 分布式** | 单机达标后评审复制、对象存储和读写扩展 |
+
+[架构设计](docs/architecture.md) · [开发顺序与验收条件](docs/roadmap.md) · [代码导览](docs/code-layout.md) · [开发门禁](docs/development-gates.md) · [变更日志](CHANGELOG.md) · [Apache 2.0](LICENSE) · [第三方声明](NOTICE)

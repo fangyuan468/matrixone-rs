@@ -1,5 +1,7 @@
 # MO 原始用例回归与缺口
 
+> 这里保留分版本的回放证据和未解决项。历史候选的通过数不能相加，也不能当作 main 当前结果。复验使用[开发门禁](development-gates.md)，工作顺序见[开发路线](roadmap.md)。
+
 ## 2026-11-23 官方整份租户、账户、数据库、表与集群恢复
 
 Confirmed（本地 v5 有界结果，独立核验待执行）：冻结 `bin/mors` 及 `target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors` 的 SHA-256 均为 `23e132b5c7945f4bc5606f7266d3a1d74626f4036f1b2ac79210885c03dccfbc`。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`、官方比较器、READ COMMITTED、UTC 和 6000 ms socket timeout，以同一候选串行执行：

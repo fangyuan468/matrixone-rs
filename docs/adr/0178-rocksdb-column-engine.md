@@ -1,5 +1,7 @@
 # ADR 0178 · RocksDB 列式存储引擎
 
+> 本文保留列存演进历史。双布局、双槽实验和早期准入条件不能作为当前开发要求。布局以 [0192](0192-single-column-engine.md) 为准。
+
 ## 2026-12-02：单表只读查询的无键扫描
 
 普通 SELECT 与行式聚合消费的是列值；只读权威列布局的普通行扫描使用 `scan_rows_values`，不构造输出主键。写视图、临时表、非列式表及提前谓词扫描保留原有路径。快照、可见性、投影和过滤规则不变；这不改变持久格式或声明性能收益。
@@ -71,7 +73,7 @@ MCOL 压缩码 2 的候选设计使用无封装的 LZ4 block，头中的长度�
 | 持久化门禁 | 非服务默认 SQL Engine 最高读取格式 83，本分支标准服务可按标记打开受控格式 84。旧表迁移、混合布局的约束维护及完整恢复待验收。 |
 | 产品门禁 | `make check` 的代码清单、Python 检查和格式检查已过，严格 Clippy 阻塞后续 workspace、Go 和 MySQL 检查。 |
 
-复现列引擎定向测试使用 `cargo test -p mors-kernel --lib --locked column_ -- --test-threads=1`。逐列统计持久化、正常 SQL 读写和门禁修复的当前分工见[实施路线图](../roadmap.md#rocksdb-列式引擎并行开发)。同配置容器性能尚无新布局的有效结果。
+复现列引擎定向测试使用 `cargo test -p mors-kernel --lib --locked column_ -- --test-threads=1`。逐列统计持久化、正常 SQL 读写和门禁修复的当前分工见[实施路线图](../archive/2026-12-17/roadmap.md#rocksdb-列式引擎并行开发)。同配置容器性能尚无新布局的有效结果。
 
 ## 物理布局与类型契约
 
