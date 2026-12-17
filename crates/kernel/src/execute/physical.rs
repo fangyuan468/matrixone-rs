@@ -258,6 +258,9 @@ impl RuntimeFilterTable {
     }
 }
 
+pub(super) type CandidateInput<'a> =
+    dyn Fn(Option<&AtomicBool>, &mut dyn FnMut(DataChunk) -> Result<()>) -> Result<()> + 'a;
+
 pub(super) struct ExecContext<'a, 'b, 'c> {
     pub(super) view: &'a View<'a>,
     pub(super) sequences: Option<&'a Sequences>,
@@ -268,6 +271,8 @@ pub(super) struct ExecContext<'a, 'b, 'c> {
     pub(super) runtime_filters: &'a RuntimeFilterTable,
     pub(super) eval_env: EvalEnv<'a>,
     pub(super) limit_stop: Option<&'a AtomicBool>,
+    pub(super) candidates: Option<&'a CandidateInput<'a>>,
+    pub(super) lookup: Option<(usize, &'a ScanLookup)>,
 }
 
 impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
@@ -282,6 +287,8 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
             runtime_filters: self.runtime_filters,
             eval_env: self.eval_env,
             limit_stop: None,
+            candidates: self.candidates,
+            lookup: self.lookup,
         }
     }
 
@@ -296,6 +303,8 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
             runtime_filters: self.runtime_filters,
             eval_env: self.eval_env,
             limit_stop: Some(limit_stop),
+            candidates: self.candidates,
+            lookup: self.lookup,
         }
     }
 }
@@ -410,6 +419,8 @@ impl PhysicalPlan {
                 view: Some(view),
             },
             limit_stop: sink.as_ref().map(|_| &stop),
+            candidates: None,
+            lookup: None,
         };
         let mut finished = false;
         self.execute_bound(&exec, &mut |chunk| {
@@ -466,6 +477,7 @@ impl PhysicalPlan {
 
 pub(super) enum PhysicalOp {
     OneRow,
+    CandidateInput,
     Apply(Box<ApplyOp>),
     TableFunction(Box<TableFunctionOp>),
     Derived(Box<DerivedOp>),
@@ -487,6 +499,7 @@ impl PhysicalOp {
         let indent = "  ".repeat(depth);
         match self {
             Self::OneRow => out.push(format!("{indent}OneRow")),
+            Self::CandidateInput => out.push(format!("{indent}CandidateInput")),
             Self::Apply(op) => {
                 out.push(format!("{indent}CrossApply"));
                 op.input.explain_lines(depth + 1, out);
@@ -597,6 +610,12 @@ impl PhysicalOp {
         check_cancel(exec.cancel)?;
         match self {
             Self::OneRow => execute_one_row(exec, sink),
+            Self::CandidateInput => {
+                let input = exec
+                    .candidates
+                    .ok_or_else(|| bad("missing candidate input"))?;
+                input(exec.limit_stop, sink)
+            }
             Self::Apply(op) => op.execute(exec, sink),
             Self::TableFunction(op) => op.execute(exec, sink),
             Self::Derived(op) => op.execute(exec, sink),
@@ -1207,7 +1226,11 @@ impl ScanOp {
             });
         }
 
-        if let Some(lookup) = &self.lookup {
+        let dependent_lookup = exec
+            .lookup
+            .filter(|(scan, _)| *scan == self.scan_id)
+            .map(|(_, lookup)| lookup);
+        if let Some(lookup) = dependent_lookup.or(self.lookup.as_ref()) {
             let needed = self.needed_mask();
             return match lookup {
                 ScanLookup::PrimaryPrefix(values) => {
@@ -1220,7 +1243,14 @@ impl ScanOp {
                             values,
                             exec.cancel,
                             Some(&needed),
-                            emit,
+                            &mut |row| {
+                                #[cfg(test)]
+                                if dependent_lookup.is_some() {
+                                    super::subquery::TEST_PREFIX_ROWS
+                                        .set(super::subquery::TEST_PREFIX_ROWS.get() + 1);
+                                }
+                                emit(row)
+                            },
                         )
                     })
                 }
@@ -1722,7 +1752,7 @@ enum SpoolStorage {
 }
 
 pub(super) struct SpoolNode {
-    plan: PhysicalPlan,
+    pub(super) plan: PhysicalPlan,
     schema: Schema,
     state: Mutex<Option<Arc<SpoolStorage>>>,
 }
@@ -1756,6 +1786,8 @@ impl SpoolNode {
             runtime_filters: &runtime_filters,
             eval_env: exec.eval_env,
             limit_stop: None,
+            candidates: exec.candidates,
+            lookup: exec.lookup,
         };
 
         self.plan.execute_bound(&build_exec, &mut |chunk| {

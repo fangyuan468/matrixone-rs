@@ -67,6 +67,8 @@ crates/kernel/src/
   engine/query_result.rs         保存结果 sidecar、GLOBAL/SESSION、连接历史、依赖鉴权与生命周期
   engine/derived_query.rs       有界派生来源执行、真实来源鉴权与事务快照
   engine/subquery.rs            同一事务内的独立谓词/标量子查询、逐来源鉴权、缓存和预算
+  execute/compile/subquery.rs   表达式子查询绑定、外层依赖和候选输入的 SELECT 编译
+  execute/subquery.rs           SINGLE/MARK 消费、依赖分区及候选索引的执行期生命周期
   engine/insert_select.rs       同一授权事务内的来源物化、类型化赋值与直接字面量转换
   engine/temporary.rs           会话私有 RocksDB、临时表路由、事务保存点、数据库代际及预算
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本

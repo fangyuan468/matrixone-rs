@@ -138,14 +138,24 @@ impl JoinTree {
 pub(super) struct ParsedSource {
     pub(super) alias: String,
     pub(super) binding_factor: TableFactor,
-    origin: Option<Arc<TableFactor>>,
+    pub(super) origin: Option<Arc<TableFactor>>,
     pub(super) schema: Schema,
+    pub(super) column_labels: Option<Vec<String>>,
     pub(super) base_table: Option<String>,
     pub(super) is_virtual_system: bool,
     pub(super) derived_op: Option<PhysicalOp>,
     pub(super) est_rows: u64,
     pub(super) join_type: JoinType,
     pub(super) include_row_key: bool,
+}
+
+impl ParsedSource {
+    fn column_label(&self, column: usize) -> String {
+        match &self.column_labels {
+            Some(labels) => labels[column].clone(),
+            None => format!("{}.{}", self.alias, self.schema.fields[column].name),
+        }
+    }
 }
 
 fn row_key_field() -> crate::types::Field {
@@ -335,6 +345,7 @@ pub(super) fn compile_source_factor(
                 binding_factor,
                 origin: None,
                 schema,
+                column_labels: None,
                 base_table: if derived_op.is_some() {
                     None
                 } else {
@@ -446,6 +457,7 @@ pub(super) fn compile_source_factor(
                 binding_factor,
                 origin: Some(Arc::new(factor.clone())),
                 schema,
+                column_labels: None,
                 base_table: None,
                 is_virtual_system: false,
                 derived_op: Some(op),
@@ -494,6 +506,7 @@ pub(super) fn compile_source_factor(
                 binding_factor,
                 origin: None,
                 schema: schema.clone(),
+                column_labels: None,
                 base_table: None,
                 is_virtual_system: false,
                 derived_op: Some(PhysicalOp::TableFunction(Box::new(TableFunctionOp {
@@ -515,6 +528,17 @@ pub(super) fn parse_select_inputs<'a>(
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
+) -> Result<Option<ParsedSelect<'a>>> {
+    parse_select_inputs_with_candidates(query, shared, view, context, cancel, None)
+}
+
+fn parse_select_inputs_with_candidates<'a>(
+    query: &'a Query,
+    shared: &mut SharedCompile,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    candidates: Option<ParsedSource>,
 ) -> Result<Option<ParsedSelect<'a>>> {
     let Some(select) = plain_select(query) else {
         return Ok(None);
@@ -918,6 +942,11 @@ pub(super) fn parse_select_inputs<'a>(
     }
 
     let mut join_tree: Option<JoinTree> = None;
+    if let Some(source) = candidates {
+        debug_assert!(select.from.is_empty());
+        inputs.push(source);
+        join_tree = Some(JoinTree::Leaf(0));
+    }
     let mut apply = None;
     if crate::series::is_apply(query) {
         let first = &select.from[0];
@@ -983,6 +1012,7 @@ pub(super) fn parse_select_inputs<'a>(
             binding_factor: right.clone(),
             origin: None,
             schema,
+            column_labels: None,
             base_table: None,
             is_virtual_system: false,
             derived_op: None,
@@ -1208,6 +1238,7 @@ pub(super) fn trace_output_runtime_target(
             JoinOutputSlot::Build(_) => None,
         },
         PhysicalOp::OneRow
+        | PhysicalOp::CandidateInput
         | PhysicalOp::Apply(_)
         | PhysicalOp::TableFunction(_)
         | PhysicalOp::Set(_)
@@ -1894,9 +1925,7 @@ pub(super) fn build_output_pipeline(
                 if let Some(g) = super::expr::slot_index(node)
                     && let Some(&(input_idx, col_idx, _)) = clauses.global_info.get(g)
                 {
-                    let alias = &inputs[input_idx].alias;
-                    let col = &inputs[input_idx].schema.fields[col_idx].name;
-                    ungrouped_col = Some(format!("{alias}.{col}"));
+                    ungrouped_col = Some(inputs[input_idx].column_label(col_idx));
                     return std::ops::ControlFlow::Break(());
                 }
                 std::ops::ControlFlow::Continue(())
@@ -1945,11 +1974,7 @@ pub(super) fn build_output_pipeline(
         let group_columns = group_ast.iter().map(slot_index).collect::<Vec<_>>();
         let column_label = |global: usize| {
             let &(input, column, _) = clauses.global_info.get(global)?;
-            let source = &inputs[input];
-            Some(format!(
-                "{}.{}",
-                source.alias, source.schema.fields[column].name
-            ))
+            Some(inputs[input].column_label(column))
         };
         let mut aggregates = PostAggregate {
             group_columns: &group_columns,
@@ -2365,6 +2390,17 @@ pub(super) fn compile_select_with_state(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<CompiledSelectPlan>> {
+    compile_select_input(query, shared, view, context, cancel, None)
+}
+
+pub(super) fn compile_select_input(
+    query: &Query,
+    shared: &mut SharedCompile,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    candidates: Option<ParsedSource>,
+) -> Result<Option<CompiledSelectPlan>> {
     if matches!(query.body.as_ref(), SetExpr::Query(_)) {
         let mut query = query.clone();
         crate::sql::flatten_select(&mut query)?;
@@ -2383,7 +2419,15 @@ pub(super) fn compile_select_with_state(
         ..context
     };
     let subqueries;
-    let Some(parsed) = parse_select_inputs(query, shared, view, source_context, cancel)? else {
+    let Some(parsed) = parse_select_inputs_with_candidates(
+        query,
+        shared,
+        view,
+        source_context,
+        cancel,
+        candidates,
+    )?
+    else {
         return Ok(None);
     };
     if parsed.distinct
@@ -2409,6 +2453,7 @@ pub(super) fn compile_select_with_state(
             context,
             cancel,
             plans: Vec::new(),
+            dependent_builds: Vec::new(),
             allow_raw_subqueries: nested_source
                 || parsed.inputs.len() > 1
                 || parsed.inputs.iter().any(|source| {

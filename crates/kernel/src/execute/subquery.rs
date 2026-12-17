@@ -1,17 +1,20 @@
 use std::cell::{Cell as Counter, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use sqlparser::ast::BinaryOperator;
 
 use super::{
     expression::{KeyAtom, canonical_atom},
-    physical::{ExecContext, PhysicalPlan, RuntimeFilterTable},
+    physical::{ChunkGather, ExecContext, PhysicalPlan, RuntimeFilterTable, ScanLookup},
 };
 use crate::{
     batch::{DataChunk, SlotId, lease::Reservation},
-    types::{Cell, Kind, Result, Row, bad, check_cancel},
+    types::{Cell, Error, Kind, Result, Row, Schema, bad, check_cancel},
 };
 
 #[derive(Clone)]
@@ -27,6 +30,12 @@ pub(super) enum SubqueryMode {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PartitionSlice {
+    pub(super) limit: Option<usize>,
+    pub(super) offset: usize,
+}
+
 #[derive(Clone)]
 pub(super) struct SubqueryBinding {
     pub(super) mode: SubqueryMode,
@@ -34,12 +43,14 @@ pub(super) struct SubqueryBinding {
     pub(super) values: Vec<Kind>,
     pub(super) literal_nulls: Vec<bool>,
     pub(super) in_predicate: bool,
+    pub(super) partition_slice: Option<PartitionSlice>,
 }
 
 impl SubqueryBinding {
     pub(super) fn same_build(&self, other: &Self) -> bool {
         std::mem::discriminant(&self.mode) == std::mem::discriminant(&other.mode)
             && self.values == other.values
+            && self.partition_slice == other.partition_slice
     }
 
     pub(super) fn kind(&self) -> &Kind {
@@ -54,6 +65,7 @@ pub(super) struct SubqueryPlan {
     pub(super) plan: PhysicalPlan,
     pub(super) binding: SubqueryBinding,
     pub(super) shared: Option<Arc<SharedBuild>>,
+    pub(super) dependent: Option<Box<DependentPlan>>,
 }
 
 #[derive(Default)]
@@ -74,6 +86,7 @@ pub(super) fn same_hash_domain(a: &Kind, b: &Kind) -> bool {
 #[derive(Default)]
 struct Group {
     count: usize,
+    skipped: usize,
     scalar: Option<Cell>,
     // Keep fully known comparison keys separate. A known probe only needs
     // to visit nullable rows if the exact hash probe misses.
@@ -95,8 +108,8 @@ impl Build {
         hashed: bool,
         chunk: &DataChunk,
         row: usize,
+        key_width: usize,
     ) -> Result<()> {
-        let key_width = binding.keys.len();
         let keys = (0..key_width)
             .map(|pos| chunk.value(SlotId(pos as u16), row).map(|v| v.into_cell()))
             .collect::<Result<Row>>()?;
@@ -121,6 +134,15 @@ impl Build {
                 entry.insert(Group::default())
             }
         };
+        if let Some(slice) = binding.partition_slice {
+            if group.skipped < slice.offset {
+                group.skipped += 1;
+                return Ok(());
+            }
+            if slice.limit.is_some_and(|limit| group.count >= limit) {
+                return Ok(());
+            }
+        }
         group.count = group.count.saturating_add(1);
         let value_width = match binding.mode {
             SubqueryMode::Exists { .. } => return Ok(()),
@@ -256,6 +278,248 @@ impl Group {
     }
 }
 
+// The RHS is independent of the probing row. These slots select candidate
+// subsets; the bound SELECT still applies the complete SQL predicate.
+pub(super) struct DependentPlan {
+    pub(super) reuse_slot: Option<usize>,
+    pub(super) limit_zero: bool,
+    pub(super) right: PhysicalPlan,
+    pub(super) schema: Schema,
+    pub(super) equality: Vec<(usize, usize)>,
+    pub(super) range: Option<RangeKey>,
+    pub(super) prefix: Option<PrefixProbe>,
+}
+
+pub(super) struct PrefixProbe {
+    pub(super) scan_id: usize,
+    pub(super) fields: Vec<(usize, crate::types::Field)>,
+}
+
+pub(super) struct RangeKey {
+    pub(super) inner: usize,
+    pub(super) outer: usize,
+    pub(super) op: BinaryOperator,
+    pub(super) scale: usize,
+}
+
+impl RangeKey {
+    pub(super) fn scale_for(left: &Kind, right: &Kind) -> Option<usize> {
+        fn digits(kind: &Kind) -> Option<(usize, usize)> {
+            match kind {
+                Kind::Decimal(p, s) => Some((p.checked_sub(*s)?, *s)),
+                Kind::Uint64 => Some((20, 0)),
+                kind if kind.is_integer() => Some((19, 0)),
+                _ => None,
+            }
+        }
+        let (left_whole, left_scale) = digits(left)?;
+        let (right_whole, right_scale) = digits(right)?;
+        let scale = left_scale.max(right_scale);
+        (left_whole.max(right_whole).checked_add(scale)? <= 38).then_some(scale)
+    }
+
+    fn order(&self, cell: &Cell) -> Result<Option<i128>> {
+        if *cell == Cell::Null {
+            return Ok(None);
+        }
+        let exact = crate::decimal::FixedDecimal::from_cell(cell)
+            .and_then(|d| {
+                let shift = self.scale.checked_sub(d.scale)?;
+                let factor = 10i128.checked_pow(u32::try_from(shift).ok()?)?;
+                d.coefficient.checked_mul(factor)
+            })
+            .ok_or_else(|| bad("invalid numeric value in candidate range"))?;
+        Ok(Some(exact))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CandidateRow {
+    chunk: usize,
+    row: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Candidate {
+    order: i128,
+    location: CandidateRow,
+}
+
+struct CandidateIndex {
+    chunks: Vec<DataChunk>,
+    groups: HashMap<Vec<KeyAtom>, Vec<Candidate>>,
+    memory: Reservation,
+    bytes: usize,
+}
+
+fn correlation_key(values: impl Iterator<Item = Result<Cell>>) -> Result<Option<Vec<KeyAtom>>> {
+    let mut result = Vec::new();
+    for value in values {
+        let value = value?;
+        if value == Cell::Null {
+            return Ok(None);
+        }
+        result.push(canonical_atom(&value)?);
+    }
+    Ok(Some(result))
+}
+
+impl CandidateIndex {
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.memory.resize(self.bytes)
+    }
+
+    fn insert(
+        &mut self,
+        plan: &DependentPlan,
+        chunk: DataChunk,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let chunk_id = self.chunks.len();
+        let value = |slot, row| chunk.value(SlotId(slot as u16), row).map(|v| v.into_cell());
+        for row in 0..chunk.selected().len() {
+            check_cancel(cancel)?;
+            let Some(key) =
+                correlation_key(plan.equality.iter().map(|&(inner, _)| value(inner, row)))?
+            else {
+                continue;
+            };
+            let order = if let Some(range) = &plan.range {
+                let Some(order) = range.order(&value(range.inner, row)?)? else {
+                    continue;
+                };
+                order
+            } else {
+                0
+            };
+            let is_new = !self.groups.contains_key(&key);
+            let key_bytes = if is_new {
+                2 * (size_of::<Vec<KeyAtom>>()
+                    + size_of::<Vec<Candidate>>()
+                    + key.iter().map(KeyAtom::size_bytes).sum::<usize>())
+            } else {
+                0
+            };
+            self.charge(2 * size_of::<Candidate>() + key_bytes)?;
+            self.groups.entry(key).or_default().push(Candidate {
+                order,
+                location: CandidateRow {
+                    chunk: chunk_id,
+                    row,
+                },
+            });
+        }
+        self.charge(2 * size_of::<DataChunk>())?;
+        self.chunks.push(chunk);
+        Ok(())
+    }
+
+    fn candidates(&self, plan: &DependentPlan, args: &[Cell]) -> Result<[&[Candidate]; 2]> {
+        let Some(key) = correlation_key(
+            plan.equality
+                .iter()
+                .map(|&(_, outer)| Ok(args[outer].clone())),
+        )?
+        else {
+            return Ok([&[], &[]]);
+        };
+        let Some(rows) = self.groups.get(&key) else {
+            return Ok([&[], &[]]);
+        };
+        let Some(range) = &plan.range else {
+            return Ok([rows, &[]]);
+        };
+        let Some(value) = range.order(&args[range.outer])? else {
+            return Ok([&[], &[]]);
+        };
+        let split = |inclusive| {
+            rows.partition_point(|row| row.order < value || (inclusive && row.order == value))
+        };
+        match range.op {
+            BinaryOperator::Lt => Ok([&rows[..split(false)], &[]]),
+            BinaryOperator::LtEq => Ok([&rows[..split(true)], &[]]),
+            BinaryOperator::Gt => Ok([&rows[split(true)..], &[]]),
+            BinaryOperator::GtEq => Ok([&rows[split(false)..], &[]]),
+            BinaryOperator::NotEq => Ok([&rows[..split(false)], &rows[split(true)..]]),
+            _ => Err(bad("invalid candidate range")),
+        }
+    }
+
+    fn feed(
+        &self,
+        plan: &DependentPlan,
+        args: &[Cell],
+        exec: &ExecContext<'_, '_, '_>,
+        candidates_read: &Counter<usize>,
+        stop: Option<&AtomicBool>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let batches = self.candidates(plan, args)?;
+        let count = batches[0].len() + batches[1].len();
+        let candidates = batches.into_iter().flatten();
+        let mut ordered = Vec::new();
+        let _order_memory = if plan.range.is_some() {
+            let reservation = exec
+                .budget
+                .reserve(count.saturating_mul(size_of::<CandidateRow>()))?;
+            ordered = candidates
+                .clone()
+                .map(|candidate| candidate.location)
+                .collect();
+            // The search index is ordered by the range key; restore input order
+            // for unordered LIMIT and aggregate evaluation.
+            check_cancel(exec.cancel)?;
+            ordered.sort_unstable();
+            check_cancel(exec.cancel)?;
+            Some(reservation)
+        } else {
+            None
+        };
+        let rows = candidates
+            .enumerate()
+            .map(|(i, candidate)| ordered.get(i).copied().unwrap_or(candidate.location));
+        let mut gather = ChunkGather::new(plan.schema.clone(), exec.budget);
+        let mut values = Vec::with_capacity(plan.schema.fields.len());
+        let mut scratch = exec.budget.reserve(0)?;
+        for location in rows {
+            if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+                return Ok(());
+            }
+            check_cancel(exec.cancel)?;
+            let count = candidates_read.get().saturating_add(1);
+            if count > 16_000_000 {
+                return Err(Error::resource(
+                    "dependent subqueries exceed candidate budget",
+                ));
+            }
+            candidates_read.set(count);
+            #[cfg(test)]
+            TEST_CANDIDATE_ROWS.set(TEST_CANDIDATE_ROWS.get() + 1);
+            values.clear();
+            let chunk = &self.chunks[location.chunk];
+            for slot in 0..plan.right.output_width {
+                values.push(chunk.value(SlotId(slot as u16), location.row)?.into_cell());
+            }
+            values.extend_from_slice(args);
+            scratch.resize(crate::join::row_size(&values))?;
+            gather.push_cells(&values, exec.cancel, sink)?;
+        }
+        gather.flush(exec.cancel, sink)
+    }
+}
+
+struct CachedPartition {
+    result: Build,
+    _key_memory: Reservation,
+}
+
+struct DependentRuntime {
+    candidates: Option<CandidateIndex>,
+    prefixes: RefCell<HashMap<Vec<KeyAtom>, CandidateIndex>>,
+    partitions: RefCell<HashMap<(bool, Vec<KeyAtom>), CachedPartition>>,
+}
+
 pub(super) trait SubqueryResults {
     fn probe(&self, index: usize, hashed: bool, args: &[Cell]) -> Result<Cell>;
 }
@@ -265,6 +529,8 @@ pub(super) struct SubqueryRuntime<'a, 'b, 'c, 'd> {
     plans: &'d [SubqueryPlan],
     builds: Vec<OnceCell<Build>>,
     comparisons: Counter<usize>,
+    candidates_read: Counter<usize>,
+    dependent: Vec<OnceCell<DependentRuntime>>,
     _slots: Reservation,
 }
 
@@ -273,16 +539,226 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
         exec: &'d ExecContext<'a, 'b, 'c>,
         plans: &'d [SubqueryPlan],
     ) -> Result<Self> {
-        let slots = exec
-            .budget
-            .reserve(plans.len().saturating_mul(size_of::<OnceCell<Build>>()))?;
+        let slots = exec.budget.reserve(plans.len().saturating_mul(
+            size_of::<OnceCell<Build>>() + size_of::<OnceCell<DependentRuntime>>(),
+        ))?;
         Ok(Self {
             exec,
             plans,
             builds: (0..plans.len()).map(|_| OnceCell::new()).collect(),
             comparisons: Counter::new(0),
+            candidates_read: Counter::new(0),
+            dependent: (0..plans.len()).map(|_| OnceCell::new()).collect(),
             _slots: slots,
         })
+    }
+
+    fn build_candidates(
+        &self,
+        plan: &DependentPlan,
+        lookup: Option<(usize, &ScanLookup)>,
+        scan: bool,
+    ) -> Result<CandidateIndex> {
+        let mut index = CandidateIndex {
+            chunks: Vec::new(),
+            groups: HashMap::new(),
+            memory: self.exec.budget.reserve(0)?,
+            bytes: 0,
+        };
+        if !scan {
+            return Ok(index);
+        }
+        #[cfg(test)]
+        {
+            TEST_STARTS.set(TEST_STARTS.get() + 1);
+            crate::exec_guard::record_vector_subquery_build();
+        }
+        super::scheduler::CpuPool::shared().run_nested(self.exec.cancel, |coordinator| {
+            let filters = RuntimeFilterTable::new();
+            let coordinator = RefCell::new(coordinator);
+            let exec = ExecContext {
+                coordinator: &coordinator,
+                runtime_filters: &filters,
+                candidates: None,
+                lookup,
+                ..self.exec.without_limit_stop()
+            };
+            plan.right.execute_subplan(&exec, &mut |chunk| {
+                #[cfg(test)]
+                TEST_BUILD_ROWS.set(TEST_BUILD_ROWS.get() + chunk.selected().len());
+                index.insert(plan, chunk, exec.cancel)
+            })
+        })?;
+        if plan.range.is_some() {
+            for group in index.groups.values_mut() {
+                check_cancel(self.exec.cancel)?;
+                group.sort_unstable_by_key(|candidate| candidate.order);
+            }
+        }
+        Ok(index)
+    }
+
+    fn probe_dependent(
+        &self,
+        index: usize,
+        plan: &SubqueryPlan,
+        dependent: &DependentPlan,
+        hashed: bool,
+        args: &[Cell],
+    ) -> Result<Cell> {
+        let (dependency, left) = args.split_at(plan.binding.keys.len());
+        if dependent.limit_zero {
+            return Group::default().probe(
+                &plan.binding.mode,
+                hashed,
+                left,
+                self.exec.cancel,
+                &self.comparisons,
+            );
+        }
+        let slot = &self.dependent[dependent.reuse_slot.unwrap_or(index)];
+        if slot.get().is_none() {
+            let candidates = if dependent.prefix.is_none() {
+                Some(self.build_candidates(dependent, None, true)?)
+            } else {
+                None
+            };
+            slot.set(DependentRuntime {
+                candidates,
+                prefixes: RefCell::new(HashMap::new()),
+                partitions: RefCell::new(HashMap::new()),
+            })
+            .map_err(|_| bad("reentered candidate build"))?;
+        }
+        let state = slot.get().expect("ready candidate index");
+        let key = (
+            hashed,
+            dependency
+                .iter()
+                .map(|value| match value {
+                    // Cache identity preserves values that compare equal but
+                    // can have a different scalar representation.
+                    Cell::Float(value) => Ok(KeyAtom::Float(value.to_bits())),
+                    Cell::Decimal(text) => Ok(KeyAtom::WideDecimal(text.clone())),
+                    other => canonical_atom(other),
+                })
+                .collect::<Result<Vec<_>>>()?,
+        );
+        let probe = |partition: &CachedPartition| {
+            let empty = Group::default();
+            partition
+                .result
+                .groups
+                .get(&[][..])
+                .unwrap_or(&empty)
+                .probe(
+                    &plan.binding.mode,
+                    hashed,
+                    left,
+                    self.exec.cancel,
+                    &self.comparisons,
+                )
+        };
+        if let Some(partition) = state.partitions.borrow().get(&key) {
+            return probe(partition);
+        }
+        let key_memory = self.exec.budget.reserve(
+            2 * (size_of::<CachedPartition>()
+                + size_of::<Vec<KeyAtom>>()
+                + key.1.iter().map(KeyAtom::size_bytes).sum::<usize>()),
+        )?;
+        let prefix_key = dependent.prefix.as_ref().map(|prefix| {
+            prefix
+                .fields
+                .iter()
+                .map(|(arg, _)| key.1[*arg].clone())
+                .collect::<Vec<_>>()
+        });
+        if let (Some(prefix), Some(prefix_key)) = (&dependent.prefix, &prefix_key)
+            && !state.prefixes.borrow().contains_key(prefix_key)
+        {
+            let values = prefix
+                .fields
+                .iter()
+                .map(|(arg, field)| {
+                    let value = &dependency[*arg];
+                    (*value != Cell::Null)
+                        .then(|| crate::schema::coerce(value.clone(), field).ok())
+                        .flatten()
+                })
+                .collect::<Option<Vec<_>>>();
+            let lookup = values.map(ScanLookup::PrimaryPrefix);
+            let mut index = self.build_candidates(
+                dependent,
+                lookup.as_ref().map(|lookup| (prefix.scan_id, lookup)),
+                lookup.is_some(),
+            )?;
+            index.charge(
+                2 * (size_of::<CandidateIndex>()
+                    + size_of::<Vec<KeyAtom>>()
+                    + prefix_key.iter().map(KeyAtom::size_bytes).sum::<usize>()),
+            )?;
+            state
+                .prefixes
+                .borrow_mut()
+                .insert(prefix_key.clone(), index);
+        }
+        let prefixes = state.prefixes.borrow();
+        let candidates = match prefix_key {
+            Some(prefix_key) => prefixes.get(&prefix_key).expect("ready prefix lookup"),
+            None => state.candidates.as_ref().expect("ready candidate build"),
+        };
+        let mut build = Build {
+            groups: HashMap::new(),
+            bytes: 0,
+            ticket: self.exec.budget.reserve(0)?,
+        };
+        let feed = |stop: Option<&AtomicBool>, sink: &mut dyn FnMut(DataChunk) -> Result<()>| {
+            candidates.feed(
+                dependent,
+                dependency,
+                self.exec,
+                &self.candidates_read,
+                stop,
+                sink,
+            )
+        };
+        #[cfg(test)]
+        TEST_PARTITIONS.set(TEST_PARTITIONS.get() + 1);
+        super::scheduler::CpuPool::shared().run_nested(self.exec.cancel, |coordinator| {
+            let filters = RuntimeFilterTable::new();
+            let coordinator = RefCell::new(coordinator);
+            let exec = ExecContext {
+                coordinator: &coordinator,
+                runtime_filters: &filters,
+                candidates: Some(&feed),
+                ..self.exec.without_limit_stop()
+            };
+            let stop_after = match plan.binding.mode {
+                SubqueryMode::Scalar => 2,
+                SubqueryMode::Exists { .. } => 1,
+                _ => usize::MAX,
+            };
+            let mut rows = 0usize;
+            plan.plan.execute_subplan_until(&exec, &mut |chunk| {
+                for row in 0..chunk.selected().len() {
+                    check_cancel(exec.cancel)?;
+                    build.insert(&plan.binding, hashed, &chunk, row, 0)?;
+                    rows = rows.saturating_add(1);
+                    if rows >= stop_after {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })
+        })?;
+        let partition = CachedPartition {
+            result: build,
+            _key_memory: key_memory,
+        };
+        let result = probe(&partition)?;
+        state.partitions.borrow_mut().insert(key, partition);
+        Ok(result)
     }
 
     fn build(&self, plan: &SubqueryPlan, hashed: bool) -> Result<Build> {
@@ -316,7 +792,7 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
                     check_cancel(exec.cancel)?;
                     #[cfg(test)]
                     TEST_BUILD_ROWS.set(TEST_BUILD_ROWS.get() + 1);
-                    build.insert(&plan.binding, hashed, &chunk, row)?;
+                    build.insert(&plan.binding, hashed, &chunk, row, plan.binding.keys.len())?;
                     rows = rows.saturating_add(1);
                     if independent && rows >= stop_after {
                         return Ok(false);
@@ -336,8 +812,16 @@ impl SubqueryResults for SubqueryRuntime<'_, '_, '_, '_> {
             .plans
             .get(index)
             .ok_or_else(|| bad("invalid subquery slot"))?;
+        if let Some(dependent) = &plan.dependent {
+            return self.probe_dependent(index, plan, dependent, hashed, args);
+        }
         let (keys, left) = args.split_at(plan.binding.keys.len());
-        if keys.contains(&Cell::Null) {
+        if keys.contains(&Cell::Null)
+            || plan
+                .binding
+                .partition_slice
+                .is_some_and(|slice| slice.limit == Some(0))
+        {
             return Group::default().probe(
                 &plan.binding.mode,
                 hashed,
@@ -384,5 +868,8 @@ impl SubqueryResults for SubqueryRuntime<'_, '_, '_, '_> {
 thread_local! {
     pub(super) static TEST_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_BUILD_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_PREFIX_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_CANDIDATE_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_PARTITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

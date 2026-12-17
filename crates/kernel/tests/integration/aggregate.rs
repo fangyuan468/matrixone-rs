@@ -1708,9 +1708,9 @@ fn vector_aggregate_preserves_grouping_and_scalar_binding_errors() {
         ),
         (
             "SELECT COUNT(*),(SELECT MAX(s.id) FROM scores s WHERE s.id=r.id) FROM report r",
-            1235,
-            "0A000",
-            "correlated subquery after grouping",
+            20302,
+            "HY000",
+            "r.id",
         ),
         (
             "SELECT id FROM report ORDER BY LENGTH(id,grade)",

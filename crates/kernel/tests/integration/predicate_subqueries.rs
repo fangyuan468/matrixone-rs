@@ -1610,7 +1610,6 @@ fn correlated_scalar_aggregates_cover_mixed_keys_and_empty_groups() {
 }
 
 #[test]
-#[ignore = "P3A: correlated references in grouped HAVING are not yet supported"]
 fn correlated_scalar_aggregate_in_grouped_having() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

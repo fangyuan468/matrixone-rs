@@ -6810,21 +6810,32 @@ mod semi_anti_tests {
             vec![Cell::Int(7), Cell::Int(1), Cell::Int(0)],
         ];
         IN_FILTER_BUILDS.with(|n| n.set(0));
+        crate::exec_guard::reset_stats();
         assert_eq!(run(&mut session, query).rows, expected);
-        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
-        println!("correlated IN/NOT IN: seven outer rows, one group build");
-        let filtered = "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) ORDER BY o.seq";
-        IN_FILTER_BUILDS.with(|n| n.set(0));
         assert_eq!(
-            run(&mut session, filtered).rows,
-            vec![vec![Cell::Int(1)], vec![Cell::Int(7)]]
+            crate::exec_guard::snapshot_stats().vector_subquery_builds,
+            1
         );
-        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
-        EXISTS_FILTER_TEST_BUDGET.with(|n| n.set(0));
-        IN_FILTER_BUILDS.with(|n| n.set(0));
-        assert_eq!(run(&mut session, query).rows, expected);
         assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
-        EXISTS_FILTER_TEST_BUDGET.with(|n| n.set(usize::MAX));
+        let filtered = "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) ORDER BY o.seq";
+        let filtered_rows = vec![vec![Cell::Int(1)], vec![Cell::Int(7)]];
+        crate::exec_guard::reset_stats();
+        assert_eq!(run(&mut session, filtered).rows, filtered_rows);
+        assert_eq!(
+            crate::exec_guard::snapshot_stats().vector_subquery_builds,
+            1
+        );
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        {
+            let _legacy = crate::execute::route::with_legacy_mode();
+            assert_eq!(run(&mut session, filtered).rows, filtered_rows);
+            assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
+            EXISTS_FILTER_TEST_BUDGET.with(|n| n.set(0));
+            IN_FILTER_BUILDS.with(|n| n.set(0));
+            assert_eq!(run(&mut session, query).rows, expected);
+            assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+            EXISTS_FILTER_TEST_BUDGET.with(|n| n.set(usize::MAX));
+        }
         run(&mut session, "BEGIN");
         run(&mut session, "INSERT INTO ci_inner VALUES(1,11,6,4)");
         IN_FILTER_BUILDS.with(|n| n.set(0));
@@ -6859,11 +6870,16 @@ mod semi_anti_tests {
         );
         assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
         let with_residual = composite.replace("i.a=o.a", "i.a=o.a AND i.b<o.b");
+        crate::exec_guard::reset_stats();
         assert_eq!(
             run(&mut session, &with_residual).rows,
             vec![vec![Cell::Int(3)]]
         );
-        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
+        assert_eq!(
+            crate::exec_guard::snapshot_stats().vector_subquery_builds,
+            1
+        );
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();

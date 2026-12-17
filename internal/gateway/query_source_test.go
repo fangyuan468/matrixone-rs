@@ -703,3 +703,171 @@ func TestGroupedSubqueriesOverPreparedMySQL(t *testing.T) {
 	checkRevoked(reader.Execute("EXECUTE gh_authorized"))
 	checkRevoked(authorized.Execute())
 }
+
+func TestDependentSubqueriesOverMySQL(t *testing.T) {
+	addr := longDataServer(t)
+	c := joinClient(t, addr, "fixture", "fixture-only", "default")
+	for _, q := range []string{
+		"CREATE TABLE dep_o(id INT PRIMARY KEY,k INT,t INT)",
+		"INSERT INTO dep_o VALUES(1,1,5),(2,1,5),(3,1,9),(4,2,4),(5,3,7),(6,NULL,5),(7,4,5)",
+		"CREATE TABLE dep_i(id INT PRIMARY KEY,k INT,v INT)",
+		"INSERT INTO dep_i VALUES(11,1,3),(12,1,5),(13,1,5),(14,1,NULL),(15,2,8),(16,NULL,2),(17,4,NULL)",
+		"CREATE VIEW dep_o_view AS SELECT * FROM dep_o",
+		"CREATE TABLE dep_j(id INT PRIMARY KEY)",
+		"INSERT INTO dep_j VALUES(11),(12),(15)",
+	} {
+		joinExec(t, c, q)
+	}
+	checkFields := func(t *testing.T, got, want []*mysql.Field) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("field count got %d, want %d", len(got), len(want))
+		}
+		for i := range got {
+			g, w := got[i], want[i]
+			if string(g.Name) != string(w.Name) || g.Type != w.Type || g.Flag != w.Flag ||
+				g.Decimal != w.Decimal || g.Charset != w.Charset || g.ColumnLength != w.ColumnLength {
+				t.Fatalf("field %d got %+v, want %+v", i, g, w)
+			}
+		}
+	}
+	check := func(t *testing.T, r *mysql.Result, err error, want []any) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if len(r.Fields) != 2 || r.RowNumber() != len(want) {
+			t.Fatalf("got fields %v and rows %v, want id plus %v", r.Fields, r.Values, want)
+		}
+		for i, w := range want {
+			id, err := r.GetInt(i, 0)
+			if err != nil || id != int64(i+1) {
+				t.Fatalf("row %d id got %d (%v)", i, id, err)
+			}
+			value, err := r.GetValue(i, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w != nil {
+				value, err = r.GetInt(i, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value != w {
+				t.Fatalf("row %d got %v, want %v", i, value, w)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name, query string
+		want        []any
+	}{
+		{"mixed", "SELECT o.id,(SELECT COUNT(*) FROM dep_i i WHERE i.k=o.k AND i.v<o.t) AS v FROM dep_o_view o ORDER BY o.id",
+			[]any{int64(1), int64(1), int64(3), int64(0), int64(0), int64(0), int64(0)}},
+		{"range", "SELECT o.id,(SELECT COUNT(*) FROM dep_i i WHERE i.v<o.t) AS v FROM (SELECT * FROM dep_o) o ORDER BY o.id",
+			[]any{int64(2), int64(2), int64(5), int64(2), int64(4), int64(2), int64(2)}},
+		{"group", "WITH src AS (SELECT * FROM dep_o) SELECT o.id,(SELECT COUNT(*) FROM dep_i i WHERE i.k=o.k GROUP BY i.k HAVING COUNT(*)>1) AS v FROM src o ORDER BY o.id",
+			[]any{int64(4), int64(4), int64(4), nil, nil, nil, nil}},
+		{"outer-grouped-having", "SELECT o.k AS id,COUNT(*) AS v FROM dep_o o GROUP BY o.k HAVING o.k < (SELECT MAX(i.v) FROM dep_i i WHERE i.k=o.k) ORDER BY o.k",
+			[]any{int64(3), int64(1)}},
+		{"join-slice", "SELECT o.id,(SELECT i.id FROM dep_i i JOIN dep_j j ON j.id=i.id WHERE i.k=o.k AND i.v<o.t ORDER BY j.id DESC LIMIT 1) AS v FROM dep_o o ORDER BY o.id",
+			[]any{int64(11), int64(11), int64(12), nil, nil, nil, nil}},
+		{"mark", "SELECT o.id,o.t>ALL(SELECT i.v FROM dep_i i WHERE i.k=o.k AND i.id<>o.id) AS v FROM dep_o o ORDER BY o.id",
+			[]any{int64(0), int64(0), nil, int64(0), int64(1), int64(1), nil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			direct, err := c.Execute(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := make([]*mysql.Field, len(direct.Fields))
+			for i, field := range direct.Fields {
+				fieldCopy := *field
+				fieldCopy.Name = append([]byte(nil), field.Name...)
+				fields[i] = &fieldCopy
+			}
+			check(t, direct, nil, tc.want)
+			stmt, err := c.Prepare(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			if stmt.ParamNum() != 0 || stmt.ColumnNum() != 2 {
+				t.Fatalf("prepared with %d parameters and %d columns", stmt.ParamNum(), stmt.ColumnNum())
+			}
+			preparedFields, err := stmt.GetColumnFields()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkFields(t, preparedFields, fields)
+			joinExec(t, c, "PREPARE dep_stmt FROM '"+tc.query+"'")
+			defer joinExec(t, c, "DEALLOCATE PREPARE dep_stmt")
+			for _, execute := range []func() (*mysql.Result, error){
+				func() (*mysql.Result, error) { return c.Execute("EXECUTE dep_stmt") },
+				func() (*mysql.Result, error) { return stmt.Execute() },
+			} {
+				r, err := execute()
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkFields(t, r.Fields, fields)
+				check(t, r, nil, tc.want)
+			}
+		})
+	}
+	multi := "SELECT (SELECT i.v FROM dep_i i WHERE i.k=o.k AND i.v<o.t) FROM dep_o o WHERE o.id=3"
+	assertCardinality := func(r *mysql.Result, err error) {
+		t.Helper()
+		if r != nil {
+			r.Close()
+		}
+		var e *mysql.MyError
+		if !errors.As(err, &e) || e.Code != 20101 || e.State != "HY000" ||
+			!strings.Contains(e.Message, "scalar subquery returns more than 1 row") {
+			t.Fatalf("expected execute-time cardinality error, got %v", err)
+		}
+	}
+	assertCardinality(c.Execute(multi))
+	binaryMulti, err := c.Prepare(multi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer binaryMulti.Close()
+	assertCardinality(binaryMulti.Execute())
+	joinExec(t, c, "PREPARE dep_multi FROM '"+multi+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE dep_multi")
+	assertCardinality(c.Execute("EXECUTE dep_multi"))
+
+	query := "SELECT o.id,(SELECT i.id FROM dep_i i WHERE i.k=o.k AND i.v IS NOT NULL " +
+		"ORDER BY i.v DESC,i.id DESC LIMIT ? OFFSET ?) AS v FROM dep_o o ORDER BY o.id"
+	stmt, err := c.Prepare(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	if stmt.ParamNum() != 2 {
+		t.Fatalf("want two parameters, got %d", stmt.ParamNum())
+	}
+	joinExec(t, c, "PREPARE dep_slice FROM '"+query+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE dep_slice")
+	for _, offset := range []int64{1, 0, 1, 9223372036854775807} {
+		want := make([]any, 7)
+		switch offset {
+		case 0:
+			copy(want, []any{int64(13), int64(13), int64(13), int64(15)})
+		case 1:
+			copy(want, []any{int64(12), int64(12), int64(12)})
+		}
+		joinExec(t, c, "SET @dep_n=1")
+		joinExec(t, c, "SET @dep_off="+strconv.FormatInt(offset, 10))
+		r, err := stmt.Execute(int64(1), offset)
+		check(t, r, err, want)
+		r, err = c.Execute("EXECUTE dep_slice USING @dep_n,@dep_off")
+		check(t, r, err, want)
+	}
+}
