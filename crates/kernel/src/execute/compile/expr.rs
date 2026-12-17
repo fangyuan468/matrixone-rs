@@ -648,8 +648,10 @@ pub(super) fn float_membership_literal(target: &Kind, kind: &Kind, cell: &Cell) 
 
 pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<TypedScalar> {
     let expr = crate::bind::unparenthesized(expr);
-    if matches!(expr, Expr::Value(Value::Null)) {
-        return TypedScalar::new(expected.cloned().unwrap_or(Kind::Bool), Cell::Null).ok();
+    if let Some(kind) = expected
+        && matches!(expr, Expr::Value(Value::Null))
+    {
+        return TypedScalar::new(kind.clone(), Cell::Null).ok();
     }
     if let Expr::TypedString { data_type, value } = expr {
         if matches!(data_type, DataType::Date) {
@@ -665,7 +667,9 @@ pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<Typ
         }
         return None;
     }
-    if let Expr::Value(Value::SingleQuotedString(s)) = expr {
+    if let Expr::Value(Value::SingleQuotedString(s)) = expr
+        && expected.is_some()
+    {
         if matches!(expected, Some(Kind::Date)) {
             let cell = crate::temporal_conversion::unary(
                 "DATE",
@@ -676,22 +680,10 @@ pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<Typ
             .ok()?;
             return TypedScalar::new(Kind::Date, cell).ok();
         }
-        let kind = if expected.is_some() {
-            Kind::Text
-        } else if s.is_empty() {
-            Kind::Char(0)
-        } else {
-            Kind::Varchar(s.chars().count())
-        };
-        return TypedScalar::new(kind, Cell::Text(s.clone())).ok();
+        return TypedScalar::new(Kind::Text, Cell::Text(s.clone())).ok();
     }
-    if let Some(kind) = crate::decimal::arithmetic_literal(expr).ok().flatten() {
-        let cell = crate::decimal::arithmetic_literal_value(expr)
-            .ok()
-            .flatten()?;
-        if matches!(kind, Kind::Decimal(1..=38, _)) {
-            return TypedScalar::new(kind, cell).ok();
-        }
+    if let Some((kind, cell)) = crate::bind::projection_literal(expr).ok()? {
+        return TypedScalar::new(kind, cell).ok();
     }
     match expr {
         Expr::Value(Value::Number(v, false)) if !v.contains(['.', 'e', 'E']) => {

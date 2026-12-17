@@ -2011,7 +2011,8 @@ impl CompiledFilter {
                     .clone();
                 let values = crate::bind::row_values(expr)
                     .iter()
-                    .map(|expr| eval(expr, schema, row, context))
+                    .enumerate()
+                    .map(|(i, e)| subquery_operand(e, subquery, i, schema, row, context))
                     .collect::<Result<Vec<_>>>()?;
                 if let Some(plan) = plan {
                     executor.probe_in_subquery(
@@ -2497,6 +2498,24 @@ impl CompiledExpr {
             }
         }
     }
+}
+
+pub(crate) fn subquery_operand(
+    expr: &Expr,
+    query: &Query,
+    index: usize,
+    schema: Option<&Schema>,
+    row: &[Cell],
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    if let Some((_, value)) = crate::decimal::fixed_literal(expr)?
+        && let Some(executor) = context.subqueries
+        && let Some(field) = executor.schema(query, context, schema)?.fields.get(index)
+        && matches!(field.kind, Kind::Decimal(..))
+    {
+        return Ok(value);
+    }
+    eval(expr, schema, row, context)
 }
 
 pub(crate) fn eval(
@@ -3005,7 +3024,7 @@ fn eval_uncached(
             let executor = context
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
-            let value = recurse(left)?;
+            let value = subquery_operand(left, query, 0, schema, row, context)?;
             executor.quantified_subquery(
                 query,
                 context,
@@ -3026,7 +3045,8 @@ fn eval_uncached(
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
             let values = crate::bind::row_values(expr)
                 .iter()
-                .map(recurse)
+                .enumerate()
+                .map(|(i, e)| subquery_operand(e, subquery, i, schema, row, context))
                 .collect::<Result<Vec<_>>>()?;
             executor.in_subquery(
                 subquery,

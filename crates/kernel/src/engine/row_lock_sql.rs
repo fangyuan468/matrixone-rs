@@ -1080,7 +1080,16 @@ fn subquery_locks(
                 MAX_INPUT_ROWS,
                 |row| {
                     let left = left
-                        .map(|expr| crate::expr::eval(expr, Some(schema), row, context))
+                        .map(|expr| {
+                            crate::expr::subquery_operand(
+                                expr,
+                                inner,
+                                0,
+                                Some(schema),
+                                row,
+                                context,
+                            )
+                        })
                         .transpose()?;
                     let mark = plan.probe(
                         row,

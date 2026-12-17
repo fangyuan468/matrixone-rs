@@ -1316,3 +1316,78 @@ func TestDependentBindingRebindAndErrorsOverMySQL(t *testing.T) {
 		})
 	}
 }
+
+func TestDecimalSubqueryBindingOverMySQL(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	checkValue := func(q string, want any) {
+		t.Helper()
+		r, err := c.Execute(q)
+		if err != nil {
+			t.Fatal(q, err)
+		}
+		defer r.Close()
+		value, err := r.GetValue(0, 0)
+		if err != nil || r.RowNumber() != 1 || !reflect.DeepEqual(value, want) {
+			t.Fatalf("%s got %#v, %v, want %#v", q, value, err, want)
+		}
+	}
+	joinExec(t, c, "SET @x=7")
+	joinExec(t, c, "SET @x=(SELECT 1.2 WHERE 1=0)")
+	checkValue("SELECT @x", nil)
+	checkValue("SELECT 42", int64(42))
+	joinExec(t, c, "SET @x=(SELECT 1.2)")
+	checkValue("SELECT @x", []byte("1.2"))
+	joinExec(t, c, "SET @x=(SELECT CAST(1.2 AS DECIMAL(5,2)))")
+	checkValue("SELECT @x", []byte("1.20"))
+	joinExec(t, c, "CREATE TABLE decimal_input(id INT PRIMARY KEY)")
+	joinExec(t, c, "INSERT INTO decimal_input VALUES(1),(2)")
+	const q = "SELECT (SELECT 1.20 FROM decimal_input WHERE id<=?) AS d"
+	joinExec(t, c, "PREPARE dp FROM '"+q+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE dp")
+	stmt, err := c.Prepare(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	fields, err := stmt.GetColumnFields()
+	if err != nil || len(fields) != 1 || stmt.ParamNum() != 1 {
+		t.Fatal(fields, err)
+	}
+	f := fields[0]
+	if string(f.Name) != "d" || f.Type != mysql.MYSQL_TYPE_DECIMAL || f.Decimal != 2 || f.ColumnLength != 20 || f.Charset != 63 || f.Flag != 0 {
+		t.Fatalf("prepare field %+v", f)
+	}
+	for _, n := range []int{0, 1, 2, 0, 1} {
+		check := func(r *mysql.Result, err error) {
+			t.Helper()
+			if r != nil {
+				defer r.Close()
+			}
+			if n == 2 {
+				var me *mysql.MyError
+				if !errors.As(err, &me) || me.Code != 20101 || me.State != "HY000" {
+					t.Fatalf("second row: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.RowNumber() != 1 || len(r.Fields) != 1 {
+				t.Fatal("unexpected scalar result shape")
+			}
+			col := r.Fields[0]
+			if string(col.Name) != string(f.Name) || col.Type != f.Type || col.Decimal != f.Decimal || col.Charset != f.Charset || col.ColumnLength != f.ColumnLength || col.Flag != f.Flag {
+				t.Fatalf("execute field %+v", col)
+			}
+			value, err := r.GetValue(0, 0)
+			if err != nil || n == 0 && value != nil || n == 1 && !reflect.DeepEqual(value, []byte("1.20")) {
+				t.Fatalf("parameter %d got %#v, %v", n, value, err)
+			}
+		}
+		check(c.Execute(strings.Replace(q, "?", strconv.Itoa(n), 1)))
+		joinExec(t, c, "SET @n="+strconv.Itoa(n))
+		check(c.Execute("EXECUTE dp USING @n"))
+		check(stmt.Execute(int64(n)))
+	}
+}

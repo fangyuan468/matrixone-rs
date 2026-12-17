@@ -16,6 +16,24 @@ pub(crate) fn is_unquoted_variable(name: &Ident) -> bool {
     name.quote_style.is_none() && name.value.starts_with('@')
 }
 
+/// Bind source-independent projection constants whose storage kind differs
+/// from ordinary expression validation. No row or session value is inspected.
+pub(crate) fn projection_literal(expr: &Expr) -> Result<Option<(Kind, Cell)>> {
+    match unparenthesized(expr) {
+        Expr::Value(Value::Null) => Ok(Some((Kind::Bool, Cell::Null))),
+        Expr::Value(Value::SingleQuotedString(value)) => {
+            let width = value.chars().count();
+            let kind = if width == 0 {
+                Kind::Char(0)
+            } else {
+                Kind::Varchar(width)
+            };
+            Ok(Some((kind, Cell::Text(value.clone()))))
+        }
+        _ => crate::decimal::fixed_literal(expr),
+    }
+}
+
 // Unnamed projection headings use the outer expression; inner parentheses stay.
 pub(crate) fn unparenthesized(mut expr: &Expr) -> &Expr {
     while let Expr::Nested(inner) = expr {
@@ -730,6 +748,17 @@ pub(crate) fn validate_comparison_operands(
     comparison_operand(right_kind, left, left_kind)
 }
 
+// Use the same fixed constant as the vector probe for a DECIMAL peer.
+// A floating peer retains ordinary floating literal semantics.
+fn probe_kind(expr: &Expr, ordinary: Kind, peer: &Kind) -> Result<Kind> {
+    if matches!(peer, Kind::Decimal(..))
+        && let Some((kind, _)) = crate::decimal::fixed_literal(expr)?
+    {
+        return Ok(kind);
+    }
+    Ok(ordinary)
+}
+
 pub(crate) fn validate_in_subquery_pair(
     left_expr: &Expr,
     left: &Kind,
@@ -1366,7 +1395,7 @@ fn validate_expr_uncached(
             }
             validate_quantified_pair(
                 left_expr,
-                &left,
+                &probe_kind(left_expr, left, &field.kind)?,
                 &field.kind,
                 subquery_null_projection(subquery, 0),
             )?;
@@ -1391,11 +1420,11 @@ fn validate_expr_uncached(
                 return Err(quantified_left_subquery());
             }
             for (index, ((left_expr, left_kind), field)) in
-                left.iter().zip(&kinds).zip(&right.fields).enumerate()
+                left.iter().zip(kinds).zip(&right.fields).enumerate()
             {
                 validate_in_subquery_pair(
                     left_expr,
-                    left_kind,
+                    &probe_kind(left_expr, left_kind, &field.kind)?,
                     &field.kind,
                     subquery_null_projection(subquery, index),
                     left.len() > 1,

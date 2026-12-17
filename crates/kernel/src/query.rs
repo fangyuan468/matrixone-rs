@@ -1995,7 +1995,16 @@ where
                 }
             }
             SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
-                let kind = validate_expr_in(e, schema.as_ref(), context)?;
+                // Nested descriptions feed the physical result contract even
+                // when the subquery will produce no rows.
+                let kind = if prepare
+                    && context.outer.is_some()
+                    && let Some((kind, _)) = crate::bind::projection_literal(e)?
+                {
+                    kind
+                } else {
+                    validate_expr_in(e, schema.as_ref(), context)?
+                };
                 // Some predicate binders retain their historical integer
                 // representation for durable view schemas. Direct query
                 // projections expose MO's logical BOOL result without changing
