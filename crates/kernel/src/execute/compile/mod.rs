@@ -11,6 +11,7 @@ use crate::types::Schema;
 
 mod aggregate;
 mod expr;
+mod group;
 mod join;
 mod select;
 mod set;
@@ -20,8 +21,7 @@ mod tests;
 
 pub(super) use select::compile_select;
 
-pub(super) const SCALAR_PLACEHOLDER_PREFIX: &str = "__mors_scalar_";
-pub(super) const INSUB_PLACEHOLDER_PREFIX: &str = "__mors_insub_";
+pub(super) const SUBQUERY_PLACEHOLDER_PREFIX: &str = "__mors_subquery_";
 pub(super) const CORR_PLACEHOLDER_PREFIX: &str = "__mors_corr_";
 pub(super) const OUTER_SLOT_PREFIX: &str = "__mors_outer_";
 
@@ -84,15 +84,24 @@ impl TableMask {
     }
 }
 
+#[derive(Default)]
 pub(super) struct SharedCompile {
     check_stored_prepare: bool,
     view_stack: Vec<String>,
     pub(super) derived_counts: Vec<(Query, usize)>,
     pub(super) spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,
+    pub(super) subquery_builds: Vec<SharedSubqueryBuild>,
     pub(super) next_scan_id: usize,
     pub(super) in_derived: bool,
     pub(super) set_branch: bool,
     pub(super) bind_without_outer: bool,
+}
+
+pub(super) struct SharedSubqueryBuild {
+    database: String,
+    query: Query,
+    binding: super::subquery::SubqueryBinding,
+    build: Arc<super::subquery::SharedBuild>,
 }
 
 impl SharedCompile {

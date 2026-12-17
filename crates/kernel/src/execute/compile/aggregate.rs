@@ -345,7 +345,7 @@ pub(super) fn agg_slot_index(expr: &Expr) -> Option<usize> {
 }
 
 pub(super) struct PostAggregate<'a> {
-    pub(super) group_keys: &'a [Expr],
+    pub(super) group_columns: &'a [Option<usize>],
     pub(super) group_count: usize,
     pub(super) base_slots: &'a HashMap<usize, (SlotId, Kind)>,
     pub(super) cenv: &'a CompileEnv<'a>,
@@ -400,28 +400,31 @@ impl PostAggregate<'_> {
     }
 
     fn replacement(&mut self, expr: &Expr) -> std::result::Result<Option<usize>, Option<Error>> {
-        let is_aggregate = core::aggregate(crate::bind::unparenthesized(expr));
-        if is_aggregate || !self.group_keys.is_empty() {
+        if core::aggregate(crate::bind::unparenthesized(expr)) {
             let norm = core::normalized(expr);
-            if let Some(index) = self.group_keys.iter().position(|group| group == &norm) {
-                return Ok(Some(index));
+            if let Some(index) = self.keys.iter().position(|key| key == &norm) {
+                return Ok(Some(self.group_count + index));
             }
-            if is_aggregate {
-                if let Some(index) = self.keys.iter().position(|key| key == &norm) {
-                    return Ok(Some(self.group_count + index));
-                }
-                let (spec, kind) =
-                    parse_aggregate(expr, &|g| self.base_slots.get(&g).cloned(), self.cenv)
-                        .map_err(Some)?
-                        .ok_or(None)?;
-                let index = self.group_count + self.specs.len();
-                self.specs.push(spec);
-                self.kinds.push(kind);
-                self.keys.push(norm);
-                return Ok(Some(index));
-            }
+            let (spec, kind) =
+                parse_aggregate(expr, &|g| self.base_slots.get(&g).cloned(), self.cenv)
+                    .map_err(Some)?
+                    .ok_or(None)?;
+            let index = self.group_count + self.specs.len();
+            self.specs.push(spec);
+            self.kinds.push(kind);
+            self.keys.push(norm);
+            return Ok(Some(index));
         }
         if let Some(global) = super::expr::slot_index(expr) {
+            // A correlated subquery may expose an outer input column only
+            // when its probe is detached. Its grouped value is already bound.
+            if let Some(index) = self
+                .group_columns
+                .iter()
+                .position(|key| *key == Some(global))
+            {
+                return Ok(Some(index));
+            }
             return Err(self
                 .column_label
                 .and_then(|label| label(global))

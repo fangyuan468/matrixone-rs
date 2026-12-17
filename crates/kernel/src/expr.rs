@@ -24,8 +24,16 @@ pub(crate) fn contains_sleep(ast: &impl Visit) -> bool {
     ast.visit(&mut Sleep).is_break()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_SLEEP_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn sleep(value: Cell, context: EvalContext<'_>) -> Result<Cell> {
     use std::time::{Duration, Instant};
+
+    #[cfg(test)]
+    TEST_SLEEP_CALLS.set(TEST_SLEEP_CALLS.get() + 1);
 
     let invalid = |message| {
         Error::new(
@@ -134,6 +142,22 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
             "comparison between different types is not implemented",
         )),
     }
+}
+
+pub(crate) fn comparison_matches(order: Ordering, operator: &BinaryOperator) -> Result<bool> {
+    Ok(match operator {
+        BinaryOperator::Eq => order.is_eq(),
+        BinaryOperator::NotEq => order.is_ne(),
+        BinaryOperator::Lt => order.is_lt(),
+        BinaryOperator::LtEq => order.is_le(),
+        BinaryOperator::Gt => order.is_gt(),
+        BinaryOperator::GtEq => order.is_ge(),
+        _ => {
+            return Err(Error::unsupported(
+                "quantified comparison operator is not implemented",
+            ));
+        }
+    })
 }
 
 pub(crate) fn comparison_value(
@@ -2130,7 +2154,7 @@ impl CompiledValue {
     }
 }
 
-fn signed_arithmetic(op: &BinaryOperator, a: i64, b: i64) -> Result<Cell> {
+pub(crate) fn signed_arithmetic(op: &BinaryOperator, a: i64, b: i64) -> Result<Cell> {
     match op {
         BinaryOperator::Plus => a.checked_add(b),
         BinaryOperator::Minus => a.checked_sub(b),
@@ -2973,11 +2997,7 @@ fn eval_uncached(
                     "21000",
                     "Operand should contain 1 column(s)",
                 )),
-                _ => Err(Error::new(
-                    20101,
-                    "HY000",
-                    "internal error: scalar subquery returns more than 1 row",
-                )),
+                _ => Err(crate::bind::scalar_subquery_multiple_rows()),
             }
         }
         Expr::Exists { subquery, negated } => {
@@ -2993,6 +3013,11 @@ fn eval_uncached(
             compare_op,
             right,
             ..
+        }
+        | Expr::AllOp {
+            left,
+            compare_op,
+            right,
         } => {
             let Expr::Subquery(query) = crate::bind::unparenthesized(right) else {
                 return Err(Error::unsupported("ANY requires a subquery"));
@@ -3001,7 +3026,15 @@ fn eval_uncached(
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
             let value = recurse(left)?;
-            executor.any_subquery(query, context, schema, row, &value, compare_op)
+            executor.quantified_subquery(
+                query,
+                context,
+                schema,
+                row,
+                &value,
+                compare_op,
+                matches!(expr, Expr::AllOp { .. }),
+            )
         }
         Expr::InSubquery {
             expr,
@@ -3747,7 +3780,7 @@ fn eval_uncached(
                         context.division_by_zero_is_error,
                     )
                 }
-                name @ ("if" | "iff" | "ifnull" | "nullif" | "coalesce") => {
+                name if crate::conditional::supports(name) => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;
                     let (value, selected) = match name {
                         "if" | "iff" => {
@@ -4293,6 +4326,7 @@ mod compact_filter_tests {
             spill_budget: None,
             join_reorder_forbidden: false,
             binding_only: false,
+            group_bindings: None,
             lock_trace: None,
         };
         for op in [

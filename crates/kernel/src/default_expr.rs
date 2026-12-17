@@ -75,6 +75,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             spill_budget: None,
             join_reorder_forbidden: false,
             binding_only: false,
+            group_bindings: None,
             lock_trace: None,
         },
     )

@@ -150,6 +150,79 @@ pub(crate) fn batch_hash_key(row: BatchRow<'_>, columns: &[usize]) -> Result<Opt
     Ok(Some(HashKey::Row(key)))
 }
 
+/// The SQL spelling of a column before it is resolved in a visible scope.
+pub(crate) struct ColumnReference<'a> {
+    pub(crate) database: Option<&'a Ident>,
+    pub(crate) qualifier: Option<&'a Ident>,
+    pub(crate) column: &'a Ident,
+}
+
+pub(crate) fn column_reference(expr: &Expr) -> Option<ColumnReference<'_>> {
+    let (database, qualifier, column) = match expr {
+        Expr::Identifier(column) if !crate::bind::is_unquoted_variable(column) => {
+            (None, None, column)
+        }
+        Expr::CompoundIdentifier(parts)
+            if !parts.first().is_some_and(crate::bind::is_unquoted_variable) =>
+        {
+            match parts.as_slice() {
+                [qualifier, column] => (None, Some(qualifier), column),
+                [database, qualifier, column] => (Some(database), Some(qualifier), column),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(ColumnReference {
+        database,
+        qualifier,
+        column,
+    })
+}
+
+pub(crate) enum ColumnLookup {
+    Found { slot: usize, relation: usize },
+    Ambiguous,
+    MissingInRelation,
+    NotFound,
+}
+
+/// Resolve one column over the caller's visible relation instances, in slot order.
+pub(crate) fn resolve_column_slot<'a>(
+    qualifier: Option<&Ident>,
+    column: &Ident,
+    sources: impl IntoIterator<Item = (&'a str, &'a [Field], usize)>,
+) -> ColumnLookup {
+    let mut found = None;
+    let mut saw_qualifier = false;
+    for (relation, (alias, fields, offset)) in sources.into_iter().enumerate() {
+        if let Some(qualifier) = qualifier {
+            if !crate::schema::name_eq(alias, &qualifier.value) {
+                continue;
+            }
+            saw_qualifier = true;
+        }
+        for (index, field) in fields.iter().enumerate() {
+            if field.name != "__mors_row_key"
+                && crate::schema::name_eq(&field.name, &column.value)
+                && found
+                    .replace(ColumnLookup::Found {
+                        slot: offset + index,
+                        relation,
+                    })
+                    .is_some()
+            {
+                return ColumnLookup::Ambiguous;
+            }
+        }
+    }
+    found.unwrap_or(if saw_qualifier {
+        ColumnLookup::MissingInRelation
+    } else {
+        ColumnLookup::NotFound
+    })
+}
+
 struct InnerSource {
     alias: String,
     fields: Vec<Field>,
@@ -244,30 +317,27 @@ pub(crate) fn bind_inner_slots_scoped(
                 "UPDATE target row identity is unavailable",
             ));
         }
-        let mut matched: Option<usize> = None;
-        for source in visible {
-            if let Some(qualifier) = qualifier
-                && !crate::schema::name_eq(&source.alias, &qualifier.value)
-            {
-                continue;
-            }
-            for (idx, field) in source.fields.iter().enumerate() {
-                if field.name == "__mors_row_key" {
-                    continue;
-                }
-                if crate::schema::name_eq(&field.name, &column.value) {
-                    if matched.is_some() {
-                        return Err(Error::new(
-                            1052,
-                            "23000",
-                            format!("Column '{}' in field list is ambiguous", column.value),
-                        ));
-                    }
-                    matched = Some(source.offset + idx);
-                }
-            }
+        match resolve_column_slot(
+            qualifier,
+            column,
+            visible.iter().map(|source| {
+                (
+                    source.alias.as_str(),
+                    source.fields.as_slice(),
+                    source.offset,
+                )
+            }),
+        ) {
+            ColumnLookup::Found { slot, .. } => Ok(Some(Expr::Identifier(Ident::new(format!(
+                "__mors_join_{slot}"
+            ))))),
+            ColumnLookup::Ambiguous => Err(Error::new(
+                1052,
+                "23000",
+                format!("Column '{}' in field list is ambiguous", column.value),
+            )),
+            ColumnLookup::MissingInRelation | ColumnLookup::NotFound => Ok(None),
         }
-        Ok(matched.map(|slot| Expr::Identifier(Ident::new(format!("__mors_join_{slot}")))))
     };
 
     type ResolveIdent<'a> = &'a dyn Fn(Option<&Ident>, &Ident) -> Result<Option<Expr>>;
@@ -317,30 +387,24 @@ pub(crate) fn bind_inner_slots_scoped(
                 }
                 return ControlFlow::Continue(());
             }
-            let found = match expr {
-                Expr::Identifier(name) if !crate::bind::is_unquoted_variable(name) => {
-                    (self.resolve)(None, name)
-                }
-                Expr::CompoundIdentifier(parts)
-                    if (parts.len() == 2 || parts.len() == 3)
-                        && !crate::bind::is_unquoted_variable(&parts[0]) =>
-                {
-                    (self.resolve)(Some(&parts[parts.len() - 2]), parts.last().unwrap())
-                }
-                Expr::CompoundIdentifier(parts) if parts.len() > 3 => {
-                    let full = parts
-                        .iter()
-                        .map(|p| p.value.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    return ControlFlow::Break(Error::new(
-                        1054,
-                        "42S22",
-                        format!("Unknown column '{full}'"),
-                    ));
-                }
-                _ => return ControlFlow::Continue(()),
+            if let Expr::CompoundIdentifier(parts) = expr
+                && parts.len() > 3
+            {
+                let full = parts
+                    .iter()
+                    .map(|p| p.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                return ControlFlow::Break(Error::new(
+                    1054,
+                    "42S22",
+                    format!("Unknown column '{full}'"),
+                ));
+            }
+            let Some(column) = column_reference(expr) else {
+                return ControlFlow::Continue(());
             };
+            let found = (self.resolve)(column.qualifier, column.column);
             match found {
                 Ok(Some(replacement)) => {
                     *expr = replacement;

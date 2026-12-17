@@ -17,6 +17,7 @@ mod set;
 pub(crate) mod spill;
 #[cfg(not(test))]
 mod spill;
+mod subquery;
 pub(crate) mod window;
 
 #[cfg(test)]

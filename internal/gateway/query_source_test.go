@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -322,4 +323,383 @@ func TestQuerySourcesOverMySQL(t *testing.T) {
 		}
 		execute(t, "SELECT 1 INTERSECT ALL SELECT 1", nil, [][]any{{1}})
 	})
+}
+
+func TestSingleAndMarkOverPreparedMySQL(t *testing.T) {
+	addr := longDataServer(t)
+	c := joinClient(t, addr, "fixture", "fixture-only", "default")
+	for _, q := range []string{
+		"CREATE TABLE sm_outer(id INT PRIMARY KEY,g INT)",
+		"INSERT INTO sm_outer VALUES(1,1),(2,2),(3,NULL)",
+		"CREATE TABLE sm_inner(id INT PRIMARY KEY,g INT,v INT)",
+		"INSERT INTO sm_inner VALUES(1,1,4),(2,1,NULL),(3,2,7)",
+		"CREATE VIEW sm_view AS SELECT * FROM sm_outer",
+	} {
+		joinExec(t, c, q)
+	}
+	check := func(r *mysql.Result, err error, want any) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if r.RowNumber() != 1 || len(r.Fields) != 2 {
+			t.Fatalf("got fields %v and rows %v", r.Fields, r.Values)
+		}
+		value := r.Fields[0]
+		mark := r.Fields[1]
+		if string(value.Name) != "s" || value.Type != mysql.MYSQL_TYPE_LONG ||
+			value.Flag != mysql.NUM_FLAG|mysql.BINARY_FLAG || value.Charset != 63 || value.ColumnLength != 32 || value.Decimal != 0 ||
+			string(mark.Name) != "m" || mark.Type != mysql.MYSQL_TYPE_TINY ||
+			mark.Flag != 0 || mark.Charset != 63 || mark.ColumnLength != 1 || mark.Decimal != 0 {
+			t.Fatalf("unexpected scalar or mark metadata: %+v %+v", value, mark)
+		}
+		got, err := r.GetInt(0, 0)
+		if err != nil || got != 4 {
+			t.Fatalf("scalar = %d, %v", got, err)
+		}
+		actual, err := r.GetValue(0, 1)
+		if err != nil || (actual == nil) != (want == nil) {
+			t.Fatalf("mark = %v, want %v (%v)", actual, want, err)
+		}
+		if want != nil {
+			number, err := r.GetInt(0, 1)
+			if err != nil || number != want.(int64) {
+				t.Fatalf("mark = %d, want %v (%v)", number, want, err)
+			}
+		}
+	}
+	query := "SELECT (SELECT v FROM sm_inner i WHERE i.g=o.g AND i.id<>2) AS s, " +
+		"CAST(? AS SIGNED)>=ALL(SELECT v FROM sm_inner i WHERE i.g=o.g) AS m FROM sm_view o WHERE o.id=1"
+	r, err := c.Execute(strings.Replace(query, "?", "3", 1))
+	check(r, err, int64(0))
+	stmt, err := c.Prepare(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	r, err = stmt.Execute(3)
+	check(r, err, int64(0))
+	r, err = stmt.Execute(9)
+	check(r, err, nil)
+
+	joinExec(t, c, "PREPARE sm_text FROM '"+query+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE sm_text")
+	joinExec(t, c, "SET @sm_arg=3")
+	r, err = c.Execute("EXECUTE sm_text USING @sm_arg")
+	check(r, err, int64(0))
+	joinExec(t, c, "SET @sm_arg=9")
+	r, err = c.Execute("EXECUTE sm_text USING @sm_arg")
+	check(r, err, nil)
+
+	joinExec(t, c, "BEGIN")
+	joinExec(t, c, "DELETE FROM sm_inner WHERE id=2")
+	r, err = stmt.Execute(9)
+	check(r, err, int64(1))
+	joinExec(t, c, "ROLLBACK")
+	r, err = stmt.Execute(9)
+	check(r, err, nil)
+
+	multi := "SELECT (SELECT v FROM sm_inner i WHERE i.g=o.g) AS s FROM sm_view o WHERE id=1"
+	assertMultiple := func(r *mysql.Result, err error) {
+		t.Helper()
+		if r != nil {
+			r.Close()
+		}
+		var e *mysql.MyError
+		if !errors.As(err, &e) || e.Code != 20101 || e.State != "HY000" ||
+			!strings.Contains(e.Message, "scalar subquery returns more than 1 row") {
+			t.Fatalf("expected execute-time cardinality error, got %v", err)
+		}
+	}
+	r, err = c.Execute(multi)
+	assertMultiple(r, err)
+	multiStmt, err := c.Prepare(multi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer multiStmt.Close()
+	r, err = multiStmt.Execute()
+	assertMultiple(r, err)
+	joinExec(t, c, "PREPARE sm_multi FROM '"+multi+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE sm_multi")
+	r, err = c.Execute("EXECUTE sm_multi")
+	assertMultiple(r, err)
+
+	for _, q := range []string{
+		"CREATE ROLE sm_reader",
+		"CREATE USER sm_user IDENTIFIED BY 'synthetic-user' DEFAULT ROLE sm_reader",
+		"GRANT SELECT ON VIEW default.sm_view TO sm_reader",
+		"GRANT SELECT ON TABLE default.sm_inner TO sm_reader",
+	} {
+		joinExec(t, c, q)
+	}
+	reader := joinClient(t, addr, "sys:sm_user", "synthetic-user", "")
+	qualified := strings.NewReplacer("FROM sm_inner", "FROM default.sm_inner", "FROM sm_view", "FROM default.sm_view").Replace(query)
+	rechecked, err := reader.Prepare(qualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rechecked.Close()
+	r, err = rechecked.Execute(3)
+	check(r, err, int64(0))
+	joinExec(t, c, "REVOKE SELECT ON TABLE default.sm_inner FROM sm_reader")
+	r, err = rechecked.Execute(3)
+	if r != nil {
+		r.Close()
+	}
+	var revoked *mysql.MyError
+	if !errors.As(err, &revoked) || revoked.Code != 20101 || revoked.State != "HY000" ||
+		!strings.Contains(revoked.Message, "do not have privilege") {
+		t.Fatalf("execute after source privilege revoked: %v", err)
+	}
+
+}
+
+func TestGroupedSubqueriesOverPreparedMySQL(t *testing.T) {
+	addr := longDataServer(t)
+	c := joinClient(t, addr, "fixture", "fixture-only", "default")
+	for _, q := range []string{
+		"CREATE TABLE gh_outer(g INT NOT NULL,k INT NOT NULL,v INT NOT NULL)",
+		"INSERT INTO gh_outer VALUES(1,1,1),(1,1,2),(1,2,1),(1,2,2),(1,2,3),(1,3,1)",
+		"CREATE TABLE gh_inner(g2 INT NOT NULL,v INT)",
+		"INSERT INTO gh_inner VALUES(1,1),(1,2),(1,3),(1,NULL)",
+		"CREATE TABLE keys(id INT PRIMARY KEY,v INT NOT NULL)",
+		"INSERT INTO keys VALUES (1,2),(2,3),(3,3)",
+	} {
+		joinExec(t, c, q)
+	}
+	const having = "SELECT g,k FROM gh_outer GROUP BY g,k HAVING COUNT(*) < ANY(SELECT v FROM gh_inner WHERE g2=gh_outer.g) ORDER BY k"
+	const grouped = "SELECT o.k IN (SELECT v FROM gh_inner i WHERE i.g2=o.g) AS x,COUNT(*) AS n FROM gh_outer o GROUP BY x HAVING x=1 ORDER BY 1"
+	read := func(t *testing.T, r *mysql.Result, err error) ([][]any, []mysql.Field) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		rows := make([][]any, r.RowNumber())
+		fields := make([]mysql.Field, len(r.Fields))
+		for j, f := range r.Fields {
+			fields[j] = mysql.Field{Name: append([]byte(nil), f.Name...), Type: f.Type,
+				Flag: f.Flag, Charset: f.Charset, ColumnLength: f.ColumnLength, Decimal: f.Decimal}
+		}
+		for i := range rows {
+			rows[i] = make([]any, len(fields))
+			for j := range fields {
+				value, valueErr := r.GetValue(i, j)
+				if valueErr != nil {
+					t.Fatal(valueErr)
+				}
+				rows[i][j] = value
+			}
+		}
+		return rows, fields
+	}
+	for _, tc := range []struct {
+		name, query string
+		want        [][]any
+	}{
+		{"having", having, [][]any{{int64(1), int64(1)}, {int64(1), int64(3)}}},
+		{"group-key", grouped, [][]any{{int64(1), int64(6)}}},
+		{"equivalent-group-key", strings.Replace(grouped, "GROUP BY x",
+			"GROUP BY ((k)) IN (SELECT (i.v) FROM gh_inner i WHERE i.g2=(o.g))", 1),
+			[][]any{{int64(1), int64(6)}}},
+		{"qualified-ordinary-group", "SELECT `default`.gh_outer.v+1 AS x,COUNT(*) AS n FROM gh_outer GROUP BY v+1 ORDER BY 1",
+			[][]any{{int64(2), int64(3)}, {int64(3), int64(2)}, {int64(4), int64(1)}}},
+		{"constant-ordinary-group", "SELECT v+1 AS x,COUNT(*) AS n FROM gh_outer GROUP BY v+(2-1) HAVING v+(1+0)>1 ORDER BY v+(1+0)",
+			[][]any{{int64(2), int64(3)}, {int64(3), int64(2)}, {int64(4), int64(1)}}},
+		{"volatile-ordinary-group", "SELECT SLEEP(0)+v AS x,COUNT(*) AS n FROM gh_outer GROUP BY SLEEP(0)+v HAVING x>0 ORDER BY SLEEP(0)+v",
+			[][]any{{int64(1), int64(3)}, {int64(2), int64(2)}, {int64(3), int64(1)}}},
+		{"signed-cast-group", "SELECT v+1,COUNT(*) FROM keys GROUP BY v+CAST(1 AS SIGNED)",
+			[][]any{{int64(3), int64(1)}, {int64(4), int64(2)}}},
+		{"typed-folded-refs", "SELECT v+ABS(-2) AS x,COUNT(*) AS n FROM keys GROUP BY v+COALESCE(NULL,2) HAVING v+MOD(8,3)>0 ORDER BY v+(3&2)",
+			[][]any{{int64(4), int64(1)}, {int64(5), int64(2)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			normalize := func(rows [][]any) {
+				// This exact input has no ORDER BY. Compare its multiset.
+				if tc.name == "signed-cast-group" && len(rows) == 2 && reflect.DeepEqual(rows[0], tc.want[1]) {
+					rows[0], rows[1] = rows[1], rows[0]
+				}
+			}
+			r, err := c.Execute(tc.query)
+			direct, fields := read(t, r, err)
+			normalize(direct)
+			if !reflect.DeepEqual(direct, tc.want) {
+				t.Fatalf("text rows %v, want %v", direct, tc.want)
+			}
+			check := func(r *mysql.Result, err error) {
+				t.Helper()
+				rows, columns := read(t, r, err)
+				normalize(rows)
+				if !reflect.DeepEqual(rows, direct) || !reflect.DeepEqual(columns, fields) {
+					t.Fatalf("rows %v fields %v, want %v and %v", rows, columns, direct, fields)
+				}
+			}
+			joinExec(t, c, "PREPARE gh_statement FROM '"+tc.query+"'")
+			defer joinExec(t, c, "DEALLOCATE PREPARE gh_statement")
+			check(c.Execute("EXECUTE gh_statement"))
+			stmt, err := c.Prepare(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			check(stmt.Execute())
+		})
+	}
+
+	invalid := strings.Replace(having, "g2=gh_outer.g", "g2=gh_outer.v", 1)
+	checkUngrouped := func(err error) {
+		t.Helper()
+		var e *mysql.MyError
+		if !errors.As(err, &e) || e.Code != 20302 || e.State != "HY000" ||
+			!strings.Contains(e.Message, "gh_outer.v") {
+			t.Fatalf("expected ungrouped gh_outer.v, got %v", err)
+		}
+	}
+	_, err := c.Execute(invalid)
+	checkUngrouped(err)
+	_, err = c.Execute("PREPARE gh_invalid FROM '" + invalid + "'")
+	checkUngrouped(err)
+	_, err = c.Prepare(invalid)
+	checkUngrouped(err)
+
+	for _, tc := range []struct {
+		name, query, column string
+	}{
+		{"ordinary", "SELECT v+? AS x, COUNT(*) FROM gh_outer GROUP BY v+?", "v"},
+		{"typed", "SELECT v+CAST(? AS SIGNED) AS x, COUNT(*) FROM gh_outer GROUP BY v+CAST(? AS SIGNED)", "v"},
+		{"constant", "SELECT v+1 AS x, COUNT(*) FROM gh_outer GROUP BY v+?", "v"},
+		{"mixed", "SELECT o.v+? AS y, o.k IN (SELECT v FROM gh_inner i WHERE i.g2=o.g) AS x, COUNT(*) FROM gh_outer o GROUP BY o.v+?,x", "o.v"},
+		{"bare-set", "SELECT o.k IN (SELECT v FROM gh_inner i WHERE i.g2=o.g AND v>=?) AS x, COUNT(*) FROM gh_outer o GROUP BY o.k IN (SELECT v FROM gh_inner i WHERE i.g2=o.g AND v>=?) UNION ALL SELECT 0,0", "o.g"},
+	} {
+		t.Run("independent-parameters/"+tc.name, func(t *testing.T) {
+			check := func(err error) {
+				t.Helper()
+				var e *mysql.MyError
+				if !errors.As(err, &e) || e.Code != 20302 || e.State != "HY000" ||
+					!strings.Contains(e.Message, tc.column) || !strings.Contains(e.Message, "GROUP BY") {
+					t.Fatalf("expected ungrouped %s at prepare, got %v", tc.column, err)
+				}
+			}
+			_, err := c.Execute("PREPARE gh_invalid FROM '" + tc.query + "'")
+			check(err)
+			_, err = c.Prepare(tc.query)
+			check(err)
+		})
+	}
+	for _, group := range []string{"1", "x", "v"} {
+		t.Run("rebind-group-"+group, func(t *testing.T) {
+			q := "SELECT v+? AS x, COUNT(*) AS n FROM gh_outer GROUP BY " + group + " ORDER BY 1"
+			stmt, err := c.Prepare(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			if stmt.ParamNum() != 1 {
+				t.Fatalf("want one parameter, got %d", stmt.ParamNum())
+			}
+			joinExec(t, c, "PREPARE gh_rebind FROM '"+q+"'")
+			defer joinExec(t, c, "DEALLOCATE PREPARE gh_rebind")
+			for _, value := range []int64{1, 9, 1} {
+				argument := strconv.FormatInt(value, 10)
+				joinExec(t, c, "SET @gh_argument="+argument)
+				r, err := c.Execute(strings.Replace(q, "?", argument, 1))
+				direct, fields := read(t, r, err)
+				want := [][]any{{value + 1, int64(3)}, {value + 2, int64(2)}, {value + 3, int64(1)}}
+				if !reflect.DeepEqual(direct, want) {
+					t.Fatalf("argument %d text rows %v, want %v", value, direct, want)
+				}
+				check := func(r *mysql.Result, err error) {
+					t.Helper()
+					rows, columns := read(t, r, err)
+					if !reflect.DeepEqual(rows, want) || !reflect.DeepEqual(columns, fields) {
+						t.Fatalf("argument %d got rows %v fields %v, want %v and %v",
+							value, rows, columns, want, fields)
+					}
+				}
+				check(c.Execute("EXECUTE gh_rebind USING @gh_argument"))
+				check(stmt.Execute(value))
+			}
+		})
+	}
+
+	parameterized := strings.Replace(having, "g2=gh_outer.g", "g2=gh_outer.g AND v>=?", 1)
+	stmt, err := c.Prepare(parameterized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	joinExec(t, c, "PREPARE gh_parameter FROM '"+parameterized+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE gh_parameter")
+	checkEach := func(argument string, want [][]any) {
+		t.Helper()
+		joinExec(t, c, "SET @gh_argument="+argument)
+		directResult, err := c.Execute(strings.Replace(parameterized, "?", argument, 1))
+		direct, fields := read(t, directResult, err)
+		if !reflect.DeepEqual(direct, want) {
+			t.Fatalf("argument %s rows %v, want %v", argument, direct, want)
+		}
+		sqlResult, err := c.Execute("EXECUTE gh_parameter USING @gh_argument")
+		rows, columns := read(t, sqlResult, err)
+		if !reflect.DeepEqual(rows, direct) || !reflect.DeepEqual(columns, fields) {
+			t.Fatalf("SQL EXECUTE argument %s returned %v, %v", argument, rows, columns)
+		}
+		binaryResult, err := stmt.Execute(argument)
+		rows, columns = read(t, binaryResult, err)
+		if !reflect.DeepEqual(rows, direct) || !reflect.DeepEqual(columns, fields) {
+			t.Fatalf("binary EXECUTE argument %s returned %v, %v", argument, rows, columns)
+		}
+	}
+	two := [][]any{{int64(1), int64(1)}, {int64(1), int64(3)}}
+	empty := [][]any{}
+	checkEach("2", two)
+	checkEach("9", empty)
+	joinExec(t, c, "BEGIN")
+	joinExec(t, c, "INSERT INTO gh_inner VALUES(1,9)")
+	checkEach("9", [][]any{{int64(1), int64(1)}, {int64(1), int64(2)}, {int64(1), int64(3)}})
+	joinExec(t, c, "ROLLBACK")
+	checkEach("9", empty)
+	joinExec(t, c, "CREATE TEMPORARY TABLE gh_inner(g2 INT NOT NULL,v INT)")
+	checkEach("2", empty)
+	joinExec(t, c, "DROP TABLE gh_inner")
+	checkEach("2", two)
+
+	for _, q := range []string{
+		"CREATE ROLE gh_reader",
+		"CREATE USER gh_user IDENTIFIED BY 'synthetic-user' DEFAULT ROLE gh_reader",
+		"GRANT SELECT ON TABLE default.gh_outer TO gh_reader",
+		"GRANT SELECT ON TABLE default.gh_inner TO gh_reader",
+	} {
+		joinExec(t, c, q)
+	}
+	reader := joinClient(t, addr, "sys:gh_user", "synthetic-user", "")
+	qualified := strings.NewReplacer("FROM gh_outer", "FROM default.gh_outer",
+		"FROM gh_inner", "FROM default.gh_inner").Replace(having)
+	authorized, err := reader.Prepare(qualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer authorized.Close()
+	joinExec(t, reader, "PREPARE gh_authorized FROM '"+qualified+"'")
+	defer joinExec(t, reader, "DEALLOCATE PREPARE gh_authorized")
+	r, err := authorized.Execute()
+	rows, _ := read(t, r, err)
+	if !reflect.DeepEqual(rows, two) {
+		t.Fatalf("authorized query returned %v, want %v", rows, two)
+	}
+	joinExec(t, c, "REVOKE SELECT ON TABLE default.gh_inner FROM gh_reader")
+	checkRevoked := func(r *mysql.Result, err error) {
+		t.Helper()
+		if r != nil {
+			r.Close()
+		}
+		var e *mysql.MyError
+		if !errors.As(err, &e) || e.Code != 20101 || e.State != "HY000" ||
+			!strings.Contains(e.Message, "do not have privilege") {
+			t.Fatalf("execute after source privilege revoked: %v", err)
+		}
+	}
+	checkRevoked(reader.Execute("EXECUTE gh_authorized"))
+	checkRevoked(authorized.Execute())
 }

@@ -585,6 +585,10 @@ where
     common(&outputs, Kind::Int8, CommonOverload::Case)
 }
 
+pub(crate) fn supports(name: &str) -> bool {
+    matches!(name, "if" | "iff" | "ifnull" | "nullif" | "coalesce")
+}
+
 pub(crate) fn validate_function(
     name: &str,
     values: &[&Expr],

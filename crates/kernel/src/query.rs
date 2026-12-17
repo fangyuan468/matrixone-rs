@@ -315,6 +315,10 @@ pub(crate) fn select_ordered(
     charge_result: bool,
     sink: Option<&mut RowSink<'_>>,
 ) -> Result<(Reply, Schema)> {
+    #[cfg(test)]
+    if !prepare {
+        crate::exec_guard::record_ordered_select();
+    }
     select_with_options(
         query,
         view,

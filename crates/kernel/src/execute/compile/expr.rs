@@ -2,16 +2,16 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    BinaryOperator, DataType, DateTimeField, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
-    Ident, UnaryOperator, Value, visit_expressions,
+    BinaryOperator, CastKind, DataType, DateTimeField, Expr, FunctionArg, FunctionArgExpr,
+    FunctionArguments, Ident, UnaryOperator, Value, Visit, Visitor, visit_expressions,
 };
 
 use super::{
-    CORR_PLACEHOLDER_PREFIX, INSUB_PLACEHOLDER_PREFIX, OUTER_SLOT_PREFIX,
-    SCALAR_PLACEHOLDER_PREFIX,
+    CORR_PLACEHOLDER_PREFIX, OUTER_SLOT_PREFIX, SUBQUERY_PLACEHOLDER_PREFIX,
     aggregate::{
         contains_aggregate, is_aggregate_name, is_distinct_function, simple_function_args,
     },
+    subquery::detached_probe,
 };
 use crate::{
     batch::{SlotId, TypedScalar},
@@ -19,6 +19,7 @@ use crate::{
     execute::expression::{
         BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, ScopeSlot, canonical_atom,
     },
+    execute::subquery::{SubqueryBinding, SubqueryMode, same_hash_domain},
     types::{Cell, Error, Kind, Result, Schema},
 };
 
@@ -95,51 +96,212 @@ pub(super) fn cell_to_ast(cell: &Cell) -> Option<Expr> {
     })
 }
 
+/// Constants available before execution must be independent of the session
+/// and bounded before invoking the scalar evaluator.
+fn bounded_constant(expr: &Expr) -> bool {
+    const MAX_NODES: usize = 64;
+    const MAX_DEPTH: usize = 8;
+    const MAX_LITERAL_BYTES: usize = 1024;
+
+    struct Proof {
+        nodes: usize,
+        depth: usize,
+        literal_bytes: usize,
+    }
+
+    impl Visitor for Proof {
+        type Break = ();
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            self.nodes += 1;
+            self.depth += 1;
+            if self.nodes > MAX_NODES || self.depth > MAX_DEPTH {
+                return ControlFlow::Break(());
+            }
+            let allowed = match expr {
+                Expr::Value(Value::Number(value, _) | Value::SingleQuotedString(value)) => {
+                    self.literal_bytes += value.len();
+                    self.literal_bytes <= MAX_LITERAL_BYTES
+                }
+                Expr::Value(Value::Null | Value::Boolean(_))
+                | Expr::Nested(_)
+                | Expr::Case { .. }
+                | Expr::IsNull(_)
+                | Expr::IsNotNull(_)
+                | Expr::Between { .. }
+                | Expr::InList { .. }
+                | Expr::Trim { .. }
+                | Expr::Substring { .. } => true,
+                Expr::UnaryOp { op, .. } => {
+                    matches!(
+                        op,
+                        UnaryOperator::Plus | UnaryOperator::Minus | UnaryOperator::Not
+                    )
+                }
+                Expr::BinaryOp { op, .. } => matches!(
+                    op,
+                    BinaryOperator::Plus
+                        | BinaryOperator::Minus
+                        | BinaryOperator::Multiply
+                        | BinaryOperator::Divide
+                        | BinaryOperator::MyIntegerDivide
+                        | BinaryOperator::Modulo
+                        | BinaryOperator::BitwiseAnd
+                        | BinaryOperator::BitwiseOr
+                        | BinaryOperator::BitwiseXor
+                        | BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                        | BinaryOperator::And
+                        | BinaryOperator::Or
+                ),
+                Expr::Cast {
+                    kind: CastKind::Cast,
+                    data_type,
+                    format: None,
+                    ..
+                } => {
+                    crate::numeric_cast::target(data_type).is_some()
+                        || crate::decimal::target(data_type).ok().flatten().is_some()
+                }
+                Expr::Ceil { .. } | Expr::Floor { .. } => true,
+                Expr::Function(function) => {
+                    let ([name], FunctionArguments::List(args)) =
+                        (function.name.0.as_slice(), &function.args)
+                    else {
+                        return ControlFlow::Break(());
+                    };
+                    // Inspect modifiers structurally before the ordinary binder
+                    // formats arguments, which can contain still-unchecked trees.
+                    name.quote_style.is_none()
+                        && name.value.len() <= 32
+                        && !function.uses_odbc_syntax
+                        && matches!(function.parameters, FunctionArguments::None)
+                        && function.filter.is_none()
+                        && function.null_treatment.is_none()
+                        && function.over.is_none()
+                        && function.within_group.is_empty()
+                        && args.duplicate_treatment.is_none()
+                        && args.clauses.is_empty()
+                        && args.args.len() <= MAX_NODES
+                        && args.args.iter().all(|arg| {
+                            matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Expr(_)))
+                        })
+                        && uses_bounded_scalar(&name.value.to_ascii_lowercase())
+                }
+                _ => false,
+            };
+            if allowed {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }
+
+        fn post_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
+            self.depth -= 1;
+            ControlFlow::Continue(())
+        }
+    }
+
+    expr.visit(&mut Proof {
+        nodes: 0,
+        depth: 0,
+        literal_bytes: 0,
+    })
+    .is_continue()
+}
+
+fn uses_bounded_scalar(name: &str) -> bool {
+    crate::scalar_math::supports(name)
+        || crate::conditional::supports(name)
+        || crate::string_functions::bounded_scalar(name)
+        || matches!(name, "abs" | "sqrt" | "mod" | "isnull")
+}
+
+#[derive(Clone, Copy)]
+enum ConstantFold {
+    Bounded,
+    Execution,
+}
+
+fn evaluate_constant(
+    expr: &Expr,
+    context: EvalContext<'_>,
+    scope: ConstantFold,
+) -> Option<TypedScalar> {
+    if matches!(scope, ConstantFold::Execution) && context.binding_only {
+        return None;
+    }
+    if !bounded_constant(expr)
+        && (matches!(scope, ConstantFold::Bounded)
+            || expr_has_column_or_subquery(expr)
+            || contains_aggregate(expr)
+            || crate::expr::contains_sleep(expr))
+    {
+        return None;
+    }
+
+    let cache = crate::context::EvaluationCache::default();
+    let context = match scope {
+        ConstantFold::Bounded => EvalContext {
+            // A zero divisor has no session-independent scalar identity.
+            division_by_zero_is_error: true,
+            evaluation_cache: Some(&cache),
+            ..context
+        },
+        ConstantFold::Execution => context,
+    };
+    let kind = crate::bind::validate_expr_in(expr, None, context).ok()?;
+    if !supported_column_kind(&kind) {
+        return None;
+    }
+    let value = crate::expr::eval(expr, None, &[], context).ok()?;
+    TypedScalar::new(kind, value).ok()
+}
+
+fn fold_constant_literal(
+    expr: &Expr,
+    context: EvalContext<'_>,
+    scope: ConstantFold,
+) -> Option<Expr> {
+    if matches!(
+        crate::bind::unparenthesized(expr),
+        Expr::Value(_) | Expr::TypedString { .. }
+    ) {
+        return None;
+    }
+    let scalar = evaluate_constant(expr, context, scope)?;
+    let literal = cell_to_ast(scalar.value())?;
+    (crate::bind::validate_expr_in(&literal, None, context)
+        .ok()
+        .as_ref()
+        == Some(scalar.kind()))
+    .then_some(literal)
+}
+
+pub(super) fn comparison_constant(expr: &Expr, context: EvalContext<'_>) -> Option<Expr> {
+    fold_constant_literal(expr, context, ConstantFold::Bounded)
+}
+
 pub(super) fn fold_constant_expr(
     expr: &Expr,
     expected: Option<&Kind>,
     context: EvalContext<'_>,
 ) -> Option<TypedScalar> {
-    if let Some(scalar) = literal_scalar(expr, expected) {
-        return Some(scalar);
-    }
-    if context.binding_only
-        || expr_has_column_or_subquery(expr)
-        || contains_aggregate(expr)
-        || crate::expr::contains_sleep(expr)
-    {
-        return None;
-    }
-    let kind = crate::bind::validate_expr_in(expr, None, context).ok()?;
-    if !supported_column_kind(&kind) {
-        return None;
-    }
-    let cell = crate::expr::eval(expr, None, &[], context).ok()?;
-    TypedScalar::new(kind, cell).ok()
+    literal_scalar(expr, expected)
+        .or_else(|| evaluate_constant(expr, context, ConstantFold::Execution))
 }
 
 pub(super) fn fold_constant_ast(expr: &mut Expr, context: EvalContext<'_>) {
-    if context.binding_only
-        || matches!(
-            crate::bind::unparenthesized(expr),
-            Expr::Value(_) | Expr::TypedString { .. }
-        )
-    {
+    if context.binding_only {
         return;
     }
-    if !expr_has_column_or_subquery(expr)
-        && !contains_aggregate(expr)
-        && !crate::expr::contains_sleep(expr)
-        && let Ok(kind) = crate::bind::validate_expr_in(expr, None, context)
-        && supported_column_kind(&kind)
-        && let Ok(cell) = crate::expr::eval(expr, None, &[], context)
-        && let Some(lit) = cell_to_ast(&cell)
-        && crate::bind::validate_expr_in(&lit, None, context)
-            .ok()
-            .as_ref()
-            == Some(&kind)
-    {
-        *expr = lit;
+    if let Some(literal) = fold_constant_literal(expr, context, ConstantFold::Execution) {
+        *expr = literal;
         return;
     }
     match expr {
@@ -318,9 +480,7 @@ pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> 
             Expr::Identifier(Ident::new(&field.name))
         }
         Expr::Value(_) | Expr::TypedString { .. } => {
-            if placeholder_index(expr, SCALAR_PLACEHOLDER_PREFIX).is_some()
-                || placeholder_index(expr, INSUB_PLACEHOLDER_PREFIX).is_some()
-            {
+            if placeholder_index(expr, SUBQUERY_PLACEHOLDER_PREFIX).is_some() {
                 return None;
             }
             expr.clone()
@@ -579,8 +739,7 @@ pub(super) struct CompileEnv<'a> {
     pub(super) ivfflat_query: Option<&'a sqlparser::ast::Query>,
     pub(super) context: EvalContext<'a>,
     pub(super) join_correlation_filter: Option<&'a std::sync::Arc<sqlparser::ast::Query>>,
-    pub(super) scalar_kinds: &'a [Kind],
-    pub(super) in_kinds: &'a [Kind],
+    pub(super) subqueries: &'a [SubqueryBinding],
     pub(super) fulltext_sources: &'a [FulltextSource],
     pub(super) outer_columns: &'a [ScopeSlot],
     pub(super) binding_complete: bool,
@@ -635,7 +794,7 @@ fn compile_scalar_fallback(
     let mut kinds: Vec<Kind> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut chunk_slots: HashMap<u16, String> = HashMap::new();
-    let mut sub_slots: HashMap<usize, String> = HashMap::new();
+    let mut bind_error = None;
 
     let mut query_depth = 0usize;
     struct Rewrite<'a, 'b> {
@@ -647,7 +806,7 @@ fn compile_scalar_fallback(
         kinds: &'a mut Vec<Kind>,
         names: &'a mut Vec<String>,
         chunk_slots: &'a mut HashMap<u16, String>,
-        sub_slots: &'a mut HashMap<usize, String>,
+        bind_error: &'a mut Option<Error>,
     }
     impl sqlparser::ast::VisitorMut for Rewrite<'_, '_> {
         type Break = ();
@@ -699,7 +858,7 @@ fn compile_scalar_fallback(
                     return ControlFlow::Break(());
                 }
             }
-            if placeholder_index(node, INSUB_PLACEHOLDER_PREFIX).is_some()
+            if placeholder_index(node, SUBQUERY_PLACEHOLDER_PREFIX).is_some()
                 || placeholder_index(node, CORR_PLACEHOLDER_PREFIX).is_some()
             {
                 return ControlFlow::Break(());
@@ -737,22 +896,26 @@ fn compile_scalar_fallback(
                 *node = Expr::Identifier(Ident::new(name.as_str()));
                 return ControlFlow::Continue(());
             }
-            if let Some(index) = placeholder_index(node, SCALAR_PLACEHOLDER_PREFIX) {
-                let Some(kind) = self.cenv.scalar_kinds.get(index).cloned() else {
-                    return ControlFlow::Break(());
+            if let Some((index, args)) = detached_probe(node) {
+                let bound = match compile_subquery_probe(
+                    index,
+                    args,
+                    self.slot_lookup,
+                    self.cenv,
+                    self.custom,
+                ) {
+                    Ok(Some(bound)) => bound,
+                    Ok(None) => return ControlFlow::Break(()),
+                    Err(error) => {
+                        *self.bind_error = Some(error);
+                        return ControlFlow::Break(());
+                    }
                 };
-                if !supported_column_kind(&kind) {
-                    return ControlFlow::Break(());
-                }
-                let name = self.sub_slots.entry(index).or_insert_with(|| {
-                    let name = format!("__mors_sf_{}", self.sources.len());
-                    self.sources.push(FallbackSource::ScalarSubquery(index));
-                    self.kinds.push(kind);
-                    self.names.push(name.clone());
-                    name
-                });
-                *node = Expr::Identifier(Ident::new(name.as_str()));
-                return ControlFlow::Continue(());
+                let name = format!("__mors_sf_{}", self.sources.len());
+                self.kinds.push(bound.kind().clone());
+                self.sources.push(FallbackSource::Subquery(Box::new(bound)));
+                self.names.push(name.clone());
+                *node = Expr::Identifier(Ident::new(name));
             }
             ControlFlow::Continue(())
         }
@@ -768,9 +931,12 @@ fn compile_scalar_fallback(
             kinds: &mut kinds,
             names: &mut names,
             chunk_slots: &mut chunk_slots,
-            sub_slots: &mut sub_slots,
+            bind_error: &mut bind_error,
         },
     );
+    if let Some(error) = bind_error {
+        return Err(error);
+    }
     if flow.is_break() {
         return Ok(None);
     }
@@ -782,7 +948,7 @@ fn compile_scalar_fallback(
             .enumerate()
             .filter_map(|(idx, src)| match src {
                 FallbackSource::ChunkSlot(slot) => Some((slot.0, idx)),
-                FallbackSource::ScalarSubquery(_) => None,
+                FallbackSource::Subquery(_) => None,
             })
             .collect();
         for column in cenv.outer_columns {
@@ -885,24 +1051,91 @@ pub(super) fn compile_bound_expr_with_custom(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Result<Option<BoundExpr>> {
+    if let Some((index, args)) = detached_probe(expr) {
+        return compile_subquery_probe(index, args, slot_lookup, cenv, custom);
+    }
     if let Some(bound) = compile_bound_expr_fast(expr, slot_lookup, expected_kind, cenv, custom) {
         return Ok(Some(bound));
     }
     if let Some(bound) = compile_scalar_fallback(expr, slot_lookup, cenv, custom)? {
         return Ok(Some(bound));
     }
-    if let Expr::InList { list, .. } = crate::bind::unparenthesized(expr)
-        && list
-            .iter()
-            .any(|item| placeholder_index(item, INSUB_PLACEHOLDER_PREFIX).is_some())
-        && let Some(pred) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom)
-    {
-        return Ok(Some(BoundExpr::PredicateInt(Box::new(pred))));
-    }
     if let Some(pred) = compile_logical_predicate(expr, slot_lookup, cenv, custom)? {
         return Ok(Some(BoundExpr::PredicateInt(Box::new(pred))));
     }
     Ok(None)
+}
+
+fn compile_subquery_probe(
+    index: usize,
+    args: &[Expr],
+    slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
+    cenv: &CompileEnv<'_>,
+    custom: Option<&CustomSlotLookup<'_>>,
+) -> Result<Option<BoundExpr>> {
+    let Some(binding) = cenv.subqueries.get(index) else {
+        return Ok(None);
+    };
+    let mut bound = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        let right = index
+            .checked_sub(binding.keys.len())
+            .and_then(|index| binding.values.get(index));
+        // A bare fractional literal is FLOAT in a membership comparison
+        // against a floating column. Arithmetic contexts can instead infer
+        // a fixed-point kind for the same token.
+        if matches!(right, Some(Kind::Float | Kind::Float32))
+            && matches!(
+                crate::bind::unparenthesized(arg),
+                Expr::Value(Value::Number(..))
+            )
+            && let Cell::Float(value) = crate::expr::eval(arg, None, &[], cenv.context)?
+        {
+            bound.push(BoundExpr::Const(TypedScalar::new(
+                Kind::Float,
+                Cell::Float(value),
+            )?));
+        } else if let Some(arg) =
+            compile_bound_expr_with_custom(arg, slot_lookup, None, cenv, custom)?
+        {
+            bound.push(arg);
+        } else {
+            return Ok(None);
+        }
+    }
+    let mut hashed = matches!(
+        binding.mode,
+        SubqueryMode::Compare {
+            op: BinaryOperator::Eq,
+            all: false,
+            ..
+        }
+    );
+    if matches!(binding.mode, SubqueryMode::Compare { .. }) {
+        let offset = binding.keys.len();
+        for (n, (arg, right)) in bound[offset..].iter().zip(&binding.values).enumerate() {
+            let left = arg.kind();
+            let ast = &args[offset + n];
+            if binding.in_predicate {
+                crate::bind::validate_in_subquery_pair(
+                    ast,
+                    left,
+                    right,
+                    binding.literal_nulls[n],
+                    binding.values.len() > 1,
+                )?;
+            } else {
+                crate::bind::validate_quantified_pair(ast, left, right, binding.literal_nulls[n])?;
+            }
+            hashed &= same_hash_domain(left, right) && supported_key_kind(left);
+        }
+    }
+    Ok(Some(BoundExpr::Subquery {
+        index,
+        kind: binding.kind().clone(),
+        args: bound,
+        hashed,
+    }))
 }
 
 fn probe_bound_expr(
@@ -1000,10 +1233,6 @@ pub(super) fn compile_bound_expr_fast(
             return None;
         }
         return Some(BoundExpr::Slot { slot, kind });
-    }
-    if let Some(index) = placeholder_index(expr, SCALAR_PLACEHOLDER_PREFIX) {
-        let kind = cenv.scalar_kinds.get(index)?.clone();
-        return Some(BoundExpr::ScalarSubquery { index, kind });
     }
     if let Some(scalar) = fold_constant_expr(expr, expected_kind, cenv.context) {
         return Some(BoundExpr::Const(scalar));
@@ -1236,6 +1465,24 @@ pub(super) fn compile_bound_expr_fast(
             results,
             else_result,
         } => {
+            // The scalar's cardinality is checked for the outer row even
+            // when CASE does not choose its branch. The fallback evaluates
+            // the bound subquery sources before evaluating its CASE.
+            if visit_expressions(expr, |node| {
+                if detached_probe(node).is_some_and(|(index, _)| {
+                    cenv.subqueries
+                        .get(index)
+                        .is_some_and(|binding| matches!(binding.mode, SubqueryMode::Scalar))
+                }) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break()
+            {
+                return None;
+            }
             if conditions.is_empty() || conditions.len() != results.len() {
                 return None;
             }
@@ -1335,6 +1582,12 @@ pub(super) fn compile_bound_predicate_with_custom(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Result<Option<BoundPredicate>> {
+    if let Some((index, args)) = detached_probe(expr) {
+        return Ok(
+            compile_subquery_probe(index, args, slot_lookup, cenv, custom)?
+                .map(|bound| BoundPredicate::Expr(Box::new(bound))),
+        );
+    }
     if let Some(bound) = compile_match_against(expr, slot_lookup, cenv, true) {
         return Ok(Some(BoundPredicate::Expr(Box::new(bound))));
     }
@@ -1572,30 +1825,6 @@ pub(super) fn compile_bound_predicate_fast(
             let t = probe_bound_expr(target, slot_lookup, None, cenv, custom)?;
             if !supported_key_kind(t.kind()) {
                 return None;
-            }
-            if let [single] = list.as_slice()
-                && let Some(index) = placeholder_index(single, INSUB_PLACEHOLDER_PREFIX)
-            {
-                let sub_kind = cenv.in_kinds.get(index)?;
-                // Hash membership compares canonical keys without coercing
-                // cells across integer, float and decimal representations.
-                let kind = t.kind();
-                let same_key_domain = kind == sub_kind
-                    || (kind.is_integer() && sub_kind.is_integer())
-                    || (kind.is_text() && sub_kind.is_text())
-                    || matches!(
-                        (kind, sub_kind),
-                        (Kind::Float | Kind::Float32, Kind::Float | Kind::Float32)
-                    )
-                    || matches!((kind, sub_kind), (Kind::Decimal(..), Kind::Decimal(..)));
-                if !same_key_domain {
-                    return None;
-                }
-                return Some(BoundPredicate::InSubquery {
-                    expr: Box::new(t),
-                    index,
-                    negated: *negated,
-                });
             }
             let mut items = Vec::with_capacity(list.len());
             let mut const_atoms = Some(HashSet::new());

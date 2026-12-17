@@ -1967,16 +1967,15 @@ fn grouped_correlated_join_key_filter_shares_materialization_budget() {
     ] {
         sql(&mut session, statement);
     }
-    let unfiltered = session
-        .execute(
-            "SELECT o.k,EXISTS(SELECT 1 FROM budget_inner i WHERE i.k=o.k) \
-             FROM budget_outer o",
-            &[],
-            false,
-        )
-        .unwrap_err();
-    assert_eq!(unfiltered.code, 1037);
     let key = |value| Cell::Text(format!("{value:0>32}"));
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.k,EXISTS(SELECT 1 FROM budget_inner i WHERE i.k=o.k)              FROM budget_outer o ORDER BY o.k",
+        )
+        .rows,
+        vec![vec![key(1), Cell::Int(1)], vec![key(2), Cell::Int(1)], vec![key(150000), Cell::Int(1)]],
+    );
     assert_eq!(
         sql(
             &mut session,
@@ -2400,10 +2399,19 @@ fn independent_in_scan_comparison_budget_remains_bounded() {
         .rows
         .is_empty()
     );
-    // The row-constructor form still compares pairwise and must stay bounded.
+    // A compatible tuple uses the same hash domain. A mixed-domain tuple
+    // still compares pairwise and must stay bounded.
+    assert!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE (id,id) IN (SELECT id,id FROM b)"
+        )
+        .rows
+        .is_empty()
+    );
     let row_error = session
         .execute(
-            "SELECT id FROM a WHERE (id,id) IN (SELECT id,id FROM b)",
+            "SELECT id FROM a WHERE (id,id) IN (SELECT id,CAST(id AS SIGNED) FROM b)",
             &[],
             false,
         )
@@ -2908,4 +2916,925 @@ fn correlated_integer_extrema_upgrade_preserves_large_and_null_values() {
             ]
         );
     }
+}
+
+#[test]
+fn single_and_mark_across_query_sources() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE q_outer(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO q_outer VALUES(1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,NULL)",
+        "CREATE TABLE q_inner(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO q_inner VALUES(1,1,4),(2,1,NULL),(3,2,NULL),(4,NULL,7)",
+        "CREATE VIEW q_view AS SELECT * FROM q_outer",
+    ] {
+        sql(&mut session, statement);
+    }
+    for source in ["q_outer", "q_view", "(SELECT * FROM q_outer)"] {
+        let projected = format!(
+            "SELECT o.id,(SELECT v FROM q_inner i WHERE i.g=o.g AND i.id<>2) AS s,              o.v>=ALL(SELECT v FROM q_inner i WHERE i.g=o.g) AS m,              EXISTS(SELECT 1 FROM q_inner i WHERE i.g=o.g) AS e              FROM {source} o ORDER BY o.id"
+        );
+        let n = Cell::Null;
+        let i = Cell::Int;
+        assert_eq!(
+            sql(&mut session, &projected).rows,
+            vec![
+                vec![i(1), i(4), n.clone(), i(1)],
+                vec![i(2), i(4), n.clone(), i(1)],
+                vec![i(3), n.clone(), n.clone(), i(1)],
+                vec![i(4), n.clone(), i(1), i(0)],
+                vec![i(5), n, i(1), i(0)],
+            ],
+            "{source}"
+        );
+        let multiple = format!(
+            "SELECT CASE WHEN o.id<0 THEN (SELECT v FROM q_inner i WHERE i.g=o.g)              ELSE 0 END FROM {source} o"
+        );
+        assert!(session.execute(&multiple, &[], true).is_ok(), "{source}");
+        let err = session.execute(&multiple, &[], false).unwrap_err();
+        assert_eq!((err.code, err.state), (20101, "HY000"), "{source}");
+    }
+
+    sql(
+        &mut session,
+        "CREATE TABLE q_many(id BIGINT PRIMARY KEY, g BIGINT, v BIGINT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO q_many SELECT result, IF(result IN (1,2049),1,8), 7 FROM generate_series(1,2049,1)",
+    );
+    let across_batches =
+        "SELECT (SELECT v FROM q_many i WHERE i.g=o.g) FROM q_outer o WHERE o.id=1";
+    let err = session.execute(across_batches, &[], false).unwrap_err();
+    assert_eq!((err.code, err.state), (20101, "HY000"));
+    sql(&mut session, "UPDATE q_many SET v=8 WHERE id=2049");
+    let err = session.execute(across_batches, &[], false).unwrap_err();
+    assert_eq!((err.code, err.state), (20101, "HY000"));
+}
+
+#[test]
+fn detached_subquery_reads_the_same_spool_and_compares_float_literals() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let same_spool = "SELECT * FROM (SELECT 1 AS id) b WHERE id IN (SELECT * FROM (SELECT 1 AS id) c ORDER BY id)";
+    assert_eq!(sql(&mut session, same_spool).rows, vec![vec![Cell::Int(1)]]);
+    sql(&mut session, "CREATE TABLE float_rhs(v FLOAT)");
+    sql(
+        &mut session,
+        "INSERT INTO float_rhs VALUES(1.5),(2.5),(NULL)",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 1.5 IN (SELECT v FROM float_rhs), 10.5 IN (SELECT v FROM float_rhs)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Null]]
+    );
+}
+
+#[test]
+fn grouped_subqueries_bind_and_project_the_group_key() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE oo(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO oo VALUES(1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,4),(6,1,NULL),(7,1,8)",
+        "CREATE TABLE ii(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO ii VALUES(1,1,4),(2,1,NULL),(3,2,7),(4,NULL,4)",
+        "CREATE VIEW ov AS SELECT * FROM oo",
+    ] {
+        sql(&mut session, statement);
+    }
+    let i = Cell::Int;
+    let n = Cell::Null;
+    for (expr, expected) in [
+        (
+            "(SELECT v FROM ii i WHERE i.g=o.g AND i.id<>2)",
+            vec![(n.clone(), 2), (i(4), 4), (i(7), 1)],
+        ),
+        (
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.g)",
+            vec![(n.clone(), 2), (i(0), 3), (i(1), 2)],
+        ),
+        (
+            "o.v < ANY(SELECT v FROM ii i WHERE i.g=o.g)",
+            vec![(n.clone(), 4), (i(0), 2), (i(1), 1)],
+        ),
+        (
+            "EXISTS(SELECT 1 FROM ii i WHERE i.g=o.g)",
+            vec![(i(0), 2), (i(1), 5)],
+        ),
+        (
+            "(o.g,o.v) IN (SELECT g,v FROM ii)",
+            vec![(n.clone(), 5), (i(1), 2)],
+        ),
+        (
+            "o.v NOT IN (SELECT v FROM ii)",
+            vec![(n.clone(), 2), (i(0), 5)],
+        ),
+        (
+            "o.v >= ALL(SELECT v FROM ii i WHERE i.g=o.g)",
+            vec![(n.clone(), 4), (i(0), 1), (i(1), 2)],
+        ),
+    ] {
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(x, count)| vec![x, i(count)])
+            .collect();
+        for source in ["oo", "ov", "(SELECT * FROM oo)"] {
+            for group in ["x", "1", expr] {
+                let query = format!(
+                    "SELECT {expr} AS x,COUNT(*) AS n FROM {source} o GROUP BY {group} ORDER BY 1"
+                );
+                let prepared = session
+                    .execute(&query, &[], true)
+                    .unwrap_or_else(|err| panic!("{query}: {err:?}"));
+                let executed = sql(&mut session, &query);
+                assert_eq!(
+                    serde_json::to_value(&prepared.columns).unwrap(),
+                    serde_json::to_value(&executed.columns).unwrap(),
+                    "{query}"
+                );
+                assert!(prepared.rows.is_empty(), "{query}");
+                assert_eq!(executed.rows, expected, "{query}");
+            }
+        }
+    }
+    for (projected, grouped, params) in [
+        ("o.g", "o.v IN (SELECT v FROM ii i WHERE i.g=o.g)", vec![]),
+        (
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.g AND i.id>1)",
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.g AND i.id>2)",
+            vec![],
+        ),
+        (
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.g AND i.id>?)",
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.g AND i.id>?)",
+            vec![i(1), i(1)],
+        ),
+        (
+            "o.v NOT IN (SELECT v FROM ii i WHERE i.g=o.g)",
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.g)",
+            vec![],
+        ),
+        (
+            "o.v >= ALL(SELECT v FROM ii i WHERE i.g=o.g)",
+            "o.v >= ANY(SELECT v FROM ii i WHERE i.g=o.g)",
+            vec![],
+        ),
+        (
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.id)",
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.g)",
+            vec![],
+        ),
+        (
+            "o.v IN (SELECT v FROM ii i WHERE i.g=g)",
+            "o.v IN (SELECT v FROM ii i WHERE i.g=o.g)",
+            vec![],
+        ),
+    ] {
+        let query = format!("SELECT {projected} AS x,COUNT(*) FROM oo o GROUP BY {grouped}");
+        for (prepare, params) in [(true, [].as_slice()), (false, params.as_slice())] {
+            let err = session.execute(&query, params, prepare).unwrap_err();
+            assert_eq!((err.code, err.state), (20302, "HY000"), "{query}: {err:?}");
+        }
+    }
+    let mark = "o.v IN (SELECT v FROM ii i WHERE i.g=o.g)";
+    for (prefix, input) in [
+        ("WITH source AS (SELECT * FROM oo) ", "source"),
+        (
+            "",
+            "(SELECT * FROM oo WHERE id<=3 UNION ALL SELECT * FROM oo WHERE id>3)",
+        ),
+    ] {
+        let query = format!(
+            "{prefix}SELECT {mark} AS x,COUNT(*) FROM {input} o GROUP BY x,o.g \
+             HAVING x IS NOT NULL ORDER BY {mark},COUNT(*)"
+        );
+        assert!(session.execute(&query, &[], true).is_ok(), "{query}");
+        assert_eq!(
+            sql(&mut session, &query).rows,
+            vec![
+                vec![i(0), i(1)],
+                vec![i(0), i(1)],
+                vec![i(0), i(1)],
+                vec![i(1), i(2)]
+            ],
+            "{query}"
+        );
+    }
+    let parameterized = "SELECT o.v IN (SELECT v FROM ii i WHERE i.g=o.g AND i.id>=?) AS x, \
+                         COUNT(*) FROM oo o GROUP BY 1 HAVING x IS NOT NULL ORDER BY x";
+    assert_eq!(
+        session
+            .execute(parameterized, &[], true)
+            .unwrap()
+            .parameters,
+        1
+    );
+    for (parameter, want) in [
+        (1, vec![vec![i(0), i(3)], vec![i(1), i(2)]]),
+        (9, vec![vec![i(0), i(7)]]),
+    ] {
+        assert_eq!(
+            session
+                .execute(parameterized, &[i(parameter)], false)
+                .unwrap()
+                .rows,
+            want
+        );
+    }
+    let multiple = "SELECT (SELECT v FROM ii i WHERE i.g=o.g) AS x,COUNT(*) FROM oo o GROUP BY x";
+    assert!(session.execute(multiple, &[], true).is_ok());
+    assert_eq!(
+        session.execute(multiple, &[], false).unwrap_err().code,
+        20101
+    );
+}
+
+#[test]
+fn group_identity_resolves_equivalent_columns_inside_subqueries() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for stmt in [
+        "CREATE TABLE oo(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO oo VALUES(1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,4),(6,1,NULL),(7,1,8)",
+        "CREATE TABLE ii(id INT PRIMARY KEY,g INT,v INT)",
+        "INSERT INTO ii VALUES(1,1,4),(2,1,NULL),(3,2,7),(4,NULL,4)",
+        "CREATE VIEW ov AS SELECT * FROM oo",
+    ] {
+        sql(&mut session, stmt);
+    }
+    let mark = "o.v IN (SELECT i.v FROM ii i WHERE i.g=o.g)";
+    for source in ["oo", "ov", "(SELECT * FROM oo)"] {
+        for key in [
+            "v IN (SELECT v FROM ii i WHERE i.g=(o.g))",
+            "(o.v) IN (SELECT (i.v) FROM ii i WHERE (i.g)=(o.g))",
+        ] {
+            let query = format!(
+                "SELECT (({mark})) AS x,COUNT(*) AS n FROM {source} o GROUP BY {key} \
+                 HAVING {mark} IS NOT NULL ORDER BY {mark}"
+            );
+            assert!(session.execute(&query, &[], true).is_ok(), "{query}");
+            assert_eq!(
+                sql(&mut session, &query).rows,
+                vec![
+                    vec![Cell::Int(0), Cell::Int(3)],
+                    vec![Cell::Int(1), Cell::Int(2)]
+                ],
+                "{query}"
+            );
+        }
+    }
+
+    let from = "oo o JOIN oo b ON b.id=1";
+    let key = "(o.v) IN (SELECT (v) FROM ii i WHERE i.g=(o.g))";
+    let query = format!("SELECT {mark} AS x,COUNT(*) AS n FROM {from} GROUP BY {key} ORDER BY x");
+    assert_eq!(
+        sql(&mut session, &query).rows,
+        vec![
+            vec![Cell::Null, Cell::Int(2)],
+            vec![Cell::Int(0), Cell::Int(3)],
+            vec![Cell::Int(1), Cell::Int(2)],
+        ]
+    );
+    for (key, code, message) in [
+        (key.replace("o.", "b."), 20302, "o.g"),
+        (key.replace("o.v", "v"), 1052, "ambiguous"),
+        (
+            key.replace("i.g=(o.g)", "i.g=(missing.g)"),
+            20301,
+            "missing FROM-clause entry",
+        ),
+        (
+            key.replace("i.g=(o.g)", "i.g=(o.missing)"),
+            20301,
+            "does not exist",
+        ),
+    ] {
+        let query = format!("SELECT {mark},COUNT(*) FROM {from} GROUP BY {key}");
+        for prepare in [true, false] {
+            let error = session.execute(&query, &[], prepare).expect_err(&query);
+            assert_eq!(error.code, code, "{query}: {error:?}");
+            assert!(error.message.contains(message), "{query}: {error:?}");
+        }
+    }
+}
+
+#[test]
+fn group_identity_keeps_independent_parameters_in_all_query_blocks() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE oo(id INT PRIMARY KEY,g INT,v INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO oo VALUES(1,1,4),(2,2,8),(3,1,NULL)",
+    );
+    sql(&mut session, "CREATE TABLE ii(g INT,v INT)");
+    sql(&mut session, "INSERT INTO ii VALUES(1,4),(2,8)");
+    let mark = "o.v IN (SELECT v FROM ii i WHERE i.g=o.g AND i.v>=?)";
+    for (select, zero) in [
+        ("SELECT v+? AS x,COUNT(*) AS n FROM oo GROUP BY v+?".to_owned(), "SELECT 0,0"),
+        (format!("SELECT {mark} AS x,COUNT(*) AS n FROM oo o GROUP BY {mark}"), "SELECT 0,0"),
+        ("SELECT o.v+? AS y,o.v IN (SELECT v FROM ii i WHERE i.g=o.g) AS x,COUNT(*) AS n FROM oo o GROUP BY o.v+?,x".to_owned(), "SELECT 0,0,0"),
+    ] {
+        let mut queries = vec![select.clone()];
+        for op in ["UNION ALL", "UNION", "INTERSECT", "EXCEPT"] {
+            queries.extend([
+                format!("{select} {op} {zero}"),
+                format!("{zero} {op} ({select})"),
+            ]);
+        }
+        for query in queries {
+            for (prepare, params) in [
+                (true, &[][..]),
+                (false, &[Cell::Int(1), Cell::Int(1)][..]),
+                (false, &[Cell::Int(1), Cell::Int(9)][..]),
+                (false, &[Cell::Null, Cell::Null][..]),
+            ] {
+                let err = session.execute(&query, params, prepare).expect_err(&query);
+                assert_eq!((err.code, err.state), (20302, "HY000"), "{query}: {err:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn grouped_having_subqueries_bind_in_prepare_and_execute() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE t1(field1 INT NOT NULL,field2 INT NOT NULL,field3 INT NOT NULL)",
+        "CREATE TABLE t2(fieldA INT NOT NULL,fieldB INT NOT NULL)",
+        "INSERT INTO t1 VALUES(1,1,1),(1,1,2),(1,2,1),(1,2,2),(1,2,3),(1,3,1)",
+        "INSERT INTO t2 VALUES(1,1),(1,2),(1,3)",
+    ] {
+        sql(&mut session, statement);
+    }
+    for (rhs, quantifier, extra, want) in [
+        ("field1", "ANY", "", vec![1, 3]),
+        ("t1.field1", "ANY", "", vec![1, 3]),
+        ("field2", "ANY", "", vec![1]),
+        ("field1", "ALL", "", vec![]),
+        ("field1", "ANY", ",field3", vec![1, 1, 2, 2, 2, 3]),
+    ] {
+        let query = format!(
+            "SELECT field1,field2 FROM t1 GROUP BY field1,field2{extra} HAVING COUNT(*) < {quantifier} (SELECT fieldB FROM t2 WHERE fieldA={rhs}) ORDER BY field2"
+        );
+        let prepared = session
+            .execute(&query, &[], true)
+            .unwrap_or_else(|err| panic!("{query}: {err:?}"));
+        let executed = sql(&mut session, &query);
+        assert_eq!(
+            serde_json::to_value(&prepared.columns).unwrap(),
+            serde_json::to_value(&executed.columns).unwrap()
+        );
+        assert!(prepared.rows.is_empty());
+        assert_eq!(
+            executed.rows,
+            want.into_iter()
+                .map(|v| vec![Cell::Int(1), Cell::Int(v)])
+                .collect::<Vec<_>>()
+        );
+    }
+    sql(
+        &mut session,
+        "CREATE TABLE shadow(field1 INT,fieldA INT,fieldB INT)",
+    );
+    sql(&mut session, "INSERT INTO shadow VALUES(9,9,NULL),(9,9,2)");
+    for (outer_filter, quantifier, want) in [
+        ("", "ANY", vec![vec![Cell::Int(3)]]),
+        ("", "ALL", vec![]),
+        ("WHERE field1=99", "ANY", vec![]),
+    ] {
+        let query = format!(
+            "SELECT field2 FROM t1 {outer_filter} GROUP BY field2 HAVING COUNT(*) < {quantifier} \
+             (SELECT fieldB FROM shadow WHERE fieldA=field1) ORDER BY field2"
+        );
+        assert!(session.execute(&query, &[], true).is_ok(), "{query}");
+        assert_eq!(sql(&mut session, &query).rows, want, "{query}");
+    }
+    for rhs in ["field3", "t1.field3"] {
+        let query = format!(
+            "SELECT field1,field2 FROM t1 GROUP BY field1,field2 HAVING COUNT(*) < ANY(SELECT fieldB FROM t2 WHERE fieldA={rhs})"
+        );
+        for prepare in [true, false] {
+            let err = session.execute(&query, &[], prepare).unwrap_err();
+            assert_eq!((err.code, err.state), (20302, "HY000"), "{err:?}");
+            assert!(err.message.contains("t1.field3"), "{err:?}");
+        }
+    }
+}
+
+#[test]
+fn group_identity_ordinary_grouping_matches_all_sources() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for stmt in [
+        "USE `default`",
+        "create table oo(id int primary key, g int, v int)",
+        "insert into oo values (1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,4),(6,1,NULL),(7,1,8)",
+        "create table ii(id int primary key, g int, v int)",
+        "insert into ii values (1,1,4),(2,1,NULL),(3,2,7),(4,NULL,4)",
+        "create view ov as select * from oo",
+    ] {
+        sql(&mut session, stmt);
+    }
+    let cases = [
+        (
+            "R01",
+            "select `default`.oo.v+1 as x,count(*) as n from oo group by v+1 order by 1",
+            false,
+        ),
+        (
+            "R02",
+            "select `default`.ov.v+1 as x,count(*) as n from ov group by v+1 order by 1",
+            false,
+        ),
+        (
+            "R03",
+            "select `default`.src.v+1 as x,count(*) as n from (select * from oo) src group by v+1 order by 1",
+            false,
+        ),
+        (
+            "R04",
+            "select v+1 as x,count(*) as n from oo group by `default`.oo.v+1 order by 1",
+            false,
+        ),
+        (
+            "R05",
+            "select v+1 as x,count(*) as n from ov group by `default`.ov.v+1 order by 1",
+            false,
+        ),
+        (
+            "R06",
+            "select v+1 as x,count(*) as n from (select * from oo) src group by `default`.src.v+1 order by 1",
+            false,
+        ),
+        (
+            "R07",
+            "select v+1 as x,count(*) as n from oo group by v+(1+0) order by 1",
+            false,
+        ),
+        (
+            "R08",
+            "select v+1 as x,count(*) as n from ov group by v+(1+0) order by 1",
+            false,
+        ),
+        (
+            "R09",
+            "select v+1 as x,count(*) as n from (select * from oo) src group by v+(1+0) order by 1",
+            false,
+        ),
+        (
+            "R10",
+            "select v+sleep(0) as x,count(*) as n from oo group by v+sleep(0) order by 1",
+            true,
+        ),
+        (
+            "R11",
+            "select v+sleep(0) as x,count(*) as n from ov group by v+sleep(0) order by 1",
+            true,
+        ),
+        (
+            "R12",
+            "select v+sleep(0) as x,count(*) as n from (select * from oo) src group by v+sleep(0) order by 1",
+            true,
+        ),
+        (
+            "R13",
+            "select sleep(0)+v as x,count(*) as n from oo group by sleep(0)+v order by 1",
+            true,
+        ),
+        (
+            "R14",
+            "select sleep(0)+v as x,count(*) as n from ov group by sleep(0)+v order by 1",
+            true,
+        ),
+        (
+            "R15",
+            "select sleep(0)+v as x,count(*) as n from (select * from oo) src group by sleep(0)+v order by 1",
+            true,
+        ),
+        (
+            "R16",
+            "select v+1 as x,count(*) as n from oo group by v+(2-1) order by 1",
+            false,
+        ),
+        (
+            "R17",
+            "select v+1 as x,count(*) as n from ov group by v+(2-1) order by 1",
+            false,
+        ),
+        (
+            "R18",
+            "select v+1 as x,count(*) as n from (select * from oo) src group by v+(2-1) order by 1",
+            false,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, query, volatile) in cases {
+        let offset = i64::from(!volatile);
+        let expected = vec![
+            vec![Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(4 + offset), Cell::Int(5)],
+            vec![Cell::Int(8 + offset), Cell::Int(1)],
+        ];
+        match session.execute(query, &[], true) {
+            Ok(reply) => assert_eq!(reply.columns.len(), 2, "{name} prepare"),
+            Err(error) => failures.push(format!("{name} prepare: {error:?}")),
+        }
+        match session.execute(query, &[], false) {
+            Ok(reply) => assert_eq!(reply.rows, expected, "{name} execute"),
+            Err(error) => failures.push(format!("{name} execute: {error:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn group_identity_preserves_scope_and_typed_constant_errors() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for stmt in [
+        "CREATE TABLE keys(id INT PRIMARY KEY,v INT NOT NULL)",
+        "INSERT INTO keys VALUES (1,2),(2,3),(3,3)",
+        "CREATE DATABASE side_db",
+        "CREATE TABLE side_db.keys(id INT PRIMARY KEY,v INT NOT NULL)",
+        "INSERT INTO side_db.keys VALUES (1,20)",
+    ] {
+        sql(&mut session, stmt);
+    }
+    let expected = vec![
+        vec![Cell::Int(3), Cell::Int(1)],
+        vec![Cell::Int(4), Cell::Int(2)],
+    ];
+    for query in [
+        "SELECT (((v)+(1+0))) AS x,COUNT(*) FROM keys GROUP BY v+1 HAVING ((v)+(3-2))>0 ORDER BY ((v)+(2-1))",
+        "SELECT `default`.o.`v`+1 AS x,COUNT(*) FROM keys o GROUP BY o.v+1 HAVING ((v+1))>0 ORDER BY `default`.o.v+1",
+        "SELECT v+(2*1-1) AS x,COUNT(*) FROM keys GROUP BY ((v)+((2*1)-1)) HAVING x>0 ORDER BY x",
+        "SELECT o.v+1 AS x,COUNT(*) FROM keys o JOIN keys b USING(id,v) GROUP BY v+(1+0) ORDER BY 1",
+    ] {
+        assert!(session.execute(query, &[], true).is_ok(), "{query}");
+        assert_eq!(sql(&mut session, query).rows, expected, "{query}");
+    }
+    let cross = "SELECT side_db.b.v+1 AS x,COUNT(*) FROM keys a JOIN side_db.keys b ON a.id=b.id GROUP BY b.v+1 ORDER BY 1";
+    assert!(session.execute(cross, &[], true).is_ok());
+    assert_eq!(
+        sql(&mut session, cross).rows,
+        vec![vec![Cell::Int(21), Cell::Int(1)]]
+    );
+
+    for (query, code, object) in [
+        (
+            "SELECT wrong.keys.v+1,COUNT(*) FROM keys GROUP BY v+1",
+            20302,
+            "keys.v",
+        ),
+        (
+            "SELECT absent.v+1,COUNT(*) FROM keys GROUP BY v+1",
+            20301,
+            "absent",
+        ),
+        (
+            "SELECT keys.missing+1,COUNT(*) FROM keys GROUP BY v+1",
+            20301,
+            "missing",
+        ),
+        (
+            "SELECT a.v+1,COUNT(*) FROM keys a JOIN keys b ON a.id=b.id GROUP BY v+1",
+            1052,
+            "ambiguous",
+        ),
+        (
+            "SELECT a.v+1,COUNT(*) FROM keys a JOIN keys b ON a.id=b.id GROUP BY b.v+1",
+            20302,
+            "a.v",
+        ),
+        (
+            "SELECT `default`.b.v+1,COUNT(*) FROM keys a JOIN side_db.keys b ON a.id=b.id GROUP BY b.v+1",
+            20302,
+            "b.v",
+        ),
+        ("SELECT v+2,COUNT(*) FROM keys GROUP BY v+1", 20302, "v"),
+        ("SELECT v+1,COUNT(*) FROM keys GROUP BY v+1.0", 20302, "v"),
+        ("SELECT v+1,COUNT(*) FROM keys GROUP BY v+(1/0)", 20302, "v"),
+        (
+            "SELECT v+1,COUNT(*) FROM keys GROUP BY v+(NULL+1)",
+            20302,
+            "v",
+        ),
+    ] {
+        for prepare in [true, false] {
+            let error = session.execute(query, &[], prepare).expect_err(query);
+            assert_eq!(error.code, code, "{query}: {error:?}");
+            assert!(error.message.contains(object), "{query}: {error:?}");
+        }
+    }
+    for expression in [
+        "ABS(-2)",
+        "CAST(2 AS SIGNED)",
+        "CAST(1 AS UNSIGNED)",
+        "CHAR_LENGTH('a')",
+        "CAST(1 AS DECIMAL(8,2))",
+        "CASE WHEN TRUE THEN 2 ELSE 1 END",
+        "CAST('bad' AS SIGNED)",
+        "LENGTH(DATABASE())",
+    ] {
+        let query = format!("SELECT v+1,COUNT(*) FROM keys GROUP BY v+({expression})");
+        for prepare in [true, false] {
+            let error = session.execute(&query, &[], prepare).expect_err(&query);
+            assert_eq!((error.code, error.state), (20302, "HY000"), "{query}");
+            assert!(error.message.contains("keys.v"), "{query}: {error:?}");
+        }
+    }
+
+    let long_literal = format!("LENGTH('{}')", "x".repeat(1025));
+    let wide_call = format!("LENGTH(CONCAT({}))", ["'x'"; 65].join(","));
+    let deep_call = format!("{}1{}", "ABS(".repeat(9), ")".repeat(9));
+    for (value, expression) in [
+        (1025, long_literal.as_str()),
+        (65, wide_call.as_str()),
+        (1, deep_call.as_str()),
+        (1, "LENGTH(REPEAT('x',1))"),
+    ] {
+        let query = format!("SELECT v+{value},COUNT(*) FROM keys GROUP BY v+{expression}");
+        for binding_only in [true, false] {
+            let error = session
+                .execute(&query, &[], binding_only)
+                .expect_err(&query);
+            assert_eq!((error.code, error.state), (20302, "HY000"), "{query}");
+        }
+    }
+
+    let cast = "SELECT v+1,COUNT(*) FROM keys GROUP BY v+CAST(1 AS SIGNED)";
+    let prepared = session.execute(cast, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    let mut result = sql(&mut session, cast);
+    assert_eq!(
+        serde_json::to_value(&prepared.columns).unwrap(),
+        serde_json::to_value(&result.columns).unwrap()
+    );
+    result.rows.sort_by_key(|row| match row[0] {
+        Cell::Int(value) => value,
+        _ => unreachable!(),
+    });
+    assert_eq!(result.rows, expected);
+
+    let invalid_cast =
+        "SELECT v+CAST(999 AS TINYINT),COUNT(*) FROM keys GROUP BY v+CAST(999 AS TINYINT)";
+    assert!(
+        session
+            .execute(invalid_cast, &[], true)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        session.execute(invalid_cast, &[], false).unwrap_err().code,
+        1690
+    );
+
+    let overflow =
+        "SELECT v+(9223372036854775807+1),COUNT(*) FROM keys GROUP BY v+(9223372036854775807+1)";
+    session.execute(overflow, &[], true).unwrap();
+    assert_eq!(
+        session.execute(overflow, &[], false).unwrap_err().code,
+        1264
+    );
+}
+
+#[test]
+fn group_identity_normalizes_typed_constant_subtrees() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for stmt in [
+        "USE `default`",
+        "create table oo(id int primary key, g int, v int)",
+        "insert into oo values (1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,4),(6,1,NULL),(7,1,8)",
+        "create table ii(id int primary key, g int, v int)",
+        "insert into ii values (1,1,4),(2,1,NULL),(3,2,7),(4,NULL,4)",
+        "create view ov as select * from oo",
+    ] {
+        sql(&mut session, stmt);
+    }
+    let cases = [
+        (
+            "F01",
+            "select v+1 as x,count(*) as n from oo group by v+cast(1 as signed) order by 1",
+        ),
+        (
+            "F02",
+            "select v+1 as x,count(*) as n from ov group by v+cast(1 as signed) order by 1",
+        ),
+        (
+            "F03",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+cast(1 as signed) order by 1",
+        ),
+        (
+            "F04",
+            "select v+1 as x,count(*) as n from oo group by v+abs(1) order by 1",
+        ),
+        (
+            "F05",
+            "select v+1 as x,count(*) as n from ov group by v+abs(1) order by 1",
+        ),
+        (
+            "F06",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+abs(1) order by 1",
+        ),
+        (
+            "F07",
+            "select v+1 as x,count(*) as n from oo group by v+(+1) order by 1",
+        ),
+        (
+            "F08",
+            "select v+1 as x,count(*) as n from ov group by v+(+1) order by 1",
+        ),
+        (
+            "F09",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+(+1) order by 1",
+        ),
+        (
+            "F10",
+            "select v+1 as x,count(*) as n from oo group by v+(-(-1)) order by 1",
+        ),
+        (
+            "F11",
+            "select v+1 as x,count(*) as n from ov group by v+(-(-1)) order by 1",
+        ),
+        (
+            "F12",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+(-(-1)) order by 1",
+        ),
+        (
+            "F13",
+            "select v+1 as x,count(*) as n from oo group by v+((1+1) div 2) order by 1",
+        ),
+        (
+            "F14",
+            "select v+1 as x,count(*) as n from ov group by v+((1+1) div 2) order by 1",
+        ),
+        (
+            "F15",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+((1+1) div 2) order by 1",
+        ),
+        (
+            "F16",
+            "select v+1 as x,count(*) as n from oo group by v+if(1=1,1,2) order by 1",
+        ),
+        (
+            "F17",
+            "select v+1 as x,count(*) as n from ov group by v+if(1=1,1,2) order by 1",
+        ),
+        (
+            "F18",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+if(1=1,1,2) order by 1",
+        ),
+        (
+            "F19",
+            "select v+1 as x,count(*) as n from oo group by v+coalesce(1,0) order by 1",
+        ),
+        (
+            "F20",
+            "select v+1 as x,count(*) as n from ov group by v+coalesce(1,0) order by 1",
+        ),
+        (
+            "F21",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+coalesce(1,0) order by 1",
+        ),
+        (
+            "F22",
+            "select v+1 as x,count(*) as n from oo group by v+length('a') order by 1",
+        ),
+        (
+            "F23",
+            "select v+1 as x,count(*) as n from ov group by v+length('a') order by 1",
+        ),
+        (
+            "F24",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+length('a') order by 1",
+        ),
+        (
+            "G01",
+            "select v+2 as x,count(*) as n from oo group by v+(abs(-2)) order by 1",
+        ),
+        (
+            "G02",
+            "select v+2 as x,count(*) as n from oo group by v+(length('ab')) order by 1",
+        ),
+        (
+            "G03",
+            "select v+2 as x,count(*) as n from oo group by v+(coalesce(null,2)) order by 1",
+        ),
+        (
+            "G04",
+            "select v+2 as x,count(*) as n from oo group by v+((9 div 4)) order by 1",
+        ),
+        (
+            "G05",
+            "select v+2 as x,count(*) as n from oo group by v+(cast(2 as signed)) order by 1",
+        ),
+        (
+            "G06",
+            "select v+2 as x,count(*) as n from oo group by v+(if(1=0,8,2)) order by 1",
+        ),
+        (
+            "G07",
+            "select v+2 as x,count(*) as n from oo group by v+(-(-2)) order by 1",
+        ),
+        (
+            "G08",
+            "select v+2 as x,count(*) as n from oo group by v+(case when 2>1 then 2 else 3 end) order by 1",
+        ),
+        (
+            "G09",
+            "select v+2 as x,count(*) as n from oo group by v+((5%3)) order by 1",
+        ),
+        (
+            "G10",
+            "select v+2 as x,count(*) as n from oo group by v+((1+abs(-1))) order by 1",
+        ),
+        (
+            "G11",
+            "select v+2 as x,count(*) as n from oo group by v+(sign(9)+1) order by 1",
+        ),
+        (
+            "G12",
+            "select v+2 as x,count(*) as n from oo group by v+((3&2)) order by 1",
+        ),
+        (
+            "G13",
+            "select v+2 as x,count(*) as n from oo group by v+(ifnull(null,2)) order by 1",
+        ),
+        (
+            "G14",
+            "select v+2 as x,count(*) as n from oo group by v+((2|0)) order by 1",
+        ),
+        (
+            "G-reversed",
+            "SELECT v+LENGTH('é') AS x,COUNT(*) AS n FROM oo GROUP BY v+2 ORDER BY x",
+        ),
+        (
+            "G-both",
+            "SELECT v+MOD(8,3) AS x,COUNT(*) AS n FROM oo GROUP BY v+CAST('2' AS SIGNED) HAVING v+(3&2) > 0 OR v+(3&2) IS NULL ORDER BY v+COALESCE(NULL,2)",
+        ),
+        (
+            "G-cte",
+            "WITH s AS (SELECT * FROM oo) SELECT v+2 AS x,COUNT(*) AS n FROM s GROUP BY v+CASE WHEN TRUE THEN 2 ELSE 3 END ORDER BY 1",
+        ),
+        (
+            "G-lazy-cast",
+            "SELECT v+2 AS x,COUNT(*) AS n FROM oo GROUP BY v+IF(1,2,9223372036854775807+1) ORDER BY 1",
+        ),
+        (
+            "G-lazy-div",
+            "SELECT v+2 AS x,COUNT(*) AS n FROM oo GROUP BY v+IF(1,2,1 DIV 0) ORDER BY 1",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, query) in cases {
+        let base = if name.starts_with('F') { 5 } else { 6 };
+        let expected = vec![
+            vec![Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(base), Cell::Int(5)],
+            vec![Cell::Int(base + 4), Cell::Int(1)],
+        ];
+        let prepared = session.execute(query, &[], true);
+        let executed = session.execute(query, &[], false);
+        match (prepared, executed) {
+            (Ok(prepared), Ok(executed)) => {
+                assert!(prepared.rows.is_empty(), "{name}");
+                assert_eq!(
+                    serde_json::to_value(&prepared.columns).unwrap(),
+                    serde_json::to_value(&executed.columns).unwrap(),
+                    "{name}"
+                );
+                assert_eq!(executed.rows, expected, "{name}");
+            }
+            (prepare, execute) => failures.push(format!(
+                "{name}: prepare={:?} execute={:?}",
+                prepare.err(),
+                execute.err()
+            )),
+        }
+    }
+    let mixed = "SELECT o.v+1 AS x,o.v IN (SELECT v FROM ii i WHERE i.g=o.g) AS z,COUNT(*) FROM oo o GROUP BY o.v+ABS(1),z ORDER BY 1,2";
+    assert!(session.execute(mixed, &[], true).unwrap().rows.is_empty());
+    assert_eq!(
+        sql(&mut session, mixed).rows,
+        vec![
+            vec![Cell::Null, Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(5), Cell::Int(0), Cell::Int(3)],
+            vec![Cell::Int(5), Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Int(9), Cell::Null, Cell::Int(1)],
+        ]
+    );
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -8,6 +8,8 @@ use sqlparser::ast::{
     Select, SelectItem, SetExpr, TableFactor, Value, visit_expressions_mut,
 };
 
+use crate::execute::subquery::SubqueryPlan;
+
 use super::{
     SharedCompile, TableMask,
     aggregate::{AGG_SLOT_PREFIX, PostAggregate, agg_slot_index, contains_aggregate},
@@ -22,9 +24,9 @@ use super::{
         classify_inner_predicates, expand_where_conjunct, plan_join_order, predicate_slot_mask,
     },
     subquery::{
-        CorrelatedJoinSpec, CorrelatedSubqueryMode, DetachedSubquery, SubqueryScope,
-        compile_correlated_subquery, compute_ranges_and_info, detach_subqueries,
-        replace_corr_placeholders, rewrite_corr_scalar_in_expr, try_extract_exists,
+        CorrelatedJoinSpec, CorrelatedSubqueryMode, SubqueryScope, compile_correlated_subquery,
+        compute_ranges_and_info, detach_subqueries, replace_corr_placeholders,
+        rewrite_corr_scalar_in_expr, try_extract_exists,
     },
 };
 use crate::{
@@ -235,6 +237,10 @@ pub(super) fn compile_source_factor(
                     context,
                     shared.check_stored_prepare,
                     &mut |query, view, context| {
+                        let context = EvalContext {
+                            group_bindings: None,
+                            ..context
+                        };
                         Ok(
                             compile_select_with_state(query, shared, view, context, cancel)?.map(
                                 |(plan, schema, _, rows)| super::super::BoundView {
@@ -366,6 +372,9 @@ pub(super) fn compile_source_factor(
                 ..context
             };
             let share = !tracing
+                && !context
+                    .group_bindings
+                    .is_some_and(|groups| groups.in_query(subquery))
                 && shared.is_shared_derived(subquery)
                 && context.subqueries.is_some_and(|subqueries| {
                     subqueries.derived_safe_to_share(subquery, inner_context)
@@ -1289,8 +1298,11 @@ pub(super) fn bind_select_clauses(
     {
         return Err(crate::bind::no_tables_used());
     }
-    let mut expanded_items: Vec<SelectItem> = Vec::with_capacity(select.projection.len());
-    for item in &select.projection {
+    let bindings = scope.context.group_bindings;
+    let parameter_sources = bindings.and_then(|sources| sources.get(select));
+    let projection = parameter_sources.map_or(&select.projection, |sources| &sources.projection);
+    let mut expanded_items: Vec<SelectItem> = Vec::with_capacity(projection.len());
+    for item in projection {
         match item {
             SelectItem::Wildcard(_) => {
                 let single_input = parsed.inputs.len() == 1;
@@ -1366,7 +1378,15 @@ pub(super) fn bind_select_clauses(
     let mut select_aliases: Vec<Option<String>> = Vec::with_capacity(expanded_items.len());
     let mut select_names = Vec::with_capacity(expanded_items.len());
     for (i, item) in expanded_items.iter().enumerate() {
-        select_names.push(select_item_name(item, i));
+        if let Some(bindings) = bindings.filter(|_| parameter_sources.is_some())
+            && matches!(item, SelectItem::UnnamedExpr(_))
+        {
+            let mut plain = item.clone();
+            crate::sql::materialize_group_parameters(&mut plain, bindings);
+            select_names.push(select_item_name(&plain, i));
+        } else {
+            select_names.push(select_item_name(item, i));
+        }
         match item {
             SelectItem::UnnamedExpr(e) => {
                 select_exprs.push(e.clone());
@@ -1418,7 +1438,7 @@ pub(super) fn bind_select_clauses(
             .iter()
             .any(|src| crate::schema::field_index(&src.schema, name).is_ok())
     };
-    let resolve_alias = |expr: &Expr| -> Option<Expr> {
+    let resolve_alias = |expr: &Expr| -> Option<usize> {
         let Expr::Identifier(id) = crate::bind::unparenthesized(expr) else {
             return None;
         };
@@ -1429,33 +1449,58 @@ pub(super) fn bind_select_clauses(
             alias
                 .as_ref()
                 .filter(|a| crate::schema::name_eq(a, &id.value))
-                .map(|_| select_exprs[i].clone())
+                .map(|_| i)
         });
         let first = matches.next()?;
         matches.next().is_none().then_some(first)
     };
 
     let group_start = all_exprs.len();
-    for g_expr in parsed.group_exprs {
-        let resolved = match crate::bind::unparenthesized(g_expr) {
+    let group_exprs = match parameter_sources.map(|sources| &sources.group_by) {
+        Some(GroupByExpr::Expressions(keys, _)) => keys,
+        _ => parsed.group_exprs,
+    };
+    let mut group_projection = vec![None; select_exprs.len()];
+    let mut explicit_key = Vec::with_capacity(group_exprs.len());
+    for (group_index, g_expr) in group_exprs.iter().enumerate() {
+        let source = match crate::bind::unparenthesized(g_expr) {
             Expr::Value(Value::Number(n, _)) => {
                 let index = n
                     .parse::<usize>()
                     .ok()
                     .and_then(|n| n.checked_sub(1))
+                    .filter(|&index| index < select_exprs.len())
                     .ok_or_else(|| crate::types::bad("invalid GROUP BY position"))?;
-                select_exprs
-                    .get(index)
-                    .cloned()
-                    .ok_or_else(|| crate::types::bad("invalid GROUP BY position"))?
+                Some(index)
             }
-            _ => resolve_alias(g_expr).unwrap_or_else(|| g_expr.clone()),
+            _ => resolve_alias(g_expr),
+        };
+        explicit_key.push(source.is_none());
+        let resolved = if let Some(index) = source {
+            let expr = &select_exprs[index];
+            group_projection[index].get_or_insert(group_index);
+            expr.clone()
+        } else {
+            g_expr.clone()
         };
         all_exprs.push(resolved);
     }
     let group_end = all_exprs.len();
+    let input_projections = select_exprs.clone();
+    for (index, group) in group_projection.iter().enumerate() {
+        if group.is_none() {
+            continue;
+        }
+        let referenced = super::group::projection_ref(index);
+        all_exprs[select_start + index] = referenced.clone();
+        select_exprs[index] = referenced.clone();
+        if let SelectItem::ExprWithAlias { expr, .. } = &mut expanded_items[index] {
+            *expr = referenced;
+        }
+    }
 
-    let having_index = if let Some(having) = &select.having {
+    let having = parameter_sources.map_or(&select.having, |sources| &sources.having);
+    let having_index = if let Some(having) = having {
         let mut combined_fields = Vec::new();
         for src in &parsed.inputs {
             combined_fields.extend(src.schema.fields.iter().cloned());
@@ -1487,7 +1532,8 @@ pub(super) fn bind_select_clauses(
 
     let order_start = all_exprs.len();
     let mut order_specs = Vec::new();
-    if let Some(order) = &query.order_by {
+    let order = parameter_sources.map_or(&query.order_by, |sources| &sources.order_by);
+    if let Some(order) = order {
         let historical_schema = match parsed.inputs.as_slice() {
             [source]
                 if source
@@ -1543,6 +1589,22 @@ pub(super) fn bind_select_clauses(
     }
     let order_end = all_exprs.len();
 
+    if group_start != group_end {
+        let (before, after) = all_exprs.split_at_mut(group_end);
+        let (projection, keys) = before.split_at_mut(group_start);
+        super::group::bind_references(
+            keys,
+            &explicit_key,
+            &group_projection,
+            &input_projections,
+            projection[select_start..select_end].iter_mut().chain(after),
+            parsed,
+            scope,
+        )?;
+    }
+    if let Some(bindings) = bindings.filter(|_| parameter_sources.is_some()) {
+        crate::sql::materialize_group_parameters(&mut all_exprs, bindings);
+    }
     let (outer_ranges, outer_info) = compute_ranges_and_info(&parsed.inputs);
     let mut has_json_widths = false;
     for expr in &mut all_exprs {
@@ -1580,7 +1642,7 @@ pub(super) fn bind_select_clauses(
     }
 
     for (idx, expr) in all_exprs.iter_mut().enumerate() {
-        if detach_subqueries(expr, scope)?.is_none() {
+        if detach_subqueries(expr, scope, &parsed.inputs)?.is_none() {
             return Ok(None);
         }
         if !(select_start..select_end).contains(&idx) {
@@ -1814,8 +1876,7 @@ pub(super) fn build_output_pipeline(
     has_group_by: bool,
     limit: Option<usize>,
     offset: usize,
-    sub_scalars: Vec<DetachedSubquery>,
-    sub_ins: Vec<DetachedSubquery>,
+    subqueries: Vec<SubqueryPlan>,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     let select_ast = &clauses.all_exprs[clauses.select_range.clone()];
@@ -1881,10 +1942,7 @@ pub(super) fn build_output_pipeline(
             bound_groups.push(bound);
         }
 
-        let group_keys = group_ast
-            .iter()
-            .map(crate::aggregate::core::normalized)
-            .collect::<Vec<_>>();
+        let group_columns = group_ast.iter().map(slot_index).collect::<Vec<_>>();
         let column_label = |global: usize| {
             let &(input, column, _) = clauses.global_info.get(global)?;
             let source = &inputs[input];
@@ -1894,7 +1952,7 @@ pub(super) fn build_output_pipeline(
             ))
         };
         let mut aggregates = PostAggregate {
-            group_keys: &group_keys,
+            group_columns: &group_columns,
             group_count: group_kinds.len(),
             base_slots,
             cenv,
@@ -2213,7 +2271,9 @@ pub(super) fn build_output_pipeline(
         .zip(select_ast)
     {
         field.name = name.clone();
-        if crate::conditional::boolean_expr(s_expr) {
+        if super::subquery::detached_probe(s_expr).is_none()
+            && crate::conditional::boolean_expr(s_expr)
+        {
             field.kind = Kind::Bool;
         }
         if let Some(global) = slot_index(s_expr)
@@ -2234,8 +2294,7 @@ pub(super) fn build_output_pipeline(
     let plan = PhysicalPlan {
         root: root_op,
         output_width: select_ast.len(),
-        scalar_subqueries: sub_scalars.into_iter().map(|(p, _)| p).collect(),
-        in_subqueries: sub_ins.into_iter().map(|(p, _)| p).collect(),
+        subqueries,
         division_by_zero_is_error: cenv.context.division_by_zero_is_error,
     };
     Ok(Some((plan, out_schema, columns)))
@@ -2319,12 +2378,11 @@ pub(super) fn compile_select_with_state(
             "more than 8 nested derived tables",
         ));
     }
-    let mut sub_scalars: Vec<DetachedSubquery> = Vec::new();
     let source_context = EvalContext {
         join_reorder_forbidden: context.join_reorder_forbidden || preserves_source_order(query),
         ..context
     };
-    let mut sub_ins: Vec<DetachedSubquery> = Vec::new();
+    let subqueries;
     let Some(parsed) = parse_select_inputs(query, shared, view, source_context, cancel)? else {
         return Ok(None);
     };
@@ -2350,8 +2408,7 @@ pub(super) fn compile_select_with_state(
             view,
             context,
             cancel,
-            scalars: sub_scalars,
-            ins: sub_ins,
+            plans: Vec::new(),
             allow_raw_subqueries: nested_source
                 || parsed.inputs.len() > 1
                 || parsed.inputs.iter().any(|source| {
@@ -2364,15 +2421,13 @@ pub(super) fn compile_select_with_state(
                     .is_some_and(|subqueries| subqueries.is_view_definition()),
         };
         let clauses = bind_select_clauses(query, &parsed, &mut scope)?;
-        sub_scalars = scope.scalars;
-        sub_ins = scope.ins;
+        subqueries = scope.plans;
         clauses
     }) else {
         return Ok(None);
     };
 
-    let scalar_kinds: Vec<Kind> = sub_scalars.iter().map(|(_, k)| k.clone()).collect();
-    let in_kinds: Vec<Kind> = sub_ins.iter().map(|(_, k)| k.clone()).collect();
+    let bindings: Vec<_> = subqueries.iter().map(|plan| plan.binding.clone()).collect();
     let uses_fulltext = crate::fulltext::needed(query);
     if uses_fulltext && parsed.inputs.len() > 1 {
         for expr in &clauses.all_exprs[clauses.where_range.clone()] {
@@ -2453,34 +2508,24 @@ pub(super) fn compile_select_with_state(
         context,
         ivfflat_query,
         join_correlation_filter: correlation_filter.as_ref(),
-        scalar_kinds: &scalar_kinds,
-        in_kinds: &in_kinds,
+        subqueries: &bindings,
         fulltext_sources: &fulltext_sources,
         outer_columns: &outer_columns,
         binding_complete: !shared.bind_without_outer,
         grouped_scope: None,
     };
-    build_select_plan(
-        parsed,
-        clauses,
-        (sub_scalars, sub_ins),
-        query,
-        view,
-        shared,
-        &cenv,
-    )
+    build_select_plan(parsed, clauses, subqueries, query, view, shared, &cenv)
 }
 
 fn build_select_plan(
     mut parsed: ParsedSelect<'_>,
     mut clauses: BoundClauses,
-    subqueries: (Vec<DetachedSubquery>, Vec<DetachedSubquery>),
+    subqueries: Vec<SubqueryPlan>,
     query: &Query,
     view: &View<'_>,
     shared: &mut SharedCompile,
     cenv: &CompileEnv<'_>,
 ) -> Result<Option<CompiledSelectPlan>> {
-    let (sub_scalars, sub_ins) = subqueries;
     let mut top_slots = BTreeSet::new();
     for range in [
         clauses.select_range.clone(),
@@ -2539,8 +2584,7 @@ fn build_select_plan(
             !parsed.group_exprs.is_empty(),
             parsed.limit,
             parsed.offset,
-            sub_scalars,
-            sub_ins,
+            subqueries,
             cenv,
         )?
         else {
@@ -2921,8 +2965,7 @@ fn build_select_plan(
         !parsed.group_exprs.is_empty(),
         parsed.limit,
         parsed.offset,
-        sub_scalars,
-        sub_ins,
+        subqueries,
         cenv,
     )?
     .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
@@ -2940,13 +2983,7 @@ pub(in crate::execute) fn compile_select(
             && !context
                 .subqueries
                 .is_some_and(|subqueries| subqueries.is_view_definition()),
-        view_stack: Vec::new(),
-        derived_counts: Vec::new(),
-        spools: Vec::new(),
-        next_scan_id: 0,
-        in_derived: false,
-        set_branch: false,
-        bind_without_outer: false,
+        ..SharedCompile::default()
     };
     let context = EvalContext {
         binding_only: bind_only,
