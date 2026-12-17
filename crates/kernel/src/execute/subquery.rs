@@ -17,6 +17,8 @@ use crate::{
     types::{Cell, Error, Kind, Result, Row, Schema, bad, check_cancel},
 };
 
+const MAX_DEPENDENT_CANDIDATE_ROWS: usize = 16_000_000;
+
 #[derive(Clone)]
 pub(super) enum SubqueryMode {
     Scalar,
@@ -39,6 +41,7 @@ pub(super) struct PartitionSlice {
 #[derive(Clone)]
 pub(super) struct SubqueryBinding {
     pub(super) mode: SubqueryMode,
+    pub(super) check_scalar_before_case: bool,
     pub(super) keys: Vec<Kind>,
     pub(super) values: Vec<Kind>,
     pub(super) literal_nulls: Vec<bool>,
@@ -129,7 +132,7 @@ impl Build {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 charge(
                     2 * (size_of::<Group>() + size_of::<Vec<KeyAtom>>())
-                        + crate::join::row_size(&keys),
+                        + crate::types::row_size(&keys),
                 )?;
                 entry.insert(Group::default())
             }
@@ -152,7 +155,7 @@ impl Build {
         let values = (key_width..key_width + value_width)
             .map(|pos| chunk.value(SlotId(pos as u16), row).map(|v| v.into_cell()))
             .collect::<Result<Row>>()?;
-        let bytes = crate::join::row_size(&values).saturating_mul(2);
+        let bytes = crate::types::row_size(&values).saturating_mul(2);
         match binding.mode {
             SubqueryMode::Scalar => {
                 charge(bytes)?;
@@ -282,6 +285,9 @@ impl Group {
 // subsets; the bound SELECT still applies the complete SQL predicate.
 pub(super) struct DependentPlan {
     pub(super) reuse_slot: Option<usize>,
+    pub(super) charge_scans: bool,
+    pub(super) reuse_partitions: bool,
+    pub(super) check_scalar_before_case: bool,
     pub(super) limit_zero: bool,
     pub(super) right: PhysicalPlan,
     pub(super) schema: Schema,
@@ -295,6 +301,7 @@ pub(super) struct PrefixProbe {
     pub(super) fields: Vec<(usize, crate::types::Field)>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct RangeKey {
     pub(super) inner: usize,
     pub(super) outer: usize,
@@ -362,6 +369,28 @@ fn correlation_key(values: impl Iterator<Item = Result<Cell>>) -> Result<Option<
         result.push(canonical_atom(&value)?);
     }
     Ok(Some(result))
+}
+
+pub(super) fn candidate_row_limit() -> usize {
+    let limit = MAX_DEPENDENT_CANDIDATE_ROWS;
+    #[cfg(test)]
+    let limit = TEST_CANDIDATE_LIMIT.get().unwrap_or(limit);
+    limit
+}
+
+pub(super) fn charge_candidate_rows(
+    counter: &std::sync::atomic::AtomicUsize,
+    limit: usize,
+    rows: usize,
+) -> Result<()> {
+    counter
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |previous| {
+            previous.checked_add(rows).filter(|&count| count <= limit)
+        })
+        .map_err(|_| Error::resource("dependent subqueries exceed candidate budget"))?;
+    #[cfg(test)]
+    TEST_CANDIDATE_ROWS.set(TEST_CANDIDATE_ROWS.get() + rows);
+    Ok(())
 }
 
 impl CandidateIndex {
@@ -437,6 +466,7 @@ impl CandidateIndex {
             rows.partition_point(|row| row.order < value || (inclusive && row.order == value))
         };
         match range.op {
+            BinaryOperator::Eq => Ok([&rows[split(false)..split(true)], &[]]),
             BinaryOperator::Lt => Ok([&rows[..split(false)], &[]]),
             BinaryOperator::LtEq => Ok([&rows[..split(true)], &[]]),
             BinaryOperator::Gt => Ok([&rows[split(true)..], &[]]),
@@ -451,7 +481,6 @@ impl CandidateIndex {
         plan: &DependentPlan,
         args: &[Cell],
         exec: &ExecContext<'_, '_, '_>,
-        candidates_read: &Counter<usize>,
         stop: Option<&AtomicBool>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
@@ -487,22 +516,14 @@ impl CandidateIndex {
                 return Ok(());
             }
             check_cancel(exec.cancel)?;
-            let count = candidates_read.get().saturating_add(1);
-            if count > 16_000_000 {
-                return Err(Error::resource(
-                    "dependent subqueries exceed candidate budget",
-                ));
-            }
-            candidates_read.set(count);
-            #[cfg(test)]
-            TEST_CANDIDATE_ROWS.set(TEST_CANDIDATE_ROWS.get() + 1);
+            charge_candidate_rows(exec.dependent_candidate_rows, candidate_row_limit(), 1)?;
             values.clear();
             let chunk = &self.chunks[location.chunk];
-            for slot in 0..plan.right.output_width {
+            for slot in 0..plan.schema.fields.len() - args.len() {
                 values.push(chunk.value(SlotId(slot as u16), location.row)?.into_cell());
             }
             values.extend_from_slice(args);
-            scratch.resize(crate::join::row_size(&values))?;
+            scratch.resize(crate::types::row_size(&values))?;
             gather.push_cells(&values, exec.cancel, sink)?;
         }
         gather.flush(exec.cancel, sink)
@@ -515,7 +536,7 @@ struct CachedPartition {
 }
 
 struct DependentRuntime {
-    candidates: Option<CandidateIndex>,
+    candidates: Option<std::rc::Rc<CandidateIndex>>,
     prefixes: RefCell<HashMap<Vec<KeyAtom>, CandidateIndex>>,
     partitions: RefCell<HashMap<(bool, Vec<KeyAtom>), CachedPartition>>,
 }
@@ -524,35 +545,34 @@ pub(super) trait SubqueryResults {
     fn probe(&self, index: usize, hashed: bool, args: &[Cell]) -> Result<Cell>;
 }
 
-pub(super) struct SubqueryRuntime<'a, 'b, 'c, 'd> {
-    exec: &'d ExecContext<'a, 'b, 'c>,
-    plans: &'d [SubqueryPlan],
+pub(super) struct SubqueryState {
     builds: Vec<OnceCell<Build>>,
     comparisons: Counter<usize>,
-    candidates_read: Counter<usize>,
     dependent: Vec<OnceCell<DependentRuntime>>,
     _slots: Reservation,
 }
 
-impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
-    pub(super) fn new(
-        exec: &'d ExecContext<'a, 'b, 'c>,
-        plans: &'d [SubqueryPlan],
-    ) -> Result<Self> {
-        let slots = exec.budget.reserve(plans.len().saturating_mul(
+impl SubqueryState {
+    pub(super) fn new(budget: &crate::batch::lease::Budget, count: usize) -> Result<Self> {
+        let slots = budget.reserve(count.saturating_mul(
             size_of::<OnceCell<Build>>() + size_of::<OnceCell<DependentRuntime>>(),
         ))?;
         Ok(Self {
-            exec,
-            plans,
-            builds: (0..plans.len()).map(|_| OnceCell::new()).collect(),
+            builds: (0..count).map(|_| OnceCell::new()).collect(),
             comparisons: Counter::new(0),
-            candidates_read: Counter::new(0),
-            dependent: (0..plans.len()).map(|_| OnceCell::new()).collect(),
+            dependent: (0..count).map(|_| OnceCell::new()).collect(),
             _slots: slots,
         })
     }
+}
 
+pub(super) struct SubqueryRuntime<'a, 'b, 'c, 'd> {
+    pub(super) exec: &'d ExecContext<'a, 'b, 'c>,
+    pub(super) plans: &'d [SubqueryPlan],
+    pub(super) state: &'d SubqueryState,
+}
+
+impl SubqueryRuntime<'_, '_, '_, '_> {
     fn build_candidates(
         &self,
         plan: &DependentPlan,
@@ -586,7 +606,16 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
             plan.right.execute_subplan(&exec, &mut |chunk| {
                 #[cfg(test)]
                 TEST_BUILD_ROWS.set(TEST_BUILD_ROWS.get() + chunk.selected().len());
-                index.insert(plan, chunk, exec.cancel)
+                #[cfg(test)]
+                crate::exec_guard::record_subquery_build_rows(chunk.selected().len());
+                index.insert(plan, chunk, exec.cancel)?;
+                #[cfg(test)]
+                super::route::TEST_CANDIDATE_READ_HOOK.with(|hook| {
+                    if let Some(hook) = hook.borrow().as_ref() {
+                        hook();
+                    }
+                });
+                check_cancel(exec.cancel)
             })
         })?;
         if plan.range.is_some() {
@@ -596,6 +625,29 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
             }
         }
         Ok(index)
+    }
+
+    // Share the immutable index only. A different residual predicate must
+    // never see the other consumer's cached partition results.
+    pub(super) fn share_candidates(
+        &self,
+        wider: &DependentPlan,
+        other: &SubqueryState,
+    ) -> Result<()> {
+        let targets = [&self.state.dependent[0], &other.dependent[0]];
+        if targets.iter().any(|slot| slot.get().is_some()) {
+            return Ok(());
+        }
+        let index = std::rc::Rc::new(self.build_candidates(wider, None, true)?);
+        for slot in targets {
+            slot.set(DependentRuntime {
+                candidates: Some(index.clone()),
+                prefixes: RefCell::new(HashMap::new()),
+                partitions: RefCell::new(HashMap::new()),
+            })
+            .map_err(|_| bad("reentered shared candidate build"))?;
+        }
+        Ok(())
     }
 
     fn probe_dependent(
@@ -613,13 +665,15 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
                 hashed,
                 left,
                 self.exec.cancel,
-                &self.comparisons,
+                &self.state.comparisons,
             );
         }
-        let slot = &self.dependent[dependent.reuse_slot.unwrap_or(index)];
+        let slot = &self.state.dependent[dependent.reuse_slot.unwrap_or(index)];
         if slot.get().is_none() {
             let candidates = if dependent.prefix.is_none() {
-                Some(self.build_candidates(dependent, None, true)?)
+                Some(std::rc::Rc::new(
+                    self.build_candidates(dependent, None, true)?,
+                ))
             } else {
                 None
             };
@@ -644,29 +698,31 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
                 })
                 .collect::<Result<Vec<_>>>()?,
         );
-        let probe = |partition: &CachedPartition| {
+        let probe = |build: &Build| {
             let empty = Group::default();
-            partition
-                .result
-                .groups
-                .get(&[][..])
-                .unwrap_or(&empty)
-                .probe(
-                    &plan.binding.mode,
-                    hashed,
-                    left,
-                    self.exec.cancel,
-                    &self.comparisons,
-                )
+            build.groups.get(&[][..]).unwrap_or(&empty).probe(
+                &plan.binding.mode,
+                hashed,
+                left,
+                self.exec.cancel,
+                &self.state.comparisons,
+            )
         };
-        if let Some(partition) = state.partitions.borrow().get(&key) {
-            return probe(partition);
+        if dependent.reuse_partitions
+            && let Some(partition) = state.partitions.borrow().get(&key)
+        {
+            return probe(&partition.result);
         }
-        let key_memory = self.exec.budget.reserve(
-            2 * (size_of::<CachedPartition>()
-                + size_of::<Vec<KeyAtom>>()
-                + key.1.iter().map(KeyAtom::size_bytes).sum::<usize>()),
-        )?;
+        let key_memory = dependent
+            .reuse_partitions
+            .then(|| {
+                self.exec.budget.reserve(
+                    2 * (size_of::<CachedPartition>()
+                        + size_of::<Vec<KeyAtom>>()
+                        + key.1.iter().map(KeyAtom::size_bytes).sum::<usize>()),
+                )
+            })
+            .transpose()?;
         let prefix_key = dependent.prefix.as_ref().map(|prefix| {
             prefix
                 .fields
@@ -677,6 +733,12 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
         if let (Some(prefix), Some(prefix_key)) = (&dependent.prefix, &prefix_key)
             && !state.prefixes.borrow().contains_key(prefix_key)
         {
+            // Prefix indexes are rebuildable from this statement's snapshot.
+            // Leave room for result partitions and the next build. A cached
+            // complete dependency still returns above without another scan.
+            if self.exec.budget.available() < self.exec.budget.used() {
+                state.prefixes.borrow_mut().clear();
+            }
             let values = prefix
                 .fields
                 .iter()
@@ -706,7 +768,7 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
         let prefixes = state.prefixes.borrow();
         let candidates = match prefix_key {
             Some(prefix_key) => prefixes.get(&prefix_key).expect("ready prefix lookup"),
-            None => state.candidates.as_ref().expect("ready candidate build"),
+            None => state.candidates.as_deref().expect("ready candidate build"),
         };
         let mut build = Build {
             groups: HashMap::new(),
@@ -714,14 +776,7 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
             ticket: self.exec.budget.reserve(0)?,
         };
         let feed = |stop: Option<&AtomicBool>, sink: &mut dyn FnMut(DataChunk) -> Result<()>| {
-            candidates.feed(
-                dependent,
-                dependency,
-                self.exec,
-                &self.candidates_read,
-                stop,
-                sink,
-            )
+            candidates.feed(dependent, dependency, self.exec, stop, sink)
         };
         #[cfg(test)]
         TEST_PARTITIONS.set(TEST_PARTITIONS.get() + 1);
@@ -732,6 +787,7 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
                 coordinator: &coordinator,
                 runtime_filters: &filters,
                 candidates: Some(&feed),
+                charge_candidate_scans: dependent.charge_scans || self.exec.charge_candidate_scans,
                 ..self.exec.without_limit_stop()
             };
             let stop_after = match plan.binding.mode {
@@ -752,12 +808,16 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
                 Ok(true)
             })
         })?;
-        let partition = CachedPartition {
-            result: build,
-            _key_memory: key_memory,
-        };
-        let result = probe(&partition)?;
-        state.partitions.borrow_mut().insert(key, partition);
+        let result = probe(&build)?;
+        if let Some(key_memory) = key_memory {
+            state.partitions.borrow_mut().insert(
+                key,
+                CachedPartition {
+                    result: build,
+                    _key_memory: key_memory,
+                },
+            );
+        }
         Ok(result)
     }
 
@@ -792,6 +852,8 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
                     check_cancel(exec.cancel)?;
                     #[cfg(test)]
                     TEST_BUILD_ROWS.set(TEST_BUILD_ROWS.get() + 1);
+                    #[cfg(test)]
+                    crate::exec_guard::record_subquery_build_rows(1);
                     build.insert(&plan.binding, hashed, &chunk, row, plan.binding.keys.len())?;
                     rows = rows.saturating_add(1);
                     if independent && rows >= stop_after {
@@ -803,11 +865,88 @@ impl<'a, 'b, 'c, 'd> SubqueryRuntime<'a, 'b, 'c, 'd> {
             Ok(build)
         })
     }
+
+    fn with_build<T>(
+        &self,
+        index: usize,
+        plan: &SubqueryPlan,
+        hashed: bool,
+        probe: impl FnOnce(&Build) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(shared) = &plan.shared {
+            // Shared only by closed, deterministic RHS plans in this statement.
+            let mut state = shared.0.lock().unwrap();
+            let slot = &mut state[usize::from(hashed)];
+            if slot.is_none() {
+                *slot = Some(self.build(plan, hashed)?);
+            }
+            return probe(slot.as_ref().expect("ready shared subquery build"));
+        }
+        let slot = &self.state.builds[index];
+        if slot.get().is_none() {
+            let build = self.build(plan, hashed)?;
+            if slot.set(build).is_err() {
+                return Err(bad("reentered subquery build"));
+            }
+        }
+        probe(slot.get().expect("ready subquery build"))
+    }
+
+    pub(super) fn independent_in_keys(
+        &self,
+        hashed: bool,
+    ) -> Result<Option<Vec<Vec<crate::keys::EqualityKey>>>> {
+        check_cancel(self.exec.cancel)?;
+        let [plan] = self.plans else {
+            return Ok(None);
+        };
+        if !plan.binding.in_predicate || !plan.binding.keys.is_empty() || plan.dependent.is_some() {
+            return Ok(None);
+        }
+        self.with_build(0, plan, hashed, |build| {
+            let Some(group) = build.groups.get(&[][..]) else {
+                return Ok(Some(Vec::new()));
+            };
+            if group.has_null {
+                return Ok(None);
+            }
+            if hashed {
+                if !group.nullable.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(group
+                    .known
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|atom| match atom {
+                                KeyAtom::Int(value) => i64::try_from(*value)
+                                    .ok()
+                                    .map(crate::keys::EqualityKey::Int),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .collect());
+            }
+            Ok(group
+                .nullable
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| crate::keys::equality_key(cell).ok())
+                        .collect()
+                })
+                .collect())
+        })
+    }
 }
 
 impl SubqueryResults for SubqueryRuntime<'_, '_, '_, '_> {
     fn probe(&self, index: usize, hashed: bool, args: &[Cell]) -> Result<Cell> {
         check_cancel(self.exec.cancel)?;
+        #[cfg(test)]
+        crate::exec_guard::record_subquery_probe();
         let plan = self
             .plans
             .get(index)
@@ -827,7 +966,7 @@ impl SubqueryResults for SubqueryRuntime<'_, '_, '_, '_> {
                 hashed,
                 left,
                 self.exec.cancel,
-                &self.comparisons,
+                &self.state.comparisons,
             );
         }
         let key = keys
@@ -841,26 +980,10 @@ impl SubqueryResults for SubqueryRuntime<'_, '_, '_, '_> {
                 hashed,
                 left,
                 self.exec.cancel,
-                &self.comparisons,
+                &self.state.comparisons,
             )
         };
-        if let Some(shared) = &plan.shared {
-            // Shared only by closed, deterministic RHS plans in this statement.
-            let mut state = shared.0.lock().unwrap();
-            let slot = &mut state[usize::from(hashed)];
-            if slot.is_none() {
-                *slot = Some(self.build(plan, hashed)?);
-            }
-            return probe(slot.as_ref().expect("ready shared subquery build"));
-        }
-        let slot = &self.builds[index];
-        if slot.get().is_none() {
-            let build = self.build(plan, hashed)?;
-            if slot.set(build).is_err() {
-                return Err(bad("reentered subquery build"));
-            }
-        }
-        probe(slot.get().expect("ready subquery build"))
+        self.with_build(index, plan, hashed, probe)
     }
 }
 
@@ -869,6 +992,7 @@ thread_local! {
     pub(super) static TEST_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_BUILD_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_PREFIX_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_CANDIDATE_LIMIT: Counter<Option<usize>> = const { Counter::new(None) };
     pub(super) static TEST_CANDIDATE_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_PARTITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

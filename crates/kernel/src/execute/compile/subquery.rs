@@ -3,8 +3,9 @@ use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, Query,
-    SelectItem, SetExpr, TableFactor, UnaryOperator, Value, VisitMut, VisitorMut,
+    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, JoinConstraint,
+    JoinOperator, Query, SelectItem, SetExpr, SetOperator, TableFactor, UnaryOperator, Value,
+    VisitMut, VisitorMut,
 };
 
 use super::{
@@ -19,22 +20,22 @@ use super::{
     join::{assemble_join_pipeline, build_leaf_node, classify_inner_predicates, plan_join_order},
     select::{
         BoundClauses, CompiledSelectPlan, ParsedSource, compile_select_input,
-        compile_select_with_state, parse_select_inputs,
+        compile_select_with_state, expand_select_wildcards, parse_select_inputs,
     },
 };
 use crate::{
     batch::SlotId,
+    bind::columns::ColumnLookup,
     context::{EvalContext, GroupBindings, GroupExpressions},
     execute::{
         expression::{BoundExpr, BoundPredicate, FallbackSource},
         join::KeyLayout,
-        physical::{AggregateSpec, HashAggregateOp, JoinType, PhysicalOp, ProjectOp},
+        physical::{AggregateSpec, HashAggregateOp, JoinType, PhysicalOp, PhysicalPlan, ProjectOp},
         subquery::{
             DependentPlan, PartitionSlice, PrefixProbe, RangeKey, SubqueryBinding, SubqueryMode,
             SubqueryPlan, same_hash_domain,
         },
     },
-    join::ColumnLookup,
     storage::View,
     types::{Kind, Result},
 };
@@ -46,7 +47,6 @@ pub(super) struct SubqueryScope<'a> {
     pub(super) cancel: &'a AtomicBool,
     pub(super) plans: Vec<SubqueryPlan>,
     pub(super) dependent_builds: Vec<(Query, Vec<Expr>, usize)>,
-    pub(super) allow_raw_subqueries: bool,
 }
 
 pub(super) struct ScopedSubquery {
@@ -83,12 +83,14 @@ impl SubqueryScope<'_> {
     fn bind_independent(
         &mut self,
         query: &sqlparser::ast::Query,
+        exists_only: bool,
     ) -> Result<Option<super::select::CompiledSelectPlan>> {
         // The scoped evaluator can validate unresolved names once the
         // containing row's columns are available.
         let previous = self.shared.bind_without_outer;
         let context = EvalContext {
             outer: None,
+            exists_only,
             ..self.context
         };
         self.shared.bind_without_outer = true;
@@ -153,7 +155,7 @@ pub(super) fn detach_subqueries(
                 return ControlFlow::Continue(());
             }
             match detach_subquery(node, self.scope, self.inputs) {
-                Ok(Some(())) => ControlFlow::Continue(()),
+                Ok(Some(_)) => ControlFlow::Continue(()),
                 Ok(None) => ControlFlow::Break(None),
                 Err(error) => ControlFlow::Break(Some(error)),
             }
@@ -192,7 +194,7 @@ fn detach_subquery(
     expr: &mut Expr,
     scope: &mut SubqueryScope<'_>,
     inputs: &[ParsedSource],
-) -> Result<Option<()>> {
+) -> Result<Option<Vec<usize>>> {
     let mut is_in = false;
     let all = matches!(expr, Expr::AllOp { .. });
     let (query, mode, left) = match &*expr {
@@ -249,38 +251,75 @@ fn detach_subquery(
                 vec![left.as_ref().clone()],
             )
         }
-        _ => return Ok(Some(())),
+        _ => return Ok(Some(Vec::new())),
     };
     let query = crate::sql::subquery_body(query);
     crate::sql::validate_subquery(query)?;
-    let independent = scope.bind_independent(query)?;
-    let (mut plan, fields, keys, mut args, partition_slice, dependent) =
+    let independent = scope.bind_independent(query, matches!(mode, SubqueryMode::Exists { .. }))?;
+    let (mut plan, fields, keys, slots, partition_slice, dependent) =
         if let Some((plan, schema, _, _)) = independent {
             (plan, schema.fields, Vec::new(), Vec::new(), None, None)
         } else if let Some(correlation) = simple_correlation(query, inputs, scope, &mode)? {
-            let Some((plan, schema, _, _)) = scope.bind_independent(&correlation.query)? else {
-                return Ok(scope.allow_raw_subqueries.then_some(()));
+            let Some((plan, schema, _, _)) = scope.bind_independent(
+                &correlation.query,
+                matches!(mode, SubqueryMode::Exists { .. }),
+            )?
+            else {
+                return Ok(None);
             };
             (
                 plan,
                 schema.fields,
                 correlation.keys,
-                correlation.args,
+                correlation.slots,
                 correlation.slice,
                 None,
             )
-        } else if let Some(correlation) = dependent_correlation(query, inputs, scope, &mode)? {
-            let ((plan, schema, _, _), keys, args, dependent) = correlation;
+        } else if let Some(correlation) = match dependent_correlation(query, inputs, scope, &mode)?
+        {
+            Some(plan) => Some(plan),
+            None => parameterized_query(query, inputs, scope)?,
+        } {
+            let ((plan, schema, _, _), keys, slots, dependent) = correlation;
             (
                 plan,
                 schema.fields,
                 keys,
-                args,
+                slots,
                 None,
                 Some(Box::new(dependent)),
             )
         } else {
-            return Ok(scope.allow_raw_subqueries.then_some(()));
+            // The independent attempt deliberately hides the outer frame.
+            // Diagnose only the failed query block, with its actual outer
+            // slots restored, for both preparation and direct execution.
+            if !scope.shared.bind_without_outer
+                && let Some(execution) = scope.context.subqueries
+            {
+                let mut fields = Vec::new();
+                let mut columns = Vec::new();
+                for source in inputs {
+                    let origin = std::sync::Arc::new(source.binding_factor.clone());
+                    for field in &source.schema.fields {
+                        columns.push(crate::context::OuterColumn {
+                            origin: Some(origin.clone()),
+                            qualifier: Some(source.alias.clone()),
+                            name: field.name.clone(),
+                            storage_name: field.name.clone(),
+                            index: fields.len(),
+                        });
+                        fields.push(field.clone());
+                    }
+                }
+                let mut schema = crate::execute::schema(Vec::new());
+                schema.fields = fields;
+                let context = EvalContext {
+                    scope_columns: Some(&columns),
+                    ..scope.context
+                };
+                execution.schema(query, context, (!inputs.is_empty()).then_some(&schema))?;
+            }
+            return Ok(None);
         };
     let mut values: Vec<Kind> = fields
         .iter()
@@ -312,9 +351,18 @@ fn detach_subquery(
     let literal_nulls = (0..values.len())
         .map(|n| crate::bind::subquery_null_projection(query, n))
         .collect();
-    let dependency_width = args.len();
+    let dependency_width = slots.len();
+    let mut args = Vec::with_capacity(dependency_width + left.len());
+    if !slots.is_empty() {
+        let (_, info) = compute_ranges_and_info(inputs);
+        args.extend(slots.iter().map(|&slot| source_column(inputs, &info[slot])));
+    }
     args.extend(left);
     let binding = SubqueryBinding {
+        check_scalar_before_case: matches!(mode, SubqueryMode::Scalar)
+            && dependent
+                .as_ref()
+                .is_none_or(|plan| plan.check_scalar_before_case),
         mode,
         keys,
         values,
@@ -359,10 +407,11 @@ fn detach_subquery(
         // Scope-local reuse of one deterministic bound RHS, including its
         // ordered bound dependencies. Parameterized statements compile each
         // occurrence independently because AST values have already been bound.
-        if scope
-            .context
-            .group_bindings
-            .is_some_and(|bindings| !bindings.has_parameters)
+        if dependent.reuse_partitions
+            && scope
+                .context
+                .group_bindings
+                .is_some_and(|bindings| !bindings.has_parameters)
         {
             let dependencies = &args[..dependency_width];
             if let Some((_, _, slot)) = scope.dependent_builds.iter().find(|(rhs, deps, slot)| {
@@ -391,7 +440,198 @@ fn detach_subquery(
         )))],
         negated: false,
     };
-    Ok(Some(()))
+    Ok(Some(slots))
+}
+
+fn compile_row_integer_extrema(
+    query: &Query,
+    input: &ParsedSource,
+    scope: &mut SubqueryScope<'_>,
+) -> Result<Option<(SubqueryPlan, Vec<usize>)>> {
+    if query.with.is_some() || query.order_by.is_some() || !crate::sql::is_multi(query) {
+        return Ok(None);
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Ok(None);
+    };
+    let [SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }] =
+        select.projection.as_slice()
+    else {
+        return Ok(None);
+    };
+    let Some((function, [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))])) =
+        simple_function_args(crate::bind::unparenthesized(expr))
+    else {
+        return Ok(None);
+    };
+    if function.name.0.len() != 1
+        || !["min", "max"]
+            .iter()
+            .any(|name| function.name.0[0].value.eq_ignore_ascii_case(name))
+        || crate::bind::columns::column_reference(argument).is_none()
+    {
+        return Ok(None);
+    }
+    let outer = std::slice::from_ref(input);
+    let (ranges, info) = compute_ranges_and_info(outer);
+    let Some(grouped) = compile_correlated_subquery(
+        query,
+        CorrelatedSubqueryMode::IntegerExtrema,
+        outer,
+        &ranges,
+        &info,
+        scope,
+    )?
+    else {
+        return Ok(None);
+    };
+    let ((_, _, result), groups) = grouped.inner_info.split_last().expect("scalar output");
+    let keys: Vec<_> = groups.iter().map(|(_, _, kind)| kind.clone()).collect();
+    if grouped.corr_edges.len() != keys.len() {
+        return Ok(None);
+    }
+    let mut slots = vec![None; keys.len()];
+    for edge in grouped.corr_edges {
+        if slots[edge.inner_global]
+            .replace(edge.outer_global)
+            .is_some()
+        {
+            return Ok(None);
+        }
+    }
+    let Some(slots) = slots.into_iter().collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    Ok(Some((
+        SubqueryPlan {
+            plan: PhysicalPlan {
+                root: grouped.build_op,
+                output_width: keys.len() + 1,
+                subqueries: std::mem::take(&mut scope.plans),
+                division_by_zero_is_error: scope.context.division_by_zero_is_error,
+            },
+            binding: SubqueryBinding {
+                mode: SubqueryMode::Scalar,
+                check_scalar_before_case: false,
+                keys,
+                values: vec![result.clone()],
+                literal_nulls: vec![false],
+                in_predicate: false,
+                partition_slice: None,
+            },
+            shared: None,
+            dependent: None,
+        },
+        slots,
+    )))
+}
+
+// A slot-only input (for example INSERT VALUES) has no catalog relation.
+// This factor carries its scope label only and never becomes a scan.
+fn input_factor(alias: &str) -> TableFactor {
+    TableFactor::Table {
+        name: sqlparser::ast::ObjectName(vec![Ident::new(alias)]),
+        alias: None,
+        args: None,
+        with_hints: Vec::new(),
+        version: None,
+        with_ordinality: false,
+        partitions: Vec::new(),
+        json_path: None,
+    }
+}
+
+pub(in crate::execute) fn bind_subquery_for_row(
+    mut expression: Expr,
+    outer: Option<&crate::types::Schema>,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<(SubqueryPlan, Vec<super::super::route::RowSlot>)>> {
+    // The caller may have projected or reordered its row. Preserve its physical
+    // slots separately from the logical ranges used by the correlation binder.
+    let mut inputs = Vec::new();
+    let mut row_slots = Vec::new();
+    for (scope_depth, (schema, columns)) in crate::context::scope_frames(context, outer).enumerate()
+    {
+        let Some(outer) = schema else {
+            continue;
+        };
+        for group in columns.chunk_by(|a, b| a.qualifier == b.qualifier && a.origin == b.origin) {
+            let first = &group[0];
+            let alias = first.qualifier.as_deref().unwrap_or_default();
+            let mut schema = crate::execute::schema(Vec::new());
+            for column in group {
+                let Some(field) = outer.fields.get(column.index) else {
+                    return Ok(None);
+                };
+                if field.name != column.storage_name {
+                    return Ok(None);
+                }
+                let mut field = field.clone();
+                field.name.clone_from(&column.name);
+                schema.fields.push(field);
+                row_slots.push(super::super::route::RowSlot {
+                    depth: scope_depth,
+                    index: column.index,
+                });
+            }
+            inputs.push(ParsedSource {
+                scope_depth,
+                alias: alias.to_owned(),
+                binding_factor: first
+                    .origin
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| input_factor(alias)),
+                schema,
+                column_labels: None,
+                base_table: None,
+                is_virtual_system: false,
+                derived_op: None,
+                est_rows: 1,
+                join_type: JoinType::Inner,
+                include_row_key: false,
+            });
+        }
+    }
+    let mut shared = SharedCompile::default();
+    let mut scope = SubqueryScope {
+        shared: &mut shared,
+        view,
+        context,
+        cancel,
+        plans: Vec::new(),
+        dependent_builds: Vec::new(),
+    };
+    if let Expr::Subquery(query) = &expression {
+        let query = crate::sql::subquery_body(query);
+        if let [input] = inputs.as_slice()
+            && let Some((plan, slots)) = compile_row_integer_extrema(query, input, &mut scope)?
+        {
+            return Ok(Some((
+                plan,
+                slots.into_iter().map(|slot| row_slots[slot]).collect(),
+            )));
+        }
+    }
+    let Some(slots) = detach_subquery(&mut expression, &mut scope, &inputs)? else {
+        return Ok(None);
+    };
+    let Some(plan) = scope.plans.pop() else {
+        return Ok(None);
+    };
+    Ok(Some((
+        plan,
+        slots.into_iter().map(|slot| row_slots[slot]).collect(),
+    )))
+}
+
+fn repeatable_aggregate(function: &sqlparser::ast::Function) -> bool {
+    function.name.0.len() == 1
+        && ["count", "sum", "avg", "min", "max"]
+            .iter()
+            .any(|name| function.name.0[0].value.eq_ignore_ascii_case(name))
 }
 
 fn repeatable_filter(expr: &Expr) -> bool {
@@ -407,7 +647,7 @@ fn repeatable_filter(expr: &Expr) -> bool {
 struct SimpleCorrelation {
     query: Query,
     keys: Vec<Kind>,
-    args: Vec<Expr>,
+    slots: Vec<usize>,
     slice: Option<PartitionSlice>,
 }
 
@@ -424,9 +664,6 @@ fn simple_correlation(
         return Ok(None);
     };
     if outer.is_empty()
-        // The existing multi-source EXISTS path restricts the build to
-        // surviving join keys. Preserve that bounded build.
-        || (outer.len() > 1 && matches!(mode, SubqueryMode::Exists { .. }))
         || query.with.is_some()
         || (query.order_by.is_some() && query.limit.is_none() && query.offset.is_none())
         || !query.limit_by.is_empty()
@@ -545,14 +782,14 @@ fn simple_correlation(
         }) else {
             return Ok(None);
         };
-        let (table, field, ref outer_kind) = outer_info[outer_key];
+        let outer_kind = &outer_info[outer_key].2;
         let kind = &source.schema.fields[inner_key].kind;
         if !supported_key_kind(kind) || !same_hash_domain(kind, outer_kind) {
             return Ok(None);
         }
         keys.push(kind.clone());
         projection.push(SelectItem::UnnamedExpr(column(source, inner_key)));
-        outer_args.push(column(&outer[table], field));
+        outer_args.push(outer_key);
     }
     if keys.is_empty() {
         return Ok(None);
@@ -576,12 +813,12 @@ fn simple_correlation(
     Ok(Some(SimpleCorrelation {
         query: rewritten,
         keys,
-        args: outer_args,
+        slots: outer_args,
         slice,
     }))
 }
 
-type DependentCorrelation = (CompiledSelectPlan, Vec<Kind>, Vec<Expr>, DependentPlan);
+type DependentCorrelation = (CompiledSelectPlan, Vec<Kind>, Vec<usize>, DependentPlan);
 
 fn source_column(inputs: &[ParsedSource], (source, pos, _): &(usize, usize, Kind)) -> Expr {
     Expr::CompoundIdentifier(vec![
@@ -597,13 +834,73 @@ fn candidate_column(outer: bool, slot: usize) -> Expr {
     )))
 }
 
+fn signed_bounds(kind: &Kind) -> Option<[i128; 2]> {
+    let bits = match kind {
+        Kind::Int => 64,
+        Kind::Int32 | Kind::Int24 => 32,
+        Kind::Int16 => 16,
+        Kind::Int8 => 8,
+        _ => return None,
+    };
+    let limit = 1i128 << (bits - 1);
+    Some([-limit, limit - 1])
+}
+
+fn signed_expression_bounds(
+    expr: &Expr,
+    column_bounds: &impl Fn(&Expr) -> Option<[i128; 2]>,
+) -> Option<[i128; 2]> {
+    let expr = crate::bind::unparenthesized(expr);
+    if let Some(bounds) = column_bounds(expr) {
+        return Some(bounds);
+    }
+    let bounds = match expr {
+        Expr::Value(Value::Number(value, false)) => {
+            let value = i128::from(value.parse::<i64>().ok()?);
+            [value, value]
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => {
+            let [min, max] = signed_expression_bounds(expr, column_bounds)?;
+            [-max, -min]
+        }
+        Expr::BinaryOp { left, op, right } => {
+            let [lmin, lmax] = signed_expression_bounds(left, column_bounds)?;
+            let [rmin, rmax] = signed_expression_bounds(right, column_bounds)?;
+            match op {
+                BinaryOperator::Plus => [lmin + rmin, lmax + rmax],
+                BinaryOperator::Minus => [lmin - rmax, lmax - rmin],
+                BinaryOperator::Multiply => {
+                    let values = [lmin * rmin, lmin * rmax, lmax * rmin, lmax * rmax];
+                    [*values.iter().min()?, *values.iter().max()?]
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    bounds
+        .iter()
+        .all(|&n| i64::try_from(n).is_ok())
+        .then_some(bounds)
+}
+
 fn safe_candidate_source(source: &ParsedSource) -> bool {
     fn safe_plan(plan: &super::super::physical::PhysicalPlan) -> bool {
         fn safe_input(op: &PhysicalOp) -> bool {
             match op {
-                PhysicalOp::ColumnScan(scan) => scan.predicate.is_none(),
+                // Fused scan predicates only compare bound scalar columns
+                // with constants validated when the scan program is built.
+                PhysicalOp::ColumnScan(_) => true,
                 PhysicalOp::Derived(derived) => safe_plan(&derived.plan),
                 PhysicalOp::Spool(spool) => safe_plan(&spool.plan),
+                PhysicalOp::Set(set) if set.operator == SetOperator::Union && set.all => {
+                    [&set.left, &set.right]
+                        .into_iter()
+                        .all(|branch| branch.is_passthrough() && safe_plan(&branch.plan))
+                }
                 PhysicalOp::Project(project) => {
                     project
                         .exprs
@@ -626,6 +923,494 @@ fn safe_candidate_source(source: &ParsedSource) -> bool {
     }
 }
 
+const CANDIDATE_ALIAS: &str = "__mors_candidates";
+
+fn resolve_candidate_order(query: &mut Query) -> Result<()> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!()
+    };
+    if let Some(order) = &mut query.order_by {
+        for item in &mut order.exprs {
+            if let Expr::Identifier(id) = crate::bind::unparenthesized(&item.expr) {
+                if let Some(resolved) =
+                    crate::bind::resolve_order_identifier(&select.projection, id)?
+                {
+                    item.expr = resolved;
+                }
+            } else {
+                item.expr = crate::bind::expand_select_aliases(
+                    &item.expr,
+                    &select.projection,
+                    None,
+                    crate::bind::SelectAliasMode::BeforeColumns,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+struct CandidateDependencies<'s, 'a> {
+    distinct: bool,
+    scope: &'s mut SubqueryScope<'a>,
+    inner: &'s [ParsedSource],
+    inner_ranges: &'s [std::ops::Range<usize>],
+    outer: &'s [ParsedSource],
+    outer_ranges: &'s [std::ops::Range<usize>],
+    nested: Vec<Vec<ParsedSource>>,
+    query_depth: usize,
+    inner_slots: BTreeSet<usize>,
+    outer_slots: BTreeSet<usize>,
+    reuse_partitions: bool,
+}
+
+fn nested_bindings_are_local(parsed: &super::select::ParsedSelect<'_>) -> bool {
+    let select = parsed.select;
+    let (ranges, _) = compute_ranges_and_info(&parsed.inputs);
+    let local = |expr: &Expr| {
+        !crate::bind::has_subquery(expr)
+            && sqlparser::ast::visit_expressions(expr, |expr| {
+                let Some(column) = crate::bind::columns::column_reference(expr) else {
+                    return ControlFlow::Continue(());
+                };
+                if column.database.is_none()
+                    && matches!(
+                        resolve_in_scope(column.qualifier, column.column, &parsed.inputs, &ranges),
+                        ColumnLookup::Found { .. }
+                    )
+                {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            })
+            .is_continue()
+    };
+    parsed.node_on_exprs.iter().flatten().all(local)
+        && ((parsed.group_exprs.is_empty() && select.having.is_none())
+            || (parsed.group_exprs.iter().all(local)
+                && select.having.as_ref().is_none_or(local)
+                && select.projection.iter().all(|item| match item {
+                    SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                        local(expr)
+                    }
+                    _ => false,
+                })))
+}
+
+impl VisitorMut for CandidateDependencies<'_, '_> {
+    type Break = Option<crate::types::Error>;
+
+    fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
+        self.query_depth += 1;
+        if self.query_depth == 1 {
+            return ControlFlow::Continue(());
+        }
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return ControlFlow::Break(None);
+        };
+        // A two-source inner join uses the same local scope as the enclosing
+        // SELECT. More FROM items can introduce boundaries between ON clauses.
+        let has_joins = select.from.iter().any(|source| !source.joins.is_empty());
+        if query.with.is_some()
+            || !matches!(&select.group_by,
+                sqlparser::ast::GroupByExpr::Expressions(_, modifiers)
+                    if modifiers.is_empty())
+            || select.from.iter().any(|source| {
+                !matches!(source.relation, TableFactor::Table { args: None, .. })
+                    || source.joins.iter().any(|join| {
+                        !matches!(join.relation, TableFactor::Table { args: None, .. })
+                            || !matches!(
+                                join.join_operator,
+                                JoinOperator::Inner(JoinConstraint::On(_))
+                            )
+                    })
+            })
+        {
+            return ControlFlow::Break(None);
+        }
+        if let Err(error) = resolve_candidate_order(query) {
+            return ControlFlow::Break(Some(error));
+        }
+        let parsed = match parse_select_inputs(
+            query,
+            self.scope.shared,
+            self.scope.view,
+            self.scope.context,
+            self.scope.cancel,
+        ) {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => return ControlFlow::Break(None),
+            Err(error) => return ControlFlow::Break(Some(error)),
+        };
+        if parsed.inputs.iter().any(|source| {
+            source.base_table.is_none() || crate::schema::name_eq(&source.alias, CANDIDATE_ALIAS)
+        }) {
+            return ControlFlow::Break(None);
+        }
+        if (has_joins && parsed.inputs.len() != 2) || !nested_bindings_are_local(&parsed) {
+            return ControlFlow::Break(None);
+        }
+        self.nested.push(parsed.inputs);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<Self::Break> {
+        if self.query_depth > 1 {
+            self.nested.pop();
+        }
+        self.query_depth -= 1;
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
+        if let Expr::Function(function) = expr {
+            if function.over.is_some() {
+                return ControlFlow::Break(None);
+            }
+            self.reuse_partitions &= repeatable_aggregate(function);
+        }
+        if !matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+            return ControlFlow::Continue(());
+        }
+        let Some(reference) = crate::bind::columns::column_reference(expr) else {
+            return ControlFlow::Break(None);
+        };
+        if reference.database.is_some() {
+            return ControlFlow::Break(None);
+        }
+        for sources in self.nested.iter().rev() {
+            match crate::bind::columns::resolve_column_slot(
+                reference.qualifier,
+                reference.column,
+                sources
+                    .iter()
+                    .map(|source| (source.alias.as_str(), source.schema.fields.as_slice(), 0)),
+            ) {
+                ColumnLookup::Found { .. } => return ControlFlow::Continue(()),
+                ColumnLookup::MissingInRelation | ColumnLookup::Ambiguous => {
+                    return ControlFlow::Break(None);
+                }
+                ColumnLookup::NotFound => {}
+            }
+        }
+        let resolve = |sources, ranges| {
+            resolve_in_scope(reference.qualifier, reference.column, sources, ranges)
+        };
+        let (outer, slot) = match resolve(self.inner, self.inner_ranges) {
+            ColumnLookup::Found { slot, .. } => (false, slot),
+            ColumnLookup::MissingInRelation
+                if !self.distinct
+                    && !self
+                        .scope
+                        .context
+                        .subqueries
+                        .is_some_and(|s| s.is_view_definition()) =>
+            {
+                return ControlFlow::Break(None);
+            }
+            ColumnLookup::MissingInRelation => {
+                // A visible local qualifier shadows outer relations. Diagnose
+                // its field before checking DISTINCT projection membership.
+                return ControlFlow::Break(Some(crate::types::Error::new(
+                    20301,
+                    "HY000",
+                    format!(
+                        "invalid input: column '{}' does not exist",
+                        reference.column.value
+                    ),
+                )));
+            }
+            ColumnLookup::NotFound => match resolve(self.outer, self.outer_ranges) {
+                ColumnLookup::Found { slot, .. } => (true, slot),
+                _ => return ControlFlow::Break(None),
+            },
+            _ => return ControlFlow::Break(None),
+        };
+        if outer {
+            self.outer_slots.insert(slot);
+        } else {
+            self.inner_slots.insert(slot);
+        }
+        let column = candidate_column(outer, slot);
+        *expr = if self.nested.is_empty() {
+            column
+        } else {
+            let Expr::Identifier(name) = column else {
+                unreachable!()
+            };
+            Expr::CompoundIdentifier(vec![Ident::new(CANDIDATE_ALIAS), name])
+        };
+        ControlFlow::Continue(())
+    }
+}
+
+pub(super) const PARAMETER_ALIAS: &str = "__mors_dependent_values";
+
+pub(super) fn is_parameter_source(factor: &TableFactor) -> bool {
+    matches!(factor, TableFactor::Table { name, alias: None, args: None, .. }
+        if matches!(name.0.as_slice(), [id]
+            if id.quote_style == Some('[') && id.value == PARAMETER_ALIAS))
+}
+
+fn rewrite_set_branch(
+    branch: &mut SetExpr,
+    outer: &[ParsedSource],
+    outer_ranges: &[std::ops::Range<usize>],
+    scope: &mut SubqueryScope<'_>,
+    slots: &mut BTreeSet<usize>,
+) -> Result<Option<()>> {
+    match branch {
+        SetExpr::SetOperation { left, right, .. } => {
+            if rewrite_set_branch(left, outer, outer_ranges, scope, slots)?.is_none() {
+                return Ok(None);
+            }
+            return rewrite_set_branch(right, outer, outer_ranges, scope, slots);
+        }
+        SetExpr::Query(query) if query.with.is_none() => {
+            return rewrite_set_branch(&mut query.body, outer, outer_ranges, scope, slots);
+        }
+        _ => {}
+    }
+    let mut block = crate::sql::bare_query(branch.clone());
+    let SetExpr::Select(select) = block.body.as_ref() else {
+        return Ok(None);
+    };
+    if select.from.iter().any(|item| {
+        let supported_source = |relation: &TableFactor| {
+            matches!(
+                relation,
+                TableFactor::Table { args: None, .. } | TableFactor::Derived { lateral: false, .. }
+            )
+        };
+        item.joins.len() > 1
+            || !supported_source(&item.relation)
+            || item.joins.iter().any(|join| {
+                !supported_source(&join.relation)
+                    || !matches!(
+                        join.join_operator,
+                        JoinOperator::Inner(JoinConstraint::On(_)) | JoinOperator::CrossJoin
+                    )
+            })
+    }) || crate::bind::has_subquery(select.as_ref())
+    {
+        return Ok(None);
+    }
+    let Some(parsed) = parse_select_inputs(
+        &block,
+        scope.shared,
+        scope.view,
+        scope.context,
+        scope.cancel,
+    )?
+    else {
+        return Ok(None);
+    };
+    if parsed.inputs.iter().any(|source| {
+        !safe_candidate_source(source) || crate::schema::name_eq(&source.alias, PARAMETER_ALIAS)
+    }) {
+        return Ok(None);
+    }
+    if (!nested_bindings_are_local(&parsed)
+        && (!parsed.group_exprs.is_empty() || select.having.is_some()))
+        || parsed
+            .inputs
+            .iter()
+            .flat_map(|source| &source.schema.fields)
+            .any(|field| {
+                field
+                    .name
+                    .to_ascii_lowercase()
+                    .starts_with("__mors_candidate_out_")
+            })
+    {
+        return Ok(None);
+    }
+    let mut projection = expand_select_wildcards(&select.projection, &parsed, scope.view, false)?;
+    let mut selection = select.selection.clone();
+    let (local_ranges, _) = compute_ranges_and_info(&parsed.inputs);
+    let resolve = |expr: &Expr, local: std::ops::Range<usize>| {
+        let Some(column) = crate::bind::columns::column_reference(expr) else {
+            return Ok(None);
+        };
+        if column.database.is_some() {
+            return Err(());
+        }
+        match resolve_in_scope(
+            column.qualifier,
+            column.column,
+            &parsed.inputs[local.clone()],
+            &local_ranges[local],
+        ) {
+            ColumnLookup::Found { .. } => Ok(None),
+            ColumnLookup::NotFound => {
+                match resolve_in_scope(column.qualifier, column.column, outer, outer_ranges) {
+                    ColumnLookup::Found { slot, .. } => Ok(Some(slot)),
+                    _ => Err(()),
+                }
+            }
+            _ => Err(()),
+        }
+    };
+    if sqlparser::ast::visit_expressions(&projection, |expr| {
+        match resolve(expr, 0..parsed.inputs.len()) {
+            Ok(None) => ControlFlow::Continue(()),
+            _ => ControlFlow::Break(()),
+        }
+    })
+    .is_break()
+    {
+        return Ok(None);
+    }
+    let mut bind = |predicate: &mut Expr, local: std::ops::Range<usize>| {
+        sqlparser::ast::visit_expressions_mut(predicate, |expr| {
+            match resolve(expr, local.clone()) {
+                Ok(Some(slot)) => {
+                    slots.insert(slot);
+                    let Expr::Identifier(name) = candidate_column(true, slot) else {
+                        unreachable!()
+                    };
+                    *expr = Expr::CompoundIdentifier(vec![Ident::new(PARAMETER_ALIAS), name]);
+                    ControlFlow::Continue(())
+                }
+                Ok(None) => ControlFlow::Continue(()),
+                Err(()) => ControlFlow::Break(()),
+            }
+        })
+        .is_continue()
+    };
+    if selection
+        .as_mut()
+        .is_some_and(|expr| !bind(expr, 0..parsed.inputs.len()))
+    {
+        return Ok(None);
+    }
+    // An INNER JOIN sees only its own operands and the enclosing scopes.
+    // Resolve before moving the predicate into the parameterized filter.
+    let mut from = select.from.clone();
+    let mut start = 0;
+    let mut filters = Vec::new();
+    for item in &mut from {
+        let mut end = start + 1;
+        for join in &mut item.joins {
+            end += 1;
+            if let JoinOperator::Inner(JoinConstraint::On(expr)) = &mut join.join_operator {
+                if !bind(expr, start..end) {
+                    return Ok(None);
+                }
+                filters.push(expr.clone());
+                join.join_operator = JoinOperator::CrossJoin;
+            }
+        }
+        start = end;
+    }
+    filters.extend(selection);
+    let SetExpr::Select(select) = block.body.as_mut() else {
+        unreachable!()
+    };
+    select.projection.clear();
+    select.projection.append(&mut projection);
+    select.selection = combine_conjuncts(filters);
+    select.from = from;
+    select.from.insert(
+        0,
+        sqlparser::ast::TableWithJoins {
+            relation: TableFactor::Table {
+                name: sqlparser::ast::ObjectName(vec![Ident::with_quote('[', PARAMETER_ALIAS)]),
+                alias: None,
+                args: None,
+                with_hints: Vec::new(),
+                version: None,
+                with_ordinality: false,
+                partitions: Vec::new(),
+                json_path: None,
+            },
+            joins: Vec::new(),
+        },
+    );
+    *branch = *block.body;
+    Ok(Some(()))
+}
+
+fn parameterized_query(
+    query: &Query,
+    outer: &[ParsedSource],
+    scope: &mut SubqueryScope<'_>,
+) -> Result<Option<DependentCorrelation>> {
+    if outer.is_empty()
+        || query.with.is_some()
+        || scope.context.lock_trace.is_some()
+        || scope.shared.parameter_source.is_some()
+    {
+        return Ok(None);
+    }
+    let mut candidate = query.clone();
+    let (outer_ranges, outer_info) = compute_ranges_and_info(outer);
+    let reuse_partitions = sqlparser::ast::visit_expressions(query, |expr| match expr {
+        Expr::Function(f) if repeatable_aggregate(f) => ControlFlow::Continue(()),
+        Expr::Function(_) | Expr::IntroducedString { .. } => ControlFlow::Break(()),
+        Expr::Identifier(id) if crate::bind::is_unquoted_variable(id) => ControlFlow::Break(()),
+        Expr::CompoundIdentifier(ids) if ids.iter().any(crate::bind::is_unquoted_variable) => {
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_continue();
+    let mut slots = BTreeSet::new();
+    {
+        let branch = candidate.body.as_mut();
+        if rewrite_set_branch(branch, outer, &outer_ranges, scope, &mut slots)?.is_none() {
+            return Ok(None);
+        }
+    }
+    if slots.is_empty() {
+        return Ok(None);
+    }
+    let keys: Vec<_> = slots
+        .iter()
+        .map(|&slot| outer_info[slot].2.clone())
+        .collect();
+    if keys.iter().any(|kind| !supported_key_kind(kind)) {
+        return Ok(None);
+    }
+    let mut schema = crate::execute::schema(keys.clone());
+    for (field, slot) in schema.fields.iter_mut().zip(slots.iter().copied()) {
+        let Expr::Identifier(name) = candidate_column(true, slot) else {
+            unreachable!()
+        };
+        field.name = name.value;
+    }
+    scope.shared.parameter_source = Some(schema.clone());
+    let compiled = scope.bind_independent(&candidate, false);
+    scope.shared.parameter_source = None;
+    let Some(compiled) = compiled? else {
+        return Ok(None);
+    };
+    let limit_zero = matches!(&compiled.0.root, PhysicalOp::Limit(limit) if limit.limit == Some(0));
+    Ok(Some((
+        compiled,
+        keys,
+        slots.iter().copied().collect(),
+        DependentPlan {
+            reuse_slot: None,
+            reuse_partitions,
+            check_scalar_before_case: false,
+            limit_zero,
+            right: super::super::physical::PhysicalPlan {
+                root: PhysicalOp::OneRow,
+                output_width: 1,
+                subqueries: Vec::new(),
+                division_by_zero_is_error: false,
+            },
+            schema,
+            equality: Vec::new(),
+            range: None,
+            prefix: None,
+            charge_scans: true,
+        },
+    )))
+}
+
 fn dependent_correlation(
     query: &Query,
     outer: &[ParsedSource],
@@ -633,9 +1418,6 @@ fn dependent_correlation(
     mode: &SubqueryMode,
 ) -> Result<Option<DependentCorrelation>> {
     let SetExpr::Select(select) = query.body.as_ref() else {
-        return Ok(None);
-    };
-    let Some(selection) = &select.selection else {
         return Ok(None);
     };
     if outer.is_empty() || query.with.is_some() || scope.context.lock_trace.is_some() {
@@ -646,11 +1428,10 @@ fn dependent_correlation(
     else {
         return Ok(None);
     };
-    if parsed.inputs.is_empty()
-        || parsed
-            .inputs
-            .iter()
-            .any(|source| !safe_candidate_source(source))
+    if parsed
+        .inputs
+        .iter()
+        .any(|source| !safe_candidate_source(source))
         || crate::series::is_apply(query)
         || !parsed.merged_using_exprs.is_empty()
     {
@@ -658,12 +1439,13 @@ fn dependent_correlation(
     }
     let inner = &parsed.inputs;
     let (inner_ranges, inner_info) = compute_ranges_and_info(inner);
-    if parsed
+    let has_cross_join = parsed
         .node_on_exprs
         .iter()
         .filter(|on| !on.is_empty())
         .count()
-        != inner.len() - 1
+        != inner.len().saturating_sub(1);
+    if (has_cross_join && parsed.has_outer_join)
         || parsed.node_on_exprs.iter().flatten().any(|on| {
             let Expr::BinaryOp {
                 left,
@@ -673,36 +1455,141 @@ fn dependent_correlation(
             else {
                 return true;
             };
-            crate::join::column_reference(left).is_none()
-                || crate::join::column_reference(right).is_none()
+            crate::bind::columns::column_reference(left).is_none()
+                || crate::bind::columns::column_reference(right).is_none()
         })
     {
         return Ok(None);
     }
     let (outer_ranges, outer_info) = compute_ranges_and_info(outer);
-    let mut bound = selection.clone();
-    let mut used_outer = false;
-    if !bind_correlated_expr(
-        &mut bound,
-        inner,
-        &inner_ranges,
-        outer,
-        &outer_ranges,
-        &mut used_outer,
-    ) || !used_outer
+    // Projection-only capture must not give a new aggregate owner to an
+    // expression such as HAVING SUM(outer_column) = inner_column.
+    if select.selection.is_none()
+        && (select.having.as_ref().is_some_and(contains_aggregate)
+            || select.projection.iter().any(|item| match item {
+                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                    contains_aggregate(expr)
+                }
+                _ => false,
+            }))
     {
         return Ok(None);
     }
-
     let mut predicates = Vec::new();
-    split_conjuncts(&bound, &mut predicates);
+    if let Some(selection) = &select.selection {
+        split_conjuncts(selection, &mut predicates);
+    }
+    let predicate_count = predicates.len();
+    let local_kind = |expr: &Expr| slot_index(expr).map(|slot| &inner_info[slot].2);
+    let outer_kind = |expr: &Expr| outer_slot_index(expr).map(|slot| &outer_info[slot].2);
+    let local_bounds = |expr: &Expr| local_kind(expr).and_then(signed_bounds);
+    let either_kind = |expr: &Expr| local_kind(expr).or_else(|| outer_kind(expr));
+    let either_bounds = |expr: &Expr| either_kind(expr).and_then(signed_bounds);
+    let mut check_scalar_before_case = predicate_count > 0
+        && parsed.limit.is_none_or(|limit| limit > 1)
+        && parsed.group_exprs.is_empty()
+        && select.having.is_none()
+        && query.order_by.is_none()
+        && select.projection.iter().all(|item| {
+            safe_exists_projection_item(item, inner, &inner_ranges, outer, &outer_ranges)
+        });
+    let binds_edge = |expr: &Expr| {
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } = crate::bind::unparenthesized(expr)
+        else {
+            return None;
+        };
+        let left = slot_index(left)?;
+        let right = slot_index(right)?;
+        let (left_table, _, left_kind) = &inner_info[left];
+        let (right_table, _, right_kind) = &inner_info[right];
+        if left_table == right_table || !same_hash_domain(left_kind, right_kind) {
+            return None;
+        }
+        Some((*left_table, *right_table))
+    };
+    let mut local_join_edges = Vec::new();
+    let mut local_join_predicates = Vec::new();
+    let mut safe_to_filter_candidates = true;
+    if has_cross_join {
+        for on in parsed.node_on_exprs.iter().flatten() {
+            let mut bound = on.clone();
+            if bind_correlated_expr(
+                &mut bound,
+                inner,
+                &inner_ranges,
+                outer,
+                &outer_ranges,
+                &mut false,
+            ) && let Some(edge) = binds_edge(&bound)
+            {
+                local_join_edges.push(edge);
+            }
+        }
+    }
     let mut equality = Vec::new();
+    let mut expression_equality = None;
     let mut range = None;
     let mut has_ordered_comparison = false;
-    for predicate in &predicates {
-        let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(predicate) else {
+    let mut used_outer = false;
+    let mut has_unindexed_filter = false;
+    let has_nested_filter = select
+        .selection
+        .as_ref()
+        .is_some_and(crate::bind::has_subquery);
+    for mut predicate in predicates {
+        let original = predicate.clone();
+        if !bind_correlated_expr(
+            &mut predicate,
+            inner,
+            &inner_ranges,
+            outer,
+            &outer_ranges,
+            &mut used_outer,
+        ) {
+            if has_nested_filter {
+                check_scalar_before_case = false;
+                safe_to_filter_candidates = false;
+                continue;
+            }
+            return Ok(None);
+        }
+        let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(&predicate) else {
+            let mut inner_slots = BTreeSet::new();
+            let mut outer_slots = BTreeSet::new();
+            has_unindexed_filter |=
+                collect_slots_with(&predicate, &mut inner_slots, Some(&mut outer_slots))
+                    && !inner_slots.is_empty()
+                    && !outer_slots.is_empty();
+            check_scalar_before_case = false;
+            safe_to_filter_candidates = false;
             continue;
         };
+        let comparison = matches!(
+            op,
+            BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::LtEq
+                | BinaryOperator::Gt
+                | BinaryOperator::GtEq
+        );
+        let domains = either_kind(left).zip(either_kind(right));
+        let total_comparison = comparison
+            && (domains.is_some_and(|(left, right)| same_hash_domain(left, right))
+                || (signed_expression_bounds(left, &either_bounds).is_some()
+                    && signed_expression_bounds(right, &either_bounds).is_some()));
+        check_scalar_before_case &= total_comparison;
+        safe_to_filter_candidates &= total_comparison
+            || (comparison
+                && domains.is_some_and(|(left, right)| RangeKey::scale_for(left, right).is_some()));
+        if has_cross_join && let Some(edge) = binds_edge(&predicate) {
+            local_join_edges.push(edge);
+            local_join_predicates.push(original.clone());
+        }
         let (inner, outer, op) = match (slot_index(left), outer_slot_index(right)) {
             (Some(inner), Some(outer)) => (inner, outer, op.clone()),
             _ => match (slot_index(right), outer_slot_index(left)) {
@@ -717,7 +1604,42 @@ fn dependent_correlation(
                         op => op.clone(),
                     },
                 ),
-                _ => continue,
+                _ => {
+                    if predicate_count == 1
+                        && *op == BinaryOperator::Eq
+                        && let Expr::BinaryOp {
+                            left: original_left,
+                            right: original_right,
+                            ..
+                        } = crate::bind::unparenthesized(&original)
+                    {
+                        expression_equality =
+                            [(left, right, original_left), (right, left, original_right)]
+                                .into_iter()
+                                .find_map(|(expression, key, original)| {
+                                    let key = outer_slot_index(key)?;
+                                    signed_bounds(&outer_info[key].2)?;
+                                    signed_expression_bounds(expression, &local_bounds)?;
+                                    Some((original.as_ref().clone(), key))
+                                });
+                    }
+                    if matches!(
+                        op,
+                        BinaryOperator::Eq
+                            | BinaryOperator::NotEq
+                            | BinaryOperator::Lt
+                            | BinaryOperator::LtEq
+                            | BinaryOperator::Gt
+                            | BinaryOperator::GtEq
+                            | BinaryOperator::Or
+                    ) {
+                        let mut inner_slots = BTreeSet::new();
+                        let mut outer_slots = BTreeSet::new();
+                        collect_slots_with(&predicate, &mut inner_slots, Some(&mut outer_slots));
+                        has_unindexed_filter |= !inner_slots.is_empty() && !outer_slots.is_empty();
+                    }
+                    continue;
+                }
             },
         };
         let ordered = matches!(
@@ -735,9 +1657,10 @@ fn dependent_correlation(
         has_ordered_comparison |= ordered && same_hash_domain(ikind, okind);
         if op == BinaryOperator::Eq && supported_key_kind(ikind) && same_hash_domain(ikind, okind) {
             equality.push((inner, outer));
-        } else if ordered
+        } else if (ordered || op == BinaryOperator::Eq)
             && range.as_ref().is_none_or(|range: &RangeKey| {
-                range.op == BinaryOperator::NotEq && op != BinaryOperator::NotEq
+                op == BinaryOperator::Eq && range.op != BinaryOperator::Eq
+                    || range.op == BinaryOperator::NotEq && op != BinaryOperator::NotEq
             })
             && let Some(scale) = RangeKey::scale_for(ikind, okind)
         {
@@ -749,25 +1672,33 @@ fn dependent_correlation(
             });
         }
     }
-    if equality.is_empty() && range.is_none() && !has_ordered_comparison {
+    let column_comparison = !equality.is_empty() || range.is_some() || has_ordered_comparison;
+    let mut needs_cross_lookup = has_cross_join;
+    if has_cross_join && safe_to_filter_candidates {
+        let mut connected = BTreeSet::from([0]);
+        loop {
+            let previous = connected.len();
+            for &(left, right) in &local_join_edges {
+                if connected.contains(&left) || connected.contains(&right) {
+                    connected.extend([left, right]);
+                }
+            }
+            if connected.len() == previous {
+                break;
+            }
+        }
+        needs_cross_lookup = connected.len() != inner.len();
+    }
+    if needs_cross_lookup
+        && (inner.len() != 2 || equality.is_empty() || equality.len() != predicate_count)
+    {
         return Ok(None);
     }
-    let bind_column = |column: &mut Expr| {
-        if !matches!(column, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
-            return true;
-        }
-        let mut from_outer = false;
-        bind_correlated_expr(
-            column,
-            inner,
-            &inner_ranges,
-            outer,
-            &outer_ranges,
-            &mut from_outer,
-        )
-    };
-    // Only operations whose evaluation can be shared across the same
-    // dependency can use a shared candidate partition.
+    if used_outer && !column_comparison && !has_unindexed_filter && !has_nested_filter {
+        return Ok(None);
+    }
+    // Expression comparisons without an index run in the candidate SELECT.
+    // This keeps fallible arithmetic in the partition that consumes it.
     let mut candidate = query.clone();
     let SetExpr::Select(candidate_select) = candidate.body.as_mut() else {
         unreachable!()
@@ -792,44 +1723,15 @@ fn dependent_correlation(
             false,
         )))];
     }
-    if candidate_select.projection.iter().any(|item| {
-        matches!(
-            item,
-            SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..)
-        )
-    }) {
-        return Ok(None);
-    }
-    let resolve_order = |query: &mut Query| -> Result<()> {
-        let SetExpr::Select(select) = query.body.as_ref() else {
-            unreachable!()
-        };
-        if let Some(order) = &mut query.order_by {
-            for item in &mut order.exprs {
-                if let Expr::Identifier(id) = crate::bind::unparenthesized(&item.expr) {
-                    if let Some(resolved) =
-                        crate::bind::resolve_order_identifier(&select.projection, id)?
-                    {
-                        item.expr = resolved;
-                    }
-                } else {
-                    item.expr = crate::bind::expand_select_aliases(
-                        &item.expr,
-                        &select.projection,
-                        None,
-                        crate::bind::SelectAliasMode::BeforeColumns,
-                    );
-                }
-            }
-        }
-        Ok(())
-    };
+    candidate_select.projection =
+        expand_select_wildcards(&candidate_select.projection, &parsed, scope.view, false)?;
     let mut logical = if let Some(sources) = group_sources {
         let mut logical = candidate.clone();
         let SetExpr::Select(select) = logical.body.as_mut() else {
             unreachable!()
         };
-        select.projection.clone_from(&sources.projection);
+        select.projection =
+            expand_select_wildcards(&sources.projection, &parsed, scope.view, false)?;
         select.group_by.clone_from(&sources.group_by);
         select.having.clone_from(&sources.having);
         logical.order_by.clone_from(&sources.order_by);
@@ -837,47 +1739,37 @@ fn dependent_correlation(
     } else {
         None
     };
-    resolve_order(&mut candidate)?;
+    resolve_candidate_order(&mut candidate)?;
     if let Some(logical) = &mut logical {
-        resolve_order(logical)?;
+        resolve_candidate_order(logical)?;
     }
-    let mut inner_slots = BTreeSet::new();
-    let mut outer_slots = BTreeSet::new();
-    let mut rewrite = |expr: &mut Expr| {
-        match expr {
-            Expr::Function(function)
-                if function.over.is_some()
-                    || !["count", "sum", "avg", "min", "max"].iter().any(|name| {
-                        function.name.0.len() == 1
-                            && function.name.0[0].value.eq_ignore_ascii_case(name)
-                    }) =>
-            {
-                return ControlFlow::Break(());
-            }
-            Expr::Subquery(_)
-            | Expr::InSubquery { .. }
-            | Expr::Exists { .. }
-            | Expr::AnyOp { .. }
-            | Expr::AllOp { .. } => return ControlFlow::Break(()),
-            _ => {}
-        }
-        if !bind_column(expr) {
-            return ControlFlow::Break(());
-        }
-        if let Some(slot) = slot_index(expr) {
-            inner_slots.insert(slot);
-            *expr = candidate_column(false, slot);
-        } else if let Some(slot) = outer_slot_index(expr) {
-            outer_slots.insert(slot);
-            *expr = candidate_column(true, slot);
-        }
-        ControlFlow::Continue(())
+    let mut rewrite = CandidateDependencies {
+        distinct: matches!(candidate.body.as_ref(), SetExpr::Select(select) if select.distinct.is_some()),
+        scope,
+        inner,
+        inner_ranges: &inner_ranges,
+        outer,
+        outer_ranges: &outer_ranges,
+        nested: Vec::new(),
+        query_depth: 0,
+        inner_slots: BTreeSet::new(),
+        outer_slots: BTreeSet::new(),
+        reuse_partitions: true,
     };
-    if sqlparser::ast::visit_expressions_mut(&mut candidate, &mut rewrite).is_break()
-        || logical.as_mut().is_some_and(|logical| {
-            sqlparser::ast::visit_expressions_mut(logical, &mut rewrite).is_break()
-        })
-    {
+    for query in std::iter::once(&mut candidate).chain(logical.as_mut()) {
+        match query.visit(&mut rewrite) {
+            ControlFlow::Continue(()) => {}
+            ControlFlow::Break(None) => return Ok(None),
+            ControlFlow::Break(Some(error)) => return Err(error),
+        }
+    }
+    let CandidateDependencies {
+        inner_slots,
+        outer_slots,
+        reuse_partitions,
+        ..
+    } = rewrite;
+    if outer_slots.is_empty() {
         return Ok(None);
     }
 
@@ -889,7 +1781,11 @@ fn dependent_correlation(
         unreachable!()
     };
     right_select.select_token.0.token = sqlparser::tokenizer::Token::EOF;
-    right_select.selection = None;
+    right_select.selection = if needs_cross_lookup {
+        None
+    } else {
+        combine_conjuncts(local_join_predicates)
+    };
     right_select.group_by = sqlparser::ast::GroupByExpr::Expressions(Vec::new(), Vec::new());
     right_select.having = None;
     right_select.distinct = None;
@@ -897,7 +1793,23 @@ fn dependent_correlation(
         .iter()
         .map(|&slot| SelectItem::UnnamedExpr(source_column(inner, &inner_info[slot])))
         .collect();
-    let Some((right, right_schema, _, _)) = scope.bind_independent(&right)? else {
+    let carries_only_cardinality = right_select.projection.is_empty();
+    if carries_only_cardinality {
+        right_select
+            .projection
+            .push(SelectItem::UnnamedExpr(Expr::Value(Value::Number(
+                "1".into(),
+                false,
+            ))));
+    }
+    let expression_equality = expression_equality.map(|(expression, dependency)| {
+        let slot = right_select.projection.len();
+        right_select
+            .projection
+            .push(SelectItem::UnnamedExpr(expression));
+        (slot, dependency)
+    });
+    let Some((right, right_schema, _, _)) = scope.bind_independent(&right, false)? else {
         return Ok(None);
     };
     let keys: Vec<_> = outer_slots
@@ -911,44 +1823,46 @@ fn dependent_correlation(
         right_schema
             .fields
             .iter()
+            .take(right_schema.fields.len() - usize::from(expression_equality.is_some()))
             .map(|f| f.kind.clone())
             .chain(keys.iter().cloned())
             .collect(),
     );
-    for (field, (outer, slot)) in schema.fields.iter_mut().zip(
-        inner_slots
-            .iter()
-            .map(|&i| (false, i))
-            .chain(outer_slots.iter().map(|&i| (true, i))),
-    ) {
+    for (field, (outer, slot)) in schema
+        .fields
+        .iter_mut()
+        .skip(usize::from(carries_only_cardinality))
+        .zip(
+            inner_slots
+                .iter()
+                .map(|&i| (false, i))
+                .chain(outer_slots.iter().map(|&i| (true, i))),
+        )
+    {
         let Expr::Identifier(name) = candidate_column(outer, slot) else {
             unreachable!()
         };
         field.name = name.value;
     }
-    let column_labels = inner_slots
-        .iter()
-        .map(|&slot| source_column(inner, &inner_info[slot]).to_string())
+    let column_labels = carries_only_cardinality
+        .then(|| right_schema.fields[0].name.clone())
+        .into_iter()
+        .chain(
+            inner_slots
+                .iter()
+                .map(|&slot| source_column(inner, &inner_info[slot]).to_string()),
+        )
         .chain(
             outer_slots
                 .iter()
                 .map(|&slot| source_column(outer, &outer_info[slot]).to_string()),
         )
         .collect();
-    let alias = "__mors_candidates";
+    let alias = CANDIDATE_ALIAS;
     let source = ParsedSource {
+        scope_depth: 0,
         alias: alias.to_owned(),
-        binding_factor: TableFactor::Table {
-            name: sqlparser::ast::ObjectName(vec![Ident::new(alias)]),
-            alias: None,
-            args: None,
-            with_hints: Vec::new(),
-            version: None,
-            with_ordinality: false,
-            partitions: Vec::new(),
-            json_path: None,
-        },
-        origin: None,
+        binding_factor: input_factor(alias),
         schema: schema.clone(),
         column_labels: Some(column_labels),
         base_table: None,
@@ -984,7 +1898,7 @@ fn dependent_correlation(
             })],
         });
     }
-    let Some(plan) = compile_select_input(
+    let compiled = compile_select_input(
         &candidate,
         scope.shared,
         scope.view,
@@ -994,8 +1908,8 @@ fn dependent_correlation(
         },
         scope.cancel,
         Some(source),
-    )?
-    else {
+    );
+    let Some(plan) = compiled? else {
         return Ok(None);
     };
     let input_position = |slot| {
@@ -1010,56 +1924,56 @@ fn dependent_correlation(
             .position(|&value| value == slot)
             .expect("bound dependency position")
     };
-    let args = outer_slots
-        .iter()
-        .map(|&slot| source_column(outer, &outer_info[slot]))
-        .collect();
-    let prefix = if let [inner] = inner.as_slice() {
-        let fields: Vec<_> = inner
+    let prefix = inner.iter().zip(&inner_ranges).find_map(|(source, slots)| {
+        if inner.len() != 1 && (!needs_cross_lookup || source.base_table.is_none()) {
+            return None;
+        }
+        let fields: Vec<_> = source
             .schema
             .primary
             .iter()
             .map_while(|&primary| {
-                let field = &inner.schema.fields[primary];
+                let field = &source.schema.fields[primary];
                 let &(_, dependency) = equality.iter().find(|&&(slot, dep)| {
-                    slot == primary && field.kind.is_integer() && outer_info[dep].2.is_integer()
+                    let outer = &outer_info[dep].2;
+                    slot == slots.start + primary
+                        && ((field.kind.is_integer() && outer.is_integer())
+                            || (matches!(field.kind, Kind::Varchar(_)) && &field.kind == outer))
                 })?;
                 Some((argument_position(dependency), field.clone()))
             })
             .collect();
-        if let Some(&first) = inner.schema.primary.first().filter(|_| !fields.is_empty()) {
-            super::select::trace_output_runtime_target(
-                &right.root,
-                input_position(first),
-                scope.view,
-            )
-            .map(|target| PrefixProbe {
+        if fields.is_empty() || (needs_cross_lookup && fields.len() != source.schema.primary.len())
+        {
+            return None;
+        }
+        let first = slots.start + source.schema.primary[0];
+        super::select::trace_output_scan(&right.root, input_position(first), scope.view).map(
+            |target| PrefixProbe {
                 scan_id: target.scan_id,
                 fields,
-            })
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    if prefix.is_none() && outer.len() > 1 && matches!(mode, SubqueryMode::Exists { .. }) {
-        // The established multi-source EXISTS path can restrict its build to
-        // surviving outer join keys. Preserve that path when no prefix is available.
+            },
+        )
+    });
+    if needs_cross_lookup && prefix.is_none() {
         return Ok(None);
     }
     Ok(Some((
         plan,
         keys,
-        args,
+        outer_slots.iter().copied().collect(),
         DependentPlan {
+            charge_scans: false,
             reuse_slot: None,
+            reuse_partitions,
+            check_scalar_before_case: check_scalar_before_case && reuse_partitions,
             limit_zero: parsed.limit == Some(0),
             right,
             schema,
             equality: equality
                 .into_iter()
                 .map(|(inner, outer)| (input_position(inner), argument_position(outer)))
+                .chain(expression_equality.map(|(slot, outer)| (slot, argument_position(outer))))
                 .collect(),
             range: range.map(|r| RangeKey {
                 inner: input_position(r.inner),
@@ -1247,6 +2161,7 @@ pub(super) struct CorrelatedJoinSpec {
 pub(super) enum CorrelatedSubqueryMode {
     Exists(bool),
     ScalarAgg,
+    IntegerExtrema,
 }
 
 pub(super) fn resolve_in_scope(
@@ -1255,17 +2170,33 @@ pub(super) fn resolve_in_scope(
     inputs: &[ParsedSource],
     ranges: &[std::ops::Range<usize>],
 ) -> ColumnLookup {
-    crate::join::resolve_column_slot(
-        qualifier,
-        column,
-        inputs.iter().zip(ranges).map(|(source, range)| {
-            (
-                source.alias.as_str(),
-                source.schema.fields.as_slice(),
-                range.start,
-            )
-        }),
-    )
+    // Search the nearest block first. A shadowing relation with a missing
+    // field is a binding error, not a reference to a more distant relation.
+    let mut start = 0;
+    for frame in inputs.chunk_by(|a, b| a.scope_depth == b.scope_depth) {
+        let found = crate::bind::columns::resolve_column_slot(
+            qualifier,
+            column,
+            frame.iter().zip(&ranges[start..]).map(|(source, range)| {
+                (
+                    source.alias.as_str(),
+                    source.schema.fields.as_slice(),
+                    range.start,
+                )
+            }),
+        );
+        match found {
+            ColumnLookup::Found { slot, relation } => {
+                return ColumnLookup::Found {
+                    slot,
+                    relation: start + relation,
+                };
+            }
+            ColumnLookup::NotFound => start += frame.len(),
+            other => return other,
+        }
+    }
+    ColumnLookup::NotFound
 }
 
 pub(super) fn bind_correlated_expr(
@@ -1286,7 +2217,7 @@ pub(super) fn bind_correlated_expr(
             used_outer,
         ),
         Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
-            let Some(reference) = crate::join::column_reference(expr) else {
+            let Some(reference) = crate::bind::columns::column_reference(expr) else {
                 return false;
             };
             if reference.database.is_some() {
@@ -1620,6 +2551,7 @@ pub(super) fn compile_correlated_subquery(
     scope: &mut SubqueryScope<'_>,
 ) -> Result<Option<CorrelatedJoinSpec>> {
     let mut inner_plans = Vec::new();
+    let integer_extrema = matches!(mode, CorrelatedSubqueryMode::IntegerExtrema);
     let Some(mut inner_parsed) = parse_select_inputs(
         subquery,
         scope.shared,
@@ -1637,6 +2569,11 @@ pub(super) fn compile_correlated_subquery(
         || inner_parsed.limit.is_some()
         || inner_parsed.offset != 0
         || inner_parsed.select.having.is_some()
+        || (integer_extrema
+            && inner_parsed
+                .inputs
+                .iter()
+                .any(|input| input.base_table.is_none() || input.is_virtual_system))
     {
         return Ok(None);
     }
@@ -1660,7 +2597,7 @@ pub(super) fn compile_correlated_subquery(
             }
             None
         }
-        CorrelatedSubqueryMode::ScalarAgg => {
+        CorrelatedSubqueryMode::ScalarAgg | CorrelatedSubqueryMode::IntegerExtrema => {
             let [item] = inner_parsed.select.projection.as_slice() else {
                 return Ok(None);
             };
@@ -1686,6 +2623,14 @@ pub(super) fn compile_correlated_subquery(
             }
             fold_constant_ast(&mut bound_proj, scope.context);
             if !collect_slots(&bound_proj, &mut proj_slots) {
+                return Ok(None);
+            }
+            if integer_extrema
+                && (proj_slots.len() != 1
+                    || !inner_global_info[*proj_slots.first().expect("local extrema column")]
+                        .2
+                        .is_integer())
+            {
                 return Ok(None);
             }
             Some(bound_proj)
@@ -1717,6 +2662,21 @@ pub(super) fn compile_correlated_subquery(
         ) {
             return Ok(None);
         }
+        if integer_extrema {
+            let integer = |operand: &Expr| {
+                let operand = crate::bind::unparenthesized(operand);
+                slot_index(operand).is_some_and(|slot| inner_global_info[slot].2.is_integer())
+                    || outer_slot_index(operand).is_some_and(|slot| outer_info[slot].2.is_integer())
+                    || matches!(operand, Expr::Value(Value::Number(value, _))
+                        if value.parse::<i64>().is_ok())
+            };
+            if !matches!(crate::bind::unparenthesized(&conjunct),
+                Expr::BinaryOp { left, op: BinaryOperator::Eq, right }
+                    if integer(left) && integer(right))
+            {
+                return Ok(None);
+            }
+        }
         if !used_outer {
             let mut inner_scope = SubqueryScope {
                 shared: scope.shared,
@@ -1725,7 +2685,6 @@ pub(super) fn compile_correlated_subquery(
                 cancel: scope.cancel,
                 plans: inner_plans,
                 dependent_builds: Vec::new(),
-                allow_raw_subqueries: false,
             };
             let ok = detach_subqueries(&mut conjunct, &mut inner_scope, &[])?.is_some();
             inner_plans = inner_scope.plans;
@@ -1767,7 +2726,10 @@ pub(super) fn compile_correlated_subquery(
                 }
             }
         }
-        if matches!(mode, CorrelatedSubqueryMode::ScalarAgg) {
+        if matches!(
+            mode,
+            CorrelatedSubqueryMode::ScalarAgg | CorrelatedSubqueryMode::IntegerExtrema
+        ) {
             return Ok(None);
         }
         let mut res_in = BTreeSet::new();
@@ -1799,13 +2761,10 @@ pub(super) fn compile_correlated_subquery(
         .collect();
     let inner_cenv = CompileEnv {
         ivfflat_query: None,
-        join_correlation_filter: None,
         context: scope.context,
         subqueries: &bindings,
         fulltext_sources: &[],
-        outer_columns: &[],
         binding_complete: false,
-        grouped_scope: None,
     };
 
     let Some(inner_preds) = classify_inner_predicates(
@@ -1819,6 +2778,10 @@ pub(super) fn compile_correlated_subquery(
     let Some(inner_join_plan) = plan_join_order(&inner_parsed, &inner_preds) else {
         return Ok(None);
     };
+
+    if integer_extrema && !inner_join_plan.connected {
+        return Ok(None);
+    }
 
     let mut inner_join_key_globals = BTreeSet::new();
     for edge in &inner_preds.join_edges {
@@ -1902,7 +2865,7 @@ pub(super) fn compile_correlated_subquery(
                 JoinType::Semi
             }
         }
-        CorrelatedSubqueryMode::ScalarAgg => {
+        CorrelatedSubqueryMode::ScalarAgg | CorrelatedSubqueryMode::IntegerExtrema => {
             let bound_proj = bound_proj_expr.unwrap();
             let inner_base_slots = slot_lookup_map(&inner_globals, &inner_global_info);
             let mut group_globals = Vec::new();

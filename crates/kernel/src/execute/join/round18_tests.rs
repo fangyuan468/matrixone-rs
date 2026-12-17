@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 
 #[test]
 fn fixed_decimal_hash_keys_follow_numeric_equality() {
-    let key = |value: &str| crate::join::hash_key(&[Cell::Decimal(value.into())], &[0]).unwrap();
+    let key = |value: &str| crate::keys::hash_key(&[Cell::Decimal(value.into())], &[0]).unwrap();
     assert!(key("1.00") == key("1.0"));
     assert!(key("-0.00") == key("0"));
     assert!(key("-12.340") == key("-12.34"));
@@ -22,7 +22,7 @@ fn fixed_decimal_hash_keys_follow_numeric_equality() {
     }
     assert!(
         key("1234567890123456789012345678901234567890")
-            == Some(crate::join::HashKey::Scalar(
+            == Some(crate::keys::HashKey::Scalar(
                 crate::keys::EqualityKey::Decimal(
                     "1234567890123456789012345678901234567890".into()
                 )

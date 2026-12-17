@@ -50,6 +50,51 @@ pub(crate) fn equality_key(value: &Cell) -> Result<EqualityKey> {
     })
 }
 
+#[cfg(test)]
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(crate) enum HashKey {
+    Scalar(EqualityKey),
+    Row(Vec<EqualityKey>),
+}
+
+#[cfg(test)]
+fn join_equality_key(cell: &Cell) -> Result<EqualityKey> {
+    if let Cell::Decimal(value) = cell {
+        let Some(mut value) = crate::decimal::FixedDecimal::parse(value) else {
+            return equality_key(cell);
+        };
+        while value.scale > 0 && value.coefficient % 10 == 0 {
+            value.coefficient /= 10;
+            value.scale -= 1;
+        }
+        let Cell::Decimal(value) = value.into_cell() else {
+            unreachable!();
+        };
+        return Ok(EqualityKey::Decimal(value));
+    }
+    equality_key(cell)
+}
+
+#[cfg(test)]
+pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey>> {
+    if let [column] = columns {
+        let cell = &row[*column];
+        if *cell == Cell::Null {
+            return Ok(None);
+        }
+        return Ok(Some(HashKey::Scalar(join_equality_key(cell)?)));
+    }
+    let mut key = Vec::with_capacity(columns.len());
+    for &column in columns {
+        let cell = &row[column];
+        if *cell == Cell::Null {
+            return Ok(None);
+        }
+        key.push(join_equality_key(cell)?);
+    }
+    Ok(Some(HashKey::Row(key)))
+}
+
 /// A comparison domain chosen once for both sides of an equality predicate.
 #[derive(Clone, Debug)]
 pub(crate) enum ComparisonKey {
@@ -75,6 +120,7 @@ impl ComparisonKey {
         Some(Self::ExactNumeric)
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self, value: &Cell) -> Result<Option<EqualityKey>> {
         if matches!(value, Cell::Null) {
             return Ok(None);

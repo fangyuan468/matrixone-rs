@@ -10,8 +10,8 @@ use super::{
     subquery::{SubqueryScope, compute_ranges_and_info, resolve_in_scope},
 };
 use crate::{
+    bind::columns::{ColumnLookup, column_reference},
     context::EvalContext,
-    join::{ColumnLookup, column_reference},
     storage::View,
     types::Result,
 };
@@ -43,6 +43,7 @@ pub(super) fn bind_references<'a>(
     let mut binder = IdentityBinder {
         shared: SharedCompile {
             check_stored_prepare: scope.shared.check_stored_prepare,
+            bind_without_outer: scope.shared.bind_without_outer,
             ..SharedCompile::default()
         },
         view: scope.view,
@@ -274,7 +275,30 @@ impl IdentityBinder<'_> {
                             *expr = Expr::Identifier(Ident::new(format!("\0{depth}:{slot}")));
                             break;
                         }
+                        ColumnLookup::MissingInRelation if self.scopes.len() > 1 => {
+                            return ControlFlow::Break(crate::types::Error::new(
+                                20301,
+                                "HY000",
+                                format!(
+                                    "invalid input: column {} does not exist",
+                                    reference.column.value
+                                ),
+                            ));
+                        }
                         ColumnLookup::Ambiguous | ColumnLookup::MissingInRelation => break,
+                        // Independent binding is speculative. Only diagnose a
+                        // missing qualifier after visiting the full scope chain.
+                        ColumnLookup::NotFound
+                            if index == 0
+                                && self.scopes.len() > 1
+                                && !self.binder.shared.bind_without_outer
+                                && self.binder.context.outer.is_none()
+                                && let Some(name) = reference.qualifier =>
+                        {
+                            return ControlFlow::Break(crate::bind::missing_table_qualifier(
+                                &name.value,
+                            ));
+                        }
                         ColumnLookup::NotFound => {}
                     }
                 }

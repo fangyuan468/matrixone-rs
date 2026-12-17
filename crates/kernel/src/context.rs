@@ -14,7 +14,6 @@ use std::{
 };
 
 pub(crate) type SpillBudget = Rc<BudgetCell<usize>>;
-pub(crate) type ExistsFilterPair = (Rc<dyn Any>, Rc<dyn Any>);
 
 // Logical expressions use the statement's parameter offsets. The ordinary SQL
 // tree contains values for the existing binders and for execution.
@@ -78,9 +77,6 @@ pub(crate) struct OuterColumn {
     pub name: String,
     pub storage_name: String,
     pub index: usize,
-    // A filtered stored leaf can supply a bounded superset of correlated keys.
-    pub correlation_filter: Option<Rc<Query>>,
-    pub join_correlation_filter: Option<Rc<Query>>,
 }
 
 pub(crate) struct ResolvedScope<'a> {
@@ -116,20 +112,22 @@ pub(crate) struct OuterScope<'a> {
     pub correlated: &'a std::cell::Cell<bool>,
 }
 
+pub(crate) fn scope_frames<'a>(
+    context: EvalContext<'a>,
+    source: Option<&'a Schema>,
+) -> impl Iterator<Item = (Option<&'a Schema>, &'a [OuterColumn])> {
+    std::iter::once((source, context.scope_columns.unwrap_or(&[]))).chain(
+        std::iter::successors(context.outer, |scope| scope.parent)
+            .map(|scope| (scope.schema, scope.columns)),
+    )
+}
+
 pub(crate) struct ResolvedOuter<'a> {
     scope: &'a OuterScope<'a>,
     column: &'a OuterColumn,
 }
 
 impl<'a> ResolvedOuter<'a> {
-    pub(crate) fn is_in_scope(&self, scope: &OuterScope<'_>) -> bool {
-        std::ptr::eq(self.scope, scope)
-    }
-
-    pub(crate) fn index(&self) -> usize {
-        self.column.index
-    }
-
     fn field(&self) -> Result<&crate::types::Field> {
         let field = self
             .scope
@@ -155,14 +153,6 @@ impl<'a> ResolvedOuter<'a> {
             .and_then(|row| row.get(self.column.index))
             .cloned()
             .ok_or_else(|| bad("correlated outer column requires its row"))
-    }
-
-    pub(crate) fn correlation_filter(&self) -> Option<&'a Rc<Query>> {
-        self.column.correlation_filter.as_ref()
-    }
-
-    pub(crate) fn join_correlation_filter(&self) -> Option<&'a Rc<Query>> {
-        self.column.join_correlation_filter.as_ref()
     }
 }
 
@@ -273,73 +263,6 @@ pub(crate) fn outer_qualifier_exists(
     false
 }
 
-/// Whether an expression can be evaluated again without an enclosing row.
-/// Independent subqueries retain their complete nested scopes.
-pub(crate) fn independently_evaluable(
-    expr: &Expr,
-    schema: &Schema,
-    context: EvalContext<'_>,
-) -> bool {
-    struct Independent<'a> {
-        schema: &'a Schema,
-        context: EvalContext<'a>,
-        queries: usize,
-        valid: bool,
-    }
-    impl Visitor for Independent<'_> {
-        type Break = ();
-
-        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-            if self.queries > 0 {
-                self.queries += 1;
-                return ControlFlow::Continue(());
-            }
-            self.queries = 1;
-            match self.context.subqueries {
-                Some(subqueries) => {
-                    match subqueries.is_correlated(query, self.context, Some(self.schema)) {
-                        Ok(false) => {}
-                        // Preparation is only an optimization probe. The ordinary
-                        // execution path owns validation and its error ordering.
-                        Ok(true) | Err(_) => self.valid = false,
-                    }
-                }
-                None => self.valid = false,
-            }
-            ControlFlow::Continue(())
-        }
-
-        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
-            self.queries = self.queries.saturating_sub(1);
-            ControlFlow::Continue(())
-        }
-
-        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if self.queries > 0 {
-                return ControlFlow::Continue(());
-            }
-            match expr {
-                Expr::CompoundIdentifier(_) => self.valid = false,
-                Expr::Identifier(name)
-                    if crate::schema::field_index(self.schema, &name.value).is_err() =>
-                {
-                    self.valid = false;
-                }
-                _ => {}
-            }
-            ControlFlow::Continue(())
-        }
-    }
-    let mut independent = Independent {
-        schema,
-        context,
-        queries: 0,
-        valid: true,
-    };
-    let _ = expr.visit(&mut independent);
-    independent.valid
-}
-
 pub(crate) enum ViewIdentity {
     Administrator,
     Session { role_id: u64, role: String },
@@ -387,13 +310,21 @@ pub(crate) trait Subqueries: RelationStatistics {
         context: EvalContext<'_>,
         schema: Option<&Schema>,
     ) -> Result<bool>;
-    fn rows(
+    fn scalar(
         &self,
         query: &Query,
         context: EvalContext<'_>,
         schema: Option<&Schema>,
         row: &[Cell],
-    ) -> Result<Rc<Vec<Row>>>;
+    ) -> Result<Cell>;
+    fn in_scan_key(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: &Schema,
+        left: &Expr,
+        columns: Vec<usize>,
+    ) -> Option<crate::storage::ScanCacheKey>;
     fn exists(
         &self,
         query: &Query,
@@ -407,17 +338,13 @@ pub(crate) trait Subqueries: RelationStatistics {
         query: &Query,
         context: EvalContext<'_>,
         schema: Option<&Schema>,
-        row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>>;
-    /// Speculatively prepare two adjacent WHERE semi/anti filters together.
-    fn prepare_exists_pair(
+    fn share_exists_candidates(
         &self,
-        first: &Query,
-        second: &Query,
+        first: &dyn Any,
+        second: &dyn Any,
         context: EvalContext<'_>,
-        schema: &Schema,
-        row: &[Cell],
-    ) -> Result<Option<ExistsFilterPair>>;
+    ) -> Result<()>;
     fn probe_exists_filter(
         &self,
         plan: &dyn Any,
@@ -434,6 +361,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         batch: &crate::batch::DataBatch,
     ) -> Result<Option<Vec<bool>>>;
+    #[allow(clippy::too_many_arguments)]
     fn in_subquery(
         &self,
         query: &Query,
@@ -442,6 +370,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         row: &[Cell],
         values: &[Cell],
         negated: bool,
+        left: Option<&Expr>,
     ) -> Result<Cell>;
     fn prepare_in_subquery(
         &self,
@@ -449,6 +378,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         context: EvalContext<'_>,
         schema: Option<&Schema>,
         row: &[Cell],
+        left: &Expr,
     ) -> Result<Option<Rc<dyn Any>>>;
     fn prepare_batch_in_subquery(
         &self,
@@ -456,6 +386,7 @@ pub(crate) trait Subqueries: RelationStatistics {
         context: EvalContext<'_>,
         schema: Option<&Schema>,
         row: &[Cell],
+        left: &Expr,
     ) -> Result<Option<Rc<dyn Any>>>;
     fn probe_in_subquery(
         &self,

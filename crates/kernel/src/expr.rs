@@ -811,8 +811,6 @@ impl CompiledFilter {
             }
             let mut projection = vec![false; schema.fields.len()];
             let mut columns = Vec::new();
-            let mut kinds = Vec::new();
-            let mut nullable = false;
             for expr in crate::bind::row_values(key) {
                 let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
                     continue 'candidate;
@@ -822,19 +820,12 @@ impl CompiledFilter {
                 };
                 projection[index] = true;
                 columns.push(index);
-                kinds.push(schema.fields[index].kind.clone());
-                nullable |= schema.fields[index].nullable;
             }
             let prefilter_columns = projection.iter().filter(|&&selected| selected).count();
             let cache_key = if !*negated
                 && cache_output_columns.is_some_and(|output| prefilter_columns < output)
             {
-                subqueries
-                    .rows(subquery, context, Some(schema), &[])
-                    .ok()
-                    .and_then(|rows| {
-                        crate::storage::ScanCacheKey::from_rows(columns, nullable, &rows, &kinds)
-                    })
+                subqueries.in_scan_key(subquery, context, schema, key, columns)
             } else {
                 None
             };
@@ -1663,33 +1654,29 @@ impl CompiledFilter {
                     if batch.rows() != 0
                         && let CompiledFilterKind::ExistsFilter {
                             subquery: first,
-                            negated: false,
-                            prepared: first_plan,
+                            prepared: a,
+                            ..
                         } = &part.kind
                         && let Some(CompiledFilter {
                             kind:
                                 CompiledFilterKind::ExistsFilter {
                                     subquery: second,
-                                    negated: true,
-                                    prepared: second_plan,
+                                    prepared: b,
+                                    ..
                                 },
                             ..
                         }) = parts.get(index + 1)
-                        && let (Some(executor), Some(schema)) = (context.subqueries, schema)
+                        && let Some(executor) = context.subqueries
+                        && a.borrow().is_none()
+                        && b.borrow().is_none()
                     {
-                        let unprepared =
-                            first_plan.borrow().is_none() && second_plan.borrow().is_none();
-                        if unprepared {
-                            let row = (0..schema.fields.len())
-                                .map(|column| batch.row(0).value(column).map(|v| v.into_cell()))
-                                .collect::<Result<Row>>()?;
-                            if let Some((first, second)) = executor
-                                .prepare_exists_pair(first, second, context, schema, &row)?
-                            {
-                                *first_plan.borrow_mut() = Some(Some(first));
-                                *second_plan.borrow_mut() = Some(Some(second));
-                            }
+                        let left = executor.prepare_exists_filter(first, context, schema)?;
+                        let right = executor.prepare_exists_filter(second, context, schema)?;
+                        if let (Some(x), Some(y)) = (&left, &right) {
+                            executor.share_exists_candidates(x.as_ref(), y.as_ref(), context)?;
                         }
+                        a.replace(Some(left));
+                        b.replace(Some(right));
                     }
                     for (value, next) in values
                         .iter_mut()
@@ -1719,15 +1706,8 @@ impl CompiledFilter {
                     .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
                 if prepared.borrow().is_none() {
                     let schema = schema.ok_or_else(|| bad("missing batch schema"))?;
-                    let row = (0..schema.fields.len())
-                        .map(|column| batch.row(0).value(column).map(|v| v.into_cell()))
-                        .collect::<Result<Row>>()?;
-                    *prepared.borrow_mut() = Some(executor.prepare_exists_filter(
-                        subquery,
-                        context,
-                        Some(schema),
-                        &row,
-                    )?);
+                    *prepared.borrow_mut() =
+                        Some(executor.prepare_exists_filter(subquery, context, Some(schema))?);
                 }
                 let plan = prepared.borrow().as_ref().unwrap().clone();
                 let Some(plan) = plan else {
@@ -1770,6 +1750,7 @@ impl CompiledFilter {
                         context,
                         Some(schema),
                         &row,
+                        expr,
                     )?);
                 }
                 let plan = prepared.borrow().as_ref().unwrap().clone();
@@ -2019,7 +2000,8 @@ impl CompiledFilter {
                     .subqueries
                     .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
                 if prepared.borrow().is_none() {
-                    let plan = executor.prepare_in_subquery(subquery, context, schema, row)?;
+                    let plan =
+                        executor.prepare_in_subquery(subquery, context, schema, row, expr)?;
                     *prepared.borrow_mut() = Some(plan);
                 }
                 let plan = prepared
@@ -2041,7 +2023,15 @@ impl CompiledFilter {
                         *negated,
                     )
                 } else {
-                    executor.in_subquery(subquery, context, schema, row, &values, *negated)
+                    executor.in_subquery(
+                        subquery,
+                        context,
+                        schema,
+                        row,
+                        &values,
+                        *negated,
+                        Some(expr),
+                    )
                 }
             }
             CompiledFilterKind::ExistsFilter {
@@ -2054,7 +2044,7 @@ impl CompiledFilter {
                     .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
                 if prepared.borrow().is_none() {
                     *prepared.borrow_mut() =
-                        Some(executor.prepare_exists_filter(subquery, context, schema, row)?);
+                        Some(executor.prepare_exists_filter(subquery, context, schema)?);
                 }
                 let plan = prepared.borrow().as_ref().unwrap().clone();
                 let exists = if let Some(plan) = plan {
@@ -2988,17 +2978,7 @@ fn eval_uncached(
             let executor = context
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
-            let rows = executor.rows(query, context, schema, row)?;
-            match rows.as_slice() {
-                [] => Ok(Cell::Null),
-                [row] if row.len() == 1 => Ok(row[0].clone()),
-                [..] if rows.iter().any(|row| row.len() != 1) => Err(Error::new(
-                    1241,
-                    "21000",
-                    "Operand should contain 1 column(s)",
-                )),
-                _ => Err(crate::bind::scalar_subquery_multiple_rows()),
-            }
+            executor.scalar(query, context, schema, row)
         }
         Expr::Exists { subquery, negated } => {
             let executor = context
@@ -3048,7 +3028,15 @@ fn eval_uncached(
                 .iter()
                 .map(recurse)
                 .collect::<Result<Vec<_>>>()?;
-            executor.in_subquery(subquery, context, schema, row, &values, *negated)
+            executor.in_subquery(
+                subquery,
+                context,
+                schema,
+                row,
+                &values,
+                *negated,
+                Some(expr),
+            )
         }
         Expr::InList {
             expr,

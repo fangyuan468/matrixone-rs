@@ -10,6 +10,7 @@ use super::{
         outer_slot_index, remap_expr_to_local, slot_index, slot_lookup_map, split_conjuncts,
         split_disjuncts, supported_column_kind,
     },
+    join_order,
     select::{BoundClauses, JoinTree, ParsedSelect, ParsedSource, trace_output_runtime_target},
     subquery::CorrelatedJoinSpec,
 };
@@ -21,7 +22,6 @@ use crate::{
             FilterOp, HashJoinOp, JoinOutputSlot, JoinType, PhysicalOp, ScanLookup, ScanOp,
         },
     },
-    join::planner,
     query::ParallelPredicate,
     storage::{
         View,
@@ -245,6 +245,7 @@ pub(super) fn classify_inner_predicates(
 }
 
 pub(super) struct JoinOrderPlan {
+    pub(super) connected: bool,
     pub(super) order: Vec<usize>,
     pub(super) est_rows: Vec<u64>,
     pub(super) selectivities: Vec<f64>,
@@ -257,7 +258,7 @@ pub(super) struct LeafNode {
 }
 
 pub(super) fn leaf_and_selectivity(current: f64, pred: &Expr) -> f64 {
-    planner::and_selectivity(current, leaf_selectivity(pred))
+    join_order::and_selectivity(current, leaf_selectivity(pred))
 }
 
 pub(super) fn plan_join_order(
@@ -269,13 +270,15 @@ pub(super) fn plan_join_order(
     let mut selectivities = vec![1.0f64; table_count];
     for (t, list) in preds.leaf_predicates.iter().enumerate() {
         for pred in list {
-            selectivities[t] = planner::and_selectivity(selectivities[t], leaf_selectivity(pred));
+            selectivities[t] =
+                join_order::and_selectivity(selectivities[t], leaf_selectivity(pred));
         }
         est_rows.push(parsed.inputs[t].est_rows);
     }
 
     if table_count <= 1 {
         return Some(JoinOrderPlan {
+            connected: true,
             order: if table_count == 0 { vec![] } else { vec![0] },
             est_rows,
             selectivities,
@@ -283,6 +286,7 @@ pub(super) fn plan_join_order(
     }
     if parsed.has_outer_join {
         return Some(JoinOrderPlan {
+            connected: false,
             order: (0..table_count).collect(),
             est_rows,
             selectivities,
@@ -315,12 +319,12 @@ pub(super) fn plan_join_order(
         components.push(comp);
     }
     if components.len() == 1 {
-        let estimates: Vec<planner::Estimate> = est_rows
+        let estimates: Vec<join_order::Estimate> = est_rows
             .iter()
             .zip(&selectivities)
-            .map(|(&rows, &selectivity)| planner::Estimate { rows, selectivity })
+            .map(|(&rows, &selectivity)| join_order::Estimate { rows, selectivity })
             .collect();
-        let graph: Vec<planner::Edge> = preds
+        let graph: Vec<join_order::Edge> = preds
             .join_edges
             .iter()
             .map(|edge| {
@@ -332,7 +336,7 @@ pub(super) fn plan_join_order(
                     (false, true) => est_rows[edge.right_table],
                     (false, false) => 1,
                 };
-                planner::Edge {
+                join_order::Edge {
                     left: edge.left_table,
                     right: edge.right_table,
                     selectivity: 1.0 / domain.max(1) as f64,
@@ -340,7 +344,8 @@ pub(super) fn plan_join_order(
             })
             .collect();
         return Some(JoinOrderPlan {
-            order: planner::order(&estimates, &graph),
+            connected: true,
+            order: join_order::order(&estimates, &graph),
             est_rows,
             selectivities,
         });
@@ -354,14 +359,14 @@ pub(super) fn plan_join_order(
         for (i, &t) in comp.iter().enumerate() {
             local_idx.insert(t, i);
         }
-        let estimates: Vec<planner::Estimate> = comp
+        let estimates: Vec<join_order::Estimate> = comp
             .iter()
-            .map(|&t| planner::Estimate {
+            .map(|&t| join_order::Estimate {
                 rows: est_rows[t],
                 selectivity: selectivities[t],
             })
             .collect();
-        let graph: Vec<planner::Edge> = preds
+        let graph: Vec<join_order::Edge> = preds
             .join_edges
             .iter()
             .filter_map(|edge| {
@@ -375,14 +380,14 @@ pub(super) fn plan_join_order(
                     (false, true) => est_rows[edge.right_table],
                     (false, false) => 1,
                 };
-                Some(planner::Edge {
+                Some(join_order::Edge {
                     left: l,
                     right: r,
                     selectivity: 1.0 / domain.max(1) as f64,
                 })
             })
             .collect();
-        let local_order = planner::order(&estimates, &graph);
+        let local_order = join_order::order(&estimates, &graph);
         let global_order: Vec<usize> = local_order.into_iter().map(|i| comp[i]).collect();
         let comp_rows: f64 = comp
             .iter()
@@ -393,6 +398,7 @@ pub(super) fn plan_join_order(
     comp_plans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let order = comp_plans.into_iter().flat_map(|(_, ord)| ord).collect();
     Some(JoinOrderPlan {
+        connected: false,
         order,
         est_rows,
         selectivities,

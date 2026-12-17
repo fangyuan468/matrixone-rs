@@ -17,7 +17,7 @@ use super::{
     join::{CompactHashTable, KeyLayout, Probe, ProbeState},
     scheduler::Coordinator,
     spill::{self, ExternalSortRuns, HashPartitions, PARTITIONS, read_record},
-    subquery::{SubqueryPlan, SubqueryRuntime},
+    subquery::{SubqueryPlan, SubqueryRuntime, SubqueryState},
 };
 use crate::{
     batch::{
@@ -272,6 +272,8 @@ pub(super) struct ExecContext<'a, 'b, 'c> {
     pub(super) eval_env: EvalEnv<'a>,
     pub(super) limit_stop: Option<&'a AtomicBool>,
     pub(super) candidates: Option<&'a CandidateInput<'a>>,
+    pub(super) charge_candidate_scans: bool,
+    pub(super) dependent_candidate_rows: &'a std::sync::atomic::AtomicUsize,
     pub(super) lookup: Option<(usize, &'a ScanLookup)>,
 }
 
@@ -288,6 +290,8 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
             eval_env: self.eval_env,
             limit_stop: None,
             candidates: self.candidates,
+            charge_candidate_scans: self.charge_candidate_scans,
+            dependent_candidate_rows: self.dependent_candidate_rows,
             lookup: self.lookup,
         }
     }
@@ -304,6 +308,8 @@ impl<'a, 'b, 'c> ExecContext<'a, 'b, 'c> {
             eval_env: self.eval_env,
             limit_stop: Some(limit_stop),
             candidates: self.candidates,
+            charge_candidate_scans: self.charge_candidate_scans,
+            dependent_candidate_rows: self.dependent_candidate_rows,
             lookup: self.lookup,
         }
     }
@@ -347,7 +353,12 @@ impl PhysicalPlan {
         parent: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
-        let runtime = SubqueryRuntime::new(parent, &self.subqueries)?;
+        let subquery_state = SubqueryState::new(parent.budget, self.subqueries.len())?;
+        let runtime = SubqueryRuntime {
+            exec: parent,
+            plans: &self.subqueries,
+            state: &subquery_state,
+        };
         let exec = ExecContext {
             eval_env: EvalEnv {
                 division_by_zero_is_error: self.division_by_zero_is_error,
@@ -404,6 +415,7 @@ impl PhysicalPlan {
         let coordinator = RefCell::new(coordinator);
         let runtime_filters = RuntimeFilterTable::new();
         let stop = AtomicBool::new(false);
+        let dependent_candidate_rows = std::sync::atomic::AtomicUsize::new(0);
         let exec = ExecContext {
             view,
             sequences,
@@ -420,6 +432,8 @@ impl PhysicalPlan {
             },
             limit_stop: sink.as_ref().map(|_| &stop),
             candidates: None,
+            charge_candidate_scans: false,
+            dependent_candidate_rows: &dependent_candidate_rows,
             lookup: None,
         };
         let mut finished = false;
@@ -718,7 +732,7 @@ impl ApplyOp {
                     &left,
                 )?;
                 let width = left.len();
-                let left_bytes = crate::join::row_size(&left);
+                let left_bytes = crate::types::row_size(&left);
                 generated.expect("runtime APPLY plan").for_each(
                     exec.cancel,
                     &mut |(_, right)| {
@@ -730,7 +744,7 @@ impl ApplyOp {
                         }
                         bytes = bytes
                             .saturating_add(left_bytes)
-                            .saturating_add(crate::join::row_size(&right));
+                            .saturating_add(crate::types::row_size(&right));
                         if bytes > 128 * 1024 * 1024 {
                             return Err(apply_candidate_limit(
                                 "join candidate processing exceeds 128 MiB",
@@ -886,9 +900,19 @@ pub(super) struct ScanOp {
 
 #[derive(Clone, Copy)]
 struct MorselScanCtx<'a> {
+    candidate_rows: Option<(&'a std::sync::atomic::AtomicUsize, usize)>,
     budget: &'a Budget,
     cancel: &'a AtomicBool,
     stats: &'a ExecutionStats,
+}
+
+impl MorselScanCtx<'_> {
+    fn charge_candidates(self, rows: usize) -> Result<()> {
+        if let Some((counter, limit)) = self.candidate_rows {
+            super::subquery::charge_candidate_rows(counter, limit, rows)?;
+        }
+        Ok(())
+    }
 }
 
 fn cell_payload_bytes(cell: &Cell) -> usize {
@@ -995,6 +1019,7 @@ impl ScanOp {
             batch.rows(),
             payload_bytes,
         )?;
+        ctx.charge_candidates(batch.rows())?;
         let ticket = ctx.budget.reserve(bound)?;
         let mut chunk = DataChunk::from_batch(batch, ticket)?;
         if self.filter_chunk(&mut chunk, rf_checks, ctx)? {
@@ -1092,6 +1117,7 @@ impl ScanOp {
     ) -> Result<Option<DataChunk>> {
         check_cancel(ctx.cancel)?;
         let mut early = source.decode_with_io(morsel, &self.early, None, ctx.cancel, io)?;
+        ctx.charge_candidates(early.chunk().selected().len())?;
         if !self.filter_chunk(early.chunk_mut(), rf_checks, ctx)? {
             return Ok(None);
         }
@@ -1139,6 +1165,12 @@ impl ScanOp {
             }
         }
         let scan_ctx = MorselScanCtx {
+            candidate_rows: exec.charge_candidate_scans.then(|| {
+                (
+                    exec.dependent_candidate_rows,
+                    super::subquery::candidate_row_limit(),
+                )
+            }),
             budget: exec.budget,
             cancel: exec.cancel,
             stats: exec.stats,
@@ -1777,17 +1809,8 @@ impl SpoolNode {
         let mut rec = Vec::new();
         let runtime_filters = RuntimeFilterTable::new();
         let build_exec = ExecContext {
-            view: exec.view,
-            sequences: exec.sequences,
-            budget: exec.budget,
-            cancel: exec.cancel,
-            coordinator: exec.coordinator,
-            stats: exec.stats,
             runtime_filters: &runtime_filters,
-            eval_env: exec.eval_env,
-            limit_stop: None,
-            candidates: exec.candidates,
-            lookup: exec.lookup,
+            ..exec.without_limit_stop()
         };
 
         self.plan.execute_bound(&build_exec, &mut |chunk| {

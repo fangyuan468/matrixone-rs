@@ -191,12 +191,9 @@ fn apply_outer_clauses(
     let env = CompileEnv {
         ivfflat_query: None,
         context,
-        join_correlation_filter: None,
         subqueries: &[],
         fulltext_sources: &[],
-        outer_columns: &[],
         binding_complete: true,
-        grouped_scope: None,
     };
     for order in query.order_by.iter().flat_map(|order| &order.exprs) {
         let expression = &order.expr;

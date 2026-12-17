@@ -22,10 +22,12 @@
 | 表达式与分组 | `execute/compile/expr.rs`、`execute/compile/group.rs`、`execute/expression.rs`、`arithmetic.rs` | 列槽、参数身份、类型化常量、求值时点、标量和列批共用的算术结果类型 |
 | JOIN、聚合与窗口 | `execute/compile/join.rs`、`execute/join/`、`execute/aggregate.rs`、`aggregate/core.rs`、`execute/window.rs` | 候选键、空组、排序、预算与溢写 |
 | 集合、派生来源、视图 | `execute/compile/set.rs`、`execute/set.rs`、`execute/compile/select.rs`、`engine/view_binding.rs` | 分支类型对齐、来源权限、共享物化及读者生命周期 |
-| 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs` | 外层依赖绑定、候选列批与索引、SINGLE 多行错误、MARK 三值逻辑和本次执行内复用 |
+| 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs` | 外层依赖槽及中间块传递、独立 IN 的扫描缓存键、候选列批与索引、SINGLE 多行错误、MARK 三值逻辑、物理查询内复用、候选读取上限及 Legacy 外层的已绑定探测 |
 | 批次与资源 | `batch.rs`、`batch/lease.rs`、`execute/scheduler.rs`、`execute/spill.rs` | 批量传递、内存租约、任务与文件释放 |
 
-**迁移时要反查的路径。** [engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) 还有物化、分组和关联 IN 的真实调用者。[join/mod.rs](../crates/kernel/src/join/mod.rs) 留有列定位、哈希与行大小等公共函数。[query.rs](../crates/kernel/src/query.rs) 和 [aggregate.rs](../crates/kernel/src/aggregate.rs) 仍需区分旧执行逻辑与共享语义。先用可检出旧调用的对照测试确认迁移，再删除相应入口。`exec_guard.rs` 只在测试构建中取证。
+列槽解析归 [bind/columns.rs](../crates/kernel/src/bind/columns.rs)，标量哈希键归 [keys.rs](../crates/kernel/src/keys.rs)，行大小估算归 [types.rs](../crates/kernel/src/types.rs)，连接顺序规划归 [execute/compile/join_order.rs](../crates/kernel/src/execute/compile/join_order.rs)。
+
+**子查询执行。** [语句上下文](../crates/kernel/src/engine/subquery.rs) 负责描述、视图授权、缓存和统计。[编译器](../crates/kernel/src/execute/compile/subquery.rs) 解析依赖，[物理探测入口](../crates/kernel/src/execute/route.rs) 向 [SINGLE 和 MARK](../crates/kernel/src/execute/subquery.rs) 传递槽值。query.rs 和 aggregate.rs 仍有外层调用者。exec_guard.rs 仅用于测试。
 
 ## 写入、可见性与检索
 

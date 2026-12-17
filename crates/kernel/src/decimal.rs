@@ -69,6 +69,7 @@ fn parse(value: &str) -> Result<Option<BigDecimal>> {
 }
 
 // Uses exactly the same parser and limits as mixed DECIMAL comparison.
+#[cfg(test)]
 pub(crate) fn comparison_key(value: &Cell) -> Result<String> {
     let number = match value {
         Cell::Int(value) => BigDecimal::from(*value),

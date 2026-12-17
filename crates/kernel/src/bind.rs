@@ -4,6 +4,8 @@ use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
 
+pub(crate) mod columns;
+
 pub(crate) const MAX_SCOPED_SUBQUERIES: usize = 32;
 
 pub(crate) fn scoped_subquery_limit() -> Error {

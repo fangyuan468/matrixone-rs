@@ -407,6 +407,7 @@ pub(crate) struct ScanCacheKey {
 }
 
 impl ScanCacheKey {
+    #[cfg(test)]
     pub(crate) fn from_rows(
         columns: Vec<usize>,
         nullable: bool,
@@ -450,23 +451,6 @@ impl ScanCacheKey {
         keys.sort();
         keys.dedup();
         Some(Self { columns, keys })
-    }
-
-    pub(crate) fn bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            .saturating_add(
-                self.columns
-                    .len()
-                    .saturating_mul(std::mem::size_of::<usize>()),
-            )
-            .saturating_add(self.keys.iter().fold(0usize, |bytes, key| {
-                bytes
-                    .saturating_add(std::mem::size_of::<Vec<crate::keys::EqualityKey>>())
-                    .saturating_add(
-                        key.len()
-                            .saturating_mul(std::mem::size_of::<crate::keys::EqualityKey>()),
-                    )
-            }))
     }
 }
 

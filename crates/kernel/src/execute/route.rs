@@ -57,6 +57,9 @@ impl Mode {
 type TestReadHook = Option<Box<dyn Fn(usize)>>;
 
 #[cfg(test)]
+type TestCandidateReadHook = Option<Box<dyn Fn()>>;
+
+#[cfg(test)]
 thread_local! {
     pub(crate) static LAST_ROUTE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(crate) static LAST_STATS: std::cell::Cell<(u64, u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
@@ -64,6 +67,7 @@ thread_local! {
     pub(crate) static TEST_PARENT_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(crate) static TEST_QUERY_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(crate) static TEST_READ_HOOK: std::cell::RefCell<TestReadHook> = const { std::cell::RefCell::new(None) };
+    pub(crate) static TEST_CANDIDATE_READ_HOOK: std::cell::RefCell<TestCandidateReadHook> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_READ_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TEST_MORSEL_SUBMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -371,6 +375,271 @@ impl PartialBatch {
                 replay.push_value(BatchValue::from_cell(value))?;
             }
             Ok(())
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RowSlot {
+    pub(super) depth: usize,
+    pub(super) index: usize,
+}
+
+pub(crate) struct BoundRowSubquery {
+    plan: super::subquery::SubqueryPlan,
+    hash_mark: bool,
+    slots: Vec<RowSlot>,
+    state: super::subquery::SubqueryState,
+}
+
+pub(crate) struct RowSubqueryBudget {
+    budget: Budget,
+    _admission: Option<dual_scan::BudgetUser>,
+    candidate_rows: std::sync::atomic::AtomicUsize,
+}
+
+impl RowSubqueryBudget {
+    pub(crate) fn new(cancel: &AtomicBool) -> Result<Self> {
+        let parent = ACTIVE_PLAN_BUDGET.with(|slot| slot.borrow().clone());
+        let (budget, admission) = match parent {
+            Some(parent) => (parent, None),
+            None => shared_budget(cancel)?,
+        };
+        Ok(Self {
+            budget: Budget::with_parent(QUERY_BUDGET_BYTES, &budget),
+            _admission: admission,
+            candidate_rows: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+}
+
+impl BoundRowSubquery {
+    pub(crate) fn bind(
+        expression: Expr,
+        outer: Option<&Schema>,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        expected: Option<&Schema>,
+        hash_mark: bool,
+        budget: &RowSubqueryBudget,
+    ) -> Result<Option<Self>> {
+        let Some((plan, slots)) = super::compile::bind_subquery_for_row(
+            expression,
+            outer,
+            view,
+            context,
+            context.cancel,
+        )?
+        else {
+            return Ok(None);
+        };
+        let fields = expected.map_or(&[][..], |schema| schema.fields.as_slice());
+        if plan.binding.values.len() != fields.len() {
+            return Ok(None);
+        }
+        for (actual, field) in plan.binding.values.iter().zip(fields) {
+            // Literal projections carry their exact width. A TEXT consumer
+            // accepts that same Cell::Text without truncation or coercion.
+            if actual != &field.kind
+                && !(field.kind == crate::types::Kind::Text && actual.is_text())
+            {
+                return Ok(None);
+            }
+        }
+        let state = super::subquery::SubqueryState::new(&budget.budget, 1)?;
+        Ok(Some(Self {
+            plan,
+            hash_mark,
+            slots,
+            state,
+        }))
+    }
+
+    pub(crate) fn is_correlated(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    pub(crate) fn probe(
+        &self,
+        row: &[Cell],
+        left: &[Cell],
+        view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
+        context: EvalContext<'_>,
+        budget: &RowSubqueryBudget,
+    ) -> Result<Cell> {
+        self.probe_with(
+            |index| {
+                row.get(index)
+                    .cloned()
+                    .ok_or_else(|| crate::types::bad("invalid subquery input row"))
+            },
+            left,
+            view,
+            sequences,
+            context,
+            budget,
+        )
+    }
+
+    pub(crate) fn probe_with(
+        &self,
+        mut read: impl FnMut(usize) -> Result<Cell>,
+        left: &[Cell],
+        view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
+        context: EvalContext<'_>,
+        budget: &RowSubqueryBudget,
+    ) -> Result<Cell> {
+        use super::subquery::SubqueryResults;
+        if matches!(
+            self.plan.binding.mode,
+            super::subquery::SubqueryMode::Compare { .. }
+        ) && left.len() != self.plan.binding.values.len()
+        {
+            return Err(crate::bind::in_subquery_row_width(left.len()));
+        }
+        let mut args = self
+            .slots
+            .iter()
+            .map(|slot| {
+                if slot.depth == 0 {
+                    return read(slot.index);
+                }
+                std::iter::successors(context.outer, |scope| scope.parent)
+                    .nth(slot.depth - 1)
+                    .and_then(|scope| scope.row)
+                    .and_then(|row| row.get(slot.index))
+                    .cloned()
+                    .ok_or_else(|| crate::types::bad("missing enclosing subquery row"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        args.extend_from_slice(left);
+        self.with_runtime(view, sequences, context, budget, |runtime| {
+            runtime.probe(0, self.hash_mark, &args)
+        })
+    }
+
+    pub(crate) fn share_candidates(
+        &self,
+        other: &Self,
+        view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
+        context: EvalContext<'_>,
+        budget: &RowSubqueryBudget,
+    ) -> Result<()> {
+        use super::expression::BoundExpr;
+        use super::physical::PhysicalOp;
+        // Only a projection of unfiltered base columns has the same input
+        // regardless of the alias used in the two query blocks.
+        fn source(op: &PhysicalOp, slot: usize) -> Option<(&str, usize)> {
+            match op {
+                PhysicalOp::Project(p) => match p.exprs.get(slot)? {
+                    BoundExpr::Slot { slot, .. } => source(&p.input, slot.0 as usize),
+                    _ => None,
+                },
+                PhysicalOp::ColumnScan(scan)
+                    if scan.predicate.is_none()
+                        && scan.prune.is_empty()
+                        && scan.lookup.is_none()
+                        && scan.ivfflat_query.is_none()
+                        && !scan.include_row_key =>
+                {
+                    Some((&scan.table, scan.output_sources.get(slot)?.1))
+                }
+                _ => None,
+            }
+        }
+        let (Some(a), Some(b)) = (&self.plan.dependent, &other.plan.dependent) else {
+            return Ok(());
+        };
+        if self.slots != other.slots
+            || a.equality != b.equality
+            || a.range != b.range
+            || [a, b].iter().any(|p| {
+                p.prefix.is_some()
+                    || p.limit_zero
+                    || !p.reuse_partitions
+                    || p.charge_scans
+                    || !p.right.subqueries.is_empty()
+            })
+        {
+            return Ok(());
+        }
+        let (small, wide) = if a.right.output_width <= b.right.output_width {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        if small.right.output_width == 0
+            || (0..wide.right.output_width).any(|i| {
+                let Some(column) = source(&wide.right.root, i) else {
+                    return true;
+                };
+                i < small.right.output_width && source(&small.right.root, i) != Some(column)
+            })
+        {
+            return Ok(());
+        }
+        self.with_runtime(view, sequences, context, budget, |runtime| {
+            runtime.share_candidates(wide, &other.state)
+        })
+    }
+
+    pub(crate) fn independent_in_keys(
+        &self,
+        view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
+        context: EvalContext<'_>,
+        budget: &RowSubqueryBudget,
+    ) -> Result<Option<Vec<Vec<crate::keys::EqualityKey>>>> {
+        self.with_runtime(view, sequences, context, budget, |runtime| {
+            runtime.independent_in_keys(self.hash_mark)
+        })
+    }
+
+    fn with_runtime<T>(
+        &self,
+        view: &View<'_>,
+        sequences: &crate::sequences::Sequences,
+        context: EvalContext<'_>,
+        budget: &RowSubqueryBudget,
+        consume: impl FnOnce(&super::subquery::SubqueryRuntime<'_, '_, '_, '_>) -> Result<T>,
+    ) -> Result<T> {
+        use super::{
+            expression::EvalEnv,
+            physical::{ExecContext, ExecutionStats, RuntimeFilterTable},
+            subquery::SubqueryRuntime,
+        };
+        CpuPool::shared().run_nested(context.cancel, |coordinator| {
+            let coordinator = std::cell::RefCell::new(coordinator);
+            let filters = RuntimeFilterTable::new();
+            let stats = ExecutionStats::default();
+            let exec = ExecContext {
+                view,
+                sequences: Some(sequences),
+                budget: &budget.budget,
+                cancel: context.cancel,
+                coordinator: &coordinator,
+                stats: &stats,
+                runtime_filters: &filters,
+                eval_env: EvalEnv {
+                    division_by_zero_is_error: context.division_by_zero_is_error,
+                    subqueries: None,
+                    context: Some(context),
+                    view: Some(view),
+                },
+                limit_stop: None,
+                candidates: None,
+                charge_candidate_scans: false,
+                dependent_candidate_rows: &budget.candidate_rows,
+                lookup: None,
+            };
+            consume(&SubqueryRuntime {
+                exec: &exec,
+                plans: std::slice::from_ref(&self.plan),
+                state: &self.state,
+            })
         })
     }
 }

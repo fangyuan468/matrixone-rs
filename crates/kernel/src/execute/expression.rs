@@ -406,38 +406,11 @@ pub(super) enum FallbackSource {
     Subquery(Box<BoundExpr>),
 }
 
-#[derive(Clone)]
-pub(super) struct ScopeSlot {
-    pub(super) index: usize,
-    pub(super) alias: String,
-    pub(super) name: String,
-    pub(super) origin: std::sync::Arc<sqlparser::ast::TableFactor>,
-}
-
-impl ScopeSlot {
-    pub(super) fn column(
-        &self,
-        filter: Option<&std::rc::Rc<sqlparser::ast::Query>>,
-    ) -> crate::context::OuterColumn {
-        crate::context::OuterColumn {
-            origin: Some(self.origin.clone()),
-            qualifier: Some(self.alias.clone()),
-            name: self.name.clone(),
-            storage_name: format!("__mors_sf_{}", self.index),
-            index: self.index,
-            correlation_filter: filter.cloned(),
-            join_correlation_filter: filter.cloned(),
-        }
-    }
-}
-
 pub(super) struct ScalarFallbackExpr {
     pub(super) expr: Expr,
     pub(super) sources: Vec<FallbackSource>,
     pub(super) schema: Schema,
     pub(super) kind: Kind,
-    pub(super) outer_columns: Vec<ScopeSlot>,
-    pub(super) join_correlation_filter: Option<std::sync::Arc<sqlparser::ast::Query>>,
 }
 
 pub(super) enum BoundExpr {
@@ -1039,31 +1012,7 @@ impl BoundExpr {
                     };
                     row.push(cell);
                 }
-                if fb.outer_columns.is_empty() {
-                    return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx);
-                }
-                let filter = fb
-                    .join_correlation_filter
-                    .as_ref()
-                    .map(|query| std::rc::Rc::new(query.as_ref().clone()));
-                let outer_cols: Vec<crate::context::OuterColumn> = fb
-                    .outer_columns
-                    .iter()
-                    .map(|slot| slot.column(filter.as_ref()))
-                    .collect();
-                let correlated = std::cell::Cell::new(false);
-                let outer = crate::context::OuterScope {
-                    schema: Some(&fb.schema),
-                    columns: &outer_cols,
-                    row: Some(&row),
-                    parent: ctx.outer,
-                    correlated: &correlated,
-                };
-                let eval_ctx = crate::context::EvalContext {
-                    outer: Some(&outer),
-                    ..ctx
-                };
-                return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, eval_ctx);
+                return crate::expr::eval(&fb.expr, Some(&fb.schema), &row, ctx);
             }
             Self::PredicateInt(pred) => {
                 return Ok(

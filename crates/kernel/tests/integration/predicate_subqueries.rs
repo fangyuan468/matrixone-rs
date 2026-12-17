@@ -65,6 +65,27 @@ fn w4_p1e_split_residuals_and_alias_shadowing() {
 }
 
 #[test]
+fn grouped_having_subquery_does_not_rebind_outer_aggregate() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE t1(a INT,b INT)",
+        "CREATE TABLE t2(c INT,d INT)",
+        "INSERT INTO t1 VALUES(1,10),(2,10),(1,20),(2,20),(3,20),(2,30),(4,40)",
+        "INSERT INTO t2 VALUES(2,10),(2,20),(4,10),(5,10),(3,20),(2,40)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let query =
+        "SELECT a FROM t1 GROUP BY a HAVING EXISTS(SELECT c FROM t2 GROUP BY c HAVING SUM(a) = c)";
+    let error = session.execute(query, &[], false).unwrap_err();
+    assert_eq!(
+        error.message,
+        "correlated references at this query stage are not implemented"
+    );
+}
+
+#[test]
 fn nested_same_table_scans_keep_transaction_view_and_release_resources() {
     use std::sync::atomic::Ordering;
     let fixture = Fixture::new();
