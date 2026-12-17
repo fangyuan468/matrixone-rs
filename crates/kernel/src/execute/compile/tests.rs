@@ -1457,3 +1457,189 @@ fn dependent_subquery_reuses_composite_primary_prefix() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+const DEPENDENT_BINDING_FIXTURE: [&str; 4] = [
+    "CREATE TABLE po(oid INT PRIMARY KEY,k INT,t INT);",
+    "CREATE TABLE pi(iid INT PRIMARY KEY,k INT,v INT);",
+    "INSERT INTO po VALUES (1,1,5),(2,1,5),(3,1,9),(4,2,4),(5,3,7),(6,NULL,5),(7,4,5);",
+    "INSERT INTO pi VALUES (11,1,3),(12,1,5),(13,1,5),(14,1,NULL),(15,2,8),(16,NULL,2),(17,4,NULL);",
+];
+
+#[test]
+fn dependent_subquery_arithmetic_binding() {
+    let path = std::env::temp_dir().join(format!("mors-dependent-a-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in DEPENDENT_BINDING_FIXTURE {
+        exec(&mut session, sql);
+    }
+    exec(&mut session, "INSERT INTO po VALUES (8,9,2000000000);");
+    exec(&mut session, "INSERT INTO pi VALUES (18,9,2000000000);");
+    for (sql, want) in [
+        (
+            "SELECT o.oid,(SELECT i.v+o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+            [Some(4000000000)],
+        ),
+        (
+            "SELECT o.oid,(SELECT i.v+i.v FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+            [Some(4000000000)],
+        ),
+        (
+            "SELECT o.oid,(SELECT i.v*o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+            [Some(4000000000000000000)],
+        ),
+        (
+            "SELECT o.oid,(SELECT i.v-o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+            [Some(0)],
+        ),
+    ] {
+        assert_dependent_binding(&mut session, sql, crate::types::Kind::Int, 8, &want);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_subquery_negative_subtraction_binding() {
+    let path = std::env::temp_dir().join(format!("mors-dependent-a5-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in DEPENDENT_BINDING_FIXTURE {
+        exec(&mut session, sql);
+    }
+    exec(&mut session, "INSERT INTO po VALUES (8,9,-2000000000);");
+    exec(&mut session, "INSERT INTO pi VALUES (18,9,2000000000);");
+    assert_dependent_binding(
+        &mut session,
+        "SELECT o.oid,(SELECT i.v-o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+        crate::types::Kind::Int,
+        8,
+        &[Some(4000000000)],
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_subquery_distinct_binding() {
+    let path = std::env::temp_dir().join(format!("mors-dependent-b-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in DEPENDENT_BINDING_FIXTURE {
+        exec(&mut session, sql);
+    }
+    for (sql, want) in [
+        (
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.v DESC LIMIT 1 OFFSET 1) AS x FROM po o ORDER BY o.oid;",
+            [Some(3), Some(3), Some(3), None, None, None, None],
+        ),
+        (
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;",
+            [None, None, None, Some(8), None, None, None],
+        ),
+        (
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.v<o.t ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;",
+            [
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2),
+            ],
+        ),
+        (
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k AND i.v<=o.t ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;",
+            [Some(3), Some(3), Some(3), None, None, None, None],
+        ),
+    ] {
+        assert_dependent_binding(&mut session, sql, crate::types::Kind::Int32, 1, &want);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+fn assert_dependent_binding(
+    session: &mut crate::engine::Session,
+    sql: &str,
+    kind: crate::types::Kind,
+    first_id: i64,
+    values: &[Option<i64>],
+) {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_STARTS};
+
+    let expected: Vec<_> = values
+        .iter()
+        .enumerate()
+        .map(|(pos, value)| {
+            vec![
+                Cell::Int(first_id + pos as i64),
+                value.map_or(Cell::Null, Cell::Int),
+            ]
+        })
+        .collect();
+    for (entry, prepare) in [
+        ("text", false),
+        ("sql-prepare", true),
+        ("sql-execute", false),
+        ("binary-prepare", true),
+        ("binary-execute", false),
+    ] {
+        reset_stats();
+        TEST_STARTS.set(0);
+        TEST_BUILD_ROWS.set(0);
+        LAST_ROUTE.set(None);
+        let result = match entry {
+            "text" => session.execute(sql, &[], false),
+            "sql-prepare" => {
+                session.execute(&format!("PREPARE dep_binding FROM '{sql}'"), &[], false)
+            }
+            "sql-execute" => session.execute("EXECUTE dep_binding", &[], false),
+            "binary-prepare" => session.execute(sql, &[], true),
+            "binary-execute" => session.execute_prepared(sql, &[]),
+            _ => unreachable!(),
+        };
+        let reply = result.unwrap_or_else(|error| panic!("{entry} {sql}: {error:?}"));
+        let stats = snapshot_stats();
+        assert_eq!(reply.parameters, 0, "{sql}");
+        if entry == "sql-prepare" {
+            assert!(reply.columns.is_empty(), "{sql}");
+        } else {
+            assert_eq!(reply.columns.len(), 2, "{entry} {sql}");
+            assert_eq!(reply.columns[0].name, "oid", "{sql}");
+            assert_eq!(reply.columns[0].kind, "int32", "{sql}");
+            assert_eq!(reply.columns[1].name, "x", "{sql}");
+            assert_eq!(
+                reply.columns[1].kind,
+                crate::types::Column::new("x".into(), &kind).kind,
+                "{entry} {sql}"
+            );
+            let schema = reply.result_schema.expect("result schema");
+            assert_eq!(schema.fields[1].kind, kind, "{sql}");
+            assert!(schema.fields[1].nullable, "{sql}");
+        }
+        assert_eq!(
+            stats.dependent_subquery_plans, 1,
+            "{entry} {sql}: {stats:?}"
+        );
+        assert_eq!(stats.subquery_inner_scans, 0, "{entry} {sql}");
+        assert_eq!(stats.subquery_materialized, 0, "{entry} {sql}");
+        if prepare {
+            assert!(reply.rows.is_empty(), "{sql}");
+            assert_eq!(stats.vector_subquery_builds, 0, "{sql}");
+            assert_eq!(TEST_STARTS.get(), 0, "{sql}");
+            assert_eq!(TEST_BUILD_ROWS.get(), 0, "{sql}");
+        } else {
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{sql}");
+            assert_eq!(stats.vector_subquery_builds, 1, "{sql}");
+            assert_eq!(TEST_STARTS.get(), 1, "{entry} {sql}");
+            assert_eq!(reply.rows, expected, "{sql}");
+        }
+    }
+    exec(session, "DEALLOCATE PREPARE dep_binding");
+}

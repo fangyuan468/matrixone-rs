@@ -3344,25 +3344,25 @@ impl Session {
                                 return Ok(reply);
                             }
                         }
+                        // Prepare these query blocks with the same bound projection
+                        // and expression subqueries as the vector execution path.
                         if prepare
                             && !historical
                             && !(self.remap_hint && self.principal.is_some())
                             && let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref()
-                            && crate::sql::has_group_keys(select)
+                            && (crate::sql::has_group_keys(select)
+                                || (cte_checks.is_empty()
+                                    && (select.distinct.is_some() || query_has_subquery(query))))
                             && (crate::sql::is_multi(query) || !crate::fulltext::needed(query))
                         {
                             authorize_query_relations(self, query, &view)?;
-                            if let Some((reply, _)) =
-                                crate::execute::route::Route::select_general_for_caller(
-                                    query,
-                                    &view,
-                                    Some(&self.engine.sequences),
-                                    context,
-                                    &self.cancel,
-                                    true,
-                                    None,
-                                )?
-                            {
+                            if let Some((reply, _)) = crate::execute::route::Route::describe_select(
+                                query,
+                                &view,
+                                context,
+                                &self.cancel,
+                                !crate::sql::has_group_keys(select),
+                            )? {
                                 return Ok(reply);
                             }
                         }

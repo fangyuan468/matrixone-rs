@@ -454,8 +454,13 @@ impl Route {
         prepare: bool,
     ) -> Result<Option<Reply>> {
         check_cancel(cancel)?;
-        let (plan, _, _) = match super::compile::compile_select(query, view, context, cancel, true)
-        {
+        let (plan, _, _) = match super::compile::compile_select(
+            query,
+            view,
+            context,
+            cancel,
+            super::compile::CompileMode::Describe,
+        ) {
             Ok(Some(compiled)) => compiled,
             Ok(None) => return Ok(None),
             Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
@@ -540,7 +545,7 @@ impl Route {
             view,
             context,
             cancel,
-            false,
+            super::compile::CompileMode::Execute,
         ) {
             Ok(Some(compiled)) => compiled,
             Ok(None) => return Ok(None),
@@ -649,9 +654,45 @@ impl Route {
         cancel: &AtomicBool,
     ) -> Result<Schema> {
         check_cancel(cancel)?;
-        super::compile::compile_select(query, view, context, cancel, true)?
-            .map(|(_, schema, _)| schema)
-            .ok_or_else(|| Error::unsupported("query shape is not implemented"))
+        super::compile::compile_select(
+            query,
+            view,
+            context,
+            cancel,
+            super::compile::CompileMode::Describe,
+        )?
+        .map(|(_, schema, _)| schema)
+        .ok_or_else(|| Error::unsupported("query shape is not implemented"))
+    }
+
+    pub(crate) fn describe_select(
+        query: &Query,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        retain_plain_subquery_limit: bool,
+    ) -> Result<Option<(Reply, Schema)>> {
+        use super::compile::CompileMode;
+        check_cancel(cancel)?;
+        let mode = if retain_plain_subquery_limit {
+            CompileMode::DescribePlain
+        } else {
+            CompileMode::Describe
+        };
+        Ok(
+            super::compile::compile_select(query, view, context, cancel, mode)?.map(
+                |(_, schema, columns)| {
+                    (
+                        Reply {
+                            columns,
+                            result_schema: Some(schema.clone()),
+                            ..Reply::default()
+                        },
+                        schema,
+                    )
+                },
+            ),
+        )
     }
 
     pub(crate) fn select_general_for_caller(
@@ -663,23 +704,10 @@ impl Route {
         prepare: bool,
         sink: Option<&mut crate::types::RowSink<'_>>,
     ) -> Result<Option<(Reply, Schema)>> {
-        check_cancel(cancel)?;
         if prepare {
-            let (_, schema, columns) =
-                match super::compile::compile_select(query, view, context, cancel, true) {
-                    Ok(Some(compiled)) => compiled,
-                    Ok(None) => return Ok(None),
-                    Err(error) => return Err(error),
-                };
-            return Ok(Some((
-                Reply {
-                    columns,
-                    result_schema: Some(schema.clone()),
-                    ..Reply::default()
-                },
-                schema,
-            )));
+            return Self::describe_select(query, view, context, cancel, false);
         }
+        check_cancel(cancel)?;
         let route = Route {
             mode: Mode::Vector,
             cpu: CpuPool::shared(),

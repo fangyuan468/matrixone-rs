@@ -871,3 +871,274 @@ func TestDependentSubqueriesOverMySQL(t *testing.T) {
 		check(t, r, err, want)
 	}
 }
+
+var dependentBindingFixture = []string{
+	"CREATE TABLE po(oid INT PRIMARY KEY,k INT,t INT);",
+	"CREATE TABLE pi(iid INT PRIMARY KEY,k INT,v INT);",
+	"INSERT INTO po VALUES (1,1,5),(2,1,5),(3,1,9),(4,2,4),(5,3,7),(6,NULL,5),(7,4,5);",
+	"INSERT INTO pi VALUES (11,1,3),(12,1,5),(13,1,5),(14,1,NULL),(15,2,8),(16,NULL,2),(17,4,NULL);",
+}
+
+func TestDependentBindingOverMySQL(t *testing.T) {
+	check := func(t *testing.T, r *mysql.Result, err error, firstID int64, want []any, checkFields func([]*mysql.Field)) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		checkFields(r.Fields)
+		if r.RowNumber() != len(want) {
+			t.Fatalf("rows = %v, want %v", r.Values, want)
+		}
+		for i, wantValue := range want {
+			id, err := r.GetInt(i, 0)
+			if err != nil || id != firstID+int64(i) {
+				t.Fatalf("row %d oid = %d (%v)", i, id, err)
+			}
+			value, err := r.GetValue(i, 1)
+			if err == nil && value != nil {
+				value, err = r.GetInt(i, 1)
+			}
+			if err != nil || value != wantValue {
+				t.Errorf("row %d x = %v (%v), want %v", i, value, err, wantValue)
+			}
+		}
+	}
+	type bindingCase struct {
+		name, query string
+		values      []any
+	}
+	for _, group := range []struct {
+		name    string
+		inserts []string
+		firstID int64
+		typ     uint8
+		width   uint32
+		cases   []bindingCase
+	}{
+		{"a", []string{"INSERT INTO po VALUES (8,9,2000000000);", "INSERT INTO pi VALUES (18,9,2000000000);"}, 8, mysql.MYSQL_TYPE_LONGLONG, 64, []bindingCase{
+			{"a1", "SELECT o.oid,(SELECT i.v+o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;", []any{int64(4000000000)}},
+			{"a2", "SELECT o.oid,(SELECT i.v+i.v FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;", []any{int64(4000000000)}},
+			{"a3", "SELECT o.oid,(SELECT i.v*o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;", []any{int64(4000000000000000000)}},
+			{"a4", "SELECT o.oid,(SELECT i.v-o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;", []any{int64(0)}},
+		}},
+		{"a5", []string{"INSERT INTO po VALUES (8,9,-2000000000);", "INSERT INTO pi VALUES (18,9,2000000000);"}, 8, mysql.MYSQL_TYPE_LONGLONG, 64, []bindingCase{
+			{"a5", "SELECT o.oid,(SELECT i.v-o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;", []any{int64(4000000000)}},
+		}},
+		{"b", []string{}, 1, mysql.MYSQL_TYPE_LONG, 32, []bindingCase{
+			{"b1", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.v DESC LIMIT 1 OFFSET 1) AS x FROM po o ORDER BY o.oid;", []any{int64(3), int64(3), int64(3), nil, nil, nil, nil}},
+			{"b2", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;", []any{nil, nil, nil, int64(8), nil, nil, nil}},
+			{"b3", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.v<o.t ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;", []any{int64(2), int64(2), int64(2), int64(2), int64(2), int64(2), int64(2)}},
+			{"b4", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k AND i.v<=o.t ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;", []any{int64(3), int64(3), int64(3), nil, nil, nil, nil}},
+			{"root-qualified", "SELECT DISTINCT i.k AS oid,i.v AS x FROM pi i WHERE i.k=1 AND i.v IS NOT NULL ORDER BY i.v LIMIT 1", []any{int64(3)}},
+			{"root-short", "SELECT DISTINCT i.k AS oid,v AS x FROM pi i WHERE i.k=1 AND i.v IS NOT NULL ORDER BY i.v LIMIT 1", []any{int64(3)}},
+		}},
+	} {
+		t.Run(group.name, func(t *testing.T) {
+			c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+			for _, sql := range dependentBindingFixture {
+				joinExec(t, c, sql)
+			}
+			for _, sql := range group.inserts {
+				joinExec(t, c, sql)
+			}
+			for _, tc := range group.cases {
+				t.Run(tc.name, func(t *testing.T) {
+					for _, entry := range []string{"text", "sql-prepare", "binary-prepare"} {
+						t.Run(entry, func(t *testing.T) {
+							checkFields := func(fields []*mysql.Field) {
+								t.Helper()
+								if len(fields) != 2 {
+									t.Errorf("column count = %d, want 2", len(fields))
+									return
+								}
+								for i, wantName := range []string{"oid", "x"} {
+									wantType, wantWidth := uint8(mysql.MYSQL_TYPE_LONG), uint32(32)
+									if i == 1 {
+										wantType, wantWidth = group.typ, group.width
+									}
+									f := fields[i]
+									if string(f.Name) != wantName || f.Type != wantType ||
+										f.Flag != mysql.NUM_FLAG|mysql.BINARY_FLAG || f.Charset != 63 ||
+										f.ColumnLength != wantWidth || f.Decimal != 0 {
+										t.Errorf("column %d = %+v, want %s signed type %d width %d scale 0",
+											i, f, wantName, wantType, wantWidth)
+									}
+								}
+							}
+							var r *mysql.Result
+							var err error
+							switch entry {
+							case "text":
+								r, err = c.Execute(tc.query)
+							case "sql-prepare":
+								joinExec(t, c, "PREPARE bind_fixture FROM '"+tc.query+"'")
+								defer joinExec(t, c, "DEALLOCATE PREPARE bind_fixture")
+								r, err = c.Execute("EXECUTE bind_fixture")
+							case "binary-prepare":
+								stmt, prepErr := c.Prepare(tc.query)
+								if prepErr != nil {
+									t.Fatalf("prepare: %v", prepErr)
+								}
+								defer stmt.Close()
+								if stmt.ParamNum() != 0 || stmt.ColumnNum() != 2 {
+									t.Errorf("prepare has %d parameters and %d columns", stmt.ParamNum(), stmt.ColumnNum())
+								}
+								meta, metaErr := stmt.GetColumnFields()
+								if metaErr != nil {
+									t.Error(metaErr)
+								} else {
+									checkFields(meta)
+								}
+								r, err = stmt.Execute()
+							}
+							check(t, r, err, group.firstID, tc.values, checkFields)
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDependentBindingRebindAndErrorsOverMySQL(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	for _, sql := range dependentBindingFixture {
+		joinExec(t, c, sql)
+	}
+	joinExec(t, c, "INSERT INTO po VALUES (8,9,2000000000),(9,10,-2000000000)")
+	joinExec(t, c, "INSERT INTO pi VALUES (18,9,2000000000),(19,10,-2147483648)")
+
+	t.Run("rebind", func(t *testing.T) {
+		const projection = "SELECT (SELECT DISTINCT i.v+o.t AS s FROM pi i WHERE i.k=o.k ORDER BY s DESC"
+		const tail = ") AS x FROM po o WHERE o.oid="
+		const prepared = projection + " LIMIT ? OFFSET ?" + tail + "?"
+		stmt, err := c.Prepare(prepared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stmt.Close()
+		if stmt.ParamNum() != 3 || stmt.ColumnNum() != 1 {
+			t.Fatalf("prepare has %d parameters and %d columns", stmt.ParamNum(), stmt.ColumnNum())
+		}
+		meta, err := stmt.GetColumnFields()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkField := func(fields []*mysql.Field) {
+			t.Helper()
+			if len(fields) != 1 {
+				t.Fatalf("fields = %v", fields)
+			}
+			f := fields[0]
+			if string(f.Name) != "x" || f.Type != mysql.MYSQL_TYPE_LONGLONG ||
+				f.Flag != mysql.NUM_FLAG|mysql.BINARY_FLAG || f.ColumnLength != 64 ||
+				f.Decimal != 0 || f.Charset != 63 {
+				t.Errorf("field = %+v, want signed nullable BIGINT x", f)
+			}
+		}
+		checkField(meta)
+		joinExec(t, c, "PREPARE bind_slice FROM '"+prepared+"'")
+		defer joinExec(t, c, "DEALLOCATE PREPARE bind_slice")
+		for _, tc := range []struct {
+			limit, offset, id int64
+			want              any
+		}{
+			{1, 0, 1, int64(10)},
+			{1, 0, 8, int64(4000000000)},
+			{1, 0, 9, int64(-4147483648)},
+			{1, 1, 1, int64(8)},
+			{1, 2, 1, nil},
+			{0, 0, 8, nil},
+			{1, 9223372036854775807, 8, nil},
+			{1, 0, 5, nil},
+			{1, 0, 1, int64(10)},
+		} {
+			limit := strconv.FormatInt(tc.limit, 10)
+			offset := strconv.FormatInt(tc.offset, 10)
+			id := strconv.FormatInt(tc.id, 10)
+			joinExec(t, c, "SET @bind_l="+limit+",@bind_o="+offset+",@bind_k="+id)
+			check := func(entry string, r *mysql.Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("%s %+v: %v", entry, tc, err)
+				}
+				defer r.Close()
+				checkField(r.Fields)
+				if r.RowNumber() != 1 {
+					t.Fatalf("%s %+v: rows = %v", entry, tc, r.Values)
+				}
+				got, err := r.GetValue(0, 0)
+				if err == nil && got != nil {
+					got, err = r.GetInt(0, 0)
+				}
+				if err != nil || got != tc.want {
+					t.Errorf("%s %+v: got %v (%v)", entry, tc, got, err)
+				}
+			}
+			r, err := c.Execute(projection + " LIMIT " + limit + " OFFSET " + offset + tail + id)
+			check("text", r, err)
+			r, err = c.Execute("EXECUTE bind_slice USING @bind_l,@bind_o,@bind_k")
+			check("sql-execute", r, err)
+			r, err = stmt.Execute(tc.limit, tc.offset, tc.id)
+			check("binary-execute", r, err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, query    string
+		code           uint16
+		state, message string
+		atPrepare      bool
+	}{
+		{"unprojected", "SELECT (SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.iid LIMIT 1) FROM po o", 1149, "42000", "must appear in select list", true},
+		{"missing", "SELECT (SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.missing LIMIT 1) FROM po o", 20301, "HY000", "column 'missing'", true},
+		{"ordinal", "SELECT (SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY 2 LIMIT 1) FROM po o", 1149, "42000", "ORDER BY position 2", true},
+		{"ungrouped", "SELECT o.k,(SELECT DISTINCT i.v FROM pi i WHERE i.v<o.t ORDER BY i.v LIMIT 1) FROM po o GROUP BY o.k", 20302, "HY000", "o.t", true},
+		{"overflow", "SELECT (SELECT i.v+9223372036854775807 FROM pi i WHERE i.k=o.k LIMIT 1) FROM po o WHERE o.oid=1", 1264, "22003", "integer overflow", false},
+		{"cardinality", "SELECT (SELECT i.v FROM pi i WHERE i.k=o.k) FROM po o WHERE o.oid=1", 20101, "HY000", "scalar subquery returns more than 1 row", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(stage string, r *mysql.Result, err error) {
+				t.Helper()
+				if r != nil {
+					r.Close()
+				}
+				var native *mysql.MyError
+				if !errors.As(err, &native) || native.Code != tc.code || native.State != tc.state ||
+					!strings.Contains(native.Message, tc.message) {
+					t.Errorf("%s returned %v, want %d/%s %q", stage, err, tc.code, tc.state, tc.message)
+				}
+			}
+			r, err := c.Execute(tc.query)
+			check("text execute", r, err)
+			r, err = c.Execute("PREPARE bind_error FROM '" + tc.query + "'")
+			if tc.atPrepare {
+				check("SQL prepare", r, err)
+				if err == nil {
+					joinExec(t, c, "DEALLOCATE PREPARE bind_error")
+				}
+			} else if err != nil {
+				t.Errorf("SQL prepare failed before execution: %v", err)
+			} else {
+				r.Close()
+				r, err = c.Execute("EXECUTE bind_error")
+				check("SQL execute", r, err)
+				joinExec(t, c, "DEALLOCATE PREPARE bind_error")
+			}
+			stmt, err := c.Prepare(tc.query)
+			if stmt != nil {
+				defer stmt.Close()
+			}
+			if tc.atPrepare {
+				check("binary prepare", nil, err)
+			} else if err != nil {
+				t.Errorf("binary prepare failed before execution: %v", err)
+			} else {
+				r, err = stmt.Execute()
+				check("binary execute", r, err)
+			}
+			joinExec(t, c, "SELECT 1")
+		})
+	}
+}

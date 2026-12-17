@@ -3016,14 +3016,22 @@ fn build_select_plan(
     .map(|(plan, schema, columns)| (plan, schema, columns, est_rows)))
 }
 
+pub(in crate::execute) enum CompileMode {
+    Execute,
+    Describe,
+    DescribePlain,
+}
+
 pub(in crate::execute) fn compile_select(
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
-    bind_only: bool,
+    mode: CompileMode,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
+    let bind_only = !matches!(mode, CompileMode::Execute);
     let mut shared = SharedCompile {
+        plain_prepare_subqueries: matches!(mode, CompileMode::DescribePlain).then(Vec::new),
         check_stored_prepare: bind_only
             && !context
                 .subqueries

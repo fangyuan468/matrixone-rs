@@ -1,4 +1,4 @@
-//! Scalar division and remainder within the existing numeric type subset.
+//! Scalar numeric result types, division and remainder.
 use crate::types::*;
 use sqlparser::ast::{BinaryOperator, Expr, Value, Visit, Visitor};
 use std::ops::ControlFlow;
@@ -245,6 +245,21 @@ pub(crate) fn uint64_arithmetic(
         .ok_or_else(|| Error::new(1690, "22001", "data out of range: UINT64 arithmetic"))
 }
 
+/// The numeric overload shared by scalar binding and the column executor
+/// for addition, subtraction and multiplication. Specialized overloads
+/// (decimal, vector and UINT64) decide their own result types first.
+pub(crate) fn ordinary_numeric_kind(left: &Kind, right: &Kind) -> Kind {
+    if *left == Kind::Float32 && *right == Kind::Float32 {
+        Kind::Float32
+    } else if matches!(left, Kind::Float | Kind::Float32)
+        || matches!(right, Kind::Float | Kind::Float32)
+    {
+        Kind::Float
+    } else {
+        Kind::Int
+    }
+}
+
 pub(crate) fn validate(
     op: &BinaryOperator,
     left: &Expr,
@@ -330,6 +345,12 @@ pub(crate) fn validate(
         return Err(Error::unsupported(
             "mixed FLOAT and DOUBLE division is not implemented",
         ));
+    }
+    if matches!(
+        op,
+        BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+    ) {
+        return Ok(ordinary_numeric_kind(l, r));
     }
     if *op == BinaryOperator::MyIntegerDivide {
         return Ok(Kind::Int);

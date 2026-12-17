@@ -2395,8 +2395,8 @@ impl<'a, 'v> Execution<'a, 'v> {
                 entry.membership = None;
             }
         } else {
-            if entries.len() >= 32 {
-                return Err(Error::resource("more than 32 independent subqueries"));
+            if entries.len() >= crate::bind::MAX_SCOPED_SUBQUERIES {
+                return Err(crate::bind::scoped_subquery_limit());
             }
             entries.push(Entry {
                 query: query.clone(),
@@ -5211,7 +5211,7 @@ impl Subqueries for Execution<'_, '_> {
                     })
                 };
                 let additional = usize::from(!cached(first)) + usize::from(!cached(second));
-                if entries.len().saturating_add(additional) > 32 {
+                if entries.len().saturating_add(additional) > crate::bind::MAX_SCOPED_SUBQUERIES {
                     return Ok(None);
                 }
                 entries.len()

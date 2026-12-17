@@ -49,7 +49,37 @@ pub(super) struct SubqueryScope<'a> {
     pub(super) allow_raw_subqueries: bool,
 }
 
+pub(super) struct ScopedSubquery {
+    query: Query,
+    database: String,
+    sources: Vec<TableFactor>,
+}
+
 impl SubqueryScope<'_> {
+    fn admit_prepared_subquery(&mut self, query: &Query, inputs: &[ParsedSource]) -> Result<()> {
+        let Some(subqueries) = &mut self.shared.plain_prepare_subqueries else {
+            return Ok(());
+        };
+        let database = self.context.database;
+        let sources = || inputs.iter().map(|source| &source.binding_factor);
+        if subqueries.iter().any(|bound| {
+            bound.database == database
+                && &bound.query == query
+                && bound.sources.iter().eq(sources())
+        }) {
+            return Ok(());
+        }
+        if subqueries.len() >= crate::bind::MAX_SCOPED_SUBQUERIES {
+            return Err(crate::bind::scoped_subquery_limit());
+        }
+        subqueries.push(ScopedSubquery {
+            query: query.clone(),
+            database: database.to_owned(),
+            sources: sources().cloned().collect(),
+        });
+        Ok(())
+    }
+
     fn bind_independent(
         &mut self,
         query: &sqlparser::ast::Query,
@@ -278,6 +308,7 @@ fn detach_subquery(
         }
         _ => {}
     }
+    scope.admit_prepared_subquery(query, inputs)?;
     let literal_nulls = (0..values.len())
         .map(|n| crate::bind::subquery_null_projection(query, n))
         .collect();
@@ -323,6 +354,8 @@ fn detach_subquery(
     let index = scope.plans.len();
     let mut dependent = dependent;
     if let Some(dependent) = dependent.as_mut() {
+        #[cfg(test)]
+        crate::exec_guard::record_dependent_subquery_plan();
         // Scope-local reuse of one deterministic bound RHS, including its
         // ordered bound dependencies. Parameterized statements compile each
         // occurrence independently because AST values have already been bound.

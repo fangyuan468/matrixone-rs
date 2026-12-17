@@ -74,6 +74,7 @@ crates/kernel/src/
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
   sql.rs                        单一 parser、参数绑定、支持范围校验
   bind.rs                       名称/表达式类型与函数形状校验
+  arithmetic.rs                 标量和列批共用的算术结果类型、除法及余数
   context.rs                    语句求值使用的会话状态
   schema.rs                     表定义、Unicode 名称简单小写与比较、约束、写入类型校验
   default_expr.rs               确定性算术及 TypedString 默认值的 DDL 常量折叠

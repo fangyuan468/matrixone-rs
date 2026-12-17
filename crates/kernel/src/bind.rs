@@ -4,6 +4,12 @@ use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
 
+pub(crate) const MAX_SCOPED_SUBQUERIES: usize = 32;
+
+pub(crate) fn scoped_subquery_limit() -> Error {
+    Error::resource("more than 32 independent subqueries")
+}
+
 pub(crate) fn is_unquoted_variable(name: &Ident) -> bool {
     name.quote_style.is_none() && name.value.starts_with('@')
 }
@@ -1607,15 +1613,7 @@ fn validate_expr_uncached(
                     if *op == BinaryOperator::Divide {
                         return crate::arithmetic::validate(op, left, &l, right, &r);
                     }
-                    Ok(if l == Kind::Float32 && r == Kind::Float32 {
-                        Kind::Float32
-                    } else if matches!(l, Kind::Float | Kind::Float32)
-                        || matches!(r, Kind::Float | Kind::Float32)
-                    {
-                        Kind::Float
-                    } else {
-                        Kind::Int
-                    })
+                    Ok(crate::arithmetic::ordinary_numeric_kind(&l, &r))
                 }
                 BinaryOperator::MyIntegerDivide | BinaryOperator::Modulo => {
                     let l = crate::string_functions::numeric_kind(left, &l)?;

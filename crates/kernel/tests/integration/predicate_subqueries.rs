@@ -391,14 +391,26 @@ fn exists_skips_only_unused_projection_values() {
 fn independent_subquery_count_is_bounded() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE a(id INT)");
+    sql(&mut session, "INSERT INTO a VALUES(1)");
     let terms = (0..33)
         .map(|n| format!("EXISTS(SELECT {n})"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let error = session
-        .execute(&format!("SELECT {terms}"), &[], true)
-        .unwrap_err();
-    assert_eq!(error.code, 1037);
+        .collect::<Vec<_>>();
+    for source in ["", " FROM a"] {
+        let within = format!("SELECT {}{source}", terms[..32].join(","));
+        assert_eq!(
+            session.execute(&within, &[], true).unwrap().columns.len(),
+            32
+        );
+        let over = format!("SELECT {}{source}", terms.join(","));
+        let error = session.execute(&over, &[], true).unwrap_err();
+        assert_eq!(error.code, 1037);
+        assert_eq!(error.state, "HY001");
+        assert_eq!(
+            sql(&mut session, &within).rows,
+            vec![vec![Cell::Int(1); 32]]
+        );
+    }
 }
 
 #[test]

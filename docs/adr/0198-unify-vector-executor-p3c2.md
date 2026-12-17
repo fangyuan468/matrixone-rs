@@ -55,6 +55,19 @@ SELECT 编译 / 分组后绑定
 - 尚有真实调用的旧分组路径及 IN 构建仍在 `engine/subquery.rs::build_grouped`、`build_grouped_multi`、`lookup_grouped` 和 `correlated_in_plan`。多外来源 EXISTS 的现有有界键过滤在无可用主键前缀时继续使用。锁定读仍使用已有锁跟踪。
 - 候选索引与分区结果用租约保留在内存，超限报资源错误。聚合与排序沿用各自的溢写契约。不同依赖的后续算子逐分区运行，同一分区候选使用列批传递。
 
+## 补修一的输出类型和准备绑定
+
+冻结主线和 `e9503883` 的真实 MySQL 对照显示，主线五条算术样本在三个执行入口声明有符号 BIGINT。`e9503883` 的 COM_STMT_PREPARE 仍声明 BIGINT，直查、SQL EXECUTE 和 COM_STMT_EXECUTE 改为 INT。四个超过 INT32 的结果在二进制结果编码时被 1105 / HY000 拒绝，结果为零的样本也声明 INT。四条合法 DISTINCT 排序切片已在 `e9503883` 直查成功，两种准备入口仍报告 1149 / 42000。DuckDB 1.5.0 设置 `NULLS_FIRST_ON_ASC_LAST_ON_DESC` 后按原 SQL 返回相同的四组结果。
+
+- `dependent_correlation` 用绑定列重写投影，`compile_select_input` 将算术结果 Kind 放入候选计划字段。`detach_subquery` 记录该字段，`compile_subquery_probe` 原样交给外层投影，`projection_column` 把 Kind 写入返回列定义。向量 `ScalarBinary` 对整数做有符号 i64 检查运算，其绑定却沿用了余数的操作数宽度。普通绑定和旧标量路径用有符号 BIGINT。由 Rust 算术模块提供共用的普通数值结果类型，保留专用 DECIMAL、除法和 UINT64 规则。Go 照列定义编码并保留溢出检查。
+- 普通表外层无分组时，执行由 `Route` 编译依赖计划，准备经 `select_source::plain` 进入旧查询绑定。后者对 DISTINCT 排序比较未解析的限定表达式，限定标识符保留解析位置，同一列在投影和排序的写法也可不同。普通 DISTINCT 外层查询重现同样的直查成功和两种准备误拒。由负责表达式子查询和 DISTINCT 查询块的向量编译器描述受支持的普通准备查询，以同一查询块内绑定的列槽判定投影归属，复用候选重写中的别名、序号和内层遮蔽规则。描述计划时无需打开 RHS，执行期标量基数与算术错误仍由实际消费触发。保持历史读、权限、锁、视图、CTE、映射和全文入口的既有分流。
+- 新接管的普通准备查询继续受原有的 32 个作用域内子查询上限约束。向量绑定登记已绑定的 RHS 与其源作用域，重复引用复用配额。已有的向量准备入口与运行期候选预算沿用各自的资源契约。超量在准备期返回 1037 / HY001。
+- 固定 MO 在绑定算术前解析运算符和转换规则，重载确定返回类型，ORDER BY 解析输出别名、序号和投影引用。DuckDB 也先决定算术重载返回域，将排序映射到投影索引后再为结果修饰符定型。两者对普通整数的具体返回宽度受方言、操作数和重载约束。本次以冻结主线的 mors 有符号算术契约定宽，并复用 mors 已绑定的列身份。旧逐行相关求值的保留范围见上一节。[MO 表达式绑定](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L633) · [MO 算术重载](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/list_operator.go#L1646-L1875) · [MO 排序绑定](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/order_binder.go#L31-L139) · [DuckDB 算术](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/function/scalar/operator/arithmetic.cpp#L635-L660) · [DuckDB 排序绑定](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/expression_binder/order_binder.cpp#L26-L168) · [DuckDB 结果修饰符](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/query_node/bind_select_node.cpp#L351-L399)
+
+内核回归分别核对准备阶段的依赖计划编译和执行阶段的候选构建，检查已接管样本的旧扫描与物化计数。协议回归核对准备包与结果列定义、参数换绑、错误阶段以及同会话恢复。有表和无表的独立子查询用例分别核对 32 个可准备、33 个报资源错误。
+
+补修的普通构建通过 A、B 原样九条查询的 27 次执行和 37 条扩大样本的三入口对照。原有核心、参数与分组回归的协议记录逐字节一致，独立 Python 算法对照命中 60 组结果。表达式关联条件仍由旧入口处理，保留样本在三入口继续返回原有 1149 / 42000。最终普通构建在同一 60 秒 JDBC 读取超时下重跑 18 份固定 MO 文件，与两版冻结基线的逐语句匹配和差异记录逐字节一致，含 3,917 条匹配、986 条既有差异、141 条既有忽略和零异常。DuckDB 核验通过的四条 DISTINCT 查询单独登记为增强。
+
 ## 验证记录
 
 基线和普通构建候选的 18 份固定 MO 文件按语句对照，累计 5,044 条，其中 3,917 条匹配、986 条既有差异、141 条原有忽略，异常为 0。逐条核对既有差异的 SQL、预期和实际输出。两版回放统一把 JDBC 读取超时从 6 秒延长到 60 秒，补完了 `subquery-with-in.sql` 内 10 万行 UPDATE 及后续语句。原始输入、参考结果和比较器按固定版本执行。六条原 SQL 在独立 DuckDB 1.5.0 上也得到同样结果。DuckDB 源码对照使用本文锁定的提交。
