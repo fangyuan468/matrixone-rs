@@ -970,6 +970,43 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     }
     eprintln!("nullable group keys: three evaluations over three inputs, for either operand order");
 
+    let mixed_key =
+        "SELECT g+2+SLEEP(0),COUNT(*) FROM build_nullable GROUP BY g+ABS(-2)+SLEEP(0) ORDER BY 1";
+    reset();
+    crate::expr::TEST_SLEEP_CALLS.set(0);
+    let prepared = session.execute(mixed_key, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0);
+    assert_eq!(
+        exec(&mut session, mixed_key).rows,
+        vec![
+            vec![Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(2)]
+        ],
+    );
+    assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 3);
+    assert_eq!(snapshot_stats().ordered_selects, 0);
+
+    exec(&mut session, "CREATE DATABASE test_alt");
+    let session_key = "SELECT g+LENGTH(DATABASE()) AS x,COUNT(*) FROM `default`.build_nullable GROUP BY g+LENGTH(DATABASE()) ORDER BY 1";
+    let prepared = session.execute(session_key, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    let mut other = engine.session();
+    exec(&mut other, "USE test_alt");
+    for (alternate, value) in [(false, 8), (true, 9), (false, 8)] {
+        let current = if alternate { &mut other } else { &mut session };
+        assert_eq!(
+            exec(current, session_key).rows,
+            vec![
+                vec![Cell::Null, Cell::Int(1)],
+                vec![Cell::Int(value), Cell::Int(2)]
+            ]
+        );
+    }
+    eprintln!(
+        "typed constant with SLEEP: three evaluations; session-dependent keys use each session database"
+    );
+
     reset();
     crate::expr::TEST_SLEEP_CALLS.set(0);
     let separate_scope = format!(

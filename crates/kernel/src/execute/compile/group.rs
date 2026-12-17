@@ -5,7 +5,7 @@ use sqlparser::ast::{Expr, Ident, Query, SetExpr, TableFactor, Value, VisitMut, 
 use super::{
     SharedCompile,
     aggregate::AGG_SLOT_PREFIX,
-    expr::{fold_group_integer, placeholder_index},
+    expr::{comparison_constant, placeholder_index},
     select::{ParsedSelect, ParsedSource, parse_select_inputs},
     subquery::{SubqueryScope, compute_ranges_and_info, resolve_in_scope},
 };
@@ -226,6 +226,12 @@ impl IdentityBinder<'_> {
                 while let Expr::Nested(inner) = expr {
                     *expr = std::mem::replace(inner.as_mut(), Expr::Value(Value::Null));
                 }
+                // Compare the result of the largest eligible subtree while
+                // its original operand syntax is still available to the binder.
+                if let Some(literal) = comparison_constant(expr, self.binder.context) {
+                    *expr = literal;
+                    return ControlFlow::Continue(());
+                }
                 let Some(reference) = column_reference(expr) else {
                     return ControlFlow::Continue(());
                 };
@@ -271,15 +277,6 @@ impl IdentityBinder<'_> {
                         ColumnLookup::Ambiguous | ColumnLookup::MissingInRelation => break,
                         ColumnLookup::NotFound => {}
                     }
-                }
-                ControlFlow::Continue(())
-            }
-
-            fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
-                if self.query_depth == 0
-                    && let Some(literal) = fold_group_integer(expr)
-                {
-                    *expr = literal;
                 }
                 ControlFlow::Continue(())
             }

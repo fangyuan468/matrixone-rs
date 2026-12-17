@@ -3522,11 +3522,6 @@ fn group_identity_preserves_scope_and_typed_constant_errors() {
             "b.v",
         ),
         ("SELECT v+2,COUNT(*) FROM keys GROUP BY v+1", 20302, "v"),
-        (
-            "SELECT v+1,COUNT(*) FROM keys GROUP BY v+CAST(1 AS SIGNED)",
-            20302,
-            "v",
-        ),
         ("SELECT v+1,COUNT(*) FROM keys GROUP BY v+1.0", 20302, "v"),
         ("SELECT v+1,COUNT(*) FROM keys GROUP BY v+(1/0)", 20302, "v"),
         (
@@ -3541,6 +3536,70 @@ fn group_identity_preserves_scope_and_typed_constant_errors() {
             assert!(error.message.contains(object), "{query}: {error:?}");
         }
     }
+    for expression in [
+        "ABS(-2)",
+        "CAST(2 AS SIGNED)",
+        "CAST(1 AS UNSIGNED)",
+        "CHAR_LENGTH('a')",
+        "CAST(1 AS DECIMAL(8,2))",
+        "CASE WHEN TRUE THEN 2 ELSE 1 END",
+        "CAST('bad' AS SIGNED)",
+        "LENGTH(DATABASE())",
+    ] {
+        let query = format!("SELECT v+1,COUNT(*) FROM keys GROUP BY v+({expression})");
+        for prepare in [true, false] {
+            let error = session.execute(&query, &[], prepare).expect_err(&query);
+            assert_eq!((error.code, error.state), (20302, "HY000"), "{query}");
+            assert!(error.message.contains("keys.v"), "{query}: {error:?}");
+        }
+    }
+
+    let long_literal = format!("LENGTH('{}')", "x".repeat(1025));
+    let wide_call = format!("LENGTH(CONCAT({}))", ["'x'"; 65].join(","));
+    let deep_call = format!("{}1{}", "ABS(".repeat(9), ")".repeat(9));
+    for (value, expression) in [
+        (1025, long_literal.as_str()),
+        (65, wide_call.as_str()),
+        (1, deep_call.as_str()),
+        (1, "LENGTH(REPEAT('x',1))"),
+    ] {
+        let query = format!("SELECT v+{value},COUNT(*) FROM keys GROUP BY v+{expression}");
+        for binding_only in [true, false] {
+            let error = session
+                .execute(&query, &[], binding_only)
+                .expect_err(&query);
+            assert_eq!((error.code, error.state), (20302, "HY000"), "{query}");
+        }
+    }
+
+    let cast = "SELECT v+1,COUNT(*) FROM keys GROUP BY v+CAST(1 AS SIGNED)";
+    let prepared = session.execute(cast, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    let mut result = sql(&mut session, cast);
+    assert_eq!(
+        serde_json::to_value(&prepared.columns).unwrap(),
+        serde_json::to_value(&result.columns).unwrap()
+    );
+    result.rows.sort_by_key(|row| match row[0] {
+        Cell::Int(value) => value,
+        _ => unreachable!(),
+    });
+    assert_eq!(result.rows, expected);
+
+    let invalid_cast =
+        "SELECT v+CAST(999 AS TINYINT),COUNT(*) FROM keys GROUP BY v+CAST(999 AS TINYINT)";
+    assert!(
+        session
+            .execute(invalid_cast, &[], true)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        session.execute(invalid_cast, &[], false).unwrap_err().code,
+        1690
+    );
+
     let overflow =
         "SELECT v+(9223372036854775807+1),COUNT(*) FROM keys GROUP BY v+(9223372036854775807+1)";
     session.execute(overflow, &[], true).unwrap();
@@ -3548,4 +3607,234 @@ fn group_identity_preserves_scope_and_typed_constant_errors() {
         session.execute(overflow, &[], false).unwrap_err().code,
         1264
     );
+}
+
+#[test]
+fn group_identity_normalizes_typed_constant_subtrees() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for stmt in [
+        "USE `default`",
+        "create table oo(id int primary key, g int, v int)",
+        "insert into oo values (1,1,4),(2,1,4),(3,2,4),(4,3,4),(5,NULL,4),(6,1,NULL),(7,1,8)",
+        "create table ii(id int primary key, g int, v int)",
+        "insert into ii values (1,1,4),(2,1,NULL),(3,2,7),(4,NULL,4)",
+        "create view ov as select * from oo",
+    ] {
+        sql(&mut session, stmt);
+    }
+    let cases = [
+        (
+            "F01",
+            "select v+1 as x,count(*) as n from oo group by v+cast(1 as signed) order by 1",
+        ),
+        (
+            "F02",
+            "select v+1 as x,count(*) as n from ov group by v+cast(1 as signed) order by 1",
+        ),
+        (
+            "F03",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+cast(1 as signed) order by 1",
+        ),
+        (
+            "F04",
+            "select v+1 as x,count(*) as n from oo group by v+abs(1) order by 1",
+        ),
+        (
+            "F05",
+            "select v+1 as x,count(*) as n from ov group by v+abs(1) order by 1",
+        ),
+        (
+            "F06",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+abs(1) order by 1",
+        ),
+        (
+            "F07",
+            "select v+1 as x,count(*) as n from oo group by v+(+1) order by 1",
+        ),
+        (
+            "F08",
+            "select v+1 as x,count(*) as n from ov group by v+(+1) order by 1",
+        ),
+        (
+            "F09",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+(+1) order by 1",
+        ),
+        (
+            "F10",
+            "select v+1 as x,count(*) as n from oo group by v+(-(-1)) order by 1",
+        ),
+        (
+            "F11",
+            "select v+1 as x,count(*) as n from ov group by v+(-(-1)) order by 1",
+        ),
+        (
+            "F12",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+(-(-1)) order by 1",
+        ),
+        (
+            "F13",
+            "select v+1 as x,count(*) as n from oo group by v+((1+1) div 2) order by 1",
+        ),
+        (
+            "F14",
+            "select v+1 as x,count(*) as n from ov group by v+((1+1) div 2) order by 1",
+        ),
+        (
+            "F15",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+((1+1) div 2) order by 1",
+        ),
+        (
+            "F16",
+            "select v+1 as x,count(*) as n from oo group by v+if(1=1,1,2) order by 1",
+        ),
+        (
+            "F17",
+            "select v+1 as x,count(*) as n from ov group by v+if(1=1,1,2) order by 1",
+        ),
+        (
+            "F18",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+if(1=1,1,2) order by 1",
+        ),
+        (
+            "F19",
+            "select v+1 as x,count(*) as n from oo group by v+coalesce(1,0) order by 1",
+        ),
+        (
+            "F20",
+            "select v+1 as x,count(*) as n from ov group by v+coalesce(1,0) order by 1",
+        ),
+        (
+            "F21",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+coalesce(1,0) order by 1",
+        ),
+        (
+            "F22",
+            "select v+1 as x,count(*) as n from oo group by v+length('a') order by 1",
+        ),
+        (
+            "F23",
+            "select v+1 as x,count(*) as n from ov group by v+length('a') order by 1",
+        ),
+        (
+            "F24",
+            "select v+1 as x,count(*) as n from (select * from oo) s group by v+length('a') order by 1",
+        ),
+        (
+            "G01",
+            "select v+2 as x,count(*) as n from oo group by v+(abs(-2)) order by 1",
+        ),
+        (
+            "G02",
+            "select v+2 as x,count(*) as n from oo group by v+(length('ab')) order by 1",
+        ),
+        (
+            "G03",
+            "select v+2 as x,count(*) as n from oo group by v+(coalesce(null,2)) order by 1",
+        ),
+        (
+            "G04",
+            "select v+2 as x,count(*) as n from oo group by v+((9 div 4)) order by 1",
+        ),
+        (
+            "G05",
+            "select v+2 as x,count(*) as n from oo group by v+(cast(2 as signed)) order by 1",
+        ),
+        (
+            "G06",
+            "select v+2 as x,count(*) as n from oo group by v+(if(1=0,8,2)) order by 1",
+        ),
+        (
+            "G07",
+            "select v+2 as x,count(*) as n from oo group by v+(-(-2)) order by 1",
+        ),
+        (
+            "G08",
+            "select v+2 as x,count(*) as n from oo group by v+(case when 2>1 then 2 else 3 end) order by 1",
+        ),
+        (
+            "G09",
+            "select v+2 as x,count(*) as n from oo group by v+((5%3)) order by 1",
+        ),
+        (
+            "G10",
+            "select v+2 as x,count(*) as n from oo group by v+((1+abs(-1))) order by 1",
+        ),
+        (
+            "G11",
+            "select v+2 as x,count(*) as n from oo group by v+(sign(9)+1) order by 1",
+        ),
+        (
+            "G12",
+            "select v+2 as x,count(*) as n from oo group by v+((3&2)) order by 1",
+        ),
+        (
+            "G13",
+            "select v+2 as x,count(*) as n from oo group by v+(ifnull(null,2)) order by 1",
+        ),
+        (
+            "G14",
+            "select v+2 as x,count(*) as n from oo group by v+((2|0)) order by 1",
+        ),
+        (
+            "G-reversed",
+            "SELECT v+LENGTH('é') AS x,COUNT(*) AS n FROM oo GROUP BY v+2 ORDER BY x",
+        ),
+        (
+            "G-both",
+            "SELECT v+MOD(8,3) AS x,COUNT(*) AS n FROM oo GROUP BY v+CAST('2' AS SIGNED) HAVING v+(3&2) > 0 OR v+(3&2) IS NULL ORDER BY v+COALESCE(NULL,2)",
+        ),
+        (
+            "G-cte",
+            "WITH s AS (SELECT * FROM oo) SELECT v+2 AS x,COUNT(*) AS n FROM s GROUP BY v+CASE WHEN TRUE THEN 2 ELSE 3 END ORDER BY 1",
+        ),
+        (
+            "G-lazy-cast",
+            "SELECT v+2 AS x,COUNT(*) AS n FROM oo GROUP BY v+IF(1,2,9223372036854775807+1) ORDER BY 1",
+        ),
+        (
+            "G-lazy-div",
+            "SELECT v+2 AS x,COUNT(*) AS n FROM oo GROUP BY v+IF(1,2,1 DIV 0) ORDER BY 1",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, query) in cases {
+        let base = if name.starts_with('F') { 5 } else { 6 };
+        let expected = vec![
+            vec![Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(base), Cell::Int(5)],
+            vec![Cell::Int(base + 4), Cell::Int(1)],
+        ];
+        let prepared = session.execute(query, &[], true);
+        let executed = session.execute(query, &[], false);
+        match (prepared, executed) {
+            (Ok(prepared), Ok(executed)) => {
+                assert!(prepared.rows.is_empty(), "{name}");
+                assert_eq!(
+                    serde_json::to_value(&prepared.columns).unwrap(),
+                    serde_json::to_value(&executed.columns).unwrap(),
+                    "{name}"
+                );
+                assert_eq!(executed.rows, expected, "{name}");
+            }
+            (prepare, execute) => failures.push(format!(
+                "{name}: prepare={:?} execute={:?}",
+                prepare.err(),
+                execute.err()
+            )),
+        }
+    }
+    let mixed = "SELECT o.v+1 AS x,o.v IN (SELECT v FROM ii i WHERE i.g=o.g) AS z,COUNT(*) FROM oo o GROUP BY o.v+ABS(1),z ORDER BY 1,2";
+    assert!(session.execute(mixed, &[], true).unwrap().rows.is_empty());
+    assert_eq!(
+        sql(&mut session, mixed).rows,
+        vec![
+            vec![Cell::Null, Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(5), Cell::Int(0), Cell::Int(3)],
+            vec![Cell::Int(5), Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Int(9), Cell::Null, Cell::Int(1)],
+        ]
+    );
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

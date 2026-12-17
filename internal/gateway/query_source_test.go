@@ -464,6 +464,8 @@ func TestGroupedSubqueriesOverPreparedMySQL(t *testing.T) {
 		"INSERT INTO gh_outer VALUES(1,1,1),(1,1,2),(1,2,1),(1,2,2),(1,2,3),(1,3,1)",
 		"CREATE TABLE gh_inner(g2 INT NOT NULL,v INT)",
 		"INSERT INTO gh_inner VALUES(1,1),(1,2),(1,3),(1,NULL)",
+		"CREATE TABLE keys(id INT PRIMARY KEY,v INT NOT NULL)",
+		"INSERT INTO keys VALUES (1,2),(2,3),(3,3)",
 	} {
 		joinExec(t, c, q)
 	}
@@ -508,16 +510,28 @@ func TestGroupedSubqueriesOverPreparedMySQL(t *testing.T) {
 			[][]any{{int64(2), int64(3)}, {int64(3), int64(2)}, {int64(4), int64(1)}}},
 		{"volatile-ordinary-group", "SELECT SLEEP(0)+v AS x,COUNT(*) AS n FROM gh_outer GROUP BY SLEEP(0)+v HAVING x>0 ORDER BY SLEEP(0)+v",
 			[][]any{{int64(1), int64(3)}, {int64(2), int64(2)}, {int64(3), int64(1)}}},
+		{"signed-cast-group", "SELECT v+1,COUNT(*) FROM keys GROUP BY v+CAST(1 AS SIGNED)",
+			[][]any{{int64(3), int64(1)}, {int64(4), int64(2)}}},
+		{"typed-folded-refs", "SELECT v+ABS(-2) AS x,COUNT(*) AS n FROM keys GROUP BY v+COALESCE(NULL,2) HAVING v+MOD(8,3)>0 ORDER BY v+(3&2)",
+			[][]any{{int64(4), int64(1)}, {int64(5), int64(2)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			normalize := func(rows [][]any) {
+				// This exact input has no ORDER BY. Compare its multiset.
+				if tc.name == "signed-cast-group" && len(rows) == 2 && reflect.DeepEqual(rows[0], tc.want[1]) {
+					rows[0], rows[1] = rows[1], rows[0]
+				}
+			}
 			r, err := c.Execute(tc.query)
 			direct, fields := read(t, r, err)
+			normalize(direct)
 			if !reflect.DeepEqual(direct, tc.want) {
 				t.Fatalf("text rows %v, want %v", direct, tc.want)
 			}
 			check := func(r *mysql.Result, err error) {
 				t.Helper()
 				rows, columns := read(t, r, err)
+				normalize(rows)
 				if !reflect.DeepEqual(rows, direct) || !reflect.DeepEqual(columns, fields) {
 					t.Fatalf("rows %v fields %v, want %v and %v", rows, columns, direct, fields)
 				}

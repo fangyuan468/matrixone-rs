@@ -2,8 +2,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    BinaryOperator, DataType, DateTimeField, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
-    Ident, UnaryOperator, Value, visit_expressions,
+    BinaryOperator, CastKind, DataType, DateTimeField, Expr, FunctionArg, FunctionArgExpr,
+    FunctionArguments, Ident, UnaryOperator, Value, Visit, Visitor, visit_expressions,
 };
 
 use super::{
@@ -96,28 +96,195 @@ pub(super) fn cell_to_ast(cell: &Cell) -> Option<Expr> {
     })
 }
 
-/// Normalize checked, type-preserving integer arithmetic in a comparison
-/// tree. Binding never executes a SQL expression or folds a runtime error.
-pub(super) fn fold_group_integer(expr: &Expr) -> Option<Expr> {
-    let Expr::BinaryOp { left, op, right } = expr else {
+/// Constants available before execution must be independent of the session
+/// and bounded before invoking the scalar evaluator.
+fn bounded_constant(expr: &Expr) -> bool {
+    const MAX_NODES: usize = 64;
+    const MAX_DEPTH: usize = 8;
+    const MAX_LITERAL_BYTES: usize = 1024;
+
+    struct Proof {
+        nodes: usize,
+        depth: usize,
+        literal_bytes: usize,
+    }
+
+    impl Visitor for Proof {
+        type Break = ();
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            self.nodes += 1;
+            self.depth += 1;
+            if self.nodes > MAX_NODES || self.depth > MAX_DEPTH {
+                return ControlFlow::Break(());
+            }
+            let allowed = match expr {
+                Expr::Value(Value::Number(value, _) | Value::SingleQuotedString(value)) => {
+                    self.literal_bytes += value.len();
+                    self.literal_bytes <= MAX_LITERAL_BYTES
+                }
+                Expr::Value(Value::Null | Value::Boolean(_))
+                | Expr::Nested(_)
+                | Expr::Case { .. }
+                | Expr::IsNull(_)
+                | Expr::IsNotNull(_)
+                | Expr::Between { .. }
+                | Expr::InList { .. }
+                | Expr::Trim { .. }
+                | Expr::Substring { .. } => true,
+                Expr::UnaryOp { op, .. } => {
+                    matches!(
+                        op,
+                        UnaryOperator::Plus | UnaryOperator::Minus | UnaryOperator::Not
+                    )
+                }
+                Expr::BinaryOp { op, .. } => matches!(
+                    op,
+                    BinaryOperator::Plus
+                        | BinaryOperator::Minus
+                        | BinaryOperator::Multiply
+                        | BinaryOperator::Divide
+                        | BinaryOperator::MyIntegerDivide
+                        | BinaryOperator::Modulo
+                        | BinaryOperator::BitwiseAnd
+                        | BinaryOperator::BitwiseOr
+                        | BinaryOperator::BitwiseXor
+                        | BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                        | BinaryOperator::And
+                        | BinaryOperator::Or
+                ),
+                Expr::Cast {
+                    kind: CastKind::Cast,
+                    data_type,
+                    format: None,
+                    ..
+                } => {
+                    crate::numeric_cast::target(data_type).is_some()
+                        || crate::decimal::target(data_type).ok().flatten().is_some()
+                }
+                Expr::Ceil { .. } | Expr::Floor { .. } => true,
+                Expr::Function(function) => {
+                    let ([name], FunctionArguments::List(args)) =
+                        (function.name.0.as_slice(), &function.args)
+                    else {
+                        return ControlFlow::Break(());
+                    };
+                    // Inspect modifiers structurally before the ordinary binder
+                    // formats arguments, which can contain still-unchecked trees.
+                    name.quote_style.is_none()
+                        && name.value.len() <= 32
+                        && !function.uses_odbc_syntax
+                        && matches!(function.parameters, FunctionArguments::None)
+                        && function.filter.is_none()
+                        && function.null_treatment.is_none()
+                        && function.over.is_none()
+                        && function.within_group.is_empty()
+                        && args.duplicate_treatment.is_none()
+                        && args.clauses.is_empty()
+                        && args.args.len() <= MAX_NODES
+                        && args.args.iter().all(|arg| {
+                            matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Expr(_)))
+                        })
+                        && uses_bounded_scalar(&name.value.to_ascii_lowercase())
+                }
+                _ => false,
+            };
+            if allowed {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }
+
+        fn post_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
+            self.depth -= 1;
+            ControlFlow::Continue(())
+        }
+    }
+
+    expr.visit(&mut Proof {
+        nodes: 0,
+        depth: 0,
+        literal_bytes: 0,
+    })
+    .is_continue()
+}
+
+fn uses_bounded_scalar(name: &str) -> bool {
+    crate::scalar_math::supports(name)
+        || crate::conditional::supports(name)
+        || crate::string_functions::bounded_scalar(name)
+        || matches!(name, "abs" | "sqrt" | "mod" | "isnull")
+}
+
+#[derive(Clone, Copy)]
+enum ConstantFold {
+    Bounded,
+    Execution,
+}
+
+fn evaluate_constant(
+    expr: &Expr,
+    context: EvalContext<'_>,
+    scope: ConstantFold,
+) -> Option<TypedScalar> {
+    if matches!(scope, ConstantFold::Execution) && context.binding_only {
         return None;
+    }
+    if !bounded_constant(expr)
+        && (matches!(scope, ConstantFold::Bounded)
+            || expr_has_column_or_subquery(expr)
+            || contains_aggregate(expr)
+            || crate::expr::contains_sleep(expr))
+    {
+        return None;
+    }
+
+    let cache = crate::context::EvaluationCache::default();
+    let context = match scope {
+        ConstantFold::Bounded => EvalContext {
+            // A zero divisor has no session-independent scalar identity.
+            division_by_zero_is_error: true,
+            evaluation_cache: Some(&cache),
+            ..context
+        },
+        ConstantFold::Execution => context,
     };
-    if !matches!(
-        op,
-        BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+    let kind = crate::bind::validate_expr_in(expr, None, context).ok()?;
+    if !supported_column_kind(&kind) {
+        return None;
+    }
+    let value = crate::expr::eval(expr, None, &[], context).ok()?;
+    TypedScalar::new(kind, value).ok()
+}
+
+fn fold_constant_literal(
+    expr: &Expr,
+    context: EvalContext<'_>,
+    scope: ConstantFold,
+) -> Option<Expr> {
+    if matches!(
+        crate::bind::unparenthesized(expr),
+        Expr::Value(_) | Expr::TypedString { .. }
     ) {
         return None;
     }
-    let left = literal_scalar(left, None)?;
-    let right = literal_scalar(right, None)?;
-    let (Cell::Int(left), Cell::Int(right)) = (left.value(), right.value()) else {
-        return None;
-    };
-    let result = crate::expr::signed_arithmetic(op, *left, *right).ok()?;
-    let literal = cell_to_ast(&result)?;
-    (crate::bind::validate_expr(expr, None).ok()? == Kind::Int
-        && crate::bind::validate_expr(&literal, None).ok()? == Kind::Int)
-        .then_some(literal)
+    let scalar = evaluate_constant(expr, context, scope)?;
+    let literal = cell_to_ast(scalar.value())?;
+    (crate::bind::validate_expr_in(&literal, None, context)
+        .ok()
+        .as_ref()
+        == Some(scalar.kind()))
+    .then_some(literal)
+}
+
+pub(super) fn comparison_constant(expr: &Expr, context: EvalContext<'_>) -> Option<Expr> {
+    fold_constant_literal(expr, context, ConstantFold::Bounded)
 }
 
 pub(super) fn fold_constant_expr(
@@ -125,46 +292,16 @@ pub(super) fn fold_constant_expr(
     expected: Option<&Kind>,
     context: EvalContext<'_>,
 ) -> Option<TypedScalar> {
-    if let Some(scalar) = literal_scalar(expr, expected) {
-        return Some(scalar);
-    }
-    if context.binding_only
-        || expr_has_column_or_subquery(expr)
-        || contains_aggregate(expr)
-        || crate::expr::contains_sleep(expr)
-    {
-        return None;
-    }
-    let kind = crate::bind::validate_expr_in(expr, None, context).ok()?;
-    if !supported_column_kind(&kind) {
-        return None;
-    }
-    let cell = crate::expr::eval(expr, None, &[], context).ok()?;
-    TypedScalar::new(kind, cell).ok()
+    literal_scalar(expr, expected)
+        .or_else(|| evaluate_constant(expr, context, ConstantFold::Execution))
 }
 
 pub(super) fn fold_constant_ast(expr: &mut Expr, context: EvalContext<'_>) {
-    if context.binding_only
-        || matches!(
-            crate::bind::unparenthesized(expr),
-            Expr::Value(_) | Expr::TypedString { .. }
-        )
-    {
+    if context.binding_only {
         return;
     }
-    if !expr_has_column_or_subquery(expr)
-        && !contains_aggregate(expr)
-        && !crate::expr::contains_sleep(expr)
-        && let Ok(kind) = crate::bind::validate_expr_in(expr, None, context)
-        && supported_column_kind(&kind)
-        && let Ok(cell) = crate::expr::eval(expr, None, &[], context)
-        && let Some(lit) = cell_to_ast(&cell)
-        && crate::bind::validate_expr_in(&lit, None, context)
-            .ok()
-            .as_ref()
-            == Some(&kind)
-    {
-        *expr = lit;
+    if let Some(literal) = fold_constant_literal(expr, context, ConstantFold::Execution) {
+        *expr = literal;
         return;
     }
     match expr {

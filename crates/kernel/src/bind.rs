@@ -1854,7 +1854,7 @@ fn validate_expr_uncached(
                         &r,
                     )
                 }
-                name @ ("if" | "iff" | "ifnull" | "nullif" | "coalesce") => {
+                name if crate::conditional::supports(name) => {
                     crate::conditional::validate_function(
                         name,
                         &values,

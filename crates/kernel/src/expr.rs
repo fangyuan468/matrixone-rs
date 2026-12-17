@@ -3780,7 +3780,7 @@ fn eval_uncached(
                         context.division_by_zero_is_error,
                     )
                 }
-                name @ ("if" | "iff" | "ifnull" | "nullif" | "coalesce") => {
+                name if crate::conditional::supports(name) => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;
                     let (value, selected) = match name {
                         "if" | "iff" => {

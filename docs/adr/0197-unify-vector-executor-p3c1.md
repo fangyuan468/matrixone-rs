@@ -57,3 +57,11 @@ SINGLE 保留零、一、多行三种状态，真实探测到多行时返回多�
 - 确认同一个分组键后读取聚合结果槽。显式表达式键可被结构相同的聚合后引用使用，含易变调用也按输入行只计算该键。由别名或序号选中的易变投影仍只由该投影的显式引用复用，独立的投影和聚合参数继续在各自位置求值。没有启用计划上的通用易变表达式去重。
 
 固定 [MO 列名解析](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/bind_context.go#L463)、[投影分组槽](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/projection_binder.go#L52) 与 [常量资格](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/rule/constant_fold.go#L183) 分开处理名称、分组位置与折叠。DuckDB [分组绑定](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/expression_binder/base_select_binder.cpp#L78) 先限定列，再读分组位置，[常量优化](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/optimizer/rule/constant_folding.cpp#L32) 单独判定可求值性，[易变分组](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/query_node/bind_select_node.cpp#L784) 保留一次求值。本库已有按安全整数等价式分组的直查能力，因此在比较树中加入同样的受限规范化。保留基于列槽和参数位置的身份。
+
+## 比较树与执行复用类型化常量求值
+
+`7656868d` 的比较树只接受有符号整数的加、减、乘。原分叉版本在执行时先折叠非投影表达式再比较，因而支持更广的安全常量写法，准备时仍存在缺口。当前检查分组引用后才执行折叠，无法补救已丢失的分组位置。
+
+比较和执行共用常量求值入口，沿用标量绑定推导的类型、既有求值器和无损字面量构造。比较在原树的副本上处理可证明确定、无数据和会话依赖且资源有界的子树。校验操作符、类型转换、函数类别和子树预算，且在严格除零语义下求值。计算失败或结果不能用同型 SQL 字面量表达时保留子树。原 SQL 的别名、参数位置、类型和执行期诊断继续由原表达式与正常计划决定。准备仍处于绑定模式。运行时的一般常量优化保留原有会话内求值范围。
+
+固定 MO 通过函数元数据拒绝不可折叠的调用，准备期排除实时函数，并保留除零的运行时行为。DuckDB 在列限定和分组引用绑定之后才执行通用优化，成功得到同型值时替换为有类型的常量。这里在分组绑定的比较副本中提前使用受限子集，以恢复已有等价分组语义。单次证明有节点、深度与字面量预算，先按 AST 结构检查函数和修饰符，再调用可能格式化语法的标量绑定。成功折叠最大子树后不再访问其旧子树。依赖、失败与易变函数保持现有查询级和运行期路径。
