@@ -19,10 +19,10 @@
 | 职责 | 关键文件 | 排查重点 |
 |---|---|---|
 | 准入与准备 | `execute/route.rs`、`execute/compile/mod.rs`、`execute/compile/select.rs` | 普通查询与预处理是否选到同一语义，未命中后交给谁 |
-| 表达式与分组 | `execute/compile/expr.rs`、`execute/compile/group.rs`、`execute/expression.rs` | 列槽、参数身份、类型化常量、求值时点 |
+| 表达式与分组 | `execute/compile/expr.rs`、`execute/compile/group.rs`、`execute/expression.rs`、`arithmetic.rs` | 列槽、参数身份、类型化常量、求值时点、标量和列批共用的算术结果类型 |
 | JOIN、聚合与窗口 | `execute/compile/join.rs`、`execute/join/`、`execute/aggregate.rs`、`aggregate/core.rs`、`execute/window.rs` | 候选键、空组、排序、预算与溢写 |
 | 集合、派生来源、视图 | `execute/compile/set.rs`、`execute/set.rs`、`execute/compile/select.rs`、`engine/view_binding.rs` | 分支类型对齐、来源权限、共享物化及读者生命周期 |
-| 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs` | 相关深度、SINGLE 多行错误、MARK 三值逻辑和本次执行内复用 |
+| 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs` | 外层依赖绑定、候选列批与索引、SINGLE 多行错误、MARK 三值逻辑和本次执行内复用 |
 | 批次与资源 | `batch.rs`、`batch/lease.rs`、`execute/scheduler.rs`、`execute/spill.rs` | 批量传递、内存租约、任务与文件释放 |
 
 **迁移时要反查的路径。** [engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) 还有物化、分组和关联 IN 的真实调用者。[join/mod.rs](../crates/kernel/src/join/mod.rs) 留有列定位、哈希与行大小等公共函数。[query.rs](../crates/kernel/src/query.rs) 和 [aggregate.rs](../crates/kernel/src/aggregate.rs) 仍需区分旧执行逻辑与共享语义。先用可检出旧调用的对照测试确认迁移，再删除相应入口。`exec_guard.rs` 只在测试构建中取证。

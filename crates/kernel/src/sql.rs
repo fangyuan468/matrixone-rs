@@ -4573,6 +4573,7 @@ fn group_parameter_output<'a>(
     let Some(bindings) = bindings.filter(|_| shape.count != 0) else {
         return Ok(BoundParameters::Values);
     };
+    bindings.has_parameters = true;
     let start = bindings.blocks.len();
     visit_group_blocks(statement, |select, order| {
         if !has_group_parameter(&select.projection)

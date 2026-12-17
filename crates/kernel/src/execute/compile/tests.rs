@@ -529,12 +529,14 @@ fn s2c_correlated_subquery_semi_anti_agg_parity() {
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
 
-    // COUNT(*) correlated subquery must fall back safely (not hit COUNT bug)
-    assert_parity(
-        &mut session,
-        "SELECT c.c_custkey FROM c_cust c WHERE 0 = (SELECT COUNT(*) FROM c_orders o WHERE o.o_custkey = c.c_custkey) ORDER BY c.c_custkey",
-        false,
-    );
+    let count_sql = "SELECT c.c_custkey FROM c_cust c WHERE 0 = (SELECT COUNT(*) FROM c_orders o WHERE o.o_custkey = c.c_custkey) ORDER BY c.c_custkey";
+    assert_parity(&mut session, count_sql, true);
+    crate::exec_guard::reset_stats();
+    crate::execute::subquery::TEST_BUILD_ROWS.set(0);
+    let result = exec(&mut session, count_sql);
+    assert!(!result.rows.is_empty());
+    assert!(crate::execute::subquery::TEST_BUILD_ROWS.get() > 0);
+    assert_eq!(crate::exec_guard::snapshot_stats().subquery_inner_scans, 0);
 
     assert_eq!(parent_budget.used(), 0);
     drop(_guard);
@@ -1097,4 +1099,547 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn partitioned_subquery_slice_uses_one_column_build() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+
+    let path = std::env::temp_dir().join(format!("mors-p3c2-partition-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for stmt in [
+        "CREATE TABLE po(oid INT PRIMARY KEY,k INT,t INT)",
+        "CREATE TABLE pi(iid INT PRIMARY KEY,k INT,v INT)",
+        "INSERT INTO po VALUES (1,1,5),(2,1,5),(3,1,9),(4,2,4),(5,3,7),(6,NULL,5),(7,4,5)",
+        "INSERT INTO pi VALUES (11,1,3),(12,1,5),(13,1,5),(14,1,NULL),(15,2,8),(16,NULL,2),(17,4,NULL)",
+    ] {
+        exec(&mut session, stmt);
+    }
+    for (subquery, expected, builds) in [
+        (
+            "(SELECT i.iid FROM pi i WHERE i.k=o.k AND i.v IS NOT NULL ORDER BY i.v DESC,i.iid DESC LIMIT 1 OFFSET 1)",
+            [Some(12), Some(12), Some(12), None, None, None, None],
+            1,
+        ),
+        (
+            "(SELECT i.iid FROM pi i WHERE i.k=o.k AND i.v IS NOT NULL ORDER BY i.v DESC,i.iid DESC LIMIT 1)",
+            [Some(13), Some(13), Some(13), Some(15), None, None, None],
+            1,
+        ),
+        (
+            "(SELECT i.iid FROM pi i WHERE i.k=o.k ORDER BY i.iid LIMIT 0)",
+            [None; 7],
+            0,
+        ),
+        (
+            "(SELECT i.iid FROM pi i WHERE i.k=o.k ORDER BY i.iid LIMIT 1 OFFSET 9223372036854775807)",
+            [None; 7],
+            1,
+        ),
+        (
+            "o.t NOT IN (SELECT i.v FROM pi i WHERE i.k=o.k ORDER BY i.iid DESC LIMIT 1)",
+            [None, None, None, Some(1), Some(1), Some(1), None],
+            1,
+        ),
+    ] {
+        reset_stats();
+        LAST_ROUTE.set(None);
+        let result = exec(
+            &mut session,
+            &format!("SELECT o.oid,{subquery} FROM po o ORDER BY o.oid"),
+        );
+        let expected: Vec<_> = expected
+            .into_iter()
+            .enumerate()
+            .map(|(pos, value)| {
+                vec![
+                    Cell::Int(pos as i64 + 1),
+                    value.map_or(Cell::Null, Cell::Int),
+                ]
+            })
+            .collect();
+        assert_eq!(result.rows, expected, "{subquery}");
+        let stats = snapshot_stats();
+        assert_eq!(
+            LAST_ROUTE.get(),
+            Some(Mode::Vector),
+            "{subquery}: {stats:?}"
+        );
+        assert_eq!(stats.vector_subquery_builds, builds, "{subquery}");
+        assert_eq!(stats.subquery_inner_scans, 0, "{subquery}");
+        assert_eq!(stats.subquery_materialized, 0, "{subquery}");
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_subquery_uses_only_the_consumed_candidate_partitions() {
+    use crate::batch::lease::Budget;
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::route::TEST_PARENT_BUDGET;
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_CANDIDATE_ROWS, TEST_PARTITIONS};
+
+    let path = std::env::temp_dir().join(format!("mors-p3c2-dependent-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE po(oid INT PRIMARY KEY,k INT,t INT)",
+        "CREATE TABLE pi(iid INT PRIMARY KEY,k INT,v INT)",
+        "INSERT INTO po VALUES (1,1,5),(2,1,5),(3,1,9),(4,2,4),(5,3,7),(6,NULL,5),(7,4,5)",
+        "INSERT INTO pi VALUES (11,1,3),(12,1,5),(13,1,5),(14,1,NULL),(15,2,8),(16,NULL,2),(17,4,NULL)",
+        "CREATE VIEW pvo AS SELECT * FROM po",
+        "CREATE VIEW pvi AS SELECT k,v FROM pi",
+        "CREATE TABLE pt_outer(id INT,t VARCHAR(8))",
+        "CREATE TABLE pt_inner(v VARCHAR(8))",
+        "INSERT INTO pt_outer VALUES (1,'b'),(2,NULL),(3,'z')",
+        "INSERT INTO pt_inner VALUES ('a'),('b'),(NULL)",
+        "CREATE TABLE pj(iid INT PRIMARY KEY)",
+        "INSERT INTO pj VALUES (11),(12),(15)",
+    ] {
+        exec(&mut session, statement);
+    }
+    let budget = Budget::new(128 * 1024 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+    for (outer, predicate, expected, partitions, candidates, build_rows) in [
+        (
+            "po",
+            "(SELECT COUNT(*) FROM pi i WHERE i.v<o.t)",
+            [
+                Some(2),
+                Some(2),
+                Some(5),
+                Some(2),
+                Some(4),
+                Some(2),
+                Some(2),
+            ],
+            4,
+            13,
+            7,
+        ),
+        (
+            "pvo",
+            "(SELECT COUNT(*) FROM pi i WHERE i.k=o.k AND i.v<o.t)",
+            [
+                Some(1),
+                Some(1),
+                Some(3),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+            ],
+            6,
+            4,
+            7,
+        ),
+        (
+            "(SELECT * FROM po)",
+            "(SELECT COUNT(*) FROM pi i WHERE i.k=o.k GROUP BY i.k HAVING COUNT(*)>1)",
+            [Some(4), Some(4), Some(4), None, None, None, None],
+            5,
+            6,
+            7,
+        ),
+        (
+            "po",
+            "(SELECT COUNT(i.v)+1 FROM pi i WHERE i.k=o.k)",
+            [
+                Some(4),
+                Some(4),
+                Some(4),
+                Some(2),
+                Some(1),
+                Some(1),
+                Some(1),
+            ],
+            5,
+            6,
+            7,
+        ),
+        (
+            "po",
+            "o.t > ALL (SELECT i.v FROM pi i WHERE i.k=o.k AND i.iid<>o.oid)",
+            [Some(0), Some(0), None, Some(0), Some(1), Some(1), None],
+            7,
+            14,
+            7,
+        ),
+        (
+            "po",
+            "(SELECT i.iid FROM pi i JOIN pj j ON j.iid=i.iid WHERE i.k=o.k AND i.v<o.t ORDER BY j.iid DESC LIMIT 1)",
+            [Some(11), Some(11), Some(12), None, None, None, None],
+            6,
+            3,
+            3,
+        ),
+    ] {
+        let query = format!("SELECT o.oid,{predicate} FROM {outer} o ORDER BY o.oid");
+        reset_stats();
+        TEST_BUILD_ROWS.set(0);
+        TEST_CANDIDATE_ROWS.set(0);
+        TEST_PARTITIONS.set(0);
+        LAST_ROUTE.set(None);
+        let actual = exec(&mut session, &query);
+        let expected: Vec<_> = expected
+            .iter()
+            .enumerate()
+            .map(|(pos, value)| {
+                vec![
+                    Cell::Int(pos as i64 + 1),
+                    value.map_or(Cell::Null, Cell::Int),
+                ]
+            })
+            .collect();
+        assert_eq!(actual.rows, expected, "{query}");
+        let stats = snapshot_stats();
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{query}: {stats:?}");
+        assert_eq!(stats.vector_subquery_builds, 1, "{query}");
+        assert_eq!(stats.subquery_inner_scans, 0, "{query}");
+        assert_eq!(stats.subquery_materialized, 0, "{query}");
+        assert_eq!(TEST_PARTITIONS.get(), partitions, "{query}");
+        assert_eq!(TEST_CANDIDATE_ROWS.get(), candidates, "{query}");
+        assert_eq!(TEST_BUILD_ROWS.get(), build_rows, "{query}");
+        assert_eq!(budget.used(), 0, "{query}");
+    }
+    for sql in [
+        "CREATE TABLE pd_outer(id INT,t DECIMAL(14,3))",
+        "CREATE TABLE pd_inner(v DECIMAL(12,2))",
+        "INSERT INTO pd_outer VALUES (1,-1.200),(2,0.105),(2,0.105),(3,NULL)",
+        "INSERT INTO pd_inner VALUES (-1.20),(0.10),(0.11),(NULL)",
+    ] {
+        exec(&mut session, sql);
+    }
+    reset_stats();
+    TEST_PARTITIONS.set(0);
+    let decimal = "SELECT o.id,(SELECT COUNT(*) FROM pd_inner i WHERE i.v<=o.t),(SELECT MIN(i.v) FROM pd_inner i WHERE i.v<=o.t),(SELECT MAX(i.v) FROM pd_inner i WHERE i.v<=o.t) FROM pd_outer o ORDER BY o.id";
+    let row = |id, n, min: &str, max: &str| {
+        vec![
+            Cell::Int(id),
+            Cell::Int(n),
+            Cell::Decimal(min.into()),
+            Cell::Decimal(max.into()),
+        ]
+    };
+    assert_eq!(
+        exec(&mut session, decimal).rows,
+        vec![
+            row(1, 1, "-1.20", "-1.20"),
+            row(2, 2, "-1.20", "0.10"),
+            row(2, 2, "-1.20", "0.10"),
+            vec![Cell::Int(3), Cell::Int(0), Cell::Null, Cell::Null],
+        ]
+    );
+    assert_eq!(snapshot_stats().vector_subquery_builds, 3);
+    assert_eq!(snapshot_stats().subquery_inner_scans, 0);
+    assert_eq!(TEST_PARTITIONS.get(), 9);
+    assert_eq!(budget.used(), 0);
+    let dml_probe =
+        "SELECT (SELECT COUNT(*) FROM pd_inner i WHERE i.v<=o.t) FROM pd_outer o ORDER BY o.id";
+    let mut observer = engine.session();
+    let before = exec(&mut session, dml_probe).rows;
+    exec(&mut session, "BEGIN");
+    exec(&mut session, "INSERT INTO pd_inner VALUES (-2.00)");
+    assert_eq!(exec(&mut session, dml_probe).rows[0], vec![Cell::Int(2)]);
+    assert_eq!(exec(&mut observer, dml_probe).rows, before);
+    exec(&mut session, "ROLLBACK");
+    assert_eq!(exec(&mut session, dml_probe).rows, before);
+    drop(observer);
+
+    let avg = exec(
+        &mut session,
+        "SELECT (SELECT AVG(i.v) FROM pd_inner i WHERE i.v<=o.t) FROM pd_outer o WHERE o.id=2",
+    )
+    .rows;
+    assert_eq!(avg.len(), 2);
+    for row in avg {
+        assert!(matches!(&row[0], Cell::Decimal(_)));
+        assert_eq!(
+            crate::expr::compare(&row[0], &Cell::Decimal("-0.55".into())).unwrap(),
+            std::cmp::Ordering::Equal,
+        );
+    }
+    reset_stats();
+    TEST_PARTITIONS.set(0);
+    let text_range =
+        "SELECT (SELECT COUNT(*) FROM pt_inner i WHERE i.v<o.t) FROM pt_outer o ORDER BY o.id";
+    assert_eq!(
+        exec(&mut session, text_range).rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(0)], vec![Cell::Int(2)]],
+    );
+    assert_eq!(snapshot_stats().vector_subquery_builds, 1);
+    assert_eq!(snapshot_stats().subquery_inner_scans, 0);
+    assert_eq!(TEST_PARTITIONS.get(), 3);
+
+    for (with, source) in [
+        ("", "pvi"),
+        ("", "(SELECT k,v FROM pi)"),
+        ("WITH ci AS (SELECT k,v FROM pi) ", "ci"),
+    ] {
+        let query = format!(
+            "{with}SELECT (SELECT COUNT(*) FROM {source} i WHERE i.k=o.k AND i.v<o.t) FROM po o ORDER BY o.oid"
+        );
+        reset_stats();
+        assert_eq!(
+            exec(&mut session, &query).rows,
+            [1, 1, 3, 0, 0, 0, 0].map(|n| vec![Cell::Int(n)]).to_vec(),
+            "{query}",
+        );
+        assert_eq!(snapshot_stats().vector_subquery_builds, 1, "{query}");
+        assert_eq!(snapshot_stats().subquery_inner_scans, 0, "{query}");
+    }
+    reset_stats();
+    let empty = "SELECT (SELECT i.v FROM pi i WHERE i.v<o.t LIMIT 0) FROM po o ORDER BY o.oid";
+    assert_eq!(exec(&mut session, empty).rows, vec![vec![Cell::Null]; 7]);
+    assert_eq!(snapshot_stats().vector_subquery_builds, 0);
+    assert_eq!(snapshot_stats().subquery_inner_scans, 0);
+
+    let scalar = "(SELECT i.v FROM pi i WHERE i.k=o.k AND i.v<o.t)";
+    let query = format!("SELECT {scalar} FROM po o WHERE o.oid=3");
+    assert!(session.execute(&query, &[], true).is_ok());
+    let err = session.execute(&query, &[], false).unwrap_err();
+    assert_eq!(err.code, 20101);
+    assert_eq!(err.state, "HY000");
+    let query = format!("SELECT {scalar} FROM po o WHERE o.oid=5");
+    assert_eq!(exec(&mut session, &query).rows, vec![vec![Cell::Null]]);
+    assert_eq!(budget.used(), 0);
+    TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_subquery_reuses_composite_primary_prefix() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::TEST_PREFIX_ROWS;
+    use crate::query::PRIMARY_PREFIX_LOOKUPS;
+
+    let path = std::env::temp_dir().join(format!("mors-p3c2-prefix-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for stmt in [
+        "CREATE TABLE dp_o(id INT PRIMARY KEY,k BIGINT,t BIGINT)",
+        "INSERT INTO dp_o VALUES (1,1,4),(2,30000,1),(3,30001,1),(4,1,2)",
+        "CREATE TABLE dp_i(k BIGINT,line BIGINT,v BIGINT,PRIMARY KEY(k,line))",
+        "INSERT INTO dp_i SELECT result,1,result%3+1 FROM generate_series(1,30000,1)",
+    ] {
+        exec(&mut session, stmt);
+    }
+    reset_stats();
+    TEST_PREFIX_ROWS.set(0);
+    PRIMARY_PREFIX_LOOKUPS.set(0);
+    LAST_ROUTE.set(None);
+    let query =
+        "SELECT EXISTS(SELECT 1 FROM dp_i i WHERE i.k=o.k AND i.v<>o.t) FROM dp_o o ORDER BY id";
+    assert_eq!(
+        exec(&mut session, query).rows,
+        vec![
+            vec![Cell::Int(1)],
+            vec![Cell::Int(0)],
+            vec![Cell::Int(0)],
+            vec![Cell::Int(0)]
+        ],
+    );
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(PRIMARY_PREFIX_LOOKUPS.get(), 3);
+    assert_eq!(TEST_PREFIX_ROWS.get(), 2);
+    let stats = snapshot_stats();
+    assert_eq!(stats.subquery_inner_scans, 0, "{stats:?}");
+    assert_eq!(stats.subquery_materialized, 0, "{stats:?}");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+const DEPENDENT_BINDING_FIXTURE: [&str; 4] = [
+    "CREATE TABLE po(oid INT PRIMARY KEY,k INT,t INT);",
+    "CREATE TABLE pi(iid INT PRIMARY KEY,k INT,v INT);",
+    "INSERT INTO po VALUES (1,1,5),(2,1,5),(3,1,9),(4,2,4),(5,3,7),(6,NULL,5),(7,4,5);",
+    "INSERT INTO pi VALUES (11,1,3),(12,1,5),(13,1,5),(14,1,NULL),(15,2,8),(16,NULL,2),(17,4,NULL);",
+];
+
+#[test]
+fn dependent_subquery_arithmetic_binding() {
+    let path = std::env::temp_dir().join(format!("mors-dependent-a-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in DEPENDENT_BINDING_FIXTURE {
+        exec(&mut session, sql);
+    }
+    exec(&mut session, "INSERT INTO po VALUES (8,9,2000000000);");
+    exec(&mut session, "INSERT INTO pi VALUES (18,9,2000000000);");
+    for (sql, want) in [
+        (
+            "SELECT o.oid,(SELECT i.v+o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+            [Some(4000000000)],
+        ),
+        (
+            "SELECT o.oid,(SELECT i.v+i.v FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+            [Some(4000000000)],
+        ),
+        (
+            "SELECT o.oid,(SELECT i.v*o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+            [Some(4000000000000000000)],
+        ),
+        (
+            "SELECT o.oid,(SELECT i.v-o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+            [Some(0)],
+        ),
+    ] {
+        assert_dependent_binding(&mut session, sql, crate::types::Kind::Int, 8, &want);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_subquery_negative_subtraction_binding() {
+    let path = std::env::temp_dir().join(format!("mors-dependent-a5-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in DEPENDENT_BINDING_FIXTURE {
+        exec(&mut session, sql);
+    }
+    exec(&mut session, "INSERT INTO po VALUES (8,9,-2000000000);");
+    exec(&mut session, "INSERT INTO pi VALUES (18,9,2000000000);");
+    assert_dependent_binding(
+        &mut session,
+        "SELECT o.oid,(SELECT i.v-o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;",
+        crate::types::Kind::Int,
+        8,
+        &[Some(4000000000)],
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_subquery_distinct_binding() {
+    let path = std::env::temp_dir().join(format!("mors-dependent-b-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in DEPENDENT_BINDING_FIXTURE {
+        exec(&mut session, sql);
+    }
+    for (sql, want) in [
+        (
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.v DESC LIMIT 1 OFFSET 1) AS x FROM po o ORDER BY o.oid;",
+            [Some(3), Some(3), Some(3), None, None, None, None],
+        ),
+        (
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;",
+            [None, None, None, Some(8), None, None, None],
+        ),
+        (
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.v<o.t ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;",
+            [
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(2),
+            ],
+        ),
+        (
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k AND i.v<=o.t ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;",
+            [Some(3), Some(3), Some(3), None, None, None, None],
+        ),
+    ] {
+        assert_dependent_binding(&mut session, sql, crate::types::Kind::Int32, 1, &want);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+fn assert_dependent_binding(
+    session: &mut crate::engine::Session,
+    sql: &str,
+    kind: crate::types::Kind,
+    first_id: i64,
+    values: &[Option<i64>],
+) {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_STARTS};
+
+    let expected: Vec<_> = values
+        .iter()
+        .enumerate()
+        .map(|(pos, value)| {
+            vec![
+                Cell::Int(first_id + pos as i64),
+                value.map_or(Cell::Null, Cell::Int),
+            ]
+        })
+        .collect();
+    for (entry, prepare) in [
+        ("text", false),
+        ("sql-prepare", true),
+        ("sql-execute", false),
+        ("binary-prepare", true),
+        ("binary-execute", false),
+    ] {
+        reset_stats();
+        TEST_STARTS.set(0);
+        TEST_BUILD_ROWS.set(0);
+        LAST_ROUTE.set(None);
+        let result = match entry {
+            "text" => session.execute(sql, &[], false),
+            "sql-prepare" => {
+                session.execute(&format!("PREPARE dep_binding FROM '{sql}'"), &[], false)
+            }
+            "sql-execute" => session.execute("EXECUTE dep_binding", &[], false),
+            "binary-prepare" => session.execute(sql, &[], true),
+            "binary-execute" => session.execute_prepared(sql, &[]),
+            _ => unreachable!(),
+        };
+        let reply = result.unwrap_or_else(|error| panic!("{entry} {sql}: {error:?}"));
+        let stats = snapshot_stats();
+        assert_eq!(reply.parameters, 0, "{sql}");
+        if entry == "sql-prepare" {
+            assert!(reply.columns.is_empty(), "{sql}");
+        } else {
+            assert_eq!(reply.columns.len(), 2, "{entry} {sql}");
+            assert_eq!(reply.columns[0].name, "oid", "{sql}");
+            assert_eq!(reply.columns[0].kind, "int32", "{sql}");
+            assert_eq!(reply.columns[1].name, "x", "{sql}");
+            assert_eq!(
+                reply.columns[1].kind,
+                crate::types::Column::new("x".into(), &kind).kind,
+                "{entry} {sql}"
+            );
+            let schema = reply.result_schema.expect("result schema");
+            assert_eq!(schema.fields[1].kind, kind, "{sql}");
+            assert!(schema.fields[1].nullable, "{sql}");
+        }
+        assert_eq!(
+            stats.dependent_subquery_plans, 1,
+            "{entry} {sql}: {stats:?}"
+        );
+        assert_eq!(stats.subquery_inner_scans, 0, "{entry} {sql}");
+        assert_eq!(stats.subquery_materialized, 0, "{entry} {sql}");
+        if prepare {
+            assert!(reply.rows.is_empty(), "{sql}");
+            assert_eq!(stats.vector_subquery_builds, 0, "{sql}");
+            assert_eq!(TEST_STARTS.get(), 0, "{sql}");
+            assert_eq!(TEST_BUILD_ROWS.get(), 0, "{sql}");
+        } else {
+            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{sql}");
+            assert_eq!(stats.vector_subquery_builds, 1, "{sql}");
+            assert_eq!(TEST_STARTS.get(), 1, "{entry} {sql}");
+            assert_eq!(reply.rows, expected, "{sql}");
+        }
+    }
+    exec(session, "DEALLOCATE PREPARE dep_binding");
 }

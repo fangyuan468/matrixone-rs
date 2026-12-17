@@ -38,6 +38,7 @@ pub(crate) struct ExecutionStats {
     pub(crate) batch_mark_rows: usize,
     pub(crate) subquery_inner_scans: usize,
     pub(crate) vector_subquery_builds: usize,
+    pub(crate) dependent_subquery_plans: usize,
     pub(crate) subquery_materialized: usize,
     pub(crate) ordered_selects: usize,
 
@@ -160,6 +161,10 @@ pub(crate) fn record_subquery_inner_scan() {
 
 pub(crate) fn record_vector_subquery_build() {
     STATS.with(|stats| stats.borrow_mut().vector_subquery_builds += 1);
+}
+
+pub(crate) fn record_dependent_subquery_plan() {
+    STATS.with(|stats| stats.borrow_mut().dependent_subquery_plans += 1);
 }
 
 pub(crate) fn record_subquery_materialized() {

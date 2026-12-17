@@ -28,6 +28,7 @@ pub(crate) struct GroupExpressions {
 
 #[derive(Default)]
 pub(crate) struct GroupBindings {
+    pub(crate) has_parameters: bool,
     pub(crate) blocks: Vec<Option<GroupExpressions>>,
     pub(crate) values: Vec<Expr>,
 }

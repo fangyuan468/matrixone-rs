@@ -27,6 +27,21 @@ pub(super) enum KeyAtom {
     Time(i64),
 }
 
+impl KeyAtom {
+    pub(super) fn size_bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Text(s)
+                | Self::WideDecimal(s)
+                | Self::Date(s)
+                | Self::DateTime(s)
+                | Self::Timestamp(s) => s.len(),
+                Self::Binary(b) => b.len(),
+                _ => 0,
+            }
+    }
+}
+
 impl Hash for KeyAtom {
     fn hash<H: Hasher>(&self, state: &mut H) {
         match self {

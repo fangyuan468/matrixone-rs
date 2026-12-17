@@ -5,6 +5,17 @@
 - **Changed** 按主线梳理[架构](docs/architecture.md)、[代码导览](docs/code-layout.md)与 [ABI 15.3](docs/native-api.md)，发布 [A–F 开发路线](docs/roadmap.md)，[归档旧方案](docs/archive/README.md)。
 - **Validation** 文档变更，核对源码、文档链接和门禁入口。未变更运行行为，未据此提升能力状态。
 
+### 2026-12-17 — 阶段 A 第 3c-2 刀补修关联子查询
+
+- **Fixed** 普通标量与列批共用加减乘的数值结果类型。关联 INT 算术在结果行与准备元数据中声明有符号 BIGINT，执行时继续检查溢出。
+- **Fixed** 普通表的表达式子查询与 DISTINCT 查询块在准备时使用执行侧的绑定。合法排序和分页沿用绑定投影，准备阶段只描述结果。
+- **Validation** 三种 MySQL 入口、错误阶段与独立对照见 [ADR 0198](docs/adr/0198-unify-vector-executor-p3c2.md#补修一的输出类型和准备绑定)。
+
+### 2026-12-17 — 阶段 A 第 3c-2 刀关联子查询
+
+- **Changed** 单层确定性关联可用完整外层依赖选择候选列批，复用现有聚合、HAVING、排序、LIMIT 和 SINGLE/MARK。直接等值分组切片复用一次右侧构建。
+- **Validation** 三种 MySQL 入口、固定 MO 原例对照、执行计数和保留路径见 [ADR 0198](docs/adr/0198-unify-vector-executor-p3c2.md)。
+
 ### 2026-12-17 — 阶段 A 第 3c-1 刀补修常量分组
 
 - **Fixed** 分组比较与执行折叠共用类型化常量求值。确定且有界的同型表达式可匹配同一分组值，参数、会话依赖、易变调用和运行时错误保留原语义。

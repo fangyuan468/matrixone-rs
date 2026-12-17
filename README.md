@@ -133,7 +133,7 @@ make build
 
 ## 开发路线
 
-**已合入**　[统一列存](docs/adr/0192-single-column-engine.md)、[JOIN](docs/adr/0195-unify-vector-executor-p3a.md)、[集合与派生来源](docs/adr/0196-unify-vector-executor-p3b.md)和[基础子查询](docs/adr/0197-unify-vector-executor-p3c1.md)。复杂子查询仍在迁移。
+**已合入**　[统一列存](docs/adr/0192-single-column-engine.md)、[JOIN](docs/adr/0195-unify-vector-executor-p3a.md)、[集合与派生来源](docs/adr/0196-unify-vector-executor-p3b.md)、[基础子查询](docs/adr/0197-unify-vector-executor-p3c1.md)和[部分复杂关联子查询](docs/adr/0198-unify-vector-executor-p3c2.md)。其余子查询仍在迁移。
 
 | 阶段 | 要解决的问题 |
 |---|---|
