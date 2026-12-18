@@ -2,6 +2,8 @@
 
 > [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
 
+**混合数值子查询。** FLOAT、DOUBLE 与 DECIMAL 双向比较使用 DOUBLE，可能舍入。直查、SQL EXECUTE 和二进制执行验证了 IN、NOT IN、量词、空集、NULL 和换绑。恢复主线 UPDATE 和 SET，新增支持主线报 1235 的科学计数法 IN 投影。标量整数与定点的 IN、SET 预处理仍报 1235。26 份固定回放与主线逐句无变化，范围见 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)。
+
 **定点子查询补修。** SET 标量空集覆盖旧值为 SQL NULL，非空裸小数与显式 DECIMAL 分别读回 1.2 和 1.20。直查、SQL EXECUTE 和二进制执行验证标量重绑、关联投影、IN、ANY、ALL 和定点 UPDATE 过滤。SET 预处理和浮点变量读回仍报 1235。38 个整数 9 后接 .9 的进位单列为固定 MO 缺陷修正，详见 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)。
 
 **阶段 A 第 3c-3 刀（实施中）。** 同名来源的关联标量分别绑定，运行时检查零行、一行和多行。关联表达式支持按依赖排序、去重和分页。量词、行值 IN 和 EXISTS 使用物理探测，保留空集和 NULL 语义。跨级依赖按作用域传递，易变结果按外行计算。受测范围见 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)。

@@ -759,6 +759,16 @@ fn probe_kind(expr: &Expr, ordinary: Kind, peer: &Kind) -> Result<Kind> {
     Ok(ordinary)
 }
 
+// Only this mixed pair uses DOUBLE. In particular, it is not a shared
+// hash domain and does not imply integer/decimal membership support.
+fn floating_decimal_pair(left: &Kind, right: &Kind) -> bool {
+    matches!(
+        (left, right),
+        (Kind::Float | Kind::Float32, Kind::Decimal(..))
+            | (Kind::Decimal(..), Kind::Float | Kind::Float32)
+    )
+}
+
 pub(crate) fn validate_in_subquery_pair(
     left_expr: &Expr,
     left: &Kind,
@@ -819,6 +829,7 @@ pub(crate) fn validate_in_subquery_pair(
         || (!null_literal(left_expr)
             && !null_subquery
             && !exact
+            && !floating_decimal_pair(left, right)
             && !direct_numeric
             && !epoch_comparison)
     {
@@ -842,7 +853,9 @@ pub(crate) fn validate_quantified_pair(
 ) -> Result<()> {
     reject_json(left)?;
     reject_json(right)?;
-    comparison_operand(right, left_expr, left)?;
+    if !floating_decimal_pair(left, right) {
+        comparison_operand(right, left_expr, left)?;
+    }
     if !null_literal(left_expr) && !null_subquery && !comparable(left, right) {
         return Err(Error::unsupported(
             "ANY subquery comparison between these types is not implemented",

@@ -1391,3 +1391,68 @@ func TestDecimalSubqueryBindingOverMySQL(t *testing.T) {
 		check(stmt.Execute(int64(n)))
 	}
 }
+
+func TestMixedNumericSubqueriesOverMySQL(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	joinExec(t, c, "CREATE TABLE mix(id INT PRIMARY KEY, x DOUBLE, d DECIMAL(5,2))")
+	joinExec(t, c, "INSERT INTO mix VALUES(1,1.2,1.20),(2,0,NULL),(3,NULL,-1.20)")
+	for _, q := range []string{"SELECT 1e0 IN (SELECT 1.00 FROM mix WHERE id<=?) AS hit", "SELECT x IN (SELECT d FROM mix WHERE id<=?) AS hit FROM mix ORDER BY id"} {
+		joinExec(t, c, "PREPARE mp FROM '"+q+"'")
+		stmt, err := c.Prepare(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, err := stmt.GetColumnFields()
+		if err != nil || len(fields) != 1 {
+			t.Fatal(fields, err)
+		}
+		f := fields[0]
+		for _, n := range []int{0, 1, 2, 0, 1} {
+			want := []int64{0}
+			if n > 0 {
+				want[0] = 1
+			}
+			if strings.Contains(q, "ORDER BY") {
+				want = append(want, 0, 0)
+				if n > 0 {
+					want[2] = -1
+				}
+				if n == 2 {
+					want[1] = -1
+				}
+			}
+			check := func(r *mysql.Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close()
+				if len(r.Fields) != 1 || r.RowNumber() != len(want) {
+					t.Fatal(q, n, r.RowNumber())
+				}
+				col := r.Fields[0]
+				if string(col.Name) != "hit" || col.Type != f.Type || col.Flag != f.Flag || col.Decimal != f.Decimal || col.ColumnLength != f.ColumnLength || col.Charset != f.Charset {
+					t.Fatalf("%+v != %+v", col, f)
+				}
+				for i, x := range want {
+					v, e := r.GetValue(i, 0)
+					if e != nil || (v == nil) != (x < 0) {
+						t.Fatal(q, n, i, v, e)
+					}
+					if x >= 0 {
+						got, e := r.GetInt(i, 0)
+						if e != nil || got != x {
+							t.Fatal(q, n, i, got, e)
+						}
+					}
+				}
+			}
+			check(c.Execute(strings.Replace(q, "?", strconv.Itoa(n), 1)))
+			joinExec(t, c, "SET @n="+strconv.Itoa(n))
+			check(c.Execute("EXECUTE mp USING @n"))
+			check(stmt.Execute(int64(n)))
+		}
+		stmt.Close()
+		joinExec(t, c, "DEALLOCATE PREPARE mp")
+	}
+}

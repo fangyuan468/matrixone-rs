@@ -25,7 +25,7 @@
 | [crates/kernel/src/batch.rs](../crates/kernel/src/batch.rs) | 2015 |
 | [crates/kernel/src/batch/lease.rs](../crates/kernel/src/batch/lease.rs) | 386 |
 | [crates/kernel/src/binary_storage_tests.rs](../crates/kernel/src/binary_storage_tests.rs) | 215 |
-| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 2019 |
+| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 2032 |
 | [crates/kernel/src/bind/columns.rs](../crates/kernel/src/bind/columns.rs) | 335 |
 | [crates/kernel/src/boolean.rs](../crates/kernel/src/boolean.rs) | 47 |
 | [crates/kernel/src/branch_metadata.rs](../crates/kernel/src/branch_metadata.rs) | 76 |
@@ -114,7 +114,7 @@
 | [crates/kernel/src/execute/scheduler.rs](../crates/kernel/src/execute/scheduler.rs) | 973 |
 | [crates/kernel/src/execute/set.rs](../crates/kernel/src/execute/set.rs) | 427 |
 | [crates/kernel/src/execute/spill.rs](../crates/kernel/src/execute/spill.rs) | 730 |
-| [crates/kernel/src/execute/subquery.rs](../crates/kernel/src/execute/subquery.rs) | 999 |
+| [crates/kernel/src/execute/subquery.rs](../crates/kernel/src/execute/subquery.rs) | 1058 |
 | [crates/kernel/src/execute/tests.rs](../crates/kernel/src/execute/tests.rs) | 736 |
 | [crates/kernel/src/execute/window.rs](../crates/kernel/src/execute/window.rs) | 1163 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 4777 |
@@ -322,7 +322,7 @@
 | [crates/kernel/tests/integration/show_catalog_filter.rs](../crates/kernel/tests/integration/show_catalog_filter.rs) | 137 |
 | [crates/kernel/tests/integration/show_index.rs](../crates/kernel/tests/integration/show_index.rs) | 202 |
 | [crates/kernel/tests/integration/split_count.rs](../crates/kernel/tests/integration/split_count.rs) | 179 |
-| [crates/kernel/tests/integration/sql_prepare.rs](../crates/kernel/tests/integration/sql_prepare.rs) | 896 |
+| [crates/kernel/tests/integration/sql_prepare.rs](../crates/kernel/tests/integration/sql_prepare.rs) | 1011 |
 | [crates/kernel/tests/integration/string_aes.rs](../crates/kernel/tests/integration/string_aes.rs) | 251 |
 | [crates/kernel/tests/integration/string_assignments.rs](../crates/kernel/tests/integration/string_assignments.rs) | 460 |
 | [crates/kernel/tests/integration/string_byte_codecs.rs](../crates/kernel/tests/integration/string_byte_codecs.rs) | 164 |
@@ -443,7 +443,7 @@
 | [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 251 |
 | [internal/gateway/password_policy_test.go](../internal/gateway/password_policy_test.go) | 65 |
 | [internal/gateway/primary_key_update_test.go](../internal/gateway/primary_key_update_test.go) | 44 |
-| [internal/gateway/query_source_test.go](../internal/gateway/query_source_test.go) | 1393 |
+| [internal/gateway/query_source_test.go](../internal/gateway/query_source_test.go) | 1458 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 561 |
 | [internal/gateway/result_frame_test.go](../internal/gateway/result_frame_test.go) | 34 |
 | [internal/gateway/rocks_load_crash_test.go](../internal/gateway/rocks_load_crash_test.go) | 224 |
@@ -555,6 +555,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 548 个代码文件，338530 行。
+合计 548 个代码文件，338782 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

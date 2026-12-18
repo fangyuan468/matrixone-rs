@@ -95,7 +95,7 @@ struct Group {
     // to visit nullable rows if the exact hash probe misses.
     known: HashSet<Vec<KeyAtom>>,
     has_null: bool,
-    nullable: Vec<Row>,
+    nullable: Vec<Vec<ComparisonValue<Cell>>>,
 }
 
 struct Build {
@@ -175,8 +175,12 @@ impl Build {
                 }
             }
             SubqueryMode::Compare { .. } => {
-                charge(bytes)?;
-                group.nullable.push(values);
+                charge(bytes.saturating_add(
+                    values.len() * (size_of::<ComparisonValue<Cell>>() - size_of::<Cell>()),
+                ))?;
+                group
+                    .nullable
+                    .push(values.into_iter().map(ComparisonValue::new).collect());
             }
             SubqueryMode::Exists { .. } => unreachable!(),
         }
@@ -202,16 +206,56 @@ fn sql_bool(value: bool) -> Cell {
     Cell::Int(i64::from(value))
 }
 
-fn compare_rows<'a>(
-    left: &[Cell],
-    right: impl IntoIterator<Item = &'a Cell>,
+// A build may serve both exact and floating probes. Retain the original
+// cell and lazily convert each decimal at most once per build/probe value.
+struct ComparisonValue<T> {
+    cell: T,
+    double: OnceCell<f64>,
+}
+
+impl<T> ComparisonValue<T> {
+    fn new(cell: T) -> Self {
+        Self {
+            cell,
+            double: OnceCell::new(),
+        }
+    }
+
+    fn decimal_as_double(&self, text: &str) -> Result<Cell> {
+        if let Some(value) = self.double.get() {
+            return Ok(Cell::Float(*value));
+        }
+        let value = text
+            .parse::<f64>()
+            .map_err(|_| bad("invalid DECIMAL value"))?;
+        self.double
+            .set(value)
+            .expect("uninitialized decimal conversion");
+        Ok(Cell::Float(value))
+    }
+}
+
+fn compare_rows(
+    left: &[ComparisonValue<&Cell>],
+    right: &[ComparisonValue<Cell>],
     op: &BinaryOperator,
 ) -> Result<Option<bool>> {
     let mut unknown = false;
-    for (left, right) in left.iter().zip(right) {
-        if *left == Cell::Null || *right == Cell::Null {
-            unknown = true;
-        } else if !crate::expr::comparison_matches(crate::expr::compare(left, right)?, op)? {
+    for (a, b) in left.iter().zip(right) {
+        let order = match (a.cell, &b.cell) {
+            (Cell::Null, _) | (_, Cell::Null) => {
+                unknown = true;
+                continue;
+            }
+            (Cell::Decimal(text), float @ Cell::Float(_)) => {
+                crate::expr::compare(&a.decimal_as_double(text)?, float)?
+            }
+            (float @ Cell::Float(_), Cell::Decimal(text)) => {
+                crate::expr::compare(float, &b.decimal_as_double(text)?)?
+            }
+            (a, b) => crate::expr::compare(a, b)?,
+        };
+        if !crate::expr::comparison_matches(order, op)? {
             return Ok(Some(false));
         }
     }
@@ -263,6 +307,21 @@ impl Group {
                         return Ok(sql_bool(!negated));
                     }
                 }
+                // Keep scalar probes on the stack and skip preparation on
+                // a hash miss with no nullable rows.
+                let scalar;
+                let tuple;
+                let left: &[ComparisonValue<&Cell>] = match left {
+                    _ if self.nullable.is_empty() => &[],
+                    [value] => {
+                        scalar = [ComparisonValue::new(value)];
+                        &scalar
+                    }
+                    values => {
+                        tuple = values.iter().map(ComparisonValue::new).collect::<Vec<_>>();
+                        &tuple
+                    }
+                };
                 for right in &self.nullable {
                     compare_candidate(cancel, comparisons)?;
                     match compare_rows(left, right, op)? {
@@ -934,7 +993,7 @@ impl SubqueryRuntime<'_, '_, '_, '_> {
                 .iter()
                 .map(|row| {
                     row.iter()
-                        .map(|cell| crate::keys::equality_key(cell).ok())
+                        .map(|cell| crate::keys::equality_key(&cell.cell).ok())
                         .collect()
                 })
                 .collect())

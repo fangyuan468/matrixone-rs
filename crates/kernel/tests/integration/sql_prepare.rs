@@ -894,3 +894,118 @@ fn decimal_subquery_probes() {
         }
     }
 }
+
+#[test]
+fn mixed_numeric_update() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE f(id INT PRIMARY KEY,k DOUBLE)");
+    sql(&mut s, "INSERT INTO f VALUES(1,1),(2,2)");
+    let update = "UPDATE f SET k=5 WHERE k IN (SELECT 1.0)";
+    let read = "SELECT id,k FROM f ORDER BY id";
+    let rows = |x, y| {
+        vec![
+            vec![Cell::Int(1), Cell::Float(x)],
+            vec![Cell::Int(2), Cell::Float(y)],
+        ]
+    };
+    sql(&mut s, update);
+    assert_eq!(sql(&mut s, read).rows, rows(5., 2.));
+    sql(&mut s, "UPDATE f SET k=1 WHERE id=1");
+    sql(&mut s, "BEGIN");
+    sql(&mut s, update);
+    assert_eq!(sql(&mut s, read).rows, rows(5., 2.));
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, read).rows, rows(1., 2.));
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE f SET k=9 WHERE id=2");
+    assert_eq!(
+        s.execute("UPDATE f SET k=8 WHERE k IN (SELECT 'bad')", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    assert_eq!(sql(&mut s, read).rows, rows(1., 9.));
+    sql(&mut s, update);
+    sql(&mut s, "COMMIT");
+    assert_eq!(sql(&mut f.session(), read).rows, rows(5., 9.));
+}
+
+#[test]
+fn mixed_numeric_set() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "SET @x=7");
+    for (name, op) in [("x", "IN"), ("y", "= ANY"), ("z", "= ALL")] {
+        sql(&mut s, &format!("SET @{name}=1e0 {op} (SELECT 1.0)"));
+        assert_eq!(
+            sql(&mut s, &format!("SELECT @{name}")).rows,
+            vec![vec![Cell::Text("true".into())]]
+        );
+    }
+    assert_eq!(
+        sql(&mut s, "SELECT 1e0 IN (SELECT 1.0)").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn mixed_numeric_truth_table() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE mix(id INT PRIMARY KEY,d DECIMAL(5,2),x DOUBLE,y FLOAT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO mix VALUES(1,1.20,1.2,1.2),(2,NULL,0,0),(3,-1.20,-1.2,-1.2),(4,1.20,NULL,NULL)",
+    );
+    let t = Cell::Int(1);
+    let n = Cell::Null;
+    let z = Cell::Int(0);
+    for (expr, want) in [
+        ("1e0 IN (SELECT 1.0)", t.clone()),
+        ("CAST(1 AS DOUBLE) = ANY (SELECT 1.0)", t.clone()),
+        ("1.2 IN (SELECT 1.20)", t.clone()),
+        (
+            "9007199254740992.1 IN (SELECT 9007199254740992.2)",
+            z.clone(),
+        ),
+        (
+            "9007199254740992e0 IN (SELECT 9007199254740992.2)",
+            t.clone(),
+        ),
+        ("0e0 NOT IN (SELECT d FROM mix)", n.clone()),
+        ("0e0 <> ALL (SELECT d FROM mix)", n.clone()),
+        ("0e0 > ANY (SELECT d FROM mix)", t.clone()),
+        ("0e0 < ALL (SELECT d FROM mix)", z.clone()),
+        ("0e0 = ANY (SELECT d FROM mix WHERE id<0)", z.clone()),
+        ("0e0 <> ALL (SELECT d FROM mix WHERE id<0)", t.clone()),
+        ("1 IN (SELECT 1)", t.clone()),
+        ("CAST(1.2 AS DECIMAL(5,2)) IN (SELECT 1.2e0)", t.clone()),
+    ] {
+        assert_eq!(
+            sql(&mut s, &format!("SELECT {expr}")).rows,
+            vec![vec![want]],
+            "{expr}"
+        );
+    }
+    assert_eq!(sql(&mut s,"SELECT x IN (SELECT d FROM mix),y IN (SELECT d FROM mix),d IN (SELECT x FROM mix),x IN (SELECT b.d FROM mix b WHERE b.id=a.id) FROM mix a ORDER BY id").rows,
+        vec![vec![t.clone(),n.clone(),t.clone(),t.clone()],vec![n.clone();4],vec![t.clone(),n.clone(),t.clone(),t.clone()],vec![n.clone(),n.clone(),t,n]]);
+    sql(&mut s, "BEGIN");
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM mix WHERE x IN (SELECT d FROM mix) ORDER BY id FOR UPDATE"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(3)]]
+    );
+    sql(&mut s, "UPDATE mix SET x=5 WHERE x IN (SELECT d FROM mix)");
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM mix WHERE x=5 ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(3)]]
+    );
+    sql(&mut s, "ROLLBACK");
+}

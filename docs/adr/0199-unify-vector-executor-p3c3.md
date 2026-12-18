@@ -66,3 +66,17 @@ IN、ANY、ALL 的右列改为定点后，行表达式左侧若仍绑定为浮�
 主线 3b681467 可赋值裸小数，读回报 1235。97d05c22 在赋值时已报 1105。修后与固定 MO 同样读回 1.2，显式 DECIMAL(5,2) 读回 1.20。标量 1.2 列定义为 DECIMAL、长度 20、标度 1、字符集 63、标志 0。三入口对 1.20 按参数 0、1、2、0、1 重绑，执行阶段依次得到 NULL、1.20、20101、NULL、1.20。缺列 20301 和分组 20302 在准备时拒绝，固定 MO 分组报 1149。SET 的 SQL 与二进制准备仍报 1235，未执行，固定 MO 分别报 20301 和 1064。指数及除法的浮点变量读回仍受 1235 限制。
 
 补修普通构建与 3b681467 的 60 秒固定回放逐句差异均为空。原 19 份为 3239 匹配、657 待核实、137 忽略、0 异常。追加变量、定点、科学计数和双精度 4 份为 824 匹配、80 待核实、9 忽略、0 异常。两组均无新增退化或登记增强，已有差异保留。合成用例另测，定点列 IN 子查询的 UPDATE 从 1235 恢复到与 MO 相同的 3.40、2.40，事务回滚后首行恢复 1.20。
+
+## 混合数值子查询比较
+
+固定 MO f964de9b 实测 DOUBLE 列与 1.0 的 IN 更新仅第一行，1e0 的 IN、= ANY、= ALL 赋值均为 true，投影也为真。9007199254740992.1 与 9007199254740992.2 在纯定点域不等，将左边换成 9007199254740992e0 后相等。遵循 MO [比较绑定](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L659)、[转换表](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/type_check.go#L774-L815) 和 func_compare.go 的 float64 重载。参考 [DuckDB 公共类型选择](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/expression/bind_comparison_expression.cpp#L68-L95)，按一对操作数决定比较域。
+
+仅 FLOAT/DOUBLE 和 DECIMAL 混合时按 DOUBLE 比较，接受二进制浮点精度损失。IN 原先在同域检查失败，量词在定点常量检查误拒绝指数。两者共用混合域判定，保留其他比较限制。混合键不能直接哈希，走有取消和百万次比较上限的物理探测。纯定点和整数保留精确路径。固定 MO 接受整数与定点的 IN，但 aggregate.rs 明确拒绝这一标量组合，保留此差异。
+
+行表达式描述和物理编译共用两类谓词的验证函数。= ANY 的行探测仍可复用 IN。物理 Group 在混合 Cell 相遇时才计算 DOUBLE，右值按构建值、左值按探测值缓存，保留原 Cell 供共享构建的精确比较使用，右值额外内存计入 Budget。未扩大 same_hash_domain。临时跟踪覆盖 58 次候选比较，指数、DOUBLE 转换、FLOAT 和 DOUBLE 列对 DECIMAL 及反向定点列对 DOUBLE 均未哈希，整数和不同标度定点等值命中哈希路径。FLOAT 的 1.2 实值是 1.2000000476837158，与 1.20 不等，右侧另含 NULL 时结果为 UNKNOWN。
+
+3b681467 成功的 UPDATE 和三个 SET 在 9921bb80 报 1235，本次恢复。直接 SELECT 1e0 IN (SELECT 1.0) 在两版均报 1235，现与固定 MO 一致返回真。FOR UPDATE 锁定读返回 id 1，事务内更新读到 5、2，回滚恢复 1、2。先写第二行 9 后非法文本比较报 1235，读到 1、9，继续更新并提交后另一连接读到 5、9。SET 仍在两种准备阶段报 1235，等价 SELECT 单独验证。
+
+固定原例逐句与主线对比，原 19 份和追加 4 份保持上节统计。再加 expression/cte.sql（IN 和 ANY）、dml/update/update_workspace.sql 和 dml/update/update_pg_style_from.sql，256 匹配、31 既有待核实、1 忽略、0 异常。三组均无新增或失去匹配、差异变化或新增跳过。合成样本单列。
+
+固定 MO 拒绝 go-mysql v1.16.0 带参二进制执行的标志 8（20301）。使用 go-sql-driver/mysql v1.10.1 重新准备两条混合投影，各绑定 0、1、2、4、0、1，固定 MO 与候选的 12 组结果逐行一致。原客户端错误仍单列。
