@@ -609,7 +609,7 @@ pub(crate) fn prepare_backfill(
     let mut bytes = 0usize;
     let mut wide = false;
     let sample_limit = (index.lists as usize).saturating_mul(50).max(10_000);
-    view.for_each_row(table, cancel, None, None, None, &mut |(key, row)| {
+    view.for_each_row(table, cancel, None, None, &mut |(key, row)| {
         if let Some((values, row_wide)) = vector(schema, index, &row)? {
             wide = row_wide;
             bytes = bytes
@@ -1114,7 +1114,7 @@ fn relational_keys(
     let mut keys = BTreeSet::new();
     let mut bytes = 0usize;
     let mut fallback = false;
-    view.for_each_row(name, cancel, None, None, None, &mut |(key, row)| {
+    view.for_each_row(name, cancel, None, None, &mut |(key, row)| {
         match crate::expr::eval(selection, Some(schema), &row, context).and_then(crate::expr::truth)
         {
             Ok(Some(true)) => {}

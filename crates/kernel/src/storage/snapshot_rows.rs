@@ -94,7 +94,6 @@ impl View<'_> {
                     name,
                     cancel,
                     None,
-                    None,
                     Some(&columns),
                     &mut |(key, row)| deliver(key, row),
                 );

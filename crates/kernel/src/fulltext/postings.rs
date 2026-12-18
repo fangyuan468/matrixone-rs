@@ -698,7 +698,7 @@ pub(crate) fn candidates(
         let mut keys = BTreeSet::new();
         let mut bytes = 0usize;
         let mut fallback = false;
-        view.for_each_row(table, cancel, None, None, None, &mut |(key, row)| {
+        view.for_each_row(table, cancel, None, None, &mut |(key, row)| {
             let mut matches = true;
             for predicate in &predicates {
                 match crate::expr::eval(predicate, Some(schema), &row, context)

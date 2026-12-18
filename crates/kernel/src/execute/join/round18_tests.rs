@@ -75,14 +75,11 @@ fn large_three_way_join_matches_forced_binary_spill() {
         values.sort_unstable();
         values
     };
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     let expected = values(run(&mut session, sql).rows);
     assert_eq!(expected, (1..=50000).collect::<Vec<_>>());
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(crate::execute::route::LAST_STATS.get().0, 0);
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(4096));
     crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
@@ -335,7 +332,7 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
             ]
         );
     }
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         run(
             &mut session,
@@ -344,10 +341,7 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
         .rows,
         vec![vec![Cell::Int(3000)]]
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     cancel.store(true, std::sync::atomic::Ordering::Release);
     assert!(
         view.join_cold_rows_hint("default.r18_cold", &cancel)

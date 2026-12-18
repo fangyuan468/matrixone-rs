@@ -466,16 +466,17 @@ pub(super) fn build_leaf_node(
             residual_leaf_exprs.push(pred.clone());
         }
     }
+    let local_where = combine_conjuncts(local_conjuncts);
     let lookup = if is_virtual_system {
         None
-    } else if let Some(local_where) = combine_conjuncts(local_conjuncts) {
+    } else if let Some(local_where) = &local_where {
         if let Some(values) =
-            crate::expr::primary_key_prefix(Some(&local_where), schema, cenv.context)
+            crate::expr::primary_key_prefix(Some(local_where), schema, cenv.context)
         {
             Some(ScanLookup::PrimaryPrefix(values))
         } else if !src.include_row_key
             && let Some((index, values)) =
-                crate::expr::secondary_lookup(Some(&local_where), schema, cenv.context)
+                crate::expr::secondary_lookup(Some(local_where), schema, cenv.context)
         {
             let sorted_int_pk = schema.single_primary().is_some_and(|pos| {
                 matches!(
@@ -562,6 +563,7 @@ pub(super) fn build_leaf_node(
         output_sources,
         lookup,
         ivfflat_query: cenv.ivfflat_query.map(|query| Box::new(query.clone())),
+        fulltext_filter: local_where.filter(crate::fulltext::contains).map(Box::new),
         include_row_key: src.include_row_key,
     }));
 

@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 
 use sqlparser::ast::*;
 
-use super::{bitwise::Bitwise, statistics::Statistic};
+use super::statistics::Statistic;
 use crate::types::*;
 
 #[derive(Clone, Copy)]
@@ -15,9 +15,9 @@ pub(crate) enum Operation {
     Avg,
     Concat,
     Any,
-    Statistic(Statistic),
+    Statistic,
     Median,
-    Bitwise(Bitwise),
+    Bitwise,
 }
 
 impl Operation {
@@ -31,10 +31,11 @@ impl Operation {
             "median" => Self::Median,
             "group_concat" => Self::Concat,
             "any_value" => Self::Any,
-            "bit_and" => Self::Bitwise(Bitwise::And),
-            "bit_or" => Self::Bitwise(Bitwise::Or),
-            "bit_xor" => Self::Bitwise(Bitwise::Xor),
-            _ => Self::Statistic(Statistic::named(name)?),
+            "bit_and" | "bit_or" | "bit_xor" => Self::Bitwise,
+            _ => {
+                Statistic::named(name)?;
+                Self::Statistic
+            }
         })
     }
 }
@@ -46,7 +47,7 @@ pub(crate) fn aggregate(expr: &Expr) -> bool {
 pub(crate) fn requires_group_binding(name: &str) -> bool {
     matches!(
         Operation::named(name),
-        Some(Operation::Statistic(_) | Operation::Median | Operation::Bitwise(_))
+        Some(Operation::Statistic | Operation::Median | Operation::Bitwise)
     )
 }
 

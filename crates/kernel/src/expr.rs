@@ -466,6 +466,7 @@ impl CompiledDateComparison {
         })
     }
 
+    #[cfg(test)]
     fn eval_batch(
         &self,
         schema: Option<&Schema>,
@@ -571,7 +572,6 @@ impl CompiledDateComparison {
 }
 
 pub(crate) struct CompiledFilter {
-    source: Option<Expr>,
     kind: CompiledFilterKind,
 }
 
@@ -600,7 +600,6 @@ enum CompiledFilterKind {
         subquery: Box<Query>,
         negated: bool,
         prepared: RefCell<Option<Option<Rc<dyn Any>>>>,
-        batch_column: bool,
     },
     ExistsFilter {
         subquery: Box<Query>,
@@ -611,16 +610,6 @@ enum CompiledFilterKind {
 }
 
 impl CompiledFilter {
-    pub(crate) fn column_prune(
-        &self,
-        schema: &Schema,
-        context: EvalContext<'_>,
-    ) -> Vec<(usize, crate::storage::column_engine_read::PruneOp)> {
-        self.source.as_ref().map_or_else(Vec::new, |expr| {
-            Self::column_prune_expr(expr, schema, context)
-        })
-    }
-
     /// The interpreter evaluates every AND operand, including after false or
     /// NULL. Do not prune any part if another part could raise an error.
     pub(crate) fn column_prune_expr(
@@ -770,81 +759,7 @@ impl CompiledFilter {
         out
     }
 
-    /// An uncorrelated IN conjunct can reject a row using only its key columns.
-    /// Unknown remains a candidate for the complete predicate and its NULL rules.
-    pub(crate) fn independent_in_prefilter(
-        expr: &Expr,
-        schema: &Schema,
-        context: EvalContext<'_>,
-        cache_output_columns: Option<usize>,
-    ) -> Option<(Self, Vec<bool>, Option<crate::storage::ScanCacheKey>)> {
-        fn conjuncts<'a>(expr: &'a Expr, output: &mut Vec<&'a Expr>) {
-            match crate::bind::unparenthesized(expr) {
-                Expr::BinaryOp {
-                    left,
-                    op: BinaryOperator::And,
-                    right,
-                } => {
-                    conjuncts(left, output);
-                    conjuncts(right, output);
-                }
-                expr => output.push(expr),
-            }
-        }
-        let subqueries = context.subqueries?;
-        let mut candidates = Vec::new();
-        conjuncts(expr, &mut candidates);
-        'candidate: for candidate in candidates {
-            let Expr::InSubquery {
-                expr: key,
-                subquery,
-                negated,
-            } = crate::bind::unparenthesized(candidate)
-            else {
-                continue;
-            };
-            if !matches!(
-                subqueries.is_correlated(subquery, context, Some(schema)),
-                Ok(false)
-            ) {
-                continue;
-            }
-            let mut projection = vec![false; schema.fields.len()];
-            let mut columns = Vec::new();
-            for expr in crate::bind::row_values(key) {
-                let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
-                    continue 'candidate;
-                };
-                let Ok(index) = field_index(schema, &name.value) else {
-                    continue 'candidate;
-                };
-                projection[index] = true;
-                columns.push(index);
-            }
-            let prefilter_columns = projection.iter().filter(|&&selected| selected).count();
-            let cache_key = if !*negated
-                && cache_output_columns.is_some_and(|output| prefilter_columns < output)
-            {
-                subqueries.in_scan_key(subquery, context, schema, key, columns)
-            } else {
-                None
-            };
-            return Some((
-                Self::compile(candidate, Some(schema), context),
-                projection,
-                cache_key,
-            ));
-        }
-        None
-    }
-
     pub(crate) fn compile(expr: &Expr, schema: Option<&Schema>, context: EvalContext<'_>) -> Self {
-        let mut result = Self::compile_inner(expr, schema, context);
-        result.source = Some(expr.clone());
-        result
-    }
-
-    fn compile_inner(expr: &Expr, schema: Option<&Schema>, context: EvalContext<'_>) -> Self {
         let expr = crate::bind::unparenthesized(expr);
         if let Expr::BinaryOp { left, op, right } = expr
             && matches!(op, BinaryOperator::And | BinaryOperator::Or)
@@ -857,7 +772,6 @@ impl CompiledFilter {
                 .map(|operand| Self::compile(operand, schema, context))
                 .collect();
             return Self {
-                source: None,
                 kind: if *op == BinaryOperator::And {
                     CompiledFilterKind::And(operands)
                 } else {
@@ -867,7 +781,6 @@ impl CompiledFilter {
         }
         if let Some(date) = CompiledDateComparison::compile(expr, schema, context) {
             return Self {
-                source: None,
                 kind: CompiledFilterKind::Date(Box::new(date)),
             };
         }
@@ -884,7 +797,6 @@ impl CompiledFilter {
             )
         {
             return Self {
-                source: None,
                 kind: CompiledFilterKind::Comparison {
                     left,
                     right,
@@ -912,7 +824,6 @@ impl CompiledFilter {
             )
         {
             return Self {
-                source: None,
                 kind: CompiledFilterKind::Between {
                     value,
                     low,
@@ -937,43 +848,15 @@ impl CompiledFilter {
         } = expr
         {
             return Self {
-                source: None,
                 kind: CompiledFilterKind::InSubquery {
                     expr: expr.clone(),
                     subquery: subquery.clone(),
                     negated: *negated,
                     prepared: RefCell::new(None),
-                    batch_column: subquery.limit.is_none()
-                        && subquery.offset.is_none()
-                        && subquery.fetch.is_none()
-                        && subquery.limit_by.is_empty()
-                        && schema.is_some_and(|schema| {
-                            let column = match crate::bind::unparenthesized(expr) {
-                                Expr::Identifier(name) => field_index(schema, &name.value).ok(),
-                                Expr::CompoundIdentifier(parts)
-                                    if (2..=3).contains(&parts.len()) =>
-                                {
-                                    crate::context::resolve_scope(
-                                        Some(schema),
-                                        context.scope_columns,
-                                        &parts[parts.len() - 2].value,
-                                        &parts[parts.len() - 1].value,
-                                    )
-                                    .ok()
-                                    .flatten()
-                                    .map(|column| column.index())
-                                }
-                                _ => None,
-                            };
-                            column
-                                .and_then(|index| schema.fields.get(index))
-                                .is_some_and(|field| field.kind.is_integer())
-                        }),
                 },
             };
         }
         Self {
-            source: None,
             kind: CompiledFilterKind::Other(expr.clone()),
         }
     }
@@ -1029,7 +912,6 @@ impl CompiledFilter {
             compiled.push(CompiledExpr::compile(item, schema, context)?);
         }
         Some(Self {
-            source: None,
             kind: CompiledFilterKind::InList {
                 value,
                 list: compiled,
@@ -1094,28 +976,7 @@ impl CompiledFilter {
         })))
     }
 
-    pub(crate) fn batch_support(&self) -> bool {
-        match &self.kind {
-            CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) => {
-                operands.iter().all(Self::batch_support)
-            }
-            CompiledFilterKind::Date(_) => true,
-            CompiledFilterKind::Comparison { left, right, .. } => {
-                left.batch_support() && right.batch_support()
-            }
-            CompiledFilterKind::Between {
-                value, low, high, ..
-            } => value.batch_support() && low.batch_support() && high.batch_support(),
-            CompiledFilterKind::InList { value, list, .. } => {
-                value.batch_support() && list.iter().all(CompiledExpr::batch_support)
-            }
-            CompiledFilterKind::Other(expr) => Self::null_column(expr).is_some(),
-            CompiledFilterKind::InSubquery { .. } | CompiledFilterKind::ExistsFilter { .. } => {
-                false
-            }
-        }
-    }
-
+    #[cfg(test)]
     fn null_column(expr: &Expr) -> Option<(&str, bool)> {
         let (expr, negated) = match crate::bind::unparenthesized(expr) {
             Expr::IsNull(expr) => (expr, false),
@@ -1131,25 +992,7 @@ impl CompiledFilter {
         Some((&name.value, negated))
     }
 
-    // WHERE conjuncts can use bounded semi/anti and scalar MARK batches.
-    // OR and unsupported shapes retain their ordinary row paths.
-    pub(crate) fn batch_where_support(&self) -> bool {
-        match &self.kind {
-            CompiledFilterKind::And(parts) => parts.iter().all(Self::batch_where_support),
-            CompiledFilterKind::ExistsFilter { .. } => true,
-            CompiledFilterKind::InSubquery { batch_column, .. } => *batch_column,
-            _ => self.batch_support(),
-        }
-    }
-
-    pub(crate) fn has_batch_subquery(&self) -> bool {
-        match &self.kind {
-            CompiledFilterKind::And(parts) => parts.iter().any(Self::has_batch_subquery),
-            CompiledFilterKind::ExistsFilter { .. } | CompiledFilterKind::InSubquery { .. } => true,
-            _ => false,
-        }
-    }
-
+    #[cfg(test)]
     fn batch_ordering(left: &CompiledValue, right: &CompiledValue) -> Result<Option<Ordering>> {
         use crate::batch::BatchValue;
         let left = left.batch_value();
@@ -1183,6 +1026,7 @@ impl CompiledFilter {
         compare(&left.into_cell(), &right.into_cell()).map(Some)
     }
 
+    #[cfg(test)]
     fn batch_comparison(
         left: &CompiledExpr,
         right: &CompiledExpr,
@@ -1206,6 +1050,16 @@ impl CompiledFilter {
         }))
     }
 
+    #[cfg(test)]
+    fn has_batch_subquery(&self) -> bool {
+        match &self.kind {
+            CompiledFilterKind::And(parts) => parts.iter().any(Self::has_batch_subquery),
+            CompiledFilterKind::ExistsFilter { .. } | CompiledFilterKind::InSubquery { .. } => true,
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn select_batch(
         &self,
         batch: &crate::batch::DataBatch,
@@ -1232,6 +1086,7 @@ impl CompiledFilter {
         Ok(selected)
     }
 
+    #[cfg(test)]
     fn select_vector_filter(
         &self,
         batch: &crate::batch::DataBatch,
@@ -1311,6 +1166,7 @@ impl CompiledFilter {
 
     // Only combine pure signed column predicates and constants. Arbitrary expressions
     // retain the established per-row evaluation and its error ordering.
+    #[cfg(test)]
     fn select_signed_filter(&self, batch: &crate::batch::DataBatch) -> Option<Vec<u32>> {
         if let CompiledFilterKind::Comparison { left, right, op } = &self.kind {
             let operands = match (left, right) {
@@ -1413,6 +1269,7 @@ impl CompiledFilter {
         None
     }
 
+    #[cfg(test)]
     fn select_ordered_filter(&self, batch: &crate::batch::DataBatch) -> Option<Vec<u32>> {
         use crate::batch::BatchValue;
         fn constant(expr: &CompiledExpr) -> Option<BatchValue<'_>> {
@@ -1501,6 +1358,7 @@ impl CompiledFilter {
         }
     }
 
+    #[cfg(test)]
     fn select_decimal_filter(&self, batch: &crate::batch::DataBatch) -> Option<Vec<u32>> {
         use crate::decimal::{FixedDecimal, compare_fixed};
         fn constant(expr: &CompiledExpr) -> Option<FixedDecimal> {
@@ -1582,6 +1440,7 @@ impl CompiledFilter {
         }
     }
 
+    #[cfg(test)]
     fn select_signed_where(
         values: &[i64],
         valid: Option<&[u64]>,
@@ -1604,6 +1463,7 @@ impl CompiledFilter {
         selected
     }
 
+    #[cfg(test)]
     fn select_signed(
         values: &[i64],
         valid: Option<&[u64]>,
@@ -1641,139 +1501,19 @@ impl CompiledFilter {
         Some(selected)
     }
 
+    #[cfg(test)]
     fn eval_where_batch(
         &self,
         batch: &crate::batch::DataBatch,
         schema: Option<&Schema>,
         context: EvalContext<'_>,
     ) -> Result<Vec<Option<bool>>> {
-        match &self.kind {
-            CompiledFilterKind::And(parts) => {
-                let mut values = vec![Some(true); batch.rows()];
-                for (index, part) in parts.iter().enumerate() {
-                    if batch.rows() != 0
-                        && let CompiledFilterKind::ExistsFilter {
-                            subquery: first,
-                            prepared: a,
-                            ..
-                        } = &part.kind
-                        && let Some(CompiledFilter {
-                            kind:
-                                CompiledFilterKind::ExistsFilter {
-                                    subquery: second,
-                                    prepared: b,
-                                    ..
-                                },
-                            ..
-                        }) = parts.get(index + 1)
-                        && let Some(executor) = context.subqueries
-                        && a.borrow().is_none()
-                        && b.borrow().is_none()
-                    {
-                        let left = executor.prepare_exists_filter(first, context, schema)?;
-                        let right = executor.prepare_exists_filter(second, context, schema)?;
-                        if let (Some(x), Some(y)) = (&left, &right) {
-                            executor.share_exists_candidates(x.as_ref(), y.as_ref(), context)?;
-                        }
-                        a.replace(Some(left));
-                        b.replace(Some(right));
-                    }
-                    for (value, next) in values
-                        .iter_mut()
-                        .zip(part.eval_where_batch(batch, schema, context)?)
-                    {
-                        *value = if *value == Some(false) || next == Some(false) {
-                            Some(false)
-                        } else if value.is_none() || next.is_none() {
-                            None
-                        } else {
-                            Some(true)
-                        };
-                    }
-                }
-                Ok(values)
-            }
-            CompiledFilterKind::ExistsFilter {
-                subquery,
-                negated,
-                prepared,
-            } => {
-                if batch.rows() == 0 {
-                    return Ok(Vec::new());
-                }
-                let executor = context
-                    .subqueries
-                    .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
-                if prepared.borrow().is_none() {
-                    let schema = schema.ok_or_else(|| bad("missing batch schema"))?;
-                    *prepared.borrow_mut() =
-                        Some(executor.prepare_exists_filter(subquery, context, Some(schema))?);
-                }
-                let plan = prepared.borrow().as_ref().unwrap().clone();
-                let Some(plan) = plan else {
-                    return Err(Error::resource("batch semi join requires row fallback"));
-                };
-                let Some(matches) =
-                    executor.probe_exists_batch(plan.as_ref(), context, schema, batch)?
-                else {
-                    return Err(Error::resource("batch semi join requires row fallback"));
-                };
-                Ok(matches
-                    .into_iter()
-                    .map(|matched| Some(matched ^ negated))
-                    .collect())
-            }
-            CompiledFilterKind::InSubquery {
-                expr,
-                subquery,
-                negated,
-                prepared,
-                ..
-            } => {
-                if batch.rows() == 0 {
-                    return Ok(Vec::new());
-                }
-                let schema = schema.ok_or_else(|| bad("missing batch schema"))?;
-                let context = EvalContext {
-                    fulltext_filter: false,
-                    ..context
-                };
-                let executor = context
-                    .subqueries
-                    .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
-                if prepared.borrow().is_none() {
-                    let row = (0..schema.fields.len())
-                        .map(|column| batch.row(0).value(column).map(|value| value.into_cell()))
-                        .collect::<Result<Row>>()?;
-                    *prepared.borrow_mut() = Some(executor.prepare_batch_in_subquery(
-                        subquery,
-                        context,
-                        Some(schema),
-                        &row,
-                        expr,
-                    )?);
-                }
-                let plan = prepared.borrow().as_ref().unwrap().clone();
-                if let Some(plan) = plan
-                    && let Some(marks) = executor.probe_in_batch(
-                        plan.as_ref(),
-                        context,
-                        Some(schema),
-                        batch,
-                        expr,
-                        *negated,
-                    )?
-                {
-                    return Ok(marks);
-                }
-                Err(Error::resource("batch mark join requires row fallback"))
-            }
-            _ => (0..batch.rows())
-                .map(|offset| self.eval_batch(schema, batch.row(offset), context))
-                .collect(),
-        }
+        (0..batch.rows())
+            .map(|offset| self.eval_batch(schema, batch.row(offset), context))
+            .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn eval_batch(
         &self,
         schema: Option<&Schema>,
@@ -1862,42 +1602,6 @@ impl CompiledFilter {
                 Err(bad("non-compiled predicate cannot use a typed batch"))
             }
         }
-    }
-
-    pub(crate) fn eval_with_prefilter(
-        &self,
-        schema: Option<&Schema>,
-        row: &[Cell],
-        context: EvalContext<'_>,
-    ) -> Result<Cell> {
-        let CompiledFilterKind::And(operands) = &self.kind else {
-            return self.eval(schema, row, context);
-        };
-        let Some(residual) = operands.iter().position(|operand| {
-            matches!(
-                operand.kind,
-                CompiledFilterKind::And(_)
-                    | CompiledFilterKind::Or(_)
-                    | CompiledFilterKind::InSubquery { .. }
-                    | CompiledFilterKind::ExistsFilter { .. }
-                    | CompiledFilterKind::Other(_)
-            )
-        }) else {
-            return self.eval(schema, row, context);
-        };
-        if residual == 0 {
-            return self.eval(schema, row, context);
-        }
-        // The complete predicate still checks every candidate. A false leading
-        // conjunct rejects the row regardless of the residual's NULL value.
-        let mut rejected = false;
-        for operand in &operands[..residual] {
-            rejected |= truth(operand.eval(schema, row, context)?)? == Some(false);
-        }
-        if rejected {
-            return Ok(Cell::Int(0));
-        }
-        self.eval(schema, row, context)
     }
 
     pub(crate) fn eval(
@@ -2133,6 +1837,7 @@ impl CompiledValue {
         }
     }
 
+    #[cfg(test)]
     fn batch_value(&self) -> crate::batch::BatchValue<'_> {
         match self {
             Self::Cell(value) => crate::batch::BatchValue::from_cell(value),
@@ -2140,6 +1845,7 @@ impl CompiledValue {
         }
     }
 
+    #[cfg(test)]
     fn is_null(&self) -> bool {
         matches!(self, Self::Cell(Cell::Null))
     }
@@ -2235,6 +1941,7 @@ pub(crate) enum CompiledExpr {
     Column(usize),
     Constant {
         value: Cell,
+        #[cfg(test)]
         fixed: Option<crate::decimal::FixedDecimal>,
     },
     Decimal {
@@ -2275,8 +1982,13 @@ impl CompiledExpr {
     ) -> Option<Self> {
         if crate::scalar_math::constant(expr) {
             return eval(expr, schema, &[], context).ok().map(|value| {
+                #[cfg(test)]
                 let fixed = crate::decimal::FixedDecimal::from_cell(&value);
-                Self::Constant { value, fixed }
+                Self::Constant {
+                    value,
+                    #[cfg(test)]
+                    fixed,
+                }
             });
         }
         match crate::bind::unparenthesized(expr) {
@@ -2335,8 +2047,13 @@ impl CompiledExpr {
                 let operand =
                     |expr: &Expr| match crate::decimal::arithmetic_literal_value(expr).ok()? {
                         Some(value) => {
+                            #[cfg(test)]
                             let fixed = crate::decimal::FixedDecimal::from_cell(&value);
-                            Some(Self::Constant { value, fixed })
+                            Some(Self::Constant {
+                                value,
+                                #[cfg(test)]
+                                fixed,
+                            })
                         }
                         None => Self::compile(expr, schema, context),
                     };
@@ -2357,13 +2074,7 @@ impl CompiledExpr {
         }
     }
 
-    pub(crate) fn batch_support(&self) -> bool {
-        match self {
-            Self::Column(_) | Self::Constant { .. } | Self::Remainder(_) => true,
-            Self::Decimal { left, right, .. } => left.batch_support() && right.batch_support(),
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) fn eval_batch(
         &self,
         row: crate::batch::BatchRow<'_>,
@@ -2380,7 +2091,11 @@ impl CompiledExpr {
                     value => CompiledValue::Cell(value.into_cell()),
                 })
             }
-            Self::Constant { value, fixed } => {
+            Self::Constant {
+                value,
+                #[cfg(test)]
+                fixed,
+            } => {
                 if matches!(value, Cell::Decimal(_)) {
                     Ok(fixed.map_or_else(
                         || CompiledValue::Cell(value.clone()),
@@ -4328,7 +4043,7 @@ mod compact_filter_tests {
             candidate_primary_in: None,
             outer: None,
             scope_columns: None,
-            exists_only: false,
+
             evaluation_cache: None,
             validate_in_range_constants,
             spill_budget: None,
@@ -4357,7 +4072,6 @@ mod compact_filter_tests {
                     (column, constant)
                 };
                 let filter = CompiledFilter {
-                    source: None,
                     kind: CompiledFilterKind::Comparison {
                         left,
                         right,
@@ -4380,7 +4094,6 @@ mod compact_filter_tests {
             }
         }
         let compare = |op, value| CompiledFilter {
-            source: None,
             kind: CompiledFilterKind::Comparison {
                 left: CompiledExpr::Column(0),
                 right: CompiledExpr::Constant {
@@ -4391,10 +4104,8 @@ mod compact_filter_tests {
             },
         };
         let filter = CompiledFilter {
-            source: None,
             kind: CompiledFilterKind::Or(vec![
                 CompiledFilter {
-                    source: None,
                     kind: CompiledFilterKind::And(vec![
                         compare(BinaryOperator::GtEq, -3),
                         compare(BinaryOperator::Lt, 0),
@@ -4415,11 +4126,9 @@ mod compact_filter_tests {
         assert_eq!(expected, [0, 3]);
         assert_eq!(filter.select_signed_filter(&batch), Some(expected));
         let fallback = CompiledFilter {
-            source: None,
             kind: CompiledFilterKind::And(vec![
                 compare(BinaryOperator::Eq, 0),
                 CompiledFilter {
-                    source: None,
                     kind: CompiledFilterKind::Between {
                         value: CompiledExpr::Column(0),
                         low: CompiledExpr::Column(0),
@@ -4440,7 +4149,6 @@ mod compact_filter_tests {
         for negated in [false, true] {
             for (low, high) in [(-3, 0), (7, -3)] {
                 let filter = CompiledFilter {
-                    source: None,
                     kind: CompiledFilterKind::Between {
                         value: CompiledExpr::Column(0),
                         low: constant(Cell::Int(low)),
@@ -4466,7 +4174,6 @@ mod compact_filter_tests {
                 vec![Cell::Int(-3), Cell::Int(7)],
             ] {
                 let filter = CompiledFilter {
-                    source: None,
                     kind: CompiledFilterKind::InList {
                         value: CompiledExpr::Column(0),
                         list: values.into_iter().map(&constant).collect(),
@@ -4501,7 +4208,6 @@ mod compact_filter_tests {
         let make = |value: &str| constant(Cell::Decimal(value.into()));
         let filters = vec![
             CompiledFilter {
-                source: None,
                 kind: CompiledFilterKind::Comparison {
                     left: CompiledExpr::Column(0),
                     right: make("-12.3"),
@@ -4509,7 +4215,6 @@ mod compact_filter_tests {
                 },
             },
             CompiledFilter {
-                source: None,
                 kind: CompiledFilterKind::Between {
                     value: CompiledExpr::Column(0),
                     low: make("-12.30"),
@@ -4518,7 +4223,6 @@ mod compact_filter_tests {
                 },
             },
             CompiledFilter {
-                source: None,
                 kind: CompiledFilterKind::InList {
                     value: CompiledExpr::Column(0),
                     list: vec![make("7.10"), constant(Cell::Null)],
@@ -4526,10 +4230,8 @@ mod compact_filter_tests {
                 },
             },
             CompiledFilter {
-                source: None,
                 kind: CompiledFilterKind::Or(vec![
                     CompiledFilter {
-                        source: None,
                         kind: CompiledFilterKind::Comparison {
                             left: make("0.00"),
                             right: CompiledExpr::Column(0),
@@ -4537,7 +4239,6 @@ mod compact_filter_tests {
                         },
                     },
                     CompiledFilter {
-                        source: None,
                         kind: CompiledFilterKind::Comparison {
                             left: CompiledExpr::Column(0),
                             right: make("7.10"),
@@ -4560,7 +4261,6 @@ mod compact_filter_tests {
             assert_eq!(filter.select_signed_filter(&decimals), Some(expected));
         }
         let overflow = CompiledFilter {
-            source: None,
             kind: CompiledFilterKind::Comparison {
                 left: CompiledExpr::Column(0),
                 right: make("0.00000000000000000000000000000000000001"),
@@ -4630,7 +4330,6 @@ mod compact_filter_tests {
                         (column, constant)
                     };
                     filters.push(CompiledFilter {
-                        source: None,
                         kind: CompiledFilterKind::Comparison {
                             left,
                             right,
@@ -4640,7 +4339,6 @@ mod compact_filter_tests {
                 }
             }
             filters.push(CompiledFilter {
-                source: None,
                 kind: CompiledFilterKind::Between {
                     value: CompiledExpr::Column(0),
                     low: constant(constants[0].clone()),
@@ -4649,7 +4347,6 @@ mod compact_filter_tests {
                 },
             });
             filters.push(CompiledFilter {
-                source: None,
                 kind: CompiledFilterKind::InList {
                     value: CompiledExpr::Column(0),
                     list: vec![constant(constants[0].clone()), constant(Cell::Null)],
@@ -4657,13 +4354,11 @@ mod compact_filter_tests {
                 },
             });
             filters.push(CompiledFilter {
-                source: None,
                 kind: CompiledFilterKind::Other(Expr::IsNull(Box::new(Expr::Identifier(
                     Ident::new("v"),
                 )))),
             });
             filters.push(CompiledFilter {
-                source: None,
                 kind: CompiledFilterKind::Other(Expr::IsNotNull(Box::new(Expr::Identifier(
                     Ident::new("v"),
                 )))),

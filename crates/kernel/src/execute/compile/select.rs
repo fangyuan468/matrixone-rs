@@ -33,11 +33,11 @@ use crate::{
     batch::SlotId,
     context::EvalContext,
     execute::{
-        expression::BoundExpr,
+        expression::{BoundExpr, BoundPredicate},
         physical::{
-            ApplyOp, DerivedOp, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType, LimitOp,
-            PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode, TableFunctionOp,
-            WindowOp,
+            AggregateSpec, ApplyOp, DerivedOp, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType,
+            LimitOp, PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode,
+            TableFunctionOp, WindowOp,
         },
     },
     sort::SortDirection,
@@ -67,6 +67,9 @@ pub(super) fn plain_select(query: &Query) -> Option<&Select> {
         shell.locks.clear();
     }
     shell.limit = None;
+    if crate::sql::rank_mode(query).is_some() {
+        shell.limit_by.clear();
+    }
     shell.offset = None;
     (shell == crate::sql::bare_query(SetExpr::Select(Box::new(empty)))).then_some(select)
 }
@@ -398,7 +401,7 @@ pub(super) fn compile_source_factor(
             let inner_context = EvalContext {
                 outer: None,
                 scope_columns: None,
-                exists_only: false,
+
                 ..context
             };
             let share = !tracing
@@ -1117,6 +1120,8 @@ pub(super) struct BoundClauses {
     pub(super) having_index: Option<usize>,
     pub(super) order_range: std::ops::Range<usize>,
     pub(super) order_specs: Vec<(bool, Option<bool>)>,
+    pub(super) explicit_order: bool,
+    pub(super) filter_fulltext_projection: bool,
     pub(super) ranges: Vec<std::ops::Range<usize>>,
     pub(super) global_info: Vec<(usize, usize, Kind)>,
     pub(super) has_json_widths: bool,
@@ -1598,6 +1603,37 @@ pub(super) fn bind_select_clauses(
             order_specs.push((asc, nulls_first));
         }
     }
+    let direct_fulltext = parsed.inputs.len() == 1
+        && !scope.shared.in_derived
+        && !scope.shared.set_branch
+        && !scope
+            .context
+            .subqueries
+            .is_some_and(|subqueries| subqueries.is_view_definition());
+    if order.is_none()
+        && direct_fulltext
+        && group_start == group_end
+        && having_index.is_none()
+        && !select_exprs.iter().any(contains_aggregate)
+    {
+        let scores = select
+            .selection
+            .iter()
+            .filter(|expr| crate::fulltext::is_projection(expr))
+            .chain(
+                select_exprs
+                    .iter()
+                    .filter(|expr| crate::fulltext::is_projection(expr)),
+            );
+        for score in scores {
+            if !all_exprs[order_start..].iter().any(|expr| {
+                crate::aggregate::normalized(expr) == crate::aggregate::normalized(score)
+            }) {
+                all_exprs.push(score.clone());
+                order_specs.push((false, None));
+            }
+        }
+    }
     let order_end = all_exprs.len();
 
     if group_start != group_end {
@@ -1625,9 +1661,17 @@ pub(super) fn bind_select_clauses(
         }
     }
     let mut corr_joins = Vec::new();
+    let batch_exists = matches!(&parsed.inputs[..], [source]
+        if !matches!(&source.derived_op, Some(PhysicalOp::CandidateInput)));
     if !parsed.inputs.is_empty() && parsed.apply.is_none() {
         for expr in &mut all_exprs[where_start..where_end] {
             if let Some((subquery, negated)) = try_extract_exists(expr) {
+                // An ordinary single source can probe from its column batch.
+                // A dependent plan runs separately for each candidate partition.
+                // Keep its nested EXISTS decorrelated into the local join plan.
+                if batch_exists {
+                    continue;
+                }
                 if let Some(spec) = compile_correlated_subquery(
                     subquery,
                     CorrelatedSubqueryMode::Exists(negated),
@@ -1659,6 +1703,10 @@ pub(super) fn bind_select_clauses(
         if !(select_start..select_end).contains(&idx) {
             fold_constant_ast(expr, scope.context);
         }
+    }
+
+    if batch_exists {
+        super::subquery::share_exists_candidates(&all_exprs[where_start..where_end], scope);
     }
 
     if !parsed.merged_using_exprs.is_empty() {
@@ -1777,6 +1825,8 @@ pub(super) fn bind_select_clauses(
         having_index,
         order_range: order_start..order_end,
         order_specs,
+        explicit_order: order.is_some(),
+        filter_fulltext_projection: direct_fulltext,
         ranges,
         global_info,
         has_json_widths,
@@ -1876,6 +1926,48 @@ pub(super) fn apply_window_op(
     Ok((win_op, rewritten_exprs, win_kinds))
 }
 
+fn split_count_projection(
+    expressions: &[Expr],
+    base_slots: &HashMap<usize, (SlotId, Kind)>,
+) -> Option<(usize, SlotId, Kind)> {
+    let mut split = None;
+    let column = |expr| base_slots.get(&slot_index(expr)?);
+    for (index, expression) in expressions.iter().enumerate() {
+        match crate::bind::unparenthesized(expression) {
+            Expr::Identifier(_) | Expr::Value(_) => {}
+            Expr::Function(function)
+                if split.is_none()
+                    && function.name.to_string().eq_ignore_ascii_case("split_part") =>
+            {
+                let args = crate::bind::args(function).ok()?;
+                let [value, separator, count] = args.as_slice() else {
+                    return None;
+                };
+                if ![value, separator].into_iter().all(|arg| {
+                    column(arg).is_some_and(|(_, kind)| kind.is_text())
+                        || matches!(
+                            crate::bind::unparenthesized(arg),
+                            Expr::Value(
+                                Value::SingleQuotedString(_)
+                                    | Value::DoubleQuotedString(_)
+                                    | Value::Null
+                            )
+                        )
+                }) {
+                    return None;
+                }
+                let (slot, kind) = column(count)?;
+                if !kind.is_integer() {
+                    return None;
+                }
+                split = Some((index, *slot, kind.clone()));
+            }
+            _ => return None,
+        }
+    }
+    split
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_output_pipeline(
     input_op: PhysicalOp,
@@ -1885,7 +1977,7 @@ pub(super) fn build_output_pipeline(
     apply_json_widths: bool,
     distinct: bool,
     has_group_by: bool,
-    limit: Option<usize>,
+    mut limit: Option<usize>,
     offset: usize,
     subqueries: Vec<SubqueryPlan>,
     cenv: &CompileEnv<'_>,
@@ -1898,6 +1990,8 @@ pub(super) fn build_output_pipeline(
         || select_ast.iter().any(contains_aggregate)
         || having_ast.is_some_and(contains_aggregate)
         || order_ast.iter().any(contains_aggregate);
+    let filters_projection =
+        clauses.filter_fulltext_projection && select_ast.iter().any(crate::fulltext::is_projection);
     if !has_aggregates && having_ast.is_some() {
         let mut ungrouped_col = None;
         for expr in select_ast.iter().chain(having_ast) {
@@ -2083,6 +2177,7 @@ pub(super) fn build_output_pipeline(
             input: Box::new(post_win_op),
             exprs: proj_exprs,
             output_schema: crate::execute::schema(proj_kinds.clone()),
+            split_count: None,
         });
         (proj_op, proj_kinds, order_matching_select)
     } else {
@@ -2104,7 +2199,7 @@ pub(super) fn build_output_pipeline(
             {
                 order_matching_select.push((Ok(pos), spec));
             } else {
-                if distinct {
+                if distinct && clauses.explicit_order {
                     return Err(distinct_order_err());
                 }
                 let extra_pos = raw_proj_exprs.len();
@@ -2125,7 +2220,7 @@ pub(super) fn build_output_pipeline(
             field.name = format!("__mors_join_{g}");
             field.kind = kind.clone();
         }
-        let (post_win_op, win_rewritten, win_kinds) =
+        let (mut post_win_op, win_rewritten, win_kinds) =
             apply_window_op(input_op, win_input_schema, raw_proj_exprs, cenv.context)?;
         let win_lookup = |idx_expr: &Expr| -> Option<(SlotId, Kind)> {
             let w_idx = window_slot_index(idx_expr)?;
@@ -2151,13 +2246,54 @@ pub(super) fn build_output_pipeline(
             proj_kinds.push(bound.kind().clone());
             proj_exprs.push(bound);
         }
+        let split_count = if limit.is_none()
+            && clauses.where_range.is_empty()
+            && cenv.context.lock_trace.is_none()
+            && matches!(inputs, [source] if source.base_table.is_some() && !source.is_virtual_system)
+        {
+            split_count_projection(select_ast, base_slots)
+        } else {
+            None
+        };
+        // An unordered LIMIT can restrict projection evaluation. Keep the
+        // original order when projection contributes to row selection.
+        if offset == 0
+            && !distinct
+            && !filters_projection
+            && order_matching_select.is_empty()
+            && let Some(count) = limit.take()
+        {
+            post_win_op = PhysicalOp::Limit(LimitOp {
+                input: Box::new(post_win_op),
+                limit: Some(count),
+                offset: 0,
+            });
+        }
         let proj_op = PhysicalOp::Project(ProjectOp {
             input: Box::new(post_win_op),
             exprs: proj_exprs,
             output_schema: crate::execute::schema(proj_kinds.clone()),
+            split_count,
         });
         (proj_op, proj_kinds, order_matching_select)
     };
+
+    if !has_aggregates && filters_projection {
+        for (i, expr) in select_ast.iter().enumerate() {
+            if crate::fulltext::is_projection(expr) {
+                root_op = PhysicalOp::Filter(FilterOp {
+                    input: Box::new(root_op),
+                    predicate: BoundPredicate::IsNull {
+                        expr: Box::new(BoundExpr::Slot {
+                            slot: SlotId(i as u16),
+                            kind: post_kinds[i].clone(),
+                        }),
+                        negated: true,
+                    },
+                });
+            }
+        }
+    }
 
     if distinct {
         let mut dedup_groups = Vec::with_capacity(select_ast.len());
@@ -2168,13 +2304,25 @@ pub(super) fn build_output_pipeline(
                 kind: kind.clone(),
             });
         }
+        // Hidden DISTINCT keys are scores of a matched WHERE expression.
+        // Each is non-NULL, so ANY_VALUE keeps the first score in each group.
+        let aggregates = post_kinds
+            .iter()
+            .enumerate()
+            .skip(select_ast.len())
+            .map(|(i, kind)| {
+                AggregateSpec::AnyValue(BoundExpr::Slot {
+                    slot: SlotId(i as u16),
+                    kind: kind.clone(),
+                })
+            })
+            .collect();
         root_op = PhysicalOp::HashAggregate(HashAggregateOp {
             input: Box::new(root_op),
             group_by: dedup_groups,
-            aggregates: Vec::new(),
-            output_schema: crate::execute::schema(post_kinds[..select_ast.len()].to_vec()),
+            aggregates,
+            output_schema: crate::execute::schema(post_kinds.clone()),
         });
-        post_kinds.truncate(select_ast.len());
     }
 
     if !hidden_order_slots.is_empty() {
@@ -2226,6 +2374,7 @@ pub(super) fn build_output_pipeline(
                 input: Box::new(root_op),
                 exprs: trim_exprs,
                 output_schema: crate::execute::schema(trim_kinds.clone()),
+                split_count: None,
             });
             post_kinds = trim_kinds;
         }
@@ -2259,6 +2408,7 @@ pub(super) fn build_output_pipeline(
         {
             field.nullable = src_field.nullable;
             field.float_display = src_field.float_display;
+            field.default.clone_from(&src_field.default);
         }
         columns.push(crate::query::projection_column(
             field,
@@ -2413,6 +2563,18 @@ pub(super) fn compile_select_input(
 
     let bindings: Vec<_> = subqueries.iter().map(|plan| plan.binding.clone()).collect();
     let uses_fulltext = crate::fulltext::needed(query);
+    if (uses_fulltext || crate::sql::rank_mode(query).is_some())
+        && parsed.inputs.iter().any(|source| {
+            source
+                .base_table
+                .as_deref()
+                .is_some_and(|name| view.is_snapshot_relation(name))
+        })
+    {
+        return Err(Error::unsupported(
+            "index searches on historical relations are not implemented",
+        ));
+    }
     if uses_fulltext && parsed.inputs.len() > 1 {
         for expr in &clauses.all_exprs[clauses.where_range.clone()] {
             crate::fulltext::validate_join_filter(expr)?;
@@ -2920,7 +3082,6 @@ fn build_select_plan(
 pub(in crate::execute) enum CompileMode {
     Execute,
     Describe,
-    DescribePlain,
 }
 
 pub(in crate::execute) fn compile_select(
@@ -2931,12 +3092,21 @@ pub(in crate::execute) fn compile_select(
     mode: CompileMode,
 ) -> Result<Option<(PhysicalPlan, Schema, Vec<Column>)>> {
     let bind_only = !matches!(mode, CompileMode::Execute);
+    // Both protocol paths compile the same plain SELECT and admit the
+    // same scoped subqueries before either can open a physical plan.
+    let view_definition = context
+        .subqueries
+        .is_some_and(|subqueries| subqueries.is_view_definition());
+    let scoped_subquery_limit = context.outer.is_none()
+        && !view_definition
+        && query.with.is_none()
+        && !crate::sql::is_multi(query)
+        && !crate::sql::has_derived_source(query)
+        && !crate::series::uses(query)
+        && plain_select(query).is_some_and(|select| !crate::sql::has_group_keys(select));
     let mut shared = SharedCompile {
-        plain_prepare_subqueries: matches!(mode, CompileMode::DescribePlain).then(Vec::new),
-        check_stored_prepare: bind_only
-            && !context
-                .subqueries
-                .is_some_and(|subqueries| subqueries.is_view_definition()),
+        limited_subqueries: scoped_subquery_limit.then(Vec::new),
+        check_stored_prepare: bind_only && !view_definition,
         ..SharedCompile::default()
     };
     let context = EvalContext {

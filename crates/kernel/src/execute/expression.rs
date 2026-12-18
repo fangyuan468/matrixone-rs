@@ -339,6 +339,7 @@ pub(super) struct EvalEnv<'a> {
     pub(super) subqueries: Option<&'a dyn super::subquery::SubqueryResults>,
     pub(super) context: Option<crate::context::EvalContext<'a>>,
     pub(super) view: Option<&'a crate::storage::View<'a>>,
+    pub(super) fulltext: Option<&'a crate::fulltext::ScoreCache>,
 }
 
 impl Default for EvalEnv<'_> {
@@ -348,6 +349,7 @@ impl Default for EvalEnv<'_> {
             subqueries: None,
             context: None,
             view: None,
+            fulltext: None,
         }
     }
 }
@@ -403,7 +405,7 @@ impl FastRowValue {
 
 pub(super) enum FallbackSource {
     ChunkSlot(SlotId),
-    Subquery(Box<BoundExpr>),
+    Expression(Box<BoundExpr>),
 }
 
 pub(super) struct ScalarFallbackExpr {
@@ -482,7 +484,7 @@ pub(super) enum BoundExpr {
     ScalarFallback(Box<ScalarFallbackExpr>),
     PredicateInt(Box<BoundPredicate>),
     MatchAgainst {
-        table_name: Option<String>,
+        table_name: String,
         table_schema: Schema,
         col_names: Vec<sqlparser::ast::Ident>,
         slot_map: Vec<(usize, SlotId)>,
@@ -605,7 +607,7 @@ impl BoundExpr {
             } => &Kind::Int,
             Self::MatchAgainst {
                 as_filter: false, ..
-            } => &Kind::Float,
+            } => &crate::fulltext::SCORE_KIND,
             Self::Const(v) => v.kind(),
             Self::Add { plan, .. }
             | Self::Multiply { plan, .. }
@@ -1006,7 +1008,7 @@ impl BoundExpr {
                                 .value(physical)?,
                             &fb.schema.fields[idx].kind,
                         )?,
-                        FallbackSource::Subquery(expr) => {
+                        FallbackSource::Expression(expr) => {
                             expr.row_with_env(chunk, physical, env, cancel, patterns)?
                         }
                     };
@@ -1047,12 +1049,20 @@ impl BoundExpr {
                         .value(physical)?;
                     row[tbl_col] = Self::bounded(val, &table_schema.fields[tbl_col].kind)?;
                 }
-                let stmt =
-                    crate::fulltext::Statement::new(view, table_name.clone(), Some(table_schema));
-                let mut eval_ctx = ctx;
-                eval_ctx.fulltext_filter = *as_filter;
-                use crate::context::Fulltext as _;
-                return stmt.eval(col_names, match_value, modifier, &row, eval_ctx);
+                let cache = env
+                    .fulltext
+                    .ok_or_else(|| bad("MATCH requires a score cache"))?;
+                return cache.eval(
+                    view,
+                    table_name,
+                    table_schema,
+                    col_names,
+                    match_value,
+                    modifier,
+                    &row,
+                    *as_filter,
+                    ctx,
+                );
             }
         };
         match &value {
@@ -1487,12 +1497,25 @@ impl BoundPredicate {
                 }
                 let mut saw_null = *has_null_const;
                 for item in list {
-                    let item_val = item.row_with_env(chunk, physical, env, cancel, patterns)?;
+                    let mut item_val = item.row_with_env(chunk, physical, env, cancel, patterns)?;
                     if item_val == Cell::Null {
                         saw_null = true;
                         continue;
                     }
-                    if crate::expr::compare(&v, &item_val)? == Ordering::Equal {
+                    let mut probe = v.clone();
+                    align_float_compare(
+                        &mut probe,
+                        expr.kind(),
+                        item.kind(),
+                        matches!(expr.as_ref(), BoundExpr::Const(_)),
+                    )?;
+                    align_float_compare(
+                        &mut item_val,
+                        item.kind(),
+                        expr.kind(),
+                        matches!(item, BoundExpr::Const(_)),
+                    )?;
+                    if crate::expr::compare(&probe, &item_val)? == Ordering::Equal {
                         return Ok(Some(!negated));
                     }
                 }
@@ -1546,6 +1569,7 @@ impl BoundPredicate {
                 subqueries: None,
                 context: None,
                 view: None,
+                fulltext: None,
             },
             cancel,
         )
@@ -1571,6 +1595,45 @@ impl BoundPredicate {
         let _scratch = scratch.budget.reserve(bytes)?;
         let patterns = crate::like::Patterns::default();
         let mut rows = Vec::with_capacity(count);
+        #[cfg(test)]
+        let batch_enabled = !crate::exec_guard::batch_subquery_disabled();
+        #[cfg(not(test))]
+        let batch_enabled = true;
+        if batch_enabled
+            && count != 0
+            && let Self::Expr(expr) = self
+            && let BoundExpr::Subquery {
+                index,
+                args,
+                hashed,
+                ..
+            } = expr.as_ref()
+            && let Some(runtime) = env.subqueries
+            && let Some(mode) = runtime.batch_filter(*index, args)
+        {
+            let mut values = Vec::with_capacity(args.len());
+            for i in 0..count {
+                check_cancel(cancel)?;
+                let physical = chunk.selected().get(i)? as usize;
+                values.clear();
+                for arg in args {
+                    values.push(arg.row_with_env(chunk, physical, env, cancel, &patterns)?);
+                }
+                if crate::expr::truth(runtime.probe(*index, *hashed, &values)?)? == Some(true) {
+                    rows.push(u32::try_from(i).map_err(|_| bad("selection too large"))?);
+                }
+            }
+            #[cfg(test)]
+            match mode {
+                super::subquery::BatchFilter::Exists => {
+                    crate::exec_guard::record_batch_exists(count)
+                }
+                super::subquery::BatchFilter::Mark => crate::exec_guard::record_batch_mark(count),
+            }
+            #[cfg(not(test))]
+            let _ = mode;
+            return SelectionVector::from_indices(&scratch.budget, &rows);
+        }
         for i in 0..count {
             check_cancel(cancel)?;
             if self.row_with_env(
@@ -2076,7 +2139,7 @@ mod differential_tests {
             candidate_primary_in: None,
             outer: None,
             scope_columns: None,
-            exists_only: false,
+
             evaluation_cache: None,
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: None,

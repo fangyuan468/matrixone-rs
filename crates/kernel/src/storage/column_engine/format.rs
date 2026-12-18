@@ -2356,7 +2356,6 @@ mod tests {
 
     #[test]
     fn sealed_decimal_60000_matches_scalar_queries() {
-        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::aggregate::FIXED_DECIMAL_BATCH_TRACE;
         use crate::engine::Engine;
         use crate::kv::{Database, ReadableDatabase};
@@ -2458,6 +2457,7 @@ mod tests {
         let scalar_group = "SELECT flag,status,SUM(CASE WHEN 1=1 THEN a ELSE NULL END),SUM(CASE WHEN 1=1 THEN d ELSE NULL END),SUM(CASE WHEN 1=1 THEN a-b ELSE NULL END),SUM(CASE WHEN 1=1 THEN a*(1-b) ELSE NULL END),SUM(CASE WHEN 1=1 THEN a*(1-b)*(1+c) ELSE NULL END),AVG(CASE WHEN 1=1 THEN a ELSE NULL END),COUNT(*) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01' GROUP BY flag,status ORDER BY flag,status";
         let global = "SELECT SUM(a*b) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01'";
         let scalar_global = "SELECT SUM(CASE WHEN 1=1 THEN a*b ELSE NULL END) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01'";
+        crate::execute::route::TEST_DISABLE_DECIMAL_SPECIALIZATION.set(true);
         for (name, vector, scalar) in [
             ("group", group, scalar_group),
             ("global", global, scalar_global),
@@ -2478,6 +2478,7 @@ mod tests {
                 "sealed decimal rows=60000 blocks={blocks} query={name} scalar={scalar_elapsed:?} vector={vector_elapsed:?}"
             );
         }
+        crate::execute::route::TEST_DISABLE_DECIMAL_SPECIALIZATION.set(false);
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
@@ -2495,7 +2496,6 @@ mod tests {
                 .as_nanos()
         ));
         let engine = crate::engine::Engine::open(&path).unwrap();
-        let _legacy = crate::execute::route::with_legacy_mode();
         let mut session = engine.session();
         let run = |session: &mut crate::engine::Session, sql: &str| {
             session

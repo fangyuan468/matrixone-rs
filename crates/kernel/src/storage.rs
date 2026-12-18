@@ -14,11 +14,12 @@ pub(crate) mod column_objects;
 mod snapshot_rows;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
+#[cfg(test)]
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
+#[cfg(test)]
 use serde::{Deserialize, Deserializer};
 use std::{
     fmt::Write as _,
-    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -276,6 +277,7 @@ thread_local! {
     pub(crate) static COLUMN_OUTPUT_KEY_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
 fn decode_row(
     bytes: &[u8],
     projection: Option<&[bool]>,
@@ -358,9 +360,11 @@ fn bind_column_prune(
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) type RowPredicate<'a> = dyn FnMut(&[Cell]) -> Result<bool> + 'a;
 
 // SQL owns predicate compilation; storage only invokes a worker-local callback.
+#[cfg(test)]
 pub(crate) trait ParallelScanPredicate: Sync {
     fn columns(&self) -> &[bool];
     fn prune(&self) -> &[(usize, column_engine_read::PruneOp)];
@@ -374,6 +378,7 @@ pub(crate) trait ParallelScanPredicate: Sync {
 }
 
 // SQL owns the state and its semantics; storage schedules and orders blocks.
+#[cfg(test)]
 pub(crate) trait ParallelBlockReducer: Sync {
     type State: Send;
     fn new_state(&self, budget: usize) -> Self::State;
@@ -394,80 +399,11 @@ pub(crate) struct ScanPrefilter<'a> {
 #[derive(Default)]
 pub(crate) struct RowScan<'a> {
     pub(crate) point: Option<i64>,
-    pub(crate) ascending: Option<bool>,
     pub(crate) projection: Option<&'a [bool]>,
-    pub(crate) reuse: Option<ScanReuse<'a>>,
     pub(crate) column_prune: &'a [(usize, column_engine_read::PruneOp)],
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ScanCacheKey {
-    columns: Vec<usize>,
-    keys: Vec<Vec<crate::keys::EqualityKey>>,
-}
-
-impl ScanCacheKey {
-    #[cfg(test)]
-    pub(crate) fn from_rows(
-        columns: Vec<usize>,
-        nullable: bool,
-        rows: &[Row],
-        kinds: &[Kind],
-    ) -> Option<Self> {
-        let keys = rows
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|cell| crate::keys::equality_key(cell).ok())
-                    .collect::<Option<Vec<_>>>()
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Self::from_keys(columns, nullable, keys, kinds)
-    }
-
-    pub(crate) fn from_keys(
-        columns: Vec<usize>,
-        nullable: bool,
-        mut keys: Vec<Vec<crate::keys::EqualityKey>>,
-        kinds: &[Kind],
-    ) -> Option<Self> {
-        let signed_integer = |kind: &Kind| {
-            matches!(
-                kind,
-                Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int8 | Kind::Int16
-            )
-        };
-        if columns.len() != kinds.len()
-            || !kinds.iter().all(signed_integer)
-            || (!keys.is_empty() && nullable)
-            || keys
-                .iter()
-                .flatten()
-                .any(|key| !matches!(key, crate::keys::EqualityKey::Int(_)))
-            || keys.iter().any(|key| key.len() != columns.len())
-        {
-            return None;
-        }
-        keys.sort();
-        keys.dedup();
-        Some(Self { columns, keys })
-    }
-}
-
-pub(crate) type CachedRows = Vec<(String, Vec<u8>)>;
-
-/// Statement-local candidate rows shared by equivalent read-view prefilters.
-/// Implementations own the memory account and may decline an optional cache.
-pub(crate) trait StatementScanCache {
-    fn get(&self, table: &str, key: &ScanCacheKey) -> Option<Rc<CachedRows>>;
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ScanReuse<'a> {
-    pub cache: &'a dyn StatementScanCache,
-    pub key: &'a ScanCacheKey,
-}
-
+#[cfg(test)]
 fn decode_candidate(
     bytes: &[u8],
     projection: Option<&[bool]>,
@@ -2215,6 +2151,7 @@ impl View<'_> {
         name: &str,
         keys: Vec<String>,
         cancel: &AtomicBool,
+        memory: &mut crate::batch::lease::Reservation,
     ) -> Result<Vec<(String, Row)>> {
         // Use a batch and 1% of physical cold rows as cost thresholds.
         // Visibility and missing-key checks still use the original view.
@@ -2223,8 +2160,14 @@ impl View<'_> {
                 .cold_rows_hint(name, cancel)?
                 .is_some_and(|rows| rows.div_ceil(100) <= keys.len() as u64);
         let mut rows = Vec::new();
-        self.visit_index_rows(name, keys, cancel, dense, &mut |row| {
-            rows.push(row);
+        let mut bytes = 0usize;
+        self.visit_index_rows(name, keys, cancel, dense, &mut |(key, row)| {
+            bytes = bytes
+                .saturating_add(key.capacity())
+                .saturating_add(crate::types::row_size(&row))
+                .saturating_add(2 * size_of::<(String, Row)>());
+            memory.resize(bytes)?;
+            rows.push((key, row));
             Ok(true)
         })?;
         if dense {
@@ -2344,7 +2287,7 @@ impl View<'_> {
         if self.is_snapshot_relation(name) {
             let mut rows = Vec::new();
             let mut bytes = 0usize;
-            self.for_each_row(name, cancel, point, None, None, &mut |(key, row)| {
+            self.for_each_row(name, cancel, point, None, &mut |(key, row)| {
                 bytes = bytes
                     .saturating_add(key.len() + serde_json::to_vec(&row).map_err(storage)?.len());
                 if bytes > MAX_SCAN || rows.len() >= 100_000 {
@@ -2469,84 +2412,7 @@ impl View<'_> {
         Ok(Some(counts))
     }
 
-    pub(crate) fn parallel_group_count<R: ParallelBlockReducer>(
-        &self,
-        name: &str,
-        schema: &Schema,
-        cancel: &AtomicBool,
-        groups: &[usize],
-        columns: &[Option<usize>],
-        reducer: &R,
-    ) -> Result<Option<R::State>> {
-        if !self.is_committed_read() {
-            return Ok(None);
-        }
-        let Self::Read(snapshot, _, _) = self else {
-            return Ok(None);
-        };
-        let Some(workers) = parallel_count_workers() else {
-            return Ok(None);
-        };
-        let Some((tenant, stored_schema)) = self.column_table(name)? else {
-            return Ok(None);
-        };
-        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
-        let table = stored_schema
-            .id
-            .ok_or_else(|| storage("missing column table identity"))?;
-        let inputs = match column_layout::scan_coverage(&view, tenant, table, 8192, MAX_SCAN / 16) {
-            Ok(inputs) => inputs,
-            Err(_) => return Ok(None),
-        };
-        #[cfg(test)]
-        column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 1));
-        let Some(mut state) = column_engine_read::parallel_group_count_cold(
-            &view, tenant, table, schema, &inputs, cancel, workers, groups, columns, reducer,
-        )?
-        else {
-            #[cfg(test)]
-            column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
-            return Ok(None);
-        };
-        let mut projection = vec![false; schema.fields.len()];
-        for &column in groups.iter().chain(columns.iter().flatten()) {
-            projection[column] = true;
-        }
-        let mut budget_used = 0usize;
-        let mut rows = 0usize;
-        let hot = for_each_column_hot(&view, tenant, table, cancel, |_, _, row| {
-            if row.len() != schema.fields.len() {
-                return Err(storage("invalid hot row width"));
-            }
-            budget_used = budget_used
-                .checked_add(check_column_hot_row(&row, &projection)?)
-                .ok_or_else(|| Error::resource("column scan budget overflow"))?;
-            if budget_used > MAX_SCAN {
-                return Err(Error::resource("column scan budget exceeded"));
-            }
-            reducer.add_row(&mut state, crate::batch::RowRef::Cells(&row))?;
-            rows += 1;
-            if rows == crate::batch::BATCH_ROWS {
-                rows = 0;
-                budget_used = 0;
-            }
-            Ok(true)
-        });
-        match hot {
-            Ok(()) => {
-                #[cfg(test)]
-                column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 4));
-                Ok(Some(state))
-            }
-            Err(error) if error.code == 1037 => {
-                #[cfg(test)]
-                column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) fn parallel_aggregate<P: ParallelScanPredicate, R: ParallelBlockReducer>(
         &self,
         name: &str,
@@ -2877,7 +2743,6 @@ impl View<'_> {
         name: &str,
         cancel: &AtomicBool,
         point: Option<i64>,
-        ascending: Option<bool>,
         projection: Option<&[bool]>,
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
@@ -2886,9 +2751,7 @@ impl View<'_> {
             cancel,
             RowScan {
                 point,
-                ascending,
                 projection,
-                reuse: None,
                 column_prune: &[],
             },
             None,
@@ -2900,7 +2763,7 @@ impl View<'_> {
         &self,
         name: &str,
         cancel: &AtomicBool,
-        mut options: RowScan<'_>,
+        options: RowScan<'_>,
         prefilter: Option<ScanPrefilter<'_>>,
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
@@ -2919,7 +2782,6 @@ impl View<'_> {
             );
         }
         if let Some(temporary) = self.temporary(name)? {
-            options.reuse = None;
             return temporary.scan_rows(name, cancel, options, prefilter, emit);
         }
         if let Some((tenant, schema)) = self.column_table(name)? {
@@ -2945,24 +2807,6 @@ impl View<'_> {
             return Ok(());
         }
         let name = self.read_key(name)?;
-        options.reuse = options
-            .reuse
-            .filter(|_| options.point.is_none() && options.ascending != Some(false));
-        if let Some(reuse) = options.reuse
-            && let Some(rows) = reuse.cache.get(&name, reuse.key)
-        {
-            let mut prefilter = prefilter;
-            for (key, bytes) in rows.iter() {
-                check_cancel(cancel)?;
-                let Some(row) = decode_candidate(bytes, options.projection, &mut prefilter)? else {
-                    continue;
-                };
-                if !emit((key.clone(), row))? {
-                    break;
-                }
-            }
-            return Ok(());
-        }
         Err(bad(format!("unknown relation {name}")))
     }
 
@@ -2999,40 +2843,6 @@ impl View<'_> {
             );
         }
         self.scan_rows(name, cancel, options, prefilter, &mut |(_, row)| emit(row))
-    }
-
-    /// The caller must prove the early predicate is deterministic and cannot
-    /// raise an error for any stored row. Residual filtering remains upstream.
-    pub(crate) fn scan_rows_early(
-        &self,
-        name: &str,
-        cancel: &AtomicBool,
-        options: RowScan<'_>,
-        early_filter: ScanPrefilter<'_>,
-        emit: &mut RowVisitor<'_>,
-    ) -> Result<()> {
-        if self.is_committed_read()
-            && options.point.is_none()
-            && options.reuse.is_none()
-            && self.temporary(name)?.is_none()
-            && let Some((tenant, schema)) = self.column_table(name)?
-        {
-            return self.column_scan_pruned(
-                name,
-                tenant,
-                &schema,
-                cancel,
-                None,
-                options.projection,
-                None,
-                options.column_prune,
-                None,
-                Some(early_filter),
-                true,
-                emit,
-            );
-        }
-        self.scan_rows(name, cancel, options, None, emit)
     }
 
     /// Visit values matching a primary prefix without constructing output keys.
@@ -4204,45 +4014,6 @@ mod tests {
             ])
         );
         assert_eq!(visits, 2);
-    }
-
-    #[test]
-    fn scan_cache_keys_require_equivalent_non_null_membership() {
-        let rows = vec![vec![Cell::Int(2)], vec![Cell::Int(1)], vec![Cell::Int(2)]];
-        let key = ScanCacheKey::from_rows(vec![3], false, &rows, &[Kind::Int]).unwrap();
-        let reordered = ScanCacheKey::from_keys(
-            vec![3],
-            false,
-            vec![
-                vec![crate::keys::EqualityKey::Int(1)],
-                vec![crate::keys::EqualityKey::Int(2)],
-            ],
-            &[Kind::Int],
-        )
-        .unwrap();
-        assert!(key == reordered);
-        assert!(key != ScanCacheKey::from_rows(vec![4], false, &rows, &[Kind::Int]).unwrap());
-        assert!(ScanCacheKey::from_rows(vec![3], true, &rows, &[Kind::Int]).is_none());
-        assert!(
-            ScanCacheKey::from_rows(
-                vec![3],
-                false,
-                &[vec![Cell::Int(1)], vec![Cell::Null]],
-                &[Kind::Int],
-            )
-            .is_none()
-        );
-        assert!(ScanCacheKey::from_rows(vec![3], true, &[], &[Kind::Int]).is_some());
-        assert!(ScanCacheKey::from_rows(vec![3], false, &rows, &[Kind::Uint64]).is_none());
-        assert!(
-            ScanCacheKey::from_rows(
-                vec![3],
-                false,
-                &[vec![Cell::Decimal("1.0".into())]],
-                &[Kind::Decimal(10, 1)],
-            )
-            .is_none()
-        );
     }
 
     #[test]

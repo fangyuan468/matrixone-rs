@@ -520,6 +520,25 @@ pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> 
                 negated: *negated,
             }
         }
+        Expr::MatchAgainst {
+            columns,
+            match_value,
+            opt_search_modifier,
+        } => {
+            let columns = columns
+                .iter()
+                .map(|column| {
+                    let global: usize = column.value.strip_prefix("__mors_join_")?.parse().ok()?;
+                    let field = schema.fields.get(global.checked_sub(base)?)?;
+                    Some(Ident::new(&field.name))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Expr::MatchAgainst {
+                columns,
+                match_value: match_value.clone(),
+                opt_search_modifier: opt_search_modifier.clone(),
+            }
+        }
         Expr::IsNull(inner) => Expr::IsNull(Box::new(remap_expr_to_local(inner, base, schema)?)),
         Expr::IsNotNull(inner) => {
             Expr::IsNotNull(Box::new(remap_expr_to_local(inner, base, schema)?))
@@ -625,10 +644,11 @@ pub(super) fn remap_expr_to_local(expr: &Expr, base: usize, schema: &Schema) -> 
 
 /// `IN` constants are matched by canonical atom. A DECIMAL or DOUBLE literal
 /// compared with FLOAT/FLOAT32 must use that float's rounding, or `0.1` misses
-/// the stored single-precision value. Integer literals stay exact.
-pub(super) fn float_membership_literal(target: &Kind, kind: &Kind, cell: &Cell) -> Option<Cell> {
-    if !matches!(target, Kind::Float | Kind::Float32) || *cell == Cell::Null {
-        return Some(cell.clone());
+/// the stored single-precision value. Hash membership is valid only when the
+/// probe and every normalized literal use the same key domain.
+fn membership_literal(target: &Kind, kind: &Kind, cell: &Cell) -> Option<Cell> {
+    if !matches!(target, Kind::Float | Kind::Float32) {
+        return (target == kind || target.is_integer() && kind.is_integer()).then(|| cell.clone());
     }
     if matches!(kind, Kind::Decimal(..)) {
         return crate::numeric_cast::cast(cell.clone(), target).ok();
@@ -643,7 +663,11 @@ pub(super) fn float_membership_literal(target: &Kind, kind: &Kind, cell: &Cell) 
         }
         return Some(Cell::Float(f64::from(rounded)));
     }
-    Some(cell.clone())
+    match cell {
+        Cell::Float(_) => Some(cell.clone()),
+        Cell::Int(value) if value.unsigned_abs() <= (1 << 53) => Some(Cell::Float(*value as f64)),
+        _ => None,
+    }
 }
 
 pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<TypedScalar> {
@@ -778,9 +802,6 @@ fn compile_scalar_fallback(
     if contains_aggregate(expr) {
         return Ok(None);
     }
-    // A bare variable can return binary data despite its TEXT metadata.
-    // A typed expression may consume it through ordinary scalar coercion.
-    let mut reads_variable = false;
     let mut rewritten = expr.clone();
     let mut sources: Vec<FallbackSource> = Vec::new();
     let mut kinds: Vec<Kind> = Vec::new();
@@ -791,7 +812,6 @@ fn compile_scalar_fallback(
     let mut query_depth = 0usize;
     struct Rewrite<'a, 'b> {
         query_depth: &'a mut usize,
-        reads_variable: &'a mut bool,
         cenv: &'a CompileEnv<'b>,
         custom: Option<&'a CustomSlotLookup<'a>>,
         slot_lookup: &'a dyn Fn(usize) -> Option<(SlotId, Kind)>,
@@ -822,41 +842,8 @@ fn compile_scalar_fallback(
             {
                 return ControlFlow::Break(());
             }
-            if matches!(
-                node,
-                Expr::Value(
-                    Value::SingleQuotedByteStringLiteral(_)
-                        | Value::DoubleQuotedByteStringLiteral(_)
-                        | Value::HexStringLiteral(_)
-                )
-            ) {
+            if matches!(node, Expr::Function(function) if function.over.is_some()) {
                 return ControlFlow::Break(());
-            }
-            if let Expr::Identifier(id) = node
-                && id.value.starts_with('@')
-            {
-                return if crate::variables::user_name(node).is_some() {
-                    *self.reads_variable = true;
-                    ControlFlow::Continue(())
-                } else {
-                    ControlFlow::Break(())
-                };
-            }
-            if let Expr::CompoundIdentifier(parts) = node
-                && parts.first().is_some_and(|p| p.value.starts_with('@'))
-            {
-                return ControlFlow::Break(());
-            }
-            if let Expr::Function(f) = node {
-                if f.over.is_some() {
-                    return ControlFlow::Break(());
-                }
-                let fname = f.name.to_string().to_ascii_lowercase();
-                if matches!(fname.as_str(), "char" | "encode" | "decode")
-                    || (fname == "split_part" && !self.cenv.context.exists_only)
-                {
-                    return ControlFlow::Break(());
-                }
             }
             if placeholder_index(node, SUBQUERY_PLACEHOLDER_PREFIX).is_some()
                 || placeholder_index(node, CORR_PLACEHOLDER_PREFIX).is_some()
@@ -896,6 +883,24 @@ fn compile_scalar_fallback(
                 *node = Expr::Identifier(Ident::new(name.as_str()));
                 return ControlFlow::Continue(());
             }
+            if matches!(node, Expr::MatchAgainst { .. }) {
+                match compile_match_against(node, self.slot_lookup, self.cenv, false) {
+                    Ok(Some(bound)) => {
+                        let name = format!("__mors_sf_{}", self.sources.len());
+                        self.kinds.push(bound.kind().clone());
+                        self.sources
+                            .push(FallbackSource::Expression(Box::new(bound)));
+                        self.names.push(name.clone());
+                        *node = Expr::Identifier(Ident::new(name));
+                        return ControlFlow::Continue(());
+                    }
+                    Ok(None) => return ControlFlow::Break(()),
+                    Err(error) => {
+                        *self.bind_error = Some(error);
+                        return ControlFlow::Break(());
+                    }
+                }
+            }
             if let Some((index, args)) = detached_probe(node) {
                 let bound = match compile_subquery_probe(
                     index,
@@ -913,7 +918,8 @@ fn compile_scalar_fallback(
                 };
                 let name = format!("__mors_sf_{}", self.sources.len());
                 self.kinds.push(bound.kind().clone());
-                self.sources.push(FallbackSource::Subquery(Box::new(bound)));
+                self.sources
+                    .push(FallbackSource::Expression(Box::new(bound)));
                 self.names.push(name.clone());
                 *node = Expr::Identifier(Ident::new(name));
             }
@@ -924,7 +930,6 @@ fn compile_scalar_fallback(
         &mut rewritten,
         &mut Rewrite {
             query_depth: &mut query_depth,
-            reads_variable: &mut reads_variable,
             cenv,
             custom,
             slot_lookup,
@@ -953,20 +958,6 @@ fn compile_scalar_fallback(
         Err(error) if cenv.binding_complete => return Err(error),
         Err(_) => return Ok(None),
     };
-    if reads_variable {
-        // Keep the outer expression contract limited to comparisons. During
-        // independent subquery binding a typed consumer can also read the
-        // session value without exposing its dynamic representation.
-        let comparison = matches!(
-            crate::bind::unparenthesized(expr),
-            Expr::BinaryOp { op, .. } if matches!(op,
-                BinaryOperator::Eq | BinaryOperator::NotEq | BinaryOperator::Lt
-                    | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq)
-        );
-        if kind.is_text() || (cenv.binding_complete && !comparison) {
-            return Ok(None);
-        }
-    }
     if !supported_column_kind(&kind) {
         return Ok(None);
     }
@@ -989,6 +980,9 @@ pub(super) fn compile_bound_expr_with_custom(
 ) -> Result<Option<BoundExpr>> {
     if let Some((index, args)) = detached_probe(expr) {
         return compile_subquery_probe(index, args, slot_lookup, cenv, custom);
+    }
+    if let Some(bound) = compile_match_against(expr, slot_lookup, cenv, false)? {
+        return Ok(Some(bound));
     }
     if let Some(bound) = compile_bound_expr_fast(expr, slot_lookup, expected_kind, cenv, custom) {
         return Ok(Some(bound));
@@ -1091,58 +1085,62 @@ fn compile_match_against(
     slot_lookup: &dyn Fn(usize) -> Option<(SlotId, Kind)>,
     cenv: &CompileEnv<'_>,
     as_filter: bool,
-) -> Option<BoundExpr> {
+) -> Result<Option<BoundExpr>> {
     let Expr::MatchAgainst {
         columns,
         match_value,
         opt_search_modifier,
     } = crate::bind::unparenthesized(expr)
     else {
-        return None;
+        return Ok(None);
     };
-    let mut globals = Vec::with_capacity(columns.len());
-    for col in columns {
-        let g = col
+    let index = |column: &Ident| {
+        column
             .value
             .strip_prefix("__mors_join_")?
             .parse::<usize>()
-            .ok()?;
-        globals.push(g);
-    }
-    let first_g = *globals.first()?;
-    let ft_src = cenv
-        .fulltext_sources
-        .iter()
-        .find(|s| s.global_range.contains(&first_g))?;
-    if !globals.iter().all(|g| ft_src.global_range.contains(g)) {
-        return None;
-    }
+            .ok()
+    };
+    let Some(globals) = columns.iter().map(index).collect::<Option<Vec<_>>>() else {
+        return Err(crate::fulltext::missing_index());
+    };
+    let Some(source) = cenv.fulltext_sources.iter().find(|source| {
+        !globals.is_empty()
+            && globals
+                .iter()
+                .all(|global| source.global_range.contains(global))
+    }) else {
+        return Err(crate::fulltext::missing_index());
+    };
     let mut col_names = Vec::with_capacity(globals.len());
-    let mut slot_map = Vec::new();
-    for g in globals {
-        let col_idx = g - ft_src.global_range.start;
-        let field = ft_src.schema.fields.get(col_idx)?;
-        col_names.push(Ident::new(&field.name));
-        let (slot, _) = slot_lookup(g)?;
-        slot_map.push((col_idx, slot));
+    let mut slot_map = Vec::with_capacity(globals.len());
+    for global in globals {
+        let column = global - source.global_range.start;
+        col_names.push(Ident::new(&source.schema.fields[column].name));
+        let Some((slot, _)) = slot_lookup(global) else {
+            return Ok(None);
+        };
+        slot_map.push((column, slot));
     }
-    for &pk_col in &ft_src.schema.primary {
-        let pk_g = ft_src.global_range.start + pk_col;
-        if let Some((slot, _)) = slot_lookup(pk_g)
-            && !slot_map.iter().any(|&(c, _)| c == pk_col)
-        {
-            slot_map.push((pk_col, slot));
-        }
-    }
-    Some(BoundExpr::MatchAgainst {
-        table_name: ft_src.table_name.clone(),
-        table_schema: ft_src.schema.clone(),
+    let table = source
+        .table_name
+        .as_ref()
+        .ok_or_else(crate::fulltext::missing_index)?;
+    crate::fulltext::validate(
+        &col_names,
+        match_value,
+        opt_search_modifier,
+        Some(&source.schema),
+    )?;
+    Ok(Some(BoundExpr::MatchAgainst {
+        table_name: table.clone(),
+        table_schema: source.schema.clone(),
         col_names,
         slot_map,
         match_value: match_value.clone(),
         modifier: opt_search_modifier.clone(),
         as_filter,
-    })
+    }))
 }
 
 pub(super) fn compile_bound_expr_fast(
@@ -1152,9 +1150,6 @@ pub(super) fn compile_bound_expr_fast(
     cenv: &CompileEnv<'_>,
     custom: Option<&CustomSlotLookup<'_>>,
 ) -> Option<BoundExpr> {
-    if let Some(bound) = compile_match_against(expr, slot_lookup, cenv, false) {
-        return Some(bound);
-    }
     if let Some(lookup) = custom
         && let Some((slot, kind)) = lookup(expr)
     {
@@ -1401,6 +1396,11 @@ pub(super) fn compile_bound_expr_fast(
             results,
             else_result,
         } => {
+            // Bind a bare WHEN MATCH as a scalar score so CASE's type
+            // check sees FLOAT instead of the WHERE membership predicate.
+            if operand.is_none() && conditions.iter().any(crate::fulltext::is_projection) {
+                return None;
+            }
             // Keep the eager cardinality check for plans that require it.
             // Dependent expressions with deferred evaluation stay in CASE.
             if visit_expressions(expr, |node| {
@@ -1535,7 +1535,7 @@ pub(super) fn compile_bound_predicate_with_custom(
                 .map(|bound| BoundPredicate::Expr(Box::new(bound))),
         );
     }
-    if let Some(bound) = compile_match_against(expr, slot_lookup, cenv, true) {
+    if let Some(bound) = compile_match_against(expr, slot_lookup, cenv, true)? {
         return Ok(Some(BoundPredicate::Expr(Box::new(bound))));
     }
     if let Some(pred) = compile_bound_predicate_fast(expr, slot_lookup, cenv, custom) {
@@ -1785,9 +1785,7 @@ pub(super) fn compile_bound_predicate_fast(
                     let cell = scalar.value();
                     if *cell == Cell::Null {
                         has_null_const = true;
-                    } else if let Some(cell) =
-                        float_membership_literal(t.kind(), scalar.kind(), cell)
-                    {
+                    } else if let Some(cell) = membership_literal(t.kind(), scalar.kind(), cell) {
                         match canonical_atom(&cell) {
                             Ok(atom) => {
                                 set.insert(atom);

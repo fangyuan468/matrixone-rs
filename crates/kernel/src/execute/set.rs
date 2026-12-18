@@ -129,9 +129,6 @@ pub(crate) fn union_kind(
         if kinds.iter().any(|kind| **kind == Kind::Float) {
             return Ok(Kind::Float);
         }
-        if kinds.iter().any(|kind| **kind == Kind::Float32) {
-            return Ok(Kind::Float32);
-        }
     }
     let fallback = Expr::Identifier(Ident::new("union_branch"));
     let target = crate::conditional::validate_function(

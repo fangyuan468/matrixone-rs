@@ -141,7 +141,7 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
             disable_runtime_filter: no_rf,
             ..Default::default()
         });
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
         let mut actual = session
             .execute(sql, &[], false)
@@ -151,11 +151,7 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         actual.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
         expected_sorted.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
         assert_eq!(actual, expected_sorted, "{label}");
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector),
-            "{label}"
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1, "{label}");
         if label == "full outer" {
             assert!(
                 actual
@@ -179,6 +175,7 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         });
         session.execute(error_sql, &[], false).unwrap_err()
     };
+    crate::exec_guard::clear_physical_select_count();
     let actual = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_runtime_filter: true,
@@ -190,10 +187,7 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         (actual.code, &actual.message),
         (expected.code, &expected.message)
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     // Check the actual sealed-block statistics: id=0's block must be
     // excluded by the later range, while another block can still match it.
     {
@@ -255,12 +249,9 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
     // A later numeric bound prunes block 0 (containing id=0's LIKE error)
     // and executes cleanly through the vector pipeline.
     let prune_error_sql = "SELECT p.id,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.payload LIKE p.payload AND p.id>=1024 AND b.flag>0";
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let pruned_rows = session.execute(prune_error_sql, &[], false).unwrap().rows;
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert!(
         pruned_rows
             .iter()
@@ -293,13 +284,10 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
     };
     assert_eq!(pk_expected.code, 1037);
     assert_eq!(pk_expected.message, "LIKE match exceeds work budget");
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let pk_rf = session.execute(pk_error_sql, &[], false).unwrap().rows;
     assert!(pk_rf.is_empty());
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -325,12 +313,9 @@ fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
         });
         session.execute(sql, &[], false).unwrap().rows
     };
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let mut actual = session.execute(sql, &[], false).unwrap().rows;
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     expected.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
     actual.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
     assert_eq!(actual, expected);
@@ -342,12 +327,9 @@ fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
         });
         session.execute(grouped, &[], false).unwrap().rows
     };
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(session.execute(grouped, &[], false).unwrap().rows, expected);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     let derived = "SELECT q.k,COUNT(q.payload) FROM (SELECT p.k,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k) q GROUP BY q.k ORDER BY q.k";
     let expected = {
         let _guard = with_knobs(ExecutionKnobs {
@@ -466,7 +448,7 @@ fn authoritative_hot_limit_precedes_later_read_failure() {
                 .unwrap()
                 .rows
         };
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         assert_eq!(
             session
                 .execute(&format!("{base} LIMIT 1"), &[], false)
@@ -474,10 +456,7 @@ fn authoritative_hot_limit_precedes_later_read_failure() {
                 .rows,
             expected
         );
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
     }
     let cancel_flag = session.cancel.clone();
     crate::execute::route::TEST_READ_HOOK.with(|h| {
@@ -520,13 +499,10 @@ fn authoritative_wide_pair_respects_join_workspace() {
     };
     assert_eq!(fit_expected.len(), 1);
     assert!(matches!(&fit_expected[0][0], Cell::Text(value) if value.len() == fit_len));
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let fit_actual = session.execute(fit_sql, &[], false).unwrap().rows;
     assert_eq!(fit_actual, fit_expected);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     session
         .execute("DELETE FROM text_probe WHERE id=12000", &[], false)
@@ -647,8 +623,6 @@ fn authoritative_wide_pair_respects_join_workspace() {
 
 #[test]
 fn external_column_frames_reach_sql_group_and_match_row_spill() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     // The cleanup assertion examines spill files in the process temporary
     // directory. Isolate it from other tests creating spill files concurrently.
     if std::env::var_os("MORS_COLUMN_SPILL_TEST_CHILD").is_none() {
@@ -709,7 +683,7 @@ fn external_column_frames_reach_sql_group_and_match_row_spill() {
         session.execute(sql, &[], false).unwrap()
     };
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(64));
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     let actual = session.execute(sql, &[], false).unwrap();
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
@@ -718,10 +692,7 @@ fn external_column_frames_reach_sql_group_and_match_row_spill() {
         serde_json::to_value(&actual.columns).unwrap(),
         serde_json::to_value(&expected.columns).unwrap()
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert!(crate::execute::route::LAST_STATS.get().0 > 0);
     let expected = {
         let _guard = with_knobs(ExecutionKnobs {
@@ -741,8 +712,6 @@ fn external_column_frames_reach_sql_group_and_match_row_spill() {
 
 #[test]
 fn bounded_statistics_choose_runtime_filter_or_pass() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-rf-cost-{}-{}",
         std::process::id(),
@@ -885,8 +854,6 @@ fn seal_column_table(engine: &Engine, table_name: &str) {
 
 #[test]
 fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-rf-date-{}-{}",
         std::process::id(),
@@ -928,16 +895,13 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
             .iter()
             .any(|row| matches!(&row[0], Cell::Text(line) if line.contains("HashJoin")))
     );
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let rows = run(&mut session, sql).rows;
     assert_eq!(rows.len(), 3);
     assert!(rows.contains(&vec![Cell::Int(2999), Cell::Int(2998)]));
     assert!(rows.contains(&vec![Cell::Int(3000), Cell::Int(2998)]));
     assert!(rows.contains(&vec![Cell::Int(3000), Cell::Int(2999)]));
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     crate::exec_guard::reset_stats();
     let outer = run(
         &mut session,
@@ -963,12 +927,9 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
     assert!(run(&mut session, gap).rows.is_empty());
     run(&mut session, "DELETE FROM rf_date_build");
     run(&mut session, "INSERT INTO rf_date_build VALUES(NULL,3)");
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert!(run(&mut session, gap).rows.is_empty());
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     run(&mut session, "ROLLBACK");
     drop(session);
     drop(engine);
@@ -977,8 +938,6 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
 
 #[test]
 fn derived_group_consumes_join_chain_batches() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-derived-join-group-{}-{}",
         std::process::id(),
@@ -1013,12 +972,9 @@ fn derived_group_consumes_join_chain_batches() {
     assert_eq!(actual[0][2], Cell::Int(2));
     let direct = "SELECT q.label,COUNT(*) FROM (SELECT b.label FROM dj_probe p JOIN dj_build b ON p.k=b.k AND p.d IS NOT NULL JOIN dj_dim d ON b.f=d.f) q GROUP BY q.label ORDER BY q.label";
     let direct_expected = run(&mut session, direct).rows;
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(run(&mut session, direct).rows, direct_expected);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     run(&mut session, "BEGIN");
     run(&mut session, "INSERT INTO dj_build VALUES(4,1,'x')");
     assert_eq!(run(&mut session, query).rows[1][2], Cell::Int(2));
@@ -1052,8 +1008,6 @@ fn derived_group_consumes_join_chain_batches() {
 
 #[test]
 fn join_group_pass_reaches_two_parent_batch_probes() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     use crate::exec_guard::{ExecutionKnobs, with_knobs};
 
     let path = std::env::temp_dir().join(format!(
@@ -1093,6 +1047,7 @@ fn join_group_pass_reaches_two_parent_batch_probes() {
         });
         run(&mut session, sql)
     };
+    crate::exec_guard::clear_physical_select_count();
     let actual = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_runtime_filter: true,
@@ -1105,10 +1060,7 @@ fn join_group_pass_reaches_two_parent_batch_probes() {
         serde_json::to_value(&actual.columns).unwrap(),
         serde_json::to_value(&expected.columns).unwrap()
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     let selective = "SELECT f.k,COUNT(*),SUM(f.v) FROM cp_fact f JOIN cp_a a ON f.k=a.k JOIN cp_b b ON f.j=b.k JOIN cp_c c ON f.v=c.k GROUP BY f.k ORDER BY f.k";
     let expected = {
         let _guard = with_knobs(ExecutionKnobs {
@@ -1162,7 +1114,7 @@ fn join_group_pass_uses_integer_leaf_batches_without_runtime_filter() {
         });
         run(&mut session, sql)
     };
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let actual = {
         let _guard = with_knobs(ExecutionKnobs {
             disable_runtime_filter: true,
@@ -1175,10 +1127,7 @@ fn join_group_pass_uses_integer_leaf_batches_without_runtime_filter() {
         serde_json::to_value(&actual.columns).unwrap(),
         serde_json::to_value(&expected.columns).unwrap()
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1186,8 +1135,6 @@ fn join_group_pass_uses_integer_leaf_batches_without_runtime_filter() {
 
 #[test]
 fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-join-group-{}-{}",
         std::process::id(),
@@ -1273,24 +1220,18 @@ fn join_group_budget_retries_external_aggregate() {
     ] {
         run(&mut session, sql);
     }
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE p.v>b.flag GROUP BY p.v").rows;
     assert_eq!(rows.len(), 10000);
     assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     run(&mut session, "CREATE TABLE jgb_semi(k INT, flag INT)");
     run(&mut session, "INSERT INTO jgb_semi VALUES(1,1),(1,2)");
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE EXISTS(SELECT 1 FROM jgb_semi s WHERE s.k=p.k AND s.flag>b.flag) GROUP BY p.v").rows;
     assert_eq!(rows.len(), 10000);
     assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1359,7 +1300,7 @@ fn external_join_feeds_bounded_mark_group_batches() {
 
 #[test]
 fn signed_batch_probe_materializes_only_hits_and_falls_back() {
-    let _legacy = crate::execute::route::with_legacy_mode();
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
 
     let path = std::env::temp_dir().join(format!(
         "mors-batch-probe-{}-{}",
@@ -1389,24 +1330,18 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     }
     let sql = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1 ORDER BY p.k";
     let baseline = run(&mut session, sql).rows;
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let actual = run(&mut session, sql).rows;
     assert_eq!(actual, baseline);
     assert_eq!(actual, vec![vec![Cell::Int(2)]]);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     let filtered = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload>1 AND b.flag=1 ORDER BY p.k";
     let expected = run(&mut session, filtered).rows;
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(run(&mut session, filtered).rows, expected);
     assert_eq!(expected, vec![vec![Cell::Int(2)]]);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     let duplicates = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload<2 AND b.flag=1 ORDER BY p.k";
     assert_eq!(
@@ -1455,6 +1390,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         vec![vec![Cell::Int(1)], vec![Cell::Int(1)], vec![Cell::Int(2)]]
     );
 
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         run(
             &mut session,
@@ -1463,10 +1399,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         .rows,
         vec![vec![Cell::Text("abc".into())]; 3]
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     // String keys and payloads use the same equality and NULL rules, and
     // child JOIN results feed typed key batches into the next JOIN.
@@ -1479,6 +1412,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     }
     let text_multi = "SELECT p.k,p.payload FROM bp_text p JOIN bp_text_build b ON p.k=b.k AND p.payload=b.label AND p.k>=b.flag JOIN bp_build c ON c.k=p.k WHERE b.flag=1 AND c.flag=1 ORDER BY p.k,p.payload";
     let expected = run(&mut session, text_multi).rows;
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(run(&mut session, text_multi).rows, expected);
     assert_eq!(
         expected,
@@ -1490,10 +1424,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
             vec![Cell::Int(2), Cell::Text("abc".into())],
         ]
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     // A complete but large text scan must also succeed under the unified executor.
     run(
@@ -1504,12 +1435,10 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         &mut session,
         "INSERT INTO bp_large_text SELECT result,repeat('x',20000) FROM generate_series(0,99,1) g",
     );
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(run(&mut session, "SELECT length(p.payload) FROM bp_large_text p JOIN bp_build b ON p.k=b.k WHERE b.flag=1").rows,
         vec![vec![Cell::Int(20000)]; 3]);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     // Preserve both unmatched sides when a hash key exists but its residual
     // rejects the candidate, and retain NULLs and duplicate matches.
@@ -1517,13 +1446,16 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         let sql = format!(
             "SELECT b.k,t.k FROM bp_build b {mode} JOIN bp_text_build t ON b.k=t.k AND t.label='abc' AND b.flag<=t.flag ORDER BY b.k,t.k"
         );
-        let expected = run(&mut session, &sql).rows;
+        let expected = {
+            let _guard = with_knobs(ExecutionKnobs {
+                disable_batch_probe: true,
+                ..Default::default()
+            });
+            run(&mut session, &sql).rows
+        };
+        crate::exec_guard::clear_physical_select_count();
         assert_eq!(run(&mut session, &sql).rows, expected);
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector),
-            "{mode}"
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1, "{mode}");
     }
 
     // Individual writes leave the Rocks row layout unsealed, as in an older
@@ -1535,14 +1467,12 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
             &format!("INSERT INTO bp_legacy VALUES({value},{value})"),
         );
     }
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         run(&mut session, "SELECT p.k FROM bp_legacy p JOIN bp_build b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1").rows,
         vec![vec![Cell::Int(2)]]
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     {
         let fields = (0..20)
@@ -1560,33 +1490,30 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
             &mut session,
             &format!("INSERT INTO bp_wide SELECT {values} FROM generate_series(0,99,1) g"),
         );
+        crate::exec_guard::clear_physical_select_count();
         let rows = run(
             &mut session,
             "SELECT p.* FROM bp_wide p JOIN bp_build b ON p.k=b.k AND p.v0>b.flag WHERE b.flag=1",
         )
         .rows;
         assert_eq!(rows, vec![vec![Cell::Int(2); 21]]);
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         println!("wide integer projection: vector join path");
     }
 
     // Write transactions retain transactional visibility and see their own changes.
     run(&mut session, "BEGIN");
     run(&mut session, "INSERT INTO bp_build VALUES(3,1)");
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         run(&mut session, sql).rows,
         vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     run(&mut session, "ROLLBACK");
     assert_eq!(run(&mut session, sql).rows, vec![vec![Cell::Int(2)]]);
 
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         run(
             &mut session,
@@ -1595,10 +1522,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         .rows,
         vec![vec![Cell::Int(2503)]]
     );
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1606,8 +1530,6 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
 
 #[test]
 fn sql_runtime_filter_drop_in_pass_and_outer() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-runtime-filter-{}-{}",
         std::process::id(),
@@ -1633,13 +1555,10 @@ fn sql_runtime_filter_drop_in_pass_and_outer() {
         run(&mut session, sql);
     }
     let check = |session: &mut crate::engine::Session, sql: &str| {
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
         let rows = run(session, sql).rows;
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         (rows, crate::execute::route::LAST_STATS.get())
     };
     let (rows, stats) = check(
@@ -1717,8 +1636,6 @@ fn sql_runtime_filter_drop_in_pass_and_outer() {
 
 #[test]
 fn direct_boundary_sql_probe() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!("mors-direct-boundary-{}", std::process::id()));
     let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();

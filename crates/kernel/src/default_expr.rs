@@ -69,7 +69,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             candidate_primary_in: None,
             outer: None,
             scope_columns: None,
-            exists_only: false,
+
             evaluation_cache: Some(&evaluation_cache),
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: None,

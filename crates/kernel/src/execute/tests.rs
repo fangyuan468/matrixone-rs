@@ -419,20 +419,20 @@ fn w4_p1b3_scan_filter_late_sum_matches_sql() {
         Some(CommitOutcome::Committed(_))
     ));
     session.execute("INSERT INTO synthetic_sales VALUES (4, '1994-06-01', 0.06, 24, 999.00), (5, '1994-06-01', 0.06, 2, NULL), (6, NULL, 0.06, 2, 999.00)", &[], false).unwrap();
-    use route::{LAST_ROUTE, Mode, TEST_MODE};
+
     let sql = "SELECT SUM(price * discount) AS revenue FROM synthetic_sales
         WHERE shipdate >= DATE '1994-01-01' AND shipdate < DATE '1994-01-01' + INTERVAL '1' YEAR
           AND discount BETWEEN 0.05 AND 0.07 AND quantity < 24";
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let expected = session.execute(sql, &[], false).unwrap();
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_MODE.set(Some(Mode::Vector));
-    LAST_ROUTE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
+
+    crate::exec_guard::clear_physical_select_count();
     let prepared = session.execute(sql, &[], true).unwrap();
-    assert_eq!(LAST_ROUTE.get(), None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 0);
     assert!(prepared.rows.is_empty());
     let actual = session.execute(sql, &[], false).unwrap();
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(actual.rows, expected.rows);
     assert_eq!(actual.rows, vec![vec![Cell::Decimal("19.0000".into())]]);
     assert_eq!(
@@ -451,7 +451,7 @@ fn w4_p1b3_scan_filter_late_sum_matches_sql() {
         .execute(&format!("{sql} AND price IS NULL"), &[], false)
         .unwrap();
     assert_eq!(null_only.rows, vec![vec![Cell::Null]]);
-    TEST_MODE.set(None);
+
     let snapshot = db.begin_read().unwrap();
     let view = View::Read(&snapshot, 0, None);
     let budget = Budget::new(64 * 1024 * 1024);
@@ -591,7 +591,7 @@ fn dual_scan_orders_overlapping_cold_blocks() {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use route::{Mode, TEST_MODE, dual_scan::TEST_WINDOW};
+    use route::dual_scan::TEST_WINDOW;
 
     if std::env::var_os("MORS_DUAL_SCAN_TEST_CHILD").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -649,7 +649,7 @@ fn dual_scan_orders_overlapping_cold_blocks() {
     session
         .execute("INSERT INTO sales VALUES (3, 4, 50.00, 0.05)", &[], false)
         .unwrap();
-    TEST_MODE.set(Some(Mode::Vector));
+
     let reference = session.execute(sql, &[], false).unwrap();
     let parent = Budget::new(128 * 1024 * 1024);
     route::TEST_PARENT_BUDGET.with(|hook| *hook.borrow_mut() = Some(parent.clone()));
@@ -729,7 +729,7 @@ fn dual_scan_orders_overlapping_cold_blocks() {
     }
     route::TEST_PARENT_BUDGET.with(|hook| *hook.borrow_mut() = None);
     route::TEST_QUERY_BUDGET.with(|hook| *hook.borrow_mut() = None);
-    TEST_MODE.set(None);
+
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

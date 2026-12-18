@@ -53,11 +53,12 @@ fn leading_comments_preserve_protected_database_dispatch() {
     );
     assert_eq!(text(&reply, 0, 0), "protected_databases");
     assert_eq!(text(&reply, 0, 1), "");
-    let variables = sql(
-        &mut session,
-        "SELECT @@global.protected_databases, @@session.protected_databases",
-    );
-    assert!(variables.columns.iter().all(|column| column.kind == "text"));
+    let variables = "SELECT @@global.protected_databases, @@session.protected_databases";
+    for prepare in [false, true] {
+        let reply = session.execute(variables, &[], prepare).unwrap();
+        assert_eq!(reply.columns.len(), 2);
+        assert!(reply.columns.iter().all(|column| column.kind == "text"));
+    }
     sql(
         &mut session,
         "/* cloud_nonuser */ SET GLOBAL protected_databases = 'tenant_db'",

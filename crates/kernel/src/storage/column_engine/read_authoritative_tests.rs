@@ -613,7 +613,6 @@ fn q15_parallel_attempt_and_fallback() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "storage::column_engine_read::authoritative_tests::q15_parallel_attempt_and_fallback", "--nocapture"])
             .env("MORS_TEST_Q15_RETRY_CHILD", "1")
-            .env("MORS_EXEC_ENGINE", "legacy")
             .env("MORS_PARALLEL_WORKERS", "2")
             .status().unwrap();
         assert!(status.success(), "Q15 evidence child failed: {status}");
@@ -832,7 +831,6 @@ fn q15_parallel_attempt_and_fallback() {
 
 #[test]
 fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::engine::Engine;
     use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
     use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
@@ -2165,7 +2163,6 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
 
 #[test]
 fn sql_aggregate_pushes_safe_filter_into_cold_scan() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::engine::Engine;
     use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
     use crate::storage::View;
@@ -2382,7 +2379,6 @@ fn sql_aggregate_pushes_safe_filter_into_cold_scan() {
 
 #[test]
 fn sealed_sql_scan_and_composite_three_table_join() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::engine::Engine;
     use crate::kv::{Database, ReadableDatabase};
     use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
@@ -2545,17 +2541,14 @@ fn sealed_sql_scan_and_composite_three_table_join() {
             vec![Cell::Int(1), Cell::Int(20000), Cell::Int(20000)],
         ]
     );
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let started = std::time::Instant::now();
     let rows = sql(&mut session, "SELECT c.id, SUM(l.v) FROM customer c JOIN orders o ON c.id=o.cid JOIN lineitem l ON o.oid=l.oid WHERE c.id<100 GROUP BY c.id ORDER BY c.id LIMIT 10").rows;
     let expected = (0..10)
         .map(|i| vec![Cell::Int(i), Cell::Int(20)])
         .collect::<Vec<_>>();
     assert_eq!(rows, expected);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     println!(
         "sealed SQL join: {blocks} manual seals, {total} bytes, {:?}",
         started.elapsed()

@@ -200,8 +200,7 @@ pub(super) fn materialize(
         if prepare {
             return Ok((command, Some(WriteInput::Rows(Vec::new()))));
         }
-        let (reply, actual) =
-            select_source::select_unbounded(session, &query, view, context, false)?;
+        let (reply, actual) = select_source::select(session, &query, view, context, false)?;
         if schema.fields.len() != actual.fields.len()
             || schema
                 .fields
@@ -248,7 +247,7 @@ pub(super) fn materialize(
     if prepare {
         return Ok((command, Some(WriteInput::Rows(Vec::new()))));
     }
-    let (reply, actual) = select_source::select_unbounded(session, &query, view, context, false)?;
+    let (reply, actual) = select_source::select(session, &query, view, context, false)?;
     validate_output(&schema, &actual)?;
     let mut rows = reply.rows;
     #[cfg(test)]
@@ -875,7 +874,6 @@ pub(super) fn stage_independent_series(
                         &name,
                         context.cancel,
                         None,
-                        None,
                         Some(&projection),
                         &mut |(_, row)| {
                             let Cell::Int(key) = row[primary] else {
@@ -950,7 +948,6 @@ pub(super) fn stage_independent_series(
                 view,
                 context,
                 false,
-                false,
                 Some(&mut |mut row| {
                     assignments.apply(&mut row, context)?;
                     visit(row)
@@ -985,7 +982,7 @@ impl IndependentSource {
         &self,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
-        sink: &mut crate::query::RowSink<'_>,
+        sink: &mut crate::types::RowSink<'_>,
     ) -> Result<()> {
         // independent_series excludes predicates, ordering, limits and joins.
         // Binding has verified that every output here is the single integer

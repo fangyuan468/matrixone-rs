@@ -20,9 +20,6 @@ use std::{
 
 #[cfg(test)]
 thread_local! {
-    static EXISTS_PAIR_TEST_DISABLED: Counter<bool> = const { Counter::new(false) };
-    static BATCH_EXISTS_TRACE: Counter<(usize, usize)> = const { Counter::new((0, 0)) };
-    static BATCH_MARK_TRACE: Counter<(usize, usize)> = const { Counter::new((0, 0)) };
     static CROSS_SCOPE_DISABLED: Counter<bool> = const { Counter::new(false) };
     static CROSS_SCOPE_MAX_ALTS: Counter<usize> = const { Counter::new(0) };
     static CROSS_SCOPE_HITS: Counter<usize> = const { Counter::new(0) };
@@ -30,22 +27,6 @@ thread_local! {
 
 const MAX_ALTERNATIVE_SCOPES: usize = 32;
 const MAX_ALTERNATIVE_SCOPE_BYTES: usize = 64 * 1024;
-
-fn batch_column(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Result<Option<usize>> {
-    Ok(match crate::bind::unparenthesized(expr) {
-        Expr::Identifier(name) => crate::schema::field_index(schema, &name.value).ok(),
-        Expr::CompoundIdentifier(parts) if (2..=3).contains(&parts.len()) => {
-            crate::context::resolve_scope(
-                Some(schema),
-                context.scope_columns,
-                &parts[parts.len() - 2].value,
-                &parts[parts.len() - 1].value,
-            )?
-            .map(|resolved| resolved.index())
-        }
-        _ => None,
-    })
-}
 
 #[derive(PartialEq, Eq)]
 enum RowSubqueryMode {
@@ -223,8 +204,6 @@ pub(super) struct Execution<'a, 'v> {
     alternative_scopes: Counter<usize>,
     alternative_scope_bytes: Counter<usize>,
     relation_stats: RefCell<HashMap<String, crate::storage::ScanStats>>,
-    scan_rows:
-        RefCell<HashMap<(String, crate::storage::ScanCacheKey), Rc<crate::storage::CachedRows>>>,
 }
 
 struct Depth<'a>(&'a Counter<usize>);
@@ -248,7 +227,6 @@ impl<'a, 'v> Execution<'a, 'v> {
             alternative_scopes: Counter::new(0),
             alternative_scope_bytes: Counter::new(0),
             relation_stats: RefCell::new(HashMap::new()),
-            scan_rows: RefCell::new(HashMap::new()),
         }
     }
 
@@ -311,6 +289,19 @@ impl<'a, 'v> Execution<'a, 'v> {
         let _depth = self.enter()?;
         let query = crate::sql::subquery_body(query);
         crate::sql::validate_subquery(query)?;
+        let context = EvalContext {
+            subqueries: Some(self),
+
+            ..caller
+        };
+        if !self.view_definition {
+            super::authorize_query_relations(self.session, query, self.view)?;
+        }
+        if let Some((schema, correlated)) =
+            crate::execute::route::Route::describe_subquery(query, source, self.view, context)?
+        {
+            return Ok((Reply::default(), schema, correlated));
+        }
         let correlated = Counter::new(false);
         let outer = OuterScope {
             schema: source,
@@ -323,7 +314,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             subqueries: Some(self),
             outer: Some(&outer),
             scope_columns: None,
-            exists_only: false,
+
             ..caller
         };
         let (reply, schema) = select_source::select(self.session, query, self.view, context, true)?;
@@ -740,19 +731,6 @@ impl<'a, 'v> Execution<'a, 'v> {
             .is_continue()
     }
 }
-impl crate::storage::StatementScanCache for Execution<'_, '_> {
-    fn get(
-        &self,
-        table: &str,
-        key: &crate::storage::ScanCacheKey,
-    ) -> Option<Rc<crate::storage::CachedRows>> {
-        self.scan_rows
-            .borrow()
-            .get(&(table.to_owned(), key.clone()))
-            .cloned()
-    }
-}
-
 impl RelationStatistics for Execution<'_, '_> {
     fn relation_stats(&self, database: &str, table: &str) -> Result<crate::storage::ScanStats> {
         let name = format!("{database}.{table}");
@@ -819,7 +797,7 @@ impl Subqueries for Execution<'_, '_> {
             database: &definition.database,
             outer: None,
             scope_columns: None,
-            exists_only: false,
+
             ..context
         };
         let attempt = |invoker, bind: &mut ViewBinder<'_>| {
@@ -940,7 +918,7 @@ impl Subqueries for Execution<'_, '_> {
             database: &scope.database,
             outer: None,
             scope_columns: None,
-            exists_only: false,
+
             ..context
         };
         let scoped_session;
@@ -976,10 +954,6 @@ impl Subqueries for Execution<'_, '_> {
         self.view_definition
     }
 
-    fn scan_cache(&self) -> &dyn crate::storage::StatementScanCache {
-        self
-    }
-
     fn schema(
         &self,
         query: &Query,
@@ -988,16 +962,6 @@ impl Subqueries for Execution<'_, '_> {
     ) -> Result<Schema> {
         self.prepare_shared(query, context, source)
             .map(|(schema, _)| (*schema).clone())
-    }
-
-    fn is_correlated(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        source: Option<&Schema>,
-    ) -> Result<bool> {
-        self.prepare_shared(query, context, source)
-            .map(|(_, correlated)| correlated)
     }
 
     fn scalar(
@@ -1009,36 +973,6 @@ impl Subqueries for Execution<'_, '_> {
     ) -> Result<Cell> {
         let plan = self.row_subquery_plan(query, context, source, RowSubqueryMode::Scalar)?;
         self.probe_row_subquery(&plan, row, &[], context)
-    }
-    fn in_scan_key(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        schema: &Schema,
-        left: &Expr,
-        columns: Vec<usize>,
-    ) -> Option<crate::storage::ScanCacheKey> {
-        use crate::storage::ScanCacheKey;
-        let nullable = columns.iter().any(|&index| schema.fields[index].nullable);
-        let kinds = columns
-            .iter()
-            .map(|&index| schema.fields[index].kind.clone())
-            .collect::<Vec<_>>();
-        let prepared = self
-            .prepare_in_subquery(query, context, Some(schema), &[], left)
-            .ok()??;
-        if let Some(plan) = prepared.downcast_ref::<BoundRowSubquery>() {
-            let keys = plan
-                .independent_in_keys(
-                    self.view,
-                    &self.session.engine.sequences,
-                    context,
-                    self.row_subquery_budget.get()?,
-                )
-                .ok()??;
-            return ScanCacheKey::from_keys(columns, nullable, keys, &kinds);
-        }
-        None
     }
     fn quantified_subquery(
         &self,
@@ -1110,16 +1044,6 @@ impl Subqueries for Execution<'_, '_> {
         )?;
         Ok(Some(plan as Rc<dyn Any>))
     }
-    fn prepare_batch_in_subquery(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        source: Option<&Schema>,
-        row: &[Cell],
-        left: &Expr,
-    ) -> Result<Option<Rc<dyn Any>>> {
-        self.prepare_in_subquery(query, context, source, row, left)
-    }
     fn probe_in_subquery(
         &self,
         prepared: &dyn Any,
@@ -1138,66 +1062,6 @@ impl Subqueries for Execution<'_, '_> {
         }
         Err(bad("invalid prepared IN subquery"))
     }
-    fn probe_in_batch(
-        &self,
-        prepared: &dyn Any,
-        context: EvalContext<'_>,
-        schema: Option<&Schema>,
-        batch: &crate::batch::DataBatch,
-        expr: &Expr,
-        negated: bool,
-    ) -> Result<Option<Vec<Option<bool>>>> {
-        #[cfg(test)]
-        if crate::exec_guard::batch_subquery_disabled() {
-            return Ok(None);
-        }
-        let Some(schema) = schema else {
-            return Ok(None);
-        };
-        let Some(column) = batch_column(expr, schema, context)? else {
-            return Ok(None);
-        };
-        if !schema
-            .fields
-            .get(column)
-            .is_some_and(|f| f.kind.is_integer())
-        {
-            return Ok(None);
-        }
-        let mut marks = Vec::with_capacity(batch.rows());
-        if let Some(plan) = prepared.downcast_ref::<BoundRowSubquery>() {
-            let budget = self
-                .row_subquery_budget
-                .get()
-                .expect("bound subquery budget");
-            for offset in 0..batch.rows() {
-                check_cancel(&self.session.cancel)?;
-                let row = batch.row(offset);
-                let value = row.value(column)?.into_cell();
-                let marked = plan.probe_with(
-                    |index| row.value(index).map(|value| value.into_cell()),
-                    &[value],
-                    self.view,
-                    &self.session.engine.sequences,
-                    context,
-                    budget,
-                )?;
-                marks.push(crate::expr::truth(marked)?.map(|matched| matched ^ negated));
-            }
-        } else {
-            return Ok(None);
-        }
-        #[cfg(test)]
-        {
-            BATCH_MARK_TRACE.with(|trace| {
-                let (batches, rows) = trace.get();
-                trace.set((batches + 1, rows + batch.rows()));
-            });
-            crate::exec_guard::record_batch_mark(batch.rows());
-        }
-        Ok(Some(marks))
-    }
-
     fn exists(
         &self,
         query: &Query,
@@ -1222,39 +1086,6 @@ impl Subqueries for Execution<'_, '_> {
             RowSubqueryMode::Exists,
         )?))
     }
-    fn share_exists_candidates(
-        &self,
-        first: &dyn Any,
-        second: &dyn Any,
-        context: EvalContext<'_>,
-    ) -> Result<()> {
-        #[cfg(test)]
-        if EXISTS_PAIR_TEST_DISABLED.get() || crate::exec_guard::batch_subquery_disabled() {
-            return Ok(());
-        }
-        if self.view_definition
-            || context.lock_trace.is_some()
-            || context.candidate_primary_in.is_some()
-            || std::ptr::eq(first, second)
-        {
-            return Ok(());
-        }
-        let (Some(first), Some(second)) = (
-            first.downcast_ref::<BoundRowSubquery>(),
-            second.downcast_ref::<BoundRowSubquery>(),
-        ) else {
-            return Err(bad("invalid semi join plan"));
-        };
-        first.share_candidates(
-            second,
-            self.view,
-            &self.session.engine.sequences,
-            context,
-            self.row_subquery_budget
-                .get()
-                .expect("bound subquery budget"),
-        )
-    }
     fn probe_exists_filter(
         &self,
         plan: &dyn Any,
@@ -1270,50 +1101,6 @@ impl Subqueries for Execution<'_, '_> {
         crate::expr::truth(self.probe_row_subquery(plan, row, &[], context)?)
             .map(|v| v.unwrap_or(false))
     }
-    fn probe_exists_batch(
-        &self,
-        plan: &dyn Any,
-        context: EvalContext<'_>,
-        _schema: Option<&Schema>,
-        batch: &crate::batch::DataBatch,
-    ) -> Result<Option<Vec<bool>>> {
-        #[cfg(test)]
-        if crate::exec_guard::batch_subquery_disabled() {
-            return Ok(None);
-        }
-
-        let plan = plan
-            .downcast_ref::<BoundRowSubquery>()
-            .ok_or_else(|| bad("invalid semi join plan"))?;
-        let budget = self
-            .row_subquery_budget
-            .get()
-            .expect("bound subquery budget");
-        let mut matches = Vec::with_capacity(batch.rows());
-        for offset in 0..batch.rows() {
-            check_cancel(&self.session.cancel)?;
-            let row = batch.row(offset);
-            let result = plan.probe_with(
-                |index| row.value(index).map(|value| value.into_cell()),
-                &[],
-                self.view,
-                &self.session.engine.sequences,
-                context,
-                budget,
-            )?;
-            matches.push(crate::expr::truth(result)?.unwrap_or(false));
-        }
-        #[cfg(test)]
-        {
-            BATCH_EXISTS_TRACE.with(|trace| {
-                let (batches, rows) = trace.get();
-                trace.set((batches + 1, rows + batch.rows()));
-            });
-            crate::exec_guard::record_batch_exists(batch.rows());
-        }
-        Ok(Some(matches))
-    }
-
     fn derived_safe_to_share(&self, query: &Query, context: EvalContext<'_>) -> bool {
         !self.view_definition
             && context.outer.is_none()
@@ -1329,7 +1116,6 @@ mod semi_anti_tests {
 
     #[test]
     fn independent_nested_in_shares_rows_and_grouped_build_across_join_scopes() {
-        let _legacy = crate::execute::route::with_legacy_mode();
         let path = std::env::temp_dir().join(format!(
             "mors-shared-in-{}-{}",
             std::process::id(),
@@ -1512,7 +1298,6 @@ mod semi_anti_tests {
 
     #[test]
     fn independent_aggregate_reuses_rows_only_within_select() {
-        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::exec_guard::reset_stats;
         use std::sync::atomic::Ordering;
 
@@ -1617,7 +1402,6 @@ mod semi_anti_tests {
 
     #[test]
     fn compact_semi_anti_cold_column_scan_and_scalar_equivalence() {
-        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::exec_guard::{ExecutionKnobs, reset_stats, with_knobs};
         use crate::kv::{Database, ReadableDatabase};
         use crate::storage::{
@@ -1758,8 +1542,6 @@ mod semi_anti_tests {
 
     #[test]
     fn compact_text_keys_nulls_and_general_residual_match_scalar() {
-        let _legacy = crate::execute::route::with_legacy_mode();
-
         use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
         let path = std::env::temp_dir().join(format!(
             "mors-semi-text-{}-{}",
@@ -1885,7 +1667,6 @@ mod semi_anti_tests {
 
     #[test]
     fn grouped_batch_mark_preserves_nullable_and_correlated_membership() {
-        let _legacy = crate::execute::route::with_legacy_mode();
         let path = std::env::temp_dir().join(format!(
             "mors-batch-mark-{}-{}",
             std::process::id(),
@@ -1916,7 +1697,7 @@ mod semi_anti_tests {
             run(&mut session, sql);
         }
         let check = |session: &mut Session, sql: &str, expected: &[i64], batch: bool| {
-            BATCH_MARK_TRACE.with(|trace| trace.set((0, 0)));
+            crate::exec_guard::reset_stats();
             let rows = run(session, sql).rows;
             assert_eq!(rows.len(), expected.len(), "{sql}: {rows:?}");
             for value in expected {
@@ -1925,7 +1706,8 @@ mod semi_anti_tests {
                     "{sql}: {rows:?}"
                 );
             }
-            let trace = BATCH_MARK_TRACE.with(Counter::get);
+            let stats = crate::exec_guard::snapshot_stats();
+            let trace = (stats.batch_mark_batches, stats.batch_mark_rows);
             assert_eq!(trace.0 > 0, batch, "{sql}: {trace:?}");
             println!("batch mark {trace:?}: {sql}");
         };
@@ -1975,7 +1757,6 @@ mod semi_anti_tests {
 
     #[test]
     fn paired_semi_anti_shares_scan_and_preserves_fallback() {
-        let _legacy = crate::execute::route::with_legacy_mode();
         use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
         let path = std::env::temp_dir().join(format!(
             "mors-paired-semi-{}-{}",
@@ -2016,12 +1797,15 @@ mod semi_anti_tests {
         assert_eq!(snapshot_stats().vector_subquery_builds, 1);
         assert_eq!(snapshot_stats().subquery_build_rows, 8);
         assert_eq!(snapshot_stats().dependent_subquery_plans, 2);
-        EXISTS_PAIR_TEST_DISABLED.with(|n| n.set(true));
+        let no_share = with_knobs(ExecutionKnobs {
+            disable_candidate_sharing: true,
+            ..Default::default()
+        });
         reset_stats();
         let independent = canonical(run(&mut session, sql).rows);
         assert_eq!(snapshot_stats().vector_subquery_builds, 2);
         assert_eq!(snapshot_stats().subquery_build_rows, 16);
-        EXISTS_PAIR_TEST_DISABLED.with(|n| n.set(false));
+        drop(no_share);
         assert_eq!(shared, independent);
         reset_stats();
         assert_eq!(canonical(run(&mut session, sql).rows), shared);
@@ -2221,7 +2005,6 @@ mod semi_anti_tests {
             (scalar, expected)
         });
         {
-            let _legacy = crate::execute::route::with_legacy_mode();
             reset_stats();
             assert_eq!(run(&mut session, count).rows, expected);
             let stats = snapshot_stats();
@@ -2287,14 +2070,18 @@ mod semi_anti_tests {
             use crate::execute::route::{TEST_CANDIDATE_READ_HOOK, TEST_PARENT_BUDGET};
             use std::sync::atomic::Ordering;
 
-            let tight = Budget::new(1024);
-            reset_stats();
-            let previous = TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tight.clone())));
-            let result = session.execute(&minimum, &[], false);
-            TEST_PARENT_BUDGET.with(|slot| slot.replace(previous));
-            assert_eq!(result.unwrap_err().code, 1037);
-            assert_eq!(snapshot_stats().vector_subquery_builds, 1);
-            assert_eq!(tight.used(), 0);
+            // Exhaustion before probing and during the candidate build must
+            // both return 1037 and release all reservations.
+            for (bytes, builds) in [(1024, 0), (128 * 1024, 1)] {
+                let tight = Budget::new(bytes);
+                reset_stats();
+                let previous = TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(tight.clone())));
+                let result = session.execute(&minimum, &[], false);
+                TEST_PARENT_BUDGET.with(|slot| slot.replace(previous));
+                assert_eq!(result.unwrap_err().code, 1037, "{bytes}");
+                assert_eq!(snapshot_stats().vector_subquery_builds, builds, "{bytes}");
+                assert_eq!(tight.used(), 0, "{bytes}");
+            }
 
             let budget = Budget::new(16 * 1024 * 1024);
             let previous = TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
@@ -2337,12 +2124,9 @@ mod semi_anti_tests {
     #[test]
     fn row_scalar_runtime_cardinality_and_source_identity() {
         use crate::exec_guard::{reset_stats, snapshot_stats};
-        use crate::execute::route::with_legacy_mode;
         use Cell::{Int, Null};
-        for legacy in [true, false] {
-            let _mode = legacy.then(with_legacy_mode);
-            let path =
-                std::env::temp_dir().join(format!("mors-single-{}-{legacy}", std::process::id()));
+        {
+            let path = std::env::temp_dir().join(format!("mors-single-{}", std::process::id()));
             let engine = Engine::open(&path).unwrap();
             let mut session = engine.session();
             for sql in [
@@ -2372,7 +2156,7 @@ mod semi_anti_tests {
                 ]
             );
             let stats = snapshot_stats();
-            assert_eq!(stats.vector_subquery_builds, 1, "{legacy}: {stats:?}");
+            assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
             // ON sees outer b (20), WHERE sees the local b (10).
             reset_stats();
             let scoped = "SELECT (SELECT MIN(i.v) FROM d i JOIN d j ON i.k=b.k, d b WHERE i.k=a.k AND i.k=b.k) FROM a JOIN b ON a.id=b.id WHERE a.id=1";
@@ -2381,7 +2165,7 @@ mod semi_anti_tests {
                 vec![vec![Null]]
             );
             let stats = snapshot_stats();
-            assert_eq!(stats.vector_subquery_builds, 1, "{legacy}: {stats:?}");
+            assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
             for (sql, value) in [
                 (
                     "SELECT (SELECT (SELECT i.v FROM d i WHERE i.k=m.k AND i.k=a.k AND i.v>0) FROM d m WHERE m.k=a.k) FROM a WHERE a.id=1",
@@ -2422,7 +2206,7 @@ mod semi_anti_tests {
                 vec![vec![Cell::Int(7)]]
             );
             let stats = snapshot_stats();
-            assert_eq!(stats.vector_subquery_builds, 1, "{legacy}: {stats:?}");
+            assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
             reset_stats();
             let join = "SELECT a.id, (SELECT v FROM d WHERE d.k=a.k) AS x, (SELECT v FROM d WHERE d.k=b.k) AS y FROM a JOIN b ON a.id=b.id ORDER BY a.id";
             assert_eq!(
@@ -2435,7 +2219,7 @@ mod semi_anti_tests {
                 ]
             );
             let stats = snapshot_stats();
-            assert!(stats.vector_subquery_builds > 0, "{legacy}: {stats:?}");
+            assert!(stats.vector_subquery_builds > 0, "{stats:?}");
             for (sql, expected) in [
                 (
                     "SELECT (SELECT (SELECT v FROM d WHERE d.k=a.k) FROM b WHERE b.id=a.id) FROM a ORDER BY a.id",
@@ -2451,13 +2235,10 @@ mod semi_anti_tests {
                 assert_eq!(
                     result.rows,
                     expected.into_iter().map(|x| vec![x]).collect::<Vec<_>>(),
-                    "{legacy}: {sql}"
+                    "{sql}"
                 );
                 let stats = snapshot_stats();
-                assert!(
-                    stats.vector_subquery_builds > 0,
-                    "{legacy}: {sql}: {stats:?}"
-                );
+                assert!(stats.vector_subquery_builds > 0, "{sql}: {stats:?}");
             }
             let missing = "SELECT (SELECT v FROM d a WHERE a.missing=1) FROM a";
             for prepare in [true, false] {
@@ -2485,7 +2266,6 @@ mod semi_anti_tests {
     #[test]
     fn independent_scalar_count_uses_physical_plan_in_both_outer_routes() {
         use crate::exec_guard::{reset_stats, snapshot_stats};
-        use crate::execute::route::with_legacy_mode;
 
         let path =
             std::env::temp_dir().join(format!("mors-independent-count-{}", std::process::id()));
@@ -2499,8 +2279,7 @@ mod semi_anti_tests {
         ] {
             session.execute(sql, &[], false).unwrap();
         }
-        for legacy in [false, true] {
-            let _mode = legacy.then(with_legacy_mode);
+        {
             let no_source = "SELECT (SELECT COUNT(i.v) FROM ic_i i)";
             reset_stats();
             assert!(
@@ -2514,10 +2293,7 @@ mod semi_anti_tests {
             let result = session.execute(no_source, &[], false).unwrap();
             assert_eq!(result.rows, vec![vec![Cell::Int(2)]]);
             let stats = snapshot_stats();
-            assert_eq!(
-                stats.vector_subquery_builds, 1,
-                "legacy={legacy}: {stats:?}"
-            );
+            assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
             for (predicate, expected) in [("i.v=1", 1), ("i.v=0", 0)] {
                 let query = format!(
                     "SELECT EXISTS (SELECT i.v + 9223372036854775807 FROM ic_i i WHERE {predicate})"
@@ -2528,10 +2304,7 @@ mod semi_anti_tests {
                 let result = session.execute(&query, &[], false).unwrap();
                 assert_eq!(result.rows, vec![vec![Cell::Int(expected)]]);
                 let stats = snapshot_stats();
-                assert_eq!(
-                    stats.vector_subquery_builds, 1,
-                    "legacy={legacy}: {stats:?}"
-                );
+                assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
             }
             for (predicate, expected, builds) in [
                 (
@@ -2555,10 +2328,7 @@ mod semi_anti_tests {
                 let result = session.execute(&query, &[], false).unwrap();
                 let stats = snapshot_stats();
                 assert_eq!(result.rows, expected);
-                assert_eq!(
-                    stats.vector_subquery_builds, builds,
-                    "legacy={legacy}: {stats:?}"
-                );
+                assert_eq!(stats.vector_subquery_builds, builds, "{stats:?}");
             }
         }
         drop(session);
@@ -2570,7 +2340,7 @@ mod semi_anti_tests {
     fn nullable_count_subquery_uses_physical_plan_in_both_outer_routes() {
         use crate::batch::lease::Budget;
         use crate::exec_guard::{reset_stats, snapshot_stats};
-        use crate::execute::route::{TEST_PARENT_BUDGET, with_legacy_mode};
+        use crate::execute::route::TEST_PARENT_BUDGET;
 
         let path = std::env::temp_dir().join(format!("mors-nullable-count-{}", std::process::id()));
         let engine = Engine::open(&path).unwrap();
@@ -2592,8 +2362,7 @@ mod semi_anti_tests {
             .enumerate()
             .map(|(id, count)| vec![Cell::Int(id as i64 + 1), Cell::Int(count)])
             .collect();
-        for legacy in [false, true] {
-            let _mode = legacy.then(with_legacy_mode);
+        {
             let budget = Budget::new(16 * 1024 * 1024);
             let old_budget = TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
             reset_stats();
@@ -2605,10 +2374,7 @@ mod semi_anti_tests {
             assert!(prepared.rows.is_empty());
             assert_eq!(prepare_stats.vector_subquery_builds, 0);
             assert_eq!(result.unwrap().rows, expected);
-            assert_eq!(
-                stats.vector_subquery_builds, 1,
-                "legacy={legacy}: {stats:?}"
-            );
+            assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
             assert!(budget.peak() > 0);
             assert_eq!(budget.used(), 0);
         }
@@ -2662,8 +2428,6 @@ mod semi_anti_tests {
 
     #[test]
     fn grouped_batch_semi_anti_and_row_fallback() {
-        let _legacy = crate::execute::route::with_legacy_mode();
-
         let path = std::env::temp_dir().join(format!(
             "mors-batch-semi-{}-{}",
             std::process::id(),
@@ -2721,13 +2485,14 @@ mod semi_anti_tests {
             ),
         ];
         for (sql, expected) in cases {
-            BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
+            crate::exec_guard::reset_stats();
             let actual = run(&mut session, sql).rows;
             assert_eq!(actual.len(), expected.len(), "{sql}: {actual:?}");
             for row in &expected {
                 assert!(actual.contains(row), "{sql}: {actual:?}");
             }
-            let trace = BATCH_EXISTS_TRACE.with(Counter::get);
+            let stats = crate::exec_guard::snapshot_stats();
+            let trace = (stats.batch_exists_batches, stats.batch_exists_rows);
             assert!(
                 trace.0 > 0 && trace.1 >= 6,
                 "batch semi probe absent: {sql}: {trace:?}"
@@ -2737,19 +2502,27 @@ mod semi_anti_tests {
                 disable_batch_subquery: true,
                 ..Default::default()
             });
-            BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
+            crate::exec_guard::reset_stats();
             let fallback = run(&mut session, sql).rows;
             drop(no_batch);
             assert_eq!(fallback.len(), expected.len(), "{sql}: {fallback:?}");
             for row in &expected {
                 assert!(fallback.contains(row), "{sql}: {fallback:?}");
             }
-            assert_eq!(BATCH_EXISTS_TRACE.with(Counter::get), (0, 0));
+            let stats = crate::exec_guard::snapshot_stats();
+            assert_eq!(
+                (stats.batch_exists_batches, stats.batch_exists_rows),
+                (0, 0)
+            );
         }
         // NOT IN remains a nullable MARK operation and must not use EXISTS.
-        BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
+        crate::exec_guard::reset_stats();
         assert!(run(&mut session, "SELECT o.k,COUNT(*) FROM bs_outer o WHERE o.k NOT IN (SELECT i.k FROM bs_inner i) GROUP BY o.k").rows.is_empty());
-        assert_eq!(BATCH_EXISTS_TRACE.with(Counter::get), (0, 0));
+        let stats = crate::exec_guard::snapshot_stats();
+        assert_eq!(
+            (stats.batch_exists_batches, stats.batch_exists_rows),
+            (0, 0)
+        );
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
@@ -2805,7 +2578,6 @@ mod semi_anti_tests {
             1
         );
         {
-            let _legacy = crate::execute::route::with_legacy_mode();
             crate::exec_guard::reset_stats();
             assert_eq!(run(&mut session, filtered).rows, filtered_rows);
             let stats = crate::exec_guard::snapshot_stats();
@@ -2857,8 +2629,6 @@ mod semi_anti_tests {
 
     #[test]
     fn where_exists_builds_once_and_preserves_results() {
-        let _legacy = crate::execute::route::with_legacy_mode();
-
         let path = std::env::temp_dir().join(format!(
             "mors-semi-{}-{}",
             std::process::id(),

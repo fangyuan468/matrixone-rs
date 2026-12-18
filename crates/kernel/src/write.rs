@@ -153,7 +153,7 @@ pub(crate) fn clone_column_data(
     let mut rows = Vec::new();
     source
         .view
-        .for_each_row(source.name, cancel, None, None, None, &mut |(_, row)| {
+        .for_each_row(source.name, cancel, None, None, &mut |(_, row)| {
             rows.push(row);
             Ok(true)
         })?;
@@ -4963,7 +4963,7 @@ fn execute_with_columns(
                     .ok_or_else(|| storage("new index definition is missing"))?;
                 let index = &schema.indexes[position];
                 if crate::fulltext::json::needs_validation(&schema, index) {
-                    view.for_each_row(&table, cancel, None, None, None, &mut |(_, row)| {
+                    view.for_each_row(&table, cancel, None, None, &mut |(_, row)| {
                         crate::fulltext::json::validate_document(index, &row, cancel)?;
                         Ok(true)
                     })?;
@@ -5995,7 +5995,7 @@ mod staged_tests {
             candidate_primary_in: None,
             outer: None,
             scope_columns: None,
-            exists_only: false,
+
             evaluation_cache: None,
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: None,
@@ -6144,7 +6144,7 @@ mod staged_tests {
         };
         let scan = || {
             let mut rows = Vec::new();
-            view.for_each_row("default.t", &cancel, None, None, None, &mut |(_, row)| {
+            view.for_each_row("default.t", &cancel, None, None, &mut |(_, row)| {
                 rows.push(row);
                 Ok(true)
             })
@@ -6177,10 +6177,8 @@ mod staged_tests {
         .unwrap() else {
             unreachable!()
         };
-        let range_reply = crate::execute::route::Route::configured()
-            .unwrap()
+        let range_reply = crate::execute::route::Route::new()
             .select(&range, &view, &sequences, context, &cancel)
-            .unwrap()
             .unwrap();
         assert_eq!(
             range_reply.rows,
@@ -6269,17 +6267,10 @@ mod staged_tests {
                 vec![Cell::Int(2), Cell::Int(3), Cell::Int(4)]
             );
             let mut rows = Vec::new();
-            view.for_each_row(
-                "default.t",
-                &cancel,
-                Some(4),
-                None,
-                None,
-                &mut |(_, row)| {
-                    rows.push(row);
-                    Ok(true)
-                },
-            )
+            view.for_each_row("default.t", &cancel, Some(4), None, &mut |(_, row)| {
+                rows.push(row);
+                Ok(true)
+            })
             .unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(

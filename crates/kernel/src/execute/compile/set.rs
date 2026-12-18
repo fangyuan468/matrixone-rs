@@ -72,7 +72,6 @@ pub(super) fn compile(
         }
     };
     let branch_context = EvalContext {
-        exists_only: false,
         join_reorder_forbidden: context.join_reorder_forbidden
             || query.limit.is_some()
             || query.offset.is_some(),

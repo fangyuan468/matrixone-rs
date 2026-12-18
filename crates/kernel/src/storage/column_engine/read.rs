@@ -1567,14 +1567,17 @@ enum ScanColumn {
     Fixed(crate::batch::CompactFixedColumn),
 }
 
+#[cfg(test)]
 pub(crate) struct ScanRow<'a> {
     columns: &'a [Option<ScanColumn>],
     offset: usize,
 }
 
+#[cfg(test)]
 type ColdPredicate<'a> = dyn Fn(&ScanRow<'_>) -> Result<bool> + 'a;
 type WideRowVisitor<'a> = dyn FnMut(crate::types::Row, RowIdentity) -> Result<bool> + 'a;
 
+#[cfg(test)]
 impl<'a> ScanRow<'a> {
     pub(crate) fn value(&self, column: usize) -> Result<crate::batch::BatchValue<'a>> {
         let column = self
@@ -1747,7 +1750,19 @@ pub(crate) fn scan_rows(
     emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
 ) -> Result<ReadTrace> {
     scan_rows_impl(
-        view, tenant, table, request, may_match, predicate, emit, None, None, None, None, None,
+        view,
+        tenant,
+        table,
+        request,
+        may_match,
+        predicate,
+        emit,
+        None,
+        None,
+        None,
+        #[cfg(test)]
+        None,
+        None,
         None,
     )
 }
@@ -1979,6 +1994,7 @@ fn scan_named_rows_bounded(
         None,
         Some(&pinned),
         stop,
+        #[cfg(test)]
         None,
         Some(read_seq),
         Some((batch_bytes, wide)),
@@ -2001,7 +2017,7 @@ fn scan_rows_impl(
     single_block: Option<&super::column_catalog::BlockMeta>,
     shared_catalog: Option<&super::column_catalog::CatalogSnapshot<'_>>,
     stop: Option<&AtomicBool>,
-    cold_predicate: Option<&ColdPredicate<'_>>,
+    #[cfg(test)] cold_predicate: Option<&ColdPredicate<'_>>,
     historical_seq: Option<u64>,
     mut bounded: Option<(usize, &mut WideRowVisitor<'_>)>,
 ) -> Result<ReadTrace> {
@@ -2259,20 +2275,22 @@ fn scan_rows_impl(
         // rows that belonged to different batches before early projection.
         for (ordinal, &offset) in selected.iter().enumerate() {
             check()?;
-            let matches = if let Some(filter) = cold_predicate {
-                filter(&ScanRow {
+            #[cfg(test)]
+            if let Some(filter) = cold_predicate {
+                if filter(&ScanRow {
                     columns: &columns,
                     offset: offset as usize,
-                })?
-            } else {
-                for (i, col) in columns.iter().enumerate() {
-                    if let Some(col) = col {
-                        row[i] = col.cell(offset as usize)?;
-                    }
+                })? {
+                    filtered.push(ordinal as u32);
                 }
-                predicate(&row)?
-            };
-            if matches {
+                continue;
+            }
+            for (i, col) in columns.iter().enumerate() {
+                if let Some(col) = col {
+                    row[i] = col.cell(offset as usize)?;
+                }
+            }
+            if predicate(&row)? {
                 filtered.push(ordinal as u32);
             }
         }
@@ -2817,6 +2835,7 @@ fn parallel_count_cold_attempt(
                             Some(block),
                             Some(catalog),
                             Some(stop),
+                            #[cfg(test)]
                             None,
                             None,
                             None,
@@ -2895,6 +2914,7 @@ fn parallel_count_cold_attempt(
 // One partial state per block; both the pending states and the final state
 // have fixed, separate budgets, independent of the number of catalog pages.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn parallel_group_count_cold<R: super::ParallelBlockReducer>(
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -2915,6 +2935,7 @@ pub(crate) fn parallel_group_count_cold<R: super::ParallelBlockReducer>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -3141,6 +3162,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn parallel_aggregate_cold<
     P: super::ParallelScanPredicate,
     R: super::ParallelBlockReducer,
@@ -3174,6 +3196,7 @@ pub(crate) fn parallel_aggregate_cold<
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn parallel_aggregate_cold_attempt<
     P: super::ParallelScanPredicate,
     R: super::ParallelBlockReducer,

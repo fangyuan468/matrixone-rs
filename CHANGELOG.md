@@ -1,5 +1,29 @@
 # Changelog
 
+### 2026-12-18 — 阶段 A 第 4 刀集合数值补修
+
+- **Fixed** 集合绑定复用数值公共类型推导。FLOAT 与 MEDIUMINT、INT、BIGINT 或整数字面量合并时使用 DOUBLE，在集合比较和去重前保留其可精确表示的相邻整数。
+- **Validation** MySQL 三入口覆盖左右全文分支、数值类型和集合行值。固定 MO 实测及 mors 已有行为见 [ADR 0200](docs/adr/0200-single-query-executor.md#a-4-集合列的混合数值类型)。
+
+### 2026-12-18 — 阶段 A 第 4 刀全文集合补修
+
+- **Fixed** 集合分支保留未命中行及 NULL 评分，按显式条件、排序和分页选择分支结果。
+- **Validation** 三种 MySQL 入口覆盖四类集合运算、左右分支、派生来源、评分值和列定义。固定 MO 的集合写法差异及原例回放见 [ADR 0200](docs/adr/0200-single-query-executor.md#a-4-集合分支的全文评分)。
+
+### 2026-12-18 — 阶段 A 第 4 刀全文补修
+
+- **Fixed** 直接 MATCH 和 CTAS 评分恢复 FLOAT。DISTINCT 保留隐式评分、去重后排序与分页。持久视图和派生来源保留未命中的行及 NULL 评分。
+- **Fixed** 裸 MATCH 作为搜索式 CASE 条件时恢复绑定错误 20203 / HY000。显式比较可区分零分命中与 NULL。
+- **Validation** 补充 MySQL 三入口、持久视图重开、CTAS 读回和物理计划执行计数回归。固定 MO 对照及差异见 [ADR 0200](docs/adr/0200-single-query-executor.md#a-4-全文评分去重和关系读取)。
+
+### 2026-12-18 — 阶段 A 第 4 刀
+
+- **Removed** 移除查询引擎选择变量，以及编译未命中时的旧查询、聚合和排序执行入口。
+- **Changed** 查询来源和准备元数据共用列批编译入口。保留权限、读视图、索引探测、锁跟踪及 DML 写入约束。未接入的查询形状显式报 1235 / 0A000。
+- **Changed** 物理谓词保留 EXISTS 与整数 MARK 批探测。符合共享条件的成对 EXISTS 和 NOT EXISTS 在同一语句内共用候选索引，各自复验残余谓词。
+- **Fixed** 普通查询与两种预处理共用原有的 32 个作用域子查询限制，绑定期超限返回 1037 / HY001。
+- **Validation** 调用图、验证范围和限制见 [ADR 0200](docs/adr/0200-single-query-executor.md)。
+
 ### 2026-12-18 — 阶段 A 第 3c-3 刀接管中
 
 - **Fixed** 恢复 DOUBLE 列与定点子查询的 UPDATE、科学计数法的 IN 和量词赋值，直查及两种预处理的等价投影也可执行。混合比较按 DOUBLE 求值，纯定点保留原精度。补充锁定读、事务与交叉类型回归，限制见 [ADR 0199](docs/adr/0199-unify-vector-executor-p3c3.md)。

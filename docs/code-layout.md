@@ -1,6 +1,6 @@
 # 代码导览
 
-按问题找入口。完整文件列表和物理行数由 [make inventory](code-size-report.md) 维护。设计边界看[系统架构](architecture.md)，开发顺序看[路线图](roadmap.md)。以下按 main `089da878` 核对。
+按问题找入口。完整文件列表和物理行数由 [make inventory](code-size-report.md) 维护。设计边界看[系统架构](architecture.md)，开发顺序看[路线图](roadmap.md)。查询执行路径按[阶段 A 第 4 刀候选](adr/0200-single-query-executor.md)核对。
 
 ## 从客户端追到查询结果
 
@@ -18,16 +18,16 @@
 
 | 职责 | 关键文件 | 排查重点 |
 |---|---|---|
-| 准入与准备 | `execute/route.rs`、`execute/compile/mod.rs`、`execute/compile/select.rs` | 普通查询与预处理是否选到同一语义，未命中后交给谁 |
+| 准入与准备 | `execute/route.rs`、`execute/compile/mod.rs`、`execute/compile/select.rs` | 共同绑定、准备列定义、执行期读视图，以及不支持形状的错误 |
 | 表达式与分组 | `execute/compile/expr.rs`、`execute/compile/group.rs`、`execute/expression.rs`、`arithmetic.rs` | 列槽、参数身份、类型化常量、求值时点、标量和列批共用的算术结果类型 |
 | JOIN、聚合与窗口 | `execute/compile/join.rs`、`execute/join/`、`execute/aggregate.rs`、`aggregate/core.rs`、`execute/window.rs` | 候选键、空组、排序、预算与溢写 |
 | 集合、派生来源、视图 | `execute/compile/set.rs`、`execute/set.rs`、`execute/compile/select.rs`、`engine/view_binding.rs` | 分支类型对齐、来源权限、共享物化及读者生命周期 |
-| 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs` | 外层依赖槽及中间块传递、独立 IN 的扫描缓存键、候选列批与索引、SINGLE 多行错误、MARK 三值逻辑、物理查询内复用、候选读取上限及 Legacy 外层的已绑定探测 |
+| 子查询 | `execute/compile/subquery.rs`、`execute/subquery.rs` | 外层依赖槽、中间块、候选列批与索引、SINGLE 多行错误、MARK 三值逻辑、语句内复用及候选读取上限 |
 | 批次与资源 | `batch.rs`、`batch/lease.rs`、`execute/scheduler.rs`、`execute/spill.rs` | 批量传递、内存租约、任务与文件释放 |
 
 列槽解析归 [bind/columns.rs](../crates/kernel/src/bind/columns.rs)，标量哈希键归 [keys.rs](../crates/kernel/src/keys.rs)，行大小估算归 [types.rs](../crates/kernel/src/types.rs)，连接顺序规划归 [execute/compile/join_order.rs](../crates/kernel/src/execute/compile/join_order.rs)。
 
-**子查询执行。** [语句上下文](../crates/kernel/src/engine/subquery.rs) 负责描述、视图授权、缓存和统计。[编译器](../crates/kernel/src/execute/compile/subquery.rs) 解析依赖，[物理探测入口](../crates/kernel/src/execute/route.rs) 向 [SINGLE 和 MARK](../crates/kernel/src/execute/subquery.rs) 传递槽值。query.rs 和 aggregate.rs 仍有外层调用者。exec_guard.rs 仅用于测试。
+**子查询执行。** [语句上下文](../crates/kernel/src/engine/subquery.rs) 负责描述、视图授权、缓存和统计。[编译器](../crates/kernel/src/execute/compile/subquery.rs) 解析依赖，[物理探测入口](../crates/kernel/src/execute/route.rs) 向 [SINGLE 和 MARK](../crates/kernel/src/execute/subquery.rs) 传递槽值。`query.rs` 保存投影元数据、锁源标识、EXPLAIN 与扫描谓词辅助。`aggregate.rs` 保存聚合签名、类型规则和关联绑定诊断。聚合的读取、状态和结果均由物理算子驱动。`exec_guard.rs` 的物理执行计数仅在测试构建启用。
 
 ## 写入、可见性与检索
 

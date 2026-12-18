@@ -569,7 +569,7 @@ impl Engine {
         require_empty: bool,
         service: bool,
     ) -> Result<Arc<Self>> {
-        let execution = crate::execute::route::Route::configured()?;
+        let execution = crate::execute::route::Route::new();
         std::fs::create_dir_all(path).map_err(storage)?;
         let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
         let mut builder = Database::builder();
@@ -1106,24 +1106,6 @@ pub(crate) fn authorize_query_relations(
         )?;
     }
     Ok(())
-}
-
-fn query_has_subquery(query: &sqlparser::ast::Query) -> bool {
-    use sqlparser::ast::{Expr, Visit, Visitor};
-    struct FindSubquery;
-    impl Visitor for FindSubquery {
-        type Break = ();
-        fn pre_visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
-            if matches!(
-                expr,
-                Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. }
-            ) {
-                return std::ops::ControlFlow::Break(());
-            }
-            std::ops::ControlFlow::Continue(())
-        }
-    }
-    query.visit(&mut FindSubquery).is_break()
 }
 
 pub(crate) fn virtual_system_rows(
@@ -2212,13 +2194,7 @@ impl Session {
                     )
                 })?
             } else {
-                crate::sql::compile_for_session(
-                    sql,
-                    params,
-                    prepare,
-                    self.engine.execution.captures_read_ctes(),
-                    None,
-                )?
+                crate::sql::compile_for_session(sql, params, prepare, true, None)?
             };
         if !prepare && let crate::sql::Command::CreateDatabase(_, _, source) = &mut command {
             *source = Some(crate::sql::database_source(catalog_source)?);
@@ -2699,7 +2675,7 @@ impl Session {
             candidate_primary_in: None,
             outer: None,
             scope_columns: None,
-            exists_only: false,
+
             evaluation_cache: None,
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: Some(&spill_budget),
@@ -2983,21 +2959,12 @@ impl Session {
                         )?;
                     }
                     let result = if apply {
-                        if crate::execute::route::Route::select_general_for_caller(
+                        crate::execute::route::Route::bind_query(
                             &query,
                             &view,
-                            Some(&self.engine.sequences),
                             context,
                             &self.cancel,
-                            true,
-                            None,
-                        )?
-                        .is_none()
-                        {
-                            return Err(Error::unsupported(
-                                "EXPLAIN for this APPLY shape is not implemented",
-                            ));
-                        }
+                        )?;
                         crate::query::explain_apply(&query, &self.database, prepare)
                     } else if vector && !analyze {
                         if let Some(reply) = self.engine.execution.explain_general(
@@ -3015,10 +2982,11 @@ impl Session {
                         }
                     } else {
                         crate::query::explain_scalar(
+                            &self.engine.execution,
+                            &self.engine.sequences,
                             &query,
                             &view,
                             context,
-                            &self.cancel,
                             prepare,
                             analyze,
                         )
@@ -3135,13 +3103,19 @@ impl Session {
                                 crate::snapshots::bind(&view, self.tenant, &source, &snapshot)?;
                             let query = crate::snapshots::rewrite(&query, Some(&internal))?;
                             let snapshot_view = view.with_tenant(crate::snapshots::INTERNAL_TENANT);
-                            return crate::query::select_ordered(
+                            let subqueries =
+                                subquery::Execution::for_select(self, &snapshot_view, context);
+                            let context = EvalContext {
+                                subqueries: Some(&subqueries),
+                                ..context
+                            };
+                            return crate::execute::route::Route::select_general_for_caller(
                                 &query,
                                 &snapshot_view,
+                                Some(&self.engine.sequences),
                                 context,
                                 &self.cancel,
                                 prepare,
-                                true,
                                 None,
                             )
                             .map(|(reply, _)| reply);
@@ -3194,90 +3168,24 @@ impl Session {
                             subqueries: Some(&subqueries),
                             ..context
                         };
-                        if _checked_read_ctes.is_some() {
+                        if crate::sql::is_multi(query)
+                            && !crate::sql::has_derived_source(query)
+                            && !crate::series::uses(query)
+                            && _checked_read_ctes.is_none()
+                        {
                             authorize_query_relations(self, query, &view)?;
-                            if let Some(reply) = self.engine.execution.select_general(
-                                query,
-                                &view,
-                                &self.engine.sequences,
-                                context,
-                                &self.cancel,
-                            )? {
-                                return Ok(reply);
-                            }
+                            select_source::check_stored_view_join(query, &view, context.database)?;
                         }
-                        if crate::sql::has_derived_source(query)
+                        if crate::sql::is_multi(query)
+                            || crate::sql::has_derived_source(query)
                             || crate::series::uses(query)
-                            || (!crate::sql::is_multi(query)
-                                && select_source::needs_vector(query, &view, context.database)?)
+                            || matches!(
+                                query.body.as_ref(),
+                                sqlparser::ast::SetExpr::SetOperation { .. }
+                            )
                         {
                             return select_source::select(self, query, &view, context, prepare)
                                 .map(|(reply, _)| reply);
-                        }
-                        if crate::sql::is_multi(query) {
-                            let mut joins_stored_view = false;
-                            for source in crate::sql::sources(query)? {
-                                if crate::sql::derived_source(&source)?.is_some() {
-                                    continue;
-                                }
-                                let name = crate::schema::table_name(
-                                    crate::sql::relation(&source)?,
-                                    &self.database,
-                                )?;
-                                view.check_system_table_visibility(&name)?;
-                                if let Some(principal) = &self.principal {
-                                    let mut one = query.clone();
-                                    let sqlparser::ast::SetExpr::Select(select) = one.body.as_mut()
-                                    else {
-                                        unreachable!()
-                                    };
-                                    select.from = vec![source];
-                                    roles::authorize(
-                                        &view,
-                                        principal,
-                                        &crate::sql::Command::Select(one, parameters),
-                                        &self.database,
-                                        self.secondary_roles,
-                                        &self.cancel,
-                                    )?;
-                                }
-                                joins_stored_view |=
-                                    crate::views::definition(&view, &name)?.is_some();
-                            }
-                            if joins_stored_view {
-                                return Err(Error::unsupported("join shape is not implemented"));
-                            }
-                            if !prepare
-                                && !historical
-                                && cte_checks.is_empty()
-                                && !(self.remap_hint && self.principal.is_some())
-                            {
-                                authorize_query_relations(self, query, &view)?;
-                                if let Some(reply) = self.engine.execution.select_general(
-                                    query,
-                                    &view,
-                                    &self.engine.sequences,
-                                    context,
-                                    &self.cancel,
-                                )? {
-                                    return Ok(reply);
-                                }
-                            }
-                            authorize_query_relations(self, query, &view)?;
-                            if let Some((reply, _)) =
-                                crate::execute::route::Route::select_general_for_caller(
-                                    query,
-                                    &view,
-                                    Some(&self.engine.sequences),
-                                    context,
-                                    &self.cancel,
-                                    prepare,
-                                    None,
-                                )?
-                            {
-                                return Ok(reply);
-                            }
-                            return Err(Error::unsupported("join shape is not implemented"));
                         }
                         let command = crate::sql::Command::Select(query.clone(), parameters);
                         if let Some((name, _)) =
@@ -3326,48 +3234,25 @@ impl Session {
                                 }
                             }
                         }
-                        if !prepare
-                            && !historical
-                            && cte_checks.is_empty()
-                            && !(self.remap_hint && self.principal.is_some())
-                        {
-                            if self.principal.is_some() && query_has_subquery(query) {
-                                authorize_query_relations(self, query, &view)?;
-                            }
-                            if let Some(reply) = self.engine.execution.select(
-                                query,
-                                &view,
-                                &self.engine.sequences,
-                                context,
-                                &self.cancel,
-                            )? {
-                                return Ok(reply);
-                            }
-                        }
-                        // Prepare these query blocks with the same bound projection
-                        // and expression subqueries as the vector execution path.
-                        if prepare
-                            && !historical
-                            && !(self.remap_hint && self.principal.is_some())
-                            && let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref()
-                            && (crate::sql::has_group_keys(select)
-                                || (cte_checks.is_empty()
-                                    && (select.distinct.is_some() || query_has_subquery(query))))
-                            && (crate::sql::is_multi(query) || !crate::fulltext::needed(query))
-                        {
+                        if self.principal.is_some() && crate::bind::has_subquery(query) {
                             authorize_query_relations(self, query, &view)?;
-                            if let Some((reply, _)) = crate::execute::route::Route::describe_select(
+                        }
+                        if prepare {
+                            return crate::execute::route::Route::describe_select(
                                 query,
                                 &view,
                                 context,
                                 &self.cancel,
-                                !crate::sql::has_group_keys(select),
-                            )? {
-                                return Ok(reply);
-                            }
+                            )
+                            .map(|(reply, _)| reply);
                         }
-                        select_source::plain(query, &view, context, prepare, true, None)
-                            .map(|(reply, _)| reply)
+                        self.engine.execution.select(
+                            query,
+                            &view,
+                            &self.engine.sequences,
+                            context,
+                            &self.cancel,
+                        )
                     })
                     .map(|mut r| {
                         r.parameters = parameters;
@@ -5157,8 +5042,6 @@ mod s3b_tests {
 
     #[test]
     fn sql_select_distinct_spills_ordered_and_unordered_when_memory_tight() {
-        let _legacy = crate::execute::route::with_legacy_mode();
-
         struct ForceDistinct;
         impl ForceDistinct {
             fn new(distinct_mem: usize, spill: usize) -> Self {

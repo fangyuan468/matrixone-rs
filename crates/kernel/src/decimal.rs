@@ -1396,22 +1396,6 @@ impl DecimalPrefix {
         }
     }
 
-    pub(crate) fn new_fixed(value: FixedDecimal, scale: usize) -> Result<Self> {
-        if value.scale == scale {
-            return Ok(Self {
-                scale,
-                sum: value.coefficient,
-                minimum: value.coefficient,
-                maximum: value.coefficient,
-                wide: None,
-            });
-        }
-        let Cell::Decimal(value) = value.into_cell() else {
-            unreachable!()
-        };
-        Self::new(&value, scale)
-    }
-
     fn add_fixed_coefficient(&mut self, value: i128) {
         if self.wide.is_none()
             && let Some(sum) = self.sum.checked_add(value)
@@ -1422,17 +1406,6 @@ impl DecimalPrefix {
             return;
         }
         self.add_wide(BigInt::from(value));
-    }
-
-    pub(crate) fn add_fixed(&mut self, value: FixedDecimal) -> Result<()> {
-        if value.scale == self.scale {
-            self.add_fixed_coefficient(value.coefficient);
-            return Ok(());
-        }
-        let Cell::Decimal(value) = value.into_cell() else {
-            unreachable!()
-        };
-        self.add(&value)
     }
 
     pub(crate) fn add(&mut self, value: &str) -> Result<()> {
@@ -1455,15 +1428,6 @@ impl DecimalPrefix {
                 fixed_cell(self.maximum, self.scale),
             )
         }
-    }
-
-    pub(crate) fn payload(&self) -> usize {
-        self.wide.as_ref().map_or(0, |wide| {
-            [&wide.sum, &wide.minimum, &wide.maximum]
-                .into_iter()
-                .map(|value| value.to_str_radix(10).len())
-                .sum()
-        })
     }
 }
 
@@ -1522,63 +1486,6 @@ pub(crate) fn aggregate_merge(
         )?;
     }
     Ok(result)
-}
-
-// Combine two ordered partial prefixes without replaying the already-valid left
-// segment. The right segment is relative to the final left sum.
-pub(crate) fn aggregate_partial_merge(
-    (left_sum, left_minimum, left_maximum): (&str, &str, &str),
-    (right_sum, right_minimum, right_maximum): (&str, &str, &str),
-    precision: usize,
-    scale: usize,
-) -> Result<Option<(Cell, Cell, Cell)>> {
-    if precision > 38 {
-        return Ok(None);
-    }
-    let fixed = |value| fixed_aggregate_coefficient(value, scale);
-    let (
-        Some(left_sum),
-        Some(left_minimum),
-        Some(left_maximum),
-        Some(right_sum),
-        Some(right_minimum),
-        Some(right_maximum),
-    ) = (
-        fixed(left_sum),
-        fixed(left_minimum),
-        fixed(left_maximum),
-        fixed(right_sum),
-        fixed(right_minimum),
-        fixed(right_maximum),
-    )
-    else {
-        return Ok(None);
-    };
-    if left_minimum > left_maximum || right_minimum > right_maximum {
-        return Err(bad("invalid DECIMAL aggregate prefix"));
-    }
-    let overflow = || Error::new(1264, "22003", "numeric aggregate overflow");
-    let bound = 10i128.checked_pow(precision as u32).ok_or_else(overflow)? as u128;
-    if [left_sum, left_minimum, left_maximum]
-        .into_iter()
-        .any(|value| value.unsigned_abs() >= bound)
-    {
-        return Err(overflow());
-    }
-    let lower = left_sum.checked_add(right_minimum).ok_or_else(overflow)?;
-    let upper = left_sum.checked_add(right_maximum).ok_or_else(overflow)?;
-    let result = left_sum.checked_add(right_sum).ok_or_else(overflow)?;
-    if [lower, upper, result]
-        .into_iter()
-        .any(|value| value.unsigned_abs() >= bound)
-    {
-        return Err(overflow());
-    }
-    Ok(Some((
-        fixed_cell(result, scale),
-        fixed_cell(left_minimum.min(lower), scale),
-        fixed_cell(left_maximum.max(upper), scale),
-    )))
 }
 
 // Aggregate state always has the input scale and a bounded 38/65 digit width.
