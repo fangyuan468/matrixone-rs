@@ -3031,6 +3031,8 @@ pub(super) fn compile_correlated_subquery(
         having_index: None,
         order_range: 0..0,
         order_specs: Vec::new(),
+        explicit_order: false,
+        filter_fulltext_projection: false,
         ranges: inner_ranges,
         global_info: inner_global_info.clone(),
         has_json_widths: false,

@@ -4,6 +4,8 @@
 
 **阶段 A 第 4 刀。** 移除执行引擎选择变量。普通查询及两种 MySQL 预处理共用列批计划的类型和结果列定义，执行按当前授权与事务视图读数据。物理算子保留索引访问、锁身份、溢写和取消契约。验证范围与明确拒绝的查询形状见 [ADR 0200](adr/0200-single-query-executor.md)。
 
+**阶段 A 第 4 刀全文评分。** 直接 MATCH、两类预处理和 CTAS 使用 FLOAT，mors 的协议类型码为 4、宽 23。DISTINCT 按输出列去重后用隐式评分排序，显式 ORDER BY 优先。持久视图和派生来源保留未命中行及 NULL。固定 MO 和 mors 均在绑定时用 20203 / HY000 拒绝裸 MATCH 的 CASE 条件。显式 CASE 比较、视图投影和 CTAS 见 [ADR 0200 的实测边界](adr/0200-single-query-executor.md#a-4-全文评分去重和关系读取)。
+
 **混合数值子查询。** FLOAT、DOUBLE 与 DECIMAL 双向比较使用 DOUBLE，可能舍入。直查、SQL EXECUTE 和二进制执行验证了 IN、NOT IN、量词、空集、NULL 和换绑。恢复主线 UPDATE 和 SET，新增支持主线报 1235 的科学计数法 IN 投影。标量整数与定点的 IN、SET 预处理仍报 1235。26 份固定回放与主线逐句无变化，范围见 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)。
 
 **定点子查询补修。** SET 标量空集覆盖旧值为 SQL NULL，非空裸小数与显式 DECIMAL 分别读回 1.2 和 1.20。直查、SQL EXECUTE 和二进制执行验证标量重绑、关联投影、IN、ANY、ALL 和定点 UPDATE 过滤。SET 预处理和浮点变量读回仍报 1235。38 个整数 9 后接 .9 的进位单列为固定 MO 缺陷修正，详见 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)。

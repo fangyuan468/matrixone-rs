@@ -34,3 +34,17 @@ DECIMAL SUM 的定长求和与双扫描仍是专用物理算法。选择前先�
 固定 MO 共同查询的真实客户端对照覆盖子查询行数、权限与事务状态。DuckDB 1.4.3 另验证了关联视图的 COUNT、含 NULL 的 IN，以及准备后写入导致标量从一行变多行时在执行期失败。保留执行期基数检查，并在下一条查询继续使用同一连接。
 
 本轮从固定 MO 选取 19 份原始 SQL 和预期结果。主线和候选使用同一份清单、比较器和 60 秒配置。3c-3 的原始清单归档不可用。逐句对比主线时，3,955 条实际比对语句中 3,284 条匹配、671 条为既有差异，另有 138 条上游忽略，无异常。跨层聚合 HAVING 的范围诊断在准备期返回 1235 / 0A000。限定名中的本地关系存在但列缺失时，绑定报告缺列。
+
+## A-4 全文评分、去重和关系读取
+
+主线 `5057861c` 和 A-4 原候选 `e6457a91` 用同一合成语料，经 COM_QUERY、SQL PREPARE/EXECUTE 和 COM_STMT_PREPARE/EXECUTE 对照。主线直接评分为 FLOAT，类型码 4、宽 23，原候选为 DOUBLE，类型码 5、宽 53，CTAS 同步受影响。评分缓存在 `fulltext::ScoreCache::eval` 已产生 f32 分数，校验器和列批表达式共用 FLOAT 类型。裸过滤继续检查成员资格，零分命中仍保留。固定 MatrixOne 两个评分函数也声明 float32。[固定 MO f964de9b](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/list_builtIn.go#L13294-L13313)
+
+主线 `query.rs:2192–2210,2373–2445` 先以可见投影去重并保留首行排序键，再排序和应用 LIMIT/OFFSET。实测 DISTINCT 首行由主线 id=2 变为原候选 id=1，重复奇偶值的排序也翻转。物理去重沿用 HashAggregate，以可见列分组，对命中的隐藏评分保留每组首值，再交给 Sort 或 TopN。只有编译器生成的评分顺序可携带隐藏键。显式 ORDER BY 优先，保留 DISTINCT 的列范围校验。
+
+顶层直接投影与 CTAS 用非 NULL 评分筛出命中行。持久视图和派生来源保留关系行，未命中的评分为 NULL。主线对照中直查返回 3 行，持久视图与派生来源均返回 6 行。原候选三处均返回 3 行。复用持久视图安全绑定的定义上下文和派生来源标记控制隐式过滤，这两个关系来源也保留显式排序和原有的 LIMIT 行选择。主线实测，无显式排序且 LIMIT 2 的视图和派生来源都取到 id=1,2。显式 WHERE 继续通过成员资格谓词筛选。派生来源评分一并使用共享 FLOAT 类型。原候选持久视图的绑定列定义已经是 FLOAT。
+
+搜索式 CASE 使用固定 MO 的绑定规则。MO 将裸 MATCH 绑定为 float32，再将 WHEN 条件传给 caseCheck，该检查接受布尔、整数和无符号整数类型。全文索引重写在其后进行。列批 CASE 快速路径遇到裸 MATCH 时回到同一计划的标量表达式绑定，由共享检查返回 20203 / HY000。显式比较继续以评分求值，零分与 NULL 可以区分。[CASE 与 MATCH 绑定](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L577-L598) · [caseCheck](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/operatorSet.go#L91-L106) · [全文重写](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/apply_indices_fulltext.go#L700-L754)
+
+固定版真实客户端也在直查和两类准备入口复现裸 MATCH 的 20203 / HY000，失败后同一连接可执行 SELECT 42。MO 的显式 CASE 比较返回 20105 / HY000，mors 延续已有的标量比较，零分命中给出 true，NULL 给出 false 分支。固定 MO 的视图投影会筛选命中行，视图 COUNT(*) 则返回 6，CTAS 原例报语法错误。这几项按 mors 既有行为验收。MO 的直接评分字段类型码为 4、宽 4。mors 的协议宽度沿用 23。
+
+六份固定版全文原件使用相同预期结果、比较器和 60 秒配置。专项预跑的 728 条实际比较中有 692 条匹配、36 条既有差异，另有 3 条上游忽略。与 A-4 原候选逐句相同。与主线相比，只有 `fulltext/fulltext1.sql` 第 65 行新增匹配和第 67 行的既有错误文本变化，均已在原候选出现。这一范围的回放与上述合成语料分开登记。

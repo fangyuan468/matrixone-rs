@@ -1849,3 +1849,181 @@ fn compressed_postings_require_complete_identical_visible_documents() {
         assert!(!entries.iter().any(|k| k.contains("/-/")));
     }
 }
+
+#[test]
+fn fulltext_distinct_preserves_first_hidden_score_before_sorting() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE ft(id INT PRIMARY KEY, body TEXT, FULLTEXT idx(body))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO ft VALUES (1,'one two two two'),(2,'one one one one two'),(3,'two'),(4,'three'),(5,NULL),(6,'one one two two')",
+    );
+    for (query, want) in [
+        (
+            "SELECT id FROM ft WHERE MATCH(body) AGAINST('one') LIMIT 1",
+            vec![2],
+        ),
+        (
+            "SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') LIMIT 1",
+            vec![2],
+        ),
+        (
+            "SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') LIMIT 1 OFFSET 1",
+            vec![6],
+        ),
+        (
+            "SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') ORDER BY id LIMIT 1",
+            vec![1],
+        ),
+        // Ranking by the projected term would give the reverse order.
+        (
+            "SELECT DISTINCT id, MATCH(body) AGAINST('two') AS score FROM ft WHERE MATCH(body) AGAINST('one')",
+            vec![2, 6, 1],
+        ),
+        // IDs 1 and 2 both project to 1. Retain id 1's score, even
+        // though id 2 scores higher than all other rows.
+        (
+            "SELECT DISTINCT CASE WHEN id<=2 THEN 1 ELSE 0 END AS bucket FROM ft WHERE MATCH(body) AGAINST('one')",
+            vec![0, 1],
+        ),
+    ] {
+        assert_eq!(ids(sql(&mut s, query)), want, "{query}");
+    }
+
+    let invalid = "SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') ORDER BY body";
+    for prepare in [false, true] {
+        let err = s.execute(invalid, &[], prepare).unwrap_err();
+        assert_eq!((err.code, err.state), (1149, "42000"));
+    }
+}
+
+#[test]
+fn fulltext_view_and_derived_preserve_nullable_scores() {
+    let mut fixture = Fixture::new();
+    let projection = "SELECT id, MATCH(body) AGAINST('one') AS score FROM ft";
+    let view_query = "SELECT id,score FROM scored ORDER BY id";
+    let null_query = "SELECT id FROM scored WHERE score IS NULL ORDER BY id";
+    let expected = {
+        let mut s = fixture.session();
+        sql(
+            &mut s,
+            "CREATE TABLE ft(id INT PRIMARY KEY, body TEXT, FULLTEXT idx(body))",
+        );
+        sql(
+            &mut s,
+            "INSERT INTO ft VALUES (1,'one two two two'),(2,'one one one one two'),(3,'two'),(4,'three'),(5,NULL),(6,'one one two two')",
+        );
+        let direct = sql(&mut s, &format!("{projection} ORDER BY id"));
+        assert_eq!(direct.columns[1].kind, "float32");
+        assert_eq!(
+            direct
+                .rows
+                .iter()
+                .map(|row| row[0].clone())
+                .collect::<Vec<_>>(),
+            [1, 2, 6].map(Cell::Int)
+        );
+        sql(&mut s, &format!("CREATE TABLE copied AS {projection}"));
+        let copy = sql(&mut s, "SELECT id,score FROM copied ORDER BY id");
+        assert_eq!(copy.columns[1].kind, "float32");
+        assert_eq!(copy.rows, direct.rows);
+
+        sql(&mut s, &format!("CREATE VIEW scored AS {projection}"));
+        let scored = sql(&mut s, view_query);
+        assert_eq!(scored.columns[1].kind, "float32");
+        let mut expected = direct.rows;
+        for id in 3..=5 {
+            expected.insert((id - 1) as usize, vec![Cell::Int(id), Cell::Null]);
+        }
+        assert_eq!(scored.rows, expected);
+        assert_eq!(ids(sql(&mut s, "SELECT COUNT(*) FROM scored")), [6]);
+        assert_eq!(ids(sql(&mut s, null_query)), [3, 4, 5]);
+
+        sql(
+            &mut s,
+            "CREATE VIEW nested_scored AS SELECT id,score FROM scored",
+        );
+        for query in [
+            "SELECT id,score FROM nested_scored ORDER BY id".to_string(),
+            format!("SELECT id,score FROM ({projection}) d ORDER BY id"),
+        ] {
+            let reply = sql(&mut s, &query);
+            assert_eq!(reply.rows, expected, "{query}");
+            assert_eq!(reply.columns[1].kind, "float32", "{query}");
+        }
+        sql(
+            &mut s,
+            &format!("CREATE VIEW limited_scored AS {projection} LIMIT 2"),
+        );
+        assert_eq!(
+            ids(sql(&mut s, "SELECT id FROM limited_scored ORDER BY id")),
+            [1, 2]
+        );
+        assert_eq!(
+            ids(sql(
+                &mut s,
+                &format!("SELECT id FROM ({projection} LIMIT 2) d ORDER BY id")
+            )),
+            [1, 2]
+        );
+
+        sql(
+            &mut s,
+            &format!(
+                "CREATE VIEW filtered_scored AS {projection} WHERE MATCH(body) AGAINST('one')"
+            ),
+        );
+        assert_eq!(
+            ids(sql(&mut s, "SELECT id FROM filtered_scored ORDER BY id")),
+            [1, 2, 6]
+        );
+        sql(&mut s, "BEGIN");
+        sql(&mut s, "INSERT INTO ft VALUES (7,'two')");
+        assert_eq!(ids(sql(&mut s, null_query)), [3, 4, 5, 7]);
+        sql(&mut s, "ROLLBACK");
+        expected
+    };
+
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(sql(&mut s, view_query).rows, expected);
+    assert_eq!(ids(sql(&mut s, null_query)), [3, 4, 5]);
+}
+
+#[test]
+fn fulltext_case_binds_score_and_distinguishes_zero_from_null() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE ft(id INT PRIMARY KEY, body TEXT, FULLTEXT idx(body))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO ft VALUES (1,'all all'),(2,'all'),(3,NULL)",
+    );
+
+    let invalid = "SELECT id, CASE WHEN (MATCH(body) AGAINST('all')) THEN 'y' ELSE 'n' END FROM ft";
+    for prepare in [false, true] {
+        let err = s.execute(invalid, &[], prepare).unwrap_err();
+        assert_eq!((err.code, err.state), (20203, "HY000"));
+        assert_eq!(ids(sql(&mut s, "SELECT 42")), [42]);
+    }
+
+    let query = "SELECT id,CASE WHEN MATCH(body) AGAINST('all') >= 0 THEN 'y' ELSE 'n' END FROM ft ORDER BY id";
+    assert_eq!(
+        sql(&mut s, query).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("y".into())],
+            vec![Cell::Int(2), Cell::Text("y".into())],
+            vec![Cell::Int(3), Cell::Text("n".into())],
+        ]
+    );
+    let score = sql(&mut s, "SELECT MATCH(body) AGAINST('all') AS score FROM ft");
+    assert_eq!(score.rows, vec![vec![Cell::Float(0.0)]; 2]);
+}

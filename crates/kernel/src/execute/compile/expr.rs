@@ -1396,6 +1396,11 @@ pub(super) fn compile_bound_expr_fast(
             results,
             else_result,
         } => {
+            // Bind a bare WHEN MATCH as a scalar score so CASE's type
+            // check sees FLOAT instead of the WHERE membership predicate.
+            if operand.is_none() && conditions.iter().any(crate::fulltext::is_projection) {
+                return None;
+            }
             // Keep the eager cardinality check for plans that require it.
             // Dependent expressions with deferred evaluation stay in CASE.
             if visit_expressions(expr, |node| {

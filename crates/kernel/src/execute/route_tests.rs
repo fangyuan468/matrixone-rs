@@ -1579,3 +1579,108 @@ fn derived_topk_probes_only_when_executed() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn fulltext_prepare_describes_without_running_the_physical_plan() {
+    use crate::exec_guard::{clear_physical_select_count, physical_select_count};
+
+    let engine = Engine::open(&test_path("fulltext-prepare")).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE ft(id INT PRIMARY KEY, body TEXT, FULLTEXT(body))",
+    );
+    sql(&mut session, "INSERT INTO ft VALUES (1,'one'),(2,NULL)");
+    let query = "SELECT MATCH(body) AGAINST('one') AS score FROM ft";
+    sql(&mut session, &format!("CREATE VIEW scored AS {query}"));
+
+    for (query, count) in [(query, 1), ("SELECT score FROM scored", 2)] {
+        clear_physical_select_count();
+        let described = session.execute(query, &[], true).unwrap();
+        assert_eq!(described.columns[0].kind, "float32");
+        assert_eq!(physical_select_count(), 0);
+        sql(
+            &mut session,
+            &format!("PREPARE fulltext_stmt FROM '{}'", query.replace('\'', "''")),
+        );
+        assert_eq!(physical_select_count(), 0);
+        for reply in [
+            sql(&mut session, "EXECUTE fulltext_stmt"),
+            session.execute_prepared(query, &[]).unwrap(),
+            sql(&mut session, query),
+        ] {
+            assert_eq!(reply.rows.len(), count);
+            assert_eq!(reply.columns[0].kind, "float32");
+        }
+        assert_eq!(physical_select_count(), 3);
+        sql(&mut session, "DEALLOCATE PREPARE fulltext_stmt");
+    }
+}
+
+#[test]
+fn fulltext_distinct_releases_budget_and_view_checks_source_privileges() {
+    use std::sync::atomic::Ordering;
+
+    let engine = Engine::open(&test_path("fulltext-route")).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE ft(id INT PRIMARY KEY, body TEXT, FULLTEXT(body))",
+        "INSERT INTO ft VALUES (1,'one'),(2,'one one'),(3,NULL),(4,'two')",
+        "SET view_security_type='DEFINER'",
+        "CREATE VIEW scored AS SELECT id,MATCH(body) AGAINST('one') AS score FROM ft",
+        "SET view_security_type='INVOKER'",
+        "CREATE VIEW invoker_scored AS SELECT id,MATCH(body) AGAINST('one') AS score FROM ft",
+        "CREATE ROLE ft_reader",
+        "CREATE USER ft_user IDENTIFIED BY 'synthetic' DEFAULT ROLE ft_reader",
+        "GRANT SELECT ON TABLE default.scored TO ft_reader",
+        "GRANT SELECT ON TABLE default.invoker_scored TO ft_reader",
+    ] {
+        sql(&mut session, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "ft_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    assert_eq!(
+        sql(
+            &mut reader,
+            "SELECT id FROM scored WHERE score IS NULL ORDER BY id"
+        )
+        .rows,
+        [vec![Cell::Int(3)], vec![Cell::Int(4)]]
+    );
+    let invoker = "SELECT id FROM invoker_scored WHERE score IS NULL ORDER BY id";
+    assert_eq!(reader.execute(invoker, &[], false).unwrap_err().code, 20101);
+    sql(
+        &mut session,
+        "GRANT SELECT ON TABLE default.ft TO ft_reader",
+    );
+    assert_eq!(
+        sql(&mut reader, invoker).rows,
+        [vec![Cell::Int(3)], vec![Cell::Int(4)]]
+    );
+
+    let query = "SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') LIMIT 1";
+    let parent = Budget::new(16 * 1024 * 1024);
+    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+    let cancel = session.cancel.clone();
+    route::TEST_READ_HOOK.with(|slot| {
+        let cancel = cancel.clone();
+        *slot.borrow_mut() = Some(Box::new(move |_| cancel.store(true, Ordering::Release)));
+    });
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1317);
+    assert_eq!(parent.used(), 0);
+    route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
+    cancel.store(false, Ordering::Release);
+
+    let small = Budget::new(256);
+    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(small.clone()));
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1037);
+    assert_eq!(small.used(), 0);
+    route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(sql(&mut session, query).rows, [vec![Cell::Int(2)]]);
+}

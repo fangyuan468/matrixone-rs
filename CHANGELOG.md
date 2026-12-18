@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-18 — 阶段 A 第 4 刀全文补修
+
+- **Fixed** 直接 MATCH 和 CTAS 评分恢复 FLOAT。DISTINCT 保留隐式评分、去重后排序与分页。持久视图和派生来源保留未命中的行及 NULL 评分。
+- **Fixed** 裸 MATCH 作为搜索式 CASE 条件时恢复绑定错误 20203 / HY000。显式比较可区分零分命中与 NULL。
+- **Validation** 补充 MySQL 三入口、持久视图重开、CTAS 读回和物理计划执行计数回归。固定 MO 对照及差异见 [ADR 0200](docs/adr/0200-single-query-executor.md#a-4-全文评分去重和关系读取)。
+
 ### 2026-12-18 — 阶段 A 第 4 刀
 
 - **Removed** 移除查询引擎选择变量，以及编译未命中时的旧查询、聚合和排序执行入口。

@@ -35,9 +35,9 @@ use crate::{
     execute::{
         expression::{BoundExpr, BoundPredicate},
         physical::{
-            ApplyOp, DerivedOp, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType, LimitOp,
-            PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode, TableFunctionOp,
-            WindowOp,
+            AggregateSpec, ApplyOp, DerivedOp, FilterOp, HashAggregateOp, JoinOutputSlot, JoinType,
+            LimitOp, PhysicalOp, PhysicalPlan, ProjectOp, RuntimeTarget, SortOp, SpoolNode,
+            TableFunctionOp, WindowOp,
         },
     },
     sort::SortDirection,
@@ -1120,6 +1120,8 @@ pub(super) struct BoundClauses {
     pub(super) having_index: Option<usize>,
     pub(super) order_range: std::ops::Range<usize>,
     pub(super) order_specs: Vec<(bool, Option<bool>)>,
+    pub(super) explicit_order: bool,
+    pub(super) filter_fulltext_projection: bool,
     pub(super) ranges: Vec<std::ops::Range<usize>>,
     pub(super) global_info: Vec<(usize, usize, Kind)>,
     pub(super) has_json_widths: bool,
@@ -1601,8 +1603,14 @@ pub(super) fn bind_select_clauses(
             order_specs.push((asc, nulls_first));
         }
     }
+    let direct_fulltext = parsed.inputs.len() == 1
+        && !scope.shared.in_derived
+        && !scope
+            .context
+            .subqueries
+            .is_some_and(|subqueries| subqueries.is_view_definition());
     if order.is_none()
-        && parsed.inputs.len() == 1
+        && direct_fulltext
         && group_start == group_end
         && having_index.is_none()
         && !select_exprs.iter().any(contains_aggregate)
@@ -1610,7 +1618,7 @@ pub(super) fn bind_select_clauses(
         let scores = select
             .selection
             .iter()
-            .filter(|expr| !parsed.distinct && crate::fulltext::is_projection(expr))
+            .filter(|expr| crate::fulltext::is_projection(expr))
             .chain(
                 select_exprs
                     .iter()
@@ -1816,6 +1824,8 @@ pub(super) fn bind_select_clauses(
         having_index,
         order_range: order_start..order_end,
         order_specs,
+        explicit_order: order.is_some(),
+        filter_fulltext_projection: direct_fulltext,
         ranges,
         global_info,
         has_json_widths,
@@ -1980,7 +1990,7 @@ pub(super) fn build_output_pipeline(
         || having_ast.is_some_and(contains_aggregate)
         || order_ast.iter().any(contains_aggregate);
     let filters_projection =
-        inputs.len() == 1 && select_ast.iter().any(crate::fulltext::is_projection);
+        clauses.filter_fulltext_projection && select_ast.iter().any(crate::fulltext::is_projection);
     if !has_aggregates && having_ast.is_some() {
         let mut ungrouped_col = None;
         for expr in select_ast.iter().chain(having_ast) {
@@ -2188,7 +2198,7 @@ pub(super) fn build_output_pipeline(
             {
                 order_matching_select.push((Ok(pos), spec));
             } else {
-                if distinct {
+                if distinct && clauses.explicit_order {
                     return Err(distinct_order_err());
                 }
                 let extra_pos = raw_proj_exprs.len();
@@ -2293,13 +2303,25 @@ pub(super) fn build_output_pipeline(
                 kind: kind.clone(),
             });
         }
+        // Hidden DISTINCT keys are scores of a matched WHERE expression.
+        // Each is non-NULL, so ANY_VALUE keeps the first score in each group.
+        let aggregates = post_kinds
+            .iter()
+            .enumerate()
+            .skip(select_ast.len())
+            .map(|(i, kind)| {
+                AggregateSpec::AnyValue(BoundExpr::Slot {
+                    slot: SlotId(i as u16),
+                    kind: kind.clone(),
+                })
+            })
+            .collect();
         root_op = PhysicalOp::HashAggregate(HashAggregateOp {
             input: Box::new(root_op),
             group_by: dedup_groups,
-            aggregates: Vec::new(),
-            output_schema: crate::execute::schema(post_kinds[..select_ast.len()].to_vec()),
+            aggregates,
+            output_schema: crate::execute::schema(post_kinds.clone()),
         });
-        post_kinds.truncate(select_ast.len());
     }
 
     if !hidden_order_slots.is_empty() {

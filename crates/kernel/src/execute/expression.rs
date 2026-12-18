@@ -607,7 +607,7 @@ impl BoundExpr {
             } => &Kind::Int,
             Self::MatchAgainst {
                 as_filter: false, ..
-            } => &Kind::Float,
+            } => &crate::fulltext::SCORE_KIND,
             Self::Const(v) => v.kind(),
             Self::Add { plan, .. }
             | Self::Multiply { plan, .. }

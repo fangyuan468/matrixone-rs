@@ -9,6 +9,8 @@ use sqlparser::ast::{
 };
 use std::{cell::RefCell, collections::HashMap};
 
+pub(crate) const SCORE_KIND: Kind = Kind::Float32;
+
 pub(crate) fn missing_index() -> Error {
     Error::new(
         20105,
@@ -194,7 +196,7 @@ pub(crate) fn validate(
     let mode = mode(modifier)?;
     let index = index_for(schema, columns)?;
     validate_multi_value(index, search, mode)?;
-    Ok(Kind::Float32)
+    Ok(SCORE_KIND)
 }
 
 fn validate_multi_value(index: &crate::types::Index, search: &str, mode: Mode) -> Result<()> {
