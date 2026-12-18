@@ -555,6 +555,5 @@ fn project(
         &session.cancel,
         prepare,
         None,
-    )?
-    .ok_or_else(|| Error::unsupported("UPDATE JOIN shape is not implemented"))
+    )
 }

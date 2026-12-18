@@ -1028,6 +1028,7 @@ impl DataBatch {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn select_ordered_values(
         &self,
         column: usize,
@@ -1076,6 +1077,7 @@ impl DataBatch {
         Some(selected)
     }
 
+    #[cfg(test)]
     pub(crate) fn select_null_values(&self, column: usize, negated: bool) -> Option<Vec<u32>> {
         let column = self.columns.get(column)?;
         if matches!(column, Vector::Ignored) || column.len() != self.rows {
@@ -1090,6 +1092,7 @@ impl DataBatch {
         Some(selected)
     }
 
+    #[cfg(test)]
     pub(crate) fn select_date_days(
         &self,
         column: usize,
@@ -1118,6 +1121,7 @@ impl DataBatch {
         Some(selected)
     }
 
+    #[cfg(test)]
     pub(crate) fn select_fixed_decimal(
         &self,
         column: usize,
@@ -1255,25 +1259,6 @@ impl BatchValue<'_> {
             Self::Cell(value) => value.clone(),
         }
     }
-
-    pub(crate) fn equals_cell(self, other: &Cell) -> Result<bool> {
-        let equal = match (self, other) {
-            (Self::Null, Cell::Null) => true,
-            (Self::Int(left), Cell::Int(right)) => left == *right,
-            (Self::UInt(left), Cell::UInt(right)) => left == *right,
-            (Self::DateDays(left), Cell::Date(right)) => canonical_date_days(right) == Some(left),
-            (Self::Float(left), Cell::Float(right)) => {
-                left.is_finite() && right.is_finite() && left == *right
-            }
-            (Self::Date(left), Cell::Date(right))
-            | (Self::DateTime(left), Cell::DateTime(right))
-            | (Self::Timestamp(left), Cell::Timestamp(right))
-            | (Self::Text(left), Cell::Text(right)) => left == right,
-            (Self::Time(left), Cell::Time(right)) => left == *right,
-            _ => self.into_cell() == *other,
-        };
-        Ok(equal)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1292,12 +1277,14 @@ impl<'a> BatchRow<'a> {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) enum RowRef<'a> {
     Cells(&'a [Cell]),
     Batch(BatchRow<'a>),
 }
 
+#[cfg(test)]
 impl<'a> RowRef<'a> {
     pub(crate) fn value(self, column: usize) -> Result<BatchValue<'a>> {
         match self {
@@ -1306,16 +1293,6 @@ impl<'a> RowRef<'a> {
                 .map(BatchValue::from_cell)
                 .ok_or_else(|| bad("invalid row for column reference")),
             Self::Batch(row) => row.value(column),
-        }
-    }
-
-    pub(crate) fn equals_cell(self, column: usize, other: Option<&Cell>) -> Result<bool> {
-        let Some(other) = other else {
-            return Ok(false);
-        };
-        match self {
-            Self::Cells(row) => Ok(row.get(column) == Some(other)),
-            Self::Batch(_) => self.value(column)?.equals_cell(other),
         }
     }
 }

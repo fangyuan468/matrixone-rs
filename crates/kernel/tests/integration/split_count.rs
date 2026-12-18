@@ -127,6 +127,20 @@ fn split_column_checks_do_not_evaluate_skipped_rows_or_branches() {
 }
 
 #[test]
+fn split_count_column_validation_spans_input_batches() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE counts(id INT PRIMARY KEY,n INT)");
+    sql(
+        &mut s,
+        "INSERT INTO counts SELECT result, 0 FROM generate_series(1,2048) g",
+    );
+    sql(&mut s, "INSERT INTO counts VALUES(2049,-1)");
+    let query = "SELECT SPLIT_PART('a::b','::',n) FROM counts";
+    assert_eq!(s.execute(query, &[], false).unwrap_err().code, 1690);
+}
+
+#[test]
 fn split_count_insert_select_keeps_failed_batches_atomic() {
     let f = Fixture::new();
     let mut s = f.session();

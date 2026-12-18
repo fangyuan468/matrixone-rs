@@ -26,8 +26,6 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 
 #[test]
 fn order_by_spills_on_the_statement_budget_and_keeps_sequence() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let _force = Force::new(1);
     let path = std::env::temp_dir().join(format!(
         "mors-sort-sql-{}-{}",

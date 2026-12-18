@@ -123,26 +123,9 @@ struct Prepared {
     bm25: bool,
 }
 
-pub(crate) struct Statement<'a> {
-    view: &'a View<'a>,
-    table: Option<String>,
-    schema: Option<&'a Schema>,
-    cache: RefCell<HashMap<String, Prepared>>,
-}
-
-impl<'a> Statement<'a> {
-    pub(crate) fn new(
-        view: &'a View<'a>,
-        table: Option<String>,
-        schema: Option<&'a Schema>,
-    ) -> Self {
-        Self {
-            view,
-            table,
-            schema,
-            cache: RefCell::new(HashMap::new()),
-        }
-    }
+#[derive(Default)]
+pub(crate) struct ScoreCache {
+    tables: RefCell<HashMap<String, HashMap<Expr, Prepared>>>,
 }
 
 fn invalid_search() -> Error {
@@ -229,42 +212,43 @@ fn validate_multi_value(index: &crate::types::Index, search: &str, mode: Mode) -
     Ok(())
 }
 
-impl crate::context::Fulltext for Statement<'_> {
-    fn eval(
+impl ScoreCache {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn eval(
         &self,
+        view: &View<'_>,
+        table: &str,
+        schema: &Schema,
         columns: &[Ident],
         value: &Value,
         modifier: &Option<SearchModifier>,
         row: &[Cell],
+        as_filter: bool,
         context: EvalContext<'_>,
     ) -> Result<Cell> {
         let key = Expr::MatchAgainst {
             columns: columns.to_vec(),
             match_value: value.clone(),
             opt_search_modifier: modifier.clone(),
-        }
-        .to_string();
-        if !self.cache.borrow().contains_key(&key) {
-            let schema = self.schema.ok_or_else(missing_index)?;
-            let index = index_for(Some(schema), columns)?;
-            let table = self.table.as_deref().ok_or_else(missing_index)?;
-            let prepared = Prepared::new(
-                self.view,
+        };
+        let mut tables = self.tables.borrow_mut();
+        let searches = tables.entry(table.to_owned()).or_default();
+        let prepared = match searches.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Prepared::new(
+                view,
                 table,
-                index,
+                index_for(Some(schema), columns)?,
                 search_string(value)?,
                 mode(modifier)?,
                 context.fulltext_relevancy_algorithm,
                 context.cancel,
-            )?;
-            self.cache.borrow_mut().insert(key.clone(), prepared);
-        }
-        let cache = self.cache.borrow();
-        let prepared = cache.get(&key).expect("prepared FULLTEXT expression");
+            )?),
+        };
         let score = prepared
             .tokens(row, context.cancel)?
             .and_then(|tokens| prepared.score(&tokens));
-        if context.fulltext_filter {
+        if as_filter {
             Ok(Cell::Int(i64::from(score.is_some())))
         } else {
             Ok(score.map_or(Cell::Null, |score| Cell::Float(f64::from(score))))
@@ -337,7 +321,7 @@ impl Prepared {
             return Ok(prepared);
         }
         let mut total_doc_len = 0u64;
-        view.for_each_row(table, cancel, None, None, None, &mut |(_, row)| {
+        view.for_each_row(table, cancel, None, None, &mut |(_, row)| {
             check_cancel(cancel)?;
             let Some(tokens) = prepared.tokens(&row, cancel)? else {
                 return Ok(true);

@@ -88,10 +88,6 @@ impl ResolvedScope<'_> {
     pub(crate) fn index(&self) -> usize {
         self.index
     }
-    pub(crate) fn name(&self) -> &str {
-        &self.field.name
-    }
-
     pub(crate) fn kind(&self) -> Kind {
         self.field.kind.clone()
     }
@@ -297,19 +293,12 @@ pub(crate) trait Subqueries: RelationStatistics {
         context: EvalContext<'_>,
         run: &mut dyn FnMut(&crate::storage::View<'_>, EvalContext<'_>) -> Result<()>,
     ) -> Result<()>;
-    fn scan_cache(&self) -> &dyn crate::storage::StatementScanCache;
     fn schema(
         &self,
         query: &Query,
         context: EvalContext<'_>,
         schema: Option<&Schema>,
     ) -> Result<Schema>;
-    fn is_correlated(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        schema: Option<&Schema>,
-    ) -> Result<bool>;
     fn scalar(
         &self,
         query: &Query,
@@ -317,14 +306,6 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Cell>;
-    fn in_scan_key(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        schema: &Schema,
-        left: &Expr,
-        columns: Vec<usize>,
-    ) -> Option<crate::storage::ScanCacheKey>;
     fn exists(
         &self,
         query: &Query,
@@ -339,12 +320,6 @@ pub(crate) trait Subqueries: RelationStatistics {
         context: EvalContext<'_>,
         schema: Option<&Schema>,
     ) -> Result<Option<Rc<dyn Any>>>;
-    fn share_exists_candidates(
-        &self,
-        first: &dyn Any,
-        second: &dyn Any,
-        context: EvalContext<'_>,
-    ) -> Result<()>;
     fn probe_exists_filter(
         &self,
         plan: &dyn Any,
@@ -352,15 +327,6 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         row: &[Cell],
     ) -> Result<bool>;
-    /// Probe a prepared correlated EXISTS directly from a column batch.
-    /// None means this plan cannot safely use the batch path.
-    fn probe_exists_batch(
-        &self,
-        plan: &dyn Any,
-        context: EvalContext<'_>,
-        schema: Option<&Schema>,
-        batch: &crate::batch::DataBatch,
-    ) -> Result<Option<Vec<bool>>>;
     #[allow(clippy::too_many_arguments)]
     fn in_subquery(
         &self,
@@ -380,14 +346,6 @@ pub(crate) trait Subqueries: RelationStatistics {
         row: &[Cell],
         left: &Expr,
     ) -> Result<Option<Rc<dyn Any>>>;
-    fn prepare_batch_in_subquery(
-        &self,
-        query: &Query,
-        context: EvalContext<'_>,
-        schema: Option<&Schema>,
-        row: &[Cell],
-        left: &Expr,
-    ) -> Result<Option<Rc<dyn Any>>>;
     fn probe_in_subquery(
         &self,
         prepared: &dyn Any,
@@ -397,17 +355,6 @@ pub(crate) trait Subqueries: RelationStatistics {
         values: &[Cell],
         negated: bool,
     ) -> Result<Cell>;
-    /// Probe a supported scalar IN/MARK plan directly from a column batch.
-    /// None requests the ordinary row path.
-    fn probe_in_batch(
-        &self,
-        prepared: &dyn Any,
-        context: EvalContext<'_>,
-        schema: Option<&Schema>,
-        batch: &crate::batch::DataBatch,
-        expr: &Expr,
-        negated: bool,
-    ) -> Result<Option<Vec<Option<bool>>>>;
     #[allow(clippy::too_many_arguments)]
     fn quantified_subquery(
         &self,
@@ -632,7 +579,6 @@ pub(crate) struct EvalContext<'a> {
     // Visible relation columns for the current SELECT's expression scope.
     pub scope_columns: Option<&'a [OuterColumn]>,
     // Applies only to the current SELECT, never to its derived/view sources.
-    pub exists_only: bool,
     pub evaluation_cache: Option<&'a EvaluationCache>,
     pub validate_in_range_constants: ValidateInRangeConstants,
     // One statement-wide account shared by aggregate, JOIN, and SQL ORDER BY spills.

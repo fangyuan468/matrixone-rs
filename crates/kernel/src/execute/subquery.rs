@@ -9,7 +9,7 @@ use std::sync::{
 use sqlparser::ast::BinaryOperator;
 
 use super::{
-    expression::{KeyAtom, canonical_atom},
+    expression::{BoundExpr, KeyAtom, canonical_atom},
     physical::{ChunkGather, ExecContext, PhysicalPlan, RuntimeFilterTable, ScanLookup},
 };
 use crate::{
@@ -46,6 +46,7 @@ pub(super) struct SubqueryBinding {
     pub(super) values: Vec<Kind>,
     pub(super) literal_nulls: Vec<bool>,
     pub(super) in_predicate: bool,
+    pub(super) batch_filter: bool,
     pub(super) partition_slice: Option<PartitionSlice>,
 }
 
@@ -344,6 +345,8 @@ impl Group {
 // subsets; the bound SELECT still applies the complete SQL predicate.
 pub(super) struct DependentPlan {
     pub(super) reuse_slot: Option<usize>,
+    // Index of the other consumer and index of the wider physical source.
+    pub(super) candidate_peer: Option<(usize, usize)>,
     pub(super) charge_scans: bool,
     pub(super) reuse_partitions: bool,
     pub(super) check_scalar_before_case: bool,
@@ -600,7 +603,12 @@ struct DependentRuntime {
     partitions: RefCell<HashMap<(bool, Vec<KeyAtom>), CachedPartition>>,
 }
 
+pub(super) enum BatchFilter {
+    Exists,
+    Mark,
+}
 pub(super) trait SubqueryResults {
+    fn batch_filter(&self, index: usize, args: &[BoundExpr]) -> Option<BatchFilter>;
     fn probe(&self, index: usize, hashed: bool, args: &[Cell]) -> Result<Cell>;
 }
 
@@ -686,29 +694,6 @@ impl SubqueryRuntime<'_, '_, '_, '_> {
         Ok(index)
     }
 
-    // Share the immutable index only. A different residual predicate must
-    // never see the other consumer's cached partition results.
-    pub(super) fn share_candidates(
-        &self,
-        wider: &DependentPlan,
-        other: &SubqueryState,
-    ) -> Result<()> {
-        let targets = [&self.state.dependent[0], &other.dependent[0]];
-        if targets.iter().any(|slot| slot.get().is_some()) {
-            return Ok(());
-        }
-        let index = std::rc::Rc::new(self.build_candidates(wider, None, true)?);
-        for slot in targets {
-            slot.set(DependentRuntime {
-                candidates: Some(index.clone()),
-                prefixes: RefCell::new(HashMap::new()),
-                partitions: RefCell::new(HashMap::new()),
-            })
-            .map_err(|_| bad("reentered shared candidate build"))?;
-        }
-        Ok(())
-    }
-
     fn probe_dependent(
         &self,
         index: usize,
@@ -730,9 +715,23 @@ impl SubqueryRuntime<'_, '_, '_, '_> {
         let slot = &self.state.dependent[dependent.reuse_slot.unwrap_or(index)];
         if slot.get().is_none() {
             let candidates = if dependent.prefix.is_none() {
-                Some(std::rc::Rc::new(
-                    self.build_candidates(dependent, None, true)?,
-                ))
+                // Partition results stay local to each residual predicate.
+                let (source, cached) = if let Some((peer, source)) = dependent.candidate_peer {
+                    let source = self.plans[source]
+                        .dependent
+                        .as_deref()
+                        .expect("candidate source");
+                    let cached = self.state.dependent[peer]
+                        .get()
+                        .and_then(|state| state.candidates.clone());
+                    (source, cached)
+                } else {
+                    (dependent, None)
+                };
+                Some(match cached {
+                    Some(index) => index,
+                    None => std::rc::Rc::new(self.build_candidates(source, None, true)?),
+                })
             } else {
                 None
             };
@@ -950,58 +949,28 @@ impl SubqueryRuntime<'_, '_, '_, '_> {
         }
         probe(slot.get().expect("ready subquery build"))
     }
-
-    pub(super) fn independent_in_keys(
-        &self,
-        hashed: bool,
-    ) -> Result<Option<Vec<Vec<crate::keys::EqualityKey>>>> {
-        check_cancel(self.exec.cancel)?;
-        let [plan] = self.plans else {
-            return Ok(None);
-        };
-        if !plan.binding.in_predicate || !plan.binding.keys.is_empty() || plan.dependent.is_some() {
-            return Ok(None);
-        }
-        self.with_build(0, plan, hashed, |build| {
-            let Some(group) = build.groups.get(&[][..]) else {
-                return Ok(Some(Vec::new()));
-            };
-            if group.has_null {
-                return Ok(None);
-            }
-            if hashed {
-                if !group.nullable.is_empty() {
-                    return Ok(None);
-                }
-                return Ok(group
-                    .known
-                    .iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|atom| match atom {
-                                KeyAtom::Int(value) => i64::try_from(*value)
-                                    .ok()
-                                    .map(crate::keys::EqualityKey::Int),
-                                _ => None,
-                            })
-                            .collect()
-                    })
-                    .collect());
-            }
-            Ok(group
-                .nullable
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|cell| crate::keys::equality_key(&cell.cell).ok())
-                        .collect()
-                })
-                .collect())
-        })
-    }
 }
 
 impl SubqueryResults for SubqueryRuntime<'_, '_, '_, '_> {
+    fn batch_filter(&self, index: usize, args: &[BoundExpr]) -> Option<BatchFilter> {
+        let binding = &self.plans.get(index)?.binding;
+        if !binding.batch_filter {
+            return None;
+        }
+        match &binding.mode {
+            SubqueryMode::Exists { .. } => Some(BatchFilter::Exists),
+            SubqueryMode::Compare { .. }
+                if matches!(
+                    args.get(binding.keys.len()..),
+                    Some([BoundExpr::Slot { kind, .. }]) if kind.is_integer()
+                ) =>
+            {
+                Some(BatchFilter::Mark)
+            }
+            _ => None,
+        }
+    }
+
     fn probe(&self, index: usize, hashed: bool, args: &[Cell]) -> Result<Cell> {
         check_cancel(self.exec.cancel)?;
         #[cfg(test)]

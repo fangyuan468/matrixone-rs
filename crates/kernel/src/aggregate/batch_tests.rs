@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::Cell;
 
 #[test]
 fn decimal_batch_size_boundaries_match_scalar() {
@@ -11,7 +12,6 @@ fn decimal_batch_size_boundaries_match_scalar() {
             .as_nanos()
     ));
     let engine = crate::engine::Engine::open(&path).unwrap();
-    let _legacy = crate::execute::route::with_legacy_mode();
     let mut session = engine.session();
     let run =
         |session: &mut crate::engine::Session, sql: &str| session.execute(sql, &[], false).unwrap();
@@ -57,7 +57,6 @@ fn sql_batch_groups_nullable_composite_keys_and_distinct() {
             .as_nanos()
     ));
     let engine = crate::engine::Engine::open(&path).unwrap();
-    let _legacy = crate::execute::route::with_legacy_mode();
     let mut session = engine.session();
     let run =
         |session: &mut crate::engine::Session, sql: &str| session.execute(sql, &[], false).unwrap();
@@ -158,7 +157,6 @@ fn sql_batch_groups_retry_external_on_state_budget() {
             .as_nanos()
     ));
     let engine = crate::engine::Engine::open(&path).unwrap();
-    let _legacy = crate::execute::route::with_legacy_mode();
     let mut session = engine.session();
     let run =
         |session: &mut crate::engine::Session, sql: &str| session.execute(sql, &[], false).unwrap();
@@ -167,17 +165,14 @@ fn sql_batch_groups_retry_external_on_state_budget() {
         &mut session,
         "INSERT INTO bg_budget SELECT result,result FROM generate_series(1,10000,1) g",
     );
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let result = run(
         &mut session,
         "SELECT k,COUNT(DISTINCT v) FROM bg_budget GROUP BY k",
     );
     assert_eq!(result.rows.len(), 10000);
     assert!(result.rows.iter().all(|row| row[1] == Cell::Int(1)));
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

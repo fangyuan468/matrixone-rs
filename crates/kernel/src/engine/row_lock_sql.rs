@@ -130,7 +130,7 @@ pub(super) fn with_lock_context<T>(self_: &Session, f: impl FnOnce(EvalContext<'
         candidate_primary_in: None,
         outer: None,
         scope_columns: None,
-        exists_only: false,
+
         evaluation_cache: None,
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
@@ -1043,7 +1043,6 @@ fn subquery_locks(
             &reference,
             context.cancel,
             None,
-            None,
             Some(&project_none),
             &mut |_| {
                 seen += 1;
@@ -1169,7 +1168,7 @@ fn collect_matching_locks(
     let mut matches = 0;
     let mut locks = Vec::new();
     let mut bounded = true;
-    view.for_each_row(name, context.cancel, None, None, None, &mut |(key, row)| {
+    view.for_each_row(name, context.cancel, None, None, &mut |(key, row)| {
         seen += 1;
         if seen > max_scanned {
             bounded = false;
@@ -1672,7 +1671,7 @@ pub(super) fn pin_autocommit_update(
         candidate_primary_in: None,
         outer: None,
         scope_columns: None,
-        exists_only: false,
+
         evaluation_cache: None,
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),

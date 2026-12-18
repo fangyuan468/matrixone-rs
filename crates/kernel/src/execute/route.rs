@@ -1,6 +1,5 @@
-//! Admission and execution for a single ungrouped DECIMAL aggregate.
+//! Query compilation, execution and statement resource admission.
 pub(super) mod dual_scan;
-use std::ffi::OsString;
 use std::sync::atomic::AtomicBool;
 
 use sqlparser::ast::{
@@ -23,36 +22,6 @@ use crate::storage::{
 };
 use crate::types::{Cell, Error, Kind, Reply, Result, Schema, check_cancel};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
-    Legacy,
-    Auto,
-    Vector,
-}
-
-impl Mode {
-    pub(crate) fn parse(value: Option<OsString>) -> Result<Self> {
-        match value.as_deref().and_then(|value| value.to_str()) {
-            None if value.is_none() => Ok(Self::Auto),
-            Some("legacy") => Ok(Self::Legacy),
-            Some("auto") => Ok(Self::Auto),
-            Some("vector") => Ok(Self::Vector),
-            _ => Err(crate::types::bad(
-                "MORS_EXEC_ENGINE must be legacy, auto or vector",
-            )),
-        }
-    }
-
-    fn unsupported(self, reason: &'static str) -> Result<Option<Reply>> {
-        if self == Self::Vector {
-            Err(Error::unsupported(format!("vector execution: {reason}")))
-        } else {
-            record(Self::Legacy, reason);
-            Ok(None)
-        }
-    }
-}
-
 #[cfg(test)]
 type TestReadHook = Option<Box<dyn Fn(usize)>>;
 
@@ -61,39 +30,14 @@ type TestCandidateReadHook = Option<Box<dyn Fn()>>;
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static LAST_ROUTE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_DISABLE_DECIMAL_SPECIALIZATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static LAST_STATS: std::cell::Cell<(u64, u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
-    pub(crate) static TEST_MODE: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
     pub(crate) static TEST_PARENT_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(crate) static TEST_QUERY_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(crate) static TEST_READ_HOOK: std::cell::RefCell<TestReadHook> = const { std::cell::RefCell::new(None) };
     pub(crate) static TEST_CANDIDATE_READ_HOOK: std::cell::RefCell<TestCandidateReadHook> = const { std::cell::RefCell::new(None) };
     pub(super) static TEST_READ_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TEST_MORSEL_SUBMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(crate) struct TestModeGuard(Option<Mode>);
-
-#[cfg(test)]
-impl Drop for TestModeGuard {
-    fn drop(&mut self) {
-        TEST_MODE.set(self.0);
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn with_legacy_mode() -> TestModeGuard {
-    let previous = TEST_MODE.get();
-    TEST_MODE.set(Some(Mode::Legacy));
-    TestModeGuard(previous)
-}
-
-fn record(mode: Mode, _reason: &str) {
-    #[cfg(test)]
-    LAST_ROUTE.set(Some(mode));
-    #[cfg(not(test))]
-    let _ = mode;
 }
 
 enum AggregateInput<'a> {
@@ -520,84 +464,6 @@ impl BoundRowSubquery {
         })
     }
 
-    pub(crate) fn share_candidates(
-        &self,
-        other: &Self,
-        view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
-        context: EvalContext<'_>,
-        budget: &RowSubqueryBudget,
-    ) -> Result<()> {
-        use super::expression::BoundExpr;
-        use super::physical::PhysicalOp;
-        // Only a projection of unfiltered base columns has the same input
-        // regardless of the alias used in the two query blocks.
-        fn source(op: &PhysicalOp, slot: usize) -> Option<(&str, usize)> {
-            match op {
-                PhysicalOp::Project(p) => match p.exprs.get(slot)? {
-                    BoundExpr::Slot { slot, .. } => source(&p.input, slot.0 as usize),
-                    _ => None,
-                },
-                PhysicalOp::ColumnScan(scan)
-                    if scan.predicate.is_none()
-                        && scan.prune.is_empty()
-                        && scan.lookup.is_none()
-                        && scan.ivfflat_query.is_none()
-                        && !scan.include_row_key =>
-                {
-                    Some((&scan.table, scan.output_sources.get(slot)?.1))
-                }
-                _ => None,
-            }
-        }
-        let (Some(a), Some(b)) = (&self.plan.dependent, &other.plan.dependent) else {
-            return Ok(());
-        };
-        if self.slots != other.slots
-            || a.equality != b.equality
-            || a.range != b.range
-            || [a, b].iter().any(|p| {
-                p.prefix.is_some()
-                    || p.limit_zero
-                    || !p.reuse_partitions
-                    || p.charge_scans
-                    || !p.right.subqueries.is_empty()
-            })
-        {
-            return Ok(());
-        }
-        let (small, wide) = if a.right.output_width <= b.right.output_width {
-            (a, b)
-        } else {
-            (b, a)
-        };
-        if small.right.output_width == 0
-            || (0..wide.right.output_width).any(|i| {
-                let Some(column) = source(&wide.right.root, i) else {
-                    return true;
-                };
-                i < small.right.output_width && source(&small.right.root, i) != Some(column)
-            })
-        {
-            return Ok(());
-        }
-        self.with_runtime(view, sequences, context, budget, |runtime| {
-            runtime.share_candidates(wide, &other.state)
-        })
-    }
-
-    pub(crate) fn independent_in_keys(
-        &self,
-        view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
-        context: EvalContext<'_>,
-        budget: &RowSubqueryBudget,
-    ) -> Result<Option<Vec<Vec<crate::keys::EqualityKey>>>> {
-        self.with_runtime(view, sequences, context, budget, |runtime| {
-            runtime.independent_in_keys(self.hash_mark)
-        })
-    }
-
     fn with_runtime<T>(
         &self,
         view: &View<'_>,
@@ -628,6 +494,7 @@ impl BoundRowSubquery {
                     subqueries: None,
                     context: Some(context),
                     view: Some(view),
+                    fulltext: None,
                 },
                 limit_stop: None,
                 candidates: None,
@@ -645,63 +512,14 @@ impl BoundRowSubquery {
 }
 
 pub(crate) struct Route {
-    mode: Mode,
     cpu: &'static CpuPool,
 }
 
-fn is_core_select(query: &Query, view: &View<'_>, context: EvalContext<'_>) -> bool {
-    if query.with.is_some() || crate::bind::has_subquery(query) {
-        return false;
-    }
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return false;
-    };
-    fn factor_is_core(factor: &TableFactor, view: &View<'_>, context: EvalContext<'_>) -> bool {
-        match factor {
-            TableFactor::Table { name, .. } => {
-                if let Ok(full_name) = crate::schema::table_name(name, context.database)
-                    && crate::views::definition(view, &full_name)
-                        .ok()
-                        .flatten()
-                        .is_some()
-                {
-                    return false;
-                }
-                true
-            }
-            TableFactor::NestedJoin {
-                table_with_joins,
-                alias: None,
-            } => {
-                factor_is_core(&table_with_joins.relation, view, context)
-                    && table_with_joins
-                        .joins
-                        .iter()
-                        .all(|j| factor_is_core(&j.relation, view, context))
-            }
-            _ => false,
-        }
-    }
-    select.from.iter().all(|item| {
-        factor_is_core(&item.relation, view, context)
-            && item
-                .joins
-                .iter()
-                .all(|j| factor_is_core(&j.relation, view, context))
-    })
-}
-
 impl Route {
-    pub(crate) fn captures_read_ctes(&self) -> bool {
-        let _ = self.mode;
-        true
-    }
-
-    pub(crate) fn configured() -> Result<Self> {
-        Ok(Self {
-            mode: Mode::parse(std::env::var_os("MORS_EXEC_ENGINE"))?,
+    pub(crate) fn new() -> Self {
+        Self {
             cpu: CpuPool::shared(),
-        })
+        }
     }
 
     pub(crate) fn wake(&self) {
@@ -754,23 +572,6 @@ impl Route {
         }))
     }
 
-    pub(crate) fn select_general(
-        &self,
-        query: &Query,
-        view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
-        context: EvalContext<'_>,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Reply>> {
-        let mode = self.mode;
-        #[cfg(test)]
-        let mode = TEST_MODE.get().unwrap_or(mode);
-        if mode == Mode::Legacy && !is_core_select(query, view, context) {
-            return Ok(None);
-        }
-        self.select_general_inner(query, view, Some(sequences), context, cancel, None)
-    }
-
     #[inline(never)]
     fn select_general_inner(
         &self,
@@ -780,7 +581,7 @@ impl Route {
         context: EvalContext<'_>,
         cancel: &AtomicBool,
         sink: Option<&mut crate::types::RowSink<'_>>,
-    ) -> Result<Option<Reply>> {
+    ) -> Result<Reply> {
         let cpu = self.cpu;
         check_cancel(cancel)?;
         let lock_root = context.lock_trace.filter(|_| !query.locks.is_empty());
@@ -817,7 +618,7 @@ impl Route {
             super::compile::CompileMode::Execute,
         ) {
             Ok(Some(compiled)) => compiled,
-            Ok(None) => return Ok(None),
+            Ok(None) => return Err(unsupported_shape(query)),
             Err(error) => return Err(error),
         };
         let reply = Reply {
@@ -825,6 +626,19 @@ impl Route {
             result_schema: Some(schema),
             ..Reply::default()
         };
+        #[cfg(test)]
+        let allow_specialization = !TEST_DISABLE_DECIMAL_SPECIALIZATION.get();
+        #[cfg(not(test))]
+        let allow_specialization = true;
+        if allow_specialization
+            && sink.is_none()
+            && context.lock_trace.is_none()
+            && let Some((name, _, _)) = candidate(query)
+            && let Some(reply) =
+                self.select_candidate(name, query, view, context, cancel, &reply)?
+        {
+            return Ok(reply);
+        }
         let enclosing_budget = ACTIVE_PLAN_BUDGET.with(|slot| slot.borrow().clone());
         let (budget, _admission) = if let Some(parent) = &enclosing_budget {
             (Budget::with_parent(QUERY_BUDGET_BYTES, parent), None)
@@ -832,12 +646,12 @@ impl Route {
             let (shared, admission) = shared_budget(cancel)?;
             (Budget::with_parent(QUERY_BUDGET_BYTES, &shared), admission)
         };
-        #[cfg(test)]
-        LAST_ROUTE.set(Some(Mode::Vector));
         let stats = super::physical::ExecutionStats::default();
         let run = |coordinator: &mut super::scheduler::Coordinator<'_>| {
             let previous = ACTIVE_PLAN_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
             let _scope = ActivePlanBudget(previous);
+            #[cfg(test)]
+            crate::exec_guard::record_physical_select();
             #[cfg(test)]
             record_test_read(&budget);
             #[cfg(test)]
@@ -913,7 +727,7 @@ impl Route {
                 reply.rows.truncate(limit);
             }
         }
-        Ok(Some(reply))
+        Ok(reply)
     }
 
     pub(crate) fn bind_query(
@@ -931,7 +745,16 @@ impl Route {
             super::compile::CompileMode::Describe,
         )?
         .map(|(_, schema, _)| schema)
-        .ok_or_else(|| Error::unsupported("query shape is not implemented"))
+        .ok_or_else(|| unsupported_shape(query))
+    }
+
+    pub(crate) fn describe_subquery(
+        query: &Query,
+        source: Option<&Schema>,
+        view: &View<'_>,
+        context: EvalContext<'_>,
+    ) -> Result<Option<(Schema, bool)>> {
+        super::compile::describe_subquery_for_row(query, source, view, context)
     }
 
     pub(crate) fn describe_select(
@@ -939,29 +762,24 @@ impl Route {
         view: &View<'_>,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
-        retain_plain_subquery_limit: bool,
-    ) -> Result<Option<(Reply, Schema)>> {
-        use super::compile::CompileMode;
+    ) -> Result<(Reply, Schema)> {
         check_cancel(cancel)?;
-        let mode = if retain_plain_subquery_limit {
-            CompileMode::DescribePlain
-        } else {
-            CompileMode::Describe
-        };
-        Ok(
-            super::compile::compile_select(query, view, context, cancel, mode)?.map(
-                |(_, schema, columns)| {
-                    (
-                        Reply {
-                            columns,
-                            result_schema: Some(schema.clone()),
-                            ..Reply::default()
-                        },
-                        schema,
-                    )
-                },
-            ),
-        )
+        let (_, schema, columns) = super::compile::compile_select(
+            query,
+            view,
+            context,
+            cancel,
+            super::compile::CompileMode::Describe,
+        )?
+        .ok_or_else(|| unsupported_shape(query))?;
+        Ok((
+            Reply {
+                columns,
+                result_schema: Some(schema.clone()),
+                ..Reply::default()
+            },
+            schema,
+        ))
     }
 
     pub(crate) fn select_general_for_caller(
@@ -972,26 +790,20 @@ impl Route {
         cancel: &AtomicBool,
         prepare: bool,
         sink: Option<&mut crate::types::RowSink<'_>>,
-    ) -> Result<Option<(Reply, Schema)>> {
+    ) -> Result<(Reply, Schema)> {
         if prepare {
-            return Self::describe_select(query, view, context, cancel, false);
+            return Self::describe_select(query, view, context, cancel);
         }
         check_cancel(cancel)?;
-        let route = Route {
-            mode: Mode::Vector,
-            cpu: CpuPool::shared(),
-        };
+        let route = Route::new();
         // Locking reads must reconstruct identities and apply the final slice first.
         let (stream, deferred) = if context.lock_trace.is_some() {
             (None, sink)
         } else {
             (sink, None)
         };
-        let Some(mut reply) =
-            route.select_general_inner(query, view, sequences, context, cancel, stream)?
-        else {
-            return Ok(None);
-        };
+        let mut reply =
+            route.select_general_inner(query, view, sequences, context, cancel, stream)?;
         let schema = reply
             .result_schema
             .clone()
@@ -1003,7 +815,7 @@ impl Route {
                 }
             }
         }
-        Ok(Some((reply, schema)))
+        Ok((reply, schema))
     }
 
     pub(crate) fn select(
@@ -1013,20 +825,8 @@ impl Route {
         sequences: &crate::sequences::Sequences,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
-    ) -> Result<Option<Reply>> {
-        let Self { mode, cpu: _ } = *self;
-        #[cfg(test)]
-        let mode = TEST_MODE.get().unwrap_or(mode);
-        let _ = mode;
-        // The single-table path handles indexed candidates and filters
-        // projected MATCH scores to documents that match the search.
-        if !crate::sql::is_multi(query) && crate::fulltext::needed(query) {
-            return Ok(None);
-        }
-        let Some((name, _, _)) = candidate(query) else {
-            return self.select_general(query, view, sequences, context, cancel);
-        };
-        self.select_candidate(name, query, view, sequences, context, cancel)
+    ) -> Result<Reply> {
+        self.select_general_inner(query, view, Some(sequences), context, cancel, None)
     }
 
     #[inline(never)]
@@ -1035,24 +835,13 @@ impl Route {
         name: &sqlparser::ast::ObjectName,
         query: &Query,
         view: &View<'_>,
-        sequences: &crate::sequences::Sequences,
         context: EvalContext<'_>,
         cancel: &AtomicBool,
+        result: &Reply,
     ) -> Result<Option<Reply>> {
-        let Self { mode, cpu } = *self;
-        #[cfg(test)]
-        let mode = TEST_MODE.get().unwrap_or(mode);
-        if mode == Mode::Legacy {
-            return self.select_general(query, view, sequences, context, cancel);
-        }
-        let fallback_to_general = || -> Result<Option<Reply>> {
-            if let Some(reply) = self.select_general(query, view, sequences, context, cancel)? {
-                return Ok(Some(reply));
-            }
-            mode.unsupported("unsupported candidate statement")
-        };
+        let cpu = self.cpu;
         if !view.is_committed_read() {
-            return fallback_to_general();
+            return Ok(None);
         }
         let name = crate::schema::table_name(name, context.database)?;
         let database = name
@@ -1063,40 +852,28 @@ impl Route {
             || crate::views::definition(view, &name)?.is_some()
             || view.subscription(context.tenant, database)?.is_some()
         {
-            return fallback_to_general();
+            return Ok(None);
         }
         let (_, schema) = match view.column_table(&name) {
             // The existing view path supplies the client-facing relation diagnostics.
             Err(error) if matches!(error.code, 1049 | 1146) => return Ok(None),
             Ok(Some(found)) => found,
-            Ok(None) => return mode.unsupported("ordinary column table required"),
+            Ok(None) => return Ok(None),
             Err(error) => return Err(error),
         };
         let bound = crate::relation_bind::query(query, false)?;
         let Some((_, filter, input)) = candidate(&bound) else {
-            return mode.unsupported("bound statement shape");
+            return Ok(None);
         };
         if Self::has_index_lookup(Some(filter), &schema, context) {
-            return fallback_to_general();
+            return Ok(None);
         }
         let Some(plan) = Plan::bind(input, filter, &schema, context) else {
-            return fallback_to_general();
+            return Ok(None);
         };
-        let SetExpr::Select(raw_select) = query.body.as_ref() else {
-            unreachable!();
-        };
-        let col_name = match raw_select.projection.first() {
-            Some(SelectItem::ExprWithAlias { alias, .. }) => alias.value.clone(),
-            Some(SelectItem::UnnamedExpr(e)) => {
-                crate::labels::expression(crate::bind::unparenthesized(e))
-            }
-            _ => "_c0".to_string(),
-        };
-        let mut schema = super::schema(vec![plan.product_kind.clone()]);
-        schema.fields[0].name = col_name.clone();
         let mut reply = Reply {
-            columns: vec![schema.fields[0].result_column(col_name)],
-            result_schema: Some(schema),
+            columns: result.columns.clone(),
+            result_schema: result.result_schema.clone(),
             ..Reply::default()
         };
         let (shared, admission) = shared_budget(cancel)?;
@@ -1106,7 +883,8 @@ impl Route {
             TEST_QUERY_BUDGET.with(|slot| *slot.borrow_mut() = Some(budget.clone()));
         }
         let mut sum = DecimalSum::new(plan.product_kind.clone(), &budget)?;
-        record(Mode::Vector, "admitted");
+        #[cfg(test)]
+        crate::exec_guard::record_physical_select();
         #[cfg(test)]
         let dual_enabled = dual_scan::TEST_WINDOW.with(|probe| probe.borrow().is_some());
         #[cfg(not(test))]
@@ -1204,6 +982,14 @@ impl Route {
         reply.rows.push(vec![sum.finish()?.value().clone()]);
         Ok(Some(reply))
     }
+}
+
+fn unsupported_shape(query: &Query) -> Error {
+    Error::unsupported(if crate::series::is_apply(query) {
+        "derived join shape is not implemented"
+    } else {
+        "query shape is not implemented"
+    })
 }
 
 thread_local! {

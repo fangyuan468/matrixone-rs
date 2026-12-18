@@ -21,7 +21,7 @@ mod subquery;
 mod tests;
 
 pub(super) use select::{CompileMode, compile_select};
-pub(super) use subquery::bind_subquery_for_row;
+pub(super) use subquery::{bind_subquery_for_row, describe_subquery_for_row};
 
 pub(super) const SUBQUERY_PLACEHOLDER_PREFIX: &str = "__mors_subquery_";
 pub(super) const CORR_PLACEHOLDER_PREFIX: &str = "__mors_corr_";
@@ -89,7 +89,7 @@ impl TableMask {
 #[derive(Default)]
 pub(super) struct SharedCompile {
     check_stored_prepare: bool,
-    plain_prepare_subqueries: Option<Vec<subquery::ScopedSubquery>>,
+    limited_subqueries: Option<Vec<subquery::ScopedSubquery>>,
     view_stack: Vec<String>,
     pub(super) derived_counts: Vec<(Query, usize)>,
     pub(super) spools: Vec<(Query, Arc<SpoolNode>, Schema, u64)>,

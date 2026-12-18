@@ -68,6 +68,14 @@ pub(super) fn is_aggregate_call(expr: &Expr) -> Option<&sqlparser::ast::Function
     }
 }
 
+fn nested_aggregate(name: &str) -> Error {
+    Error::new(
+        1149,
+        "42000",
+        format!("SQL syntax error: aggregate function {name} calls cannot be nested"),
+    )
+}
+
 pub(super) fn contains_aggregate(expr: &Expr) -> bool {
     core::find_aggregate(expr).is_some()
 }
@@ -150,7 +158,7 @@ pub(super) fn parse_aggregate(
                 return Err(crate::types::bad("GROUP_CONCAT requires expressions"));
             };
             if contains_aggregate(arg) {
-                return Ok(None);
+                return Err(nested_aggregate(&name));
             }
             let Some((bound, kind)) = compile_agg_arg(arg, slot_lookup, cenv)? else {
                 return Ok(None);
@@ -204,7 +212,7 @@ pub(super) fn parse_aggregate(
     };
 
     if contains_aggregate(arg) {
-        return Ok(None);
+        return Err(nested_aggregate(&name));
     }
 
     let Some((bound, mut kind)) = compile_agg_arg(arg, slot_lookup, cenv)? else {

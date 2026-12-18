@@ -107,11 +107,7 @@ pub(crate) struct WindowPlan {
 type RowEmit<'a> = &'a mut dyn FnMut(Row) -> Result<()>;
 type RowFeed<'a> = &'a mut dyn FnMut(RowEmit<'_>) -> Result<()>;
 
-impl WindowPlan {
-    pub(crate) fn source(&self) -> &Schema {
-        &self.source
-    }
-}
+impl WindowPlan {}
 
 fn supported_window(function: &Function) -> bool {
     function.over.is_some()
@@ -814,38 +810,6 @@ impl WindowPlan {
             &mut |row| gather.push_cells(&row, exec.cancel, sink),
         )?;
         gather.flush(exec.cancel, sink)
-    }
-
-    pub(crate) fn execute_rows(
-        &self,
-        rows: Vec<Row>,
-        context: EvalContext<'_>,
-        cancel: &AtomicBool,
-    ) -> Result<Vec<Row>> {
-        let budget = crate::batch::lease::Budget::new(
-            sort_spill_threshold().saturating_add(SORT_HEADROOM_BYTES),
-        );
-        let mut out = Vec::with_capacity(rows.len());
-        let mut rows = Some(rows);
-        self.execute_with_feed(
-            context,
-            &budget,
-            cancel,
-            &mut |push_row| {
-                if let Some(rows) = rows.take() {
-                    for row in rows {
-                        check_cancel(cancel)?;
-                        push_row(row)?;
-                    }
-                }
-                Ok(())
-            },
-            &mut |row| {
-                out.push(row);
-                Ok(())
-            },
-        )?;
-        Ok(out)
     }
 
     fn execute_with_feed(

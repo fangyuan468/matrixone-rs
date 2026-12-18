@@ -209,15 +209,12 @@ mod tests {
                 scans.contains(&"jc") && scans.contains(&"ja") && scans.contains(&"jb"),
                 "{scans:?}"
             );
-            crate::execute::route::LAST_ROUTE.set(None);
+            crate::exec_guard::clear_physical_select_count();
             assert_eq!(
                 session.execute(sql, &[], false).unwrap().rows,
                 [vec![Cell::Int(1000)]]
             );
-            assert_eq!(
-                crate::execute::route::LAST_ROUTE.get(),
-                Some(crate::execute::route::Mode::Vector)
-            );
+            assert_eq!(crate::exec_guard::physical_select_count(), 1);
         }
         drop(session);
         drop(engine);
@@ -270,12 +267,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(scans.len(), 3, "{plan:?}");
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let result = run(&mut session, query);
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         assert_eq!(
             result.rows,
             vec![vec![

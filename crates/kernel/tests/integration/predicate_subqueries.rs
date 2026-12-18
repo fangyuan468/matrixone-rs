@@ -78,11 +78,14 @@ fn grouped_having_subquery_does_not_rebind_outer_aggregate() {
     }
     let query =
         "SELECT a FROM t1 GROUP BY a HAVING EXISTS(SELECT c FROM t2 GROUP BY c HAVING SUM(a) = c)";
-    let error = session.execute(query, &[], false).unwrap_err();
-    assert_eq!(
-        error.message,
-        "correlated references at this query stage are not implemented"
-    );
+    for prepare in [false, true] {
+        let error = session.execute(query, &[], prepare).unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"));
+        assert_eq!(
+            error.message,
+            "correlated references at this query stage are not implemented"
+        );
+    }
 }
 
 #[test]
@@ -424,9 +427,11 @@ fn independent_subquery_count_is_bounded() {
             32
         );
         let over = format!("SELECT {}{source}", terms.join(","));
-        let error = session.execute(&over, &[], true).unwrap_err();
-        assert_eq!(error.code, 1037);
-        assert_eq!(error.state, "HY001");
+        for prepare in [false, true] {
+            let error = session.execute(&over, &[], prepare).unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert_eq!(error.state, "HY001");
+        }
         assert_eq!(
             sql(&mut session, &within).rows,
             vec![vec![Cell::Int(1); 32]]

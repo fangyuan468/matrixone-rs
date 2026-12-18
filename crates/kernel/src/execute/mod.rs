@@ -27,7 +27,6 @@ pub(crate) use physical::PhysicalPlan;
 pub(crate) use physical::{
     TEST_DERIVED_EXECUTIONS, TEST_FUNCTION_ROWS, TEST_SPOOL_MATERIALIZATIONS,
 };
-pub(crate) use window::needed as window_needed;
 
 pub(crate) struct BoundView {
     pub(crate) plan: PhysicalPlan,

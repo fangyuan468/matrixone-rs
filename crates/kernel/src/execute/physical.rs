@@ -339,6 +339,9 @@ impl PhysicalPlan {
                 if !sort.keys.iter().any(|(key, _)| {
                     matches!(key, BoundExpr::Slot { slot, .. } if usize::from(slot.0) == index)
                 }) {
+                    if project.split_count.as_ref().is_some_and(|(projection, _, _)| *projection == index) {
+                        project.split_count = None;
+                    }
                     *expr = BoundExpr::Const(
                         crate::batch::TypedScalar::new(expr.kind().clone(), Cell::Null)
                             .expect("typed null"),
@@ -359,8 +362,10 @@ impl PhysicalPlan {
             plans: &self.subqueries,
             state: &subquery_state,
         };
+        let fulltext = crate::fulltext::ScoreCache::default();
         let exec = ExecContext {
             eval_env: EvalEnv {
+                fulltext: Some(&fulltext),
                 division_by_zero_is_error: self.division_by_zero_is_error,
                 subqueries: Some(&runtime),
                 ..parent.eval_env
@@ -429,6 +434,7 @@ impl PhysicalPlan {
                 subqueries: None,
                 context,
                 view: Some(view),
+                fulltext: None,
             },
             limit_stop: sink.as_ref().map(|_| &stop),
             candidates: None,
@@ -895,6 +901,7 @@ pub(super) struct ScanOp {
     pub(super) output_sources: Vec<(bool, usize)>,
     pub(super) lookup: Option<ScanLookup>,
     pub(super) ivfflat_query: Option<Box<sqlparser::ast::Query>>,
+    pub(super) fulltext_filter: Option<Box<sqlparser::ast::Expr>>,
     pub(super) include_row_key: bool,
 }
 
@@ -1107,6 +1114,34 @@ impl ScanOp {
         Ok(())
     }
 
+    fn emit_sorted_index_rows(
+        &self,
+        view: &View<'_>,
+        keys: Vec<String>,
+        exec: &ExecContext<'_, '_, '_>,
+        rf_checks: &[(usize, bool, Arc<KeyRangeBloom>)],
+        scan_ctx: MorselScanCtx<'_>,
+        sink: &mut dyn FnMut(DataChunk) -> Result<()>,
+    ) -> Result<()> {
+        let mut memory = exec.budget.reserve(0)?;
+        let rows = view.sorted_index_rows(&self.table, keys, exec.cancel, &mut memory)?;
+        self.emit_row_stream(
+            exec,
+            &self.needed_mask(),
+            rf_checks,
+            scan_ctx,
+            sink,
+            |emit| {
+                for (_, row) in rows {
+                    if !emit(row)? {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
     fn scan_morsel(
         &self,
         source: &ScanSource<'_>,
@@ -1182,7 +1217,7 @@ impl ScanOp {
             })?;
             let rows =
                 crate::engine::virtual_system_rows(exec.view, &self.table, sequences, exec.cancel)?
-                    .unwrap_or_default();
+                    .ok_or_else(|| bad("virtual system table disappeared"))?;
             let needed = self.needed_mask();
             return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
                 for (_, row) in rows {
@@ -1200,14 +1235,9 @@ impl ScanOp {
         if active_view.is_snapshot_relation(&self.table) {
             let needed = self.needed_mask();
             return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
-                active_view.for_each_row(
-                    &self.table,
-                    exec.cancel,
-                    None,
-                    None,
-                    None,
-                    &mut |(_, row)| emit(row),
-                )
+                active_view.for_each_row(&self.table, exec.cancel, None, None, &mut |(_, row)| {
+                    emit(row)
+                })
             });
         }
 
@@ -1248,7 +1278,6 @@ impl ScanOp {
                         exec.cancel,
                         None,
                         None,
-                        None,
                         &mut |(key, mut row)| {
                             append_key(&mut row, key)?;
                             emit(row)
@@ -1256,6 +1285,31 @@ impl ScanOp {
                     )
                 }
             });
+        }
+
+        if let Some(filter) = &self.fulltext_filter
+            && let Some(context) = exec.eval_env.context
+            && let Some(keys) = crate::fulltext::postings::candidates(
+                active_view,
+                &self.table,
+                &self.schema,
+                filter,
+                context,
+                exec.cancel,
+            )?
+        {
+            let key_bytes = keys.iter().map(String::capacity).sum::<usize>();
+            let _keys = exec
+                .budget
+                .reserve(key_bytes + keys.capacity() * size_of::<String>())?;
+            return self.emit_sorted_index_rows(
+                active_view,
+                keys,
+                exec,
+                &rf_checks,
+                scan_ctx,
+                sink,
+            );
         }
 
         let dependent_lookup = exec
@@ -1300,15 +1354,14 @@ impl ScanOp {
                         exec.cancel,
                     )?;
                     if *sorted_int_pk {
-                        let rows = active_view.sorted_index_rows(&self.table, keys, exec.cancel)?;
-                        self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
-                            for (_, row) in rows {
-                                if !emit(row)? {
-                                    break;
-                                }
-                            }
-                            Ok(())
-                        })
+                        self.emit_sorted_index_rows(
+                            active_view,
+                            keys,
+                            exec,
+                            &rf_checks,
+                            scan_ctx,
+                            sink,
+                        )
                     } else {
                         self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
                             active_view.for_each_row_by_key(
@@ -1653,6 +1706,7 @@ pub(super) struct ProjectOp {
     pub(super) input: Box<PhysicalOp>,
     pub(super) exprs: Vec<BoundExpr>,
     pub(super) output_schema: Schema,
+    pub(super) split_count: Option<(usize, SlotId, Kind)>,
 }
 
 impl ProjectOp {
@@ -1661,6 +1715,29 @@ impl ProjectOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        if let Some((_, slot, kind)) = &self.split_count {
+            // Check the implicit column cast before SPLIT_PART can report a
+            // zero count. Re-read the stable input without retaining its rows.
+            self.input
+                .execute(&exec.without_limit_stop(), &mut |chunk| {
+                    for row in 0..chunk.selected().len() {
+                        check_cancel(exec.cancel)?;
+                        let value = chunk.value(*slot, row)?.into_cell();
+                        if matches!(kind, Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32)
+                            && let Cell::Int(value) = value
+                            && value < 0
+                        {
+                            return Err(Error::new(
+                                1690,
+                                "22001",
+                                format!("data out of range: data type uint, value '{value}'"),
+                            ));
+                        }
+                        crate::numeric_cast::cast(value, &Kind::Uint32)?;
+                    }
+                    Ok(())
+                })?;
+        }
         let passthrough: Option<Vec<(bool, usize)>> = self
             .exprs
             .iter()
@@ -4273,6 +4350,72 @@ pub(super) struct HashAggregateOp {
 }
 
 impl HashAggregateOp {
+    fn direct_counts(&self, exec: &ExecContext<'_, '_, '_>) -> Result<Option<Vec<i64>>> {
+        if !self.group_by.is_empty() || self.aggregates.is_empty() {
+            return Ok(None);
+        }
+        match self.input.as_ref() {
+            PhysicalOp::ColumnScan(scan)
+                if scan.predicate.is_none()
+                    && scan.lookup.is_none()
+                    && scan.prune.is_empty()
+                    && scan.ivfflat_query.is_none()
+                    && scan.fulltext_filter.is_none()
+                    && !scan.include_row_key
+                    && !exec.charge_candidate_scans
+                    && exec.runtime_filters.filters_for(scan.scan_id).is_empty() =>
+            {
+                let columns = self
+                    .aggregates
+                    .iter()
+                    .map(|spec| match spec {
+                        AggregateSpec::CountAll => Some(None),
+                        AggregateSpec::Count(BoundExpr::Slot { slot, .. }) => scan
+                            .output_sources
+                            .get(usize::from(slot.0))
+                            .map(|&(_, column)| Some(column)),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>();
+                let Some(columns) = columns else {
+                    return Ok(None);
+                };
+                let temporary = exec.view.temporary(&scan.table)?;
+                let view = temporary.as_ref().unwrap_or(exec.view);
+                let Ok(_scratch) = exec.budget.reserve(crate::types::MAX_SCAN) else {
+                    return Ok(None);
+                };
+                view.parallel_count(&scan.table, &scan.schema, exec.cancel, &columns)
+            }
+            PhysicalOp::Filter(FilterOp {
+                input,
+                predicate: BoundPredicate::Expr(_),
+            }) if self
+                .aggregates
+                .iter()
+                .all(|spec| matches!(spec, AggregateSpec::CountAll)) =>
+            {
+                let PhysicalOp::ColumnScan(scan) = input.as_ref() else {
+                    return Ok(None);
+                };
+                if scan.predicate.is_some() || scan.lookup.is_some() || scan.include_row_key {
+                    return Ok(None);
+                }
+                let (Some(filter), Some(context)) = (&scan.fulltext_filter, exec.eval_env.context)
+                else {
+                    return Ok(None);
+                };
+                let temporary = exec.view.temporary(&scan.table)?;
+                let view = temporary.as_ref().unwrap_or(exec.view);
+                Ok(
+                    crate::fulltext::run_count(view, &scan.table, &scan.schema, filter, context)?
+                        .map(|count| vec![count; self.aggregates.len()]),
+                )
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn encode_spill_row(
         group_cells: &[Cell],
         agg_inputs: &[Cell],
@@ -4293,6 +4436,16 @@ impl HashAggregateOp {
         exec: &ExecContext<'_, '_, '_>,
         sink: &mut dyn FnMut(DataChunk) -> Result<()>,
     ) -> Result<()> {
+        if let Some(counts) = self.direct_counts(exec)? {
+            let bytes = DataBatch::scan_allocation_bound(&self.output_schema, counts.len(), 1, 0)?;
+            let ticket = exec.budget.reserve(bytes)?;
+            let mut batch = DataBatch::new_empty(&self.output_schema, None)?;
+            for (column, count) in counts.into_iter().enumerate() {
+                batch.push_projected_exec_value(column, &Cell::Int(count))?;
+            }
+            batch.finish_projected_row();
+            return sink(DataChunk::from_batch(batch, ticket)?);
+        }
         let time_zone = exec
             .eval_env
             .context
@@ -5014,7 +5167,7 @@ impl<'a> ChunkGather<'a> {
 mod tests {
     use super::*;
     use crate::engine::Engine;
-    use crate::execute::route::{LAST_ROUTE, Mode, TEST_MODE, TEST_PARENT_BUDGET};
+    use crate::execute::route::TEST_PARENT_BUDGET;
     use crate::kv::ReadableDatabase;
     use crate::storage::{
         column_layout::{SealBudget, try_auto_seal_table},
@@ -5054,7 +5207,6 @@ mod tests {
 
     impl Drop for S2aTestGuards {
         fn drop(&mut self) {
-            TEST_MODE.set(None);
             TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
             spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
             spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
@@ -5103,19 +5255,29 @@ mod tests {
         }
     }
 
-    fn assert_auto_matches_legacy(session: &mut crate::engine::Session, sql: &str) {
-        TEST_MODE.set(Some(Mode::Legacy));
-        let legacy = exec(session, sql);
-        TEST_MODE.set(Some(Mode::Auto));
-        LAST_ROUTE.set(None);
-        let auto = exec(session, sql);
-        assert_eq!(
-            LAST_ROUTE.get(),
-            Some(Mode::Vector),
-            "expected vector for: {sql}"
-        );
-        assert_eq!(auto.rows, legacy.rows, "parity mismatch for: {sql}");
-        TEST_MODE.set(None);
+    fn assert_physical_algorithms_agree(session: &mut crate::engine::Session, sql: &str) {
+        let baseline = spill::TEST_FORCE_JOIN_SPILL_BYTES.with(|join| {
+            let previous_join = join.replace(None);
+            let previous_agg = spill::TEST_FORCE_AGG_SPILL_BYTES.replace(None);
+            let previous_sort = spill::TEST_FORCE_SORT_SPILL_BYTES.replace(None);
+            let actual = {
+                let _knobs = crate::exec_guard::with_knobs(crate::exec_guard::ExecutionKnobs {
+                    disable_block_pruning: true,
+                    disable_runtime_filter: true,
+                    disable_batch_aggregate: true,
+                    ..Default::default()
+                });
+                exec(session, sql)
+            };
+            join.set(previous_join);
+            spill::TEST_FORCE_AGG_SPILL_BYTES.set(previous_agg);
+            spill::TEST_FORCE_SORT_SPILL_BYTES.set(previous_sort);
+            actual
+        });
+        crate::exec_guard::clear_physical_select_count();
+        let actual = exec(session, sql);
+        assert_eq!(crate::exec_guard::physical_select_count(), 1, "{sql}");
+        assert_eq!(actual.rows, baseline.rows, "{sql}");
     }
 
     #[test]
@@ -5150,7 +5312,7 @@ mod tests {
             "INSERT INTO items VALUES (41, '1995-02-01', 'EVEN', 99.50)",
         );
 
-        assert_auto_matches_legacy(
+        assert_physical_algorithms_agree(
             &mut session,
             "SELECT tag, COUNT(*), SUM(amt) FROM items WHERE dt < DATE '1995-06-01' GROUP BY tag ORDER BY tag",
         );
@@ -5224,7 +5386,7 @@ mod tests {
         seal_blocks(&engine, "default.mid", 5);
         seal_blocks(&engine, "default.fact", 10);
 
-        assert_auto_matches_legacy(
+        assert_physical_algorithms_agree(
             &mut session,
             "SELECT f.mid_id, SUM(f.val), COUNT(*) \
              FROM dim d, mid m, fact f \
@@ -5232,7 +5394,7 @@ mod tests {
              GROUP BY f.mid_id ORDER BY f.mid_id LIMIT 10",
         );
         // Empty build short-circuit check
-        assert_auto_matches_legacy(
+        assert_physical_algorithms_agree(
             &mut session,
             "SELECT f.id, m.tag FROM dim d, mid m, fact f \
              WHERE d.id = m.dim_id AND m.id = f.mid_id AND d.grp = 'NONE' ORDER BY f.id",
@@ -5289,7 +5451,7 @@ mod tests {
         spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(256));
 
         // TopN bounded heap + Join spill + Agg spill
-        assert_auto_matches_legacy(
+        assert_physical_algorithms_agree(
             &mut session,
             "SELECT b.id, b.tag, p.dt, SUM(p.price * (1 - p.disc)) AS rev, MIN(p.price), MAX(p.price), COUNT(*) \
              FROM b INNER JOIN p ON b.id = p.bid \
@@ -5299,7 +5461,7 @@ mod tests {
         );
 
         // Full external sort spill (no LIMIT -> unbounded ORDER BY)
-        assert_auto_matches_legacy(
+        assert_physical_algorithms_agree(
             &mut session,
             "SELECT b.tag, SUM(p.price) AS total \
              FROM b INNER JOIN p ON b.id = p.bid \
@@ -5339,7 +5501,6 @@ mod tests {
             &format!("INSERT INTO r VALUES {}", r_vals.join(",")),
         );
 
-        TEST_MODE.set(Some(Mode::Vector));
         spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(128));
         spill::TEST_SPILL_CAP.set(Some(128));
 

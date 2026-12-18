@@ -1,5 +1,5 @@
 use super::route;
-use super::route::{LAST_ROUTE, Mode, TEST_MODE};
+
 use crate::batch::lease::Budget;
 use crate::engine::{Engine, Session};
 use crate::types::{Cell, Reply};
@@ -44,12 +44,11 @@ fn w4_p1d2_order_by_resolves_projection_before_source() {
         let query = format!(
             "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT {projection}, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY {ordering}"
         );
-        TEST_MODE.set(Some(Mode::Legacy));
+
         let expected = sql(&mut session, &query);
         assert_eq!(expected.rows[0][0], Cell::Int(2));
 
-        for mode in [Mode::Auto, Mode::Vector] {
-            TEST_MODE.set(Some(mode));
+        {
             TEST_SPOOL_MATERIALIZATIONS.set(0);
             assert_eq!(sql(&mut session, &query).rows, expected.rows);
         }
@@ -67,10 +66,9 @@ fn w4_p1f3_column_memo_eviction_rescans() {
         "INSERT INTO wide SELECT result, REPEAT('x',30000) FROM generate_series(1,90) g",
     );
     let query = "WITH a AS (SELECT k,pad FROM wide) SELECT (SELECT SUM(k) FROM a), OCTET_LENGTH((SELECT REPLACE(REPEAT('a',30000),'a',REPEAT('b',60)))), (SELECT SUM(k+0) FROM a)";
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let expected = sql(&mut session, query).rows;
     assert_eq!(sql(&mut session, query).rows, expected);
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -86,15 +84,14 @@ fn w4_p1d2_real_sql_shared_spool() {
         sql(&mut session, ddl);
     }
     let statement = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT s.k, s.name, s.address, s.phone, r.total_revenue FROM sellers s, revenue r WHERE s.k = r.supplier_no AND r.total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY s.k";
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let empty = sql(&mut session, statement);
     assert!(empty.rows.is_empty());
-    for mode in [Mode::Auto, Mode::Vector] {
-        TEST_MODE.set(Some(mode));
-        LAST_ROUTE.set(None);
+    {
+        crate::exec_guard::clear_physical_select_count();
         TEST_SPOOL_MATERIALIZATIONS.set(0);
         let actual = sql(&mut session, statement);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         assert_eq!(actual.rows, empty.rows);
         assert_eq!(
             serde_json::to_value(&actual.columns).unwrap(),
@@ -102,7 +99,7 @@ fn w4_p1d2_real_sql_shared_spool() {
         );
         assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     }
-    TEST_MODE.set(Some(Mode::Legacy));
+
     for insert in [
         "INSERT INTO sellers VALUES (1,'one','address one','123'), (1,'duplicate','addr','456'), (2,'two','address two','789'), (3,NULL,'address','000')",
         "INSERT INTO source_rows VALUES (1, 20.00, 0.10, '1995-12-01'), (2, 18.00, 0.00, '1996-02-29'), (3, NULL, 0.00, '1996-01-01'), (NULL, 10.00, 0.00, '1996-01-01'), (1, 100.00, 0.00, '1996-03-01')",
@@ -167,15 +164,14 @@ fn w4_p1d2_real_sql_shared_spool() {
             .collect::<Vec<_>>(),
         ["k", "name", "address", "phone", "total_revenue"],
     );
-    for mode in [Mode::Auto, Mode::Vector] {
-        TEST_MODE.set(Some(mode));
-        LAST_ROUTE.set(None);
+    {
+        crate::exec_guard::clear_physical_select_count();
         TEST_SPOOL_MATERIALIZATIONS.set(0);
         let parent = Budget::new(128 * 1024 * 1024);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
         crate::exec_guard::reset_stats();
         let actual = sql(&mut session, statement);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         assert_eq!(actual.rows, legacy.rows);
         assert_eq!(
             serde_json::to_value(&actual.columns).unwrap(),
@@ -194,8 +190,7 @@ fn w4_p1d2_real_sql_shared_spool() {
         "CREATE VIEW source_view AS SELECT k,p,d,dt FROM source_rows",
     );
     let through_view = statement.replace("FROM source_rows WHERE", "FROM source_view WHERE");
-    for mode in [Mode::Legacy, Mode::Vector] {
-        TEST_MODE.set(Some(mode));
+    {
         let parent = Budget::new(128 * 1024 * 1024);
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
         TEST_SPOOL_MATERIALIZATIONS.set(0);
@@ -224,13 +219,13 @@ fn w4_p1d2_real_sql_shared_spool() {
         assert_eq!(parent.used(), 0);
     }
     let unqualified = "WITH revenue AS (SELECT k AS supplier_no, SUM(p * (1 - d)) AS total_revenue FROM source_rows WHERE dt >= DATE '1995-12-01' AND dt < DATE '1995-12-01' + INTERVAL '3' MONTH GROUP BY k) SELECT k, name, address, phone, total_revenue FROM sellers, revenue WHERE k = supplier_no AND total_revenue = (SELECT MAX(total_revenue) FROM revenue) ORDER BY k";
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let expected = sql(&mut session, unqualified);
-    for mode in [Mode::Auto, Mode::Vector] {
-        TEST_MODE.set(Some(mode));
+    {
         TEST_SPOOL_MATERIALIZATIONS.set(0);
+        crate::exec_guard::clear_physical_select_count();
         let actual = sql(&mut session, unqualified);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         assert_eq!(actual.rows, expected.rows);
         assert_eq!(
             serde_json::to_value(&actual.columns).unwrap(),
@@ -239,24 +234,24 @@ fn w4_p1d2_real_sql_shared_spool() {
         assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     }
     let with_limit = format!("{statement} LIMIT 1");
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let expected = sql(&mut session, &with_limit);
-    TEST_MODE.set(Some(Mode::Vector));
+
     TEST_SPOOL_MATERIALIZATIONS.set(0);
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let actual = sql(&mut session, &with_limit);
     assert_eq!(actual.rows, expected.rows);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
 
     let with_plus = statement.replace("p * (1 - d)", "p + d");
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let expected = sql(&mut session, &with_plus);
-    TEST_MODE.set(Some(Mode::Vector));
+
     TEST_SPOOL_MATERIALIZATIONS.set(0);
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(sql(&mut session, &with_plus).rows, expected.rows);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
 
     let parent = Budget::new(128 * 1024 * 1024);
@@ -317,8 +312,9 @@ fn w4_p1d2_real_sql_shared_spool() {
         &mut session,
         "GRANT SELECT ON TABLE default.sellers TO cte_reader",
     );
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(sql(&mut reader, statement).rows, legacy.rows);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     sql(
         &mut session,
         "REVOKE SELECT ON TABLE default.source_rows FROM cte_reader",
@@ -353,9 +349,9 @@ fn w4_p1d2_real_sql_shared_spool() {
     let fresh = sql(&mut rc, statement);
     assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
     assert_eq!(fresh.rows.len(), 1);
-    TEST_MODE.set(Some(Mode::Legacy));
+
     assert_eq!(sql(&mut rc, statement).rows, fresh.rows);
-    TEST_MODE.set(Some(Mode::Vector));
+
     sql(&mut rr, "ROLLBACK");
     sql(&mut rc, "ROLLBACK");
     let mut private_session = engine.session();
@@ -367,18 +363,18 @@ fn w4_p1d2_real_sql_shared_spool() {
     TEST_SPOOL_MATERIALIZATIONS.set(0);
     let private = sql(&mut private_session, statement);
     assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 1);
-    TEST_MODE.set(Some(Mode::Legacy));
+
     assert_eq!(sql(&mut private_session, statement).rows, private.rows);
-    TEST_MODE.set(Some(Mode::Vector));
+
     sql(&mut private_session, "ROLLBACK");
 
     sql(
         &mut session,
         "INSERT INTO source_rows VALUES (NULL, 200.00, 0.00, '1996-01-01')",
     );
-    TEST_MODE.set(Some(Mode::Legacy));
+
     assert!(sql(&mut session, statement).rows.is_empty());
-    TEST_MODE.set(Some(Mode::Vector));
+
     assert!(sql(&mut session, statement).rows.is_empty());
     sql(&mut session, "DROP TABLE sellers");
     TEST_SPOOL_MATERIALIZATIONS.set(0);
@@ -387,7 +383,6 @@ fn w4_p1d2_real_sql_shared_spool() {
         1146
     );
     assert_eq!(TEST_SPOOL_MATERIALIZATIONS.get(), 0);
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -432,6 +427,33 @@ fn w4_p1c3_inner_binding_tracks_instances_and_rejects_unbound_names() {
 }
 
 #[test]
+fn unsupported_select_shape_never_opens_a_plan() {
+    let engine = Engine::open(&test_path("unsupported-query")).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE w (grp INT)");
+    sql(&mut session, "INSERT INTO w VALUES (1),(2)");
+    crate::exec_guard::clear_physical_select_count();
+    for (query, prepare) in [
+        ("SELECT DISTINCT ON (grp) grp FROM w", false),
+        ("SELECT DISTINCT ON (grp) grp FROM w", true),
+        (
+            "PREPARE unsupported FROM 'SELECT DISTINCT ON (grp) grp FROM w'",
+            false,
+        ),
+    ] {
+        let error = session.execute(query, &[], prepare).unwrap_err();
+        assert_eq!(error.code, 1235, "{query}");
+        assert_eq!(error.state, "0A000", "{query}");
+        assert_eq!(crate::exec_guard::physical_select_count(), 0, "{query}");
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT 42").rows,
+        vec![vec![Cell::Int(42)]]
+    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
+}
+
+#[test]
 fn derived_set_records_vector_execution_only_when_executed() {
     let engine = Engine::open(&test_path("derived-route")).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -439,15 +461,14 @@ fn derived_set_records_vector_execution_only_when_executed() {
     sql(&mut session, "CREATE TABLE t (id INT PRIMARY KEY)");
     sql(&mut session, "INSERT INTO t VALUES (1)");
     let statement = "SELECT id FROM (SELECT id FROM t UNION ALL SELECT id FROM t) AS d";
-    TEST_MODE.set(Some(Mode::Vector));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     let prepared = session.execute(statement, &[], true).unwrap();
     assert!(prepared.rows.is_empty());
-    assert_eq!(LAST_ROUTE.get(), None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 0);
     let reply = sql(&mut session, statement);
     assert_eq!(reply.rows, vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_MODE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 }
 
 #[test]
@@ -481,11 +502,11 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
          AND o_orderkey = l_orderkey AND s_nationkey = n_nationkey \
          AND p_name LIKE '%pink%') AS profit \
          GROUP BY nation, o_year ORDER BY nation, o_year DESC";
-    TEST_MODE.set(Some(Mode::Legacy));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     let empty = sql(&mut session, statement);
     assert!(empty.rows.is_empty());
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     for insert in [
         "INSERT INTO part VALUES (1, 'hot pink'), (1, 'pink'), (2, 'black'), (3, NULL)",
         "INSERT INTO supplier VALUES (9, 4), (9, 4), (11, 99)",
@@ -541,12 +562,12 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
         serde_json::to_value(&prepared.columns).unwrap(),
         serde_json::to_value(&legacy.columns).unwrap()
     );
-    TEST_MODE.set(Some(Mode::Vector));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     let parent = Budget::new(128 * 1024 * 1024);
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
     let vector = sql(&mut session, statement);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(vector.rows, legacy.rows);
     assert_eq!(
         serde_json::to_value(vector.columns).unwrap(),
@@ -607,9 +628,9 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
         &mut session,
         "INSERT INTO lineitem VALUES (9, 1, 77, 20.00, 0.10, 2.00, 100)",
     );
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let expected = session.execute(statement, &[], false).unwrap_err();
-    TEST_MODE.set(Some(Mode::Vector));
+
     let actual = session.execute(statement, &[], false).unwrap_err();
     assert_eq!(
         (actual.code, actual.state, actual.message),
@@ -621,20 +642,20 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
     let alternate = statement
         .replace("%pink%", "%hot%")
         .replace("1 - l_discount", "2 - l_discount");
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let alternate_legacy = sql(&mut session, &alternate);
-    TEST_MODE.set(Some(Mode::Vector));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(sql(&mut session, &alternate).rows, alternate_legacy.rows);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     let subset = statement.replace("ps_partkey = l_partkey AND ", "");
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let subset_legacy = sql(&mut session, &subset);
-    TEST_MODE.set(Some(Mode::Vector));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(sql(&mut session, &subset).rows, subset_legacy.rows);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     let cancel = session.cancel.clone();
     cancel.store(true, Ordering::Release);
     assert_eq!(
@@ -646,12 +667,12 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
         let cancel = cancel.clone();
         *slot.borrow_mut() = Some(Box::new(move |_| cancel.store(true, Ordering::Release)));
     });
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         session.execute(statement, &[], false).unwrap_err().code,
         1317
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(parent.used(), 0);
     route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
     cancel.store(false, Ordering::Release);
@@ -662,24 +683,24 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
         println!("q9_cancel_1317_cpu_released=true sql_recovered=true");
     }
     route::TEST_READ_ERROR.set(true);
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let error = session.execute(statement, &[], false).unwrap_err();
     assert_eq!(
         (error.code, error.message.as_str()),
         (1205, "injected scan I/O failure")
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(parent.used(), 0);
     route::TEST_READ_ERROR.set(false);
 
     let small = Budget::new(256);
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(small.clone()));
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         session.execute(statement, &[], false).unwrap_err().code,
         1037
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(small.used(), 0);
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
 
@@ -700,19 +721,19 @@ fn w4_p1c3_q9_dual_route_on_synthetic_relations() {
         .unwrap()
         .session;
     let mut reader = engine.session_for_user(identity).unwrap();
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         reader.execute(statement, &[], false).unwrap_err().code,
         20101
     );
-    assert_eq!(LAST_ROUTE.get(), None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 0);
     sql(
         &mut session,
         "GRANT SELECT ON TABLE default.nation TO profit_reader",
     );
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(sql(&mut reader, statement).rows, legacy.rows);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_MODE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 }
 
 #[test]
@@ -798,11 +819,11 @@ fn w4_p1c3_small_orders_avoid_detail_build_budget() {
          AND p_name LIKE '%pink%') AS profit \
          GROUP BY nation, o_year ORDER BY nation, o_year DESC";
     let metadata = session.execute(statement, &[], true).unwrap().columns;
-    TEST_MODE.set(Some(Mode::Vector));
+
     let parent = Budget::new(16 * 1024 * 1024);
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
     let result = sql(&mut session, statement);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(
         result.rows,
         vec![vec![
@@ -817,7 +838,6 @@ fn w4_p1c3_small_orders_avoid_detail_build_budget() {
     );
     assert_eq!(parent.used(), 0);
     route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -875,7 +895,6 @@ fn w4_p1b3_shared_budget_limits_concurrent_sql_reads() {
             let entered = entered_tx.clone();
             let done = done_tx.clone();
             scope.spawn(move || {
-                route::TEST_MODE.set(Some(route::Mode::Vector));
                 route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent));
                 let once = std::cell::Cell::new(false);
                 route::TEST_READ_HOOK.with(|slot| {
@@ -903,7 +922,7 @@ fn w4_p1b3_shared_budget_limits_concurrent_sql_reads() {
         let arrived_a = entered_rx.recv_timeout(Duration::from_secs(60));
         let arrived_b = entered_rx.recv_timeout(Duration::from_secs(60));
         let mut third = engine.session();
-        route::TEST_MODE.set(Some(route::Mode::Vector));
+
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
         let rejected = third.execute(
             "SELECT SUM(amount * factor) FROM sales WHERE amount > 0",
@@ -911,7 +930,7 @@ fn w4_p1b3_shared_budget_limits_concurrent_sql_reads() {
             false,
         );
         route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
-        route::TEST_MODE.set(None);
+
         let peak = parent.used();
         first_cancel.store(true, Ordering::Release);
         engine.cancel(&first_cancel);
@@ -955,29 +974,27 @@ fn w4_sum_of_one_decimal_column_uses_vector_pipeline() {
         "SELECT SUM((amount)) FROM sales WHERE eligible > 0",
         "SELECT SUM(amount) FROM sales WHERE eligible > 9",
     ] {
-        TEST_MODE.set(Some(Mode::Legacy));
         let expected = sql(&mut session, statement).rows;
-        TEST_MODE.set(Some(Mode::Auto));
-        LAST_ROUTE.set(None);
+
+        crate::exec_guard::clear_physical_select_count();
         assert_eq!(sql(&mut session, statement).rows, expected, "{statement}");
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{statement}");
-        TEST_MODE.set(Some(Mode::Vector));
-        LAST_ROUTE.set(None);
+        assert_eq!(crate::exec_guard::physical_select_count(), 1, "{statement}");
+
+        crate::exec_guard::clear_physical_select_count();
         assert_eq!(sql(&mut session, statement).rows, expected, "{statement}");
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{statement}");
+        assert_eq!(crate::exec_guard::physical_select_count(), 1, "{statement}");
     }
     let integer = "SELECT SUM(qty) FROM sales WHERE eligible > 0";
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let integer_expected = sql(&mut session, integer).rows;
-    TEST_MODE.set(Some(Mode::Auto));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(sql(&mut session, integer).rows, integer_expected);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_MODE.set(Some(Mode::Vector));
-    LAST_ROUTE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
+
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(sql(&mut session, integer).rows, integer_expected);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_MODE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 }
 
 #[test]
@@ -993,30 +1010,24 @@ fn w4_p1b3_variable_projection_is_not_a_column() {
     sql(&mut session, "SET @amount = 1");
     for expr in ["@amount * factor", "factor * @amount"] {
         let statement = format!("SELECT SUM({expr}) FROM sales WHERE eligible > 0");
-        TEST_MODE.set(Some(Mode::Legacy));
+
         let expected = sql(&mut session, &statement).rows;
         assert_eq!(expected, vec![vec![Cell::Float(2.0)]]);
-        TEST_MODE.set(Some(Mode::Auto));
-        LAST_ROUTE.set(None);
+
+        crate::exec_guard::clear_physical_select_count();
         assert_eq!(sql(&mut session, &statement).rows, expected);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
-        TEST_MODE.set(Some(Mode::Vector));
-        assert_eq!(
-            session.execute(&statement, &[], false).unwrap_err().code,
-            1235
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
     }
-    TEST_MODE.set(Some(Mode::Vector));
+
     for expr in ["`@amount` * factor", "factor * `@amount`"] {
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let statement = format!("SELECT SUM({expr}) FROM sales WHERE eligible > 0");
         assert_eq!(
             sql(&mut session, &statement).rows,
             vec![vec![Cell::Decimal("80".into())]]
         );
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
     }
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -1033,23 +1044,22 @@ fn w4_p1b3_primary_prefix_keeps_lookup() {
         "INSERT INTO sales VALUES (7, 1, 10, 0.25), (8, 2, 40, 0.25)",
     );
     let statement = "SELECT SUM(amount * factor) FROM sales WHERE k = 7";
-    TEST_MODE.set(Some(Mode::Auto));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     crate::query::PRIMARY_PREFIX_LOOKUPS.set(0);
     assert_eq!(
         sql(&mut session, statement).rows,
         vec![vec![Cell::Decimal("2.5000".into())]]
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert!(crate::query::PRIMARY_PREFIX_LOOKUPS.get() > 0);
-    TEST_MODE.set(Some(Mode::Vector));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         sql(&mut session, statement).rows,
         vec![vec![Cell::Decimal("2.5000".into())]]
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_MODE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 }
 
 #[test]
@@ -1066,14 +1076,13 @@ fn w4_p1b3_wide_scale_predicate_uses_exact_comparison() {
         "INSERT INTO sales VALUES (1, 10, 0.25, 1), (2, 20, 0.25, 0)",
     );
     let statement = "SELECT SUM(amount * factor) FROM sales WHERE quantity > 0.0000000000000000000000000000000000001";
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let expected = sql(&mut session, statement).rows;
     assert_eq!(expected, vec![vec![Cell::Decimal("2.5000".into())]]);
-    TEST_MODE.set(Some(Mode::Vector));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(sql(&mut session, statement).rows, expected);
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_MODE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 }
 
 #[test]
@@ -1105,7 +1114,7 @@ fn w4_p1b3_same_view_and_authorization() {
     let mut rr = engine.session();
     let mut rc = engine.session();
     let statement = "SELECT SUM(amount * discount) FROM sales WHERE eligible > 0";
-    TEST_MODE.set(Some(Mode::Vector));
+
     sql(
         &mut rr,
         "SET SESSION transaction_isolation='REPEATABLE-READ'",
@@ -1116,20 +1125,20 @@ fn w4_p1b3_same_view_and_authorization() {
     );
     sql(&mut rr, "BEGIN");
     sql(&mut rc, "BEGIN");
-    let read = |session: &mut Session, expected, route| {
-        LAST_ROUTE.set(None);
+    let read = |session: &mut Session, expected| {
+        crate::exec_guard::clear_physical_select_count();
         assert_eq!(
             sql(session, statement).rows,
             vec![vec![Cell::Decimal(expected)]]
         );
-        assert_eq!(LAST_ROUTE.get(), Some(route));
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
     };
-    read(&mut rr, "2.5000".into(), Mode::Vector);
-    read(&mut rc, "2.5000".into(), Mode::Vector);
+    read(&mut rr, "2.5000".into());
+    read(&mut rc, "2.5000".into());
 
     sql(&mut writer, "INSERT INTO sales VALUES (2, 20, 0.25, 1)");
-    read(&mut rr, "2.5000".into(), Mode::Vector);
-    read(&mut rc, "7.5000".into(), Mode::Vector);
+    read(&mut rr, "2.5000".into());
+    read(&mut rc, "7.5000".into());
 
     sql(
         &mut writer,
@@ -1137,13 +1146,13 @@ fn w4_p1b3_same_view_and_authorization() {
     );
     sql(&mut writer, "BEGIN");
     sql(&mut writer, "INSERT INTO sales VALUES (3, 40, 0.25, 1)");
-    read(&mut writer, "17.5000".into(), Mode::Vector);
-    read(&mut rc, "7.5000".into(), Mode::Vector);
+    read(&mut writer, "17.5000".into());
+    read(&mut rc, "7.5000".into());
     sql(&mut writer, "ROLLBACK");
     sql(&mut rr, "ROLLBACK");
     sql(&mut rc, "ROLLBACK");
 
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         sql(
             &mut writer,
@@ -1152,43 +1161,42 @@ fn w4_p1b3_same_view_and_authorization() {
         .rows,
         vec![vec![Cell::Decimal("2.5000".into())]]
     );
-    assert_eq!(LAST_ROUTE.get(), None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
     let peers = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
         for _ in 0..2 {
             scope.spawn(|| {
                 let mut session = engine.session();
-                TEST_MODE.set(Some(Mode::Vector));
+
                 peers.wait();
-                read(&mut session, "7.5000".into(), Mode::Vector);
+                read(&mut session, "7.5000".into());
             });
         }
     });
 
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         denied.execute(statement, &[], false).unwrap_err().code,
         20101
     );
-    assert_eq!(LAST_ROUTE.get(), None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 0);
 
     sql(
         &mut writer,
         "PREPARE product_sum FROM 'SELECT SUM(amount * discount) FROM sales WHERE eligible > ?'",
     );
     sql(&mut writer, "SET @minimum = 0");
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(
         sql(&mut writer, "EXECUTE product_sum USING @minimum").rows,
         vec![vec![Cell::Decimal("7.5000".into())]]
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    TEST_MODE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 }
 
 #[test]
-fn w4_p1b3_first_projection_or_sum_error_matches_legacy() {
+fn decimal_sum_algorithms_agree_on_overflow_precedence() {
     let engine = Engine::open(&test_path("first-error")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
@@ -1204,26 +1212,27 @@ fn w4_p1b3_first_projection_or_sum_error_matches_legacy() {
         ),
     );
     let statement = "SELECT SUM(amount * multiplier) FROM sales WHERE eligible > 0";
-    let error = |session: &mut Session, mode, statement: &str| {
-        TEST_MODE.set(Some(mode));
-        LAST_ROUTE.set(None);
+    let error = |session: &mut Session, disable_specialization, statement: &str| {
+        route::TEST_DISABLE_DECIMAL_SPECIALIZATION.set(disable_specialization);
+
+        crate::exec_guard::clear_physical_select_count();
         let err = session.execute(statement, &[], false).unwrap_err();
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        route::TEST_DISABLE_DECIMAL_SPECIALIZATION.set(false);
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         (err.code, err.state, err.message)
     };
-    let sum_legacy = error(&mut session, Mode::Legacy, statement);
-    let sum_vector = error(&mut session, Mode::Vector, statement);
-    assert_eq!(sum_legacy, sum_vector);
+    let sum_general = error(&mut session, true, statement);
+    let sum_specialized = error(&mut session, false, statement);
+    assert_eq!(sum_general, sum_specialized);
     sql(&mut session, "DELETE FROM sales WHERE id = 2");
-    let product_legacy = error(&mut session, Mode::Legacy, statement);
-    let product_vector = error(&mut session, Mode::Vector, statement);
-    assert_eq!(product_legacy, product_vector);
-    assert_ne!(product_legacy, sum_legacy);
-    TEST_MODE.set(None);
+    let product_general = error(&mut session, true, statement);
+    let product_specialized = error(&mut session, false, statement);
+    assert_eq!(product_general, product_specialized);
+    assert_ne!(product_general, sum_general);
 }
 
 #[test]
-fn s3a_auto_mode_bypasses_full_scan_for_point_and_secondary_index_lookups() {
+fn s3a_point_and_secondary_index_lookups_bypass_full_scans() {
     let engine = Engine::open(&test_path("auto-index-bypass")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
@@ -1239,18 +1248,15 @@ fn s3a_auto_mode_bypasses_full_scan_for_point_and_secondary_index_lookups() {
         "SELECT k FROM sbtest_rt WHERE id = 2",
         "SELECT id, k FROM sbtest_rt WHERE c = 'alpha'",
     ] {
-        TEST_MODE.set(Some(Mode::Auto));
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let auto_reply = sql(&mut session, query);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
 
-        TEST_MODE.set(Some(Mode::Vector));
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let vector_reply = sql(&mut session, query);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         assert_eq!(auto_reply.rows, vector_reply.rows);
     }
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -1267,7 +1273,6 @@ fn p1_uncommitted_tx_read_your_writes_savepoint_and_rollback_use_vector() {
         "INSERT INTO tx_ryw VALUES (1, 'init'), (2, 'keep')",
     );
 
-    TEST_MODE.set(Some(Mode::Auto));
     sql(&mut session, "BEGIN");
     sql(&mut session, "INSERT INTO tx_ryw VALUES (3, 'inserted')");
     sql(&mut session, "SAVEPOINT sp1");
@@ -1277,9 +1282,9 @@ fn p1_uncommitted_tx_read_your_writes_savepoint_and_rollback_use_vector() {
     );
     sql(&mut session, "DELETE FROM tx_ryw WHERE id = 1");
 
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let after_dml = sql(&mut session, "SELECT id, val FROM tx_ryw ORDER BY id");
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(
         after_dml.rows,
         vec![
@@ -1289,9 +1294,9 @@ fn p1_uncommitted_tx_read_your_writes_savepoint_and_rollback_use_vector() {
     );
 
     sql(&mut session, "ROLLBACK TO sp1");
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let after_sp = sql(&mut session, "SELECT id, val FROM tx_ryw ORDER BY id");
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(
         after_sp.rows,
         vec![
@@ -1302,9 +1307,9 @@ fn p1_uncommitted_tx_read_your_writes_savepoint_and_rollback_use_vector() {
     );
 
     sql(&mut session, "ROLLBACK");
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let after_rb = sql(&mut session, "SELECT id, val FROM tx_ryw ORDER BY id");
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(
         after_rb.rows,
         vec![
@@ -1312,7 +1317,6 @@ fn p1_uncommitted_tx_read_your_writes_savepoint_and_rollback_use_vector() {
             vec![Cell::Int(2), Cell::Text("keep".into())],
         ]
     );
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -1342,16 +1346,14 @@ fn p1_index_lookups_pk_prefix_and_secondary_stay_in_vector_without_full_scan() {
             true,
         ),
     ] {
-        TEST_MODE.set(Some(Mode::Legacy));
         let legacy = sql(&mut session, query);
 
-        TEST_MODE.set(Some(Mode::Auto));
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         crate::query::PRIMARY_PREFIX_LOOKUPS.set(0);
         let base_sec = crate::exec_guard::snapshot_stats().secondary_index_lookups;
         let auto = sql(&mut session, query);
 
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{query}");
+        assert_eq!(crate::exec_guard::physical_select_count(), 1, "{query}");
         assert_eq!(auto.rows, legacy.rows, "{query}");
         if expect_pk {
             assert!(crate::query::PRIMARY_PREFIX_LOOKUPS.get() > 0, "{query}");
@@ -1363,7 +1365,6 @@ fn p1_index_lookups_pk_prefix_and_secondary_stay_in_vector_without_full_scan() {
             );
         }
     }
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -1381,14 +1382,13 @@ fn p1_scalar_fallback_string_date_json_vector_metadata_and_values_parity() {
     );
 
     let query = "SELECT UPPER(s) AS u, DATE_ADD(d, INTERVAL 1 DAY) AS next_d, JSON_EXTRACT(j, '$.a') AS ja, COSINE_DISTANCE(v, '[1,0,0]') AS dist FROM sf_t WHERE CHAR_LENGTH(s) = 5 AND JSON_EXTRACT(j, '$.a') > 10 ORDER BY id";
-    TEST_MODE.set(Some(Mode::Legacy));
+
     let legacy = sql(&mut session, query);
 
-    TEST_MODE.set(Some(Mode::Auto));
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let auto = sql(&mut session, query);
 
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(auto.rows, legacy.rows);
     assert_eq!(
         auto.columns
@@ -1401,7 +1401,6 @@ fn p1_scalar_fallback_string_date_json_vector_metadata_and_values_parity() {
             .map(|c| (&c.name, &c.kind, c.length, c.scale))
             .collect::<Vec<_>>()
     );
-    TEST_MODE.set(None);
 }
 
 #[test]
@@ -1420,21 +1419,20 @@ fn p1_temp_table_and_system_table_visibility_use_vector() {
     );
     sql(&mut session, "INSERT INTO shadow_t VALUES (1, 'temp')");
 
-    TEST_MODE.set(Some(Mode::Auto));
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let tmp_res = sql(&mut session, "SELECT id, val FROM shadow_t WHERE id = 1");
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(
         tmp_res.rows,
         vec![vec![Cell::Int(1), Cell::Text("temp".into())]]
     );
 
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let sys_res = sql(
         &mut session,
         "SELECT relname FROM mo_catalog.mo_tables WHERE relname = 'shadow_t' ORDER BY relname",
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(sys_res.rows, vec![vec![Cell::Text("shadow_t".into())]]);
 
     // Non-sys tenant cannot see mo_catalog.mo_account.
@@ -1452,11 +1450,10 @@ fn p1_temp_table_and_system_table_visibility_use_vector() {
         .execute("SELECT * FROM mo_catalog.mo_account", &[], false)
         .unwrap_err();
     assert_eq!(err.code, 1064);
-    TEST_MODE.set(None);
 }
 
 #[test]
-fn p3a_all_join_variants_route_to_vector_even_in_legacy_mode() {
+fn p3a_all_join_variants_execute_one_physical_plan() {
     let engine = Engine::open(&test_path("p3a-join-variants")).unwrap();
     engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
@@ -1485,7 +1482,6 @@ fn p3a_all_join_variants_route_to_vector_even_in_legacy_mode() {
         "INSERT INTO jc VALUES (2, 20, 20000), (4, 40, 40000)",
     );
 
-    TEST_MODE.set(Some(Mode::Legacy));
     for stmt in [
         "SELECT ja.id, jb.id FROM ja INNER JOIN jb ON ja.k = jb.k",
         "SELECT ja.id, jb.id FROM ja LEFT JOIN jb ON ja.k = jb.k",
@@ -1498,17 +1494,15 @@ fn p3a_all_join_variants_route_to_vector_even_in_legacy_mode() {
         "SELECT ja.id, jb.id FROM ja JOIN jb ON ja.k < jb.k",
         "SELECT t1.id FROM ja t1 JOIN ja t2 ON t1.k = t2.k JOIN ja t3 ON t2.k = t3.k JOIN ja t4 ON t3.k = t4.k JOIN ja t5 ON t4.k = t5.k JOIN ja t6 ON t5.k = t6.k JOIN ja t7 ON t6.k = t7.k JOIN ja t8 ON t7.k = t8.k JOIN ja t9 ON t8.k = t9.k JOIN ja t10 ON t9.k = t10.k",
     ] {
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let reply = sql(&mut session, stmt);
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{stmt}");
+        assert_eq!(crate::exec_guard::physical_select_count(), 1, "{stmt}");
         assert!(!reply.rows.is_empty(), "{stmt}");
     }
-    TEST_MODE.set(None);
 }
 
 #[test]
 fn derived_join_sink_stops_before_later_projection_error() {
-    let _legacy = route::with_legacy_mode();
     let path = test_path("join-sink-stop");
     let engine = Engine::open(&path).unwrap();
     let mut session = engine.session();

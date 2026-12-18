@@ -285,10 +285,6 @@ fn vectorized_scan_and_group_aggregate_guard() {
             stats.batch_agg_batches > 0,
             "{label}: expected batch aggregate hit, got {stats:?}"
         );
-        assert_eq!(
-            stats.batch_agg_fallbacks, 0,
-            "{label}: unexpected batch aggregate fallback, got {stats:?}"
-        );
         if let Some(expected) = &canonical_reply {
             assert_reply_eq(&format!("{label}_vs_canonical"), &reply, expected);
         } else {
@@ -301,7 +297,7 @@ fn vectorized_scan_and_group_aggregate_guard() {
          FROM z_events_99 WHERE flag_num BETWEEN 10 AND 50";
     let (global_reply, global_stats) = run_with_stats(&mut session, global_sql);
     assert!(
-        global_stats.batch_agg_batches > 0 && global_stats.batch_agg_fallbacks == 0,
+        global_stats.batch_agg_batches > 0,
         "global batch agg stats: {global_stats:?}"
     );
     let (global_base, _) = {
@@ -329,7 +325,6 @@ fn vectorized_scan_and_group_aggregate_guard() {
 // Layer 2: Column engine block pruning and column projection.
 #[test]
 fn column_engine_block_pruning_and_projection_guard() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     let dir = TempDirGuard::new("col-prune");
     let engine = Engine::open(&dir.path).unwrap();
     let mut session = engine.session();
@@ -522,8 +517,6 @@ fn column_engine_block_pruning_and_projection_guard() {
 // Layer 3: Runtime Filter + Batch Hash Join Probe + Join Order + EXPLAIN consistency.
 #[test]
 fn runtime_filter_batch_probe_join_order_and_explain_guard() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let dir = TempDirGuard::new("rf-join");
     let engine = Engine::open(&dir.path).unwrap();
     let mut session = engine.session();
@@ -756,8 +749,6 @@ fn runtime_filter_batch_probe_join_order_and_explain_guard() {
 // Layer 4: Subquery decorrelation & batch SEMI / ANTI / MARK probing.
 #[test]
 fn subquery_decorrelation_and_batch_semi_anti_mark_guard() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let dir = TempDirGuard::new("subquery-guard");
     let engine = Engine::open(&dir.path).unwrap();
     let mut session = engine.session();

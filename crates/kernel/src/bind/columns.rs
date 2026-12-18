@@ -294,27 +294,33 @@ pub(crate) fn bind_inner_slots_scoped(
                 }
                 return Err(Error::new(1054, "42S22", "unknown column in 'on clause'"));
             }
-            if binding == InnerSlotBinding::Strict && result.is_none() {
+            if result.is_none() && binding != InnerSlotBinding::WithoutOuterScope {
                 let qualified_local = qualifier.is_some_and(|qualifier| {
                     visible
                         .iter()
                         .any(|source| crate::schema::name_eq(&source.alias, &qualifier.value))
                 });
-                if !qualified_local
-                    && crate::context::resolve_outer(
-                        outer,
-                        qualifier.map(|name| name.value.as_str()),
-                        &column.value,
-                    )?
-                    .is_some()
+                if qualified_local {
+                    return Err(Error::new(
+                        20301,
+                        "HY000",
+                        format!("invalid input: column {} does not exist", column.value),
+                    ));
+                }
+                if binding == InnerSlotBinding::Permissive {
+                    return Ok(None);
+                }
+                if crate::context::resolve_outer(
+                    outer,
+                    qualifier.map(|name| name.value.as_str()),
+                    &column.value,
+                )?
+                .is_some()
                 {
                     return Ok(None);
                 }
                 let message = match qualifier {
-                    Some(name)
-                        if !qualified_local
-                            && !crate::context::outer_qualifier_exists(outer, &name.value) =>
-                    {
+                    Some(name) if !crate::context::outer_qualifier_exists(outer, &name.value) => {
                         return Err(crate::bind::missing_table_qualifier(&name.value));
                     }
                     _ => format!("invalid input: column {} does not exist", column.value),

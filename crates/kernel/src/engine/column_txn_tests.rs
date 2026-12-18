@@ -3613,7 +3613,6 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
 
 #[test]
 fn column_sql_reads_sealed_sql_rows_after_reopen() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3763,7 +3762,6 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
 
 #[test]
 fn column_batch_prunes_sealed_blocks_but_keeps_hot_and_private_rows() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4146,7 +4144,6 @@ fn column_sql_composite_primary_lookup_mutations_and_reopen() {
 
 #[test]
 fn column_sql_join_uses_batch_probe() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4226,7 +4223,7 @@ fn column_sql_join_uses_batch_probe() {
         ));
         blocks.push(block);
     }
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
     let baseline_bytes = {
         let _pruning_off = crate::exec_guard::with_knobs(crate::exec_guard::ExecutionKnobs {
@@ -4241,10 +4238,7 @@ fn column_sql_join_uses_batch_probe() {
             .rows,
             vec![vec![Cell::Int(2)]]
         );
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
             let trace = slot.borrow();
             let trace = trace.as_ref().expect("join must use column batches");
@@ -4270,7 +4264,7 @@ fn column_sql_join_uses_batch_probe() {
     });
     sql(&mut session, "INSERT INTO b VALUES(3,90,1)");
     sql(&mut session, "UPDATE p SET payload=99 WHERE id=2");
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
     let mut result = sql(
         &mut session,
@@ -4282,10 +4276,7 @@ fn column_sql_join_uses_batch_probe() {
         _ => unreachable!(),
     });
     assert_eq!(result, vec![vec![Cell::Int(2)], vec![Cell::Int(90)]]);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
         let trace = slot.borrow();
         let trace = trace.as_ref().expect("join must use column batches");
@@ -4765,7 +4756,6 @@ fn column_sql_unknown_commit_stops_and_identifies_transaction() {
 
 #[test]
 fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     use crate::storage::column_format::overlay_key;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/sql-test-dbs")
@@ -6712,7 +6702,6 @@ fn round14_trace() -> (Vec<u64>, usize) {
 
 #[test]
 fn column_round14_sql_pruning_and_error_semantics() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     let path = std::env::temp_dir().join(format!(
         "mors-r14-prune-{}-{:?}",
         std::process::id(),
@@ -6939,7 +6928,6 @@ fn column_round14_composite_prefix_prunes_blocks_and_keeps_hot_rows() {
 
 #[test]
 fn column_round14_temporal_and_narrow_integer_pruning() {
-    let _legacy = crate::execute::route::with_legacy_mode();
     let path = std::env::temp_dir().join(format!(
         "mors-r14-temporal-{}-{:?}",
         std::process::id(),

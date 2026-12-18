@@ -1,5 +1,5 @@
 use crate::engine::Engine;
-use crate::execute::route::{LAST_ROUTE, Mode, TEST_MODE};
+
 use crate::types::Cell;
 
 fn exec(session: &mut crate::engine::Session, sql: &str) -> crate::types::Reply {
@@ -8,45 +8,24 @@ fn exec(session: &mut crate::engine::Session, sql: &str) -> crate::types::Reply 
         .unwrap_or_else(|err| panic!("{sql}: {} ({})", err.message, err.code))
 }
 
-fn assert_parity(session: &mut crate::engine::Session, sql: &str, expect_vector: bool) {
-    TEST_MODE.set(Some(Mode::Legacy));
-    LAST_ROUTE.set(None);
-    let legacy = exec(session, sql);
-
-    TEST_MODE.set(Some(Mode::Auto));
-    LAST_ROUTE.set(None);
-    let auto = exec(session, sql);
+fn assert_prepared_parity(session: &mut crate::engine::Session, sql: &str) {
+    crate::exec_guard::clear_physical_select_count();
+    let described = session
+        .execute(sql, &[], true)
+        .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+    assert!(described.rows.is_empty(), "{sql}");
+    assert_eq!(crate::exec_guard::physical_select_count(), 0, "{sql}");
+    let actual = exec(session, sql);
     assert_eq!(
-        auto.columns
-            .iter()
-            .map(|c| (&c.name, &c.kind))
-            .collect::<Vec<_>>(),
-        legacy
-            .columns
-            .iter()
-            .map(|c| (&c.name, &c.kind))
-            .collect::<Vec<_>>(),
-        "column metadata mismatch for: {sql}"
+        serde_json::to_value(actual.columns).unwrap(),
+        serde_json::to_value(described.columns).unwrap(),
+        "{sql}"
     );
-    assert_eq!(auto.rows, legacy.rows, "row mismatch for: {sql}");
-    if expect_vector {
-        assert_eq!(
-            LAST_ROUTE.get(),
-            Some(Mode::Vector),
-            "expected vector route for: {sql}"
-        );
-    } else {
-        assert_ne!(
-            LAST_ROUTE.get(),
-            Some(Mode::Vector),
-            "expected legacy fallback for: {sql}"
-        );
-    }
-    TEST_MODE.set(None);
+    assert_eq!(crate::exec_guard::physical_select_count(), 1, "{sql}");
 }
 
 #[test]
-fn w4_p2_general_physical_plan_multi_join_agg_sort_matches_legacy() {
+fn w4_p2_general_physical_plan_multi_join_agg_sort_prepares_and_executes() {
     struct ParentBudgetGuard;
     impl Drop for ParentBudgetGuard {
         fn drop(&mut self) {
@@ -132,7 +111,7 @@ fn w4_p2_general_physical_plan_multi_join_agg_sort_matches_legacy() {
     );
 
     // 1. Multi-table INNER JOIN + DP join order + column pruning + LIKE + arithmetic + GROUP BY + ORDER BY + LIMIT
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT g.label, EXTRACT(YEAR FROM l.dt) AS yr, COUNT(*) AS cnt, COUNT(l.price) AS pcnt, \
              SUM(l.price * (1 - l.disc)) AS net, MIN(l.qty) AS mn, MAX(l.qty) AS mx \
@@ -142,66 +121,54 @@ fn w4_p2_general_physical_plan_multi_join_agg_sort_matches_legacy() {
              WHERE g.tag LIKE '%warm%' AND l.dt >= DATE '2024-01-01' \
              GROUP BY g.label, yr \
              ORDER BY yr DESC, g.label ASC LIMIT 10",
-        true,
     );
 
     // 2. Comma join syntax + post-join DECIMAL residual + ordinal ORDER BY + OFFSET/LIMIT
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT g.id, SUM(l.qty) AS total_qty, SUM(l.price + l.disc) AS sum_pd \
              FROM grp g, mid m, leaf l \
              WHERE g.id = m.grp_id AND m.id = l.mid_id AND m.code > 100 AND (l.price + l.disc) > 10.00 \
              GROUP BY g.id \
              ORDER BY 2 DESC, 1 ASC LIMIT 1 OFFSET 1",
-        true,
     );
 
     // 3. Ungrouped aggregates on multi-table join returning empty set (COUNT(*)=0, others NULL)
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT COUNT(*), COUNT(l.price), SUM(l.price), MIN(l.dt), MAX(l.flag) \
              FROM leaf l INNER JOIN mid m ON l.mid_id = m.id \
              WHERE m.code > 99999",
-        true,
     );
 
     // 4. Grouped aggregates returning empty set (0 rows)
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT l.flag, COUNT(*) FROM leaf l WHERE l.k1 < 0 GROUP BY l.flag",
-        true,
     );
 
     // 5. Single-table GROUP BY with NULL group keys and multi-column aggregates
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT flag, COUNT(*), COUNT(price), SUM(price * (1 - disc)), MIN(dt), MAX(qty) \
              FROM leaf GROUP BY flag ORDER BY flag ASC",
-        true,
     );
 
     // 6. Single-table scan + filter + projection + ORDER BY + LIMIT without aggregates
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT k1, k2, price - disc AS adj, dt FROM leaf WHERE price IS NOT NULL ORDER BY adj DESC, k1 ASC, k2 ASC LIMIT 4 OFFSET 1",
-        true,
     );
 
-    // 7. S2B shapes (LEFT JOIN, DISTINCT) now run on Vector; unsupported shapes fall back cleanly
-    assert_parity(
+    // 7. Outer joins and DISTINCT share the same column definitions at prepare and execute.
+    assert_prepared_parity(
         &mut session,
         "SELECT l.k1, m.code FROM leaf l LEFT JOIN mid m ON l.mid_id = m.id ORDER BY l.k1, l.k2",
-        true,
     );
-    assert_parity(
-        &mut session,
-        "SELECT DISTINCT flag FROM leaf ORDER BY flag",
-        true,
-    );
-    assert_parity(
+    assert_prepared_parity(&mut session, "SELECT DISTINCT flag FROM leaf ORDER BY flag");
+    assert_prepared_parity(
         &mut session,
         "SELECT l.k1, m.code FROM leaf l RIGHT JOIN mid m ON l.mid_id = m.id ORDER BY l.k1, m.code",
-        true,
     );
 
     // 8. Composite integer equi-join + NULL join keys excluded
@@ -213,10 +180,9 @@ fn w4_p2_general_physical_plan_multi_join_agg_sort_matches_legacy() {
         &mut session,
         "INSERT INTO comp VALUES (1,1,'hit1'),(1,2,'hit2'),(4,1,'hit4'),(NULL,1,'null')",
     );
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT c.note, l.qty FROM comp c INNER JOIN leaf l ON c.a = l.k1 AND c.b = l.k2 ORDER BY c.note",
-        true,
     );
     assert_eq!(
             exec(
@@ -243,7 +209,6 @@ fn s2b_operators_expressions_left_join_cte_subquery_parity() {
     struct CleanupGuard;
     impl Drop for CleanupGuard {
         fn drop(&mut self) {
-            TEST_MODE.set(None);
             crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
             crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
             crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
@@ -288,32 +253,24 @@ fn s2b_operators_expressions_left_join_cte_subquery_parity() {
     }
 
     // Piece-by-piece + combined: AVG, COUNT(DISTINCT), CASE, SUBSTRING/SUBSTR, division, DATE +- INTERVAL, HAVING, ORDER BY
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT AVG(amt), COUNT(DISTINCT ship) FROM orders_t",
-        true,
     );
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT SUM(CASE WHEN ship = 'AIR' THEN amt ELSE 0 END) FROM orders_t",
-        true,
     );
-    assert_parity(
-        &mut session,
-        "SELECT SUM(amt) / SUM(amt) FROM orders_t",
-        true,
-    );
-    assert_parity(
+    assert_prepared_parity(&mut session, "SELECT SUM(amt) / SUM(amt) FROM orders_t");
+    assert_prepared_parity(
         &mut session,
         "SELECT oid FROM orders_t WHERE dt >= DATE '1995-03-15' - INTERVAL '10' DAY ORDER BY oid",
-        true,
     );
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT oid FROM orders_t WHERE ((ship IN ('AIR', 'RAIL') AND amt BETWEEN 30.00 AND 150.00) OR (NOT (ship = 'MAIL') AND SUBSTRING(tag, 1, 4) = 'beta')) ORDER BY oid",
-        true,
     );
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT o.cust_id, AVG(o.amt) AS avg_amt, COUNT(DISTINCT o.ship) AS ship_cnt, \
                     SUM(CASE WHEN o.ship = 'AIR' THEN o.amt ELSE 0 END) / SUM(o.amt) AS air_share \
@@ -325,33 +282,25 @@ fn s2b_operators_expressions_left_join_cte_subquery_parity() {
              GROUP BY o.cust_id \
              HAVING COUNT(DISTINCT o.ship) >= 1 \
              ORDER BY AVG(o.amt) DESC, o.cust_id ASC",
-        true,
     );
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT o.oid FROM orders_t o ORDER BY SUBSTR(o.tag, 2, 4) ASC, o.oid DESC",
-        true,
     );
 
     // Division by zero in SELECT matches Legacy NULL semantics on Vector
-    assert_parity(
-        &mut session,
-        "SELECT amt / 0 FROM orders_t WHERE oid = 10",
-        true,
-    );
+    assert_prepared_parity(&mut session, "SELECT amt / 0 FROM orders_t WHERE oid = 10");
 
     // Unordered LIMIT/OFFSET + DISTINCT
-    TEST_MODE.set(Some(Mode::Auto));
-    LAST_ROUTE.set(None);
-    let limited = exec(&mut session, "SELECT oid FROM orders_t LIMIT 3 OFFSET 1");
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-    assert_eq!(limited.rows.len(), 3);
-    TEST_MODE.set(None);
 
-    assert_parity(
+    crate::exec_guard::clear_physical_select_count();
+    let limited = exec(&mut session, "SELECT oid FROM orders_t LIMIT 3 OFFSET 1");
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
+    assert_eq!(limited.rows.len(), 3);
+
+    assert_prepared_parity(
         &mut session,
         "SELECT DISTINCT ship FROM orders_t WHERE ship IS NOT NULL ORDER BY ship",
-        true,
     );
 
     // LEFT JOIN (in-memory & forced spill) + ON residual + ON right-side pushdown
@@ -374,7 +323,7 @@ fn s2b_operators_expressions_left_join_cte_subquery_parity() {
         "SELECT oid FROM orders_t WHERE oid IN (SELECT cid FROM cust_t WHERE cid < 0)",
     ];
     for sql in left_queries {
-        assert_parity(&mut session, sql, true);
+        assert_prepared_parity(&mut session, sql);
     }
 
     // Forced spill on LEFT JOIN + Spool + Agg + Sort (verify SpoolNode materializes once)
@@ -382,42 +331,41 @@ fn s2b_operators_expressions_left_join_cte_subquery_parity() {
     crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(64));
     crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(64));
     crate::execute::physical::TEST_SPOOL_MATERIALIZATIONS.set(0);
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "WITH cte AS (SELECT cust_id AS cid, COUNT(*) AS cnt, SUM(amt) AS tot FROM orders_t GROUP BY cust_id) \
              SELECT c.cid, a.cnt, b.tot FROM cust_t c LEFT JOIN cte a ON c.cid = a.cid LEFT JOIN cte b ON c.cid = b.cid ORDER BY c.cid",
-        true,
     );
     assert_eq!(
         crate::execute::physical::TEST_SPOOL_MATERIALIZATIONS.get(),
-        2
+        1
     );
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
     crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
 
     // NOT IN (SELECT col WITH NULL) must return 0 rows per SQL-3VL
-    assert_parity(
+    assert_prepared_parity(
         &mut session,
         "SELECT cid FROM cust_t WHERE cid NOT IN (SELECT cust_id FROM orders_t)",
-        true,
     );
 
-    // Multi-row scalar subquery must return identical 20101 cardinality error in both modes
+    // Scalar cardinality is checked during execution.
     let mut codes = Vec::new();
-    for mode in [Mode::Legacy, Mode::Vector] {
-        TEST_MODE.set(Some(mode));
-        let err = session
-            .execute(
-                "SELECT oid FROM orders_t WHERE amt = (SELECT credit FROM cust_t)",
-                &[],
-                false,
-            )
-            .unwrap_err();
-        codes.push(err.code);
+    for prepare in [true, false] {
+        let result = session.execute(
+            "SELECT oid FROM orders_t WHERE amt = (SELECT credit FROM cust_t)",
+            &[],
+            prepare,
+        );
+        if prepare {
+            assert!(result.unwrap().rows.is_empty());
+        } else {
+            let error = result.unwrap_err();
+            codes.push(error.code);
+        }
     }
-    assert_eq!(codes, vec![20101, 20101]);
-    TEST_MODE.set(None);
+    assert_eq!(codes, vec![20101]);
 
     assert_eq!(parent_budget.used(), 0);
     drop(_guard);
@@ -431,7 +379,6 @@ fn s2c_correlated_subquery_semi_anti_agg_parity() {
     struct CleanupGuard;
     impl Drop for CleanupGuard {
         fn drop(&mut self) {
-            TEST_MODE.set(None);
             crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
             crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
             crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
@@ -517,20 +464,20 @@ fn s2c_correlated_subquery_semi_anti_agg_parity() {
     ];
 
     for sql in &vector_queries {
-        assert_parity(&mut session, sql, true);
+        assert_prepared_parity(&mut session, sql);
     }
 
     // Verify spill path works for Semi/Anti (with & without residual) and ScalarAgg
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(64));
     crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(64));
     for sql in &vector_queries {
-        assert_parity(&mut session, sql, true);
+        assert_prepared_parity(&mut session, sql);
     }
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
 
     let count_sql = "SELECT c.c_custkey FROM c_cust c WHERE 0 = (SELECT COUNT(*) FROM c_orders o WHERE o.o_custkey = c.c_custkey) ORDER BY c.c_custkey";
-    assert_parity(&mut session, count_sql, true);
+    assert_prepared_parity(&mut session, count_sql);
     crate::exec_guard::reset_stats();
     crate::execute::subquery::TEST_BUILD_ROWS.set(0);
     let result = exec(&mut session, count_sql);
@@ -617,17 +564,17 @@ fn phase_a_cut2_single_table_aggregates_distinct_window_and_dual_parity() {
     ];
 
     for sql in &vector_queries {
-        assert_parity(&mut session, sql, true);
+        assert_prepared_parity(&mut session, sql);
     }
 
     // Aggregate + Window combined (supported in vector executor)
-    TEST_MODE.set(Some(Mode::Auto));
-    LAST_ROUTE.set(None);
+
+    crate::exec_guard::clear_physical_select_count();
     let agg_win = exec(
         &mut session,
         "SELECT grp, SUM(v) AS sv, ROW_NUMBER() OVER (ORDER BY SUM(v) DESC, grp) AS rn FROM p2_t GROUP BY grp ORDER BY rn",
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(
         agg_win.rows,
         vec![
@@ -636,7 +583,6 @@ fn phase_a_cut2_single_table_aggregates_distinct_window_and_dual_parity() {
             vec![Cell::Text("b".into()), Cell::Int(5), Cell::Int(3)],
         ]
     );
-    TEST_MODE.set(None);
 
     // Verify spill path works for new aggregates & DISTINCT
     crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(Some(64));
@@ -644,7 +590,7 @@ fn phase_a_cut2_single_table_aggregates_distinct_window_and_dual_parity() {
         "SELECT grp, MEDIAN(v), STDDEV_SAMP(v), BIT_XOR(v), GROUP_CONCAT(DISTINCT s SEPARATOR ';'), SUM(DISTINCT v) FROM p2_t GROUP BY grp ORDER BY grp",
         "SELECT DISTINCT grp, s FROM p2_t ORDER BY grp, s",
     ] {
-        assert_parity(&mut session, sql, true);
+        assert_prepared_parity(&mut session, sql);
     }
     crate::execute::spill::TEST_FORCE_AGG_SPILL_BYTES.set(None);
 
@@ -660,8 +606,7 @@ fn p2_window_spill_budget_and_no_legacy_fallback() {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            TEST_MODE.set(None);
-            LAST_ROUTE.set(None);
+            crate::exec_guard::clear_physical_select_count();
             crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
             crate::execute::route::TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
         }
@@ -686,22 +631,21 @@ fn p2_window_spill_budget_and_no_legacy_fallback() {
         "INSERT INTO wt VALUES (1, 'a', 10), (2, 'a', 20), (3, 'b', 5), (4, 'b', 15), (5, NULL, 7)",
     );
 
-    // Single-table aggregate, SELECT DISTINCT, and window must stay in Vector even under Mode::Legacy.
-    TEST_MODE.set(Some(Mode::Legacy));
+    // Each single-table query runs one physical plan.
+
     for sql in [
         "SELECT grp, SUM(v) FROM wt GROUP BY grp ORDER BY grp",
         "SELECT DISTINCT grp FROM wt ORDER BY grp",
         "SELECT id, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id) FROM wt ORDER BY id",
     ] {
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let _ = exec(&mut session, sql);
         assert_eq!(
-            LAST_ROUTE.get(),
-            Some(Mode::Vector),
-            "legacy fallback for: {sql}"
+            crate::exec_guard::physical_select_count(),
+            1,
+            "physical execution count for: {sql}"
         );
     }
-    TEST_MODE.set(None);
 
     // Force WindowOp spill via ExternalSortRuns and verify exact results.
     crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(Some(64));
@@ -735,6 +679,16 @@ fn p2_window_spill_budget_and_no_legacy_fallback() {
     );
     crate::execute::spill::TEST_FORCE_SORT_SPILL_BYTES.set(None);
     assert_eq!(parent_budget.used(), 0);
+
+    // The compiler rejects this shape before any physical operator runs.
+    for prepare in [true, false] {
+        crate::exec_guard::clear_physical_select_count();
+        let error = session
+            .execute("SELECT DISTINCT ON (grp) grp FROM wt", &[], prepare)
+            .unwrap_err();
+        assert_eq!((error.code, error.state), (1235, "0A000"));
+        assert_eq!(crate::exec_guard::physical_select_count(), 0);
+    }
 
     // Tight Budget must bound WindowOp with resource error 1037.
     let tight = crate::batch::lease::Budget::new(256);
@@ -817,7 +771,7 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
         assert_eq!(TEST_BUILD_ROWS.get(), 32, "{query}");
         assert_eq!(TEST_COMPARISONS.get(), 0, "{query}");
         let stats = snapshot_stats();
-        assert_eq!(stats.ordered_selects, 0, "{query}");
+        assert_eq!(stats.physical_selects, 1, "{query}");
         assert_eq!(budget.used(), 0);
         eprintln!(
             "outer={rows} builds=2 build_rows=32 comparisons=0 peak_bytes={}",
@@ -837,7 +791,11 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
             reset();
             let reply = session.execute(&query, &[], prepare).unwrap();
             let stats = snapshot_stats();
-            assert_eq!(stats.ordered_selects, 0, "prepare={prepare}: {stats:?}");
+            assert_eq!(
+                stats.physical_selects,
+                usize::from(!prepare),
+                "prepare={prepare}: {stats:?}"
+            );
             assert_eq!(TEST_STARTS.get(), usize::from(!prepare));
             assert_eq!(TEST_BUILD_ROWS.get(), if prepare { 0 } else { 16 });
             assert_eq!(TEST_COMPARISONS.get(), 0);
@@ -906,14 +864,14 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
         let prepared = session.execute(&query, &[], true).unwrap();
         assert!(prepared.rows.is_empty(), "{query}");
         assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0, "{query}");
-        assert_eq!(snapshot_stats().ordered_selects, 0, "{query}");
+        assert_eq!(snapshot_stats().physical_selects, 0, "{query}");
         assert_eq!(
             exec(&mut session, &query).rows,
             vec![vec![Cell::Int(value), Cell::Int(17)]],
             "{query}"
         );
         assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), calls, "{query}");
-        assert_eq!(snapshot_stats().ordered_selects, 0, "{query}");
+        assert_eq!(snapshot_stats().physical_selects, 1, "{query}");
         eprintln!("group key: {calls} evaluations over 17 inputs: {query}");
     }
     for (projection, group, calls) in [
@@ -930,7 +888,7 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
         assert_eq!(reply.rows.len(), 1, "{query}");
         assert_eq!(reply.rows[0][2], Cell::Int(17), "{query}");
         assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), calls, "{query}");
-        assert_eq!(snapshot_stats().ordered_selects, 0, "{query}");
+        assert_eq!(snapshot_stats().physical_selects, 1, "{query}");
         eprintln!("independent calls: {calls} evaluations over 17 inputs: {query}");
     }
 
@@ -976,7 +934,7 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
         ],
     );
     assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 3);
-    assert_eq!(snapshot_stats().ordered_selects, 0);
+    assert_eq!(snapshot_stats().physical_selects, 1);
 
     exec(&mut session, "CREATE DATABASE test_alt");
     let session_key = "SELECT g+LENGTH(DATABASE()) AS x,COUNT(*) FROM `default`.build_nullable GROUP BY g+LENGTH(DATABASE()) ORDER BY 1";
@@ -1011,7 +969,7 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     );
     assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 18);
     assert_eq!(TEST_STARTS.get(), 1);
-    assert_eq!(snapshot_stats().ordered_selects, 0);
+    assert_eq!(snapshot_stats().physical_selects, 1);
     eprintln!("separate scope: 17 outer key evaluations and one independently bound inner call");
 
     let invalid = format!("SELECT g+SLEEP(?),COUNT(*) {selected} GROUP BY g+SLEEP(?)");
@@ -1044,11 +1002,10 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     assert_eq!(budget.used(), 0);
     reset();
     {
-        let _legacy = crate::execute::route::with_legacy_mode();
         assert_eq!(exec(&mut session, scalar).rows, expected);
     }
     let legacy = snapshot_stats();
-    assert_eq!(legacy.ordered_selects, 1, "{legacy:?}");
+    assert_eq!(legacy.physical_selects, 1, "{legacy:?}");
     assert_eq!(legacy.dependent_subquery_plans, 1, "{legacy:?}");
     assert_eq!(TEST_STARTS.get(), 1);
     assert_eq!(TEST_BUILD_ROWS.get(), 16);
@@ -1058,11 +1015,10 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     let expected = exec(&mut session, nested_scalar).rows;
     reset();
     {
-        let _legacy = crate::execute::route::with_legacy_mode();
         assert_eq!(exec(&mut session, nested_scalar).rows, expected);
     }
     let legacy = snapshot_stats();
-    assert_eq!(legacy.ordered_selects, 1, "{legacy:?}");
+    assert_eq!(legacy.physical_selects, 1, "{legacy:?}");
     assert!(TEST_STARTS.get() > 1, "{legacy:?}");
     assert_eq!(budget.used(), 0);
 
@@ -1070,11 +1026,10 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     let expected = exec(&mut session, aggregate).rows;
     reset();
     {
-        let _legacy = crate::execute::route::with_legacy_mode();
         assert_eq!(exec(&mut session, aggregate).rows, expected);
     }
     let legacy = snapshot_stats();
-    assert_eq!(legacy.ordered_selects, 1, "{legacy:?}");
+    assert_eq!(legacy.physical_selects, 1, "{legacy:?}");
     assert_eq!(TEST_STARTS.get(), 1, "{legacy:?}");
     assert_eq!(budget.used(), 0);
 
@@ -1145,8 +1100,7 @@ fn correlated_quantifiers_use_physical_marks_in_both_outer_routes() {
         vec![Cell::Int(4), Cell::Int(0), Cell::Int(1), Cell::Int(0)],
         vec![Cell::Int(5), Cell::Int(0), Cell::Int(1), Cell::Int(0)],
     ];
-    for legacy in [false, true] {
-        let _route = legacy.then(crate::execute::route::with_legacy_mode);
+    {
         let budget = Budget::new(16 * 1024 * 1024);
         TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
         reset_stats();
@@ -1157,12 +1111,12 @@ fn correlated_quantifiers_use_physical_marks_in_both_outer_routes() {
         assert_eq!(TEST_STARTS.get(), 0);
         let result = exec(&mut session, query);
         TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
-        assert_eq!(result.rows, expected, "legacy={legacy}");
-        assert_eq!(budget.used(), 0, "legacy={legacy}");
+        assert_eq!(result.rows, expected);
+        assert_eq!(budget.used(), 0);
         let stats = snapshot_stats();
         assert!(stats.subquery_probes > 0, "{stats:?}");
-        assert!(TEST_STARTS.get() > 0, "legacy={legacy}");
-        assert!(TEST_BUILD_ROWS.get() > 0, "legacy={legacy}");
+        assert!(TEST_STARTS.get() > 0);
+        assert!(TEST_BUILD_ROWS.get() > 0);
     }
     drop(session);
     drop(engine);
@@ -1272,7 +1226,7 @@ fn partitioned_subquery_slice_uses_one_column_build() {
         ),
     ] {
         reset_stats();
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let result = exec(
             &mut session,
             &format!("SELECT o.oid,{subquery} FROM po o ORDER BY o.oid"),
@@ -1290,8 +1244,8 @@ fn partitioned_subquery_slice_uses_one_column_build() {
         assert_eq!(result.rows, expected, "{subquery}");
         let stats = snapshot_stats();
         assert_eq!(
-            LAST_ROUTE.get(),
-            Some(Mode::Vector),
+            crate::exec_guard::physical_select_count(),
+            1,
             "{subquery}: {stats:?}"
         );
         assert_eq!(stats.vector_subquery_builds, builds, "{subquery}");
@@ -1409,7 +1363,7 @@ fn dependent_subquery_uses_only_the_consumed_candidate_partitions() {
         TEST_BUILD_ROWS.set(0);
         TEST_CANDIDATE_ROWS.set(0);
         TEST_PARTITIONS.set(0);
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let actual = exec(&mut session, &query);
         let expected: Vec<_> = expected
             .iter()
@@ -1423,7 +1377,11 @@ fn dependent_subquery_uses_only_the_consumed_candidate_partitions() {
             .collect();
         assert_eq!(actual.rows, expected, "{query}");
         let stats = snapshot_stats();
-        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{query}: {stats:?}");
+        assert_eq!(
+            crate::exec_guard::physical_select_count(),
+            1,
+            "{query}: {stats:?}"
+        );
         assert_eq!(stats.vector_subquery_builds, 1, "{query}");
         assert_eq!(TEST_PARTITIONS.get(), partitions, "{query}");
         assert_eq!(TEST_CANDIDATE_ROWS.get(), candidates, "{query}");
@@ -1554,7 +1512,7 @@ fn dependent_subquery_reuses_composite_primary_prefix() {
     reset_stats();
     TEST_PREFIX_ROWS.set(0);
     PRIMARY_PREFIX_LOOKUPS.set(0);
-    LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let query =
         "SELECT EXISTS(SELECT 1 FROM dp_i i WHERE i.k=o.k AND i.v<>o.t) FROM dp_o o ORDER BY id";
     assert_eq!(
@@ -1566,7 +1524,7 @@ fn dependent_subquery_reuses_composite_primary_prefix() {
             vec![Cell::Int(0)]
         ],
     );
-    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert_eq!(PRIMARY_PREFIX_LOOKUPS.get(), 3);
     assert_eq!(TEST_PREFIX_ROWS.get(), 2);
     let stats = snapshot_stats();
@@ -1711,7 +1669,7 @@ fn assert_dependent_binding(
         reset_stats();
         TEST_STARTS.set(0);
         TEST_BUILD_ROWS.set(0);
-        LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let result = match entry {
             "text" => session.execute(sql, &[], false),
             "sql-prepare" => {
@@ -1751,7 +1709,7 @@ fn assert_dependent_binding(
             assert_eq!(TEST_STARTS.get(), 0, "{sql}");
             assert_eq!(TEST_BUILD_ROWS.get(), 0, "{sql}");
         } else {
-            assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{sql}");
+            assert_eq!(crate::exec_guard::physical_select_count(), 1, "{sql}");
             assert_eq!(stats.vector_subquery_builds, 1, "{sql}");
             assert_eq!(TEST_STARTS.get(), 1, "{entry} {sql}");
             assert_eq!(reply.rows, expected, "{sql}");
@@ -2391,7 +2349,6 @@ fn correlated_set_rhs_subquery_uses_bound_dependencies() {
     let stats = snapshot_stats();
     assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
     {
-        let legacy = crate::execute::route::with_legacy_mode();
         reset_stats();
         assert_eq!(
             exec(&mut session, query).rows,
@@ -2405,7 +2362,6 @@ fn correlated_set_rhs_subquery_uses_bound_dependencies() {
         );
         let stats = snapshot_stats();
         assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
-        drop(legacy);
     }
     let exists = "SELECT o.id,EXISTS(SELECT a.v FROM ca a WHERE a.k=o.k EXCEPT SELECT b.v FROM cb b WHERE b.k=o.k) FROM co o ORDER BY o.id";
     reset_stats();
@@ -2425,7 +2381,6 @@ fn correlated_set_rhs_subquery_uses_bound_dependencies() {
         ]
     );
     {
-        let _legacy = crate::execute::route::with_legacy_mode();
         reset_stats();
         assert_eq!(exec(&mut session, exists).rows, reply.rows);
         let stats = snapshot_stats();
@@ -2487,7 +2442,6 @@ fn correlated_set_rhs_subquery_uses_bound_dependencies() {
     assert_eq!(result.unwrap_err().code, 1037);
     assert_eq!(exec(&mut session, query).rows.len(), 5);
     {
-        let _legacy = crate::execute::route::with_legacy_mode();
         for statement in [
             "CREATE TEMPORARY TABLE cb(k INT,v INT)",
             "INSERT INTO cb VALUES(1,7),(2,5)",
@@ -2622,8 +2576,7 @@ fn joined_exists_uses_physical_candidates_in_both_outer_routes() {
         .enumerate()
         .map(|(id, mark)| vec![Cell::Int(id as i64 + 1), Cell::Int(mark)])
         .collect();
-    for legacy in [false, true] {
-        let _mode = legacy.then(crate::execute::route::with_legacy_mode);
+    {
         reset_stats();
         TEST_STARTS.set(0);
         TEST_BUILD_ROWS.set(0);
@@ -2710,8 +2663,7 @@ fn joined_row_membership_uses_physical_candidates_in_both_outer_routes() {
     .enumerate()
     .map(|(id, mark)| vec![Cell::Int(id as i64 + 1), mark])
     .collect();
-    for legacy in [false, true] {
-        let _mode = legacy.then(crate::execute::route::with_legacy_mode);
+    {
         reset_stats();
         TEST_STARTS.set(0);
         TEST_BUILD_ROWS.set(0);

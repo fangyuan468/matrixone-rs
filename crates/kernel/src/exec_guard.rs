@@ -17,7 +17,6 @@ pub(crate) struct ExecutionStats {
 
     // Vectorized batch execution & fallbacks.
     pub(crate) batch_agg_batches: usize,
-    pub(crate) batch_agg_fallbacks: usize,
     pub(crate) batch_probe_batches: usize,
     pub(crate) batch_probe_rows_in: usize,
     pub(crate) batch_probe_rows_out: usize,
@@ -40,7 +39,7 @@ pub(crate) struct ExecutionStats {
     pub(crate) vector_subquery_builds: usize,
     pub(crate) dependent_subquery_plans: usize,
     pub(crate) subquery_probes: usize,
-    pub(crate) ordered_selects: usize,
+    pub(crate) physical_selects: usize,
 
     // Join order & secondary index lookup.
     pub(crate) join_source_order: Vec<String>,
@@ -55,6 +54,7 @@ pub(crate) struct ExecutionKnobs {
     pub(crate) disable_runtime_filter: bool,
     pub(crate) disable_batch_probe: bool,
     pub(crate) disable_batch_subquery: bool,
+    pub(crate) disable_candidate_sharing: bool,
     pub(crate) disable_secondary_index_lookup: bool,
 }
 
@@ -111,6 +111,13 @@ pub(crate) fn batch_subquery_disabled() -> bool {
     KNOBS.with(|knobs| knobs.borrow().disable_batch_subquery)
 }
 
+pub(crate) fn candidate_sharing_disabled() -> bool {
+    KNOBS.with(|knobs| {
+        let knobs = knobs.borrow();
+        knobs.disable_candidate_sharing || knobs.disable_batch_subquery
+    })
+}
+
 pub(crate) fn secondary_index_lookup_disabled() -> bool {
     KNOBS.with(|knobs| knobs.borrow().disable_secondary_index_lookup)
 }
@@ -133,10 +140,6 @@ pub(crate) fn record_column_read(bytes: usize) {
 
 pub(crate) fn record_batch_agg_batches(batches: usize) {
     STATS.with(|stats| stats.borrow_mut().batch_agg_batches += batches);
-}
-
-pub(crate) fn record_batch_agg_fallback() {
-    STATS.with(|stats| stats.borrow_mut().batch_agg_fallbacks += 1);
 }
 
 pub(crate) fn record_batch_exists(rows: usize) {
@@ -171,10 +174,18 @@ pub(crate) fn record_subquery_probe() {
     STATS.with(|stats| stats.borrow_mut().subquery_probes += 1);
 }
 
-pub(crate) fn record_ordered_select() {
-    STATS.with(|stats| stats.borrow_mut().ordered_selects += 1);
-}
-
 pub(crate) fn record_secondary_index_lookup() {
     STATS.with(|stats| stats.borrow_mut().secondary_index_lookups += 1);
+}
+
+pub(crate) fn record_physical_select() {
+    STATS.with(|stats| stats.borrow_mut().physical_selects += 1);
+}
+
+pub(crate) fn clear_physical_select_count() {
+    STATS.with(|stats| stats.borrow_mut().physical_selects = 0);
+}
+
+pub(crate) fn physical_select_count() -> usize {
+    STATS.with(|stats| stats.borrow().physical_selects)
 }

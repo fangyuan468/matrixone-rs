@@ -22,7 +22,7 @@ fn grouped_integer_join_selects_column_spill_before_second_leaf() {
         session.execute(sql, &[], false).unwrap();
     }
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(1024));
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     let rows = session
         .execute(
@@ -34,10 +34,7 @@ fn grouped_integer_join_selects_column_spill_before_second_leaf() {
         .rows;
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     assert_eq!(rows.len(), 1100);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     assert!(crate::execute::route::LAST_STATS.get().0 > 0);
     drop(session);
     drop(engine);
@@ -114,24 +111,17 @@ fn truncated_cold_leaves_prefer_smaller_physical_input() {
         disable_runtime_filter: true,
         ..Default::default()
     });
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let rows = session.execute("SELECT l.id FROM cold_l l JOIN cold_r r ON l.id=r.id WHERE l.d BETWEEN DATE '2019-01-01' AND DATE '2021-01-01' AND r.d>=DATE '2019-01-01' ORDER BY l.id", &[], false).unwrap().rows;
     assert_eq!(rows.len(), 1100);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     for sql in [
         "SELECT l.id FROM cold_l l JOIN cold_r r ON l.id=r.id LIMIT 1",
         "SELECT SUM(CAST(l.id AS DECIMAL(20,0))) FROM cold_l l JOIN cold_r r ON l.id=r.id",
     ] {
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         session.execute(sql, &[], false).unwrap();
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector),
-            "{sql}"
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1, "{sql}");
     }
     drop(session);
     drop(engine);
@@ -172,13 +162,10 @@ fn date_predicates_retry_unstarted_subtree_and_continue_spill() {
     // overflows and spills directly without retrying the 1500-row side.
     for spill_limit in [None, Some(2048)] {
         crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(spill_limit);
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
         assert_eq!(session.execute(sql, &[], false).unwrap().rows, expected);
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         if spill_limit.is_some() {
             assert!(crate::execute::route::LAST_STATS.get().0 > 0);
         }
@@ -209,8 +196,6 @@ fn date_predicates_retry_unstarted_subtree_and_continue_spill() {
 
 #[test]
 fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-routed-build-{}-{}",
         std::process::id(),
@@ -373,8 +358,6 @@ fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
 
 #[test]
 fn derived_join_does_not_consume_expression_subquery_cache() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-join-subquery-capacity-{}-{}",
         std::process::id(),
@@ -411,8 +394,6 @@ fn derived_join_does_not_consume_expression_subquery_cache() {
 
 #[test]
 fn truncated_leaf_retries_replayable_left_subtree_with_scalar_subquery() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-retry-scalar-{}-{}",
         std::process::id(),
@@ -455,8 +436,6 @@ fn truncated_leaf_retries_replayable_left_subtree_with_scalar_subquery() {
 
 #[test]
 fn independent_in_subtree_build_after_leaf_overflow_and_spill() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-r21-p1-in-build-{}-{}",
         std::process::id(),
@@ -546,8 +525,6 @@ fn independent_in_subtree_build_after_leaf_overflow_and_spill() {
 
 #[test]
 fn complete_leaf_is_attempted_without_comparing_truncated_bytes() {
-    let _legacy = crate::execute::route::with_legacy_mode();
-
     let path = std::env::temp_dir().join(format!(
         "mors-r21-p1-complete-stats-{}-{}",
         std::process::id(),
@@ -578,15 +555,12 @@ fn complete_leaf_is_attempted_without_comparing_truncated_bytes() {
         "SELECT m.k FROM measured m JOIN sampled s ON m.k=s.k ORDER BY m.k",
         "SELECT m.k FROM sampled s JOIN measured m ON m.k=s.k ORDER BY m.k",
     ] {
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let rows = session.execute(sql, &[], false).unwrap().rows;
         assert_eq!(rows.len(), 1000);
         assert_eq!(rows.first(), Some(&vec![Cell::Int(1)]));
         assert_eq!(rows.last(), Some(&vec![Cell::Int(1000)]));
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
     }
     drop(session);
     drop(engine);
@@ -691,12 +665,9 @@ fn overflowing_build_subtree_is_partitioned_without_reexecution() {
     let sql =
         "SELECT a.k FROM tree_a a JOIN tree_b b ON a.k=b.k JOIN tree_c c ON a.k=c.k ORDER BY a.k";
     let expected = session.execute(sql, &[], false).unwrap().rows;
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     assert_eq!(session.execute(sql, &[], false).unwrap().rows, expected);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(64));
     crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
     let actual = session.execute(sql, &[], false).unwrap().rows;
@@ -738,13 +709,10 @@ fn legacy_retry_then_filtered_primary_fallback() {
         disable_batch_probe: true,
         ..Default::default()
     });
-    crate::execute::route::LAST_ROUTE.set(None);
+    crate::exec_guard::clear_physical_select_count();
     let rows = session.execute("SELECT p.k FROM lookup_probe p JOIN lookup_target t ON p.k=t.k WHERE t.enabled=1 ORDER BY p.k", &[], false).unwrap().rows;
     assert_eq!(rows, vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]);
-    assert_eq!(
-        crate::execute::route::LAST_ROUTE.get(),
-        Some(crate::execute::route::Mode::Vector)
-    );
+    assert_eq!(crate::exec_guard::physical_select_count(), 1);
 }
 
 #[test]
@@ -790,13 +758,10 @@ fn inner_cascade_filters_before_external_partition() {
             ..Default::default()
         });
         crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(Some(build_limit));
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         crate::execute::route::LAST_STATS.set((0, 0, 0, 0));
         let rows = run(session, sql).rows;
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         let stats = crate::execute::route::LAST_STATS.get();
         crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
         (rows, stats)
@@ -961,12 +926,9 @@ fn cascade_keeps_row_primary_lookup_and_allows_column_scan() {
             disable_batch_probe: true,
             ..Default::default()
         });
-        crate::execute::route::LAST_ROUTE.set(None);
+        crate::exec_guard::clear_physical_select_count();
         let rows = session.execute(sql, &[], false).unwrap().rows;
-        assert_eq!(
-            crate::execute::route::LAST_ROUTE.get(),
-            Some(crate::execute::route::Mode::Vector)
-        );
+        assert_eq!(crate::exec_guard::physical_select_count(), 1);
         rows
     };
     let expected = execute(&mut session, true);
