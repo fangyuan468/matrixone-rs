@@ -536,7 +536,6 @@ fn s2c_correlated_subquery_semi_anti_agg_parity() {
     let result = exec(&mut session, count_sql);
     assert!(!result.rows.is_empty());
     assert!(crate::execute::subquery::TEST_BUILD_ROWS.get() > 0);
-    assert_eq!(crate::exec_guard::snapshot_stats().subquery_inner_scans, 0);
 
     assert_eq!(parent_budget.used(), 0);
     drop(_guard);
@@ -818,8 +817,6 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
         assert_eq!(TEST_BUILD_ROWS.get(), 32, "{query}");
         assert_eq!(TEST_COMPARISONS.get(), 0, "{query}");
         let stats = snapshot_stats();
-        assert_eq!(stats.subquery_inner_scans, 0, "{query}");
-        assert_eq!(stats.subquery_materialized, 0, "{query}");
         assert_eq!(stats.ordered_selects, 0, "{query}");
         assert_eq!(budget.used(), 0);
         eprintln!(
@@ -841,14 +838,6 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
             let reply = session.execute(&query, &[], prepare).unwrap();
             let stats = snapshot_stats();
             assert_eq!(stats.ordered_selects, 0, "prepare={prepare}: {stats:?}");
-            assert_eq!(
-                stats.subquery_materialized, 0,
-                "prepare={prepare}: {stats:?}"
-            );
-            assert_eq!(
-                stats.subquery_inner_scans, 0,
-                "prepare={prepare}: {stats:?}"
-            );
             assert_eq!(TEST_STARTS.get(), usize::from(!prepare));
             assert_eq!(TEST_BUILD_ROWS.get(), if prepare { 0 } else { 16 });
             assert_eq!(TEST_COMPARISONS.get(), 0);
@@ -1046,21 +1035,48 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     assert_eq!(TEST_BUILD_ROWS.get(), 16384);
     assert_eq!(TEST_COMPARISONS.get(), 0);
 
+    let scalar = "SELECT (SELECT v FROM build_inner WHERE g<o.g ORDER BY g DESC LIMIT 1) \
+                  FROM build_outer o WHERE id<=16";
+    reset();
+    let expected = exec(&mut session, scalar).rows;
+    assert_eq!(TEST_STARTS.get(), 1);
+    assert_eq!(TEST_BUILD_ROWS.get(), 16);
+    assert_eq!(budget.used(), 0);
     reset();
     {
         let _legacy = crate::execute::route::with_legacy_mode();
-        exec(
-            &mut session,
-            "SELECT (SELECT v FROM build_inner WHERE g<o.g ORDER BY g DESC LIMIT 1) \
-             FROM build_outer o WHERE id<=16",
-        );
+        assert_eq!(exec(&mut session, scalar).rows, expected);
     }
-    let control = snapshot_stats();
-    assert!(control.subquery_materialized > 0, "{control:?}");
-    assert!(control.subquery_inner_scans > 0, "{control:?}");
-    assert!(control.ordered_selects > 0, "{control:?}");
-    assert_eq!(TEST_STARTS.get(), 0);
-    eprintln!("legacy control={control:?}");
+    let legacy = snapshot_stats();
+    assert_eq!(legacy.ordered_selects, 1, "{legacy:?}");
+    assert_eq!(legacy.dependent_subquery_plans, 1, "{legacy:?}");
+    assert_eq!(TEST_STARTS.get(), 1);
+    assert_eq!(TEST_BUILD_ROWS.get(), 16);
+    assert_eq!(budget.used(), 0);
+
+    let nested_scalar = "SELECT o.id,(SELECT (SELECT MAX(j.v) FROM build_inner j WHERE j.g<o.g AND j.v=i.v) FROM build_inner i WHERE i.g<o.g ORDER BY i.g DESC LIMIT 1) AS x FROM build_outer o WHERE o.id<=16 ORDER BY o.id";
+    let expected = exec(&mut session, nested_scalar).rows;
+    reset();
+    {
+        let _legacy = crate::execute::route::with_legacy_mode();
+        assert_eq!(exec(&mut session, nested_scalar).rows, expected);
+    }
+    let legacy = snapshot_stats();
+    assert_eq!(legacy.ordered_selects, 1, "{legacy:?}");
+    assert!(TEST_STARTS.get() > 1, "{legacy:?}");
+    assert_eq!(budget.used(), 0);
+
+    let aggregate = "SELECT o.id,(SELECT COUNT(*) FROM build_inner i WHERE i.g<o.g) AS x FROM build_outer o WHERE o.id<=16 ORDER BY o.id";
+    let expected = exec(&mut session, aggregate).rows;
+    reset();
+    {
+        let _legacy = crate::execute::route::with_legacy_mode();
+        assert_eq!(exec(&mut session, aggregate).rows, expected);
+    }
+    let legacy = snapshot_stats();
+    assert_eq!(legacy.ordered_selects, 1, "{legacy:?}");
+    assert_eq!(TEST_STARTS.get(), 1, "{legacy:?}");
+    assert_eq!(budget.used(), 0);
 
     let repeated_spool = "SELECT * FROM (SELECT 1 AS id) b WHERE id IN \
                           (SELECT * FROM (SELECT 1 AS id) c ORDER BY id)";
@@ -1097,6 +1113,117 @@ fn single_mark_subquery_executes_and_releases_its_column_build() {
     assert_eq!(exec(&mut session, reused).rows, vec![vec![Cell::Int(1); 2]]);
 
     drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn correlated_quantifiers_use_physical_marks_in_both_outer_routes() {
+    use crate::batch::lease::Budget;
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::route::TEST_PARENT_BUDGET;
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_STARTS};
+
+    let path = std::env::temp_dir().join(format!("mors-quantified-marks-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE qo(id INT PRIMARY KEY,k INT,v INT)",
+        "CREATE TABLE qi(k INT,v INT)",
+        "INSERT INTO qo VALUES(1,1,4),(2,1,3),(3,2,7),(4,3,NULL),(5,NULL,4)",
+        "INSERT INTO qi VALUES(1,3),(1,4),(1,NULL),(2,NULL)",
+    ] {
+        exec(&mut session, sql);
+    }
+    let query = "SELECT o.id,o.v > ANY (SELECT i.v FROM qi i WHERE i.k=o.k), \
+                 o.v > ALL (SELECT i.v FROM qi i WHERE i.k=o.k), \
+                 o.v < ANY (SELECT i.v FROM qi i WHERE i.k=o.k) FROM qo o ORDER BY o.id";
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Int(1), Cell::Int(0), Cell::Null],
+        vec![Cell::Int(2), Cell::Null, Cell::Int(0), Cell::Int(1)],
+        vec![Cell::Int(3), Cell::Null, Cell::Null, Cell::Null],
+        vec![Cell::Int(4), Cell::Int(0), Cell::Int(1), Cell::Int(0)],
+        vec![Cell::Int(5), Cell::Int(0), Cell::Int(1), Cell::Int(0)],
+    ];
+    for legacy in [false, true] {
+        let _route = legacy.then(crate::execute::route::with_legacy_mode);
+        let budget = Budget::new(16 * 1024 * 1024);
+        TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+        reset_stats();
+        TEST_STARTS.set(0);
+        TEST_BUILD_ROWS.set(0);
+        let prepared = session.execute(query, &[], true).unwrap();
+        assert!(prepared.rows.is_empty());
+        assert_eq!(TEST_STARTS.get(), 0);
+        let result = exec(&mut session, query);
+        TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
+        assert_eq!(result.rows, expected, "legacy={legacy}");
+        assert_eq!(budget.used(), 0, "legacy={legacy}");
+        let stats = snapshot_stats();
+        assert!(stats.subquery_probes > 0, "{stats:?}");
+        assert!(TEST_STARTS.get() > 0, "legacy={legacy}");
+        assert!(TEST_BUILD_ROWS.get() > 0, "legacy={legacy}");
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn write_predicates_probe_bound_correlated_in() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::TEST_STARTS;
+
+    let path = std::env::temp_dir().join(format!("mors-write-bound-mark-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    for stmt in [
+        "CREATE TABLE write_target(id INT PRIMARY KEY,k INT,v INT)",
+        "INSERT INTO write_target VALUES(1,1,0),(2,2,0),(3,3,0),(4,NULL,0)",
+        "CREATE TABLE write_rhs(id INT,k INT)",
+        "INSERT INTO write_rhs VALUES(1,1),(2,NULL)",
+        "BEGIN",
+        "INSERT INTO write_rhs VALUES(3,3)",
+    ] {
+        exec(&mut writer, stmt);
+    }
+    let update =
+        "UPDATE write_target d SET v=10 WHERE d.k IN (SELECT s.k FROM write_rhs s WHERE s.id=d.id)";
+    let delete =
+        "DELETE FROM write_target d WHERE d.k NOT IN (SELECT s.k FROM write_rhs s WHERE s.id=d.id)";
+    for (query, affected) in [(update, 2), (delete, 1)] {
+        reset_stats();
+        TEST_STARTS.set(0);
+        assert!(writer.execute(query, &[], true).unwrap().rows.is_empty());
+        assert_eq!(TEST_STARTS.get(), 0);
+        assert_eq!(exec(&mut writer, query).affected, affected);
+        let stats = snapshot_stats();
+        assert_eq!(TEST_STARTS.get(), 1, "{query}: {stats:?}");
+    }
+    let select = "SELECT v FROM write_target ORDER BY id";
+    assert_eq!(
+        exec(&mut writer, select).rows,
+        vec![vec![Cell::Int(10)], vec![Cell::Int(0)], vec![Cell::Int(10)]],
+    );
+    let nested = "UPDATE write_target d SET v=11 WHERE d.k IN (SELECT s.k FROM write_rhs s WHERE s.id=d.id AND EXISTS(SELECT 1 FROM write_rhs j WHERE j.id=d.id AND j.k=s.k))";
+    reset_stats();
+    TEST_STARTS.set(0);
+    assert!(writer.execute(nested, &[], true).unwrap().rows.is_empty());
+    assert_eq!(TEST_STARTS.get(), 0);
+    assert_eq!(exec(&mut writer, nested).affected, 2);
+    let stats = snapshot_stats();
+    assert_eq!(TEST_STARTS.get(), 1, "{stats:?}");
+    assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+    assert_eq!(
+        exec(&mut writer, select).rows,
+        vec![vec![Cell::Int(11)], vec![Cell::Int(0)], vec![Cell::Int(11)]],
+    );
+    assert_eq!(exec(&mut reader, select).rows, vec![vec![Cell::Int(0)]; 4]);
+    exec(&mut writer, "ROLLBACK");
+    assert_eq!(exec(&mut writer, select).rows, vec![vec![Cell::Int(0)]; 4]);
+    drop(reader);
+    drop(writer);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
@@ -1168,8 +1295,6 @@ fn partitioned_subquery_slice_uses_one_column_build() {
             "{subquery}: {stats:?}"
         );
         assert_eq!(stats.vector_subquery_builds, builds, "{subquery}");
-        assert_eq!(stats.subquery_inner_scans, 0, "{subquery}");
-        assert_eq!(stats.subquery_materialized, 0, "{subquery}");
     }
     drop(session);
     drop(engine);
@@ -1300,8 +1425,6 @@ fn dependent_subquery_uses_only_the_consumed_candidate_partitions() {
         let stats = snapshot_stats();
         assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector), "{query}: {stats:?}");
         assert_eq!(stats.vector_subquery_builds, 1, "{query}");
-        assert_eq!(stats.subquery_inner_scans, 0, "{query}");
-        assert_eq!(stats.subquery_materialized, 0, "{query}");
         assert_eq!(TEST_PARTITIONS.get(), partitions, "{query}");
         assert_eq!(TEST_CANDIDATE_ROWS.get(), candidates, "{query}");
         assert_eq!(TEST_BUILD_ROWS.get(), build_rows, "{query}");
@@ -1336,7 +1459,6 @@ fn dependent_subquery_uses_only_the_consumed_candidate_partitions() {
         ]
     );
     assert_eq!(snapshot_stats().vector_subquery_builds, 3);
-    assert_eq!(snapshot_stats().subquery_inner_scans, 0);
     assert_eq!(TEST_PARTITIONS.get(), 9);
     assert_eq!(budget.used(), 0);
     let dml_probe =
@@ -1373,7 +1495,6 @@ fn dependent_subquery_uses_only_the_consumed_candidate_partitions() {
         vec![vec![Cell::Int(1)], vec![Cell::Int(0)], vec![Cell::Int(2)]],
     );
     assert_eq!(snapshot_stats().vector_subquery_builds, 1);
-    assert_eq!(snapshot_stats().subquery_inner_scans, 0);
     assert_eq!(TEST_PARTITIONS.get(), 3);
 
     for (with, source) in [
@@ -1391,13 +1512,11 @@ fn dependent_subquery_uses_only_the_consumed_candidate_partitions() {
             "{query}",
         );
         assert_eq!(snapshot_stats().vector_subquery_builds, 1, "{query}");
-        assert_eq!(snapshot_stats().subquery_inner_scans, 0, "{query}");
     }
     reset_stats();
     let empty = "SELECT (SELECT i.v FROM pi i WHERE i.v<o.t LIMIT 0) FROM po o ORDER BY o.oid";
     assert_eq!(exec(&mut session, empty).rows, vec![vec![Cell::Null]; 7]);
     assert_eq!(snapshot_stats().vector_subquery_builds, 0);
-    assert_eq!(snapshot_stats().subquery_inner_scans, 0);
 
     let scalar = "(SELECT i.v FROM pi i WHERE i.k=o.k AND i.v<o.t)";
     let query = format!("SELECT {scalar} FROM po o WHERE o.oid=3");
@@ -1451,8 +1570,7 @@ fn dependent_subquery_reuses_composite_primary_prefix() {
     assert_eq!(PRIMARY_PREFIX_LOOKUPS.get(), 3);
     assert_eq!(TEST_PREFIX_ROWS.get(), 2);
     let stats = snapshot_stats();
-    assert_eq!(stats.subquery_inner_scans, 0, "{stats:?}");
-    assert_eq!(stats.subquery_materialized, 0, "{stats:?}");
+    assert!(stats.subquery_probes > 0, "{stats:?}");
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -1627,8 +1745,6 @@ fn assert_dependent_binding(
             stats.dependent_subquery_plans, 1,
             "{entry} {sql}: {stats:?}"
         );
-        assert_eq!(stats.subquery_inner_scans, 0, "{entry} {sql}");
-        assert_eq!(stats.subquery_materialized, 0, "{entry} {sql}");
         if prepare {
             assert!(reply.rows.is_empty(), "{sql}");
             assert_eq!(stats.vector_subquery_builds, 0, "{sql}");
@@ -1642,4 +1758,972 @@ fn assert_dependent_binding(
         }
     }
     exec(session, "DEALLOCATE PREPARE dep_binding");
+}
+
+#[test]
+fn connected_comma_sources_use_the_physical_subquery() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_CANDIDATE_ROWS, TEST_STARTS};
+
+    let path =
+        std::env::temp_dir().join(format!("mors-connected-correlation-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE connected_outer(id INT PRIMARY KEY,k INT)",
+        "INSERT INTO connected_outer VALUES(1,1),(2,1),(3,2),(4,99),(5,NULL)",
+        "CREATE TABLE connected_exact(id INT PRIMARY KEY,k DECIMAL(10,2))",
+        "INSERT INTO connected_exact VALUES(1,1.00),(2,1.00),(3,1.01),(4,99.00),(5,NULL)",
+        "CREATE TABLE connected_a(k INT,b INT,v INT)",
+        "INSERT INTO connected_a VALUES(1,1,20),(1,2,10),(1,3,5),(2,3,7)",
+        "CREATE TABLE connected_b(id INT,c INT)",
+        "INSERT INTO connected_b VALUES(1,1),(2,1),(3,2)",
+        "CREATE TABLE connected_c(id INT,d INT)",
+        "INSERT INTO connected_c VALUES(1,1),(2,2)",
+        "CREATE TABLE connected_d(id INT,enabled INT)",
+        "INSERT INTO connected_d VALUES(1,1),(2,0)",
+    ] {
+        exec(&mut session, statement);
+    }
+    for chain in [
+        "connected_a a, connected_b b, connected_c c, connected_d d",
+        "connected_a a CROSS JOIN connected_b b CROSS JOIN connected_c c CROSS JOIN connected_d d",
+    ] {
+        for (outer, candidates) in [("connected_outer", 4), ("connected_exact", 3)] {
+            let query = format!(
+                "SELECT o.id,(SELECT MIN(a.v) FROM {chain} WHERE a.b=b.id AND b.c=c.id AND c.d=d.id AND d.enabled=1 AND a.k=o.k) FROM {outer} o ORDER BY o.id"
+            );
+            reset_stats();
+            TEST_BUILD_ROWS.set(0);
+            TEST_STARTS.set(0);
+            TEST_CANDIDATE_ROWS.set(0);
+            assert_eq!(
+                exec(&mut session, &query).rows,
+                [
+                    vec![Cell::Int(1), Cell::Int(10)],
+                    vec![Cell::Int(2), Cell::Int(10)],
+                    vec![Cell::Int(3), Cell::Null],
+                    vec![Cell::Int(4), Cell::Null],
+                    vec![Cell::Int(5), Cell::Null],
+                ]
+            );
+            let stats = snapshot_stats();
+            assert!(stats.subquery_probes > 0, "{stats:?}");
+            assert_eq!(TEST_STARTS.get(), 1, "{query}");
+            assert_eq!(TEST_BUILD_ROWS.get(), 4, "{query}");
+            assert_eq!(TEST_CANDIDATE_ROWS.get(), candidates, "{query}");
+        }
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_cross_join_subquery_probes_the_unique_source() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_PREFIX_ROWS};
+
+    let path =
+        std::env::temp_dir().join(format!("mors-dependent-cross-join-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE cross_outer(oid INT PRIMARY KEY, k INT)",
+        "INSERT INTO cross_outer VALUES(1,1),(2,1),(3,2),(4,1002),(5,NULL)",
+        "CREATE TABLE cross_a(k INT PRIMARY KEY)",
+        "INSERT INTO cross_a SELECT result FROM generate_series(1,1001) g",
+        "CREATE TABLE cross_b(v INT)",
+        "INSERT INTO cross_b SELECT result FROM generate_series(1,1001) g",
+    ] {
+        exec(&mut session, statement);
+    }
+
+    let query = "SELECT o.oid,(SELECT COUNT(*) FROM cross_a a CROSS JOIN cross_b b WHERE a.k=o.k) AS x FROM cross_outer o ORDER BY o.oid";
+    reset_stats();
+    TEST_PREFIX_ROWS.set(0);
+    TEST_BUILD_ROWS.set(0);
+    assert_eq!(
+        exec(&mut session, query).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1001)],
+            vec![Cell::Int(2), Cell::Int(1001)],
+            vec![Cell::Int(3), Cell::Int(1001)],
+            vec![Cell::Int(4), Cell::Int(0)],
+            vec![Cell::Int(5), Cell::Int(0)],
+        ],
+    );
+    let stats = snapshot_stats();
+    assert_eq!(stats.vector_subquery_builds, 3, "{stats:?}");
+    assert_eq!(TEST_PREFIX_ROWS.get(), 2);
+    assert_eq!(TEST_BUILD_ROWS.get(), 2002);
+
+    // Many distinct prefixes each produce a wide product. Keep the complete
+    // result for repeated keys without retaining every intermediate product.
+    let budget = crate::batch::lease::Budget::new(16 * 1024 * 1024);
+    crate::execute::route::TEST_PARENT_BUDGET.with(|slot| slot.replace(Some(budget.clone())));
+    TEST_PREFIX_ROWS.set(0);
+    let result = session.execute(
+        "SELECT (SELECT COUNT(*) FROM cross_a a CROSS JOIN cross_b b WHERE a.k=o.k) FROM cross_a o WHERE o.k<=150",
+        &[], false);
+    crate::execute::route::TEST_PARENT_BUDGET.with(|slot| slot.replace(None));
+    assert_eq!(result.unwrap().rows, vec![vec![Cell::Int(1001)]; 150]);
+    assert_eq!(TEST_PREFIX_ROWS.get(), 150);
+    assert_eq!(budget.used(), 0);
+    drop(session);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn dependent_case_cardinality_uses_equal_rules_for_direct_and_expression_keys() {
+    let path = std::env::temp_dir().join(format!("mors-case-cardinality-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE po(oid INT PRIMARY KEY,k INT)",
+        "CREATE TABLE pi(k INT,v INT)",
+        "INSERT INTO po VALUES (1,1),(2,2)",
+        "INSERT INTO pi VALUES (1,8),(1,3),(1,3),(2,5)",
+    ] {
+        exec(&mut session, statement);
+    }
+    for filter in ["i.k=o.k", "i.k+1=o.k+1", "i.k=o.k AND i.k*2-1=o.k"] {
+        for oid in [1, 2] {
+            let query = format!(
+                "SELECT CASE WHEN o.oid=99 THEN (SELECT i.v FROM pi i WHERE {filter}) ELSE 42 END AS x FROM po o WHERE o.oid={oid}"
+            );
+            assert!(session.execute(&query, &[], true).unwrap().rows.is_empty());
+            if oid == 1 {
+                let error = session.execute(&query, &[], false).unwrap_err();
+                assert_eq!((error.code, error.state), (20101, "HY000"), "{query}");
+            } else {
+                assert_eq!(
+                    exec(&mut session, &query).rows,
+                    [[Cell::Int(42)]],
+                    "{query}"
+                );
+            }
+        }
+    }
+    for filter in [
+        "i.k+9223372036854775807=o.k",
+        "i.k=o.k AND i.k+9223372036854775807=o.k",
+    ] {
+        let statement = |branch| {
+            format!(
+                "SELECT CASE WHEN o.oid={branch} THEN (SELECT i.v FROM pi i WHERE {filter}) ELSE 42 END AS x FROM po o WHERE o.oid=1"
+            )
+        };
+        assert_eq!(exec(&mut session, &statement(99)).rows, [[Cell::Int(42)]]);
+        let error = session.execute(&statement(1), &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1264, "22003"));
+    }
+    for projection in ["i.v+9223372036854775807", "SLEEP(0)+SLEEP(0)+i.v"] {
+        let statement = |branch| {
+            format!(
+                "SELECT CASE WHEN o.oid={branch} THEN (SELECT {projection} FROM pi i WHERE i.k=o.k) ELSE 42 END AS x FROM po o WHERE o.oid=1"
+            )
+        };
+        crate::expr::TEST_SLEEP_CALLS.set(0);
+        assert_eq!(exec(&mut session, &statement(99)).rows, [[Cell::Int(42)]]);
+        assert_eq!(crate::expr::TEST_SLEEP_CALLS.get(), 0);
+        let error = session.execute(&statement(1), &[], false).unwrap_err();
+        assert_eq!(
+            error.code,
+            if projection.starts_with("SLEEP") {
+                20101
+            } else {
+                1264
+            }
+        );
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_subquery_expression_predicates() {
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_CANDIDATE_ROWS, TEST_PARTITIONS};
+
+    let path =
+        std::env::temp_dir().join(format!("mors-dependent-expression-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE po(oid INT PRIMARY KEY, k INT)",
+        "CREATE TABLE pi(k INT, v INT)",
+        "INSERT INTO po VALUES (1,1),(2,1),(3,2),(4,3),(5,NULL)",
+        "INSERT INTO pi VALUES (1,8),(1,3),(1,3),(2,5),(NULL,1)",
+    ] {
+        exec(&mut session, sql);
+    }
+
+    for (condition, order, values, candidates_per_execution) in [
+        (
+            "i.k + 0 = o.k",
+            "i.v LIMIT 1",
+            [Some(3), Some(3), Some(5), None, None],
+            4,
+        ),
+        (
+            "i.k + 1 = o.k",
+            "i.v LIMIT 1",
+            [None, None, Some(3), Some(5), None],
+            4,
+        ),
+        (
+            "i.k * 2 - 1 = o.k",
+            "i.v LIMIT 1",
+            [Some(3), Some(3), None, Some(5), None],
+            4,
+        ),
+        (
+            "i.k + 1 = o.k + 1",
+            "i.v LIMIT 1",
+            [Some(3), Some(3), Some(5), None, None],
+            20,
+        ),
+        (
+            "i.k + 1 < o.k",
+            "i.v LIMIT 1",
+            [None, None, None, Some(3), None],
+            20,
+        ),
+        (
+            "i.k + 0 = o.k",
+            "i.v LIMIT 1 OFFSET 1",
+            [Some(8), Some(8), None, None, None],
+            4,
+        ),
+        (
+            "o.k = i.k + 0",
+            "1 LIMIT 1",
+            [Some(3), Some(3), Some(5), None, None],
+            4,
+        ),
+    ] {
+        let sql = format!(
+            "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE {condition} ORDER BY {order}) AS x FROM po o ORDER BY o.oid"
+        );
+        TEST_PARTITIONS.set(0);
+        TEST_CANDIDATE_ROWS.set(0);
+        assert_dependent_binding(&mut session, &sql, crate::types::Kind::Int32, 1, &values);
+        assert_eq!(TEST_BUILD_ROWS.get(), 5, "{sql}");
+        // There are four dependency tuples (including NULL) for five outer rows.
+        // The helper executes once on each of three entry points.
+        assert_eq!(TEST_PARTITIONS.get(), 12, "{sql}");
+        assert_eq!(
+            TEST_CANDIDATE_ROWS.get(),
+            candidates_per_execution * 3,
+            "{sql}"
+        );
+    }
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::expr::TEST_SLEEP_CALLS;
+
+    let select = "SELECT (SELECT SUM(SLEEP(0)) FROM pi i WHERE i.k + 0 = o.k";
+    for (tail, expected, calls, partitions, build_rows) in [
+        (
+            ") FROM po o ORDER BY o.oid",
+            vec![
+                Cell::UInt(0),
+                Cell::UInt(0),
+                Cell::UInt(0),
+                Cell::Null,
+                Cell::Null,
+            ],
+            7,
+            5,
+            5,
+        ),
+        (
+            " LIMIT 0) FROM po o ORDER BY o.oid",
+            vec![Cell::Null; 5],
+            0,
+            0,
+            0,
+        ),
+        (") FROM po o WHERE o.oid = 99", vec![], 0, 0, 0),
+    ] {
+        let sql = format!("{select}{tail}");
+        reset_stats();
+        TEST_SLEEP_CALLS.set(0);
+        TEST_PARTITIONS.set(0);
+        TEST_BUILD_ROWS.set(0);
+        assert!(session.execute(&sql, &[], true).unwrap().rows.is_empty());
+        assert_eq!(TEST_SLEEP_CALLS.get(), 0, "{sql}");
+        assert_eq!(TEST_BUILD_ROWS.get(), 0, "{sql}");
+        assert_eq!(
+            exec(&mut session, &sql).rows,
+            expected
+                .into_iter()
+                .map(|value| vec![value])
+                .collect::<Vec<_>>(),
+            "{sql}",
+        );
+        assert_eq!(TEST_SLEEP_CALLS.get(), calls, "{sql}");
+        assert_eq!(TEST_PARTITIONS.get(), partitions, "{sql}");
+        assert_eq!(TEST_BUILD_ROWS.get(), build_rows, "{sql}");
+        let stats = snapshot_stats();
+        assert_eq!(stats.subquery_build_rows, build_rows);
+    }
+
+    let overflow = "(SELECT i.v FROM pi i WHERE i.k+9223372036854775807=o.k LIMIT 1)";
+    let guarded = format!(
+        "SELECT CASE WHEN o.oid=99 THEN {overflow} ELSE 42 END AS x FROM po o WHERE o.oid=1"
+    );
+    reset_stats();
+    assert_eq!(exec(&mut session, &guarded).rows, vec![vec![Cell::Int(42)]]);
+    assert_eq!(snapshot_stats().dependent_subquery_plans, 1);
+    assert_eq!(snapshot_stats().vector_subquery_builds, 0);
+    let consumed = guarded.replace("o.oid=99", "o.oid=1");
+    assert_eq!(
+        session.execute(&consumed, &[], false).unwrap_err().code,
+        1264,
+    );
+
+    let keyed = guarded.replace(
+        "WHERE i.k+9223372036854775807",
+        "WHERE i.k=o.k AND i.k+9223372036854775807",
+    );
+    reset_stats();
+    assert_eq!(exec(&mut session, &keyed).rows, vec![vec![Cell::Int(42)]]);
+    assert_eq!(snapshot_stats().dependent_subquery_plans, 1);
+    assert_eq!(snapshot_stats().vector_subquery_builds, 0);
+
+    let nested = "SELECT o.oid,(SELECT (SELECT COUNT(*) FROM pi j WHERE j.k=o.k AND j.v=i.v) FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    session.execute(nested, &[], true).unwrap();
+    assert_eq!(snapshot_stats().vector_subquery_builds, 0);
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, nested).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Int(2), Cell::Int(2)],
+            vec![Cell::Int(3), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null],
+        ],
+    );
+    let nested_stats = snapshot_stats();
+    assert!(nested_stats.vector_subquery_builds > 0, "{nested_stats:?}");
+
+    exec(&mut session, "CREATE TABLE empty_candidates(k INT)");
+    for (inner, values) in [
+        ("SELECT o.k", [Some(1), Some(1), Some(2), Some(3), None]),
+        (
+            "SELECT o.k FROM pi LIMIT 1",
+            [Some(1), Some(1), Some(2), Some(3), None],
+        ),
+        ("SELECT o.k FROM empty_candidates", [None; 5]),
+    ] {
+        let sql = format!("SELECT o.oid,({inner}) AS x FROM po o ORDER BY o.oid");
+        assert_dependent_binding(&mut session, &sql, crate::types::Kind::Int32, 1, &values);
+    }
+    let projection_nested =
+        "SELECT o.oid,(SELECT (SELECT o.k) FROM pi LIMIT 1) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    TEST_CANDIDATE_ROWS.set(0);
+    assert_eq!(
+        exec(&mut session, projection_nested).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(2)],
+            vec![Cell::Int(4), Cell::Int(3)],
+            vec![Cell::Int(5), Cell::Null],
+        ],
+    );
+    let projection_stats = snapshot_stats();
+    assert!(
+        projection_stats.vector_subquery_builds > 1,
+        "{projection_stats:?}"
+    );
+
+    use crate::execute::subquery::TEST_CANDIDATE_LIMIT;
+    let rows = TEST_CANDIDATE_ROWS.get();
+    assert!(rows > 1);
+    let previous_limit = TEST_CANDIDATE_LIMIT.replace(Some(rows - 1));
+    let capped = session.execute(projection_nested, &[], false);
+    TEST_CANDIDATE_LIMIT.set(previous_limit);
+    assert!(
+        capped
+            .unwrap_err()
+            .message
+            .contains("dependent subqueries exceed candidate budget")
+    );
+    assert_eq!(exec(&mut session, projection_nested).rows.len(), 5);
+
+    let multi = "SELECT (SELECT o.k FROM pi) FROM po o WHERE o.oid=1";
+    session.execute(multi, &[], true).unwrap();
+    reset_stats();
+    assert_eq!(session.execute(multi, &[], false).unwrap_err().code, 20101);
+    let multi_stats = snapshot_stats();
+    assert_eq!(multi_stats.dependent_subquery_plans, 1, "{multi_stats:?}");
+
+    let sorted_nested = "SELECT o.oid,(SELECT (SELECT j.v AS chosen FROM pi j WHERE j.k=o.k AND j.v>=i.v ORDER BY chosen DESC LIMIT 1) FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, sorted_nested).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(8)],
+            vec![Cell::Int(2), Cell::Int(8)],
+            vec![Cell::Int(3), Cell::Int(5)],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null],
+        ],
+    );
+    let sorted_stats = snapshot_stats();
+    assert!(sorted_stats.vector_subquery_builds > 1, "{sorted_stats:?}");
+
+    let nested_group = "SELECT o.oid,(SELECT (SELECT COUNT(*) FROM pi j WHERE j.k=o.k GROUP BY j.k HAVING COUNT(*)>1) FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, nested_group).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(3)],
+            vec![Cell::Int(2), Cell::Int(3)],
+            vec![Cell::Int(3), Cell::Null],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null],
+        ],
+    );
+    let group_stats = snapshot_stats();
+    assert!(group_stats.vector_subquery_builds > 0, "{group_stats:?}");
+
+    let nested_join = "SELECT o.oid,(SELECT (SELECT MAX(j.v) FROM pi j JOIN pi h ON j.k=h.k WHERE j.k=o.k AND h.v=i.v) FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, nested_join).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(8)],
+            vec![Cell::Int(2), Cell::Int(8)],
+            vec![Cell::Int(3), Cell::Int(5)],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null],
+        ],
+    );
+    let join_stats = snapshot_stats();
+    assert!(join_stats.vector_subquery_builds > 1, "{join_stats:?}");
+
+    let filtered_source = "SELECT o.oid,(SELECT MIN(d.v) FROM (SELECT k,v FROM pi WHERE v>=5) d WHERE d.k=o.k) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, filtered_source).rows,
+        [
+            vec![Cell::Int(1), Cell::Int(8)],
+            vec![Cell::Int(2), Cell::Int(8)],
+            vec![Cell::Int(3), Cell::Int(5)],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null],
+        ]
+    );
+    let stats = snapshot_stats();
+    assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+
+    let union_source = "SELECT o.oid,(SELECT COUNT(*) FROM (SELECT k FROM pi UNION ALL SELECT k FROM pi) d WHERE d.k+0=o.k) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, union_source).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(6)],
+            vec![Cell::Int(2), Cell::Int(6)],
+            vec![Cell::Int(3), Cell::Int(2)],
+            vec![Cell::Int(4), Cell::Int(0)],
+            vec![Cell::Int(5), Cell::Int(0)],
+        ],
+    );
+    let union_stats = snapshot_stats();
+    assert_eq!(union_stats.vector_subquery_builds, 1, "{union_stats:?}");
+
+    exec(&mut session, "CREATE TABLE wildcard_keys(k INT)");
+    exec(
+        &mut session,
+        "INSERT INTO wildcard_keys VALUES(1),(1),(2),(NULL)",
+    );
+    let wildcard = "SELECT o.oid,(SELECT d.* FROM wildcard_keys d WHERE d.k+0=o.k ORDER BY 1 LIMIT 1 OFFSET 1) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, wildcard).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Null],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null],
+        ]
+    );
+    let wildcard_stats = snapshot_stats();
+    assert_eq!(
+        wildcard_stats.vector_subquery_builds, 1,
+        "{wildcard_stats:?}"
+    );
+
+    let between = "SELECT o.oid,(SELECT MIN(i.v) FROM pi i WHERE i.k BETWEEN o.k AND o.k+1) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, between).rows,
+        [
+            vec![Cell::Int(1), Cell::Int(3)],
+            vec![Cell::Int(2), Cell::Int(3)],
+            vec![Cell::Int(3), Cell::Int(5)],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null],
+        ]
+    );
+    let stats = snapshot_stats();
+    assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
+
+    let disjunction = "SELECT o.oid,(SELECT COUNT(*) FROM pi i WHERE i.k=o.k OR i.v=o.k) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, disjunction).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(4)],
+            vec![Cell::Int(2), Cell::Int(4)],
+            vec![Cell::Int(3), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Int(2)],
+            vec![Cell::Int(5), Cell::Int(0)],
+        ],
+    );
+    let disjunction_stats = snapshot_stats();
+    assert_eq!(
+        disjunction_stats.vector_subquery_builds, 1,
+        "{disjunction_stats:?}"
+    );
+
+    let nested_filter = "SELECT o.oid,(SELECT COUNT(*) FROM pi i WHERE i.k=o.k AND EXISTS(SELECT 1 FROM pi j WHERE j.k=o.k AND j.v=i.v)) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, nested_filter).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(3)],
+            vec![Cell::Int(2), Cell::Int(3)],
+            vec![Cell::Int(3), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Int(0)],
+            vec![Cell::Int(5), Cell::Int(0)],
+        ],
+    );
+    let filter_stats = snapshot_stats();
+    assert!(filter_stats.vector_subquery_builds > 0, "{filter_stats:?}");
+
+    let shadowed = "SELECT o.oid,(SELECT (SELECT COUNT(*) FROM pi o WHERE o.k=i.k+1) FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, shadowed).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(0)],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null],
+        ],
+    );
+    let shadow_stats = snapshot_stats();
+    assert!(shadow_stats.vector_subquery_builds > 0, "{shadow_stats:?}");
+
+    exec(
+        &mut session,
+        "CREATE TABLE result_out(id INT PRIMARY KEY, x INT)",
+    );
+    let insert = "INSERT INTO result_out SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k+0=o.k ORDER BY i.v LIMIT 1) FROM po o";
+    reset_stats();
+    session.execute(insert, &[], true).unwrap();
+    assert_eq!(snapshot_stats().vector_subquery_builds, 0);
+    exec(&mut session, "BEGIN");
+    reset_stats();
+    exec(&mut session, insert);
+    assert_eq!(snapshot_stats().vector_subquery_builds, 1);
+    let mut observer = engine.session();
+    let select = "SELECT x FROM result_out ORDER BY id";
+    assert_eq!(
+        exec(&mut session, select).rows,
+        vec![
+            vec![Cell::Int(3)],
+            vec![Cell::Int(3)],
+            vec![Cell::Int(5)],
+            vec![Cell::Null],
+            vec![Cell::Null],
+        ],
+    );
+    assert!(exec(&mut observer, select).rows.is_empty());
+    exec(&mut session, "ROLLBACK");
+    assert!(exec(&mut session, select).rows.is_empty());
+    drop(observer);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn correlated_set_rhs_subquery_uses_bound_dependencies() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+
+    let path = std::env::temp_dir().join(format!("mors-correlated-set-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE co(id INT PRIMARY KEY,k INT)",
+        "INSERT INTO co VALUES(1,1),(2,1),(3,2),(4,3),(5,NULL)",
+        "CREATE TABLE ca(k INT,v INT)",
+        "INSERT INTO ca VALUES(1,4),(2,8)",
+        "CREATE TABLE cb(k INT,v INT)",
+        "INSERT INTO cb VALUES(1,5),(1,5),(2,NULL)",
+    ] {
+        exec(&mut session, statement);
+    }
+    let query = "SELECT o.id,5 IN (SELECT a.v FROM ca a WHERE a.k=o.k UNION ALL SELECT b.v FROM cb b WHERE b.k=o.k) AS x FROM co o ORDER BY o.id";
+    assert!(session.execute(query, &[], true).unwrap().rows.is_empty());
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, query).rows,
+        [
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Null],
+            vec![Cell::Int(4), Cell::Int(0)],
+            vec![Cell::Int(5), Cell::Int(0)],
+        ]
+    );
+    let stats = snapshot_stats();
+    assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+    {
+        let legacy = crate::execute::route::with_legacy_mode();
+        reset_stats();
+        assert_eq!(
+            exec(&mut session, query).rows,
+            [
+                vec![Cell::Int(1), Cell::Int(1)],
+                vec![Cell::Int(2), Cell::Int(1)],
+                vec![Cell::Int(3), Cell::Null],
+                vec![Cell::Int(4), Cell::Int(0)],
+                vec![Cell::Int(5), Cell::Int(0)],
+            ]
+        );
+        let stats = snapshot_stats();
+        assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+        drop(legacy);
+    }
+    let exists = "SELECT o.id,EXISTS(SELECT a.v FROM ca a WHERE a.k=o.k EXCEPT SELECT b.v FROM cb b WHERE b.k=o.k) FROM co o ORDER BY o.id";
+    reset_stats();
+    let reply = exec(&mut session, exists);
+    assert_eq!(
+        reply
+            .rows
+            .iter()
+            .map(|row| row[1].clone())
+            .collect::<Vec<_>>(),
+        [
+            Cell::Int(1),
+            Cell::Int(1),
+            Cell::Int(1),
+            Cell::Int(0),
+            Cell::Int(0)
+        ]
+    );
+    {
+        let _legacy = crate::execute::route::with_legacy_mode();
+        reset_stats();
+        assert_eq!(exec(&mut session, exists).rows, reply.rows);
+        let stats = snapshot_stats();
+        assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+    }
+    let scalar =
+        "SELECT (SELECT b.v FROM cb b WHERE b.k=o.k UNION SELECT 5) FROM co o WHERE o.id=1";
+    assert_eq!(exec(&mut session, scalar).rows, [[Cell::Int(5)]]);
+    let duplicate = scalar.replace(" UNION ", " UNION ALL ");
+    assert_eq!(
+        session.execute(&duplicate, &[], false).unwrap_err().code,
+        20101
+    );
+    let nested = "SELECT o.id,EXISTS((SELECT a.v FROM ca a WHERE a.k=o.k UNION ALL SELECT b.v FROM cb b WHERE b.k=o.k) UNION ALL SELECT 7 WHERE o.k=3) FROM co o ORDER BY o.id";
+    reset_stats();
+    let reply = exec(&mut session, nested);
+    assert_eq!(
+        reply
+            .rows
+            .iter()
+            .map(|row| row[1].clone())
+            .collect::<Vec<_>>(),
+        [
+            Cell::Int(1),
+            Cell::Int(1),
+            Cell::Int(1),
+            Cell::Int(1),
+            Cell::Int(0)
+        ]
+    );
+    let derived = query.replace("FROM ca a", "FROM (SELECT k,v FROM ca) a");
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, &derived).rows,
+        [
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Null],
+            vec![Cell::Int(4), Cell::Int(0)],
+            vec![Cell::Int(5), Cell::Int(0)],
+        ]
+    );
+    let stats = snapshot_stats();
+    assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+    let prepared = query.replace("a.k=o.k", "a.k=o.k AND a.v>=?");
+    assert_eq!(session.execute(&prepared, &[], true).unwrap().parameters, 1);
+    for threshold in [0, 9] {
+        reset_stats();
+        let reply = session
+            .execute_prepared(&prepared, &[Cell::Int(threshold)])
+            .unwrap();
+        assert_eq!(reply.rows[0][1], Cell::Int(1));
+        assert_eq!(reply.rows[2][1], Cell::Null);
+    }
+    use crate::execute::subquery::TEST_CANDIDATE_LIMIT;
+    let previous = TEST_CANDIDATE_LIMIT.replace(Some(2));
+    let result = session.execute(query, &[], false);
+    TEST_CANDIDATE_LIMIT.set(previous);
+    assert_eq!(result.unwrap_err().code, 1037);
+    assert_eq!(exec(&mut session, query).rows.len(), 5);
+    {
+        let _legacy = crate::execute::route::with_legacy_mode();
+        for statement in [
+            "CREATE TEMPORARY TABLE cb(k INT,v INT)",
+            "INSERT INTO cb VALUES(1,7),(2,5)",
+        ] {
+            exec(&mut session, statement);
+        }
+        reset_stats();
+        let local = exec(&mut session, query).rows;
+        assert_eq!(
+            local,
+            [
+                vec![Cell::Int(1), Cell::Int(0)],
+                vec![Cell::Int(2), Cell::Int(0)],
+                vec![Cell::Int(3), Cell::Int(1)],
+                vec![Cell::Int(4), Cell::Int(0)],
+                vec![Cell::Int(5), Cell::Int(0)],
+            ]
+        );
+        let stats = snapshot_stats();
+        assert!(stats.subquery_probes > 0, "{stats:?}");
+        let mut reader = engine.session();
+        assert_eq!(exec(&mut reader, query).rows[0][1], Cell::Int(1));
+        assert_eq!(exec(&mut reader, query).rows[2][1], Cell::Null);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn dependent_subquery_exact_numeric_keys_preserve_fractional_values() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+
+    let path =
+        std::env::temp_dir().join(format!("mors-mixed-exact-subquery-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for statement in [
+        "CREATE TABLE mxo(id INT PRIMARY KEY,k BIGINT)",
+        "INSERT INTO mxo VALUES(1,9007199254740993),(2,9007199254740994),(3,0),(4,NULL)",
+        "CREATE TABLE mxi(k DECIMAL(20,2), v INT)",
+        "INSERT INTO mxi VALUES(9007199254740993.00,5),(9007199254740993.01,1),(9007199254740994.00,9),(-0.01,1),(0,7),(NULL,1)",
+    ] {
+        exec(&mut session, statement);
+    }
+    let query = "SELECT o.id,(SELECT MIN(i.v) FROM mxi i WHERE i.k=o.k) FROM mxo o ORDER BY o.id";
+    reset_stats();
+    assert_eq!(
+        exec(&mut session, query).rows,
+        [
+            vec![Cell::Int(1), Cell::Int(5)],
+            vec![Cell::Int(2), Cell::Int(9)],
+            vec![Cell::Int(3), Cell::Int(7)],
+            vec![Cell::Int(4), Cell::Null],
+        ],
+    );
+    let stats = snapshot_stats();
+    assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+    let candidate_cap = &crate::execute::subquery::TEST_CANDIDATE_LIMIT;
+    let previous = candidate_cap.replace(Some(1));
+    let over_cap = session.execute(query, &[], false);
+    candidate_cap.set(previous);
+    assert_eq!(over_cap.unwrap_err().code, 1037);
+    assert_eq!(exec(&mut session, query).rows.len(), 4);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn multi_source_exists_probes_varchar_primary_prefixes() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::{TEST_CANDIDATE_ROWS, TEST_PREFIX_ROWS};
+
+    let path = std::env::temp_dir().join(format!("mors-varchar-prefix-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE vp_o(id INT PRIMARY KEY,k VARCHAR(10),v INT)",
+        "INSERT INTO vp_o VALUES(1,'a',7),(2,'a',7),(3,'a',8),(4,'b',4),(5,NULL,0)",
+        "CREATE TABLE vp_g(id INT PRIMARY KEY)",
+        "INSERT INTO vp_g VALUES(1),(2),(3),(4),(5)",
+        "CREATE TABLE vp_i(k VARCHAR(10),n INT,v INT,PRIMARY KEY(k,n))",
+        "INSERT INTO vp_i VALUES('a',1,7),('a',2,NULL),('b',1,3),('ab',1,8),('A',1,8)",
+    ] {
+        exec(&mut session, sql);
+    }
+    let query = "SELECT o.id,EXISTS(SELECT 1 FROM vp_i i WHERE i.k=o.k AND i.v<>o.v)                  FROM vp_o o JOIN vp_g g ON o.id=g.id ORDER BY o.id";
+    let expected: Vec<_> = [0, 0, 1, 1, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(id, mark)| vec![Cell::Int(id as i64 + 1), Cell::Int(mark)])
+        .collect();
+    reset_stats();
+    TEST_PREFIX_ROWS.set(0);
+    TEST_CANDIDATE_ROWS.set(0);
+    assert!(session.execute(query, &[], true).unwrap().rows.is_empty());
+    assert_eq!(TEST_PREFIX_ROWS.get(), 0);
+    assert_eq!(exec(&mut session, query).rows, expected);
+    let stats = snapshot_stats();
+    assert!(stats.subquery_probes > 0, "{stats:?}");
+    assert_eq!(TEST_PREFIX_ROWS.get(), 3);
+    assert!(TEST_CANDIDATE_ROWS.get() <= 5);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn joined_exists_uses_physical_candidates_in_both_outer_routes() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_STARTS};
+
+    let path = std::env::temp_dir().join(format!("mors-joined-exists-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE je_o(id INT PRIMARY KEY,k INT)",
+        "INSERT INTO je_o VALUES(1,1),(2,1),(3,2),(4,3),(5,NULL)",
+        "CREATE TABLE je_a(k INT,b INT)",
+        "INSERT INTO je_a VALUES(1,1),(1,1),(2,2),(3,NULL)",
+        "CREATE TABLE je_b(id INT PRIMARY KEY)",
+        "INSERT INTO je_b VALUES(1)",
+    ] {
+        exec(&mut session, sql);
+    }
+    let query = "SELECT o.id,EXISTS(SELECT 1 FROM je_a a JOIN je_b b ON a.b=b.id WHERE a.k=o.k)                  FROM je_o o ORDER BY o.id";
+    let expected: Vec<_> = [1, 1, 0, 0, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(id, mark)| vec![Cell::Int(id as i64 + 1), Cell::Int(mark)])
+        .collect();
+    for legacy in [false, true] {
+        let _mode = legacy.then(crate::execute::route::with_legacy_mode);
+        reset_stats();
+        TEST_STARTS.set(0);
+        TEST_BUILD_ROWS.set(0);
+        assert!(session.execute(query, &[], true).unwrap().rows.is_empty());
+        assert_eq!(TEST_STARTS.get(), 0);
+        assert_eq!(exec(&mut session, query).rows, expected);
+        let stats = snapshot_stats();
+        assert!(stats.subquery_probes > 0, "{stats:?}");
+        assert_eq!(TEST_STARTS.get(), 1);
+        assert_eq!(TEST_BUILD_ROWS.get(), 2);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn correlated_set_branches_with_local_join_use_bound_dependencies() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+
+    let path =
+        std::env::temp_dir().join(format!("mors-correlated-join-set-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE cjs_o(id INT PRIMARY KEY,k INT)",
+        "INSERT INTO cjs_o VALUES(1,1),(2,1),(3,2),(4,3),(5,NULL)",
+        "CREATE TABLE cjs_a(k INT,b INT,v INT)",
+        "INSERT INTO cjs_a VALUES(1,1,8),(1,2,4),(1,3,3),(2,1,5)",
+        "CREATE TABLE cjs_b(id INT PRIMARY KEY)",
+        "INSERT INTO cjs_b VALUES(1),(2)",
+        "CREATE TABLE cjs_c(k INT,v INT)",
+        "INSERT INTO cjs_c VALUES(1,4),(2,NULL)",
+    ] {
+        exec(&mut session, sql);
+    }
+    let query = "SELECT o.id, (SELECT a.v FROM cjs_a a JOIN cjs_b b ON a.b=b.id WHERE a.k=o.k                  UNION ALL SELECT c.v FROM cjs_c c WHERE c.k=o.k ORDER BY v LIMIT 1 OFFSET 1)                  FROM cjs_o o ORDER BY o.id";
+    let expected = [
+        vec![Cell::Int(1), Cell::Int(4)],
+        vec![Cell::Int(2), Cell::Int(4)],
+        vec![Cell::Int(3), Cell::Int(5)],
+        vec![Cell::Int(4), Cell::Null],
+        vec![Cell::Int(5), Cell::Null],
+    ];
+    assert!(session.execute(query, &[], true).unwrap().rows.is_empty());
+    reset_stats();
+    assert_eq!(exec(&mut session, query).rows, expected);
+    let stats = snapshot_stats();
+    assert_eq!(stats.dependent_subquery_plans, 1, "{stats:?}");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn joined_row_membership_uses_physical_candidates_in_both_outer_routes() {
+    use crate::exec_guard::{reset_stats, snapshot_stats};
+    use crate::execute::subquery::{TEST_BUILD_ROWS, TEST_STARTS};
+
+    let path = std::env::temp_dir().join(format!("mors-joined-in-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE ji_o(id INT PRIMARY KEY,k INT,x INT,y INT)",
+        "INSERT INTO ji_o VALUES(1,1,5,10),(2,1,5,20),(3,1,7,NULL),(4,3,NULL,NULL),(5,NULL,5,10)",
+        "CREATE TABLE ji_a(k INT,b INT,x INT)",
+        "INSERT INTO ji_a VALUES(1,1,5),(1,1,5),(1,2,5),(2,3,7),(3,NULL,5)",
+        "CREATE TABLE ji_b(id INT PRIMARY KEY,y INT)",
+        "INSERT INTO ji_b VALUES(1,10),(2,NULL),(3,20)",
+    ] {
+        exec(&mut session, sql);
+    }
+    let query = "SELECT o.id,(o.x,o.y) IN                  (SELECT a.x,b.y FROM ji_a a JOIN ji_b b ON a.b=b.id WHERE a.k=o.k)                  FROM ji_o o ORDER BY o.id";
+    let expected: Vec<_> = [
+        Cell::Int(1),
+        Cell::Null,
+        Cell::Int(0),
+        Cell::Int(0),
+        Cell::Int(0),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(id, mark)| vec![Cell::Int(id as i64 + 1), mark])
+    .collect();
+    for legacy in [false, true] {
+        let _mode = legacy.then(crate::execute::route::with_legacy_mode);
+        reset_stats();
+        TEST_STARTS.set(0);
+        TEST_BUILD_ROWS.set(0);
+        assert!(session.execute(query, &[], true).unwrap().rows.is_empty());
+        assert_eq!(TEST_STARTS.get(), 0);
+        assert_eq!(exec(&mut session, query).rows, expected);
+        let stats = snapshot_stats();
+        assert!(stats.subquery_probes > 0, "{stats:?}");
+        assert_eq!(TEST_STARTS.get(), 1);
+        assert_eq!(TEST_BUILD_ROWS.get(), 4);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
 }

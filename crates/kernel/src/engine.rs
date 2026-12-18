@@ -4974,7 +4974,7 @@ impl Session {
         // the object route together if the following statement fails.
         let mut spill = tx.begin_column_spill_batch();
         copy.for_each_private_row(None, &self.cancel, |id, row| {
-            tx.stage_hidden_append_row(
+            tx.stage_new_column_row(
                 (tenant, table, u64::MAX),
                 id,
                 &crate::storage::column_format::hidden_sort_key(id),

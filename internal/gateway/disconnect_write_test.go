@@ -68,7 +68,9 @@ func TestDisconnectedWriterReleasesTransaction(t *testing.T) {
 				}()
 				delay := 200 * time.Millisecond
 				if strings.Contains(mode, "delayed") {
-					delay = 6 * time.Second
+					// Leave time to stage private fragments while the source
+					// is still producing rows on the bounded insert path.
+					delay = 3 * time.Second
 				}
 				time.Sleep(delay)
 				select {
@@ -113,13 +115,16 @@ func TestDisconnectedWriterReleasesTransaction(t *testing.T) {
 				t.Fatal("DDL and INSERT did not all complete within 1s of disconnect")
 			}
 			t.Logf("post-disconnect DDL and INSERT completed in %s after %d retries", time.Since(start), retries)
-			result, err := b.Execute("SELECT COUNT(*) FROM t WHERE id=1")
+			result, err := b.Execute("SELECT COUNT(*),MIN(id),MAX(id) FROM t")
 			if err != nil {
 				t.Fatal(err)
 			}
-			count, err := result.GetInt(0, 0)
-			if err != nil || count != 0 {
-				t.Fatalf("disconnected transaction did not roll back: %d %v", count, err)
+			defer result.Close()
+			for column, want := range []int64{1, 2, 2} {
+				value, err := result.GetInt(0, column)
+				if err != nil || value != want {
+					t.Fatalf("disconnected transaction left unexpected rows, column %d is %d (%v), want %d", column, value, err, want)
+				}
 			}
 			if active != nil {
 				select {

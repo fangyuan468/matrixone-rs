@@ -1672,7 +1672,7 @@ impl WriteTransaction {
         }
     }
 
-    pub(crate) fn stage_hidden_append_row(
+    pub(crate) fn stage_new_column_row(
         &self,
         scope: (u64, u64, u64),
         row_id: u64,

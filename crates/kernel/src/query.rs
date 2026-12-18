@@ -8,9 +8,7 @@ use crate::sql::relation;
 use crate::storage::View;
 use crate::types::*;
 use sqlparser::ast::*;
-use std::{
-    cmp::Ordering, collections::BTreeSet, ops::ControlFlow, rc::Rc, sync::atomic::AtomicBool,
-};
+use std::{cmp::Ordering, collections::BTreeSet, ops::ControlFlow, sync::atomic::AtomicBool};
 
 // TODO(cut-4): move these projection helpers out of the query shell.
 pub(crate) fn has_json_expression(ast: &impl Visit) -> bool {
@@ -331,70 +329,6 @@ pub(crate) fn select_ordered(
         None,
         |_| Ok(None),
     )
-}
-
-fn single_source_correlation_filter(
-    query: &Query,
-    schema: &Schema,
-    context: EvalContext<'_>,
-) -> Result<Option<Rc<Query>>> {
-    fn conjuncts<'a>(expr: &'a Expr, output: &mut Vec<&'a Expr>) {
-        match crate::bind::unparenthesized(expr) {
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::And,
-                right,
-            } => {
-                conjuncts(left, output);
-                conjuncts(right, output);
-            }
-            // Preserve grouping when the prefilter is rendered and parsed again.
-            _ => output.push(expr),
-        }
-    }
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return Ok(None);
-    };
-    if select.from.len() != 1
-        || !select.from[0].joins.is_empty()
-        || !matches!(
-            select.from[0].relation,
-            TableFactor::Table { args: None, .. }
-        )
-    {
-        return Ok(None);
-    }
-    let Some(selection) = &select.selection else {
-        return Ok(None);
-    };
-    let mut predicates = Vec::new();
-    conjuncts(selection, &mut predicates);
-    let mut necessary = None;
-    for predicate in predicates {
-        if crate::context::independently_evaluable(predicate, schema, context) {
-            let right = Box::new(predicate.clone());
-            necessary = Some(match necessary.take() {
-                Some(left) => Box::new(Expr::BinaryOp {
-                    left,
-                    op: BinaryOperator::And,
-                    right,
-                }),
-                None => right,
-            });
-        }
-    }
-    let Some(selection) = necessary else {
-        return Ok(None);
-    };
-    // Only necessary conjuncts are copied. The original outer predicate still
-    // decides which rows probe the grouped cache and owns all NULL semantics.
-    let mut filtered = crate::sql::empty_select();
-    filtered.projection = vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())];
-    filtered.from = select.from.clone();
-    filtered.selection = Some(*selection);
-    Ok(Some(Rc::new(crate::sql::bare_query(SetExpr::Select(
-        Box::new(filtered),
-    )))))
 }
 
 fn scan_projection(query: &Query, schema: &Schema) -> Option<Vec<bool>> {
@@ -997,26 +931,9 @@ where
     {
         table.check_complete_column_support()?;
     }
-    let mut scope_columns = crate::relation_bind::scope_columns(query, schema.as_ref())?;
+    let scope_columns = crate::relation_bind::scope_columns(query, schema.as_ref())?;
     let fulltext = crate::fulltext::Statement::new(view, name.clone(), schema.as_ref());
     let evaluation_cache = crate::context::EvaluationCache::default();
-    let correlation_filter = if let Some(schema) = &schema {
-        let current = EvalContext {
-            scope_columns: Some(&scope_columns),
-            fulltext: Some(&fulltext),
-            fulltext_filter: false,
-            evaluation_cache: Some(&evaluation_cache),
-            ..context
-        };
-        single_source_correlation_filter(query, schema, current)?
-    } else {
-        None
-    };
-    if let Some(filter) = correlation_filter {
-        for column in &mut scope_columns {
-            column.correlation_filter = Some(filter.clone());
-        }
-    }
     let context = EvalContext {
         scope_columns: Some(&scope_columns),
         fulltext: Some(&fulltext),
@@ -2078,7 +1995,16 @@ where
                 }
             }
             SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
-                let kind = validate_expr_in(e, schema.as_ref(), context)?;
+                // Nested descriptions feed the physical result contract even
+                // when the subquery will produce no rows.
+                let kind = if prepare
+                    && context.outer.is_some()
+                    && let Some((kind, _)) = crate::bind::projection_literal(e)?
+                {
+                    kind
+                } else {
+                    validate_expr_in(e, schema.as_ref(), context)?
+                };
                 // Some predicate binders retain their historical integer
                 // representation for durable view schemas. Direct query
                 // projections expose MO's logical BOOL result without changing

@@ -1053,6 +1053,56 @@ fn subquery_locks(
         if seen > MAX_INPUT_ROWS {
             return Ok(None);
         }
+        use crate::execute::route::{BoundRowSubquery, RowSubqueryBudget};
+        let predicate = crate::bind::unparenthesized(predicate);
+        let left = match predicate {
+            Expr::InSubquery { expr, .. } => Some(expr.as_ref()),
+            _ => None,
+        };
+        let expected = left
+            .map(|_| crate::context::Subqueries::schema(&execution, inner, context, Some(schema)))
+            .transpose()?;
+        let budget = RowSubqueryBudget::new(context.cancel)?;
+        if let Some(plan) = BoundRowSubquery::bind(
+            predicate.clone(),
+            Some(schema),
+            view,
+            context,
+            expected.as_ref(),
+            false,
+            &budget,
+        )? {
+            return collect_matching_locks(
+                view,
+                (name, schema, schema_id),
+                context,
+                None,
+                MAX_INPUT_ROWS,
+                |row| {
+                    let left = left
+                        .map(|expr| {
+                            crate::expr::subquery_operand(
+                                expr,
+                                inner,
+                                0,
+                                Some(schema),
+                                row,
+                                context,
+                            )
+                        })
+                        .transpose()?;
+                    let mark = plan.probe(
+                        row,
+                        left.as_slice(),
+                        view,
+                        &session.engine.sequences,
+                        context,
+                        &budget,
+                    )?;
+                    Ok(crate::expr::truth(mark)? == Some(true))
+                },
+            );
+        }
         let filter = crate::expr::CompiledFilter::compile_where(predicate, Some(schema), context);
         collect_matching_locks(
             view,
@@ -1736,6 +1786,68 @@ pub(super) fn pin_autocommit_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_lock_read_uses_physical_subquery_predicates() {
+        use crate::exec_guard::{reset_stats, snapshot_stats};
+        let path = std::env::temp_dir().join(format!("mors-lock-subquery-{}", std::process::id()));
+        let engine =
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+        let mut holder = engine.session();
+        let mut writer = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+        };
+        for sql in [
+            "CREATE TABLE lt(id INT PRIMARY KEY, v INT)",
+            "CREATE TABLE lu(id INT)",
+            "INSERT INTO lt VALUES(1,10),(2,20)",
+            "INSERT INTO lu VALUES(1),(NULL)",
+        ] {
+            run(&mut holder, sql);
+        }
+        run(&mut writer, "SET lock_wait_timeout=1");
+        for sql in [
+            "SELECT t.id FROM lt t WHERE EXISTS(SELECT 1 FROM lu u WHERE u.id=t.id) FOR UPDATE",
+            "SELECT t.id FROM lt t WHERE t.id IN(SELECT id FROM lu) FOR UPDATE",
+        ] {
+            run(&mut holder, "BEGIN");
+            let command = crate::sql::compile(sql, &[], false).unwrap();
+            reset_stats();
+            let locks = candidate(&holder, &command)
+                .unwrap()
+                .unwrap()
+                .filtered_rows
+                .unwrap();
+            let stats = snapshot_stats();
+            assert_eq!(locks.len(), 2, "{sql}: {locks:?}");
+            assert!(locks.contains(&row_locks::Lock::Intent), "{sql}: {locks:?}");
+            assert!(stats.vector_subquery_builds > 0, "{sql}: {stats:?}");
+            assert_eq!(run(&mut holder, sql).rows, vec![vec![Cell::Int(1)]]);
+            assert_eq!(
+                run(&mut writer, "UPDATE lt SET v=v+1 WHERE id=2").affected,
+                1
+            );
+            assert_eq!(
+                writer
+                    .execute("UPDATE lt SET v=v+1 WHERE id=1", &[], false)
+                    .unwrap_err()
+                    .code,
+                1205,
+            );
+            run(&mut holder, "ROLLBACK");
+            assert_eq!(
+                run(&mut writer, "UPDATE lt SET v=v+1 WHERE id=1").affected,
+                1
+            );
+        }
+        drop(holder);
+        drop(writer);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn filtered_update_rechecks_native_snapshot_after_lock_handoff() {

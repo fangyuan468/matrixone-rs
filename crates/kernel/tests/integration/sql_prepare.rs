@@ -762,3 +762,250 @@ fn set_user_variable_subquery_shares_nested_read_guards() {
         vec![vec![Cell::Text("previous".into())]]
     );
 }
+
+#[test]
+fn decimal_subquery_assignment_preserves_scale_and_empty_result() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "SET @x=7");
+    sql(&mut s, "SET @x=(SELECT 1.2 WHERE 1=0)");
+    assert_eq!(sql(&mut s, "SELECT @x").rows, vec![vec![Cell::Null]]);
+    assert_eq!(sql(&mut s, "SELECT 42").rows, vec![vec![Cell::Int(42)]]);
+}
+
+#[test]
+fn decimal_subquery_precision_boundary() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE amounts(id INT PRIMARY KEY, v DECIMAL(5,2))",
+    );
+    sql(&mut s, "INSERT INTO amounts VALUES(1,1.20),(2,2.40)");
+    for (expr, want) in [
+        ("1.0", "1.0"),
+        ("-1.2", "-1.2"),
+        ("0.0", "0.0"),
+        ("1.20", "1.20"),
+        ("1.2+1.1", "2.3"),
+        ("CAST(1.2 AS DECIMAL(5,2))", "1.20"),
+        ("1.2 FROM amounts LIMIT 1", "1.2"),
+        ("v FROM amounts WHERE id=1", "1.20"),
+        ("99999999999999999.9", "99999999999999999.9"),
+        ("999999999999999999.9", "999999999999999999.9"),
+        (
+            "9999999999999999999999999999999999999.9",
+            "9999999999999999999999999999999999999.9",
+        ),
+        ("0.0000000000000000001", "0.0000000000000000001"),
+        ("18446744073709551616", "18446744073709551616"),
+        ("7", "7"),
+        ("'text'", "text"),
+        ("TRUE", "true"),
+    ] {
+        sql(&mut s, &format!("SET @x=(SELECT {expr})"));
+        assert_eq!(
+            sql(&mut s, "SELECT @x").rows,
+            vec![vec![Cell::Text(want.into())]],
+            "{expr}"
+        );
+    }
+    for expr in ["NULL", "1.2 FROM amounts WHERE id=9", "1.2+NULL"] {
+        sql(&mut s, &format!("SET @x=7, @x=(SELECT {expr})"));
+        assert_eq!(sql(&mut s, "SELECT @x").rows, vec![vec![Cell::Null]]);
+    }
+    for (expr, want) in [("1e2", 100.0), ("-1e2", -100.0), ("1/2", 0.5)] {
+        sql(&mut s, &format!("SET @x=(SELECT {expr})"));
+        assert_eq!(
+            sql(&mut s, &format!("SELECT (SELECT {expr})")).rows,
+            vec![vec![Cell::Float(want)]]
+        );
+    }
+    sql(&mut s, "SET @id=2, @x=(SELECT v FROM amounts WHERE id=@id)");
+    for (stmt, code) in [
+        ("SET @x=(SELECT 1.2 FROM amounts)", 20101),
+        ("SET @x=(SELECT missing FROM amounts)", 20301),
+        ("SET @x=(SELECT 1.2,1.3)", 1241),
+        (
+            "SET @x=(SELECT 999999999999999999999999999999999999999)",
+            1264,
+        ),
+        ("UPDATE amounts SET v=3.40 WHERE v IN (SELECT 'text')", 1235),
+    ] {
+        assert_eq!(
+            s.execute(stmt, &[], false).unwrap_err().code,
+            code,
+            "{stmt}"
+        );
+        assert_eq!(
+            sql(&mut s, "SELECT @x").rows,
+            vec![vec![Cell::Text("2.40".into())]]
+        );
+    }
+    sql(
+        &mut s,
+        "SET @x=(SELECT 99999999999999999999999999999999999999.9)",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT @x").rows,
+        vec![vec![Cell::Text(format!("1{}", "0".repeat(38)))]]
+    );
+    assert_eq!(sql(&mut s, "SELECT 42").rows, vec![vec![Cell::Int(42)]]);
+}
+
+#[test]
+fn decimal_subquery_probes() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE amounts(id INT PRIMARY KEY, v DECIMAL(5,2))",
+    );
+    sql(&mut s, "INSERT INTO amounts VALUES(1,1.20),(2,2.40)");
+    for (expr, want) in [
+        ("1.2 IN (SELECT 1.20)", "true"),
+        ("1.2 = ANY (SELECT v FROM amounts)", "true"),
+        ("1.2 <= ALL (SELECT 1.20)", "true"),
+        ("1.2 IN (SELECT 1.2e0)", "true"),
+        ("9007199254740992.1 IN (SELECT 9007199254740992.2)", "false"),
+    ] {
+        sql(&mut s, &format!("SET @x={expr}"));
+        assert_eq!(
+            sql(&mut s, "SELECT @x").rows,
+            vec![vec![Cell::Text(want.into())]],
+            "{expr}"
+        );
+    }
+    sql(&mut s, "SET @x=(SELECT 1.20), @y=CONCAT('x',@x)");
+    assert_eq!(
+        sql(&mut s, "SELECT @y").rows,
+        vec![vec![Cell::Text("x1.20".into())]]
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE amounts SET v=3.40 WHERE v IN (SELECT 1.20)");
+    for want in ["3.40", "1.20"] {
+        sql(&mut s, "SET @x=(SELECT v FROM amounts WHERE id=1)");
+        assert_eq!(
+            sql(&mut s, "SELECT @x").rows,
+            vec![vec![Cell::Text(want.into())]]
+        );
+        if want == "3.40" {
+            sql(&mut s, "ROLLBACK");
+        }
+    }
+}
+
+#[test]
+fn mixed_numeric_update() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE f(id INT PRIMARY KEY,k DOUBLE)");
+    sql(&mut s, "INSERT INTO f VALUES(1,1),(2,2)");
+    let update = "UPDATE f SET k=5 WHERE k IN (SELECT 1.0)";
+    let read = "SELECT id,k FROM f ORDER BY id";
+    let rows = |x, y| {
+        vec![
+            vec![Cell::Int(1), Cell::Float(x)],
+            vec![Cell::Int(2), Cell::Float(y)],
+        ]
+    };
+    sql(&mut s, update);
+    assert_eq!(sql(&mut s, read).rows, rows(5., 2.));
+    sql(&mut s, "UPDATE f SET k=1 WHERE id=1");
+    sql(&mut s, "BEGIN");
+    sql(&mut s, update);
+    assert_eq!(sql(&mut s, read).rows, rows(5., 2.));
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, read).rows, rows(1., 2.));
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE f SET k=9 WHERE id=2");
+    assert_eq!(
+        s.execute("UPDATE f SET k=8 WHERE k IN (SELECT 'bad')", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    assert_eq!(sql(&mut s, read).rows, rows(1., 9.));
+    sql(&mut s, update);
+    sql(&mut s, "COMMIT");
+    assert_eq!(sql(&mut f.session(), read).rows, rows(5., 9.));
+}
+
+#[test]
+fn mixed_numeric_set() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "SET @x=7");
+    for (name, op) in [("x", "IN"), ("y", "= ANY"), ("z", "= ALL")] {
+        sql(&mut s, &format!("SET @{name}=1e0 {op} (SELECT 1.0)"));
+        assert_eq!(
+            sql(&mut s, &format!("SELECT @{name}")).rows,
+            vec![vec![Cell::Text("true".into())]]
+        );
+    }
+    assert_eq!(
+        sql(&mut s, "SELECT 1e0 IN (SELECT 1.0)").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn mixed_numeric_truth_table() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE mix(id INT PRIMARY KEY,d DECIMAL(5,2),x DOUBLE,y FLOAT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO mix VALUES(1,1.20,1.2,1.2),(2,NULL,0,0),(3,-1.20,-1.2,-1.2),(4,1.20,NULL,NULL)",
+    );
+    let t = Cell::Int(1);
+    let n = Cell::Null;
+    let z = Cell::Int(0);
+    for (expr, want) in [
+        ("1e0 IN (SELECT 1.0)", t.clone()),
+        ("CAST(1 AS DOUBLE) = ANY (SELECT 1.0)", t.clone()),
+        ("1.2 IN (SELECT 1.20)", t.clone()),
+        (
+            "9007199254740992.1 IN (SELECT 9007199254740992.2)",
+            z.clone(),
+        ),
+        (
+            "9007199254740992e0 IN (SELECT 9007199254740992.2)",
+            t.clone(),
+        ),
+        ("0e0 NOT IN (SELECT d FROM mix)", n.clone()),
+        ("0e0 <> ALL (SELECT d FROM mix)", n.clone()),
+        ("0e0 > ANY (SELECT d FROM mix)", t.clone()),
+        ("0e0 < ALL (SELECT d FROM mix)", z.clone()),
+        ("0e0 = ANY (SELECT d FROM mix WHERE id<0)", z.clone()),
+        ("0e0 <> ALL (SELECT d FROM mix WHERE id<0)", t.clone()),
+        ("1 IN (SELECT 1)", t.clone()),
+        ("CAST(1.2 AS DECIMAL(5,2)) IN (SELECT 1.2e0)", t.clone()),
+    ] {
+        assert_eq!(
+            sql(&mut s, &format!("SELECT {expr}")).rows,
+            vec![vec![want]],
+            "{expr}"
+        );
+    }
+    assert_eq!(sql(&mut s,"SELECT x IN (SELECT d FROM mix),y IN (SELECT d FROM mix),d IN (SELECT x FROM mix),x IN (SELECT b.d FROM mix b WHERE b.id=a.id) FROM mix a ORDER BY id").rows,
+        vec![vec![t.clone(),n.clone(),t.clone(),t.clone()],vec![n.clone();4],vec![t.clone(),n.clone(),t.clone(),t.clone()],vec![n.clone(),n.clone(),t,n]]);
+    sql(&mut s, "BEGIN");
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM mix WHERE x IN (SELECT d FROM mix) ORDER BY id FOR UPDATE"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(3)]]
+    );
+    sql(&mut s, "UPDATE mix SET x=5 WHERE x IN (SELECT d FROM mix)");
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM mix WHERE x=5 ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(3)]]
+    );
+    sql(&mut s, "ROLLBACK");
+}

@@ -985,7 +985,7 @@ fn branch_rows(
         };
         if materializing_column_rows {
             *column_bytes = column_bytes
-                .saturating_add(crate::join::row_size(&row))
+                .saturating_add(crate::types::row_size(&row))
                 .saturating_add(64)
                 .saturating_add(key.len().saturating_mul(if schema.primary.is_empty() {
                     2

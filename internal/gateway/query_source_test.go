@@ -779,6 +779,8 @@ func TestDependentSubqueriesOverMySQL(t *testing.T) {
 			[]any{int64(11), int64(11), int64(12), nil, nil, nil, nil}},
 		{"mark", "SELECT o.id,o.t>ALL(SELECT i.v FROM dep_i i WHERE i.k=o.k AND i.id<>o.id) AS v FROM dep_o o ORDER BY o.id",
 			[]any{int64(0), int64(0), nil, int64(0), int64(1), int64(1), nil}},
+		{"mark-any", "SELECT o.id,o.t>ANY(SELECT i.v FROM dep_i i WHERE i.k=o.k) AS v FROM dep_o o ORDER BY o.id",
+			[]any{int64(1), int64(1), int64(1), int64(0), int64(0), int64(0), nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			direct, err := c.Execute(tc.query)
@@ -832,6 +834,84 @@ func TestDependentSubqueriesOverMySQL(t *testing.T) {
 			t.Fatalf("expected execute-time cardinality error, got %v", err)
 		}
 	}
+	t.Run("single-runtime-cardinality", func(t *testing.T) {
+		for _, sql := range []string{
+			"CREATE TABLE a(id INT PRIMARY KEY, k INT)",
+			"CREATE TABLE b(id INT PRIMARY KEY, k INT)",
+			"CREATE TABLE d(k INT, v INT)",
+			"INSERT INTO a VALUES (1,10),(2,20),(3,10),(4,NULL)",
+			"INSERT INTO b VALUES (1,20),(2,10),(3,20),(4,10)",
+			"INSERT INTO d VALUES (10,7),(20,9)",
+		} {
+			joinExec(t, c, sql)
+		}
+		const single = "SELECT (SELECT v FROM d WHERE d.k=a.k) FROM a WHERE a.id=1"
+		for _, tc := range []struct {
+			sql  string
+			rows [][]any
+		}{
+			{"SELECT a.id,(SELECT v FROM d WHERE d.k=a.k) AS x,(SELECT v FROM d WHERE d.k=b.k) AS y FROM a JOIN b ON a.id=b.id ORDER BY a.id", [][]any{{1, 7, 9}, {2, 9, 7}, {3, 7, 9}, {4, nil, 7}}},
+			{single, [][]any{{7}}},
+		} {
+			stmt, err := c.Prepare(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			fields, err := stmt.GetColumnFields()
+			if err != nil {
+				t.Fatal(err)
+			}
+			joinExec(t, c, "PREPARE runtime_single FROM '"+tc.sql+"'")
+			run := []func() (*mysql.Result, error){
+				func() (*mysql.Result, error) { return c.Execute(tc.sql) },
+				func() (*mysql.Result, error) { return c.Execute("EXECUTE runtime_single") },
+				func() (*mysql.Result, error) { return stmt.Execute() },
+			}
+			verify := func(rows [][]any) {
+				t.Helper()
+				for route, exec := range run {
+					r, err := exec()
+					if err != nil {
+						t.Fatalf("route %d: %v", route, err)
+					}
+					defer r.Close()
+					checkFields(t, r.Fields, fields)
+					if r.RowNumber() != len(rows) || len(r.Fields) != len(rows[0]) {
+						t.Fatalf("route %d: %v", route, r.Values)
+					}
+					for i, row := range rows {
+						for j, want := range row {
+							got, err := r.GetValue(i, j)
+							if err != nil || (want == nil) != (got == nil) {
+								t.Fatalf("route %d [%d,%d]: %v, %v", route, i, j, got, err)
+							}
+							if want != nil {
+								v, err := r.GetInt(i, j)
+								if err != nil || v != int64(want.(int)) {
+									t.Fatalf("route %d [%d,%d]: %v, want %v (%v)", route, i, j, v, want, err)
+								}
+							}
+						}
+					}
+				}
+			}
+			verify(tc.rows)
+			if tc.sql == single {
+				joinExec(t, c, "INSERT INTO d VALUES(10,8)")
+				for _, exec := range run {
+					assertCardinality(exec())
+				}
+				joinExec(t, c, "DELETE FROM d WHERE k=10")
+				verify([][]any{{nil}})
+				joinExec(t, c, "INSERT INTO d VALUES(10,NULL)")
+				verify([][]any{{nil}})
+				joinExec(t, c, "UPDATE d SET v=7 WHERE k=10")
+				verify(tc.rows)
+			}
+			joinExec(t, c, "DEALLOCATE PREPARE runtime_single")
+		}
+	})
 	assertCardinality(c.Execute(multi))
 	binaryMulti, err := c.Prepare(multi)
 	if err != nil {
@@ -925,11 +1005,30 @@ func TestDependentBindingOverMySQL(t *testing.T) {
 		{"a5", []string{"INSERT INTO po VALUES (8,9,-2000000000);", "INSERT INTO pi VALUES (18,9,2000000000);"}, 8, mysql.MYSQL_TYPE_LONGLONG, 64, []bindingCase{
 			{"a5", "SELECT o.oid,(SELECT i.v-o.t FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o WHERE o.oid=8;", []any{int64(4000000000)}},
 		}},
-		{"b", []string{}, 1, mysql.MYSQL_TYPE_LONG, 32, []bindingCase{
+		{"b", []string{
+			"CREATE TABLE pdec(k DECIMAL(20,2),v INT)",
+			"INSERT INTO pdec VALUES(1.00,8),(1.01,0),(2.00,5),(NULL,1)",
+		}, 1, mysql.MYSQL_TYPE_LONG, 32, []bindingCase{
 			{"b1", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.v DESC LIMIT 1 OFFSET 1) AS x FROM po o ORDER BY o.oid;", []any{int64(3), int64(3), int64(3), nil, nil, nil, nil}},
 			{"b2", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;", []any{nil, nil, nil, int64(8), nil, nil, nil}},
 			{"b3", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.v<o.t ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;", []any{int64(2), int64(2), int64(2), int64(2), int64(2), int64(2), int64(2)}},
 			{"b4", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k=o.k AND i.v<=o.t ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;", []any{int64(3), int64(3), int64(3), nil, nil, nil, nil}},
+			{"expression-both-sides", "SELECT o.oid,(SELECT DISTINCT i.v AS chosen FROM pi i WHERE i.k+1=o.k+1 ORDER BY chosen LIMIT 1) AS x FROM po o ORDER BY o.oid;", []any{nil, nil, nil, int64(8), nil, nil, nil}},
+			{"expression-reversed-offset", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE o.k=i.k+0 ORDER BY 1 LIMIT 1 OFFSET 1) AS x FROM po o ORDER BY o.oid;", []any{int64(3), int64(3), int64(3), nil, nil, nil, nil}},
+			{"expression-range", "SELECT o.oid,(SELECT DISTINCT i.v FROM pi i WHERE i.k+1<o.k AND i.v IS NOT NULL ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid;", []any{nil, nil, nil, nil, int64(3), nil, int64(3)}},
+			{"cross-level", "SELECT o.oid,(SELECT (SELECT MIN(j.v) FROM pi j WHERE j.k=o.k AND j.v=i.v) FROM pi i WHERE i.k=o.k ORDER BY i.v DESC LIMIT 1) AS x FROM po o ORDER BY o.oid", []any{int64(5), int64(5), int64(5), int64(8), nil, nil, nil}},
+			{"cross-level-group", "SELECT o.oid,(SELECT (SELECT MIN(j.v) FROM pi j WHERE j.k=o.k GROUP BY j.k HAVING COUNT(*)>1) FROM pi i WHERE i.k=o.k LIMIT 1) AS x FROM po o ORDER BY o.oid", []any{int64(3), int64(3), int64(3), nil, nil, nil, nil}},
+			{"cross-level-local-join", "SELECT o.oid,(SELECT (SELECT MAX(j.v) FROM pi j JOIN pi h ON j.k=h.k WHERE j.k=o.k AND h.v=i.v) FROM pi i WHERE i.k=o.k AND i.v IS NOT NULL ORDER BY i.v LIMIT 1) AS x FROM po o ORDER BY o.oid", []any{int64(5), int64(5), int64(5), int64(8), nil, nil, nil}},
+			{"mixed-exact-equality", "SELECT o.oid,(SELECT MIN(i.v) FROM pdec i WHERE i.k=o.k) AS x FROM po o ORDER BY o.oid", []any{int64(8), int64(8), int64(8), int64(5), nil, nil, nil}},
+			{"correlated-union", "SELECT o.oid,(SELECT i.v FROM pi i WHERE i.k=o.k AND i.v IS NOT NULL UNION SELECT j.v FROM pi j WHERE j.k=o.k AND j.v IS NOT NULL ORDER BY v LIMIT 1) AS x FROM po o ORDER BY o.oid", []any{int64(3), int64(3), int64(3), int64(8), nil, nil, nil}},
+			{"filtered-derived-source", "SELECT o.oid,(SELECT MIN(d.v) FROM (SELECT k,v FROM pi WHERE v>=5) d WHERE d.k=o.k) AS x FROM po o ORDER BY o.oid", []any{int64(5), int64(5), int64(5), int64(8), nil, nil, nil}},
+			{"correlated-union-derived", "SELECT o.oid,(SELECT i.v FROM (SELECT k,v FROM pi) i WHERE i.k=o.k AND i.v IS NOT NULL UNION SELECT j.v FROM pi j WHERE j.k=o.k AND j.v IS NOT NULL ORDER BY v LIMIT 1) AS x FROM po o ORDER BY o.oid", []any{int64(3), int64(3), int64(3), int64(8), nil, nil, nil}},
+			{"union-all-source", "SELECT o.oid,(SELECT MIN(d.v) FROM (SELECT k,v FROM pi UNION ALL SELECT k,v FROM pi) d WHERE d.k+0=o.k) AS x FROM po o ORDER BY o.oid", []any{int64(3), int64(3), int64(3), int64(8), nil, nil, nil}},
+			{"disjunctive-filter", "SELECT o.oid,(SELECT MIN(i.v) FROM pi i WHERE i.k=o.k OR i.v=o.k) AS x FROM po o ORDER BY o.oid", []any{int64(3), int64(3), int64(3), int64(2), int64(3), nil, nil}},
+			{"cross-join-primary-key", "SELECT o.oid,(SELECT MIN(a.k) FROM po a CROSS JOIN pi i WHERE a.oid=o.oid) AS x FROM po o ORDER BY o.oid", []any{int64(1), int64(1), int64(1), int64(2), int64(3), nil, int64(4)}},
+			{"connected-comma-sources", "SELECT o.oid,(SELECT MIN(i.v) FROM pi i,pi j,pi h WHERE i.iid=j.iid AND j.iid=h.iid AND h.v>=0 AND i.k=o.k) AS x FROM po o ORDER BY o.oid", []any{int64(3), int64(3), int64(3), int64(8), nil, nil, nil}},
+			{"projection-only", "SELECT o.oid,(SELECT o.k) AS x FROM po o ORDER BY o.oid", []any{int64(1), int64(1), int64(1), int64(2), int64(3), nil, int64(4)}},
+			{"projection-through-intermediate", "SELECT o.oid,(SELECT (SELECT o.k) FROM pi LIMIT 1) AS x FROM po o ORDER BY o.oid", []any{int64(1), int64(1), int64(1), int64(2), int64(3), nil, int64(4)}},
 			{"root-qualified", "SELECT DISTINCT i.k AS oid,i.v AS x FROM pi i WHERE i.k=1 AND i.v IS NOT NULL ORDER BY i.v LIMIT 1", []any{int64(3)}},
 			{"root-short", "SELECT DISTINCT i.k AS oid,v AS x FROM pi i WHERE i.k=1 AND i.v IS NOT NULL ORDER BY i.v LIMIT 1", []any{int64(3)}},
 		}},
@@ -1008,6 +1107,73 @@ func TestDependentBindingRebindAndErrorsOverMySQL(t *testing.T) {
 	}
 	joinExec(t, c, "INSERT INTO po VALUES (8,9,2000000000),(9,10,-2000000000)")
 	joinExec(t, c, "INSERT INTO pi VALUES (18,9,2000000000),(19,10,-2147483648)")
+
+	t.Run("rebind-expression", func(t *testing.T) {
+		const head = "SELECT (SELECT DISTINCT i.v FROM pi i WHERE i.k+"
+		const tail = "=o.k AND i.v IS NOT NULL ORDER BY i.v LIMIT 1) AS x FROM po o WHERE o.oid=4"
+		query := head + "?" + tail
+		stmt, err := c.Prepare(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stmt.Close()
+		if stmt.ParamNum() != 1 || stmt.ColumnNum() != 1 {
+			t.Fatalf("prepare has %d parameters and %d columns", stmt.ParamNum(), stmt.ColumnNum())
+		}
+		metadata, err := stmt.GetColumnFields()
+		if err != nil {
+			t.Fatal(err)
+		}
+		field := metadata[0]
+		if string(field.Name) != "x" || field.Type != mysql.MYSQL_TYPE_LONG ||
+			field.Flag != mysql.NUM_FLAG|mysql.BINARY_FLAG ||
+			field.Charset != 63 || field.ColumnLength != 32 || field.Decimal != 0 {
+			t.Fatalf("prepare column = %+v, want signed nullable INT x", field)
+		}
+		joinExec(t, c, "PREPARE bind_expr FROM '"+query+"'")
+		defer joinExec(t, c, "DEALLOCATE PREPARE bind_expr")
+
+		for _, tc := range []struct {
+			sql         string
+			value, want any
+		}{
+			{"0", int64(0), int64(8)},
+			{"1", int64(1), int64(3)},
+			{"NULL", nil, nil},
+			{"0", int64(0), int64(8)},
+		} {
+			check := func(entry string, res *mysql.Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("%s %s: %v", entry, tc.sql, err)
+				}
+				defer res.Close()
+				if res.RowNumber() != 1 || len(res.Fields) != 1 {
+					t.Fatalf("%s %s: rows %v, columns %v", entry, tc.sql, res.Values, res.Fields)
+				}
+				if actual := res.Fields[0]; string(actual.Name) != string(field.Name) ||
+					actual.Type != field.Type || actual.Flag != field.Flag ||
+					actual.ColumnLength != field.ColumnLength ||
+					actual.Charset != field.Charset || actual.Decimal != field.Decimal {
+					t.Errorf("%s %s: result field %+v, want %+v", entry, tc.sql, actual, field)
+				}
+				got, err := res.GetValue(0, 0)
+				if err == nil && got != nil {
+					got, err = res.GetInt(0, 0)
+				}
+				if err != nil || got != tc.want {
+					t.Errorf("%s %s: got %v (%v), want %v", entry, tc.sql, got, err, tc.want)
+				}
+			}
+			joinExec(t, c, "SET @bind_delta="+tc.sql)
+			result, err := c.Execute(head + tc.sql + tail)
+			check("text", result, err)
+			result, err = c.Execute("EXECUTE bind_expr USING @bind_delta")
+			check("SQL execute", result, err)
+			result, err = stmt.Execute(tc.value)
+			check("binary execute", result, err)
+		}
+	})
 
 	t.Run("rebind", func(t *testing.T) {
 		const projection = "SELECT (SELECT DISTINCT i.v+o.t AS s FROM pi i WHERE i.k=o.k ORDER BY s DESC"
@@ -1097,6 +1263,14 @@ func TestDependentBindingRebindAndErrorsOverMySQL(t *testing.T) {
 		{"ungrouped", "SELECT o.k,(SELECT DISTINCT i.v FROM pi i WHERE i.v<o.t ORDER BY i.v LIMIT 1) FROM po o GROUP BY o.k", 20302, "HY000", "o.t", true},
 		{"overflow", "SELECT (SELECT i.v+9223372036854775807 FROM pi i WHERE i.k=o.k LIMIT 1) FROM po o WHERE o.oid=1", 1264, "22003", "integer overflow", false},
 		{"cardinality", "SELECT (SELECT i.v FROM pi i WHERE i.k=o.k) FROM po o WHERE o.oid=1", 20101, "HY000", "scalar subquery returns more than 1 row", false},
+		{"expression-ordinal", "SELECT (SELECT DISTINCT i.v FROM pi i WHERE i.k+0=o.k ORDER BY 2 LIMIT 1) FROM po o", 1149, "42000", "ORDER BY position 2", true},
+		{"expression-overflow", "SELECT (SELECT i.v FROM pi i WHERE i.k+9223372036854775807=o.k LIMIT 1) FROM po o WHERE o.oid=1", 1264, "22003", "integer overflow", false},
+		{"correlated-union-cardinality", "SELECT (SELECT i.v FROM pi i WHERE i.k=o.k UNION ALL SELECT j.v FROM pi j WHERE j.k=o.k) FROM po o WHERE o.oid=4", 20101, "HY000", "scalar subquery returns more than 1 row", false},
+		{"expression-cardinality", "SELECT (SELECT i.v FROM pi i WHERE i.k+0=o.k) FROM po o WHERE o.oid=1", 20101, "HY000", "scalar subquery returns more than 1 row", false},
+		{"case-direct-key-cardinality", "SELECT CASE WHEN o.oid=99 THEN (SELECT i.v FROM pi i WHERE i.k=o.k) ELSE 42 END FROM po o WHERE o.oid=1", 20101, "HY000", "scalar subquery returns more than 1 row", false},
+		{"case-expression-key-cardinality", "SELECT CASE WHEN o.oid=99 THEN (SELECT i.v FROM pi i WHERE i.k+1=o.k+1) ELSE 42 END FROM po o WHERE o.oid=1", 20101, "HY000", "scalar subquery returns more than 1 row", false},
+		{"case-residual-cardinality", "SELECT CASE WHEN o.oid=99 THEN (SELECT i.v FROM pi i WHERE i.k=o.k AND i.k*2-1=o.k) ELSE 42 END FROM po o WHERE o.oid=1", 20101, "HY000", "scalar subquery returns more than 1 row", false},
+		{"case-selected-residual-overflow", "SELECT CASE WHEN o.oid=1 THEN (SELECT i.v FROM pi i WHERE i.k=o.k AND i.k+9223372036854775807=o.k) ELSE 42 END FROM po o WHERE o.oid=1", 1264, "22003", "integer overflow", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(stage string, r *mysql.Result, err error) {
@@ -1140,5 +1314,145 @@ func TestDependentBindingRebindAndErrorsOverMySQL(t *testing.T) {
 			}
 			joinExec(t, c, "SELECT 1")
 		})
+	}
+}
+
+func TestDecimalSubqueryBindingOverMySQL(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	checkValue := func(q string, want any) {
+		t.Helper()
+		r, err := c.Execute(q)
+		if err != nil {
+			t.Fatal(q, err)
+		}
+		defer r.Close()
+		value, err := r.GetValue(0, 0)
+		if err != nil || r.RowNumber() != 1 || !reflect.DeepEqual(value, want) {
+			t.Fatalf("%s got %#v, %v, want %#v", q, value, err, want)
+		}
+	}
+	joinExec(t, c, "SET @x=7")
+	joinExec(t, c, "SET @x=(SELECT 1.2 WHERE 1=0)")
+	checkValue("SELECT @x", nil)
+	checkValue("SELECT 42", int64(42))
+	joinExec(t, c, "SET @x=(SELECT 1.2)")
+	checkValue("SELECT @x", []byte("1.2"))
+	joinExec(t, c, "SET @x=(SELECT CAST(1.2 AS DECIMAL(5,2)))")
+	checkValue("SELECT @x", []byte("1.20"))
+	joinExec(t, c, "CREATE TABLE decimal_input(id INT PRIMARY KEY)")
+	joinExec(t, c, "INSERT INTO decimal_input VALUES(1),(2)")
+	const q = "SELECT (SELECT 1.20 FROM decimal_input WHERE id<=?) AS d"
+	joinExec(t, c, "PREPARE dp FROM '"+q+"'")
+	defer joinExec(t, c, "DEALLOCATE PREPARE dp")
+	stmt, err := c.Prepare(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	fields, err := stmt.GetColumnFields()
+	if err != nil || len(fields) != 1 || stmt.ParamNum() != 1 {
+		t.Fatal(fields, err)
+	}
+	f := fields[0]
+	if string(f.Name) != "d" || f.Type != mysql.MYSQL_TYPE_DECIMAL || f.Decimal != 2 || f.ColumnLength != 20 || f.Charset != 63 || f.Flag != 0 {
+		t.Fatalf("prepare field %+v", f)
+	}
+	for _, n := range []int{0, 1, 2, 0, 1} {
+		check := func(r *mysql.Result, err error) {
+			t.Helper()
+			if r != nil {
+				defer r.Close()
+			}
+			if n == 2 {
+				var me *mysql.MyError
+				if !errors.As(err, &me) || me.Code != 20101 || me.State != "HY000" {
+					t.Fatalf("second row: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.RowNumber() != 1 || len(r.Fields) != 1 {
+				t.Fatal("unexpected scalar result shape")
+			}
+			col := r.Fields[0]
+			if string(col.Name) != string(f.Name) || col.Type != f.Type || col.Decimal != f.Decimal || col.Charset != f.Charset || col.ColumnLength != f.ColumnLength || col.Flag != f.Flag {
+				t.Fatalf("execute field %+v", col)
+			}
+			value, err := r.GetValue(0, 0)
+			if err != nil || n == 0 && value != nil || n == 1 && !reflect.DeepEqual(value, []byte("1.20")) {
+				t.Fatalf("parameter %d got %#v, %v", n, value, err)
+			}
+		}
+		check(c.Execute(strings.Replace(q, "?", strconv.Itoa(n), 1)))
+		joinExec(t, c, "SET @n="+strconv.Itoa(n))
+		check(c.Execute("EXECUTE dp USING @n"))
+		check(stmt.Execute(int64(n)))
+	}
+}
+
+func TestMixedNumericSubqueriesOverMySQL(t *testing.T) {
+	c := joinClient(t, longDataServer(t), "fixture", "fixture-only", "default")
+	joinExec(t, c, "CREATE TABLE mix(id INT PRIMARY KEY, x DOUBLE, d DECIMAL(5,2))")
+	joinExec(t, c, "INSERT INTO mix VALUES(1,1.2,1.20),(2,0,NULL),(3,NULL,-1.20)")
+	for _, q := range []string{"SELECT 1e0 IN (SELECT 1.00 FROM mix WHERE id<=?) AS hit", "SELECT x IN (SELECT d FROM mix WHERE id<=?) AS hit FROM mix ORDER BY id"} {
+		joinExec(t, c, "PREPARE mp FROM '"+q+"'")
+		stmt, err := c.Prepare(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, err := stmt.GetColumnFields()
+		if err != nil || len(fields) != 1 {
+			t.Fatal(fields, err)
+		}
+		f := fields[0]
+		for _, n := range []int{0, 1, 2, 0, 1} {
+			want := []int64{0}
+			if n > 0 {
+				want[0] = 1
+			}
+			if strings.Contains(q, "ORDER BY") {
+				want = append(want, 0, 0)
+				if n > 0 {
+					want[2] = -1
+				}
+				if n == 2 {
+					want[1] = -1
+				}
+			}
+			check := func(r *mysql.Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close()
+				if len(r.Fields) != 1 || r.RowNumber() != len(want) {
+					t.Fatal(q, n, r.RowNumber())
+				}
+				col := r.Fields[0]
+				if string(col.Name) != "hit" || col.Type != f.Type || col.Flag != f.Flag || col.Decimal != f.Decimal || col.ColumnLength != f.ColumnLength || col.Charset != f.Charset {
+					t.Fatalf("%+v != %+v", col, f)
+				}
+				for i, x := range want {
+					v, e := r.GetValue(i, 0)
+					if e != nil || (v == nil) != (x < 0) {
+						t.Fatal(q, n, i, v, e)
+					}
+					if x >= 0 {
+						got, e := r.GetInt(i, 0)
+						if e != nil || got != x {
+							t.Fatal(q, n, i, got, e)
+						}
+					}
+				}
+			}
+			check(c.Execute(strings.Replace(q, "?", strconv.Itoa(n), 1)))
+			joinExec(t, c, "SET @n="+strconv.Itoa(n))
+			check(c.Execute("EXECUTE mp USING @n"))
+			check(stmt.Execute(int64(n)))
+		}
+		stmt.Close()
+		joinExec(t, c, "DEALLOCATE PREPARE mp")
 	}
 }

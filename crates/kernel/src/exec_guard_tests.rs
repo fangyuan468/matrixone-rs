@@ -858,37 +858,32 @@ fn subquery_decorrelation_and_batch_semi_anti_mark_guard() {
             "{label}: expected batch_exists hit, got {st:?}"
         );
         assert!(
-            (1..=2).contains(&st.subquery_inner_scans),
+            (1..=2).contains(&st.vector_subquery_builds),
             "{label}: expected O(1) inner scans, got {}",
-            st.subquery_inner_scans
+            st.vector_subquery_builds
         );
     }
     assert_eq!(
-        small_stats.subquery_inner_scans, large_stats.subquery_inner_scans,
+        small_stats.vector_subquery_builds, large_stats.vector_subquery_builds,
         "decorrelated EXISTS inner scans must stay constant regardless of outer row count"
     );
 
-    // Verify disabling decorrelation reverts inner scans to O(N) scaling with outer rows.
-    let (_, scalar_small_stats) = {
-        let _guard = with_knobs(ExecutionKnobs {
-            disable_batch_subquery: true,
-            ..Default::default()
-        });
-        run_with_stats(&mut session, exists_small_sql)
-    };
-    let (_, scalar_large_stats) = {
-        let _guard = with_knobs(ExecutionKnobs {
-            disable_batch_subquery: true,
-            ..Default::default()
-        });
-        run_with_stats(&mut session, exists_large_sql)
-    };
-    assert!(
-        scalar_large_stats.subquery_inner_scans > scalar_small_stats.subquery_inner_scans * 4,
-        "scalar baseline should scale with outer rows: small={} large={}",
-        scalar_small_stats.subquery_inner_scans,
-        scalar_large_stats.subquery_inner_scans
-    );
+    // Both routes use the same plan. Disabling batch probing must still
+    // visit the larger input without rereading the six inner rows.
+    let _guard = with_knobs(ExecutionKnobs {
+        disable_batch_subquery: true,
+        ..Default::default()
+    });
+    let (_, small) = run_with_stats(&mut session, exists_small_sql);
+    let (_, large) = run_with_stats(&mut session, exists_large_sql);
+    drop(_guard);
+    assert_eq!(small.batch_exists_rows, 0);
+    assert_eq!(large.batch_exists_rows, 0);
+    assert!(large.subquery_probes > small.subquery_probes * 4);
+    for stats in [&small, &large, &small_stats, &large_stats, &renamed_stats] {
+        assert_eq!(stats.subquery_build_rows, 6, "{stats:?}");
+        assert_eq!(stats.vector_subquery_builds, 1, "{stats:?}");
+    }
 
     // 2) NOT EXISTS.
     let not_exists_sql = "SELECT o.grp, COUNT(*) FROM outer_small o \
@@ -896,7 +891,7 @@ fn subquery_decorrelation_and_batch_semi_anti_mark_guard() {
         GROUP BY o.grp ORDER BY o.grp";
     let (_, not_exists_stats) = assert_diff_subquery(&mut session, "not_exists", not_exists_sql);
     assert!(
-        not_exists_stats.batch_exists_batches > 0 && not_exists_stats.subquery_inner_scans <= 2,
+        not_exists_stats.batch_exists_batches > 0 && not_exists_stats.vector_subquery_builds == 1,
         "not_exists stats: {not_exists_stats:?}"
     );
 
@@ -925,9 +920,9 @@ fn subquery_decorrelation_and_batch_semi_anti_mark_guard() {
             "{label}: expected batch_mark hit, got {stats:?}"
         );
         assert!(
-            stats.subquery_inner_scans <= 2,
+            (1..=2).contains(&stats.vector_subquery_builds),
             "{label}: expected O(1) inner scans, got {}",
-            stats.subquery_inner_scans
+            stats.vector_subquery_builds
         );
     }
 
@@ -957,19 +952,62 @@ fn subquery_decorrelation_and_batch_semi_anti_mark_guard() {
         null_not_in_reply.rows
     );
 
-    // Counterexample 2: Subquery with LIMIT must fall back conservatively.
+    // Per-key LIMIT is applied by the physical semi join.
     let limit_subquery_sql = "SELECT o.grp, COUNT(*) FROM outer_small o \
         WHERE EXISTS (SELECT 1 FROM inner_rel i WHERE i.k = o.k LIMIT 1) \
         GROUP BY o.grp ORDER BY o.grp";
     let (_, limit_stats) =
         assert_diff_subquery(&mut session, "exists_with_limit", limit_subquery_sql);
-    assert_eq!(
-        limit_stats.batch_exists_batches, 0,
-        "subquery with LIMIT should fall back conservatively"
-    );
+    assert!(limit_stats.batch_exists_batches > 0);
+    assert_eq!(limit_stats.vector_subquery_builds, 1);
+    assert_eq!(limit_stats.subquery_build_rows, 6);
 }
 
 // Layer 5: Secondary integer index lookup.
+#[test]
+fn independent_integer_dml_in_subquery_uses_physical_mark() {
+    let dir = TempDirGuard::new("dml-in-subquery");
+    let engine = Engine::open(&dir.path).unwrap();
+    let mut session = engine.session();
+    let mut observer = engine.session();
+    for sql in [
+        "CREATE TABLE write_target(id INT PRIMARY KEY,k INT,v INT)",
+        "CREATE TABLE write_source(k BIGINT UNSIGNED)",
+        "INSERT INTO write_target VALUES(1,7,10),(2,9,20),(3,NULL,30)",
+        "INSERT INTO write_source VALUES(NULL)",
+    ] {
+        run_ok(&mut session, sql);
+    }
+    run_ok(&mut session, "BEGIN");
+    run_ok(&mut session, "INSERT INTO write_source VALUES(7),(7)");
+    let update = "UPDATE write_target SET v=v+1 WHERE k IN(SELECT k FROM write_source)";
+    let delete = "DELETE FROM write_target WHERE k IN(SELECT k FROM write_source)";
+    for sql in [update, delete] {
+        reset_stats();
+        session.execute(sql, &[], true).unwrap();
+        let prepared = snapshot_stats();
+        assert_eq!(prepared.vector_subquery_builds, 0, "{sql}: {prepared:?}");
+        assert_eq!(prepared.vector_subquery_builds, 0, "{sql}: {prepared:?}");
+        let (reply, stats) = run_with_stats(&mut session, sql);
+        assert_eq!(reply.affected, 1, "{sql}");
+        assert_eq!(stats.vector_subquery_builds, 1, "{sql}: {stats:?}");
+        assert_eq!(stats.vector_subquery_builds, 1, "{sql}: {stats:?}");
+    }
+    let select = "SELECT v FROM write_target ORDER BY id";
+    assert_eq!(
+        run_ok(&mut session, select).rows,
+        vec![vec![Cell::Int(20)], vec![Cell::Int(30)]]
+    );
+    let original = vec![
+        vec![Cell::Int(10)],
+        vec![Cell::Int(20)],
+        vec![Cell::Int(30)],
+    ];
+    assert_eq!(run_ok(&mut observer, select).rows, original);
+    run_ok(&mut session, "ROLLBACK");
+    assert_eq!(run_ok(&mut session, select).rows, original);
+}
+
 #[test]
 fn secondary_integer_index_lookup_guard() {
     let dir = TempDirGuard::new("sec-idx");

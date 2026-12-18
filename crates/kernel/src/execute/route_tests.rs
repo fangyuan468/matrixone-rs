@@ -176,7 +176,6 @@ fn w4_p1d2_real_sql_shared_spool() {
         crate::exec_guard::reset_stats();
         let actual = sql(&mut session, statement);
         assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
-        assert_eq!(crate::exec_guard::snapshot_stats().subquery_inner_scans, 0);
         assert_eq!(actual.rows, legacy.rows);
         assert_eq!(
             serde_json::to_value(&actual.columns).unwrap(),
@@ -417,19 +416,19 @@ fn w4_p1c3_inner_binding_tracks_instances_and_rejects_unbound_names() {
             _ => panic!("expected expression"),
         })
         .collect::<Vec<_>>();
-    let ranges = crate::join::bind_inner_slots(&inputs, &mut expressions).unwrap();
+    let ranges = crate::bind::columns::bind_inner_slots(&inputs, &mut expressions).unwrap();
     assert_eq!(ranges, vec![0..1, 1..2, 2..3]);
     assert_eq!(expressions[0].to_string(), "__mors_join_0 = __mors_join_1");
     assert_eq!(expressions[1].to_string(), "__mors_join_1 = __mors_join_2");
     let mut ambiguous = [Expr::Identifier(sqlparser::ast::Ident::new("id"))];
-    assert!(crate::join::bind_inner_slots(&inputs, &mut ambiguous).is_err());
+    assert!(crate::bind::columns::bind_inner_slots(&inputs, &mut ambiguous).is_err());
     let mut forged = [Expr::Identifier(sqlparser::ast::Ident::new(
         "__mors_join_0",
     ))];
-    assert!(crate::join::bind_inner_slots(&inputs, &mut forged).is_err());
+    assert!(crate::bind::columns::bind_inner_slots(&inputs, &mut forged).is_err());
     let mut repeated = inputs.clone();
     repeated[1].0 = repeated[0].0.clone();
-    assert!(crate::join::bind_inner_slots(&repeated, &mut []).is_err());
+    assert!(crate::bind::columns::bind_inner_slots(&repeated, &mut []).is_err());
 }
 
 #[test]

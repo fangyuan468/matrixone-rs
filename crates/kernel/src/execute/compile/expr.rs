@@ -17,7 +17,7 @@ use crate::{
     batch::{SlotId, TypedScalar},
     context::EvalContext,
     execute::expression::{
-        BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, ScopeSlot, canonical_atom,
+        BoundExpr, BoundPredicate, FallbackSource, ScalarFallbackExpr, canonical_atom,
     },
     execute::subquery::{SubqueryBinding, SubqueryMode, same_hash_domain},
     types::{Cell, Error, Kind, Result, Schema},
@@ -648,8 +648,10 @@ pub(super) fn float_membership_literal(target: &Kind, kind: &Kind, cell: &Cell) 
 
 pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<TypedScalar> {
     let expr = crate::bind::unparenthesized(expr);
-    if matches!(expr, Expr::Value(Value::Null)) {
-        return TypedScalar::new(expected.cloned().unwrap_or(Kind::Bool), Cell::Null).ok();
+    if let Some(kind) = expected
+        && matches!(expr, Expr::Value(Value::Null))
+    {
+        return TypedScalar::new(kind.clone(), Cell::Null).ok();
     }
     if let Expr::TypedString { data_type, value } = expr {
         if matches!(data_type, DataType::Date) {
@@ -665,7 +667,9 @@ pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<Typ
         }
         return None;
     }
-    if let Expr::Value(Value::SingleQuotedString(s)) = expr {
+    if let Expr::Value(Value::SingleQuotedString(s)) = expr
+        && expected.is_some()
+    {
         if matches!(expected, Some(Kind::Date)) {
             let cell = crate::temporal_conversion::unary(
                 "DATE",
@@ -676,22 +680,10 @@ pub(super) fn literal_scalar(expr: &Expr, expected: Option<&Kind>) -> Option<Typ
             .ok()?;
             return TypedScalar::new(Kind::Date, cell).ok();
         }
-        let kind = if expected.is_some() {
-            Kind::Text
-        } else if s.is_empty() {
-            Kind::Char(0)
-        } else {
-            Kind::Varchar(s.chars().count())
-        };
-        return TypedScalar::new(kind, Cell::Text(s.clone())).ok();
+        return TypedScalar::new(Kind::Text, Cell::Text(s.clone())).ok();
     }
-    if let Some(kind) = crate::decimal::arithmetic_literal(expr).ok().flatten() {
-        let cell = crate::decimal::arithmetic_literal_value(expr)
-            .ok()
-            .flatten()?;
-        if matches!(kind, Kind::Decimal(1..=38, _)) {
-            return TypedScalar::new(kind, cell).ok();
-        }
+    if let Some((kind, cell)) = crate::bind::projection_literal(expr).ok()? {
+        return TypedScalar::new(kind, cell).ok();
     }
     match expr {
         Expr::Value(Value::Number(v, false)) if !v.contains(['.', 'e', 'E']) => {
@@ -738,12 +730,9 @@ pub(super) struct FulltextSource {
 pub(super) struct CompileEnv<'a> {
     pub(super) ivfflat_query: Option<&'a sqlparser::ast::Query>,
     pub(super) context: EvalContext<'a>,
-    pub(super) join_correlation_filter: Option<&'a std::sync::Arc<sqlparser::ast::Query>>,
     pub(super) subqueries: &'a [SubqueryBinding],
     pub(super) fulltext_sources: &'a [FulltextSource],
-    pub(super) outer_columns: &'a [ScopeSlot],
     pub(super) binding_complete: bool,
-    pub(super) grouped_scope: Option<&'a crate::context::OuterScope<'a>>,
 }
 
 pub(super) fn expr_has_raw_subquery(expr: &Expr) -> bool {
@@ -789,6 +778,9 @@ fn compile_scalar_fallback(
     if contains_aggregate(expr) {
         return Ok(None);
     }
+    // A bare variable can return binary data despite its TEXT metadata.
+    // A typed expression may consume it through ordinary scalar coercion.
+    let mut reads_variable = false;
     let mut rewritten = expr.clone();
     let mut sources: Vec<FallbackSource> = Vec::new();
     let mut kinds: Vec<Kind> = Vec::new();
@@ -799,6 +791,7 @@ fn compile_scalar_fallback(
     let mut query_depth = 0usize;
     struct Rewrite<'a, 'b> {
         query_depth: &'a mut usize,
+        reads_variable: &'a mut bool,
         cenv: &'a CompileEnv<'b>,
         custom: Option<&'a CustomSlotLookup<'a>>,
         slot_lookup: &'a dyn Fn(usize) -> Option<(SlotId, Kind)>,
@@ -842,7 +835,12 @@ fn compile_scalar_fallback(
             if let Expr::Identifier(id) = node
                 && id.value.starts_with('@')
             {
-                return ControlFlow::Break(());
+                return if crate::variables::user_name(node).is_some() {
+                    *self.reads_variable = true;
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                };
             }
             if let Expr::CompoundIdentifier(parts) = node
                 && parts.first().is_some_and(|p| p.value.starts_with('@'))
@@ -854,7 +852,9 @@ fn compile_scalar_fallback(
                     return ControlFlow::Break(());
                 }
                 let fname = f.name.to_string().to_ascii_lowercase();
-                if matches!(fname.as_str(), "char" | "encode" | "decode" | "split_part") {
+                if matches!(fname.as_str(), "char" | "encode" | "decode")
+                    || (fname == "split_part" && !self.cenv.context.exists_only)
+                {
                     return ControlFlow::Break(());
                 }
             }
@@ -924,6 +924,7 @@ fn compile_scalar_fallback(
         &mut rewritten,
         &mut Rewrite {
             query_depth: &mut query_depth,
+            reads_variable: &mut reads_variable,
             cenv,
             custom,
             slot_lookup,
@@ -940,95 +941,32 @@ fn compile_scalar_fallback(
     if flow.is_break() {
         return Ok(None);
     }
-    let mut outer_columns = Vec::new();
-    let has_subquery = expr_has_raw_subquery(&rewritten);
-    if has_subquery {
-        let mut slot_indices: HashMap<u16, usize> = sources
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, src)| match src {
-                FallbackSource::ChunkSlot(slot) => Some((slot.0, idx)),
-                FallbackSource::Subquery(_) => None,
-            })
-            .collect();
-        for column in cenv.outer_columns {
-            let Some((slot, kind)) = slot_lookup(column.index) else {
-                continue;
-            };
-            if !supported_column_kind(&kind) {
-                continue;
-            }
-            let idx = *slot_indices.entry(slot.0).or_insert_with(|| {
-                let idx = sources.len();
-                let name = format!("__mors_sf_{idx}");
-                sources.push(FallbackSource::ChunkSlot(slot));
-                kinds.push(kind);
-                names.push(name);
-                idx
-            });
-            outer_columns.push(ScopeSlot {
-                index: idx,
-                ..column.clone()
-            });
-        }
+    if expr_has_raw_subquery(&rewritten) {
+        return Ok(None);
     }
     let mut schema = crate::execute::schema(kinds);
     for (field, name) in schema.fields.iter_mut().zip(names) {
         field.name = name;
     }
-    let result = if has_subquery && let Some(scope) = cenv.grouped_scope {
-        scope.correlated.set(false);
-        let kind = crate::bind::validate_expr_in(
-            &rewritten,
-            Some(&schema),
-            EvalContext {
-                outer: Some(scope),
-                ..cenv.context
-            },
-        );
-        match kind {
-            Ok(_) if scope.correlated.get() => Err(Error::unsupported(
-                "correlated subquery after grouping is not implemented",
-            )),
-            result => result,
-        }
-    } else if outer_columns.is_empty() {
-        crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context)
-    } else {
-        let filter = cenv
-            .join_correlation_filter
-            .map(|query| std::rc::Rc::new(query.as_ref().clone()));
-        let outer_cols: Vec<crate::context::OuterColumn> = outer_columns
-            .iter()
-            .map(|slot| slot.column(filter.as_ref()))
-            .collect();
-        let correlated = std::cell::Cell::new(false);
-        let outer = crate::context::OuterScope {
-            schema: Some(&schema),
-            columns: &outer_cols,
-            row: None,
-            parent: cenv.context.outer,
-            correlated: &correlated,
-        };
-        let eval_ctx = EvalContext {
-            outer: Some(&outer),
-            ..cenv.context
-        };
-        crate::bind::validate_expr_in(&rewritten, Some(&schema), eval_ctx)
-    };
-    let kind = match result {
+    let kind = match crate::bind::validate_expr_in(&rewritten, Some(&schema), cenv.context) {
         Ok(kind) => kind,
-        Err(error) => {
-            // Partial slot lookups and independent subquery probes cannot
-            // reject a name that may be bound by the enclosing query.
-            if cenv.binding_complete
-                && (!has_subquery || outer_columns.len() == cenv.outer_columns.len())
-            {
-                return Err(error);
-            }
+        Err(error) if cenv.binding_complete => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    if reads_variable {
+        // Keep the outer expression contract limited to comparisons. During
+        // independent subquery binding a typed consumer can also read the
+        // session value without exposing its dynamic representation.
+        let comparison = matches!(
+            crate::bind::unparenthesized(expr),
+            Expr::BinaryOp { op, .. } if matches!(op,
+                BinaryOperator::Eq | BinaryOperator::NotEq | BinaryOperator::Lt
+                    | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq)
+        );
+        if kind.is_text() || (cenv.binding_complete && !comparison) {
             return Ok(None);
         }
-    };
+    }
     if !supported_column_kind(&kind) {
         return Ok(None);
     }
@@ -1038,8 +976,6 @@ fn compile_scalar_fallback(
             sources,
             schema,
             kind,
-            outer_columns,
-            join_correlation_filter: cenv.join_correlation_filter.cloned(),
         },
     ))))
 }
@@ -1465,14 +1401,13 @@ pub(super) fn compile_bound_expr_fast(
             results,
             else_result,
         } => {
-            // The scalar's cardinality is checked for the outer row even
-            // when CASE does not choose its branch. The fallback evaluates
-            // the bound subquery sources before evaluating its CASE.
+            // Keep the eager cardinality check for plans that require it.
+            // Dependent expressions with deferred evaluation stay in CASE.
             if visit_expressions(expr, |node| {
                 if detached_probe(node).is_some_and(|(index, _)| {
                     cenv.subqueries
                         .get(index)
-                        .is_some_and(|binding| matches!(binding.mode, SubqueryMode::Scalar))
+                        .is_some_and(|binding| binding.check_scalar_before_case)
                 }) {
                     ControlFlow::Break(())
                 } else {
@@ -1529,23 +1464,35 @@ pub(super) fn compile_bound_expr_fast(
                 let null_kind = bound_results[0].kind().clone();
                 BoundExpr::Const(TypedScalar::new(null_kind, Cell::Null).ok()?)
             };
+            // The internal probe is encoded as an IN-list. CASE's shared
+            // type rules must see the scalar's bound kind, rather than the
+            // synthetic IN-list's boolean type.
+            let case_result = |result: &Expr| {
+                if detached_probe(result).is_some() {
+                    Expr::Value(Value::Placeholder(String::new()))
+                } else {
+                    result.clone()
+                }
+            };
+            let type_results: Vec<_> = results.iter().map(case_result).collect();
+            let type_else = else_result.as_deref().map(case_result);
             let result_kind = crate::conditional::validate_case(
                 operand.as_deref(),
                 conditions,
-                results,
-                else_result.as_deref(),
+                &type_results,
+                type_else.as_ref(),
                 |e| {
                     if let Some(op) = &bound_op
                         && std::ptr::eq(e, operand.as_deref().unwrap())
                     {
                         return Ok(op.kind().clone());
                     }
-                    for (r_ast, r_bound) in results.iter().zip(&bound_results) {
+                    for (r_ast, r_bound) in type_results.iter().zip(&bound_results) {
                         if std::ptr::eq(e, r_ast) {
                             return Ok(r_bound.kind().clone());
                         }
                     }
-                    if let Some(e_ast) = else_result.as_deref()
+                    if let Some(e_ast) = type_else.as_ref()
                         && std::ptr::eq(e, e_ast)
                     {
                         return Ok(else_bound.kind().clone());

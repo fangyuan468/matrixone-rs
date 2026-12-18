@@ -111,7 +111,34 @@ pub(super) fn execute(
     {
         authorize_query_relations(session, query, view)?;
     }
-    if needs_vector(query, view, context.database)? {
+    let vector_required = needs_vector(query, view, context.database)?;
+    if !vector_required
+        && context.outer.is_none()
+        && context.lock_trace.is_none()
+        && sink.is_none()
+        && (prepare || !charge_result)
+        && crate::bind::has_subquery(query)
+        && !crate::fulltext::needed(query)
+    {
+        use crate::execute::route::Route;
+        let bound = if prepare {
+            Route::describe_select(query, view, context, &session.cancel, true)?
+        } else {
+            Route::select_general_for_caller(
+                query,
+                view,
+                Some(&session.engine.sequences),
+                context,
+                &session.cancel,
+                false,
+                None,
+            )?
+        };
+        if let Some(bound) = bound {
+            return Ok(bound);
+        }
+    }
+    if vector_required {
         return crate::execute::route::Route::select_general_for_caller(
             query,
             view,

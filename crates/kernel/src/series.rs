@@ -782,7 +782,7 @@ impl Plan {
     pub(crate) fn saved_result_bytes(&self) -> usize {
         match self {
             Self::SavedRows(SavedRows::Data { json, .. }) => json.get().len(),
-            Self::SavedRows(SavedRows::Metadata(row)) => crate::join::row_size(row),
+            Self::SavedRows(SavedRows::Metadata(row)) => crate::types::row_size(row),
             _ => 0,
         }
     }
@@ -869,6 +869,13 @@ impl Plan {
 }
 
 impl Range {
+    pub(crate) fn contains(self, value: i64) -> bool {
+        let distance = i128::from(value) - i128::from(self.start);
+        let step = i128::from(self.step);
+        let position = distance / step;
+        distance % step == 0 && (0..self.len as i128).contains(&position)
+    }
+
     pub(crate) fn for_each_value(
         self,
         cancel: &AtomicBool,

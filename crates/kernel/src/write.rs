@@ -691,8 +691,6 @@ fn insert_value_columns(schema: &Schema) -> Vec<OuterColumn> {
             name: field.name.clone(),
             storage_name: field.name.clone(),
             index,
-            correlation_filter: None,
-            join_correlation_filter: None,
         })
         .collect()
 }
@@ -1164,7 +1162,7 @@ pub(crate) fn stage_selected_hidden_rows(
 ) -> Result<Reply> {
     let selected = columns.iter().copied().collect::<HashSet<_>>();
     let mut row_index = 0;
-    stage_assigned_hidden_rows(tx, context.cancel, Some(count), scope, |sink| {
+    stage_assigned_column_rows(tx, context.cancel, Some(count), scope, None, |sink| {
         source(&mut |values| {
             check_cancel(context.cancel)?;
             #[cfg(test)]
@@ -1185,11 +1183,12 @@ pub(crate) fn stage_selected_hidden_rows(
     })
 }
 
-pub(crate) fn stage_assigned_hidden_rows(
+pub(crate) fn stage_assigned_column_rows(
     tx: &WriteTransaction,
     cancel: &AtomicBool,
     count: Option<usize>,
     scope: (u64, u64, u64),
+    primary: Option<(usize, &Kind)>,
     source: impl FnOnce(&mut dyn FnMut(&[Cell]) -> Result<()>) -> Result<()>,
 ) -> Result<Reply> {
     use crate::storage::column_format::hidden_sort_key;
@@ -1220,7 +1219,16 @@ pub(crate) fn stage_assigned_hidden_rows(
             .as_mut()
             .and_then(Iterator::next)
             .ok_or_else(|| storage("missing row identity"))?;
-        tx.stage_hidden_append_row(scope, row_id, &hidden_sort_key(row_id), row, &mut spill)
+        let encoded;
+        let hidden;
+        let key: &[u8] = if let Some((column, kind)) = primary {
+            encoded = crate::storage::column_format::sort_key_field(kind, &row[column])?;
+            &encoded
+        } else {
+            hidden = hidden_sort_key(row_id);
+            &hidden
+        };
+        tx.stage_new_column_row(scope, row_id, key, row, &mut spill)
             .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
         affected += 1;
         Ok(())
@@ -1233,6 +1241,10 @@ pub(crate) fn stage_assigned_hidden_rows(
     }
     tx.finish_column_spill_batch(spill)
         .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+    #[cfg(test)]
+    if primary.is_some() && CANCEL_AFTER_ROWS.with(|armed| armed.replace(false)) {
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
     check_cancel(cancel)?;
     Ok(Reply {
         affected: affected as u64,
@@ -3503,6 +3515,7 @@ fn stage_column_table_write(
         return Ok(0);
     }
     for (key, value) in changes {
+        check_cancel(cancel)?;
         let old = match column_original.get(key) {
             Some(row) => Some(serde_json::to_vec(row).map_err(storage)?),
             None => None,
@@ -3547,6 +3560,7 @@ fn stage_column_table_write(
 
     let mut changes_map: BTreeMap<&str, Option<&Vec<u8>>> = BTreeMap::new();
     for (key, value) in changes {
+        check_cancel(cancel)?;
         changes_map.insert(key.as_str(), value.as_ref());
     }
 

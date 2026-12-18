@@ -36,10 +36,10 @@ pub(crate) struct ExecutionStats {
     pub(crate) batch_exists_rows: usize,
     pub(crate) batch_mark_batches: usize,
     pub(crate) batch_mark_rows: usize,
-    pub(crate) subquery_inner_scans: usize,
+    pub(crate) subquery_build_rows: usize,
     pub(crate) vector_subquery_builds: usize,
     pub(crate) dependent_subquery_plans: usize,
-    pub(crate) subquery_materialized: usize,
+    pub(crate) subquery_probes: usize,
     pub(crate) ordered_selects: usize,
 
     // Join order & secondary index lookup.
@@ -155,8 +155,8 @@ pub(crate) fn record_batch_mark(rows: usize) {
     });
 }
 
-pub(crate) fn record_subquery_inner_scan() {
-    STATS.with(|stats| stats.borrow_mut().subquery_inner_scans += 1);
+pub(crate) fn record_subquery_build_rows(rows: usize) {
+    STATS.with(|stats| stats.borrow_mut().subquery_build_rows += rows);
 }
 
 pub(crate) fn record_vector_subquery_build() {
@@ -167,8 +167,8 @@ pub(crate) fn record_dependent_subquery_plan() {
     STATS.with(|stats| stats.borrow_mut().dependent_subquery_plans += 1);
 }
 
-pub(crate) fn record_subquery_materialized() {
-    STATS.with(|stats| stats.borrow_mut().subquery_materialized += 1);
+pub(crate) fn record_subquery_probe() {
+    STATS.with(|stats| stats.borrow_mut().subquery_probes += 1);
 }
 
 pub(crate) fn record_ordered_select() {

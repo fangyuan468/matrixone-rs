@@ -143,6 +143,75 @@ fn compact_insert_select_preserves_error_order_and_statement_rollback() {
 }
 
 #[test]
+fn independent_primary_series_uses_private_chunks_and_rolls_back_on_cancel() {
+    let path =
+        std::env::temp_dir().join(format!("mors-primary-series-cancel-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE t(id INT PRIMARY KEY, v INT, payload VARCHAR(32))",
+    );
+    sql(&mut writer, "INSERT INTO t VALUES(100,100,'committed')");
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO t VALUES(1,1,'private')");
+    let insert = "INSERT INTO t SELECT result,result,'series' FROM generate_series(2,98,2) g";
+    insert_select::MATERIALIZED_INSERT_ROWS.with(|count| count.set(0));
+    crate::write::CANCEL_AFTER_ROWS.with(|armed| armed.set(true));
+    let err = writer.execute(insert, &[], false).unwrap_err();
+    assert_eq!((err.code, err.state), (1317, "70100"));
+    assert_eq!(
+        insert_select::MATERIALIZED_INSERT_ROWS.with(|count| count.get()),
+        0
+    );
+    writer.cancel.store(false, Ordering::Release);
+    assert_eq!(
+        sql(&mut writer, "SELECT id FROM t ORDER BY id").rows,
+        [[Cell::Int(1)], [Cell::Int(100)]]
+    );
+    assert_eq!(sql(&mut writer, insert).affected, 49);
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM t").rows,
+        [[Cell::Int(51)]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        [[Cell::Int(1)]]
+    );
+    for (start, end) in [(1, 1), (100, 100)] {
+        let sql = format!(
+            "INSERT INTO t SELECT result,result,'conflict' FROM generate_series({start},{end})"
+        );
+        let error = writer.execute(&sql, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1062, "HY000"));
+    }
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(
+        sql(&mut reader, "SELECT id FROM t ORDER BY id").rows,
+        [[Cell::Int(100)]]
+    );
+    sql(&mut writer, "BEGIN");
+    let descending = "INSERT INTO t SELECT result,result,'series' FROM generate_series(98,2,-2) g";
+    insert_select::MATERIALIZED_INSERT_ROWS.with(|count| count.set(0));
+    assert_eq!(sql(&mut writer, descending).affected, 49);
+    assert_eq!(
+        insert_select::MATERIALIZED_INSERT_ROWS.with(|count| count.get()),
+        0
+    );
+    sql(&mut writer, "COMMIT");
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*),MIN(id),MAX(id) FROM t").rows,
+        [[Cell::Int(50), Cell::Int(2), Cell::Int(100)]]
+    );
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn cancelled_dense_update_restores_rows_columns_and_history() {
     let path = std::env::temp_dir().join(format!(
         "mors-cancel-{}-{}",

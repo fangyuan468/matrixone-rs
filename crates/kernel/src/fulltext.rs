@@ -4,7 +4,9 @@ pub(crate) mod postings;
 use crate::context::EvalContext;
 use crate::storage::View;
 use crate::types::{Cell, Error, Kind, Result, Schema, check_cancel};
-use sqlparser::ast::{Expr, Ident, SearchModifier, Value, Visit as _, Visitor};
+use sqlparser::ast::{
+    BinaryOperator, Expr, Ident, SearchModifier, UnaryOperator, Value, Visit as _, Visitor,
+};
 use std::{cell::RefCell, collections::HashMap};
 
 pub(crate) fn missing_index() -> Error {
@@ -1319,6 +1321,32 @@ pub(crate) fn needed(query: &sqlparser::ast::Query) -> bool {
         }
     }
     query.visit(&mut Find).is_break()
+}
+
+// Filter evaluation treats a bare MATCH as document membership (including
+// zero-score matches). A scalar comparison needs the score instead, so do
+// not silently evaluate that unsupported shape as a boolean.
+pub(crate) fn validate_join_filter(expr: &Expr) -> Result<()> {
+    match expr {
+        Expr::Nested(inner) => validate_join_filter(inner),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And | BinaryOperator::Or,
+            right,
+        } => {
+            validate_join_filter(left)?;
+            validate_join_filter(right)
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => validate_join_filter(expr),
+        Expr::MatchAgainst { .. } => Ok(()),
+        _ if contains(expr) => Err(Error::unsupported(
+            "MATCH scalar expressions in JOIN filters are not implemented",
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

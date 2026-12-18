@@ -47,7 +47,7 @@ FROM po o ORDER BY o.oid;
 | 分组、IN、ANY、ALL | 区分空组、NULL 和多行，验证行值比较与重复外行 |
 | 锁定读、写入来源和视图 | 同一授权和快照，保住锁范围、事务自读、失败原子性和回滚 |
 
-从 [旧子查询模块](../crates/kernel/src/engine/subquery.rs) 的 materialized、build_grouped、build_grouped_multi、lookup_grouped 和 correlated_in_plan 反查所有调用者。每接管一种形态就删除被替代的旧分支。迁移有效测试和纯辅助，最终移除旧模块及 [join 过渡壳](../crates/kernel/src/join/mod.rs)。前后对照必须能检测到旧调用，不能只看 EXPLAIN 或结果相同。
+候选工作树已删除子查询旧物化、分组和关联 IN 求值链及 JOIN 过渡目录。Legacy 外层按作用域槽探测同一物理子计划，保留前缀、分区、扫描缓存与锁跟踪。全局路由与通用外层清理留给 A-4。详见 [ADR 0199](adr/0199-unify-vector-executor-p3c3.md)。
 
 ### 03　A-4 移除 Legacy 入口
 

@@ -22,10 +22,32 @@ pub struct Error {
     pub(crate) fatal: bool,
     #[serde(skip)]
     pub(crate) join_candidate_limit: bool,
+    #[cfg(test)]
     #[serde(skip)]
     pub(crate) aggregate_spill_limit: bool,
 }
 pub type Result<T> = std::result::Result<T, Error>;
+fn row_cell_payload(cell: &Cell) -> usize {
+    match cell {
+        Cell::Decimal(v)
+        | Cell::Date(v)
+        | Cell::DateTime(v)
+        | Cell::Timestamp(v)
+        | Cell::Json(v)
+        | Cell::Text(v) => v.len(),
+        Cell::Binary(v) => v.len(),
+        _ => 0,
+    }
+}
+
+/// Size estimate for an owned row and its variable-width scalar payload.
+pub(crate) fn row_size(row: &Row) -> usize {
+    let payload: usize = row.iter().map(row_cell_payload).sum();
+    std::mem::size_of::<Row>()
+        .saturating_add(row.len().saturating_mul(std::mem::size_of::<Cell>()))
+        .saturating_add(payload)
+}
+
 pub(crate) type RowSink<'a> = dyn FnMut(Row) -> Result<bool> + 'a;
 pub(crate) type RowVisitor<'a> = dyn FnMut((String, Row)) -> Result<bool> + 'a;
 impl Error {
@@ -36,6 +58,7 @@ impl Error {
             message: message.into(),
             fatal: false,
             join_candidate_limit: false,
+            #[cfg(test)]
             aggregate_spill_limit: false,
         }
     }

@@ -6,7 +6,7 @@
 |---|---|---|
 | 进程与语言边界 | [0001 Go 与 Rust](0001-go-application-rust-kernel.md) · [原生接口](../native-api.md) | [0002 拓扑](0002-local-and-cluster-topology.md)的集群部分是候选。[0003 纵向实现](0003-local-sql-vertical-slice.md)记录早期原型 |
 | 持久化 | [0192 单一列存和格式 91](0192-single-column-engine.md) | [0178 列存演进](0178-rocksdb-column-engine.md)中的双轨阶段已结束。[0191 格式 90](0191-single-storage-format.md)已被 0192 取代 |
-| 执行统一 | [0193 扫描](0193-unify-vector-executor-p1.md) → [0194 聚合与窗口](0194-unify-vector-executor-p2.md) → [0195 JOIN](0195-unify-vector-executor-p3a.md) → [0196 集合与派生来源](0196-unify-vector-executor-p3b.md) → [0197 子查询与分组](0197-unify-vector-executor-p3c1.md) → [0198 关联子查询](0198-unify-vector-executor-p3c2.md) | [0182 草案](0182-vectorized-execution-engine.md)和[0179 关联优化](0179-general-correlated-subquery-decorrelation.md)保留设计背景，旧回退不作为最终目标 |
+| 执行统一 | [0193 扫描](0193-unify-vector-executor-p1.md) → [0194 聚合与窗口](0194-unify-vector-executor-p2.md) → [0195 JOIN](0195-unify-vector-executor-p3a.md) → [0196 集合与派生来源](0196-unify-vector-executor-p3b.md) → [0197 子查询与分组](0197-unify-vector-executor-p3c1.md) → [0198 关联子查询](0198-unify-vector-executor-p3c2.md) → [0199 统一子查询绑定和物理执行（实施中）](0199-unify-vector-executor-p3c3.md) | [0182 草案](0182-vectorized-execution-engine.md)和[0179 关联优化](0179-general-correlated-subquery-decorrelation.md)保留设计背景，旧回退不作为最终目标 |
 | 事务与并发 | [0122 单机事务](0122-single-node-transaction-evolution.md) · [0125 RC](0125-read-committed-snapshot-and-writer-wait.md) · [0174 行锁](0174-local-row-locks.md) | [0184 分布式前置契约](0184-distributed-readiness-prerequisites.md)中格式原型已撤下。同号的[会话空闲超时](0184-mysql-session-idle-timeout.md)是独立议题 |
 
 ## 设计参考

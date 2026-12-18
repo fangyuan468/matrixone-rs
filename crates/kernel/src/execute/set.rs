@@ -234,6 +234,12 @@ pub(super) struct SetBranch {
 type RowFilter<'a> = dyn FnMut(&[Cell]) -> Result<bool> + 'a;
 
 impl SetBranch {
+    pub(super) fn is_passthrough(&self) -> bool {
+        self.casts
+            .iter()
+            .all(|cast| cast.source == cast.target && cast.exact_literal.is_none())
+    }
+
     fn consume(
         &self,
         exec: &ExecContext<'_, '_, '_>,
@@ -245,10 +251,7 @@ impl SetBranch {
             .eval_env
             .context
             .ok_or_else(|| Error::unsupported("set operation requires an evaluation context"))?;
-        let passthrough = self
-            .casts
-            .iter()
-            .all(|cast| cast.source == cast.target && cast.exact_literal.is_none());
+        let passthrough = self.is_passthrough();
         if passthrough && keep.is_none() {
             return self.plan.execute_subplan(exec, sink);
         }

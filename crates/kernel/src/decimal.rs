@@ -69,6 +69,7 @@ fn parse(value: &str) -> Result<Option<BigDecimal>> {
 }
 
 // Uses exactly the same parser and limits as mixed DECIMAL comparison.
+#[cfg(test)]
 pub(crate) fn comparison_key(value: &Cell) -> Result<String> {
     let number = match value {
         Cell::Int(value) => BigDecimal::from(*value),
@@ -164,7 +165,9 @@ fn parse_literal_fixed(value: &str, width: usize, precision: usize) -> Option<Bi
                         if coefficient >= bound {
                             return None;
                         }
-                        if &coefficient % 10u8 == BigInt::from(0u8) {
+                        // Never remove an integer digit when rounding the first
+                        // fractional digit. A negative scale cannot be a SQL scale.
+                        if scale > 0 && &coefficient % 10u8 == BigInt::from(0u8) {
                             coefficient /= 10u8;
                             scale -= 1;
                         }
@@ -259,6 +262,14 @@ fn arithmetic_literal_number(expr: &Expr) -> Result<Option<(Kind, BigDecimal)>> 
         parse_literal_fixed(unsigned, 76, 65).ok_or_else(|| bad("invalid DECIMAL literal"))?;
     let (_, scale) = number.as_bigint_and_exponent();
     Ok(Some((Kind::Decimal(65, scale as usize), signed(number))))
+}
+
+/// A physical constant must fit a fixed-width decimal vector. Wider
+/// arithmetic operands follow the existing decimal256 binding rules.
+pub(crate) fn fixed_literal(expr: &Expr) -> Result<Option<(Kind, Cell)>> {
+    Ok(arithmetic_literal_number(expr)?.and_then(|(kind, number)| {
+        matches!(kind, Kind::Decimal(1..=38, _)).then(|| (kind, decimal_cell(number)))
+    }))
 }
 
 pub(crate) fn arithmetic_literal(expr: &Expr) -> Result<Option<Kind>> {

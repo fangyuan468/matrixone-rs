@@ -24,7 +24,6 @@ mod foreign_keys;
 mod fulltext;
 mod indexes;
 mod ivfflat;
-mod join;
 mod json;
 mod keys;
 mod labels;

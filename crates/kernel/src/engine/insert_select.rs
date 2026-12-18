@@ -681,11 +681,12 @@ pub(super) fn stage_direct_copy(
     }
     let index = crate::storage::column_primary_index(&target)?;
     let mut row = vec![Cell::Null; source_columns.len()];
-    crate::write::stage_assigned_hidden_rows(
+    crate::write::stage_assigned_column_rows(
         tx,
         context.cancel,
         None,
         (tenant, table, index),
+        None,
         |visit| {
             view.for_each_batch(
                 &source,
@@ -758,7 +759,6 @@ pub(super) fn stage_independent_series(
     crate::write::protect_system_table(view, &name)?;
     let target = view.schema(&name)?;
     if target.view
-        || !target.primary.is_empty()
         || !target.indexes.is_empty()
         || !target.foreign_keys.is_empty()
         || target.sequence.is_some()
@@ -768,6 +768,16 @@ pub(super) fn stage_independent_series(
     {
         return Ok(None);
     }
+    let primary = match target.primary.as_slice() {
+        [] => None,
+        [column] if matches!(target.fields[*column].kind, Kind::Int | Kind::Int32) => {
+            if tx.history_registered(&view.key(&name)).map_err(storage)? {
+                return Ok(None);
+            }
+            Some(*column)
+        }
+        _ => return Ok(None),
+    };
     let Some((tenant, column_schema)) = view.column_table(&name)? else {
         return Ok(None);
     };
@@ -821,6 +831,17 @@ pub(super) fn stage_independent_series(
     let index = crate::storage::column_primary_index(&column_schema)?;
     let scope = (tenant, table, index);
     let template = assignments.integer_template(select, &input, context)?;
+    // A directly projected series key is unique by construction. Other
+    // primary-key projections still need the ordinary write validation.
+    if let Some(primary) = primary
+        && !template.as_ref().is_some_and(|(_, positions)| {
+            positions
+                .iter()
+                .any(|&position| columns[position] == primary)
+        })
+    {
+        return Ok(None);
+    }
     if let Some((mut template, positions)) = template {
         // A successful ordinary assignment with a representative value also
         // validates the constant fields and puts the row in target order.
@@ -843,15 +864,44 @@ pub(super) fn stage_independent_series(
                 insert.columns.is_empty(),
             );
             if let Ok(mut assigned) = assigned {
+                if let Some(primary) = primary {
+                    // Scan the same transaction view the statement will write.
+                    // Uniqueness within the generated source is already proven.
+                    let mut projection = vec![false; target.fields.len()];
+                    projection[primary] = true;
+                    let mut available = true;
+                    let mut remaining = count;
+                    view.for_each_row(
+                        &name,
+                        context.cancel,
+                        None,
+                        None,
+                        Some(&projection),
+                        &mut |(_, row)| {
+                            let Cell::Int(key) = row[primary] else {
+                                return Err(storage("invalid signed series primary key"));
+                            };
+                            // Don't scan a larger target to avoid collecting
+                            // a smaller source.
+                            available = remaining > 0 && !range.contains(key);
+                            remaining = remaining.saturating_sub(1);
+                            Ok(available)
+                        },
+                    )?;
+                    if !available {
+                        return Ok(None);
+                    }
+                }
                 let positions = positions
                     .iter()
                     .map(|&pos| columns[pos])
                     .collect::<Vec<_>>();
-                return crate::write::stage_assigned_hidden_rows(
+                return crate::write::stage_assigned_column_rows(
                     tx,
                     context.cancel,
                     Some(count),
                     scope,
+                    primary.map(|column| (column, &target.fields[column].kind)),
                     |visit| {
                         range.for_each_value(context.cancel, |value| {
                             for &pos in &positions {
@@ -864,6 +914,9 @@ pub(super) fn stage_independent_series(
                 )
                 .map(Some);
             }
+        }
+        if primary.is_some() {
+            return Ok(None);
         }
         return crate::write::stage_selected_hidden_rows(
             tx,
