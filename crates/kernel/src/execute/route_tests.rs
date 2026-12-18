@@ -432,25 +432,83 @@ fn unsupported_select_shape_never_opens_a_plan() {
     let mut session = engine.session();
     sql(&mut session, "CREATE TABLE w (grp INT)");
     sql(&mut session, "INSERT INTO w VALUES (1),(2)");
+    sql(&mut session, "CREATE TABLE t1 (a INT)");
+    sql(&mut session, "CREATE TABLE t2 (c INT)");
     crate::exec_guard::clear_physical_select_count();
-    for (query, prepare) in [
-        ("SELECT DISTINCT ON (grp) grp FROM w", false),
-        ("SELECT DISTINCT ON (grp) grp FROM w", true),
-        (
-            "PREPARE unsupported FROM 'SELECT DISTINCT ON (grp) grp FROM w'",
-            false,
-        ),
+    for statement in [
+        "SELECT DISTINCT ON (grp) grp FROM w",
+        "SELECT a FROM t1 GROUP BY a HAVING EXISTS(SELECT c FROM t2 GROUP BY c HAVING SUM(a)=c)",
     ] {
-        let error = session.execute(query, &[], prepare).unwrap_err();
-        assert_eq!(error.code, 1235, "{query}");
-        assert_eq!(error.state, "0A000", "{query}");
-        assert_eq!(crate::exec_guard::physical_select_count(), 0, "{query}");
+        let prepared = format!("PREPARE unsupported FROM '{statement}'");
+        for (query, prepare) in [(statement, false), (statement, true), (&prepared, false)] {
+            let error = session.execute(query, &[], prepare).unwrap_err();
+            assert_eq!(error.code, 1235, "{query}");
+            assert_eq!(error.state, "0A000", "{query}");
+            assert_eq!(crate::exec_guard::physical_select_count(), 0, "{query}");
+        }
     }
     assert_eq!(
         sql(&mut session, "SELECT 42").rows,
         vec![vec![Cell::Int(42)]]
     );
     assert_eq!(crate::exec_guard::physical_select_count(), 1);
+}
+
+#[test]
+fn view_write_sources_locking_and_history_use_physical_select() {
+    use crate::engine::TransactionIsolation;
+    use crate::exec_guard::{clear_physical_select_count, physical_select_count};
+
+    let path = test_path("write-lock-history-route");
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, true).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE src(id INT PRIMARY KEY, v INT)");
+    sql(&mut session, "INSERT INTO src VALUES (1, 10)");
+    sql(&mut session, "CREATE SNAPSHOT saved FOR TABLE default src");
+    sql(&mut session, "UPDATE src SET v=20 WHERE id=1");
+
+    clear_physical_select_count();
+    sql(
+        &mut session,
+        "CREATE VIEW source_view AS SELECT id FROM src WHERE v=20",
+    );
+    assert_eq!(physical_select_count(), 0);
+
+    for statement in [
+        "CREATE TABLE materialized AS SELECT id FROM source_view",
+        "INSERT INTO materialized SELECT id+1 FROM source_view",
+    ] {
+        clear_physical_select_count();
+        sql(&mut session, statement);
+        assert_eq!(physical_select_count(), 1, "{statement}");
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM materialized ORDER BY id").rows,
+        [vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+
+    for (statement, expected, executions) in [
+        ("SELECT v FROM src {snapshot='saved'} WHERE id=1", 10, 1),
+        ("SELECT v FROM src WHERE id=1 FOR UPDATE", 20, 1),
+        // View candidates are captured and then rechecked under the row lock.
+        ("SELECT id FROM source_view FOR UPDATE", 1, 2),
+    ] {
+        clear_physical_select_count();
+        let described = session.execute(statement, &[], true).unwrap();
+        assert!(described.rows.is_empty(), "{statement}");
+        assert_eq!(physical_select_count(), 0, "{statement}");
+        let executed = session.execute_prepared(statement, &[]).unwrap();
+        assert_eq!(
+            serde_json::to_value(executed.columns).unwrap(),
+            serde_json::to_value(described.columns).unwrap(),
+            "{statement}"
+        );
+        assert_eq!(executed.rows, [vec![Cell::Int(expected)]], "{statement}");
+        assert_eq!(physical_select_count(), executions, "{statement}");
+    }
+    drop((session, engine));
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
