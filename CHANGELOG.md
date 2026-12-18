@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-18 — 阶段 A 第 4 刀集合数值补修
+
+- **Fixed** 集合绑定复用数值公共类型推导。FLOAT 与 MEDIUMINT、INT、BIGINT 或整数字面量合并时使用 DOUBLE，在集合比较和去重前保留其可精确表示的相邻整数。
+- **Validation** MySQL 三入口覆盖左右全文分支、数值类型和集合行值。固定 MO 实测及 mors 已有行为见 [ADR 0200](docs/adr/0200-single-query-executor.md#a-4-集合列的混合数值类型)。
+
 ### 2026-12-18 — 阶段 A 第 4 刀全文集合补修
 
 - **Fixed** 集合分支保留未命中行及 NULL 评分，按显式条件、排序和分页选择分支结果。

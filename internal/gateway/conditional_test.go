@@ -154,25 +154,30 @@ func TestFulltextScoresOverMySQL(t *testing.T) {
 		}
 		checkRows(binary)
 	}
-	checkScoreFields := func(fields []*mysql.Field) {
+	checkFloatField := func(field *mysql.Field, name string, kind byte) {
 		t.Helper()
-		if len(fields) != 2 {
-			t.Fatalf("expected id and score columns, got %d fields", len(fields))
+		width := uint32(23)
+		if kind == mysql.MYSQL_TYPE_DOUBLE {
+			width = 53
 		}
-		score := fields[1]
-		if string(score.Name) != "score" || score.Type != mysql.MYSQL_TYPE_FLOAT ||
-			score.ColumnLength != 23 || score.Flag != 0 || score.Charset != 63 {
-			t.Fatalf("score definition: %+v", score)
+		if string(field.Name) != name || field.Type != kind ||
+			field.ColumnLength != width || field.Flag != 0 || field.Charset != 63 {
+			t.Fatalf("%s definition: %+v, want type=%d width=%d", name, field, kind, width)
 		}
 	}
 	type scoredRow struct {
 		id    int64
-		score float32
+		score float64
 		null  bool
 	}
-	checkScores := func(query string, want []scoredRow) {
+	checkScores := func(query string, kind byte, want []scoredRow) {
 		t.Helper()
-		checkEntries(query, checkScoreFields, func(result *mysql.Result) {
+		checkEntries(query, func(fields []*mysql.Field) {
+			if len(fields) != 2 {
+				t.Fatalf("%s: expected id and score columns, got %d fields", query, len(fields))
+			}
+			checkFloatField(fields[1], "score", kind)
+		}, func(result *mysql.Result) {
 			if result.RowNumber() != len(want) {
 				t.Fatalf("%s: got %d rows, want %d", query, result.RowNumber(), len(want))
 			}
@@ -186,7 +191,13 @@ func TestFulltextScoresOverMySQL(t *testing.T) {
 					if score != nil {
 						t.Fatalf("%s id=%d: score=%v, want NULL", query, id, score)
 					}
-				} else if number, ok := score.(float64); !ok || float32(number) != row.score {
+					continue
+				}
+				number, ok := score.(float64)
+				if kind == mysql.MYSQL_TYPE_FLOAT {
+					number = float64(float32(number))
+				}
+				if !ok || number != row.score {
 					t.Fatalf("%s id=%d: score=%v (%T), want %v", query, id, score, score, row.score)
 				}
 			}
@@ -213,8 +224,8 @@ func TestFulltextScoresOverMySQL(t *testing.T) {
 	execute("CREATE TABLE ft(id INT PRIMARY KEY, body TEXT, FULLTEXT idx(body))")
 	execute("INSERT INTO ft VALUES (1,'one two two two'),(2,'one one one one two'),(3,'two'),(4,'three'),(5,NULL),(6,'one one two two')")
 	projection := "SELECT id,MATCH(body) AGAINST('one') AS score FROM ft"
-	matches := []scoredRow{{id: 1, score: 0.049216866}, {id: 2, score: 0.19686747}, {id: 6, score: 0.09843373}}
-	checkScores(projection+" ORDER BY id", matches)
+	matches := []scoredRow{{id: 1, score: float64(float32(0.049216866))}, {id: 2, score: float64(float32(0.19686747))}, {id: 6, score: float64(float32(0.09843373))}}
+	checkScores(projection+" ORDER BY id", mysql.MYSQL_TYPE_FLOAT, matches)
 	checkIDs("SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') LIMIT 1", 2)
 	checkIDs("SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') LIMIT 1 OFFSET 1", 6)
 
@@ -224,9 +235,9 @@ func TestFulltextScoresOverMySQL(t *testing.T) {
 	all := []scoredRow{
 		matches[0], matches[1], {id: 3, null: true}, {id: 4, null: true}, {id: 5, null: true}, matches[2],
 	}
-	checkScores("SELECT id,score FROM scored ORDER BY id", all)
-	checkScores("SELECT id,score FROM ("+projection+") d ORDER BY id", all)
-	checkScores("WITH d AS ("+projection+") SELECT id,score FROM d ORDER BY id", all)
+	checkScores("SELECT id,score FROM scored ORDER BY id", mysql.MYSQL_TYPE_FLOAT, all)
+	checkScores("SELECT id,score FROM ("+projection+") d ORDER BY id", mysql.MYSQL_TYPE_FLOAT, all)
+	checkScores("WITH d AS ("+projection+") SELECT id,score FROM d ORDER BY id", mysql.MYSQL_TYPE_FLOAT, all)
 
 	union := " UNION ALL SELECT 10,0"
 	order := " ORDER BY id"
@@ -238,28 +249,33 @@ func TestFulltextScoresOverMySQL(t *testing.T) {
 		"SELECT 10 AS id,0 AS score UNION ALL " + projection + order,
 		"SELECT id,score FROM (" + projection + union + ") d" + order,
 	} {
-		checkScores(query, withConstant)
+		checkScores(query, mysql.MYSQL_TYPE_DOUBLE, withConstant)
 	}
-	checkScores(projection+" INTERSECT SELECT 3,NULL", all[2:3])
-	checkScores(projection+" EXCEPT SELECT 3,NULL"+order, []scoredRow{all[0], all[1], all[3], all[4], all[5]})
-	checkScores(projection+" WHERE id=3"+union+order, []scoredRow{all[2], constant})
-	checkScores(projection+" WHERE MATCH(body) AGAINST('one')"+union+order,
+	checkScores(projection+" INTERSECT SELECT 3,NULL", mysql.MYSQL_TYPE_FLOAT, all[2:3])
+	checkScores(projection+" EXCEPT SELECT 3,NULL"+order, mysql.MYSQL_TYPE_FLOAT, []scoredRow{all[0], all[1], all[3], all[4], all[5]})
+	checkScores(projection+" WHERE id=3"+union+order, mysql.MYSQL_TYPE_DOUBLE, []scoredRow{all[2], constant})
+	checkScores(projection+" WHERE MATCH(body) AGAINST('one')"+union+order, mysql.MYSQL_TYPE_DOUBLE,
 		[]scoredRow{matches[0], matches[1], matches[2], constant})
-	checkScores("("+projection+" ORDER BY id DESC LIMIT 1)"+union+" ORDER BY id DESC",
+	checkScores("("+projection+" ORDER BY id DESC LIMIT 1)"+union+" ORDER BY id DESC", mysql.MYSQL_TYPE_DOUBLE,
 		[]scoredRow{constant, matches[2]})
-	checkScores("("+projection+" LIMIT 1)"+union+order, []scoredRow{matches[0], constant})
-	checkScores("("+projection+" ORDER BY score DESC LIMIT 1)"+union+order, []scoredRow{matches[1], constant})
+	checkScores("("+projection+" LIMIT 1)"+union+order, mysql.MYSQL_TYPE_DOUBLE, []scoredRow{matches[0], constant})
+	checkScores("("+projection+" ORDER BY score DESC LIMIT 1)"+union+order, mysql.MYSQL_TYPE_DOUBLE, []scoredRow{matches[1], constant})
+
+	adjacent := []scoredRow{matches[0], {id: 10, score: 16_777_216}, {id: 10, score: 16_777_217}}
+	orderByScore := " UNION SELECT 10,16777216 ORDER BY id,score"
+	checkScores(projection+" WHERE id=1 UNION SELECT 10,16777217"+orderByScore, mysql.MYSQL_TYPE_DOUBLE, adjacent)
+	checkScores("SELECT 10 AS id,16777217 AS score UNION "+projection+" WHERE id=1"+orderByScore, mysql.MYSQL_TYPE_DOUBLE, adjacent)
 
 	execute("CREATE TABLE scoring_result AS " + projection)
 	schema := execute("SELECT DATA_TYPE FROM information_schema.columns WHERE table_schema='default' AND table_name='scoring_result' AND column_name='score'")
 	if kind, err := schema.GetString(0, 0); schema.RowNumber() != 1 || err != nil || kind != "FLOAT" {
 		t.Fatalf("CTAS score column: got %q, %v", kind, err)
 	}
-	checkScores("SELECT id,score FROM scoring_result ORDER BY id", matches)
+	checkScores("SELECT id,score FROM scoring_result ORDER BY id", mysql.MYSQL_TYPE_FLOAT, matches)
 
 	execute("CREATE TABLE zero_ft(id INT PRIMARY KEY, body TEXT, FULLTEXT idx(body))")
 	execute("INSERT INTO zero_ft VALUES (1,'all all'),(2,'all'),(3,NULL)")
-	checkScores("SELECT id,MATCH(body) AGAINST('all') AS score FROM zero_ft ORDER BY id", []scoredRow{{id: 1}, {id: 2}})
+	checkScores("SELECT id,MATCH(body) AGAINST('all') AS score FROM zero_ft ORDER BY id", mysql.MYSQL_TYPE_FLOAT, []scoredRow{{id: 1}, {id: 2}})
 	checkIDs("SELECT id FROM zero_ft WHERE MATCH(body) AGAINST('all') ORDER BY id", 1, 2)
 	checkEntries("SELECT id,CASE WHEN MATCH(body) AGAINST('all') >= 0 THEN 'y' ELSE 'n' END AS matched FROM zero_ft ORDER BY id",
 		func(fields []*mysql.Field) {
@@ -279,6 +295,54 @@ func TestFulltextScoresOverMySQL(t *testing.T) {
 				}
 			}
 		})
+
+	execute("CREATE TABLE numeric_set(f FLOAT, g DOUBLE, d DECIMAL(12,2), t TINYINT, tu TINYINT UNSIGNED, s SMALLINT, su SMALLINT UNSIGNED, m MEDIUMINT, mu MEDIUMINT UNSIGNED, i INT, iu INT UNSIGNED, b BIGINT, bu BIGINT UNSIGNED)")
+	execute("INSERT INTO numeric_set VALUES (16777216,16777217,16777217.25,127,255,32767,65535,8388607,16777215,16777217,16777217,16777217,16777217)")
+	checkNumeric := func(query string, kind byte, want ...any) {
+		t.Helper()
+		checkEntries(query, func(fields []*mysql.Field) {
+			if len(fields) != 1 {
+				t.Fatalf("%s: expected one output column, got %d", query, len(fields))
+			}
+			checkFloatField(fields[0], "v", kind)
+		}, func(result *mysql.Result) {
+			if result.RowNumber() != len(want) {
+				t.Fatalf("%s: got %d rows, want %d", query, result.RowNumber(), len(want))
+			}
+			for i, expected := range want {
+				if actual, err := result.GetValue(i, 0); err != nil || actual != expected {
+					t.Fatalf("%s row %d: got %v (%T), %v, want %v", query, i, actual, actual, err, expected)
+				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		column string
+		kind   byte
+		first  float64
+		last   float64
+	}{
+		{"t", mysql.MYSQL_TYPE_FLOAT, 127, 16_777_216},
+		{"tu", mysql.MYSQL_TYPE_FLOAT, 255, 16_777_216},
+		{"s", mysql.MYSQL_TYPE_FLOAT, 32_767, 16_777_216},
+		{"su", mysql.MYSQL_TYPE_FLOAT, 65_535, 16_777_216},
+		{"m", mysql.MYSQL_TYPE_DOUBLE, 8_388_607, 16_777_216},
+		{"mu", mysql.MYSQL_TYPE_DOUBLE, 16_777_215, 16_777_216},
+		{"i", mysql.MYSQL_TYPE_DOUBLE, 16_777_216, 16_777_217},
+		{"iu", mysql.MYSQL_TYPE_DOUBLE, 16_777_216, 16_777_217},
+		{"b", mysql.MYSQL_TYPE_DOUBLE, 16_777_216, 16_777_217},
+		{"bu", mysql.MYSQL_TYPE_DOUBLE, 16_777_216, 16_777_217},
+		{"g", mysql.MYSQL_TYPE_DOUBLE, 16_777_216, 16_777_217},
+		{"d", mysql.MYSQL_TYPE_DOUBLE, 16_777_216, 16_777_217.25},
+	} {
+		checkNumeric("SELECT f AS v FROM numeric_set UNION ALL SELECT "+tc.column+" FROM numeric_set ORDER BY v",
+			tc.kind, tc.first, tc.last)
+	}
+	checkNumeric("SELECT CAST(1 AS FLOAT) AS v UNION ALL SELECT 16777217 ORDER BY v",
+		mysql.MYSQL_TYPE_DOUBLE, 1.0, 16_777_217.0)
+	checkNumeric("SELECT f AS v FROM numeric_set INTERSECT SELECT i FROM numeric_set", mysql.MYSQL_TYPE_DOUBLE)
+	checkNumeric("SELECT f AS v FROM numeric_set EXCEPT SELECT i FROM numeric_set", mysql.MYSQL_TYPE_DOUBLE, 16_777_216.0)
+	checkNumeric("SELECT f AS v FROM numeric_set UNION ALL SELECT NULL ORDER BY v", mysql.MYSQL_TYPE_FLOAT, nil, 16_777_216.0)
 
 	bareCase := "SELECT CASE WHEN MATCH(body) AGAINST('all') THEN 'y' ELSE 'n' END FROM zero_ft"
 	assertCaseError := func(stage string, err error) {

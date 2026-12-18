@@ -1007,6 +1007,69 @@ fn union_branches_align_column_types_and_nulls() {
 }
 
 #[test]
+fn set_mixed_numeric_types_preserve_adjacent_integers() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE n(f FLOAT, s SMALLINT UNSIGNED, m MEDIUMINT, i INT, b BIGINT UNSIGNED)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO n VALUES (16777216,65535,8388607,16777217,16777217)",
+    );
+
+    for (query, kind, values) in [
+        (
+            "SELECT CAST(1 AS FLOAT) AS v UNION ALL SELECT 16777217 ORDER BY v",
+            "float",
+            vec![Cell::Float(1.0), Cell::Float(16_777_217.0)],
+        ),
+        (
+            "SELECT f AS v FROM n UNION ALL SELECT s FROM n ORDER BY v",
+            "float32",
+            vec![Cell::Float(65_535.0), Cell::Float(16_777_216.0)],
+        ),
+        (
+            "SELECT f AS v FROM n UNION ALL SELECT m FROM n ORDER BY v",
+            "float",
+            vec![Cell::Float(8_388_607.0), Cell::Float(16_777_216.0)],
+        ),
+        (
+            "SELECT f AS v FROM n UNION ALL SELECT i FROM n ORDER BY v",
+            "float",
+            vec![Cell::Float(16_777_216.0), Cell::Float(16_777_217.0)],
+        ),
+        (
+            "SELECT f AS v FROM n UNION ALL SELECT b FROM n ORDER BY v",
+            "float",
+            vec![Cell::Float(16_777_216.0), Cell::Float(16_777_217.0)],
+        ),
+        ("SELECT f FROM n INTERSECT SELECT i FROM n", "float", vec![]),
+        (
+            "SELECT f FROM n EXCEPT SELECT i FROM n",
+            "float",
+            vec![Cell::Float(16_777_216.0)],
+        ),
+        (
+            "SELECT f AS v FROM n UNION ALL SELECT NULL ORDER BY v",
+            "float32",
+            vec![Cell::Null, Cell::Float(16_777_216.0)],
+        ),
+    ] {
+        let prepared = session.execute(query, &[], true).unwrap();
+        let reply = sql(&mut session, query);
+        assert_eq!(prepared.columns[0].kind, kind, "{query}");
+        assert_eq!(reply.columns[0].kind, kind, "{query}");
+        let expected = values
+            .into_iter()
+            .map(|value| vec![value])
+            .collect::<Vec<_>>();
+        assert_eq!(reply.rows, expected, "{query}");
+    }
+}
+
+#[test]
 fn union_in_subqueries_preserves_membership_and_outer_scopes() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

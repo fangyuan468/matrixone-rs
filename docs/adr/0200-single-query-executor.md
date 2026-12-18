@@ -55,6 +55,18 @@ DECIMAL SUM 的定长求和与双扫描仍是专用物理算法。选择前先�
 
 主线 `5057861c` 的合成 UNION ALL 样本保留 id=3,4,5 的 NULL 评分，`337eee29` 在三个 MySQL 入口中均丢失这三行。固定 MO `f964de9b` 的普通查询在执行时返回 20105 / HY000，两种准备均成功，随后执行返回同一错误。MO 的全文索引重写不支持该集合形状。恢复的行语义按 mors 已交付的能力验收。
 
-合成语料覆盖 UNION ALL、UNION、INTERSECT、EXCEPT、左右及派生集合分支、显式谓词和内外层排序。三个 MySQL 入口的行值和列定义一致，这组集合的公共评分类型为 FLOAT（类型码 4、宽 23）。主线同组集合的公共评分类型为 DOUBLE。无显式排序的 LIMIT 1 在起点取到最高分的 id=2，修复后与主线一样取到该样本的 id=1。显式按评分降序的 LIMIT 1 仍取 id=2。该对照只约束隐式评分排序的适用范围。
+合成语料覆盖 UNION ALL、UNION、INTERSECT、EXCEPT、左右及派生集合分支、显式谓词和内外层排序。旧候选 `6bd6b8ed` 的三个 MySQL 入口在当时的合成语料中行值和列定义一致，混入整数字面量的集合公共评分类型为 FLOAT（类型码 4、宽 23）。主线同组集合的公共评分类型为 DOUBLE。无显式排序的 LIMIT 1 在起点取到最高分的 id=2，修复后与主线一样取到该样本的 id=1。显式按评分降序的 LIMIT 1 仍取 id=2。该对照只约束隐式评分排序的适用范围。
 
 冻结候选专项回放沿用固定 MO 原例、预期、比较器和 60 秒配置。六份全文原例实际比较 728 条，其中 692 条匹配、36 条既有差异，另有 3 条上游忽略。集合专项另选 `union/union.sql`、`dml/select/union_and_union_all.sql`、`set/set_operator.test`、`operator/bag_operator.test` 和含 EXCEPT 的 `vector/vector_type.sql`。397 条实际比较中 383 条匹配、14 条既有差异。两组均与起点逐句一致，无异常或漏报。
+
+## A-4 集合列的混合数值类型
+
+集合编译在转换分支以及去重或比较之前绑定公共类型。FLOAT 与整型使用共享的 COALESCE 类型推导，按绑定宽度和转换代价选择类型。FLOAT 与有符号或无符号的 TINYINT、SMALLINT 合并仍为 FLOAT，与 MEDIUMINT、INT、BIGINT 或整数字面量合并为 DOUBLE。混合 DOUBLE 或定点沿用集合现有规则。未定型 NULL 保留另一分支的类型。直接 MATCH 和 CTAS 的基础评分仍为 FLOAT。
+
+固定 MO 以 coalesce 解析各分支类型。DuckDB 也在集合绑定阶段对齐类型，允许整数字面量隐式转到 FLOAT。mors 的宽度规则依据固定 MO，且只承诺 DOUBLE 的 53 位有效精度。[MO 集合编译](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/query_builder.go#L2314-L2352) · [MO 类型选择](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_binary.go#L914-L999) · [DuckDB 集合绑定](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/planner/binder/query_node/bind_setop_node.cpp#L350-L367) · [DuckDB 字面量转换](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/common/types.cpp#L2181-L2194)
+
+主线 `5057861c` 的全文 UNION 样本保留两条 id=10 的行。起点 `6bd6b8ed` 在三个 MySQL 入口中将 16777217 舍入为 16777216，去重后只保留其中一行。删除 `union_kind` 中 FLOAT 的提前返回后，两值以 DOUBLE（类型码 5、宽 53）进入集合比较。全文位于任一分支时均返回三行。普通 FLOAT 与整型的 UNION ALL 保留 16777217，使用这两个相邻值的 INTERSECT 返回空集，EXCEPT 保留 16777216。
+
+固定 MO `f964de9b` 的数值对照确认有符号和无符号整数的上述类型矩阵，普通数值合并、交集及差集的值与类型一致。它在全文集合样本的两种准备入口完成绑定后，和普通查询一样在执行时报 20105 / HY000。对于 FLOAT 列与未定型 NULL 的样本，固定 MO 返回字符串列，mors 延续 FLOAT 和 NULL。全文集合结果和未定型 NULL 作为 mors 已有行为单独验收。旧候选的全文未命中行修复继续通过，混入整数字面量的样本现在用 DOUBLE，直接全文评分及 CTAS 仍用 FLOAT。
+
+修复候选以同一比较器和 60 秒配置复跑上一轮十一份原例。实际比较的 1,125 条中，1,075 条匹配、50 条既有差异，另有 3 条上游忽略。逐句状态和既有差异均与 `6bd6b8ed` 一致，无新增匹配、回归、异常或漏报。

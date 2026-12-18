@@ -2015,6 +2015,7 @@ fn fulltext_set_branches_preserve_nullable_scores_and_explicit_order() {
     let cases = [
         (
             format!("{projection} {union} ORDER BY id"),
+            "float",
             vec![
                 scored[0].clone(),
                 scored[1].clone(),
@@ -2027,10 +2028,12 @@ fn fulltext_set_branches_preserve_nullable_scores_and_explicit_order() {
         ),
         (
             format!("{projection} INTERSECT SELECT 3,NULL"),
+            "float32",
             vec![unmatched(3)],
         ),
         (
             format!("{projection} EXCEPT SELECT 3,NULL ORDER BY id"),
+            "float32",
             vec![
                 scored[0].clone(),
                 scored[1].clone(),
@@ -2041,20 +2044,42 @@ fn fulltext_set_branches_preserve_nullable_scores_and_explicit_order() {
         ),
         (
             format!("({projection} ORDER BY id DESC LIMIT 1) {union} ORDER BY id DESC"),
+            "float",
             vec![constant.clone(), scored[2].clone()],
         ),
         (
             format!("({projection} LIMIT 1) {union} ORDER BY id"),
+            "float",
             vec![scored[0].clone(), constant.clone()],
         ),
         (
             format!("({projection} ORDER BY score DESC LIMIT 1) {union} ORDER BY id"),
+            "float",
             vec![scored[1].clone(), constant],
         ),
     ];
-    for (query, expected) in cases {
+    for (query, kind, expected) in cases {
         let reply = sql(&mut s, &query);
-        assert_eq!(reply.columns[1].kind, "float32", "{query}");
+        assert_eq!(reply.columns[1].kind, kind, "{query}");
+        assert_eq!(reply.rows, expected, "{query}");
+    }
+    let expected = vec![
+        scored[0].clone(),
+        vec![Cell::Int(10), Cell::Float(16_777_216.0)],
+        vec![Cell::Int(10), Cell::Float(16_777_217.0)],
+    ];
+    for query in [
+        format!(
+            "{projection} WHERE id=1 UNION SELECT 10,16777217 UNION SELECT 10,16777216 ORDER BY id,score"
+        ),
+        format!(
+            "SELECT 10 AS id,16777217 AS score UNION {projection} WHERE id=1 UNION SELECT 10,16777216 ORDER BY id,score"
+        ),
+    ] {
+        let prepared = s.execute(&query, &[], true).unwrap();
+        let reply = sql(&mut s, &query);
+        assert_eq!(prepared.columns[1].kind, "float", "{query}");
+        assert_eq!(reply.columns[1].kind, "float", "{query}");
         assert_eq!(reply.rows, expected, "{query}");
     }
 }
