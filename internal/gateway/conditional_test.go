@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"strings"
@@ -143,6 +144,14 @@ func TestFulltextScoresOverMySQL(t *testing.T) {
 		}
 		defer binary.Close()
 		checkFields(binary.Fields)
+		if len(fields) != len(binary.Fields) {
+			t.Fatalf("%s: binary prepare returned %d fields, execute returned %d", query, len(fields), len(binary.Fields))
+		}
+		for i, field := range fields {
+			if !bytes.Equal(field.Dump(), binary.Fields[i].Dump()) {
+				t.Fatalf("%s: binary field %d changed from %+v to %+v", query, i, field, binary.Fields[i])
+			}
+		}
 		checkRows(binary)
 	}
 	checkScoreFields := func(fields []*mysql.Field) {
@@ -206,14 +215,41 @@ func TestFulltextScoresOverMySQL(t *testing.T) {
 	projection := "SELECT id,MATCH(body) AGAINST('one') AS score FROM ft"
 	matches := []scoredRow{{id: 1, score: 0.049216866}, {id: 2, score: 0.19686747}, {id: 6, score: 0.09843373}}
 	checkScores(projection+" ORDER BY id", matches)
+	checkIDs("SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') LIMIT 1", 2)
 	checkIDs("SELECT DISTINCT id FROM ft WHERE MATCH(body) AGAINST('one') LIMIT 1 OFFSET 1", 6)
 
 	execute("CREATE VIEW scored AS " + projection)
 	checkIDs("SELECT COUNT(*) FROM scored", 6)
 	checkIDs("SELECT id FROM scored WHERE score IS NULL ORDER BY id", 3, 4, 5)
-	checkScores("SELECT id,score FROM scored ORDER BY id", []scoredRow{
+	all := []scoredRow{
 		matches[0], matches[1], {id: 3, null: true}, {id: 4, null: true}, {id: 5, null: true}, matches[2],
-	})
+	}
+	checkScores("SELECT id,score FROM scored ORDER BY id", all)
+	checkScores("SELECT id,score FROM ("+projection+") d ORDER BY id", all)
+	checkScores("WITH d AS ("+projection+") SELECT id,score FROM d ORDER BY id", all)
+
+	union := " UNION ALL SELECT 10,0"
+	order := " ORDER BY id"
+	constant := scoredRow{id: 10}
+	withConstant := append(append([]scoredRow(nil), all...), constant)
+	for _, query := range []string{
+		projection + union + order,
+		projection + " UNION SELECT 10,0" + order,
+		"SELECT 10 AS id,0 AS score UNION ALL " + projection + order,
+		"SELECT id,score FROM (" + projection + union + ") d" + order,
+	} {
+		checkScores(query, withConstant)
+	}
+	checkScores(projection+" INTERSECT SELECT 3,NULL", all[2:3])
+	checkScores(projection+" EXCEPT SELECT 3,NULL"+order, []scoredRow{all[0], all[1], all[3], all[4], all[5]})
+	checkScores(projection+" WHERE id=3"+union+order, []scoredRow{all[2], constant})
+	checkScores(projection+" WHERE MATCH(body) AGAINST('one')"+union+order,
+		[]scoredRow{matches[0], matches[1], matches[2], constant})
+	checkScores("("+projection+" ORDER BY id DESC LIMIT 1)"+union+" ORDER BY id DESC",
+		[]scoredRow{constant, matches[2]})
+	checkScores("("+projection+" LIMIT 1)"+union+order, []scoredRow{matches[0], constant})
+	checkScores("("+projection+" ORDER BY score DESC LIMIT 1)"+union+order, []scoredRow{matches[1], constant})
+
 	execute("CREATE TABLE scoring_result AS " + projection)
 	schema := execute("SELECT DATA_TYPE FROM information_schema.columns WHERE table_schema='default' AND table_name='scoring_result' AND column_name='score'")
 	if kind, err := schema.GetString(0, 0); schema.RowNumber() != 1 || err != nil || kind != "FLOAT" {

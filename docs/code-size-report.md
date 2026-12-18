@@ -96,7 +96,7 @@
 | [crates/kernel/src/execute/compile/join.rs](../crates/kernel/src/execute/compile/join.rs) | 1453 |
 | [crates/kernel/src/execute/compile/join_order.rs](../crates/kernel/src/execute/compile/join_order.rs) | 370 |
 | [crates/kernel/src/execute/compile/mod.rs](../crates/kernel/src/execute/compile/mod.rs) | 263 |
-| [crates/kernel/src/execute/compile/select.rs](../crates/kernel/src/execute/compile/select.rs) | 3120 |
+| [crates/kernel/src/execute/compile/select.rs](../crates/kernel/src/execute/compile/select.rs) | 3121 |
 | [crates/kernel/src/execute/compile/set.rs](../crates/kernel/src/execute/compile/set.rs) | 276 |
 | [crates/kernel/src/execute/compile/subquery.rs](../crates/kernel/src/execute/compile/subquery.rs) | 3447 |
 | [crates/kernel/src/execute/compile/tests.rs](../crates/kernel/src/execute/compile/tests.rs) | 2681 |
@@ -255,7 +255,7 @@
 | [crates/kernel/tests/integration/extended_grant_options.rs](../crates/kernel/tests/integration/extended_grant_options.rs) | 457 |
 | [crates/kernel/tests/integration/foreign_keys.rs](../crates/kernel/tests/integration/foreign_keys.rs) | 541 |
 | [crates/kernel/tests/integration/format_math.rs](../crates/kernel/tests/integration/format_math.rs) | 876 |
-| [crates/kernel/tests/integration/fulltext.rs](../crates/kernel/tests/integration/fulltext.rs) | 2029 |
+| [crates/kernel/tests/integration/fulltext.rs](../crates/kernel/tests/integration/fulltext.rs) | 2093 |
 | [crates/kernel/tests/integration/generate_series.rs](../crates/kernel/tests/integration/generate_series.rs) | 428 |
 | [crates/kernel/tests/integration/hyphen_identifiers.rs](../crates/kernel/tests/integration/hyphen_identifiers.rs) | 199 |
 | [crates/kernel/tests/integration/in_list.rs](../crates/kernel/tests/integration/in_list.rs) | 100 |
@@ -390,7 +390,7 @@
 | [internal/gateway/boolean_test.go](../internal/gateway/boolean_test.go) | 84 |
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 216 |
 | [internal/gateway/char_test.go](../internal/gateway/char_test.go) | 112 |
-| [internal/gateway/conditional_test.go](../internal/gateway/conditional_test.go) | 265 |
+| [internal/gateway/conditional_test.go](../internal/gateway/conditional_test.go) | 301 |
 | [internal/gateway/connection_limit_test.go](../internal/gateway/connection_limit_test.go) | 68 |
 | [internal/gateway/data_branch_merge_test.go](../internal/gateway/data_branch_merge_test.go) | 37 |
 | [internal/gateway/data_branch_test.go](../internal/gateway/data_branch_test.go) | 80 |
@@ -555,6 +555,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 548 个代码文件，331364 行。
+合计 548 个代码文件，331465 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

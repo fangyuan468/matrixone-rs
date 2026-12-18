@@ -1605,6 +1605,7 @@ pub(super) fn bind_select_clauses(
     }
     let direct_fulltext = parsed.inputs.len() == 1
         && !scope.shared.in_derived
+        && !scope.shared.set_branch
         && !scope
             .context
             .subqueries

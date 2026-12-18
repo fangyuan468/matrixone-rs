@@ -1996,6 +1996,70 @@ fn fulltext_view_and_derived_preserve_nullable_scores() {
 }
 
 #[test]
+fn fulltext_set_branches_preserve_nullable_scores_and_explicit_order() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE ft(id INT PRIMARY KEY, body TEXT, FULLTEXT idx(body))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO ft VALUES (1,'one two two two'),(2,'one one one one two'),(3,'two'),(4,'three'),(5,NULL),(6,'one one two two')",
+    );
+    let projection = "SELECT id, MATCH(body) AGAINST('one') AS score FROM ft";
+    let union = "UNION ALL SELECT 10,0";
+    let scored = sql(&mut s, &format!("{projection} ORDER BY id")).rows;
+    let unmatched = |id| vec![Cell::Int(id), Cell::Null];
+    let constant = vec![Cell::Int(10), Cell::Float(0.0)];
+    let cases = [
+        (
+            format!("{projection} {union} ORDER BY id"),
+            vec![
+                scored[0].clone(),
+                scored[1].clone(),
+                unmatched(3),
+                unmatched(4),
+                unmatched(5),
+                scored[2].clone(),
+                constant.clone(),
+            ],
+        ),
+        (
+            format!("{projection} INTERSECT SELECT 3,NULL"),
+            vec![unmatched(3)],
+        ),
+        (
+            format!("{projection} EXCEPT SELECT 3,NULL ORDER BY id"),
+            vec![
+                scored[0].clone(),
+                scored[1].clone(),
+                unmatched(4),
+                unmatched(5),
+                scored[2].clone(),
+            ],
+        ),
+        (
+            format!("({projection} ORDER BY id DESC LIMIT 1) {union} ORDER BY id DESC"),
+            vec![constant.clone(), scored[2].clone()],
+        ),
+        (
+            format!("({projection} LIMIT 1) {union} ORDER BY id"),
+            vec![scored[0].clone(), constant.clone()],
+        ),
+        (
+            format!("({projection} ORDER BY score DESC LIMIT 1) {union} ORDER BY id"),
+            vec![scored[1].clone(), constant],
+        ),
+    ];
+    for (query, expected) in cases {
+        let reply = sql(&mut s, &query);
+        assert_eq!(reply.columns[1].kind, "float32", "{query}");
+        assert_eq!(reply.rows, expected, "{query}");
+    }
+}
+
+#[test]
 fn fulltext_case_binds_score_and_distinguishes_zero_from_null() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
