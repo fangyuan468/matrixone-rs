@@ -64,6 +64,8 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 
 **06　持久 ID 号段已验证。** 32 连接独立 INSERT 的辅助锁等待下降。单连接固定 256 笔 INSERT 的每提交物理 WAL 同步从 3 次降至 1.0625 次，业务每笔仍同步。恢复、私有溢写和提交可见性经验证。更广的写准入公平性、读门范围及提交尾延迟继续按实测处理。 [尾延迟诊断](benchmarks/b06-commit-latency-diagnosis.md) · [专项报告](benchmarks/b06-durable-id-windows.md)
 
+**06　已确认读视图实验暂缓。** 确定性双会话通过同步前后读旧值、成功返回后读新值与未知结果封锁。混跑读 p99 三对方向不一致，混跑写及纯读尾延迟仍有上移，生产沿用同步读门。B-07 以现行读门验证语句刷新与事务读点，写事务刷新和发布锁排队另有阶段证据。 [设计决定](adr/0202-confirmed-read-view.md) · [逐轮结果](benchmarks/b06-confirmed-read-view.md)
+
 历史[分布式前置契约原型](adr/0184-distributed-readiness-prerequisites.md)已经撤下，不直接恢复原型或旧格式升级逻辑。
 
 **07　交付真正的 REPEATABLE READ。** 在同一服务上用两个连接验证首次读取、并发提交、重复读取、自读、锁定读、冲突、回滚与新事务。对照 READ COMMITTED 和固定 MO，核对显示值与真实可见性。把这个阶段放在并行和新索引之前，确保并行任务和索引读者知道该读取哪个版本。
