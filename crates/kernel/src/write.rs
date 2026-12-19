@@ -4320,8 +4320,16 @@ fn apply_target_writes(
         cancel,
     )?;
     for (key, delta) in column_changes {
+        check_cancel(cancel)?;
         writes.put_column(key, delta).map_err(storage)?;
+        #[cfg(test)]
+        CANCEL_AFTER_ROWS.with(|armed| {
+            if armed.replace(false) {
+                cancel.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
     }
+    check_cancel(cancel)?;
     Ok(root.changes.len() as u64)
 }
 
@@ -4432,7 +4440,7 @@ pub(crate) fn execute(
 }
 
 pub(crate) fn execute_staged(
-    command: Command,
+    (command, selected_rows): (Command, Option<WriteInput>),
     snapshot: &ReadTransaction,
     view: &View<'_>,
     context: EvalContext<'_>,
@@ -4448,7 +4456,7 @@ pub(crate) fn execute_staged(
     }
     let checkpoint = writes.checkpoint();
     let result = execute_with_columns(
-        (command, None),
+        (command, selected_rows),
         (DmlTarget::Staged(snapshot), view),
         context,
         cancel,
@@ -5403,6 +5411,14 @@ fn execute_with_columns(
         let mut column_original = HashMap::new();
         let mut update_lineage = HashMap::new();
         let mut changed_bytes = 0;
+        // Materialized SELECT rows and their converted/encoded target buffers
+        // coexist until the staged write is installed. Keep their workspace
+        // reservations for the entire statement, including validation.
+        let selected_workspace = match (target, &selected_rows) {
+            (DmlTarget::Staged(tx), Some(_)) => tx.sql_writes(),
+            _ => None,
+        };
+        let mut selected_charges = Vec::new();
         let mut insert_id = 0;
         let mut fresh_hidden_ids = None;
         let mut matched_update = None;
@@ -5514,6 +5530,12 @@ fn execute_with_columns(
                                 .collect::<Result<Row>>()?
                         }
                     };
+                    if let Some(writes) = selected_workspace {
+                        let bytes = crate::types::row_size(&row)
+                            .saturating_mul(2)
+                            .saturating_add(128);
+                        selected_charges.push(writes.charge(bytes).map_err(storage)?);
+                    }
                     if bounded_input {
                         input_bytes += serde_json::to_vec(&row).map_err(storage)?.len();
                         if input_bytes > MAX_SCAN {
@@ -5646,6 +5668,14 @@ fn execute_with_columns(
                     let mut keys = HashSet::new();
                     for row in rows {
                         check_cancel(cancel)?;
+                        if let Some(writes) = selected_workspace {
+                            // JSON escaping and primary-key encodings can be
+                            // larger than the in-memory cells.
+                            let bytes = crate::types::row_size(&row)
+                                .saturating_mul(6)
+                                .saturating_add(512);
+                            selected_charges.push(writes.charge(bytes).map_err(storage)?);
+                        }
                         let (key, unique) = if let Some(column) = integer_primary {
                             let id =
                                 crate::storage::primary_id(&row[column], &schema.fields[column])?;
@@ -6115,7 +6145,7 @@ mod staged_tests {
         let _access = view.column_access();
         let exec = |sql: &str| {
             execute_staged(
-                crate::sql::compile(sql, &[], false).unwrap(),
+                (crate::sql::compile(sql, &[], false).unwrap(), None),
                 &tx,
                 &view,
                 context,
@@ -6230,9 +6260,17 @@ mod staged_tests {
         };
         insert.replace_into = true;
         assert_eq!(
-            execute_staged(replace, &tx, &view, context, &cancel, &sequences, &creator)
-                .unwrap()
-                .affected,
+            execute_staged(
+                (replace, None),
+                &tx,
+                &view,
+                context,
+                &cancel,
+                &sequences,
+                &creator
+            )
+            .unwrap()
+            .affected,
             2
         );
         assert_eq!(

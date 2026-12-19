@@ -68,7 +68,7 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 
 历史[分布式前置契约原型](adr/0184-distributed-readiness-prerequisites.md)已经撤下，不直接恢复原型或旧格式升级逻辑。
 
-**07　服务 REPEATABLE READ 部分验收。** 同一服务可选择 RC 和 RR。已验证固定读点、私有写和提交冲突，包括三类 MySQL 入口及冷热块维护。需要独占原生写的形状仅在读点等价时允许提升，其他情况保留明确拒绝与原快照。 [事务契约](adr/0203-service-repeatable-read.md)
+**07　服务 REPEATABLE READ 部分验收。** 同一服务可选择 RC 和 RR。已验证固定读点、私有写和提交冲突，包括三类 MySQL 入口及冷热块维护。符合暂存准入的普通 INSERT SELECT 使用固定快照和私有写集；特殊写法及不符合暂存准入的目标仍受原路径约束。需要独占原生写的形状仅在读点等价时允许提升，其他情况保留明确拒绝与原快照。 [事务契约](adr/0203-service-repeatable-read.md)
 
 <a id="stage-c"></a>
 ## C　提高单机计算与传输效率

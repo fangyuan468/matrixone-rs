@@ -499,6 +499,319 @@ fn gorm_batch_savepoints_match_the_frontend_transaction_contract() {
 }
 
 #[test]
+fn service_repeatable_read_insert_select_waits_for_rc_row_lock() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut rr = f.session();
+    let mut rc = f.session();
+    let mut observer = f.session();
+    sql(&mut rc, "CREATE TABLE src(id INT PRIMARY KEY, v INT)");
+    sql(&mut rc, "CREATE TABLE dst(id INT PRIMARY KEY, v INT)");
+    sql(&mut rc, "INSERT INTO src VALUES(1,10)");
+    sql(
+        &mut rr,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    sql(&mut rr, "SET lock_wait_timeout=1");
+    sql(&mut rr, "BEGIN");
+    assert_eq!(
+        sql(&mut rr, "INSERT INTO dst SELECT id,v FROM src").affected,
+        1
+    );
+    sql(&mut rc, "BEGIN");
+    sql(&mut rc, "INSERT INTO dst VALUES(1,20)");
+    let error = rr.execute("COMMIT", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1205, "HY000"));
+    assert!(sql(&mut rr, "SELECT v FROM dst WHERE id=1").in_transaction);
+    assert!(
+        sql(&mut observer, "SELECT v FROM dst WHERE id=1")
+            .rows
+            .is_empty()
+    );
+    sql(&mut rc, "ROLLBACK");
+    sql(&mut rr, "COMMIT");
+    assert_eq!(
+        sql(&mut observer, "SELECT v FROM dst WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+}
+
+#[test]
+fn service_repeatable_read_insert_select_rechecks_authorization_and_identity() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::Snapshot, false)
+            .unwrap()
+    });
+    let engine = f.engine.as_ref().unwrap();
+    let mut admin = f.session();
+    for statement in [
+        "CREATE TABLE src(id INT PRIMARY KEY)",
+        "CREATE TABLE dst(id INT PRIMARY KEY)",
+        "INSERT INTO src VALUES(1)",
+        "CREATE ROLE copy_role",
+        "CREATE USER copy_user IDENTIFIED BY 'synthetic' DEFAULT ROLE copy_role",
+        "GRANT SELECT ON TABLE default.src TO copy_role",
+        "GRANT INSERT ON TABLE default.dst TO copy_role",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "copy_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    sql(
+        &mut user,
+        "PREPARE p FROM 'INSERT INTO dst SELECT id FROM src WHERE id=?'",
+    );
+    sql(&mut user, "SET @id=0");
+    sql(&mut user, "BEGIN");
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE default.src FROM copy_role",
+    );
+    assert!(user.execute("EXECUTE p USING @id", &[], false).is_err());
+    sql(&mut admin, "GRANT SELECT ON TABLE default.src TO copy_role");
+    sql(&mut user, "SET @id=1");
+    sql(&mut admin, "DROP TABLE src");
+    sql(&mut admin, "CREATE TABLE src(id INT PRIMARY KEY)");
+    sql(&mut admin, "GRANT SELECT ON TABLE default.src TO copy_role");
+    let error = user.execute("EXECUTE p USING @id", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (20619, "HY000"));
+    sql(&mut user, "ROLLBACK");
+    sql(&mut user, "BEGIN");
+    sql(&mut admin, "DROP TABLE dst");
+    sql(&mut admin, "CREATE TABLE dst(id INT PRIMARY KEY)");
+    sql(&mut admin, "GRANT INSERT ON TABLE default.dst TO copy_role");
+    let error = user.execute("EXECUTE p USING @id", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (20619, "HY000"));
+    sql(&mut user, "ROLLBACK");
+    assert_eq!(
+        sql(&mut admin, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
+fn service_repeatable_read_insert_select_conflicts_match_values() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(
+        &mut b,
+        "CREATE TABLE src(a VARCHAR(8), b INT, v INT, PRIMARY KEY(a,b))",
+    );
+    sql(
+        &mut b,
+        "CREATE TABLE dst(a VARCHAR(8), b INT, v INT, PRIMARY KEY(a,b), UNIQUE KEY uv(v), KEY ib(b))",
+    );
+    sql(&mut b, "INSERT INTO src VALUES('a',1,10)");
+    sql(
+        &mut a,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    for competitor in [
+        "INSERT INTO dst VALUES('a',1,11)",
+        "INSERT INTO dst VALUES('b',2,10)",
+    ] {
+        let mut outcomes = Vec::new();
+        for statement in [
+            "INSERT INTO dst SELECT a,b,v FROM src",
+            "INSERT INTO dst VALUES('a',1,10)",
+        ] {
+            sql(&mut b, "DELETE FROM dst");
+            sql(&mut a, "BEGIN");
+            assert_eq!(sql(&mut a, statement).affected, 1);
+            sql(&mut b, competitor);
+            let err = a.execute("COMMIT", &[], false).unwrap_err();
+            outcomes.push((err.code, err.state));
+            assert!(!sql(&mut a, "SELECT COUNT(*) FROM dst").in_transaction);
+            assert_eq!(
+                sql(&mut b, "SELECT COUNT(*) FROM dst").rows,
+                vec![vec![Cell::Int(1)]]
+            );
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
+    }
+    sql(&mut b, "DELETE FROM dst");
+    sql(&mut b, "INSERT INTO dst VALUES('b',2,10)");
+    sql(&mut a, "BEGIN");
+    let error = a
+        .execute("INSERT INTO dst SELECT a,b,v FROM src", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1062, "HY000"));
+    sql(&mut a, "ROLLBACK");
+}
+
+#[test]
+fn service_repeatable_read_insert_select_source_budget_rolls_back_statement() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut b, "CREATE TABLE src(id INT PRIMARY KEY)");
+    sql(
+        &mut b,
+        "CREATE TABLE dst(id INT PRIMARY KEY, v VARCHAR(2048))",
+    );
+    sql(&mut b, "CREATE TABLE dst_int(id INT PRIMARY KEY, v INT)");
+    sql(
+        &mut a,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "INSERT INTO src VALUES(1)");
+    let error = a
+        .execute(
+            "INSERT INTO dst SELECT result,REPEAT('x',2048) FROM generate_series(1,12000,1) g",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(
+        sql(&mut a, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    let error = a
+        .execute(
+            "INSERT INTO dst_int SELECT result,result FROM generate_series(1,30000,1) g",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    assert_eq!(
+        sql(&mut a, "SELECT COUNT(*) FROM dst_int").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(&mut a, "INSERT INTO dst VALUES(1,'ok')");
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut b, "SELECT COUNT(*) FROM src").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut b, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn service_repeatable_read_insert_select_uses_private_snapshot() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut a = f.session();
+    let mut b = f.session();
+    let mut c = f.session();
+    sql(&mut b, "CREATE TABLE src(id INT PRIMARY KEY, v INT)");
+    sql(&mut b, "CREATE TABLE dst(id INT PRIMARY KEY, v INT)");
+    sql(&mut b, "CREATE TABLE other(id INT PRIMARY KEY)");
+    sql(&mut b, "INSERT INTO src VALUES(1,10)");
+    sql(
+        &mut a,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    sql(&mut a, "BEGIN");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM src").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    sql(&mut b, "UPDATE src SET v=20 WHERE id=1");
+    assert_eq!(
+        sql(&mut a, "INSERT INTO dst SELECT id,v FROM src").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM dst").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    assert!(sql(&mut c, "SELECT v FROM dst").rows.is_empty());
+    sql(&mut b, "INSERT INTO other VALUES(1)");
+    assert_eq!(
+        sql(&mut c, "SELECT COUNT(*) FROM other").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut c, "SELECT v FROM dst").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    assert_eq!(
+        sql(&mut c, "SELECT v FROM src").rows,
+        vec![vec![Cell::Int(20)]]
+    );
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "INSERT INTO src VALUES(2,30)");
+    sql(&mut a, "SAVEPOINT s");
+    assert_eq!(
+        sql(&mut a, "INSERT INTO dst SELECT id,v FROM src WHERE id=2").affected,
+        1
+    );
+    sql(&mut a, "ROLLBACK TO SAVEPOINT s");
+    assert!(sql(&mut a, "SELECT v FROM dst WHERE id=2").rows.is_empty());
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM src WHERE id=2").rows,
+        vec![vec![Cell::Int(30)]]
+    );
+    assert_eq!(
+        sql(&mut a, "INSERT INTO dst SELECT id,v FROM src WHERE id=2").affected,
+        1
+    );
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut c, "SELECT v FROM dst WHERE id=2").rows,
+        vec![vec![Cell::Int(30)]]
+    );
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "INSERT INTO src VALUES(3,40)");
+    assert!(
+        a.execute(
+            "INSERT INTO dst(id,v) SELECT id FROM src WHERE id=0",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(
+        sql(&mut a, "INSERT INTO src SELECT id+10,v FROM src").affected,
+        3
+    );
+    assert_eq!(
+        sql(&mut a, "SELECT COUNT(*) FROM src").rows,
+        vec![vec![Cell::Int(6)]]
+    );
+    let error = a
+        .execute(
+            "INSERT INTO dst SELECT id,v FROM src WHERE id=1 OR id=3 ORDER BY id DESC",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1062, "HY000"));
+    assert!(sql(&mut a, "SELECT v FROM dst WHERE id=3").rows.is_empty());
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM src WHERE id=3").rows,
+        vec![vec![Cell::Int(40)]]
+    );
+    sql(&mut a, "ROLLBACK");
+    assert_eq!(
+        sql(&mut c, "SELECT COUNT(*) FROM src").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
 fn service_repeatable_read_uses_begin_view_and_validates_only_affected_rows() {
     let f = Fixture::open(|path| {
         mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)

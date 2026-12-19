@@ -53,6 +53,8 @@ pub(crate) struct TxnBudget {
     local: [AtomicUsize; 2],
     #[cfg(test)]
     lock_peak: AtomicUsize,
+    #[cfg(test)]
+    workspace_peak: AtomicUsize,
     instance: Arc<InstanceBudget>,
     limit: usize,
 }
@@ -67,6 +69,8 @@ impl TxnBudget {
             local: Default::default(),
             #[cfg(test)]
             lock_peak: AtomicUsize::new(0),
+            #[cfg(test)]
+            workspace_peak: AtomicUsize::new(0),
             instance,
             limit,
         })
@@ -92,6 +96,11 @@ impl TxnBudget {
             self.lock_peak
                 .fetch_max(self.used_kind(kind), Ordering::Relaxed);
         }
+        #[cfg(test)]
+        if matches!(kind, BudgetKind::Workspace) {
+            self.workspace_peak
+                .fetch_max(self.used_kind(kind), Ordering::Relaxed);
+        }
         Ok(Charge {
             budget: self.clone(),
             kind,
@@ -101,6 +110,11 @@ impl TxnBudget {
     #[cfg(test)]
     pub(crate) fn lock_peak(&self) -> usize {
         self.lock_peak.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workspace_peak(&self) -> usize {
+        self.workspace_peak.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]

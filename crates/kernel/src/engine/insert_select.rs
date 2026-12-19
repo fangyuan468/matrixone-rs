@@ -51,11 +51,46 @@ pub(super) fn source(command: &Command) -> Option<&sqlparser::ast::Query> {
 
 pub(super) fn materialize(
     session: &Session,
+    command: Command,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    prepare: bool,
+    variables: &crate::load::LoadVariables,
+) -> Result<(Command, Option<WriteInput>)> {
+    materialize_inner(session, command, view, context, prepare, variables, None)
+}
+
+pub(super) fn materialize_staged(
+    session: &Session,
+    command: Command,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    variables: &crate::load::LoadVariables,
+    writes: &crate::rocks::sql_writes::SqlWrites,
+    charges: &mut Vec<crate::rocks::sql_writes::Charge>,
+) -> Result<(Command, Option<WriteInput>)> {
+    materialize_inner(
+        session,
+        command,
+        view,
+        context,
+        false,
+        variables,
+        Some((writes, charges)),
+    )
+}
+
+fn materialize_inner(
+    session: &Session,
     mut command: Command,
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
     variables: &crate::load::LoadVariables,
+    staged: Option<(
+        &crate::rocks::sql_writes::SqlWrites,
+        &mut Vec<crate::rocks::sql_writes::Charge>,
+    )>,
 ) -> Result<(Command, Option<WriteInput>)> {
     if let Command::Load(load) = command {
         let target = crate::schema::table_name(&load.table, context.database)?;
@@ -246,6 +281,31 @@ pub(super) fn materialize(
         ProjectionAssignments::bind(select, &columns, &schema, &target_schema, context, prepare)?;
     if prepare {
         return Ok((command, Some(WriteInput::Rows(Vec::new()))));
+    }
+    if let Some((writes, charges)) = staged {
+        let mut rows = Vec::new();
+        let (_, actual) = select_source::execute(
+            session,
+            &query,
+            view,
+            context,
+            false,
+            Some(&mut |mut row| {
+                check_cancel(context.cancel)?;
+                let before = crate::types::row_size(&row);
+                let input_charge = writes.charge(before.saturating_add(128)).map_err(storage)?;
+                conversions.apply(&mut row, context)?;
+                let after = crate::types::row_size(&row);
+                charges.push(input_charge);
+                charges.push(writes.charge(after.saturating_add(128)).map_err(storage)?);
+                rows.push(row);
+                Ok(true)
+            }),
+        )?;
+        validate_output(&schema, &actual)?;
+        #[cfg(test)]
+        MATERIALIZED_INSERT_ROWS.with(|count| count.set(rows.len()));
+        return Ok((command, Some(WriteInput::Rows(rows))));
     }
     let (reply, actual) = select_source::select(session, &query, view, context, false)?;
     validate_output(&schema, &actual)?;
@@ -460,7 +520,7 @@ impl<'a> ProjectionAssignments<'a> {
     }
 }
 
-fn plain_insert(insert: &Insert) -> bool {
+pub(super) fn plain_insert(insert: &Insert) -> bool {
     !insert.ignore
         && insert.on.is_none()
         && !insert.replace_into

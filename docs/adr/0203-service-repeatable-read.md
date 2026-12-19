@@ -12,7 +12,13 @@ BEGIN 固定 RR 快照。autocommit=0 在首个隐式事务语句建立读点，
 
 需要独占原生写事务的命令仍通过原入口。RR 只有能证明其间无其他 SQL 发布时才可提升；无法证明两个读点等价时显式拒绝，原事务及视图继续有效。现有写纪元仅用于此保守提升保护与原生接口原有契约。持有独占许可期间保留快照语义及原生自读。服务管理写入沿用 RC 等待策略。格式继续为 91。
 
-事务内普通单表行写使用暂存路径，范围包括有主键的 INSERT VALUES、UPDATE、DELETE 及现有支持的部分隐藏行键 DELETE。原生提升保护仍覆盖 DDL、临时表写、批量导入、INSERT SELECT、INSERT IGNORE、REPLACE、去重更新、多表修改，以及暂存路径未支持的隐藏行键写、外键、向量和专用索引写。已读视图过期时返回 1235/0A000，调用方可保留该事务的读取或重新开始事务。
+事务内普通单表行写使用暂存路径，范围包括有主键的 INSERT VALUES、符合暂存目标准入的普通 INSERT SELECT、UPDATE、DELETE 及现有支持的部分隐藏行键 DELETE。原生提升保护仍覆盖 DDL、临时表写、批量导入、暂存准入之外的 INSERT SELECT、INSERT IGNORE、REPLACE、去重更新、多表修改，以及暂存路径未支持的隐藏行键写、外键、向量和专用索引写。已读视图过期时返回 1235/0A000，调用方可保留该事务的读取或重新开始事务。
+
+## 普通 INSERT SELECT 的暂存接入
+
+保持现状会在其他表的提交也使写纪元变化后拒绝普通 INSERT SELECT；取消原生提升的纪元检查则不能证明原生事务仍读取原 RR 快照。选择在同一暂存视图中绑定和物化来源，再交由现有暂存写入口处理目标，提交仍先取逻辑锁、再取得发布许可并重验。来源必须在本语句写目标前稳定，缓存及转换内存需有界计费，失败仅回退本语句。实际支持范围仍受现有暂存目标准入限制。
+
+固定 MO 的 [txnTable.Write](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/disttae/txn_table.go#L1860-L1878) 将插入批交给事务工作区，[Commit](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/disttae/txn.go#L1992) 汇总发布请求；[RC 分支](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/disttae/types.go#L675-L695) 单独刷新语句快照。DuckDB 的 [PhysicalInsert](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/execution/operator/persistent/physical_insert.cpp#L604-L625) 使用事务本地追加，[提交边界](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/transaction/duck_transaction_manager.cpp#L419-L439) 再发布。mors 沿用自身的 RC 逻辑锁与同步发布顺序。
 
 
 ## 暂存写的提交准入

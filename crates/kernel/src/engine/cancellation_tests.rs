@@ -7,6 +7,63 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn rr_insert_select_cancel_source_and_staged_write_refunds_statement() {
+    let path = std::env::temp_dir().join(format!("mors-rr-copy-cancel-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE prior(id INT PRIMARY KEY)");
+    sql(&mut writer, "CREATE TABLE dst(id INT PRIMARY KEY,v INT)");
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO prior VALUES(1)");
+    let Some(Transaction::Staged(staged)) = &writer.transaction else {
+        panic!("missing staged transaction")
+    };
+    let budget = staged.writes.budget();
+    let before = budget.used_kind(crate::rocks::sql_writes::BudgetKind::Workspace);
+    let cancel = writer.cancel.clone();
+    crate::execute::route::TEST_READ_HOOK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_| cancel.store(true, Ordering::Release)));
+    });
+    let insert = "INSERT INTO dst SELECT result,result FROM generate_series(1,100,1) g";
+    let error = writer.execute(insert, &[], false).unwrap_err();
+    crate::execute::route::TEST_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!((error.code, error.state), (1317, "70100"));
+    writer.cancel.store(false, Ordering::Release);
+    assert!(budget.used_kind(crate::rocks::sql_writes::BudgetKind::Workspace) <= before);
+    crate::write::CANCEL_AFTER_ROWS.with(|armed| armed.set(true));
+    let error = writer.execute(insert, &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1317, "70100"));
+    assert!(!crate::write::CANCEL_AFTER_ROWS.with(|armed| armed.get()));
+    writer.cancel.store(false, Ordering::Release);
+    assert!(budget.used_kind(crate::rocks::sql_writes::BudgetKind::Workspace) <= before);
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM dst").rows,
+        [[Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM prior").rows,
+        [[Cell::Int(1)]]
+    );
+    assert_eq!(sql(&mut writer, insert).affected, 100);
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM dst").rows,
+        [[Cell::Int(0)]]
+    );
+    sql(&mut writer, "COMMIT");
+    assert_eq!(
+        budget.used_kind(crate::rocks::sql_writes::BudgetKind::Workspace),
+        0
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM dst").rows,
+        [[Cell::Int(100)]]
+    );
+    drop((writer, reader, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn cancelled_column_insert_during_publication_leaves_rows_and_index_unchanged() {
     let path = std::env::temp_dir().join(format!(
         "mors-cancel-column-insert-{}-{}",

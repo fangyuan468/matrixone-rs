@@ -3592,8 +3592,18 @@ impl Session {
                     };
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     let _access = view.column_access();
-                    crate::write::execute_staged(
+                    let mut source_charges = Vec::new();
+                    let (command, selected_rows) = insert_select::materialize_staged(
+                        self,
                         command,
+                        &view,
+                        context,
+                        &load_variables,
+                        &staged.writes,
+                        &mut source_charges,
+                    )?;
+                    crate::write::execute_staged(
+                        (command, selected_rows),
                         &staged.snapshot,
                         &view,
                         context,
@@ -4458,10 +4468,11 @@ impl Session {
                             && row_lock_sql::candidate(self, command)?
                                 .is_some_and(|scope| scope.filtered_rows.is_some())))
                     && !insert.replace_into
-                    && insert
-                        .source
-                        .as_ref()
-                        .is_some_and(|query| matches!(query.body.as_ref(), SetExpr::Values(_))) =>
+                    && (insert.source.as_ref().is_some_and(|query| {
+                        matches!(query.body.as_ref(), SetExpr::Values(_))
+                    }) || (self.transaction_isolation() == TransactionIsolation::Snapshot
+                        && insert_select::plain_insert(insert)
+                        && insert_select::source(command).is_some())) =>
             {
                 &insert.table_name
             }

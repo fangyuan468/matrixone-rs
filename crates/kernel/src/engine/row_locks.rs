@@ -1675,6 +1675,79 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
     #[test]
+    fn service_rr_insert_select_workspace_accounting() {
+        use super::super::{Engine, Transaction, TransactionIsolation, insert_select};
+        let path = std::env::temp_dir().join(format!("mors-rr-copy-budget-{}", std::process::id()));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut super::super::Session, sql: &str| {
+            session.execute(sql, &[], false).unwrap()
+        };
+        run(
+            &mut session,
+            "CREATE TABLE dst(id INT PRIMARY KEY, v VARCHAR(2048))",
+        );
+        run(&mut session, "CREATE TABLE ints(id INT PRIMARY KEY, v INT)");
+        for count in [100, 1000] {
+            run(&mut session, "BEGIN");
+            let Some(Transaction::Staged(staged)) = &session.transaction else {
+                panic!("missing staged transaction")
+            };
+            let budget = staged.writes.budget();
+            let start = Instant::now();
+            let reply = run(
+                &mut session,
+                &format!(
+                    "INSERT INTO dst SELECT result,REPEAT('x',64) FROM generate_series(1,{count},1) g"
+                ),
+            );
+            assert_eq!(reply.affected, count);
+            eprintln!(
+                "rows={count} elapsed_us={} workspace_peak={}",
+                start.elapsed().as_micros(),
+                budget.workspace_peak()
+            );
+            assert!(budget.workspace_peak() > 0);
+            run(&mut session, "ROLLBACK");
+            assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
+        }
+        run(&mut session, "BEGIN");
+        run(&mut session, "INSERT INTO ints VALUES(-1,1)");
+        let Some(Transaction::Staged(staged)) = &session.transaction else {
+            panic!("missing staged transaction")
+        };
+        let budget = staged.writes.budget();
+        let before = budget.used_kind(BudgetKind::Workspace);
+        for (statement, expected_rows) in [
+            (
+                "INSERT INTO dst SELECT result,REPEAT('x',2048) FROM generate_series(1,12000,1) g",
+                0,
+            ),
+            (
+                "INSERT INTO ints SELECT result,result FROM generate_series(1,30000,1) g",
+                30000,
+            ),
+        ] {
+            insert_select::MATERIALIZED_INSERT_ROWS.with(|n| n.set(0));
+            let error = session.execute(statement, &[], false).unwrap_err();
+            assert_eq!((error.code, error.state), (1037, "HY001"));
+            let materialized = insert_select::MATERIALIZED_INSERT_ROWS.with(|n| n.get());
+            assert_eq!(materialized, expected_rows);
+            let after = budget.used_kind(BudgetKind::Workspace);
+            eprintln!(
+                "failed_materialized={materialized} workspace_before={before} workspace_after={after} peak={}",
+                budget.workspace_peak()
+            );
+            assert!(after <= before);
+        }
+        run(&mut session, "INSERT INTO ints VALUES(-2,2)");
+        run(&mut session, "COMMIT");
+        assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
+        drop((session, engine));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn service_rr_bulk_commit_lock_scaling() {
         use super::super::{Engine, Session, Transaction as SqlTransaction, TransactionIsolation};
         use crate::types::Cell;
