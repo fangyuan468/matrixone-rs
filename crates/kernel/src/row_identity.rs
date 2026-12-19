@@ -1,5 +1,6 @@
 //! Physical row identities carried by the executor during bounded locking reads.
 use crate::types::{Error, Result, storage};
+use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use std::{
     cell::{Cell as Counter, RefCell},
     collections::BTreeSet,
@@ -7,6 +8,16 @@ use std::{
 
 const MAX_SCANS: usize = 65_536;
 const MAX_KEYS: usize = 1024;
+
+pub(crate) const LOCK_PREFIX_BYTES: usize = 9;
+
+pub(crate) fn lock_key(table: u64, sort_key: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(LOCK_PREFIX_BYTES + sort_key.len());
+    key.push(1);
+    key.extend_from_slice(&table.to_be_bytes());
+    key.extend_from_slice(sort_key);
+    key
+}
 
 #[derive(Default)]
 pub(crate) struct Trace {
@@ -24,13 +35,14 @@ impl Trace {
         (self.sources.into_inner(), self.rows.into_inner())
     }
 
-    pub(crate) fn key(&self, id: u64, key: &str) -> Result<String> {
+    pub(crate) fn key(&self, id: u64, sort_key: &[u8]) -> Result<String> {
         self.scanned.set(self.scanned.get() + 1);
-        if self.scanned.get() > MAX_SCANS || key.is_empty() {
+        if self.scanned.get() > MAX_SCANS || sort_key.is_empty() {
             return Err(unsupported());
         }
-        let key = format!("{id}:{key}");
-        Ok(format!("{}:{key}", key.len()))
+        // The executor carries this token through hidden text columns.
+        let encoded = STANDARD_NO_PAD.encode(lock_key(id, sort_key));
+        Ok(format!("{}:{encoded}", encoded.len()))
     }
 
     pub(crate) fn record(&self, mut keys: &str) -> Result<()> {
@@ -39,7 +51,7 @@ impl Trace {
             let (size, remainder) = keys.split_once(':').ok_or_else(invalid_key)?;
             let size = size.parse().map_err(|_| invalid_key())?;
             let (key, remainder) = remainder.split_at_checked(size).ok_or_else(invalid_key)?;
-            rows.insert(key.as_bytes().to_vec());
+            rows.insert(STANDARD_NO_PAD.decode(key).map_err(|_| invalid_key())?);
             if rows.len() > MAX_KEYS {
                 return Err(unsupported());
             }

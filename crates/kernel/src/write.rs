@@ -5,7 +5,7 @@ use crate::schema::{coerce, field_index, schema, table_name};
 use crate::sql::{AlterOperation, Command, relation};
 #[cfg(test)]
 use crate::storage::FORMAT;
-use crate::storage::{CATALOG, DATABASES, View, row_key};
+use crate::storage::{CATALOG, DATABASES, View, column_sort_key_for_row, row_key};
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
@@ -3400,26 +3400,6 @@ pub(crate) fn dml_rows(
     )
 }
 
-fn column_write_sort_key(
-    table: &str,
-    schema: &Schema,
-    kinds: &[Kind],
-    key: &str,
-    row: &Row,
-) -> Result<Vec<u8>> {
-    if schema.primary.is_empty() {
-        let id = crate::storage::column_hidden_row_id(table, key)?;
-        crate::storage::column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(id))
-    } else {
-        let values = schema
-            .primary
-            .iter()
-            .map(|&i| row[i].clone())
-            .collect::<Vec<_>>();
-        crate::storage::column_format::sort_key(kinds, &values)
-    }
-}
-
 /// A statement-local projection of the latest private integer keys.
 struct PrivateKey {
     rank: u64,
@@ -3555,7 +3535,7 @@ fn stage_column_table_write(
         }
     };
     let sort_key_for = |row_key: &str, row: &Row| {
-        column_write_sort_key(&table_key, schema, &primary_kinds, row_key, row)
+        column_sort_key_for_row(&table_key, schema, &primary_kinds, row_key, row)
     };
 
     let mut changes_map: BTreeMap<&str, Option<&Vec<u8>>> = BTreeMap::new();
@@ -4241,7 +4221,8 @@ fn apply_target_writes(
                 tenant,
                 table,
                 primary_index: index,
-                sort_key: column_write_sort_key(&table_key, &schema, &kinds, row_key, row)?.into(),
+                sort_key: column_sort_key_for_row(&table_key, &schema, &kinds, row_key, row)?
+                    .into(),
             })
         };
         let mut primary = crate::storage::column_layout::PrimaryLookup::new(&read);

@@ -51,6 +51,8 @@ impl InstanceBudget {
 }
 pub(crate) struct TxnBudget {
     local: [AtomicUsize; 2],
+    #[cfg(test)]
+    lock_peak: AtomicUsize,
     instance: Arc<InstanceBudget>,
     limit: usize,
 }
@@ -63,6 +65,8 @@ impl TxnBudget {
     pub(crate) fn new(instance: Arc<InstanceBudget>, limit: usize) -> Arc<Self> {
         Arc::new(Self {
             local: Default::default(),
+            #[cfg(test)]
+            lock_peak: AtomicUsize::new(0),
             instance,
             limit,
         })
@@ -83,12 +87,22 @@ impl TxnBudget {
             self.local[index].fetch_sub(bytes, Ordering::AcqRel);
             return Err(budget_error());
         }
+        #[cfg(test)]
+        if matches!(kind, BudgetKind::Locks) {
+            self.lock_peak
+                .fetch_max(self.used_kind(kind), Ordering::Relaxed);
+        }
         Ok(Charge {
             budget: self.clone(),
             kind,
             bytes,
         })
     }
+    #[cfg(test)]
+    pub(crate) fn lock_peak(&self) -> usize {
+        self.lock_peak.load(Ordering::Relaxed)
+    }
+
     #[cfg(test)]
     fn used(&self) -> usize {
         self.local[0].load(Ordering::Acquire)

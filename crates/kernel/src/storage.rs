@@ -3393,6 +3393,20 @@ pub(crate) fn column_hidden_row_id(table: &str, key: &str) -> Result<u64> {
     Ok(value)
 }
 
+pub(crate) fn column_sort_key_for_row(
+    table: &str,
+    schema: &Schema,
+    kinds: &[Kind],
+    key: &str,
+    row: &[Cell],
+) -> Result<Vec<u8>> {
+    if schema.primary.is_empty() {
+        let id = column_hidden_row_id(table, key)?;
+        return Ok(column_format::hidden_sort_key(id).to_vec());
+    }
+    column_format::sort_key_fields(kinds, schema.primary.iter().map(|&i| &row[i]))
+}
+
 pub(crate) fn primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Result<String> {
     if !schema.extended_primary_format()
         && let Some(primary) = schema.single_primary()

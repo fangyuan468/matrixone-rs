@@ -1246,18 +1246,36 @@ impl ScanOp {
             let lock_source = trace
                 .map(|trace| crate::query::lock_source(trace, active_view, &self.table))
                 .transpose()?;
-            let append_key = |row: &mut crate::types::Row, key: String| -> Result<()> {
-                let key = match (trace, lock_source) {
-                    (Some(trace), Some(id)) => trace.key(id, &key)?,
-                    _ => key,
-                };
-                row.push(Cell::Text(key));
-                Ok(())
-            };
             let needed = self.needed_mask();
             let base_schema = Schema {
                 fields: self.schema.fields[..self.schema.fields.len().saturating_sub(1)].to_vec(),
                 ..self.schema.clone()
+            };
+            let lock_source = lock_source.map(|id| {
+                let table = active_view.key(&self.table);
+                let kinds = base_schema
+                    .primary
+                    .iter()
+                    .map(|&i| base_schema.fields[i].kind.clone())
+                    .collect::<Vec<_>>();
+                (id, table, kinds)
+            });
+            let append_key = |row: &mut crate::types::Row, key: String| -> Result<()> {
+                let key = match (trace, &lock_source) {
+                    (Some(trace), Some((id, table, kinds))) => {
+                        let sort_key = crate::storage::column_sort_key_for_row(
+                            table,
+                            &base_schema,
+                            kinds,
+                            &key,
+                            row,
+                        )?;
+                        trace.key(*id, &sort_key)?
+                    }
+                    _ => key,
+                };
+                row.push(Cell::Text(key));
+                Ok(())
             };
             return self.emit_row_stream(exec, &needed, &rf_checks, scan_ctx, sink, |emit| {
                 if let Some(ScanLookup::PrimaryPrefix(values)) = &self.lookup {

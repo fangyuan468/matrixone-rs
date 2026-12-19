@@ -1,6 +1,7 @@
 //! Conservative SQL primary-key lock classification. MatrixOne lockop refreshes RC
 //! snapshots after conflict (lock_op.go and txn/client/operator.go, Apache-2.0).
 use super::*;
+use crate::row_identity::{LOCK_PREFIX_BYTES, lock_key as row_lock_key};
 use crate::types::{Row, Schema};
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, GroupByExpr, Ident, Query, SelectItem,
@@ -43,13 +44,92 @@ fn ready_expression(expr: &Expr) -> bool {
     }
 }
 
+fn row_range(table: u64) -> row_locks::Lock {
+    // Every sort key starts with a NULL/non-NULL tag (0 or 1).
+    row_locks::Lock::Range {
+        start: row_lock_key(table, &[]),
+        end: row_lock_key(table, &[2]),
+    }
+}
+
+fn unique_namespace(table: u64) -> String {
+    format!("\0index/{table}/")
+}
+
+fn unique_range(table: u64) -> row_locks::Lock {
+    let prefix = unique_namespace(table);
+    let start = prefix.as_bytes().to_vec();
+    let mut end = Vec::with_capacity(start.len() + 1);
+    end.extend_from_slice(&start);
+    end.push(0xff);
+    row_locks::Lock::Range { start, end }
+}
+
+fn unique_lock(table: u64, prefix: &str) -> row_locks::Lock {
+    let namespace = unique_namespace(table);
+    let mut key = Vec::with_capacity(namespace.len() + prefix.len());
+    key.extend_from_slice(namespace.as_bytes());
+    key.extend_from_slice(prefix.as_bytes());
+    row_locks::Lock::Row(key)
+}
+
+struct CommitLockScope {
+    unique_indexes: Vec<String>,
+    rows: usize,
+    unique_entries: usize,
+    key_bytes: usize,
+}
+
+impl CommitLockScope {
+    fn use_ranges(&self) -> bool {
+        let count = self.rows.saturating_add(self.unique_entries);
+        let per_lock = row_locks::Lock::request_bytes(0) + row_locks::Lock::held_bytes(0);
+        // Allocate point requests only while their footprint per table is small.
+        // The complete allocation and each grant still use the shared budgets.
+        self.key_bytes
+            .saturating_mul(3)
+            .saturating_add(count.saturating_mul(per_lock))
+            > crate::rocks::sql_writes::LIMIT / 32
+    }
+
+    fn requests(&self) -> (usize, usize) {
+        if self.use_ranges() {
+            let rows = usize::from(self.rows != 0);
+            let unique = usize::from(self.unique_entries != 0);
+            // A unique range has two endpoints of at most 29 bytes each.
+            (
+                rows + unique,
+                rows * (2 * LOCK_PREFIX_BYTES + 1) + unique * 58,
+            )
+        } else {
+            (self.rows + self.unique_entries, self.key_bytes)
+        }
+    }
+}
+
+fn staged_index_key(key: &[u8]) -> Result<(&str, &str, &str)> {
+    let entry = key
+        .strip_prefix(crate::rocks::sql_writes::SECONDARY_PREFIX)
+        .ok_or_else(|| storage("invalid SQL workspace table"))?;
+    let entry = std::str::from_utf8(entry).map_err(storage)?;
+    let (prefix, _) = entry
+        .rsplit_once('/')
+        .ok_or_else(|| storage("invalid secondary index entry"))?;
+    let (index_path, _) = prefix
+        .rsplit_once('/')
+        .ok_or_else(|| storage("invalid secondary index prefix"))?;
+    let (table, index) = index_path
+        .rsplit_once('/')
+        .ok_or_else(|| storage("invalid secondary index name"))?;
+    Ok((table, index, &entry[..=prefix.len()]))
+}
+
 pub(super) fn acquire_staged_commit_locks(
     session: &Session,
     staged: &StagedWriteTxn,
     logical: &row_locks::Transaction,
 ) -> Result<()> {
-    use crate::rocks::sql_writes::{BudgetKind, SECONDARY_PREFIX};
-    use crate::storage::column_format::integer_sort_rank;
+    use crate::rocks::sql_writes::BudgetKind;
 
     let writes = staged.writes.read_state();
     let budget = staged.writes.budget();
@@ -59,9 +139,9 @@ pub(super) fn acquire_staged_commit_locks(
     let _bindings = budget
         .reserve(BudgetKind::Locks, binding_bytes)
         .map_err(storage)?;
-    let mut tables = BTreeMap::new();
-    // The bindings already identify local persistent relations. Read only
-    // their frozen catalog records while holding the write-set guard.
+    let mut scopes = BTreeMap::new();
+    let mut by_name = BTreeMap::new();
+    let mut schema_charges = Vec::new();
     let catalog = staged.snapshot.open_table(CATALOG).map_err(storage)?;
     for (tenant, name, binding) in writes.bindings() {
         check_cancel(&session.cancel)?;
@@ -70,116 +150,109 @@ pub(super) fn acquire_staged_commit_locks(
             .get(table.as_str())
             .map_err(storage)?
             .ok_or_else(|| storage("missing staged catalog binding"))?;
+        let bytes = record.value().len();
+        let _schema = budget
+            .reserve(BudgetKind::Locks, bytes.saturating_mul(8))
+            .map_err(storage)?;
         let schema: Schema = serde_json::from_slice(record.value()).map_err(storage)?;
-        let integer_primary = schema.single_primary().is_some_and(|i| {
-            schema.fields[i].kind.is_integer() && !schema.extended_primary_format()
-        });
-        let unique = schema
-            .secondary_indexes()
-            .filter(|index| index.unique)
-            .map(|index| index.name.clone())
-            .collect::<Vec<_>>();
-        tables.insert(binding.table_id, (table, integer_primary, unique));
-    }
-    let by_name: BTreeMap<_, _> = tables
-        .iter()
-        .map(|(&id, (table, _, unique))| (table.as_str(), (id, unique)))
-        .collect();
-
-    let table_for = |id| {
-        tables
-            .get(&id)
-            .ok_or_else(|| storage("missing staged row binding"))
-    };
-    let mut bytes = 0usize;
-    let mut last_range = None;
-    for (key, _) in writes.columns() {
-        let (table, integer, _) = table_for(key.table)?;
-        if *integer || key.primary_index == u64::MAX {
-            bytes = bytes.saturating_add(table.len()).saturating_add(48);
-        } else if last_range != Some(key.table) {
-            bytes = bytes.saturating_add(48);
-            last_range = Some(key.table);
-        } else {
-            continue;
-        }
-        bytes = bytes.saturating_add(2 * std::mem::size_of::<row_locks::Lock>());
-    }
-    for (key, _) in writes.kv() {
-        bytes = bytes
-            .saturating_add(key.len())
-            .saturating_add(48 + 2 * std::mem::size_of::<row_locks::Lock>());
-    }
-    let _requests = budget.reserve(BudgetKind::Locks, bytes).map_err(storage)?;
-    let mut locks = Vec::new();
-    let mut last_range = None;
-    for (key, delta) in writes.columns() {
-        check_cancel(&session.cancel)?;
-        let (table, integer, _) = table_for(key.table)?;
-        let id = if key.primary_index == u64::MAX {
-            Some(
-                delta
-                    .origin
-                    .ok_or_else(|| storage("missing staged hidden row identity"))?
-                    .row_id as i64,
-            )
-        } else if *integer {
-            let rank = integer_sort_rank(&key.sort_key)
-                .ok_or_else(|| storage("invalid staged integer sort key"))?;
-            Some((rank ^ (1 << 63)) as i64)
-        } else {
-            None
+        let mut scope = CommitLockScope {
+            unique_indexes: Vec::new(),
+            rows: 0,
+            unique_entries: 0,
+            key_bytes: 0,
         };
-        if let Some(id) = id {
-            locks.push(row_locks::Lock::Row(row_lock_key(
-                key.table,
-                &crate::storage::row_key(table, id),
-            )));
-        } else if last_range != Some(key.table) {
-            locks.push(prefix_range(format!("{}:", key.table)));
-            last_range = Some(key.table);
-        }
+        let unique = || schema.secondary_indexes().filter(|index| index.unique);
+        let retained = unique().fold(0usize, |total, index| {
+            total.saturating_add(index.name.len() + std::mem::size_of::<String>())
+        });
+        schema_charges.push(
+            budget
+                .reserve(BudgetKind::Locks, retained)
+                .map_err(storage)?,
+        );
+        scope
+            .unique_indexes
+            .extend(unique().map(|index| index.name.clone()));
+        scopes.insert(binding.table_id, scope);
+        by_name.insert(table, binding.table_id);
+    }
+
+    for (key, _) in writes.columns() {
+        check_cancel(&session.cancel)?;
+        let scope = scopes
+            .get_mut(&key.table)
+            .ok_or_else(|| storage("missing staged row binding"))?;
+        scope.rows += 1;
+        scope.key_bytes = scope
+            .key_bytes
+            .saturating_add(LOCK_PREFIX_BYTES + key.sort_key.len());
     }
     for (key, _) in writes.kv() {
         check_cancel(&session.cancel)?;
-        let entry = key
-            .strip_prefix(SECONDARY_PREFIX)
-            .ok_or_else(|| storage("invalid SQL workspace table"))?;
-        let entry = std::str::from_utf8(entry).map_err(storage)?;
-        let (prefix, _) = entry
-            .rsplit_once('/')
-            .ok_or_else(|| storage("invalid secondary index entry"))?;
-        let (index_path, _) = prefix
-            .rsplit_once('/')
-            .ok_or_else(|| storage("invalid secondary index prefix"))?;
-        let (table, index) = index_path
-            .rsplit_once('/')
-            .ok_or_else(|| storage("invalid secondary index name"))?;
-        let (id, unique) = by_name
+        let (table, index, prefix) = staged_index_key(key)?;
+        let id = by_name
             .get(table)
             .ok_or_else(|| storage("missing staged index binding"))?;
-        if unique.iter().any(|candidate| candidate == index) {
-            // The overlay stores both removed and added entries, including their
-            // row suffix. RC locks the equality prefix shared by all such rows.
-            locks.push(unique_lock(*id, &entry[..=prefix.len()]));
+        let scope = scopes.get_mut(id).unwrap();
+        if scope
+            .unique_indexes
+            .iter()
+            .any(|candidate| candidate == index)
+        {
+            scope.unique_entries += 1;
+            // The ASCII namespace fits in 28 bytes including a 20-digit ID.
+            scope.key_bytes = scope.key_bytes.saturating_add(28 + prefix.len());
+        }
+    }
+    let (count, key_bytes) = scopes
+        .values()
+        .map(CommitLockScope::requests)
+        .fold((0usize, 0usize), |(count, bytes), (n, size)| {
+            (count.saturating_add(n), bytes.saturating_add(size))
+        });
+    let bytes = key_bytes.saturating_add(count.saturating_mul(row_locks::Lock::request_bytes(0)));
+    let _requests = budget.reserve(BudgetKind::Locks, bytes).map_err(storage)?;
+    let mut locks = Vec::with_capacity(count);
+    for (&id, scope) in &scopes {
+        if scope.use_ranges() {
+            if scope.rows != 0 {
+                locks.push(row_range(id));
+            }
+            if scope.unique_entries != 0 {
+                locks.push(unique_range(id));
+            }
+        }
+    }
+    for (key, _) in writes.columns() {
+        check_cancel(&session.cancel)?;
+        if !scopes[&key.table].use_ranges() {
+            locks.push(row_locks::Lock::Row(row_lock_key(key.table, &key.sort_key)));
+        }
+    }
+    for (key, _) in writes.kv() {
+        check_cancel(&session.cancel)?;
+        let (table, index, prefix) = staged_index_key(key)?;
+        let id = by_name[table];
+        let scope = &scopes[&id];
+        if !scope.use_ranges()
+            && scope
+                .unique_indexes
+                .iter()
+                .any(|candidate| candidate == index)
+        {
+            // The overlay stores removed and added entries, including their
+            // row suffix. RC locks the equality prefix shared by those rows.
+            locks.push(unique_lock(id, prefix));
         }
     }
     drop(writes);
-    logical.acquire_many(
-        &locks,
+    logical.acquire_owned(
+        locks,
         &session.cancel,
         Some(&session.engine.stopped),
         session.statement_write_timeout(),
         false,
     )
-}
-
-fn row_lock_key(schema_id: u64, key: &str) -> Vec<u8> {
-    format!("{schema_id}:{key}").into_bytes()
-}
-
-fn unique_lock(schema_id: u64, prefix: &str) -> row_locks::Lock {
-    row_locks::Lock::Row(format!("\0index/{schema_id}/{prefix}").into_bytes())
 }
 
 pub(super) fn candidate(
@@ -638,12 +711,30 @@ fn classify_in_context(
             && schema.indexes.iter().all(|index| index.is_regular())
             && single_table_lock_scope(command)
         {
-            // An exact physical row or all affected index keys may be unknown. Lock this
-            // table's rows and unique keys, and evaluate SQL on the refreshed view.
-            let mut locks = vec![prefix_range(format!("{schema_id}:"))];
-            if schema.indexes.iter().any(|index| index.unique) {
-                locks.push(prefix_range(format!("\0index/{schema_id}/")));
+            let mut locks = None;
+            if schema.extended_primary_format()
+                && (!write || schema.fields.iter().all(|field| field.on_update.is_none()))
+                && let Some(predicate) = selection
+                && let Some(primary) = exact_primary(predicate, &schema, context)
+            {
+                locks = extended_point_locks(
+                    view,
+                    (&name, &schema, schema_id),
+                    &primary,
+                    write,
+                    assignments,
+                    context,
+                )?;
             }
+            // An exact physical row or the affected index keys may be unknown.
+            // Lock this table and evaluate SQL on the refreshed view.
+            let locks = locks.unwrap_or_else(|| {
+                let mut locks = vec![row_range(schema_id)];
+                if schema.indexes.iter().any(|index| index.unique) {
+                    locks.push(unique_range(schema_id));
+                }
+                locks
+            });
             return Ok(Some(Candidate {
                 lock: row_locks::Lock::Exclusive,
                 filtered_rows: Some(locks),
@@ -805,9 +896,10 @@ fn classify_in_context(
         ) else {
             return Ok(None);
         };
-        let key = |id| {
-            let key = crate::storage::row_key(&view.key(&name), id);
-            row_lock_key(schema_id, &key)
+        let key = |id: i64| {
+            // primary_id has already flipped the sign bit for Uint64.
+            let sort_key = crate::storage::column_format::hidden_sort_key((id as u64) ^ (1 << 63));
+            row_lock_key(schema_id, &sort_key)
         };
         let lock = if start == end {
             row_locks::Lock::Row(key(start))
@@ -874,6 +966,130 @@ fn classify_in_context(
         Some(view) => classify_view(view),
         None => self_.with_view(|view| classify_view(&view)),
     }
+}
+
+// A lock needs a stronger proof than an access path. Only a conjunction of
+// one literal equality per primary column qualifies, with no coercion that
+// changes its value. Text comparison in mors is bytewise.
+fn exact_primary(predicate: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<Row> {
+    fn collect<'a>(
+        expr: &'a Expr,
+        schema: &Schema,
+        literals: &mut [Option<&'a Expr>],
+    ) -> Option<()> {
+        let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(expr) else {
+            return None;
+        };
+        if *op == BinaryOperator::And {
+            collect(left, schema, literals)?;
+            return collect(right, schema, literals);
+        }
+        if *op != BinaryOperator::Eq {
+            return None;
+        }
+        let left = crate::bind::unparenthesized(left);
+        let right = crate::bind::unparenthesized(right);
+        let (column, literal) = match (left, right) {
+            (Expr::Identifier(column), literal) | (literal, Expr::Identifier(column)) => {
+                (column, literal)
+            }
+            _ => return None,
+        };
+        let index = schema
+            .primary
+            .iter()
+            .position(|&i| crate::schema::name_eq(&column.value, &schema.fields[i].name))?;
+        if literals[index].replace(literal).is_some() {
+            return None;
+        }
+        Some(())
+    }
+
+    let mut literals = vec![None; schema.primary.len()];
+    collect(predicate, schema, &mut literals)?;
+    schema
+        .primary
+        .iter()
+        .zip(literals)
+        .map(|(&i, expr)| {
+            let expr = expr?;
+            let field = &schema.fields[i];
+            let value = match &field.kind {
+                Kind::Varchar(_) | Kind::Char(_) => {
+                    let Expr::Value(Value::SingleQuotedString(text)) = expr else {
+                        return None;
+                    };
+                    Cell::Text(text.clone())
+                }
+                kind if kind.is_integer() => {
+                    let digits = crate::decimal::literal(expr)?;
+                    digits.parse::<i128>().ok()?;
+                    crate::expr::eval(expr, None, &[], context).ok()?
+                }
+                _ => return None,
+            };
+            let coerced = crate::schema::coerce(value.clone(), field).ok()?;
+            (crate::expr::compare(&value, &coerced).ok()? == std::cmp::Ordering::Equal)
+                .then_some(coerced)
+        })
+        .collect()
+}
+
+fn extended_point_locks(
+    view: &View<'_>,
+    target: (&str, &Schema, u64),
+    primary: &[Cell],
+    write: bool,
+    assignments: Option<&[sqlparser::ast::Assignment]>,
+    context: EvalContext<'_>,
+) -> Result<Option<Vec<row_locks::Lock>>> {
+    let (name, schema, table_id) = target;
+    let kinds: Vec<_> = schema
+        .primary
+        .iter()
+        .map(|&i| schema.fields[i].kind.clone())
+        .collect();
+    let sort_key = crate::storage::column_format::sort_key(&kinds, primary)?;
+    let mut locks = vec![row_locks::Lock::Row(row_lock_key(table_id, &sort_key))];
+    if !write || !schema.secondary_indexes().any(|index| index.unique) {
+        return Ok(Some(locks));
+    }
+    if !hidden_write_shape(schema)
+        || assignments.is_some_and(|assignments| {
+            !assignments
+                .iter()
+                .all(|assignment| ready_expression(&assignment.value))
+        })
+    {
+        return Ok(None);
+    }
+    let assignments = match assignments {
+        Some(assignments) => {
+            match crate::write::update_assignments(assignments, schema, context, false) {
+                Ok(assignments) => Some(assignments),
+                Err(_) => return Ok(None),
+            }
+        }
+        None => None,
+    };
+    let Some(row) = view.column_row_by_primary(name, view.tenant(), schema, primary)? else {
+        return Ok(Some(locks));
+    };
+    let updated = if let Some(assignments) = &assignments {
+        let Ok(updated) = crate::write::updated_row(&row, assignments, schema, context) else {
+            return Ok(None);
+        };
+        Some(updated)
+    } else {
+        None
+    };
+    locks.extend(unique_locks(
+        &view.key(name),
+        schema,
+        table_id,
+        [Some(&row), updated.as_ref()],
+    )?);
+    Ok(Some(locks))
 }
 
 fn integer_in(expr: &Expr, schema: &Schema, primary: usize) -> bool {
@@ -1302,7 +1518,12 @@ fn collect_matching_locks(
         }
         _ => None,
     };
-    let table_key = write.map(|_| view.key(name));
+    let table_key = view.key(name);
+    let primary_kinds: Vec<_> = schema
+        .primary
+        .iter()
+        .map(|&i| schema.fields[i].kind.clone())
+        .collect();
     let max_matches = if assignments.is_some() { 1 } else { MAX_KEYS };
     let mut seen = 0;
     let mut matches = 0;
@@ -1320,8 +1541,15 @@ fn collect_matching_locks(
                 return Ok(false);
             }
             matches += 1;
-            locks.push(row_locks::Lock::Row(row_lock_key(schema_id, &key)));
-            if let Some(table_key) = &table_key {
+            let sort_key = crate::storage::column_sort_key_for_row(
+                &table_key,
+                schema,
+                &primary_kinds,
+                &key,
+                &row,
+            )?;
+            locks.push(row_locks::Lock::Row(row_lock_key(schema_id, &sort_key)));
+            if write.is_some() {
                 let updated = if let Some(assignments) = &assignments {
                     let Ok(updated) = crate::write::updated_row(&row, assignments, schema, context)
                     else {
@@ -1333,7 +1561,7 @@ fn collect_matching_locks(
                     None
                 };
                 locks.extend(unique_locks(
-                    table_key,
+                    &table_key,
                     schema,
                     schema_id,
                     [Some(&row), updated.as_ref()],
@@ -1509,13 +1737,6 @@ fn unique_locks(
         }
     }
     Ok(locks)
-}
-
-fn prefix_range(prefix: String) -> row_locks::Lock {
-    let start = prefix.into_bytes();
-    let mut end = start.clone();
-    end.push(0xff);
-    row_locks::Lock::Range { start, end }
 }
 
 fn single_table_lock_scope(command: &crate::sql::Command) -> bool {

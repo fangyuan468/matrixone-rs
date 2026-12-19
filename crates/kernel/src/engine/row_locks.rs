@@ -26,6 +26,22 @@ pub(super) enum Lock {
 }
 
 impl Lock {
+    pub(super) fn request_bytes(key_bytes: usize) -> usize {
+        key_bytes.saturating_add(std::mem::size_of::<Self>())
+    }
+
+    pub(super) fn held_bytes(key_bytes: usize) -> usize {
+        key_bytes.saturating_mul(2).saturating_add(256)
+    }
+
+    fn key_capacity(&self) -> usize {
+        match self {
+            Self::Row(key) => key.capacity(),
+            Self::Range { start, end } => start.capacity().saturating_add(end.capacity()),
+            Self::Intent | Self::Exclusive => 0,
+        }
+    }
+
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Row(a), Self::Row(b)) => a == b,
@@ -204,37 +220,42 @@ impl Transaction {
         timeout: Duration,
         nowait: bool,
     ) -> Result<()> {
-        let checkpoint = self.checkpoint()?;
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or_else(|| storage("lock deadline overflow"))?;
-        let bytes = requests
-            .iter()
-            .try_fold(0usize, |total, lock| {
-                let size = match lock {
-                    Lock::Row(key) => key.len(),
-                    Lock::Range { start, end } => start.len().checked_add(end.len())?,
-                    Lock::Intent | Lock::Exclusive => 0,
-                };
-                total
-                    .checked_add(size)?
-                    .checked_add(std::mem::size_of::<Lock>())
-            })
-            .ok_or_else(|| Error::resource("logical lock request size overflow"))?;
+        let bytes = requests.iter().fold(0usize, |total, lock| {
+            total.saturating_add(Lock::request_bytes(lock.key_capacity()))
+        });
         let _charge = self
             .budget
             .reserve(BudgetKind::Locks, bytes)
             .map_err(storage)?;
-        let mut requests = requests.to_vec();
+        self.acquire_owned(requests.to_vec(), cancel, stopped, timeout, nowait)
+    }
+
+    // The caller accounts for the owned request buffer until this call returns.
+    pub(super) fn acquire_owned(
+        &self,
+        mut requests: Vec<Lock>,
+        cancel: &AtomicBool,
+        stopped: Option<&AtomicBool>,
+        timeout: Duration,
+        nowait: bool,
+    ) -> Result<()> {
+        let checkpoint = self.checkpoint()?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| storage("lock deadline overflow"))?;
         requests.sort_unstable();
         requests.dedup();
+        // A fresh owner cannot already hold a request from this sorted batch.
+        // Exclusive sorts last, and each SQL owner acquires from one session.
+        let check_held = checkpoint != 0;
         for lock in requests {
-            if let Err(error) = self.acquire(
+            if let Err(error) = self.acquire_one(
                 lock,
                 cancel,
                 stopped,
                 deadline.saturating_duration_since(Instant::now()),
                 nowait,
+                check_held,
             ) {
                 self.rollback_to(checkpoint);
                 return Err(error);
@@ -251,6 +272,18 @@ impl Transaction {
         timeout: Duration,
         nowait: bool,
     ) -> Result<()> {
+        self.acquire_one(lock, cancel, stopped, timeout, nowait, true)
+    }
+
+    fn acquire_one(
+        &self,
+        lock: Lock,
+        cancel: &AtomicBool,
+        stopped: Option<&AtomicBool>,
+        timeout: Duration,
+        nowait: bool,
+        check_held: bool,
+    ) -> Result<()> {
         let started = Instant::now();
         let mut state = self
             .owner
@@ -259,10 +292,11 @@ impl Transaction {
             .map_err(|_| storage("logical lock poisoned"))?;
         // tryHold: a transaction already holding an equal or broader lock
         // does not queue behind waiters that need its own release.
-        if state
-            .holders
-            .get(&self.id)
-            .is_some_and(|held| held.iter().any(|v| *v == Lock::Exclusive || *v == lock))
+        if check_held
+            && state
+                .holders
+                .get(&self.id)
+                .is_some_and(|held| held.iter().any(|v| *v == Lock::Exclusive || *v == lock))
         {
             check_cancel(cancel)?;
             if let Some(stopped) = stopped {
@@ -273,18 +307,7 @@ impl Transaction {
         if state.holders.get(&self.id).map_or(0, Vec::len) >= self.owner.lock_limit {
             return Err(Error::resource("logical lock count limit exceeded"));
         }
-        let key_bytes = match &lock {
-            Lock::Row(key) => key.len(),
-            Lock::Range { start, end } => start
-                .len()
-                .checked_add(end.len())
-                .ok_or_else(|| Error::resource("logical lock size overflow"))?,
-            Lock::Intent | Lock::Exclusive => 0,
-        };
-        let bytes = key_bytes
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(256))
-            .ok_or_else(|| Error::resource("logical lock size overflow"))?;
+        let bytes = Lock::held_bytes(lock.key_capacity());
         let charge = self
             .budget
             .reserve(BudgetKind::Locks, bytes)
@@ -1649,6 +1672,200 @@ mod tests {
             ]
         );
         drop((rc, engine));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn service_rr_bulk_commit_lock_scaling() {
+        use super::super::{Engine, Session, Transaction as SqlTransaction, TransactionIsolation};
+        use crate::types::Cell;
+
+        let path = std::env::temp_dir().join(format!("mors-rr-bulk-{}", std::process::id()));
+        let engine =
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+        };
+        let mut observer = engine.session();
+        let mut holder = engine.session();
+        let mut rr = engine.session();
+        let database = format!("database_{}", "a".repeat(55));
+        let table = format!("table_{}", "b".repeat(58));
+        run(&mut observer, &format!("CREATE DATABASE {database}"));
+        for session in [&mut observer, &mut holder, &mut rr] {
+            run(session, &format!("USE {database}"));
+        }
+        run(
+            &mut observer,
+            &format!("CREATE TABLE {table}(id INT PRIMARY KEY,v INT)"),
+        );
+        for start in (0..35_000).step_by(1000) {
+            let values = (start + 1..=start + 1000)
+                .map(|id| format!("({id},10)"))
+                .collect::<Vec<_>>()
+                .join(",");
+            run(
+                &mut observer,
+                &format!("INSERT INTO {table} VALUES {values}"),
+            );
+        }
+        run(
+            &mut observer,
+            "CREATE TABLE other(id INT PRIMARY KEY,v INT)",
+        );
+        run(&mut observer, "INSERT INTO other VALUES (1,10)");
+        run(
+            &mut rr,
+            "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        );
+        run(&mut rr, "SET lock_wait_timeout=10");
+        let sum = format!("SELECT SUM(v) FROM {table}");
+        let total = |session: &mut Session, value| {
+            assert_eq!(run(session, &sum).rows, vec![vec![Cell::Int(value)]]);
+        };
+
+        let measure = |rr: &mut Session, update: &str, rows, requests, label| {
+            run(rr, "BEGIN");
+            let started = Instant::now();
+            assert_eq!(run(rr, update).affected, rows);
+            let update_ms = started.elapsed().as_millis();
+            let Some(SqlTransaction::Staged(staged)) = rr.transaction.as_ref() else {
+                panic!("expected staged transaction")
+            };
+            let budget = staged.writes.budget();
+            let logical = rr.logical_lock_owner().unwrap();
+            super::super::row_lock_sql::acquire_staged_commit_locks(rr, staged, &logical).unwrap();
+            assert_eq!(logical.checkpoint().unwrap(), requests);
+            let lock_peak_bytes = budget.lock_peak();
+            drop(logical);
+            assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+            let started = Instant::now();
+            assert!(!run(rr, "COMMIT").in_transaction);
+            let commit_ms = started.elapsed().as_millis();
+            assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+            assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
+            eprintln!(
+                "{label} rows={rows} update_ms={update_ms} commit_ms={commit_ms} requests={requests} lock_peak_bytes={lock_peak_bytes}"
+            );
+        };
+        let mut committed = 350_000;
+        for (rows, requests) in [(1000, 1000), (10_000, 1), (20_000, 1), (35_000, 1)] {
+            measure(
+                &mut rr,
+                &format!("UPDATE {table} SET v=v+1 WHERE id<={rows}"),
+                rows,
+                requests,
+                "dense",
+            );
+            committed += rows as i64;
+            total(&mut observer, committed);
+        }
+
+        run(
+            &mut observer,
+            "CREATE TABLE sparse(id INT PRIMARY KEY,v INT UNIQUE)",
+        );
+        run(
+            &mut observer,
+            "INSERT INTO sparse VALUES(1,100),(10000,200),(35000,300)",
+        );
+        measure(
+            &mut rr,
+            "UPDATE sparse SET v=v+1 WHERE id IN (1,35000)",
+            2,
+            6,
+            "sparse_unique",
+        );
+        assert_eq!(
+            run(&mut observer, "SELECT v FROM sparse ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(101)],
+                vec![Cell::Int(200)],
+                vec![Cell::Int(301)]
+            ],
+        );
+
+        let all = format!("UPDATE {table} SET v=v+1 WHERE id<=35000");
+        run(&mut rr, "BEGIN");
+        assert_eq!(run(&mut rr, &all).affected, 35_000);
+        total(&mut rr, committed + 35_000);
+        total(&mut observer, committed);
+        run(&mut rr, "ROLLBACK");
+        total(&mut observer, committed);
+
+        run(&mut rr, "BEGIN");
+        assert_eq!(run(&mut rr, &all).affected, 35_000);
+        let Some(SqlTransaction::Staged(staged)) = rr.transaction.as_ref() else {
+            panic!("expected staged transaction")
+        };
+        let budget = staged.writes.budget();
+        let limiter = TxnBudget::new(engine.instance_budget.clone(), usize::MAX);
+        let reservation = limiter.reserve(BudgetKind::Locks, LIMIT * 4 - 1).unwrap();
+        let error = rr.execute("COMMIT", &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1037, "HY001"));
+        assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+        total(&mut rr, committed + 35_000);
+        total(&mut observer, committed);
+        drop(reservation);
+        run(&mut rr, "ROLLBACK");
+        assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
+        assert_eq!(engine.instance_budget.used(BudgetKind::Locks), 0);
+
+        // Row 35000 is outside the write set. The promoted range still
+        // waits for it, and a different table can publish during that wait.
+        run(&mut holder, "BEGIN");
+        run(
+            &mut holder,
+            &format!("SELECT v FROM {table} WHERE id=35000 FOR UPDATE"),
+        );
+        run(&mut rr, "BEGIN");
+        assert_eq!(
+            run(&mut rr, &format!("UPDATE {table} SET v=v+1 WHERE id<35000")).affected,
+            34_999
+        );
+        let Some(SqlTransaction::Staged(staged)) = rr.transaction.as_ref() else {
+            panic!("expected staged transaction")
+        };
+        let budget = staged.writes.budget();
+        let cancel = rr.cancel.clone();
+        let worker = std::thread::spawn(move || {
+            let error = rr.execute("COMMIT", &[], false).unwrap_err();
+            (rr, error)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if !engine
+                .logical_locks
+                .state
+                .lock()
+                .unwrap()
+                .waiters
+                .is_empty()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "promoted row range did not wait");
+            std::thread::yield_now();
+        }
+        run(&mut observer, "SET lock_wait_timeout=1");
+        assert_eq!(
+            run(&mut observer, "UPDATE other SET v=v+1 WHERE id=1").affected,
+            1
+        );
+        engine.cancel(&cancel);
+        let (mut rr, error) = worker.join().unwrap();
+        assert_eq!((error.code, error.state), (1317, "70100"));
+        assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+        total(&mut observer, committed);
+        run(&mut holder, "COMMIT");
+        cancel.store(false, Ordering::Release);
+        assert!(!run(&mut rr, "COMMIT").in_transaction);
+        total(&mut observer, committed + 34_999);
+        assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+        assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
+        assert_eq!(engine.instance_budget.used(BudgetKind::Locks), 0);
+        drop((observer, holder, rr, limiter, engine));
         std::fs::remove_dir_all(path).unwrap();
     }
 }

@@ -1121,3 +1121,77 @@ fn service_rr_commit_uses_rc_scope_for_extended_and_hidden_primary_keys() {
         sql(&mut rc, "DROP TABLE t");
     }
 }
+
+#[test]
+fn service_rr_commits_disjoint_extended_primary_keys_while_rc_holds_a_lock() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut rc = f.session();
+    let mut rr = f.session();
+    let mut observer = f.session();
+    sql(
+        &mut rr,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    sql(&mut rr, "SET lock_wait_timeout=1");
+    for (create, insert, left, right, broad) in [
+        (
+            "CREATE TABLE t(k VARCHAR(8) PRIMARY KEY, v INT UNIQUE)",
+            "INSERT INTO t VALUES('a',10),('b',20)",
+            "k='a'",
+            "k='b'",
+            "k>='a'",
+        ),
+        (
+            "CREATE TABLE t(id INT, k VARCHAR(8), v INT UNIQUE, PRIMARY KEY(id,k))",
+            "INSERT INTO t VALUES(1,'a',10),(1,'b',20)",
+            "id=1 AND k='a'",
+            "k='b' AND id=1",
+            "id=1",
+        ),
+    ] {
+        sql(&mut observer, create);
+        sql(&mut observer, insert);
+        sql(&mut rc, "BEGIN");
+        sql(&mut rc, &format!("UPDATE t SET v=11 WHERE {left}"));
+        sql(&mut rr, "BEGIN");
+        sql(&mut rr, &format!("UPDATE t SET v=21 WHERE {right}"));
+        assert!(!sql(&mut rr, "COMMIT").in_transaction);
+        assert_eq!(
+            sql(&mut observer, "SELECT v FROM t ORDER BY v").rows,
+            vec![vec![Cell::Int(10)], vec![Cell::Int(21)]]
+        );
+        assert!(sql(&mut rc, "SELECT v FROM t WHERE v=11").in_transaction);
+        for write in [
+            format!("UPDATE t SET v=12 WHERE {left}"),
+            format!("UPDATE t SET v=11 WHERE {right}"),
+        ] {
+            sql(&mut rr, "BEGIN");
+            assert_eq!(sql(&mut rr, &write).affected, 1, "{write}");
+            let error = rr.execute("COMMIT", &[], false).unwrap_err();
+            assert_eq!((error.code, error.state), (1205, "HY000"), "{write}");
+            assert!(sql(&mut rr, "SELECT v FROM t").in_transaction);
+            sql(&mut rr, "ROLLBACK");
+        }
+        sql(&mut rc, "ROLLBACK");
+
+        sql(&mut rc, "BEGIN");
+        sql(
+            &mut rc,
+            &format!("SELECT v FROM t WHERE {broad} FOR UPDATE"),
+        );
+        sql(&mut rr, "BEGIN");
+        sql(&mut rr, &format!("UPDATE t SET v=22 WHERE {right}"));
+        let error = rr.execute("COMMIT", &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1205, "HY000"), "{broad}");
+        sql(&mut rc, "ROLLBACK");
+        assert!(!sql(&mut rr, "COMMIT").in_transaction);
+        assert_eq!(
+            sql(&mut observer, "SELECT v FROM t ORDER BY v").rows,
+            vec![vec![Cell::Int(10)], vec![Cell::Int(22)]]
+        );
+        sql(&mut observer, "DROP TABLE t");
+    }
+}

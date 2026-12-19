@@ -17,8 +17,12 @@ BEGIN 固定 RR 快照。autocommit=0 在首个隐式事务语句建立读点，
 
 ## 暂存写的提交准入
 
-全局逻辑排他会让只持有独立键锁的 RC 事务阻塞 RR COMMIT。RR 从冻结目录和写集定位旧键、新键和两侧的唯一索引变更，按 RC 的逻辑行键和唯一键获取锁。整数主键和隐藏 RowId 使用点锁，其余主键使用现有表行键范围。锁覆盖实际存在的目标行以及 RC 分类器表示的范围，不新增间隙锁。
+全局逻辑排他会让只持有独立键锁的 RC 事务阻塞 RR COMMIT。RR 从冻结目录和写集定位旧键、新键和两侧的唯一索引变更，按 RC 的逻辑行键和唯一键获取锁。行锁使用表 ID 与列存主键排序字节。RR 直接使用写集中的键，包含主键移动两端、删除旧键与隐藏 RowId。RC 对可证明的完整主键字面量等值使用相同编码，整数范围沿用有序 rank，扫描得到的锁从实际行编码，包含视图、CTE 和派生表的物理行追踪。作用域不明的条件保留保守范围。唯一键保留原有等值前缀及命名空间，锁不新增间隙检查。
 
 原生发布许可内的版本重验可发现已提交的行变动、同键墓碑、目录和唯一性冲突。RC 暂存写或锁定读可以在持有逻辑锁时不持有发布许可，因此单用版本重验或意向锁会跨过其行锁与范围锁。DDL 沿现有独占逻辑准入，与表内请求冲突。RR 先等待逻辑锁，再进入原生发布区，阻塞方可在等待期间结束事务。重试保留原快照与私有写，失败回收本次 COMMIT 获取的锁和预算。版本或唯一性冲突仍结束事务。
 
 DuckDB 在目标行检查版本冲突，并在提交互斥区内完成发布。mors 在本地复用已有逻辑锁处理 RC 与 RR 的交互，原生发布区继续承担重验、同步和未知结果封锁。 [DuckDB 行冲突](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/table/chunk_info.cpp#L476-L505) · [DuckDB 提交](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/transaction/duck_transaction_manager.cpp#L419-L439)
+
+固定 MO 以表身份及带类型编码的主键发出点锁，对请求去重，超出单批限制可用最小与最大键形成范围，锁服务要求升级时重申表范围。DuckDB 用批内位置和位集去重，连续且版本一致的行共用版本检查，在提交互斥区前预处理本地追加数据。mors 继续在逻辑锁之后进入发布区，以尊重 RC 已持有的锁。 [MO 点锁和范围](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/lockop/fetch.go#L646-L715) · [MO 去重](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/lockop/lock_op.go#L508-L535) · [MO 升级](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/lockop/lock_op.go#L815-L844) · [DuckDB 批内去重](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/table/chunk_info.cpp#L424-L505)
+
+原方案会重复复制长库表名前缀与请求向量，且对同一事务的已持锁做逐项查重。缩短行键后内存仍随行数和唯一索引值增长。RR 在分配请求前按表估算点请求和持有锁成本，超过单事务锁预算的 1/32 时选用表行范围，同时覆盖该写集涉及的唯一键命名空间。同表未改动键可能等待，其他表仍可独立提交。表内行范围用表前缀和排序字段的首字节边界，不依赖键间密度或类型。申请向量原地排序去重后按确定次序移交。空持锁事务申请这样的批次时，无需逐项查找刚加入的锁。现有事务及实例预算约束临时向量、等待和持有锁，多个表合计或并发资源不足仍可返回资源错误并释放本次申请。

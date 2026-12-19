@@ -681,6 +681,48 @@ fn limit_view_locks_only_surviving_physical_rows() {
 }
 
 #[test]
+fn derived_locking_read_and_repeatable_read_share_composite_row_keys() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut reader = f.session();
+    let mut rr = f.session();
+    sql(
+        &mut reader,
+        "CREATE TABLE t(id INT, k VARCHAR(8), v INT, PRIMARY KEY(id,k))",
+    );
+    sql(&mut reader, "INSERT INTO t VALUES(1,'a',10),(1,'b',20)");
+    sql(
+        &mut rr,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    sql(&mut rr, "SET lock_wait_timeout=1");
+    sql(&mut reader, "BEGIN");
+    assert_eq!(
+        sql(
+            &mut reader,
+            "SELECT v FROM (SELECT v FROM t ORDER BY v LIMIT 1) d FOR UPDATE"
+        )
+        .rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    sql(&mut rr, "BEGIN");
+    sql(&mut rr, "UPDATE t SET v=21 WHERE id=1 AND k='b'");
+    assert!(!sql(&mut rr, "COMMIT").in_transaction);
+    sql(&mut rr, "BEGIN");
+    sql(&mut rr, "UPDATE t SET v=11 WHERE id=1 AND k='a'");
+    let error = rr.execute("COMMIT", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (1205, "HY000"));
+    sql(&mut reader, "COMMIT");
+    assert!(!sql(&mut rr, "COMMIT").in_transaction);
+    assert_eq!(
+        sql(&mut reader, "SELECT v FROM t ORDER BY v").rows,
+        vec![vec![Cell::Int(11)], vec![Cell::Int(21)]]
+    );
+}
+
+#[test]
 fn limit_derived_and_cte_join_lock_only_participating_rows() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
