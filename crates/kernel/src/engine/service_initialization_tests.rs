@@ -654,14 +654,7 @@ fn column_entries_share_version_and_keep_service_isolation() {
     drop(opened);
     let service = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
     assert!(service.service);
-    assert_eq!(
-        service.default_isolation,
-        TransactionIsolation::ReadCommitted
-    );
-    assert_eq!(
-        service.default_display_isolation,
-        TransactionIsolation::Snapshot
-    );
+    assert_eq!(service.default_isolation, TransactionIsolation::Snapshot);
     service
         .session()
         .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)

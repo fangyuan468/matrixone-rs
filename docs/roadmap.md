@@ -68,7 +68,7 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 
 历史[分布式前置契约原型](adr/0184-distributed-readiness-prerequisites.md)已经撤下，不直接恢复原型或旧格式升级逻辑。
 
-**07　交付真正的 REPEATABLE READ。** 在同一服务上用两个连接验证首次读取、并发提交、重复读取、自读、锁定读、冲突、回滚与新事务。对照 READ COMMITTED 和固定 MO，核对显示值与真实可见性。把这个阶段放在并行和新索引之前，确保并行任务和索引读者知道该读取哪个版本。
+**07　服务 REPEATABLE READ 部分验收。** 同一服务可选择 RC 和 RR。已验证固定读点、私有写和提交冲突，包括三类 MySQL 入口及冷热块维护。需要独占原生写的形状仅在读点等价时允许提升，其他情况保留明确拒绝与原快照。 [事务契约](adr/0203-service-repeatable-read.md)
 
 <a id="stage-c"></a>
 ## C　提高单机计算与传输效率

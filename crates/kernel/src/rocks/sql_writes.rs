@@ -11,6 +11,7 @@ use std::{
 
 pub(crate) type SqlKey = Box<[u8]>;
 pub(crate) type Payload = Arc<ChargedBytes>;
+pub(crate) const SECONDARY_PREFIX: &[u8] = b"\x01secondary_indexes_v1\0";
 pub(crate) const LIMIT: usize = 32 * 1024 * 1024;
 const INSTANCE_LIMIT: usize = 128 * 1024 * 1024;
 

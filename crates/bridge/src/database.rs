@@ -104,6 +104,10 @@ impl Registry {
         Ok(id)
     }
 }
+fn service_isolation() -> TransactionIsolation {
+    TransactionIsolation::ReadCommitted
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
@@ -117,6 +121,7 @@ enum Request {
     },
     ServiceEngineOpen {
         path: String,
+        #[serde(default = "service_isolation")]
         transaction_isolation: TransactionIsolation,
         new: bool,
     },

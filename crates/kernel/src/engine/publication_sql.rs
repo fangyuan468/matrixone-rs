@@ -654,7 +654,7 @@ fn execute_write(
     }
     if session.transaction.is_some() {
         session.promote_staged_exclusive()?;
-        if session.isolation == TransactionIsolation::ReadCommitted {
+        if session.transaction_isolation() == TransactionIsolation::ReadCommitted {
             let logical = session.acquire_logical_lock(
                 super::row_locks::Lock::Exclusive,
                 Duration::from_secs(session.lock_wait_timeout),
@@ -677,7 +677,7 @@ fn execute_write(
         });
     }
     let (tx, _permit) = session.engine.write_with_policy(
-        session.isolation,
+        session.engine.management_isolation(session.isolation),
         &session.cancel,
         session.statement_write_timeout(),
     )?;

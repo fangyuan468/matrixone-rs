@@ -23,8 +23,11 @@ thread_local! {
 
 impl<'a> Source<'a> {
     pub(super) fn get(self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        // Only secondary-index entries can be present in the SQL overlay.
+        // Catalog reads during replay must not reenter the held workspace lock.
         if let Self::Read(tx) = self
             && let Some(writes) = tx.sql_writes()
+            && key.starts_with(sql_writes::SECONDARY_PREFIX)
             && let Some(value) = writes.get_kv(key)
         {
             return Ok(value.map(|v| v.bytes().to_vec()));

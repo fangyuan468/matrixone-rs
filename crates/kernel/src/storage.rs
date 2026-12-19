@@ -661,6 +661,7 @@ pub(crate) use crate::system_relations::SystemTable;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ViewLayers<'a> {
     temporary: Option<&'a ReadTransaction>,
+    current: Option<&'a ReadTransaction>,
     snapshots: Option<&'a std::collections::BTreeMap<String, SnapshotRelation>>,
     column_copy: Option<&'a std::cell::RefCell<Option<column_layout::bulk_load::BulkCommit>>>,
 }
@@ -673,6 +674,17 @@ impl<'a> ViewLayers<'a> {
         })
     }
 
+    pub(crate) fn repeatable_read(
+        temporary: Option<&'a ReadTransaction>,
+        current: &'a ReadTransaction,
+    ) -> Self {
+        Self {
+            temporary,
+            current: Some(current),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn with_column_copy(
         temporary: Option<&'a ReadTransaction>,
         column_copy: &'a std::cell::RefCell<Option<column_layout::bulk_load::BulkCommit>>,
@@ -680,7 +692,7 @@ impl<'a> ViewLayers<'a> {
         Some(Self {
             temporary,
             column_copy: Some(column_copy),
-            snapshots: None,
+            ..Self::default()
         })
     }
 }
@@ -1651,6 +1663,20 @@ impl View<'_> {
         }
     }
 
+    pub(crate) fn authorization_view(&self) -> View<'_> {
+        match self.layers().current {
+            Some(current) => View::Read(
+                current,
+                self.tenant(),
+                Some(ViewLayers {
+                    current: None,
+                    ..self.layers()
+                }),
+            ),
+            None => *self,
+        }
+    }
+
     pub(crate) fn with_snapshot_relations<'b>(
         &'b self,
         snapshots: &'b std::collections::BTreeMap<String, SnapshotRelation>,
@@ -2010,6 +2036,19 @@ impl View<'_> {
             Self::Read(tx, _, _) => get(&tx.open_table(CATALOG).map_err(storage)?, name, &key),
             Self::Write(tx, _, _) => get(&tx.open_table(CATALOG).map_err(storage)?, name, &key),
         }?;
+        if self.layers().current.is_some() {
+            let (current, current_tenant) = self.authorization_view().schema_metadata(name)?;
+            if current.id != schema.id
+                || current_tenant != Some(tenant)
+                || current.database_id != schema.database_id
+            {
+                return Err(Error::new(
+                    20619,
+                    "HY000",
+                    "table identity changed during transaction",
+                ));
+            }
+        }
         Ok((schema, Some(tenant)))
     }
     pub(crate) fn scan_stats(

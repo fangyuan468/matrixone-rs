@@ -21,7 +21,7 @@ impl Fixture {
     pub fn new_with_isolation(isolation: TransactionIsolation) -> Self {
         Self::open(|path| Engine::open_with_isolation(path, isolation).unwrap())
     }
-    fn open(open: impl FnOnce(&std::path::Path) -> Arc<Engine>) -> Self {
+    pub fn open(open: impl FnOnce(&std::path::Path) -> Arc<Engine>) -> Self {
         let path = std::env::temp_dir().join(format!(
             "mors-sql-{}-{}-{}",
             std::process::id(),

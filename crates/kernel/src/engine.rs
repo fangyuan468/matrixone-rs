@@ -86,6 +86,7 @@ impl TransactionIsolation {
     }
 }
 
+const WRITE_WRITE_CONFLICT: &str = "w-w conflict";
 const DEFAULT_ROCKSDB_CACHE_MIB: usize = 8;
 const MAX_ROCKSDB_CACHE_MIB: usize = 256;
 const MIB: usize = 1024 * 1024;
@@ -145,7 +146,6 @@ pub struct Engine {
     db: Arc<Database>,
     sequences: Sequences,
     default_isolation: TransactionIsolation,
-    default_display_isolation: TransactionIsolation,
     service: bool,
     execution: crate::execute::route::Route,
     writing: AtomicBool,
@@ -233,6 +233,7 @@ enum Transaction {
 
 struct StagedWriteTxn {
     snapshot: ReadTransaction,
+    repeatable_read_epoch: Option<u64>,
     writes: Arc<crate::rocks::sql_writes::SqlWrites>,
     statement: Option<StagedStatement>,
     savepoints: Vec<StagedSavepoint>,
@@ -250,6 +251,21 @@ struct StagedSavepoint {
 }
 
 impl StagedWriteTxn {
+    fn view<'a>(
+        &'a self,
+        tenant: u64,
+        temporary: Option<&'a ReadTransaction>,
+        current: Option<&'a ReadTransaction>,
+    ) -> View<'a> {
+        use crate::storage::ViewLayers;
+        let layers = if let Some(current) = current {
+            Some(ViewLayers::repeatable_read(temporary, current))
+        } else {
+            ViewLayers::temporary(temporary)
+        };
+        View::Read(&self.snapshot, tenant, layers)
+    }
+
     fn compact_undo(&mut self) {
         let min = self
             .savepoints
@@ -300,11 +316,19 @@ impl StagedWriteTxn {
             .checked_add(col_replay_bytes)
             .ok_or_else(|| Error::resource("SQL replay buffer size overflow"))?;
         let replay_charge = self.writes.charge(replay_bytes).map_err(storage)?;
+        let repeatable_read = self.repeatable_read_epoch.is_some();
+        let mut unique_indexes = BTreeMap::new();
         for (tenant, name, binding) in writes.bindings() {
             check_cancel(cancel)?;
             let view = View::Write(tx, tenant, None);
             let _access = view.column_access();
-            let schema = view.schema(name)?;
+            let schema = view.schema(name).map_err(|error| {
+                if repeatable_read && matches!(error.code, 1049 | 1146) {
+                    Error::new(20619, "HY000", "table removed during transaction")
+                } else {
+                    error
+                }
+            })?;
             let column = view.column_table(name)?;
             let index = column
                 .map(|(_, schema)| crate::storage::column_primary_index(&schema))
@@ -316,8 +340,43 @@ impl StagedWriteTxn {
                     "table identity changed during transaction",
                 ));
             }
+            if repeatable_read {
+                let key = view.key(name);
+                let catalog = tx.open_table(CATALOG).map_err(storage)?;
+                let current = catalog.get(key.as_str()).map_err(storage)?.ok_or_else(|| {
+                    Error::new(20619, "HY000", "table removed during transaction")
+                })?;
+                let definition_changed = || {
+                    Error::new(
+                        20619,
+                        "HY000",
+                        "table definition changed during transaction",
+                    )
+                };
+                let found =
+                    self.snapshot
+                        .scan_table_record_with_io(CATALOG, &key, None, |original| {
+                            if original != current.value() {
+                                return Err(definition_changed());
+                            }
+                            Ok(())
+                        })?;
+                if !found || !crate::foreign_keys::dependents(&view, name)?.is_empty() {
+                    return Err(definition_changed());
+                }
+                if schema.secondary_indexes().any(|index| index.unique) {
+                    unique_indexes.insert((tenant, binding.table_id), (view.key(name), schema));
+                }
+            }
         }
         if writes.columns().len() != 0 {
+            let rr_read_seq = repeatable_read
+                .then(|| {
+                    crate::storage::column_mvcc::ReadView::borrow_snapshot(&self.snapshot)
+                        .map(|view| view.read_seq)
+                })
+                .transpose()
+                .map_err(storage)?;
             let read =
                 crate::storage::column_mvcc::ReadView::borrow_snapshot(tx.column_read_snapshot())
                     .map_err(storage)?;
@@ -334,12 +393,34 @@ impl StagedWriteTxn {
                         crate::types::MAX_SCAN,
                     )
                     .map_err(storage)?;
-                if found != delta.origin.map(|origin| (origin.row_id, origin.begin_seq)) {
-                    return Err(Error::new(
-                        20619,
-                        "HY000",
-                        "column row changed during transaction",
-                    ));
+                let origin = delta.origin.map(|origin| (origin.row_id, origin.begin_seq));
+                let mut changed = found != origin;
+                if found.is_none()
+                    && origin.is_none()
+                    && let Some(read_seq) = rr_read_seq
+                {
+                    // An insert followed by a committed delete also changes the key.
+                    // Physical relocation retains the logical version sequence.
+                    changed = crate::storage::column_layout::lookup_primary_index_only(
+                        &read,
+                        key.tenant,
+                        key.table,
+                        key.primary_index,
+                        &key.sort_key,
+                        100_000,
+                        crate::types::MAX_SCAN,
+                    )
+                    .map_err(storage)?
+                    .values()
+                    .any(|(seq, _)| *seq > read_seq);
+                }
+                if changed {
+                    let message = if repeatable_read {
+                        WRITE_WRITE_CONFLICT
+                    } else {
+                        "column row changed during transaction"
+                    };
+                    return Err(Error::new(20619, "HY000", message));
                 }
             }
         }
@@ -404,7 +485,7 @@ impl StagedWriteTxn {
             .map_err(storage)?;
         for (key, value) in writes.kv() {
             check_cancel(cancel)?;
-            if let Some(key) = key.strip_prefix(b"\x01secondary_indexes_v1\0") {
+            if let Some(key) = key.strip_prefix(crate::rocks::sql_writes::SECONDARY_PREFIX) {
                 let key = std::str::from_utf8(key).map_err(storage)?;
                 match value {
                     Some(v) if v.bytes().len() == 1 => {
@@ -417,6 +498,28 @@ impl StagedWriteTxn {
                 }
             } else {
                 return Err(storage("invalid SQL workspace table"));
+            }
+        }
+        if !unique_indexes.is_empty() {
+            for (key, delta) in writes.columns() {
+                check_cancel(cancel)?;
+                let Some((table, schema)) = unique_indexes.get(&(key.tenant, key.table)) else {
+                    continue;
+                };
+                let Some(ColumnValue::KeepIdentity(value) | ColumnValue::Insert(value)) =
+                    &delta.current
+                else {
+                    continue;
+                };
+                let row: crate::types::Row =
+                    serde_json::from_slice(value.bytes()).map_err(storage)?;
+                for index in schema.secondary_indexes().filter(|index| index.unique) {
+                    if let Some(unique) = crate::indexes::unique_key(table, index, schema, &row)?
+                        && crate::indexes::find_unique(&entries, table, &unique)?.len() > 1
+                    {
+                        return Err(Error::new(1062, "HY000", unique.duplicate));
+                    }
+                }
             }
         }
         tx.attach_replay_charge(replay_charge);
@@ -460,7 +563,8 @@ pub struct Session {
     statement_logical_checkpoint: Option<usize>,
     autocommit: bool,
     isolation: TransactionIsolation,
-    display_isolation: TransactionIsolation,
+    next_isolation: Option<TransactionIsolation>,
+    transaction_isolation_override: Option<TransactionIsolation>,
     sql_mode: String,
     character_set_results: String,
     auto_increment_offset: u64,
@@ -667,12 +771,7 @@ impl Engine {
         let engine = Arc::new(Self {
             db,
             sequences,
-            default_isolation: if service {
-                TransactionIsolation::ReadCommitted
-            } else {
-                default_isolation
-            },
-            default_display_isolation: default_isolation,
+            default_isolation,
             service,
             execution,
             writing: AtomicBool::new(false),
@@ -737,7 +836,8 @@ impl Engine {
             statement_logical_checkpoint: None,
             autocommit: true,
             isolation: self.default_isolation,
-            display_isolation: self.default_display_isolation,
+            next_isolation: None,
+            transaction_isolation_override: None,
             sql_mode: crate::variables::DEFAULT_SQL_MODE.into(),
             character_set_results: "utf8mb4".into(),
             auto_increment_offset: 1,
@@ -839,9 +939,17 @@ impl Engine {
         session.registered_admin = true;
         Ok(session)
     }
+    fn management_isolation(&self, native: TransactionIsolation) -> TransactionIsolation {
+        if self.service {
+            TransactionIsolation::ReadCommitted
+        } else {
+            native
+        }
+    }
+
     fn write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
         self.write_with_policy(
-            self.default_isolation,
+            self.management_isolation(self.default_isolation),
             &AtomicBool::new(false),
             Duration::from_secs(crate::variables::DEFAULT_LOCK_WAIT_TIMEOUT),
         )
@@ -2115,6 +2223,9 @@ impl Session {
         }
         self.finish_query_result(query_id.clone());
         self.statement_deadline = None;
+        if self.transaction.is_none() {
+            self.transaction_isolation_override = None;
+        }
         if result.as_ref().is_err_and(|e| e.fatal) {
             self.engine.stop();
             self.pending_restore.clear();
@@ -2259,6 +2370,19 @@ impl Session {
             && self.transaction.is_none()
         {
             self.begin_transaction(false)?;
+        }
+        if !prepare
+            && self.transaction.is_none()
+            && matches!(
+                command,
+                crate::sql::Command::Select(..)
+                    | crate::sql::Command::Insert(..)
+                    | crate::sql::Command::Update(..)
+                    | crate::sql::Command::Delete(..)
+                    | crate::sql::Command::Load(..)
+            )
+        {
+            self.transaction_isolation_override = self.next_isolation.take();
         }
         let password_policy = if sql.to_ascii_lowercase().contains("validate_password")
             || sql.to_ascii_lowercase().contains("connection_control_")
@@ -2536,7 +2660,9 @@ impl Session {
                 if matches!(self.transaction, Some(Transaction::Staged(_))) && !staged_dml {
                     self.promote_staged_exclusive()?;
                 }
-                if self.isolation == TransactionIsolation::ReadCommitted {
+                if self.transaction_isolation() == TransactionIsolation::ReadCommitted
+                    || (self.engine.service && self.transaction.is_none())
+                {
                     if self.autocommit && self.transaction.is_none() {
                         match row_lock_sql::pin_autocommit_update(self, &mut command)? {
                             row_lock_sql::UpdatePin::Empty => {
@@ -2568,7 +2694,9 @@ impl Session {
                         }
                     }
                 }
-                if !staged_dml {
+                if staged_dml {
+                    self.staged_statement_checkpoint()?;
+                } else {
                     self.ensure_write_transaction(statement_shared)?;
                 }
             }
@@ -2590,24 +2718,25 @@ impl Session {
             self.begin_transaction(false)?;
         }
         let mut locked_reply = None;
-        let lock_result = if select_lock && self.isolation == TransactionIsolation::ReadCommitted {
-            (|| {
-                if let crate::sql::Command::Select(query, _) = &command {
-                    locked_reply = self.try_select_row_locks(query, &cte_checks)?;
-                }
-                if locked_reply.is_none() {
-                    let candidate = row_lock_sql::candidate(self, &command)?;
-                    let (logical, _) =
-                        self.acquire_sql_lock(&command, candidate.as_ref(), false)?;
-                    self.logical = Some(logical);
-                }
+        let lock_result =
+            if select_lock && self.transaction_isolation() == TransactionIsolation::ReadCommitted {
+                (|| {
+                    if let crate::sql::Command::Select(query, _) = &command {
+                        locked_reply = self.try_select_row_locks(query, &cte_checks)?;
+                    }
+                    if locked_reply.is_none() {
+                        let candidate = row_lock_sql::candidate(self, &command)?;
+                        let (logical, _) =
+                            self.acquire_sql_lock(&command, candidate.as_ref(), false)?;
+                        self.logical = Some(logical);
+                    }
+                    Ok(())
+                })()
+            } else if select_lock && !self.engine.service {
+                self.ensure_select_lock()
+            } else {
                 Ok(())
-            })()
-        } else if select_lock {
-            self.ensure_select_lock()
-        } else {
-            Ok(())
-        };
+            };
         if let Err(error) = lock_result {
             if finish_select_lock {
                 self.finish_transaction(false)?;
@@ -2640,7 +2769,8 @@ impl Session {
             tenant: self.tenant,
             last_insert_id: self.last_insert_id,
             autocommit: self.autocommit,
-            transaction_isolation: self.display_isolation.name(),
+            transaction_isolation: self.isolation.name(),
+            global_transaction_isolation: self.global_isolation().name(),
             transaction_read_only: self.session_transaction_read_only,
             sql_mode: &self.sql_mode,
             character_set_results: &self.character_set_results,
@@ -2702,7 +2832,21 @@ impl Session {
                         "transaction commands cannot be prepared",
                     ));
                 }
-                self.finish_transaction(true)?;
+                self.finish_transaction(true).map_err(|error| {
+                    if self.engine.service
+                        && error.code == 20619
+                        && error.message == WRITE_WRITE_CONFLICT
+                    {
+                        Error::new(
+                            20101,
+                            "HY000",
+                            "internal error: Write conflicts detected. Previous transaction need to be aborted.",
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+                self.transaction_isolation_override = None;
                 self.begin_transaction(matches!(
                     access_mode,
                     sqlparser::ast::TransactionAccessMode::ReadOnly
@@ -3424,11 +3568,11 @@ impl Session {
                         .as_ref()
                         .map(temporary::Temporary::read)
                         .transpose()?;
-                    let view = View::Read(
-                        &staged.snapshot,
-                        self.tenant,
-                        crate::storage::ViewLayers::temporary(temporary.as_ref()),
-                    );
+                    let current = staged
+                        .repeatable_read_epoch
+                        .map(|_| self.engine.db.begin_read().map_err(storage))
+                        .transpose()?;
+                    let view = staged.view(self.tenant, temporary.as_ref(), current.as_ref());
                     if let Some(principal) = &self.principal {
                         roles::check(&view, principal, false, self.secondary_roles, &self.cancel)?;
                         roles::authorize(
@@ -3591,7 +3735,7 @@ impl Session {
                         )?
                     } else {
                         self.engine.write_with_policy(
-                            self.isolation,
+                            self.transaction_isolation(),
                             &self.cancel,
                             self.statement_write_timeout(),
                         )?
@@ -4147,11 +4291,11 @@ impl Session {
                 f(view, None)
             }
             Some(Transaction::Staged(staged)) => {
-                let view = View::Read(
-                    &staged.snapshot,
-                    self.tenant,
-                    crate::storage::ViewLayers::temporary(temporary.as_ref()),
-                );
+                let current = staged
+                    .repeatable_read_epoch
+                    .map(|_| self.engine.db.begin_read().map_err(storage))
+                    .transpose()?;
+                let view = staged.view(self.tenant, temporary.as_ref(), current.as_ref());
                 drop(versions);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
@@ -4214,22 +4358,34 @@ impl Session {
         self.with_view(|_| Ok(()))
     }
 
+    fn global_isolation(&self) -> TransactionIsolation {
+        if self.engine.service {
+            self.engine.default_isolation
+        } else {
+            TransactionIsolation::Snapshot
+        }
+    }
+
+    fn transaction_isolation(&self) -> TransactionIsolation {
+        self.transaction_isolation_override
+            .unwrap_or(self.isolation)
+    }
+
     fn refresh_read_committed_snapshot(&mut self) -> Result<()> {
+        if self.transaction_isolation() != TransactionIsolation::ReadCommitted {
+            return Ok(());
+        }
         if let Some(Transaction::Staged(staged)) = &mut self.transaction {
             let tx = self.engine.db.begin_read().map_err(storage)?;
             View::Read(&tx, self.tenant, None).check_tenant()?;
             staged.snapshot = tx.with_sql_writes(staged.writes.clone());
             return Ok(());
         }
-        if self.isolation == TransactionIsolation::ReadCommitted
-            && let Some(Transaction::Write(tx)) = &mut self.transaction
-        {
+        if let Some(Transaction::Write(tx)) = &mut self.transaction {
             tx.refresh_statement_snapshot().map_err(storage)?;
             return Ok(());
         }
-        if self.isolation != TransactionIsolation::ReadCommitted
-            || !matches!(self.transaction, Some(Transaction::Snapshot { .. }))
-        {
+        if !matches!(self.transaction, Some(Transaction::Snapshot { .. })) {
             return Ok(());
         }
         let write_epoch = self.engine.write_epoch.load(Ordering::Acquire);
@@ -4263,12 +4419,17 @@ impl Session {
         if let Some(temporary) = &mut self.temporary {
             temporary.begin()?;
         }
-        self.transaction = Some(if self.isolation == TransactionIsolation::ReadCommitted {
+        if let Some(isolation) = self.next_isolation.take() {
+            self.transaction_isolation_override = Some(isolation);
+        }
+        let repeatable_read = self.transaction_isolation() == TransactionIsolation::Snapshot;
+        self.transaction = Some(if self.engine.service || !repeatable_read {
             let writes = Arc::new(crate::rocks::sql_writes::SqlWrites::for_instance(
                 self.engine.instance_budget.clone(),
             ));
             Transaction::Staged(StagedWriteTxn {
                 snapshot: tx.with_sql_writes(writes.clone()),
+                repeatable_read_epoch: repeatable_read.then_some(write_epoch),
                 writes,
                 statement: None,
                 savepoints: Vec::new(),
@@ -4292,7 +4453,8 @@ impl Session {
             crate::sql::Command::Insert(insert, _)
                 if !insert.ignore
                     && (insert.on.is_none()
-                        || (self.isolation == TransactionIsolation::ReadCommitted
+                        || (self.transaction_isolation()
+                            == TransactionIsolation::ReadCommitted
                             && row_lock_sql::candidate(self, command)?
                                 .is_some_and(|scope| scope.filtered_rows.is_some())))
                     && !insert.replace_into
@@ -4419,6 +4581,13 @@ impl Session {
             let Some(Transaction::Staged(staged)) = &self.transaction else {
                 unreachable!()
             };
+            if let Some(epoch) = staged.repeatable_read_epoch
+                && self.engine.write_epoch.load(Ordering::Acquire) != epoch
+            {
+                return Err(Error::unsupported(
+                    "native write requires a current REPEATABLE READ snapshot",
+                ));
+            }
             staged.replay_into(&tx, &self.cancel)?;
             self.transaction = Some(Transaction::Write(Box::new(tx)));
             self.permit = Some(permit);
@@ -4707,7 +4876,7 @@ impl Session {
             Some(Transaction::Staged(_)) | Some(Transaction::Write(_)) | None => return Ok(()),
         };
         let (tx, mut permit) = self.engine.write_with_policy(
-            self.isolation,
+            self.transaction_isolation(),
             &self.cancel,
             self.statement_write_timeout(),
         )?;
@@ -4715,7 +4884,7 @@ impl Session {
             // This native transaction is discarded without issuing writes.
             permit.may_publish = false;
         }
-        if self.isolation == TransactionIsolation::Snapshot
+        if self.transaction_isolation() == TransactionIsolation::Snapshot
             && self.engine.write_epoch.load(Ordering::Acquire) != write_epoch
         {
             drop(tx);
@@ -4725,7 +4894,7 @@ impl Session {
         View::Write(&tx, self.tenant, None).check_tenant()?;
         // Keep the same committed snapshot for nested SELECTs.
         drop(tx);
-        if self.isolation == TransactionIsolation::ReadCommitted {
+        if self.transaction_isolation() == TransactionIsolation::ReadCommitted {
             let write_epoch = self.engine.write_epoch.load(Ordering::Acquire);
             let tx = self.engine.db.begin_read().map_err(storage)?;
             self.transaction = Some(Transaction::Snapshot { tx, write_epoch });
@@ -4768,14 +4937,14 @@ impl Session {
                 )?
             } else {
                 self.engine.write_with_policy(
-                    self.isolation,
+                    self.transaction_isolation(),
                     &self.cancel,
                     self.statement_write_timeout(),
                 )?
             };
             (Some(permit), tx)
         };
-        if self.isolation == TransactionIsolation::Snapshot
+        if self.transaction_isolation() == TransactionIsolation::Snapshot
             && self.engine.write_epoch.load(Ordering::Acquire) != write_epoch
         {
             drop(tx);
@@ -4879,11 +5048,18 @@ impl Session {
         if commit
             && matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.writes.is_empty())
         {
-            let logical = self
-                .logical
-                .as_ref()
-                .ok_or_else(|| storage("staged writes without logical owner"))?
-                .clone();
+            let repeatable_read = self.transaction_isolation() == TransactionIsolation::Snapshot;
+            let logical = if repeatable_read {
+                self.acquire_logical_lock(
+                    row_locks::Lock::Exclusive,
+                    self.statement_write_timeout(),
+                )?
+            } else {
+                self.logical
+                    .as_ref()
+                    .ok_or_else(|| storage("staged writes without logical owner"))?
+                    .clone()
+            };
             let (permit, tx) = {
                 let (tx, permit) = self.engine.write_wait(
                     &self.cancel,
@@ -4893,11 +5069,16 @@ impl Session {
                 )?;
                 (permit, tx)
             };
-            if let Some(Transaction::Staged(staged)) = &self.transaction {
-                staged.replay_into(&tx, &self.cancel).map_err(|mut error| {
-                    error.fatal = false;
-                    error
-                })?;
+            if let Some(Transaction::Staged(staged)) = &self.transaction
+                && let Err(mut error) = staged.replay_into(&tx, &self.cancel)
+            {
+                error.fatal = false;
+                drop(tx);
+                drop(permit);
+                if repeatable_read && matches!(error.code, 20619 | 1062) {
+                    self.finish_transaction(false)?;
+                }
+                return Err(error);
             }
             self.transaction.take();
             let result = commit_sql_write(tx, &self.engine, None);

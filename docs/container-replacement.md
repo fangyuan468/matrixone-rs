@@ -89,7 +89,9 @@ docker compose -f deploy/docker-compose.yaml exec mo \
 | `MO_HOST_PORT` | `16001` | 宿主端口 |
 | `MORS_USER` | `root` | bootstrap 用户 |
 | `MORS_PASSWORD` | 必填 | bootstrap/healthcheck 密码 |
-| `MORS_TRANSACTION_ISOLATION` | `READ-COMMITTED` | 默认事务隔离 |
+| `MORS_TRANSACTION_ISOLATION` | `READ-COMMITTED` | 新连接的事务隔离默认值。可设为 `REPEATABLE-READ` 固定事务数据读点 |
+
+服务也可通过 `mors serve --transaction-isolation REPEATABLE-READ` 设置启动默认值。连接可在事务外用 `SET SESSION transaction_isolation` 或 `SET SESSION tx_isolation` 选择 RC 或 RR，`DEFAULT` 恢复启动值。 [事务契约与支持范围](adr/0203-service-repeatable-read.md)
 
 首次启动会持久化用户名和密码摘要。重启时使用相同 `MORS_USER` 和当前密码；环境变量不会覆盖已持久化的旧密码。需要改密时使用既有 `ALTER USER` 路径，并同步更新健康检查使用的环境值。
 

@@ -497,3 +497,283 @@ fn gorm_batch_savepoints_match_the_frontend_transaction_contract() {
         vec![vec![Cell::Int(2)]]
     );
 }
+
+#[test]
+fn service_repeatable_read_uses_begin_view_and_validates_only_affected_rows() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(
+        &mut a,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    sql(
+        &mut b,
+        "CREATE TABLE rr(id INT PRIMARY KEY, v INT, UNIQUE KEY uv(v))",
+    );
+    sql(&mut b, "INSERT INTO rr VALUES(1,10),(2,20),(3,30)");
+    sql(&mut a, "PREPARE p FROM 'SELECT id,v FROM rr ORDER BY id'");
+    sql(&mut a, "BEGIN");
+    sql(&mut b, "UPDATE rr SET v=11 WHERE id=1");
+    assert_eq!(
+        sql(&mut a, "EXECUTE p").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)],
+            vec![Cell::Int(3), Cell::Int(30)],
+        ]
+    );
+    sql(&mut b, "DELETE FROM rr WHERE id=3");
+    sql(&mut b, "INSERT INTO rr VALUES(4,40)");
+    sql(&mut a, "SAVEPOINT point");
+    sql(&mut a, "UPDATE rr SET v=21 WHERE id=2");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM rr WHERE id=2 FOR UPDATE").rows,
+        vec![vec![Cell::Int(21)]]
+    );
+    assert_eq!(
+        sql(&mut b, "SELECT v FROM rr WHERE id=2").rows,
+        vec![vec![Cell::Int(20)]]
+    );
+    sql(&mut a, "ROLLBACK TO SAVEPOINT point");
+    sql(&mut a, "UPDATE rr SET v=22 WHERE id=2");
+    assert_eq!(
+        sql(&mut a, "EXECUTE p").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(22)],
+            vec![Cell::Int(3), Cell::Int(30)],
+        ]
+    );
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut b, "SELECT id,v FROM rr ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(11)],
+            vec![Cell::Int(2), Cell::Int(22)],
+            vec![Cell::Int(4), Cell::Int(40)],
+        ]
+    );
+
+    for (competing, code) in [
+        ("UPDATE rr SET v=13 WHERE id=1", 20619),
+        ("INSERT INTO rr VALUES(5,12)", 1062),
+    ] {
+        sql(&mut a, "BEGIN");
+        sql(&mut a, "UPDATE rr SET v=12 WHERE id=1");
+        sql(&mut a, "UPDATE rr SET v=24 WHERE id=2");
+        if code == 20619 {
+            sql(&mut b, "DELETE FROM rr WHERE id=1");
+            sql(&mut b, "INSERT INTO rr VALUES(1,11)");
+        }
+        sql(&mut b, competing);
+        let error = a.execute("COMMIT", &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (code, "HY000"));
+        assert!(!sql(&mut a, "SELECT v FROM rr WHERE id=2").in_transaction);
+        assert_eq!(
+            sql(&mut a, "SELECT v FROM rr WHERE id=2").rows,
+            vec![vec![Cell::Int(22)]]
+        );
+    }
+    sql(&mut b, "DELETE FROM rr WHERE id=5");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "INSERT INTO rr VALUES(6,60)");
+    sql(&mut b, "INSERT INTO rr VALUES(6,61)");
+    sql(&mut b, "DELETE FROM rr WHERE id=6");
+    let error = a.execute("COMMIT", &[], false).unwrap_err();
+    assert_eq!(
+        (error.code, error.state, error.message.as_str()),
+        (20619, "HY000", "w-w conflict")
+    );
+    let reply = sql(&mut a, "SELECT v FROM rr WHERE id=6");
+    assert!(!reply.in_transaction && reply.rows.is_empty());
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "INSERT INTO rr VALUES(6,60)");
+    sql(&mut a, "UPDATE rr SET v=12 WHERE id=1");
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut b, "SELECT v FROM rr WHERE id=1").rows,
+        vec![vec![Cell::Int(12)]]
+    );
+    assert_eq!(
+        sql(&mut b, "SELECT v FROM rr WHERE id=6").rows,
+        vec![vec![Cell::Int(60)]]
+    );
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "UPDATE rr SET v=14 WHERE id=1");
+    sql(&mut b, "UPDATE rr SET v=15 WHERE id=1");
+    let error = a.execute("START TRANSACTION", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (20101, "HY000"));
+    let reply = sql(&mut a, "SELECT v FROM rr WHERE id=1");
+    assert!(!reply.in_transaction);
+    assert_eq!(reply.rows, vec![vec![Cell::Int(15)]]);
+}
+
+#[test]
+fn service_isolation_scopes_and_native_promotion_preserve_the_view() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut b, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut b, "INSERT INTO t VALUES(1)");
+    sql(&mut a, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    sql(&mut a, "PREPARE p FROM 'SELECT id FROM t ORDER BY id'");
+    sql(&mut a, "BEGIN");
+    sql(&mut b, "INSERT INTO t VALUES(2)");
+    let reply = sql(&mut a, "EXECUTE p");
+    assert!(reply.in_transaction);
+    assert_eq!(reply.rows, vec![vec![Cell::Int(1)]]);
+    let error = a
+        .execute("SET SESSION tx_isolation=DEFAULT", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1568, "25001"));
+    let error = a.execute("CREATE TABLE q(id INT)", &[], false).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("requires a current REPEATABLE READ snapshot"),
+        "{error:?}"
+    );
+    assert_eq!(sql(&mut a, "EXECUTE p").rows, vec![vec![Cell::Int(1)]]);
+    sql(&mut a, "ROLLBACK");
+    sql(&mut a, "BEGIN");
+    sql(&mut b, "INSERT INTO t VALUES(3)");
+    assert_eq!(sql(&mut a, "EXECUTE p").rows.len(), 3);
+    sql(&mut a, "COMMIT");
+    sql(&mut a, "SET SESSION tx_isolation='REPEATABLE-READ'");
+    assert_eq!(
+        sql(
+            &mut a,
+            "SELECT @@session.transaction_isolation, @@global.tx_isolation"
+        )
+        .rows,
+        vec![vec![
+            Cell::Text("REPEATABLE-READ".into()),
+            Cell::Text("READ-COMMITTED".into())
+        ]]
+    );
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "CREATE TABLE q(id INT PRIMARY KEY)");
+    sql(&mut a, "INSERT INTO q VALUES(5)");
+    assert_eq!(
+        sql(&mut a, "SELECT id FROM q").rows,
+        vec![vec![Cell::Int(5)]]
+    );
+    assert!(b.execute("SELECT id FROM q", &[], false).is_err());
+    sql(&mut a, "ROLLBACK");
+    sql(&mut a, "SET SESSION tx_isolation=DEFAULT");
+    assert_eq!(
+        sql(&mut a, "SELECT @@transaction_isolation").rows,
+        vec![vec![Cell::Text("READ-COMMITTED".into())]]
+    );
+    assert!(
+        a.execute(
+            "SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            &[],
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn service_repeatable_read_rechecks_privileges_and_rejects_replaced_objects() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::Snapshot, false)
+            .unwrap()
+    });
+    let engine = f.engine.as_ref().unwrap();
+    let mut admin = f.session();
+    for statement in [
+        "CREATE TABLE t(id INT PRIMARY KEY, v INT)",
+        "INSERT INTO t VALUES(1,10)",
+        "CREATE ROLE rr_reader",
+        "CREATE USER rr_user IDENTIFIED BY 'synthetic' DEFAULT ROLE rr_reader",
+        "GRANT SELECT ON TABLE default.t TO rr_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "rr_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "PREPARE p FROM 'SELECT v FROM t WHERE id=1'");
+    sql(&mut reader, "BEGIN");
+    sql(&mut admin, "UPDATE t SET v=11 WHERE id=1");
+    assert_eq!(
+        sql(&mut reader, "EXECUTE p").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE default.t FROM rr_reader",
+    );
+    for statement in ["EXECUTE p", "SELECT v FROM t WHERE id=1 FOR UPDATE"] {
+        assert!(
+            reader.execute(statement, &[], false).is_err(),
+            "{statement}"
+        );
+    }
+    sql(&mut admin, "GRANT SELECT ON TABLE default.t TO rr_reader");
+    assert_eq!(
+        sql(&mut reader, "EXECUTE p").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    sql(&mut admin, "DROP TABLE t");
+    sql(&mut admin, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut admin, "INSERT INTO t VALUES(1,90)");
+    sql(&mut admin, "GRANT SELECT ON TABLE default.t TO rr_reader");
+    let error = reader.execute("EXECUTE p", &[], false).unwrap_err();
+    assert_eq!((error.code, error.state), (20619, "HY000"));
+    sql(&mut reader, "ROLLBACK");
+    assert_eq!(
+        sql(&mut reader, "EXECUTE p").rows,
+        vec![vec![Cell::Int(90)]]
+    );
+}
+
+#[test]
+fn service_repeatable_read_keeps_management_write_admission() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::Snapshot, false)
+            .unwrap()
+    });
+    let mut holder = f.session();
+    read_committed(&mut holder);
+    sql(&mut holder, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut holder, "BEGIN");
+    sql(&mut holder, "INSERT INTO t VALUES(1)");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (ready, started) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let mut manager = engine.session();
+        sql(&mut manager, "SET lock_wait_timeout=3");
+        ready.send(()).unwrap();
+        done.send(manager.execute(
+            "CREATE PITR rr_p FOR TABLE default t RANGE 1 'h'",
+            &[],
+            false,
+        ))
+        .unwrap();
+    });
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(matches!(
+        result.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    sql(&mut holder, "COMMIT");
+    result
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    waiter.join().unwrap();
+}

@@ -419,7 +419,7 @@ pub(super) fn execute(
         return Err(roles::denied());
     }
     let (tx, _permit) = session.engine.write_with_policy(
-        session.isolation,
+        session.engine.management_isolation(session.isolation),
         &session.cancel,
         session.statement_write_timeout(),
     )?;

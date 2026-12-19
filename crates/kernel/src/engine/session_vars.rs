@@ -1,7 +1,7 @@
 //! Implemented session and global settings; unrelated SETs use the SQL parser.
 use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, roles};
 use crate::types::{Cell, Column, Kind};
-use crate::variables::{DEFAULT_IDLE_TIMEOUT, session_integer_name};
+use crate::variables::{DEFAULT_IDLE_TIMEOUT, session_integer_name, transaction_isolation_name};
 use sqlparser::{
     ast::{Expr, ShowStatementFilter, Statement, Value},
     dialect::MySqlDialect,
@@ -13,7 +13,7 @@ fn word(token: Option<&Token>, value: &str) -> bool {
 }
 
 // MO's frontend accepts these characteristics and deliberately performs no
-// semantic action. Session transaction_isolation is a separate display value.
+// semantic action. Retain this syntax for native Engine callers.
 fn set_transaction(tokens: &[Token]) -> Result<()> {
     let mut index = 1;
     let mut characteristics = 0;
@@ -89,7 +89,11 @@ fn assignment_scope(tokens: &[Token]) -> Option<(usize, bool)> {
         Some((2, word(scope, "global")))
     } else if word(scope, "@@global")
         || word(scope, "@@session")
-        || (word(scope, "@@local") && integer_target(tokens.get(3)).is_some())
+        || (word(scope, "@@local")
+            && (integer_target(tokens.get(3)).is_some()
+                || tokens.get(3).is_some_and(|token| {
+                    matches!(token, Token::Word(word) if transaction_isolation_name(&word.value))
+                })))
     {
         (tokens.get(2) == Some(&Token::Period)).then(|| (3, word(scope, "@@global")))
     } else {
@@ -196,7 +200,19 @@ fn show_variables(session: &Session, sql: &str, prepare: bool) -> Result<Option<
         _ => return Ok(None),
     };
     let mut rows = Vec::new();
-    if let Some(name) = session_integer_name(&pattern) {
+    if transaction_isolation_name(&pattern) {
+        let isolation = if global {
+            session.global_isolation()
+        } else {
+            session.isolation
+        };
+        if !prepare {
+            rows.push(vec![
+                Cell::Text(pattern.to_ascii_lowercase()),
+                Cell::Text(isolation.name().into()),
+            ]);
+        }
+    } else if let Some(name) = session_integer_name(&pattern) {
         let value = match (name, global) {
             ("max_allowed_packet", true) => MAX_SQL_REQUEST as u64,
             ("max_allowed_packet", false) => session.max_allowed_packet,
@@ -478,7 +494,47 @@ pub(super) fn execute(
         if prepare || !params.is_empty() {
             return Err(Error::unsupported("SET TRANSACTION cannot be prepared"));
         }
-        set_transaction(&tokens[index..])?;
+        if !session.engine.service {
+            set_transaction(&tokens[index..])?;
+        } else {
+            use super::TransactionIsolation::*;
+            let requested = &tokens[index + 1..];
+            let isolation = match requested {
+                [a, b, c, d] if word(Some(a), "isolation") && word(Some(b), "level") => {
+                    if word(Some(c), "read") && word(Some(d), "committed") {
+                        ReadCommitted
+                    } else if word(Some(c), "repeatable") && word(Some(d), "read") {
+                        Snapshot
+                    } else {
+                        return Err(Error::unsupported(
+                            "unsupported transaction isolation level",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(Error::unsupported(
+                        "SET TRANSACTION requires one supported isolation level",
+                    ));
+                }
+            };
+            if global {
+                return Err(Error::unsupported(
+                    "GLOBAL transaction isolation assignment is not implemented",
+                ));
+            }
+            if session.transaction.is_some() {
+                return Err(Error::new(
+                    1568,
+                    "25001",
+                    "transaction isolation cannot change during a transaction",
+                ));
+            }
+            if index == 1 {
+                session.next_isolation = Some(isolation);
+            } else {
+                session.isolation = isolation;
+            }
+        }
         return Ok(Some(Reply {
             in_transaction: session.transaction.is_some(),
             ..Reply::default()
@@ -655,9 +711,15 @@ pub(super) fn execute(
             ));
         }
         if session.transaction.is_some() {
-            return Err(Error::unsupported(
-                "transaction isolation cannot change during a transaction",
-            ));
+            return Err(if session.engine.service {
+                Error::new(
+                    1568,
+                    "25001",
+                    "transaction isolation cannot change during a transaction",
+                )
+            } else {
+                Error::unsupported("transaction isolation cannot change during a transaction")
+            });
         }
         let value = match &tokens[index + 2] {
             Token::Word(word) if word.quote_style.is_none() => word.value.as_str(),
@@ -666,17 +728,19 @@ pub(super) fn execute(
         };
         let isolation = match value.to_ascii_uppercase().as_str() {
             "READ-COMMITTED" => super::TransactionIsolation::ReadCommitted,
-            "REPEATABLE-READ" | "DEFAULT" => super::TransactionIsolation::Snapshot,
+            "REPEATABLE-READ" => super::TransactionIsolation::Snapshot,
+            "DEFAULT"
+                if !session.engine.service || matches!(&tokens[index + 2], Token::Word(_)) =>
+            {
+                session.global_isolation()
+            }
             _ => {
                 return Err(Error::unsupported(
                     "transaction isolation requires READ-COMMITTED or REPEATABLE-READ",
                 ));
             }
         };
-        session.display_isolation = isolation;
-        if !session.engine.service {
-            session.isolation = isolation;
-        }
+        session.isolation = isolation;
         return Ok(Some(Reply {
             in_transaction: session.transaction.is_some(),
             ..Reply::default()

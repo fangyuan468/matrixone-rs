@@ -5961,6 +5961,7 @@ mod staged_tests {
             last_insert_id: 0,
             autocommit: false,
             transaction_isolation: "READ-COMMITTED",
+            global_transaction_isolation: "READ-COMMITTED",
             transaction_read_only: false,
             sql_mode: "",
             character_set_results: "utf8mb4",

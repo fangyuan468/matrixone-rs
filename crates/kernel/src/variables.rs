@@ -137,7 +137,8 @@ fn variable(expr: &Expr) -> Option<(String, bool, bool)> {
             let session = first.eq_ignore_ascii_case("@@session")
                 || (first.eq_ignore_ascii_case("@@local")
                     && parts.len() == 2
-                    && session_integer_name(&parts[1].value).is_some());
+                    && (session_integer_name(&parts[1].value).is_some()
+                        || transaction_isolation_name(&parts[1].value)));
             let start = if global || session { 1 } else { 0 };
             let mut names: Vec<_> = parts[start..]
                 .iter()
@@ -150,6 +151,10 @@ fn variable(expr: &Expr) -> Option<(String, bool, bool)> {
         }
         _ => return None,
     })
+}
+
+pub(crate) fn transaction_isolation_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("transaction_isolation") || name.eq_ignore_ascii_case("tx_isolation")
 }
 
 pub(crate) fn session_integer_name(name: &str) -> Option<&'static str> {
@@ -385,7 +390,9 @@ pub(crate) fn read(
         "system_time_zone" => Cell::Text("UTC".into()),
         "transaction_isolation" | "tx_isolation" => Cell::Text(
             if global {
-                "REPEATABLE-READ"
+                context.map_or("REPEATABLE-READ", |context| {
+                    context.global_transaction_isolation
+                })
             } else {
                 context.map_or("REPEATABLE-READ", |context| context.transaction_isolation)
             }

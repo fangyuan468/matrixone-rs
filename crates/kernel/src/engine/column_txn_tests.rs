@@ -14216,3 +14216,162 @@ fn column_sql_transaction_alter_primary_on_private_spilled_rows() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn service_repeatable_read_keeps_hot_cold_and_index_views_until_last_reader_ends() {
+    use crate::storage::{column_catalog, column_layout};
+
+    let path = r17b_test_path("service-rr-cold");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, true).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut writer = engine.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE rr(id INT PRIMARY KEY, v INT, KEY iv(v))",
+    );
+    sql(&mut writer, "INSERT INTO rr VALUES (1,10),(2,20)");
+    let (table_id, primary, object_root) = {
+        let snapshot = engine.db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        let schema = view.schema("default.rr").unwrap();
+        (
+            schema.id.unwrap(),
+            schema.primary,
+            snapshot.column_object_root().unwrap().to_owned(),
+        )
+    };
+    let limits = || column_layout::SealBudget {
+        max_rows: 16,
+        max_bytes: 65536,
+        max_blocks: 10,
+    };
+    let committed = |stage, result| {
+        use crate::storage::column_mvcc::CommitOutcome;
+        match result {
+            Some(CommitOutcome::Committed(_)) => (),
+            Some(CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error)) => {
+                panic!("{stage}: {error}")
+            }
+            None => panic!("{stage}: no candidate"),
+        }
+    };
+    let seal = || {
+        let result = column_layout::try_auto_seal_table(
+            &engine.db,
+            0,
+            table_id,
+            &primary,
+            1,
+            65536,
+            limits(),
+        )
+        .unwrap();
+        committed("seal", result);
+    };
+    seal();
+    let old = r17b_mobj_files(&object_root);
+    assert_eq!(old.len(), 1);
+    sql(&mut writer, "INSERT INTO rr VALUES(3,30)");
+
+    let mut readers = [engine.session(), engine.session(), engine.session()];
+    for reader in &mut readers {
+        sql(reader, "BEGIN");
+    }
+    sql(&mut writer, "UPDATE rr SET v=11 WHERE id=1");
+    sql(&mut writer, "DELETE FROM rr WHERE id=2");
+    sql(&mut writer, "INSERT INTO rr VALUES(4,40)");
+    seal();
+    let compacted = column_layout::try_compact_table(&engine.db, 0, table_id, 2, limits()).unwrap();
+    committed("compact", compacted);
+    assert_eq!(
+        column_catalog::reclaim_unreachable_objects(&engine.db)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(old[0].exists());
+    for reader in &mut readers {
+        assert_eq!(
+            sql(reader, "SELECT v FROM rr WHERE id=1").rows,
+            vec![vec![Cell::Int(10)]]
+        );
+        for query in [
+            "SELECT id,v FROM rr WHERE v BETWEEN 10 AND 30 ORDER BY id",
+            "SELECT id,v FROM rr WHERE v+0 BETWEEN 10 AND 30 ORDER BY id",
+        ] {
+            assert_eq!(
+                sql(reader, query).rows,
+                vec![
+                    vec![Cell::Int(1), Cell::Int(10)],
+                    vec![Cell::Int(2), Cell::Int(20)],
+                    vec![Cell::Int(3), Cell::Int(30)],
+                ]
+            );
+        }
+    }
+    let [mut commit, mut rollback, disconnect] = readers;
+    sql(&mut commit, "COMMIT");
+    sql(&mut rollback, "ROLLBACK");
+    assert_eq!(
+        column_catalog::reclaim_unreachable_objects(&engine.db)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(old[0].exists());
+    drop(disconnect);
+    column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+    assert!(!old[0].exists());
+    assert_eq!(
+        sql(&mut commit, "SELECT v FROM rr ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(11)],
+            vec![Cell::Int(30)],
+            vec![Cell::Int(40)]
+        ]
+    );
+    drop((writer, commit, rollback, engine));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn service_repeatable_read_commit_rejection_and_unknown_have_distinct_outcomes() {
+    let path = r17b_test_path("service-rr-commit-errors");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE rr(id INT PRIMARY KEY, v INT)");
+    sql(&mut writer, "INSERT INTO rr VALUES(1,10)");
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "UPDATE rr SET v=11 WHERE id=1");
+    sql(&mut reader, "UPDATE rr SET v=12 WHERE id=1");
+    let conflict = writer.execute("COMMIT", &[], false).unwrap_err();
+    assert_eq!((conflict.code, conflict.state), (20619, "HY000"));
+    assert!(!conflict.fatal);
+    assert!(!engine.stopped.load(Ordering::Acquire));
+    assert_eq!(
+        sql(&mut reader, "SELECT v FROM rr").rows,
+        vec![vec![Cell::Int(12)]]
+    );
+
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "UPDATE rr SET v=13 WHERE id=1");
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    assert!(writer.execute("COMMIT", &[], false).unwrap_err().fatal);
+    assert!(engine.stopped.load(Ordering::Acquire));
+    assert!(
+        reader
+            .execute("SELECT v FROM rr", &[], false)
+            .unwrap_err()
+            .fatal
+    );
+    drop((writer, reader, engine));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    assert_eq!(
+        sql(&mut engine.session(), "SELECT v FROM rr").rows,
+        vec![vec![Cell::Int(13)]]
+    );
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

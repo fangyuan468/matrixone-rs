@@ -2586,6 +2586,7 @@ pub(super) fn check(
     secondary_roles: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    let view = &view.authorization_view();
     match view {
         View::Read(tx, _, _) => check_read(tx, identity, false, false, Some(cancel)),
         View::Write(tx, _, _) => {
@@ -2712,6 +2713,7 @@ pub(super) fn authorize(
         // still checks the real principal/tenant and every durable source.
         return Ok(());
     }
+    let view = &view.authorization_view();
     super::protected_databases::authorize(view, command, database)?;
     if let Some(name) = target.as_deref()
         && matches!(command, crate::sql::Command::Select(..))
@@ -2733,6 +2735,7 @@ pub(super) fn authorize_snapshot_select(
     secondary_roles: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    let view = &view.authorization_view();
     check(view, identity, false, false, cancel)?;
     let (database_id, table_id) = frozen_ids;
     let scope = view.snapshot_privilege_scope(relation, database_id, table_id)?;
@@ -2748,6 +2751,7 @@ pub(super) fn authorize_branch_read(
     secondary_roles: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    let view = &view.authorization_view();
     authorize_active_roles(view, identity, secondary_roles, cancel, |active| {
         if active.role
             == (if active.tenant == 0 {
@@ -2805,6 +2809,7 @@ pub(super) fn authorize_view_definer(
     database: &str,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    let view = &view.authorization_view();
     if role != PUBLIC_ROLE_ID {
         let retired = match view {
             View::Read(tx, _, _) => tx

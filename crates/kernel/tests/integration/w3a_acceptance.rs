@@ -11,7 +11,7 @@ fn staged_writes_read_indexes_and_rollback_to_savepoint() {
         let engine = if row_store {
             Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
         } else {
-            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
         }
         .unwrap();
         let mut session = engine.session();
@@ -257,53 +257,55 @@ fn rollback_to_savepoint_keeps_successful_statement_locks() {
 }
 
 #[test]
-fn service_displays_isolation_separately_from_statement_snapshots() {
+fn service_isolation_variables_select_the_transaction_read_point() {
     let path = std::env::temp_dir().join(format!("mors-w3a-isolation-{}", std::process::id()));
-    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
     let mut reader = engine.session();
     let mut writer = engine.session();
-    reader
+    writer
         .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
         .unwrap();
-    reader
+    writer
         .execute("INSERT INTO t VALUES(1,30)", &[], false)
         .unwrap();
-    for sql in [
-        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        "SET SESSION transaction_isolation='REPEATABLE-READ'",
+    let point_read = "SELECT v FROM t WHERE id=1";
+    for (setting, name, expected) in [
+        (
+            "SET SESSION tx_isolation='REPEATABLE-READ'",
+            "REPEATABLE-READ",
+            30,
+        ),
+        (
+            "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            "READ-COMMITTED",
+            333,
+        ),
     ] {
-        reader.execute(sql, &[], false).unwrap();
+        reader.execute(setting, &[], false).unwrap();
+        let shown = reader
+            .execute("SELECT @@transaction_isolation, @@tx_isolation", &[], false)
+            .unwrap();
+        assert_eq!(
+            shown.rows,
+            vec![vec![Cell::Text(name.into()), Cell::Text(name.into())]]
+        );
+        writer
+            .execute("UPDATE t SET v=30 WHERE id=1", &[], false)
+            .unwrap();
+        reader.execute("BEGIN", &[], false).unwrap();
+        assert_eq!(
+            reader.execute(point_read, &[], false).unwrap().rows,
+            vec![vec![Cell::Int(30)]]
+        );
+        writer
+            .execute("UPDATE t SET v=333 WHERE id=1", &[], false)
+            .unwrap();
+        assert_eq!(
+            reader.execute(point_read, &[], false).unwrap().rows,
+            vec![vec![Cell::Int(expected)]]
+        );
+        reader.execute("ROLLBACK", &[], false).unwrap();
     }
-    let shown = reader
-        .execute("SELECT @@transaction_isolation, @@tx_isolation", &[], false)
-        .unwrap();
-    assert_eq!(
-        shown.rows,
-        vec![vec![
-            Cell::Text("REPEATABLE-READ".into()),
-            Cell::Text("REPEATABLE-READ".into())
-        ]]
-    );
-    reader.execute("BEGIN", &[], false).unwrap();
-    assert_eq!(
-        reader
-            .execute("SELECT v FROM t WHERE id=1", &[], false)
-            .unwrap()
-            .rows,
-        vec![vec![Cell::Int(30)]]
-    );
-    writer
-        .execute("UPDATE t SET v=333 WHERE id=1", &[], false)
-        .unwrap();
-    assert_eq!(
-        reader
-            .execute("SELECT v FROM t WHERE id=1", &[], false)
-            .unwrap()
-            .rows,
-        vec![vec![Cell::Int(333)]]
-    );
-    reader.execute("ROLLBACK", &[], false).unwrap();
     drop(reader);
     drop(writer);
     drop(engine);
@@ -313,7 +315,7 @@ fn service_displays_isolation_separately_from_statement_snapshots() {
 #[test]
 fn service_disjoint_writes_can_remain_uncommitted_together() {
     let path = std::env::temp_dir().join(format!("mors-w3a-disjoint-{}", std::process::id()));
-    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
     let mut a = engine.session();
     let mut observer = engine.session();
     a.execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
@@ -369,7 +371,7 @@ fn service_disjoint_writes_can_remain_uncommitted_together() {
 #[test]
 fn service_write_deadlock_rolls_back_a_victim() {
     let path = std::env::temp_dir().join(format!("mors-w3a-deadlock-{}", std::process::id()));
-    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
     let mut setup = engine.session();
     setup
         .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
@@ -453,9 +455,9 @@ fn service_write_deadlock_rolls_back_a_victim() {
 }
 
 #[test]
-fn service_rr_same_row_waits_and_recalculates_after_commit() {
+fn service_rc_same_row_waits_and_recalculates_after_commit() {
     let path = std::env::temp_dir().join(format!("mors-w3a-acceptance-{}", std::process::id()));
-    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
     let mut a = engine.session();
     let mut observer = engine.session();
     a.execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
@@ -517,7 +519,7 @@ fn service_waiter_recalculates_after_rollback() {
         let engine = if row_store {
             Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
         } else {
-            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
         }
         .unwrap();
         let mut a = engine.session();
@@ -572,7 +574,7 @@ fn service_autocommit_hot_row_increments_are_not_lost() {
         let engine = if row_store {
             Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
         } else {
-            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
         }
         .unwrap();
         let mut setup = engine.session();
@@ -623,7 +625,7 @@ fn service_autocommit_hot_row_increments_are_not_lost() {
 #[test]
 fn service_three_writer_deadlock_rolls_back_one_victim() {
     let path = std::env::temp_dir().join(format!("mors-w3a-deadlock-three-{}", std::process::id()));
-    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
     let mut setup = engine.session();
     setup
         .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
@@ -707,7 +709,7 @@ fn service_concurrent_unique_insert_waits_for_commit_or_rollback() {
                 let engine = if row_store {
                     Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
                 } else {
-                    Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+                    Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
                 }
                 .unwrap();
                 let mut a = engine.session();
@@ -779,7 +781,7 @@ fn service_waiting_update_replans_old_unique_key_after_commit() {
         let engine = if row_store {
             Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
         } else {
-            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
         }
         .unwrap();
         let mut a = engine.session();
@@ -838,7 +840,7 @@ fn auto_increment_allocation_serializes_with_explicit_primary_key() {
         let engine = if row_store {
             Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
         } else {
-            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false)
         }
         .unwrap();
         let mut a = engine.session();
@@ -990,7 +992,7 @@ fn concurrent_shared_autocommit_and_staged_commits_preserve_visibility_gate() {
     let path =
         std::env::temp_dir().join(format!("mors-w3a-mixed-visibility-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let engine = Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
     let mut setup = engine.session();
     setup
         .execute(
