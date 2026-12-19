@@ -126,4 +126,36 @@ Rust 测试均运行于 Linux Docker 的 `mors-check:local`，使用锁定工具
 
 16 个任务专用合成数据卷的最终内容及成员清单保存在 `databases/`，逐轮独立实例的回读记录和追踪轮 WAL 则保存在各轮结果目录。固定版本的源码对照保存在 `upstream/`。文档核对、Python 测试、最终普通构建及归档记录分别见 `docs-final.*`、`python-final.*`、`build-final-baseline.*` 和 `archive-volumes.*`。
 
-`run-suite.sh` 从本工作树执行 `aa aa`、`ab ab`、`wal paired-wal`。探针对照以 `B06_CLIENT_FILE=sparse/client B06_SAMPLE_EVERY=8` 执行 `probes read-probes` 与 `mixed-io2 mixed-io`。`paced.sh` 构建限速客户端并运行同写速率对照。按 `stages.sh summary <label>` 重算各轮统计，`paired-report.py aa ab paced` 生成配对表，`wal.py` 复核业务批次，`align-io.py` 对齐混跑追踪。首次混跑 I/O 轮因 Docker 地址池耗尽在建网时退出 1，释放本任务空闲网络后以 `mixed-io2` 重跑，退出 0。复跑使用新标签，原始文件持续留在任务工作树。
+### 复跑与汇总
+
+在 Bash 中执行下列命令。示例输出标签为 `aa-replay`、`ab-replay` 和 `paced-replay`。每次运行用新的标签，长度为 1–20 个小写字母、数字或连字符。原始 `aa`、`ab`、`paced` 和冻结的客户端及服务端二进制供只读复用。
+
+```bash
+set -euo pipefail
+cd /Users/fangyuan/code/matrixone-rs/.claude/worktrees/b06-confirmed-read-view
+export PATH="/opt/homebrew/opt/python@3.14/libexec/bin:/opt/homebrew/bin:$PATH"
+lab="$PWD/target/b06-read"
+
+for suite in aa ab; do
+    label="$suite-replay"
+    bash "$lab/run-suite.sh" "$label" "$suite"
+    bash "$lab/stages.sh" summary "$label"
+    python3 "$lab/paired-report.py" "$label" >"$lab/$label-pairs.md"
+done
+
+bash "$lab/paced.sh" paced-replay ab
+```
+
+`paced.sh` 的第一个参数是输出标签，第二个参数是计算写速率所用的 AB/BA 结果标签，默认 `ab`。用新测的 AB/BA 轮计算速率时，可执行 `bash "$lab/paced.sh" paced-from-replay ab-replay`。脚本取六轮混跑中最低写吞吐的 70%，向下取到 32 的倍数，并直接使用归档中的 `paced-client`。各标签的结果在 `$lab/<标签>/`，运行日志和退出码为 `<标签>.run.log`、`<标签>.run.exit`，汇总日志和退出码为 `summary-<标签>.log`、`summary-<标签>.exit`，报表为 `<标签>-pairs.md`。已有结果或对应日志、退出码、报表时，runner 在启动前拒绝该标签。
+
+仅重出报表时，从同一工作树执行下列命令。报表按轮次记录识别 A/A，汇总同一结果的其他目录名或链接时可直接传入对应标签。
+
+```bash
+cd /Users/fangyuan/code/matrixone-rs/.claude/worktrees/b06-confirmed-read-view
+export PATH="/opt/homebrew/opt/python@3.14/libexec/bin:/opt/homebrew/bin:$PATH"
+python3 target/b06-read/paired-report.py aa ab paced
+```
+
+其他原实验的 `run-suite.sh` 参数为 `wal-replay paired-wal`、`probes-replay read-probes` 和 `mixed-io-replay mixed-io`。后两种在命令前设置 `B06_CLIENT_FILE=sparse/client B06_SAMPLE_EVERY=8`。运行成功后用 `stages.sh summary` 加新标签生成统计。用 `python3 "$lab/wal.py" "$lab/wal-replay"` 复核业务批次，用 `python3 "$lab/align-io.py" "$lab/mixed-io-replay"` 对齐混跑追踪。原混跑 I/O 轮因 Docker 地址池耗尽在建网时退出 1，释放本任务空闲网络后以 `mixed-io2` 重跑，退出 0。
+
+复跑入口补修用改名链接重出三套报表，轮数、请求数、提交数、p99 和配对变化与原报表一致。隔离夹具核对了显式 AB/BA 输入、默认输入、限速参数和输出标签，并验证重复标签退出 1 且保留已有证据。本次补修使用归档记录和轻量夹具，未重跑 Docker 性能轮或全量 `make check-docker`。归档时将更新后的 `run-suite.sh`、`paced.sh`、`paired-report.py` 和 `replay-fix/` 连同原始记录、`bench.py`、`stages.sh`、冻结客户端及服务端产物一起保留。

@@ -3,6 +3,7 @@
 ### 2026-12-19 — B-06 已确认读视图评估
 
 - **Validation** 用同步提交停车点、恢复、真实 MySQL 客户端和 32 连接配对验证候选。双会话可见性通过。普通构建混跑读尾收益随轮次反转，保留现行同步读门。 [逐轮报告](docs/benchmarks/b06-confirmed-read-view.md)
+- **Fixed** 限速复跑可选 AB/BA 输入和新输出标签，复用冻结客户端。重复标签在写日志前拒绝，改名后的 A/A、AB/BA 和限速记录均可重出原报表。 [复跑命令](docs/benchmarks/b06-confirmed-read-view.md#复跑与汇总)
 
 ### 2026-12-19 — B-06 持久列存 ID 号段复用
 
