@@ -676,11 +676,11 @@ fn delete_private<'a>(
             let _ = sender.send(());
         }
     });
-    let mut uncertain = owner
+    let mut aux = owner
         .column_aux
         .lock()
         .map_err(|_| io::Error::other("column auxiliary gate poisoned"))?;
-    if *uncertain {
+    if aux.uncertain {
         return Err(io::Error::other(
             "column sync outcome unknown; reopen required",
         ));
@@ -690,7 +690,7 @@ fn delete_private<'a>(
         batch.delete(physical_key(&reference.key())?);
     }
     if let Err(error) = sync(batch) {
-        *uncertain = true;
+        aux.uncertain = true;
         return Err(error);
     }
     Ok(())
@@ -702,6 +702,33 @@ const COUNTERS: [&[u8]; 4] = [
     b"\x01format\0column_last_transaction_id",
     b"\x01format\0column_last_generation_id",
 ];
+
+// The failure flag and the unused durable IDs are ordered by column_aux.
+#[derive(Default)]
+pub(super) struct ColumnAux {
+    uncertain: bool,
+    row_ids: IdentityWindow,
+    transaction_ids: IdentityWindow,
+}
+
+const ID_WINDOW_SIZE: u64 = 32;
+
+#[derive(Default)]
+struct IdentityWindow {
+    used_through: u64,
+    end: u64,
+}
+
+impl IdentityWindow {
+    fn take(&mut self, count: u64) -> Option<RangeInclusive<u64>> {
+        if self.end - self.used_through < count {
+            return None;
+        }
+        let first = self.used_through + 1;
+        self.used_through += count;
+        Some(first..=self.used_through)
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -757,13 +784,13 @@ impl WriteTransaction {
         &self,
         entries: impl Iterator<Item = (impl AsRef<[u8]>, &'a [u8])>,
     ) -> Result<()> {
-        let mut uncertain = self
+        let mut aux = self
             .lease
             .0
             .column_aux
             .lock()
             .map_err(|_| io::Error::other("column auxiliary gate poisoned"))?;
-        if *uncertain {
+        if aux.uncertain {
             return Err(io::Error::other(
                 "column sync outcome unknown; reopen required",
             ));
@@ -801,7 +828,7 @@ impl WriteTransaction {
             return Ok(());
         }
         if let Err(error) = self.column_sync(batch) {
-            *uncertain = true;
+            aux.uncertain = true;
             return Err(error);
         }
         Ok(())
@@ -827,17 +854,27 @@ impl WriteTransaction {
                 "invalid column identity reservation",
             ));
         }
-        let mut uncertain = self
+        let mut aux = self
             .lease
             .0
             .column_aux
             .lock()
             .map_err(|_| io::Error::other("column auxiliary gate poisoned"))?;
-        if *uncertain {
+        if aux.uncertain {
             return Err(io::Error::other(
                 "column identity sync outcome unknown; reopen required",
             ));
         }
+        let mut window = match kind {
+            0 => Some(&mut aux.row_ids),
+            2 => Some(&mut aux.transaction_ids),
+            _ => None,
+        };
+        let shared = window.is_some() && preferred == count;
+        if shared && let Some(ids) = window.as_deref_mut().and_then(|window| window.take(count)) {
+            return Ok(ids);
+        }
+
         let db = &self.lease.0.db;
         let values = COUNTERS
             .iter()
@@ -893,22 +930,43 @@ impl WriteTransaction {
                 )
             })?),
         };
+        let durable_count = if shared {
+            count.max(ID_WINDOW_SIZE)
+        } else {
+            preferred
+        };
         let last = previous
-            .checked_add(preferred)
+            .checked_add(durable_count)
             .or_else(|| previous.checked_add(count))
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::OutOfMemory, "column identities exhausted")
             })?;
         batch.put(COUNTERS[kind], last.to_le_bytes());
+        #[cfg(test)]
+        super::test_crash_marker("MORS_TEST_ID_BEFORE_SYNC")?;
         if let Err(error) = self.column_sync(batch) {
-            *uncertain = true;
+            aux.uncertain = true;
+            return Err(error);
+        }
+        #[cfg(test)]
+        if let Err(error) = super::test_crash_marker("MORS_TEST_ID_AFTER_SYNC") {
+            aux.uncertain = true;
             return Err(error);
         }
         #[cfg(test)]
         if kind == 0 {
             COLUMN_ROW_RESERVATIONS.with(|count| count.set(count.get() + 1));
         }
-        Ok((previous + 1)..=last)
+        let granted = if shared { previous + count } else { last };
+        if let Some(window) = window {
+            // Advance only after sync. Discard an insufficient older suffix
+            // instead of returning a range spanning two reservations.
+            *window = IdentityWindow {
+                used_through: granted,
+                end: last,
+            };
+        }
+        Ok((previous + 1)..=granted)
     }
 }
 
@@ -1166,5 +1224,270 @@ mod visibility_tests {
         drop(db);
         std::fs::remove_dir_all(path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod identity_window_tests {
+    use super::*;
+    use crate::column_buffer::FragmentRef;
+    use crate::kv::ReadableDatabase;
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids_in};
+    use crate::rocks::{ColumnRowMutation, Database};
+    use crate::storage::column_format::column_key;
+    use crate::storage::column_mvcc::{CommitOutcome, Publisher};
+
+    fn high_water(db: &Database, kind: usize) -> u64 {
+        let value = db.0.db.get(COUNTERS[kind]).unwrap().unwrap();
+        u64::from_le_bytes(value.try_into().unwrap())
+    }
+
+    #[test]
+    fn windows_preserve_contiguous_grants_and_capacity() {
+        let db = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        assert_eq!(tx.column_reserve_ids(0, 31).unwrap(), 1..=31);
+        assert_eq!(high_water(&db, 0), 32);
+        assert_eq!(tx.column_reserve_ids(0, 2).unwrap(), 33..=34);
+        assert_eq!(high_water(&db, 0), 64);
+        assert_eq!(tx.column_reserve_ids_up_to(0, 5, 12).unwrap(), 65..=76);
+        assert_eq!(tx.column_reserve_ids(0, 40).unwrap(), 77..=116);
+        assert_eq!(
+            tx.column_reserve_ids(0, u64::MAX - 118).unwrap(),
+            117..=u64::MAX - 2
+        );
+        assert_eq!(
+            tx.column_reserve_ids_up_to(0, 2, 16).unwrap(),
+            u64::MAX - 1..=u64::MAX
+        );
+        assert_eq!(
+            tx.column_reserve_ids(0, 1).unwrap_err().kind(),
+            io::ErrorKind::OutOfMemory
+        );
+
+        assert_eq!(
+            tx.column_reserve_ids(2, u64::MAX - 2).unwrap(),
+            1..=u64::MAX - 2
+        );
+        assert_eq!(
+            tx.column_reserve_ids(2, 2).unwrap(),
+            u64::MAX - 1..=u64::MAX
+        );
+        assert_eq!(
+            tx.column_reserve_ids(2, 1).unwrap_err().kind(),
+            io::ErrorKind::OutOfMemory
+        );
+        assert_eq!(high_water(&db, 2), u64::MAX);
+    }
+
+    #[test]
+    fn auxiliary_failure_fences_cached_ids_of_both_kinds() {
+        for operation in [
+            "before-sync",
+            "after-sync",
+            "private-stage",
+            "private-delete",
+        ] {
+            let db = Database::builder()
+                .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+                .unwrap();
+            let tx = db.begin_write().unwrap();
+            assert_eq!(tx.column_reserve_ids(0, 1).unwrap(), 1..=1);
+            assert_eq!(tx.column_reserve_ids(2, 1).unwrap(), 1..=1);
+            let fragment = FragmentRef {
+                tenant: 1,
+                table: 2,
+                owner: 1,
+                generation: 3,
+                piece: 0,
+                bytes: 0,
+                checksum: 0,
+                first_sequence: 0,
+                end_sequence: 0,
+            };
+            let failure = match operation {
+                "before-sync" | "after-sync" => {
+                    tx.column_fail_sync
+                        .set(if operation == "before-sync" { 1 } else { 2 });
+                    tx.column_reserve_ids(0, 32).map(|_| ())
+                }
+                "private-stage" => {
+                    tx.fail_after_column_sync_for_test();
+                    tx.column_stage_private(&fragment.key(), b"private")
+                }
+                _ => {
+                    tx.column_stage_private(&fragment.key(), b"private")
+                        .unwrap();
+                    delete_private(&db.0, std::iter::once(&fragment), |_| {
+                        Err(io::Error::other("injected private cleanup sync failure"))
+                    })
+                }
+            };
+            assert!(
+                failure.unwrap_err().to_string().contains("injected"),
+                "{operation}"
+            );
+            assert_eq!(
+                high_water(&db, 0),
+                if operation == "after-sync" { 64 } else { 32 }
+            );
+            assert_eq!(high_water(&db, 2), 32);
+            for kind in [0, 2] {
+                assert!(
+                    tx.column_reserve_ids(kind, 1)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("reopen"),
+                    "{operation}, kind={kind}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn new_publications_and_private_spills_share_transaction_identity() {
+        let db = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        let publisher = Publisher::open(&db).unwrap();
+        let tx = db.begin_write().unwrap();
+        let id = |tx: &WriteTransaction| {
+            *reserve_column_ids_in(tx, ColumnIdKind::Transaction, 1)
+                .unwrap()
+                .start()
+        };
+        let first = id(&tx);
+        let first_key = column_key(1, 2, 1, 0);
+        assert!(matches!(
+            Publisher::publish_in(tx, first, None, None, |tx, _| tx
+                .column_put(&first_key, b"first")),
+            CommitOutcome::Committed(1)
+        ));
+        let tx = db.begin_write().unwrap();
+        WriteTransaction::set_sql_spill_rows_for_test(1);
+        let staged = tx.stage_column_row(
+            1,
+            2,
+            3,
+            ColumnRowMutation {
+                row_id: 1,
+                expected: None,
+                sort_key: vec![1],
+                row: None,
+            },
+        );
+        WriteTransaction::set_sql_spill_rows_for_test(4);
+        staged.unwrap();
+        let owner = tx
+            .column_pending
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .writes
+            .fragments[0]
+            .owner;
+        assert_eq!(owner, first + 1);
+        assert_eq!(tx.sql_private_fragment_count_for_test(), 1);
+        tx.abort().unwrap();
+
+        let tx = db.begin_write().unwrap();
+        let next = id(&tx);
+        assert_eq!(next, owner + 1);
+        assert_eq!(high_water(&db, 2), 32);
+        let next_key = column_key(1, 2, 2, 0);
+        assert!(matches!(
+            Publisher::publish_in(tx, next, None, None, |tx, _| tx
+                .column_put(&next_key, b"next")),
+            CommitOutcome::Committed(2)
+        ));
+        let view = publisher.read_view().unwrap();
+        assert_eq!(view.committed_transaction(first).unwrap(), Some(1));
+        assert_eq!(view.committed_transaction(owner).unwrap(), None);
+        assert_eq!(view.committed_transaction(next).unwrap(), Some(2));
+        assert_eq!(
+            view.snapshot().column_get(first_key).unwrap(),
+            Some(b"first".to_vec())
+        );
+        assert_eq!(
+            view.snapshot().column_get(next_key).unwrap(),
+            Some(b"next".to_vec())
+        );
+    }
+
+    #[test]
+    fn durable_id_refill_survives_kill_on_either_side_of_sync() {
+        const PATH_ENV: &str = "MORS_TEST_ID_KILL_PATH";
+        let committed_key = column_key(1, 2, 1, 0);
+        let pending_key = column_key(1, 2, 2, 0);
+        if let Some(path) = std::env::var_os(PATH_ENV) {
+            let path = std::path::PathBuf::from(path);
+            let db = Database::builder().open(&path).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.column_put(&pending_key, b"pending").unwrap();
+            std::fs::write(path.join("ready.arm"), b"arm").unwrap();
+            tx.column_reserve_ids(0, 1).unwrap();
+            panic!("refill returned before crash checkpoint");
+        }
+        for (position, checkpoint, expected) in [
+            ("before", "MORS_TEST_ID_BEFORE_SYNC", 32),
+            ("after", "MORS_TEST_ID_AFTER_SYNC", 64),
+        ] {
+            let path = std::env::temp_dir()
+                .join(format!("mors-id-kill-{position}-{}", std::process::id()));
+            {
+                let db = Database::builder().create(&path).unwrap();
+                let tx = db.begin_write().unwrap();
+                assert_eq!(tx.column_reserve_ids(0, 1).unwrap(), 1..=1);
+                tx.column_put(&committed_key, b"committed").unwrap();
+                tx.commit().unwrap();
+            }
+            let ready = path.join("ready");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(
+                    concat!(
+                        module_path!(),
+                        "::durable_id_refill_survives_kill_on_either_side_of_sync"
+                    )
+                    .trim_start_matches("mors_kernel::"),
+                )
+                .env(PATH_ENV, &path)
+                .env(checkpoint, &ready)
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !ready.exists() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "child exited before {position} marker"
+                );
+                if std::time::Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("missing {position} checkpoint");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            child.kill().unwrap();
+            assert!(!child.wait().unwrap().success());
+            {
+                let db = Database::builder().open(&path).unwrap();
+                assert_eq!(high_water(&db, 0), expected);
+                let view = db.begin_read().unwrap();
+                assert_eq!(
+                    view.column_get(&committed_key).unwrap(),
+                    Some(b"committed".to_vec())
+                );
+                assert_eq!(view.column_get(&pending_key).unwrap(), None);
+                let tx = db.begin_write().unwrap();
+                assert_eq!(
+                    tx.column_reserve_ids(0, 1).unwrap(),
+                    expected + 1..=expected + 1
+                );
+            }
+            std::fs::remove_dir_all(path).unwrap();
+        }
     }
 }
