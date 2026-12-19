@@ -32,3 +32,9 @@ DuckDB 在目标行检查版本冲突，并在提交互斥区内完成发布。m
 固定 MO 以表身份及带类型编码的主键发出点锁，对请求去重，超出单批限制可用最小与最大键形成范围，锁服务要求升级时重申表范围。DuckDB 用批内位置和位集去重，连续且版本一致的行共用版本检查，在提交互斥区前预处理本地追加数据。mors 继续在逻辑锁之后进入发布区，以尊重 RC 已持有的锁。 [MO 点锁和范围](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/lockop/fetch.go#L646-L715) · [MO 去重](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/lockop/lock_op.go#L508-L535) · [MO 升级](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/lockop/lock_op.go#L815-L844) · [DuckDB 批内去重](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/table/chunk_info.cpp#L424-L505)
 
 原方案会重复复制长库表名前缀与请求向量，且对同一事务的已持锁做逐项查重。缩短行键后内存仍随行数和唯一索引值增长。RR 在分配请求前按表估算点请求和持有锁成本，超过单事务锁预算的 1/32 时选用表行范围，同时覆盖该写集涉及的唯一键命名空间。同表未改动键可能等待，其他表仍可独立提交。表内行范围用表前缀和排序字段的首字节边界，不依赖键间密度或类型。申请向量原地排序去重后按确定次序移交。空持锁事务申请这样的批次时，无需逐项查找刚加入的锁。现有事务及实例预算约束临时向量、等待和持有锁，多个表合计或并发资源不足仍可返回资源错误并释放本次申请。
+
+## 批量 INSERT SELECT 的工作区
+
+整句累加源行、转换行和序列化的预留会在 32 MiB 上限下拒绝原来能写入的批次。完全取消临时记账会把内部查询结果、转义后的编码和查重容器留在事务及实例预算之外。选择按持有量记账。源行完成物化后原位转换为目标行，编码逐行消费目标输入并释放其额度，编码结果和查重状态分别计费。暂存安装期间，借用编码结果检查主键和普通索引，独立的暂存 payload 由写集计费。索引检查结束后释放临时编码，随后安装列写及 undo。存活的副本各自计费，临时的扩张预留只保留到相应分配完成。事务 32 MiB、实例 128 MiB 和独立锁预算沿用现有限额。
+
+固定 MO 按保留的 [插入批大小](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/disttae/txn.go#L175-L180) 计量，在[批次移出工作区时扣减](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/disttae/txn.go#L716-L756)。DuckDB [校验列块后追加到事务本地存储](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/data_table.cpp#L1037-L1057)，[估算实际保留的结构](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/local_storage.cpp#L110)。mors 沿用自己的暂存写集与回滚边界，复用该所有权原则。

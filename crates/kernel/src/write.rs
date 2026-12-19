@@ -1,6 +1,7 @@
 use crate::context::{EvalContext, OuterColumn, OuterScope};
 use crate::expr::{eval, truth};
 use crate::kv::{ReadTransaction, ReadableTable, WriteTransaction};
+use crate::rocks::sql_writes::Charge;
 use crate::schema::{coerce, field_index, schema, table_name};
 use crate::sql::{AlterOperation, Command, relation};
 #[cfg(test)]
@@ -1148,6 +1149,148 @@ pub(crate) fn prepare_selected_insert_row(
         }
     }
     Ok(row)
+}
+
+/// Additional allocations while a single cell is being assigned.
+pub(crate) fn insert_assignment_scratch(kind: &Kind, value: &Cell) -> usize {
+    match (kind, value) {
+        (_, Cell::Null) => 0,
+        (Kind::FixedBinary(width), value) => {
+            // Vec::resize may double the old capacity; short numeric/temporal
+            // inputs can also allocate a rendered string before padding.
+            (*width)
+                .max(2 * cell_heap_capacity(value))
+                .saturating_add(128)
+        }
+        (kind, Cell::Text(_) | Cell::Binary(_)) if kind.is_text() || kind.is_binary() => 0,
+        (Kind::Json, Cell::Text(text)) => {
+            // The JSON parser holds a tree and normalized text while rendering.
+            // Even a one-byte scalar may occupy a full Value and tree slot.
+            128usize.saturating_mul(text.len()).saturating_add(128)
+        }
+        (Kind::Decimal(..) | Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_), value) => {
+            cell_heap_capacity(value).saturating_add(256)
+        }
+        (kind, _) if kind.is_text() || kind.is_binary() => 128,
+        _ => 0,
+    }
+}
+
+fn selected_row_scratch(
+    row: &Row,
+    indices: &[usize],
+    selected: &HashSet<usize>,
+    schema: &Schema,
+    reuse: bool,
+) -> usize {
+    let assignments = row
+        .iter()
+        .zip(indices)
+        .map(|(value, &i)| insert_assignment_scratch(&schema.fields[i].kind, value))
+        .sum::<usize>();
+    let defaults = schema
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !selected.contains(i))
+        .filter_map(|(_, f)| f.default.as_ref().map(|d| (f, d)))
+        .map(|(f, d)| {
+            cell_heap_capacity(&d.value)
+                .saturating_add(insert_assignment_scratch(&f.kind, &d.value))
+                .saturating_add(128)
+        })
+        .sum::<usize>();
+    let slots = if reuse {
+        0
+    } else {
+        schema.fields.len() * std::mem::size_of::<Cell>()
+    };
+    assignments.saturating_add(defaults).saturating_add(slots)
+}
+
+#[cfg(test)]
+thread_local! {
+    // Collected, converted, encoded, prepared column deltas, installed.
+    pub(crate) static INSERT_WORKSPACE: std::cell::Cell<[(usize, usize); 5]> =
+        const { std::cell::Cell::new([(0, 0); 5]) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_insert_workspace(phase: usize, charge: &Charge) {
+    INSERT_WORKSPACE.with(|trace| {
+        let mut counts = trace.get();
+        counts[phase] = charge.workspace_usage();
+        trace.set(counts);
+    });
+}
+
+fn hash_set_workspace<T>(rows: usize) -> usize {
+    // Hashbrown uses a 7/8 load factor and a power-of-two bucket count.
+    // Each bucket also has a control byte, plus a mirrored control group.
+    if rows == 0 {
+        return 0;
+    }
+    (rows.saturating_mul(8).div_ceil(7))
+        .next_power_of_two()
+        .max(4)
+        .saturating_mul(std::mem::size_of::<T>() + 1)
+        .saturating_add(16)
+}
+
+fn encode_insert_row(row: &Row, charge: &mut Charge) -> Result<Vec<u8>> {
+    struct Output<'a> {
+        bytes: Vec<u8>,
+        capacity: &'a mut Charge,
+        failure: Option<std::io::Error>,
+    }
+    impl std::io::Write for Output<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let needed = self.bytes.len().saturating_add(buf.len());
+            if let Err(error) = self.capacity.reserve_vec(&mut self.bytes, needed) {
+                self.failure = Some(error);
+                return Err(std::io::Error::other("INSERT row output allocation failed"));
+            }
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut output = Output {
+        bytes: Vec::new(),
+        capacity: charge,
+        failure: None,
+    };
+    // Most rows need only their unescaped payload and type tags. The writer
+    // reserves any additional capacity before emitting escaped or binary data.
+    let initial = row.len() * 32 + row.iter().map(row_cell_payload).sum::<usize>();
+    output
+        .capacity
+        .reserve_vec(&mut output.bytes, initial)
+        .map_err(storage)?;
+    let result = serde_json::to_writer(&mut output, row);
+    if let Some(error) = output.failure {
+        return Err(storage(error));
+    }
+    result.map_err(storage)?;
+    Ok(output.bytes)
+}
+
+// A composite key uses a 9-byte type/length header, a binary encoding
+// and its hex representation, then a copy with the table prefix.
+fn insert_row_key_scratch(table: &str, schema: &Schema, row: &Row) -> usize {
+    let bytes = schema
+        .primary
+        .iter()
+        .map(|&i| 9usize.saturating_add(cell_heap_capacity(&row[i])))
+        .sum::<usize>();
+    table
+        .len()
+        .saturating_add(128)
+        .saturating_add(bytes.saturating_mul(8))
 }
 
 /// Stage a keyless, index-free INSERT under the caller's statement checkpoint.
@@ -2951,6 +3094,7 @@ pub(crate) struct CloneInput {
 
 pub(crate) enum WriteInput {
     Rows(Vec<Row>),
+    StagedRows(Vec<Row>, Charge),
     Load(Vec<Row>),
     TextLoad(crate::load::TextInput),
     Update(Box<MaterializedUpdate>),
@@ -4163,6 +4307,7 @@ fn apply_target_writes(
     target: DmlTarget<'_>,
     view: &View<'_>,
     mut roots: Vec<ReferentialRoot>,
+    encoded_charge: Option<Charge>,
     cancel: &AtomicBool,
 ) -> Result<u64> {
     let DmlTarget::Staged(snapshot) = target else {
@@ -4201,6 +4346,15 @@ fn apply_target_writes(
     let table_key = view.key(&root.name);
     let old_rows = root.column_original.clone();
     let mut column_changes = BTreeMap::new();
+    // A B-tree node has at most eleven entries and non-root nodes have
+    // at least five. Include child pointers and an allowance for the root.
+    const DELTA_SLOT: usize = 3
+        * (std::mem::size_of::<(ColumnKey, Option<ColumnDelta>)>() + std::mem::size_of::<usize>());
+    let mut deltas_charge = encoded_charge
+        .as_ref()
+        .filter(|_| !root.changes.is_empty())
+        .map(|charge| charge.reserve(11 * DELTA_SLOT).map_err(storage))
+        .transpose()?;
     let Some((column_tenant, schema)) = column else {
         return Err(storage("missing column table layout"));
     };
@@ -4262,7 +4416,23 @@ fn apply_target_writes(
         for (row_key, value) in &root.changes {
             let Some(value) = value else { continue };
             check_cancel(cancel)?;
+            let decode = encoded_charge
+                .as_ref()
+                .map(|charge| {
+                    charge
+                        .reserve(row_decode_scratch(&schema, value))
+                        .map_err(storage)
+                })
+                .transpose()?;
             let row: Row = serde_json::from_slice(value).map_err(storage)?;
+            let key_space = encoded_charge
+                .as_ref()
+                .map(|charge| {
+                    charge
+                        .reserve(insert_row_key_scratch(&table_key, &schema, &row))
+                        .map_err(storage)
+                })
+                .transpose()?;
             let key = key_for(row_key, &row)?;
             let prior = if let Some(delta) = column_changes.get(&key) {
                 delta.clone()
@@ -4280,6 +4450,14 @@ fn apply_target_writes(
                     return Err(duplicate_primary(&schema, &row)?);
                 }
             }
+            if let Some(charge) = deltas_charge.as_mut()
+                && !column_changes.contains_key(&key)
+            {
+                charge
+                    .grow(DELTA_SLOT + key.sort_key.len())
+                    .map_err(storage)?;
+            }
+            drop((row, decode, key_space));
             let payload = writes.payload(value).map_err(storage)?;
             let same_source = is_source.filter(|(source, _)| source == &key);
             let current = match same_source.map(|(_, delta)| &delta.current) {
@@ -4295,6 +4473,10 @@ fn apply_target_writes(
                     current: Some(current),
                 }),
             );
+            #[cfg(test)]
+            if let Some(charge) = deltas_charge.as_ref() {
+                record_insert_workspace(3, charge);
+            }
         }
         Some(index)
     };
@@ -4317,9 +4499,12 @@ fn apply_target_writes(
         &root.schema,
         &old_rows,
         &root.changes,
+        encoded_charge.as_ref(),
         cancel,
     )?;
-    for (key, delta) in column_changes {
+    let affected = root.changes.len() as u64;
+    drop((root.changes, encoded_charge));
+    let install = |key, delta| -> Result<()> {
         check_cancel(cancel)?;
         writes.put_column(key, delta).map_err(storage)?;
         #[cfg(test)]
@@ -4328,9 +4513,24 @@ fn apply_target_writes(
                 cancel.store(true, std::sync::atomic::Ordering::Release);
             }
         });
+        Ok(())
+    };
+    if let Some(mut charge) = deltas_charge {
+        // Removing the first entry rebalances and frees nodes as required.
+        while let Some((key, delta)) = column_changes.pop_first() {
+            let bytes = DELTA_SLOT + key.sort_key.len();
+            install(key, delta)?;
+            charge.release(bytes);
+            #[cfg(test)]
+            record_insert_workspace(4, &charge);
+        }
+    } else {
+        for (key, delta) in column_changes {
+            install(key, delta)?;
+        }
     }
     check_cancel(cancel)?;
-    Ok(root.changes.len() as u64)
+    Ok(affected)
 }
 
 /// Only the autocommit owner holding the global exclusive lock may
@@ -4563,7 +4763,12 @@ fn execute_with_columns(
     };
     let mut clone_input = None;
     let mut load_input = false;
+    let mut selected_charge = None;
     let selected_rows = match selected_rows {
+        Some(WriteInput::StagedRows(rows, charge)) => {
+            selected_charge = Some(charge);
+            Some(rows)
+        }
         Some(WriteInput::Rows(rows)) => Some(rows),
         Some(WriteInput::Load(rows)) => {
             load_input = true;
@@ -5411,14 +5616,10 @@ fn execute_with_columns(
         let mut column_original = HashMap::new();
         let mut update_lineage = HashMap::new();
         let mut changed_bytes = 0;
-        // Materialized SELECT rows and their converted/encoded target buffers
-        // coexist until the staged write is installed. Keep their workspace
-        // reservations for the entire statement, including validation.
-        let selected_workspace = match (target, &selected_rows) {
-            (DmlTarget::Staged(tx), Some(_)) => tx.sql_writes(),
-            _ => None,
-        };
-        let mut selected_charges = Vec::new();
+        let mut encoded_charge = selected_charge
+            .as_ref()
+            .map(|charge| charge.reserve(0).map_err(storage))
+            .transpose()?;
         let mut insert_id = 0;
         let mut fresh_hidden_ids = None;
         let mut matched_update = None;
@@ -5473,22 +5674,55 @@ fn execute_with_columns(
                     Selected(Row),
                 }
                 let input_rows: Box<dyn Iterator<Item = InputRow<'_>> + '_> =
-                    match insert.source.as_ref().unwrap().body.as_ref() {
-                        SetExpr::Values(values) => Box::new(
-                            values
-                                .rows
-                                .iter()
-                                .map(|row| InputRow::Values(row.as_slice())),
-                        ),
-                        SetExpr::Select(_) => Box::new(
-                            selected_rows
-                                .ok_or_else(|| {
-                                    storage("missing materialized INSERT SELECT source")
-                                })?
-                                .into_iter()
-                                .map(InputRow::Selected),
-                        ),
-                        _ => return Err(storage("invalid INSERT source")),
+                    if let Some(charge) = selected_charge.as_mut() {
+                        rows = selected_rows
+                            .ok_or_else(|| storage("missing staged INSERT SELECT rows"))?;
+                        for (row_index, row) in rows.iter_mut().enumerate() {
+                            check_cancel(cancel)?;
+                            let before = row_heap_capacity(row);
+                            let scratch = charge
+                                .reserve(selected_row_scratch(
+                                    row,
+                                    &indices,
+                                    &selected,
+                                    &schema,
+                                    insert.columns.is_empty(),
+                                ))
+                                .map_err(storage)?;
+                            *row = prepare_selected_insert_row(
+                                std::mem::take(row),
+                                &indices,
+                                &selected,
+                                &schema,
+                                context,
+                                row_index,
+                                insert.columns.is_empty(),
+                            )?;
+                            charge
+                                .replace(before, row_heap_capacity(row), scratch)
+                                .map_err(storage)?;
+                            #[cfg(test)]
+                            record_insert_workspace(1, charge);
+                        }
+                        Box::new(std::iter::empty())
+                    } else {
+                        match insert.source.as_ref().unwrap().body.as_ref() {
+                            SetExpr::Values(values) => Box::new(
+                                values
+                                    .rows
+                                    .iter()
+                                    .map(|row| InputRow::Values(row.as_slice())),
+                            ),
+                            SetExpr::Select(_) => Box::new(
+                                selected_rows
+                                    .ok_or_else(|| {
+                                        storage("missing materialized INSERT SELECT source")
+                                    })?
+                                    .into_iter()
+                                    .map(InputRow::Selected),
+                            ),
+                            _ => return Err(storage("invalid INSERT source")),
+                        }
                     };
                 for (row_index, values) in input_rows.enumerate() {
                     check_cancel(cancel)?;
@@ -5530,12 +5764,6 @@ fn execute_with_columns(
                                 .collect::<Result<Row>>()?
                         }
                     };
-                    if let Some(writes) = selected_workspace {
-                        let bytes = crate::types::row_size(&row)
-                            .saturating_mul(2)
-                            .saturating_add(128);
-                        selected_charges.push(writes.charge(bytes).map_err(storage)?);
-                    }
                     if bounded_input {
                         input_bytes += serde_json::to_vec(&row).map_err(storage)?.len();
                         if input_bytes > MAX_SCAN {
@@ -5545,11 +5773,21 @@ fn execute_with_columns(
                     rows.push(row);
                 }
                 check_cancel(cancel)?;
+                let sequence_workspace = selected_charge
+                    .as_ref()
+                    .filter(|_| schema.sequence.is_some())
+                    .map(|charge| {
+                        charge
+                            .reserve(hash_set_workspace::<u64>(rows.len()))
+                            .map_err(storage)
+                    })
+                    .transpose()?;
                 insert_id = sequences.fill(
                     &schema,
                     &mut rows,
                     !crate::variables::sql_mode_enabled(context.sql_mode, "NO_AUTO_VALUE_ON_ZERO"),
                 )?;
+                drop(sequence_workspace);
                 if insert.replace_into
                     && (matches!(target, DmlTarget::Staged(_))
                         || (column_table.is_some() && !schema.primary.is_empty()))
@@ -5666,16 +5904,34 @@ fn execute_with_columns(
                         .filter(|&column| schema.fields[column].kind.is_integer());
                     let mut integers = HashSet::new();
                     let mut keys = HashSet::new();
+                    let mut dedup = if let Some(charge) = &mut encoded_charge {
+                        let count = rows.len();
+                        charge.reserve_vec(&mut changes, count).map_err(storage)?;
+                        let dedup_size = if integer_primary.is_some() {
+                            hash_set_workspace::<i64>(count)
+                        } else {
+                            hash_set_workspace::<String>(count)
+                        };
+                        let dedup = charge.reserve(dedup_size).map_err(storage)?;
+                        if integer_primary.is_some() {
+                            integers.try_reserve(count).map_err(storage)?;
+                        } else {
+                            keys.try_reserve(count).map_err(storage)?;
+                        }
+                        Some(dedup)
+                    } else {
+                        None
+                    };
                     for row in rows {
                         check_cancel(cancel)?;
-                        if let Some(writes) = selected_workspace {
-                            // JSON escaping and primary-key encodings can be
-                            // larger than the in-memory cells.
-                            let bytes = crate::types::row_size(&row)
-                                .saturating_mul(6)
-                                .saturating_add(512);
-                            selected_charges.push(writes.charge(bytes).map_err(storage)?);
-                        }
+                        let scratch = encoded_charge
+                            .as_ref()
+                            .map(|charge| {
+                                charge
+                                    .reserve(insert_row_key_scratch(&table_key, &schema, &row))
+                                    .map_err(storage)
+                            })
+                            .transpose()?;
                         let (key, unique) = if let Some(column) = integer_primary {
                             let id =
                                 crate::storage::primary_id(&row[column], &schema.fields[column])?;
@@ -5690,6 +5946,9 @@ fn execute_with_columns(
                             (key, unique)
                         } else {
                             let key = primary_row_key(&table_key, &schema, &row)?;
+                            if let Some(dedup) = dedup.as_mut() {
+                                dedup.grow(key.len()).map_err(storage)?;
+                            }
                             let unique = keys.insert(key.clone());
                             (key, unique)
                         };
@@ -5699,7 +5958,20 @@ fn execute_with_columns(
                             }
                             return Err(duplicate_primary(&schema, &row)?);
                         }
-                        let bytes = serde_json::to_vec(&row).map_err(storage)?;
+                        let bytes = if let Some(charge) = encoded_charge.as_mut() {
+                            charge.grow(key.capacity()).map_err(storage)?;
+                            drop(scratch);
+                            encode_insert_row(&row, charge)?
+                        } else {
+                            serde_json::to_vec(&row).map_err(storage)?
+                        };
+                        if let Some(charge) = selected_charge.as_mut() {
+                            let bytes = row_heap_capacity(&row);
+                            drop(row);
+                            charge.release(bytes);
+                            #[cfg(test)]
+                            record_insert_workspace(2, charge);
+                        }
                         if bounded_input {
                             changed_bytes += bytes.len();
                             if changed_bytes > MAX_SCAN {
@@ -5708,6 +5980,8 @@ fn execute_with_columns(
                         }
                         changes.push((key, Some(bytes)));
                     }
+                    drop((integers, keys, dedup));
+                    drop(selected_charge.take());
                 }
             }
             Command::Update(statement, limit, _, _) => {
@@ -5930,6 +6204,7 @@ fn execute_with_columns(
                 lineage: update_lineage,
                 column_original,
             }],
+            encoded_charge,
             cancel,
         )?;
         let affected = if operation == ReferentialOperation::Delete {

@@ -662,7 +662,6 @@ fn service_repeatable_read_insert_select_source_budget_rolls_back_statement() {
         &mut b,
         "CREATE TABLE dst(id INT PRIMARY KEY, v VARCHAR(2048))",
     );
-    sql(&mut b, "CREATE TABLE dst_int(id INT PRIMARY KEY, v INT)");
     sql(
         &mut a,
         "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
@@ -671,7 +670,7 @@ fn service_repeatable_read_insert_select_source_budget_rolls_back_statement() {
     sql(&mut a, "INSERT INTO src VALUES(1)");
     let error = a
         .execute(
-            "INSERT INTO dst SELECT result,REPEAT('x',2048) FROM generate_series(1,12000,1) g",
+            "INSERT INTO dst SELECT result,REPEAT('x',2048) FROM generate_series(1,20000,1) g",
             &[],
             false,
         )
@@ -679,18 +678,6 @@ fn service_repeatable_read_insert_select_source_budget_rolls_back_statement() {
     assert_eq!((error.code, error.state), (1037, "HY001"));
     assert_eq!(
         sql(&mut a, "SELECT COUNT(*) FROM dst").rows,
-        vec![vec![Cell::Int(0)]]
-    );
-    let error = a
-        .execute(
-            "INSERT INTO dst_int SELECT result,result FROM generate_series(1,30000,1) g",
-            &[],
-            false,
-        )
-        .unwrap_err();
-    assert_eq!((error.code, error.state), (1037, "HY001"));
-    assert_eq!(
-        sql(&mut a, "SELECT COUNT(*) FROM dst_int").rows,
         vec![vec![Cell::Int(0)]]
     );
     sql(&mut a, "INSERT INTO dst VALUES(1,'ok')");
@@ -702,6 +689,122 @@ fn service_repeatable_read_insert_select_source_budget_rolls_back_statement() {
     assert_eq!(
         sql(&mut b, "SELECT COUNT(*) FROM dst").rows,
         vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn service_repeatable_read_insert_select_copies_large_batches() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(
+        &mut a,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    sql(&mut b, "CREATE TABLE src_i(id INT PRIMARY KEY,v INT)");
+    sql(&mut b, "CREATE TABLE dst_i(id INT PRIMARY KEY,v INT)");
+    sql(
+        &mut b,
+        "CREATE TABLE src_t(id INT PRIMARY KEY,v VARCHAR(2048))",
+    );
+    sql(
+        &mut b,
+        "CREATE TABLE dst_t(id INT PRIMARY KEY,v VARCHAR(2048))",
+    );
+    sql(
+        &mut b,
+        "INSERT INTO src_i SELECT result,result FROM generate_series(1,30000,1) g",
+    );
+    sql(
+        &mut b,
+        "INSERT INTO src_t SELECT result,REPEAT('x',1024) FROM generate_series(1,5000,1) g",
+    );
+    for (src, dst, count) in [("src_i", "dst_i", 30_000), ("src_t", "dst_t", 5000)] {
+        sql(&mut a, "BEGIN");
+        assert_eq!(
+            sql(&mut a, &format!("INSERT INTO {dst} SELECT id,v FROM {src}")).affected,
+            count
+        );
+        assert_eq!(
+            sql(&mut a, &format!("SELECT COUNT(*) FROM {dst}")).rows,
+            [[Cell::Int(count as i64)]]
+        );
+        assert_eq!(
+            sql(&mut b, &format!("SELECT COUNT(*) FROM {dst}")).rows,
+            [[Cell::Int(0)]]
+        );
+        sql(&mut a, "COMMIT");
+        assert_eq!(
+            sql(&mut b, &format!("SELECT COUNT(*) FROM {dst}")).rows,
+            [[Cell::Int(count as i64)]]
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut b,
+            "SELECT COUNT(*) FROM dst_i WHERE v=id AND id BETWEEN 1 AND 30000"
+        )
+        .rows,
+        [[Cell::Int(30_000)]]
+    );
+    assert_eq!(
+        sql(
+            &mut b,
+            "SELECT COUNT(*) FROM dst_t WHERE v=REPEAT('x',1024) AND id BETWEEN 1 AND 5000"
+        )
+        .rows,
+        [[Cell::Int(5000)]]
+    );
+}
+
+#[test]
+fn service_repeatable_read_insert_select_accounts_escaped_index_keys() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::Snapshot, false)
+            .unwrap()
+    });
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(
+        &mut b,
+        "CREATE TABLE src(k VARCHAR(1024), n INT, v VARCHAR(1024), PRIMARY KEY(k,n))",
+    );
+    sql(
+        &mut b,
+        "CREATE TABLE dst(k VARCHAR(1024), n INT, v VARCHAR(1024), PRIMARY KEY(k,n), UNIQUE KEY uk(v), KEY by_n(n), KEY v_prefix(v(4)))",
+    );
+    let text = "\u{1}\\\"".repeat(300);
+    for n in 0..32 {
+        b.execute(
+            "INSERT INTO src VALUES(?,?,?)",
+            &[
+                Cell::Text(text.clone()),
+                Cell::Int(n),
+                Cell::Text(format!("{text}{n}")),
+            ],
+            false,
+        )
+        .unwrap();
+    }
+    sql(&mut a, "BEGIN");
+    assert_eq!(
+        sql(&mut a, "INSERT INTO dst (v,n,k) SELECT v,n,k FROM src").affected,
+        32
+    );
+    sql(&mut a, "COMMIT");
+    let rows = sql(&mut b, "SELECT k,n,v FROM dst ORDER BY n").rows;
+    assert_eq!(
+        rows,
+        (0..32)
+            .map(|n| vec![
+                Cell::Text(text.clone()),
+                Cell::Int(n),
+                Cell::Text(format!("{text}{n}"))
+            ])
+            .collect::<Vec<_>>()
     );
 }
 

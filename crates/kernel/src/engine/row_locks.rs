@@ -1677,40 +1677,59 @@ mod tests {
     #[test]
     fn service_rr_insert_select_workspace_accounting() {
         use super::super::{Engine, Transaction, TransactionIsolation, insert_select};
+        use crate::types::Cell;
         let path = std::env::temp_dir().join(format!("mors-rr-copy-budget-{}", std::process::id()));
         let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
         let mut session = engine.session();
+        let mut observer = engine.session();
         let run = |session: &mut super::super::Session, sql: &str| {
-            session.execute(sql, &[], false).unwrap()
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|err| panic!("{sql}: {err:?}"))
         };
         run(
             &mut session,
             "CREATE TABLE dst(id INT PRIMARY KEY, v VARCHAR(2048))",
         );
         run(&mut session, "CREATE TABLE ints(id INT PRIMARY KEY, v INT)");
-        for count in [100, 1000] {
+        for (count, width) in [(100, 64), (1000, 64), (5000, 1024), (30000, 0)] {
             run(&mut session, "BEGIN");
             let Some(Transaction::Staged(staged)) = &session.transaction else {
                 panic!("missing staged transaction")
             };
             let budget = staged.writes.budget();
             let start = Instant::now();
+            crate::write::INSERT_WORKSPACE.with(|trace| trace.set([(0, 0); 5]));
+            let (target, value) = if width != 0 {
+                ("dst", format!("REPEAT('x',{width})"))
+            } else {
+                ("ints", "result".to_owned())
+            };
             let reply = run(
                 &mut session,
                 &format!(
-                    "INSERT INTO dst SELECT result,REPEAT('x',64) FROM generate_series(1,{count},1) g"
+                    "INSERT INTO {target} SELECT result,{value} FROM generate_series(1,{count},1) g",
                 ),
             );
             assert_eq!(reply.affected, count);
+            let phases = crate::write::INSERT_WORKSPACE.with(|trace| trace.get());
+            let retained = budget.used_kind(BudgetKind::Workspace);
             eprintln!(
-                "rows={count} elapsed_us={} workspace_peak={}",
+                "rows={count} elapsed_us={} stages_live_and_peak={phases:?} workspace_retained={retained}",
                 start.elapsed().as_micros(),
-                budget.workspace_peak()
             );
-            assert!(budget.workspace_peak() > 0);
+            assert!(phases.iter().all(|(live, peak)| *live > 0 && peak >= live));
+            assert!(retained < phases[4].0);
+            assert_eq!(
+                run(&mut observer, &format!("SELECT COUNT(*) FROM {target}")).rows,
+                [[Cell::Int(0)]],
+            );
             run(&mut session, "ROLLBACK");
             assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
         }
+
+        // Limit workspace before each independent statement without shrinking
+        // the operator budget. The blocker models other sessions' allocations.
         run(&mut session, "BEGIN");
         run(&mut session, "INSERT INTO ints VALUES(-1,1)");
         let Some(Transaction::Staged(staged)) = &session.transaction else {
@@ -1718,32 +1737,59 @@ mod tests {
         };
         let budget = staged.writes.budget();
         let before = budget.used_kind(BudgetKind::Workspace);
-        for (statement, expected_rows) in [
+        let blocker = TxnBudget::new(engine.instance_budget.clone(), usize::MAX);
+        for (statement, headroom, expected_rows) in [
             (
-                "INSERT INTO dst SELECT result,REPEAT('x',2048) FROM generate_series(1,12000,1) g",
+                "INSERT INTO dst SELECT result,REPEAT('x',2048) FROM generate_series(1,20000,1) g",
+                None,
                 0,
             ),
             (
-                "INSERT INTO ints SELECT result,result FROM generate_series(1,30000,1) g",
-                30000,
+                "INSERT INTO ints SELECT result,result FROM generate_series(1,100,1) g",
+                Some(65_000),
+                100,
             ),
         ] {
+            let hold = headroom.map(|bytes| {
+                blocker
+                    .reserve(BudgetKind::Workspace, LIMIT * 4 - before - bytes)
+                    .unwrap()
+            });
+            budget.reset_workspace_peak();
             insert_select::MATERIALIZED_INSERT_ROWS.with(|n| n.set(0));
+            crate::write::INSERT_WORKSPACE.with(|trace| trace.set([(0, 0); 5]));
             let error = session.execute(statement, &[], false).unwrap_err();
             assert_eq!((error.code, error.state), (1037, "HY001"));
             let materialized = insert_select::MATERIALIZED_INSERT_ROWS.with(|n| n.get());
             assert_eq!(materialized, expected_rows);
+            let phases = crate::write::INSERT_WORKSPACE.with(|trace| trace.get());
+            assert_eq!(phases[1].0 > 0, headroom.is_some());
+            assert_eq!(phases[4].0 > 0, headroom.is_some());
             let after = budget.used_kind(BudgetKind::Workspace);
             eprintln!(
-                "failed_materialized={materialized} workspace_before={before} workspace_after={after} peak={}",
-                budget.workspace_peak()
+                "failed_materialized={materialized} live_and_peak={phases:?} workspace_before={before} workspace_after={after}"
             );
-            assert!(after <= before);
+            assert_eq!(after, before);
+            assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+            drop(hold);
+            assert_eq!(engine.instance_budget.used(BudgetKind::Workspace), before);
+            assert_eq!(
+                run(&mut session, "SELECT COUNT(*) FROM ints").rows,
+                [[Cell::Int(1)]]
+            );
+            assert_eq!(
+                run(&mut session, "SELECT COUNT(*) FROM dst").rows,
+                [[Cell::Int(0)]]
+            );
         }
         run(&mut session, "INSERT INTO ints VALUES(-2,2)");
         run(&mut session, "COMMIT");
         assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
-        drop((session, engine));
+        assert_eq!(
+            run(&mut observer, "SELECT COUNT(*) FROM ints").rows,
+            [[Cell::Int(2)]]
+        );
+        drop((session, observer, engine));
         std::fs::remove_dir_all(path).unwrap();
     }
 

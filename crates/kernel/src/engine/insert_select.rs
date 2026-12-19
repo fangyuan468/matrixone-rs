@@ -67,7 +67,6 @@ pub(super) fn materialize_staged(
     context: EvalContext<'_>,
     variables: &crate::load::LoadVariables,
     writes: &crate::rocks::sql_writes::SqlWrites,
-    charges: &mut Vec<crate::rocks::sql_writes::Charge>,
 ) -> Result<(Command, Option<WriteInput>)> {
     materialize_inner(
         session,
@@ -76,7 +75,7 @@ pub(super) fn materialize_staged(
         context,
         false,
         variables,
-        Some((writes, charges)),
+        Some(writes),
     )
 }
 
@@ -87,10 +86,7 @@ fn materialize_inner(
     context: EvalContext<'_>,
     prepare: bool,
     variables: &crate::load::LoadVariables,
-    staged: Option<(
-        &crate::rocks::sql_writes::SqlWrites,
-        &mut Vec<crate::rocks::sql_writes::Charge>,
-    )>,
+    staged: Option<&crate::rocks::sql_writes::SqlWrites>,
 ) -> Result<(Command, Option<WriteInput>)> {
     if let Command::Load(load) = command {
         let target = crate::schema::table_name(&load.table, context.database)?;
@@ -282,8 +278,9 @@ fn materialize_inner(
     if prepare {
         return Ok((command, Some(WriteInput::Rows(Vec::new()))));
     }
-    if let Some((writes, charges)) = staged {
+    if let Some(writes) = staged {
         let mut rows = Vec::new();
+        let mut charge = writes.charge(0).map_err(storage)?;
         let (_, actual) = select_source::execute(
             session,
             &query,
@@ -292,20 +289,27 @@ fn materialize_inner(
             false,
             Some(&mut |mut row| {
                 check_cancel(context.cancel)?;
-                let before = crate::types::row_size(&row);
-                let input_charge = writes.charge(before.saturating_add(128)).map_err(storage)?;
+                let before = crate::types::row_heap_capacity(&row);
+                charge.grow(before).map_err(storage)?;
+                let scratch = charge
+                    .reserve(conversions.scratch_bytes(&row))
+                    .map_err(storage)?;
                 conversions.apply(&mut row, context)?;
-                let after = crate::types::row_size(&row);
-                charges.push(input_charge);
-                charges.push(writes.charge(after.saturating_add(128)).map_err(storage)?);
+                charge
+                    .replace(before, crate::types::row_heap_capacity(&row), scratch)
+                    .map_err(storage)?;
+                let needed = rows.len() + 1;
+                charge.reserve_vec(&mut rows, needed).map_err(storage)?;
                 rows.push(row);
+                #[cfg(test)]
+                crate::write::record_insert_workspace(0, &charge);
                 Ok(true)
             }),
         )?;
         validate_output(&schema, &actual)?;
         #[cfg(test)]
         MATERIALIZED_INSERT_ROWS.with(|count| count.set(rows.len()));
-        return Ok((command, Some(WriteInput::Rows(rows))));
+        return Ok((command, Some(WriteInput::StagedRows(rows, charge))));
     }
     let (reply, actual) = select_source::select(session, &query, view, context, false)?;
     validate_output(&schema, &actual)?;
@@ -486,6 +490,27 @@ impl<'a> ProjectionAssignments<'a> {
         }
         self.apply(&mut template, context)?;
         Ok(Some((template, positions)))
+    }
+
+    fn scratch_bytes(&self, row: &[Cell]) -> usize {
+        // Text and binary casts take ownership of the input allocation.
+        // Fixed binary padding may reallocate, and literal assignment clones.
+        self.columns
+            .iter()
+            .zip(row)
+            .enumerate()
+            .map(|(i, (&column, value))| {
+                if let Some(literal) = &self.text[i] {
+                    return crate::types::cell_heap_capacity(literal);
+                }
+                let target = &self.target.fields[column].kind;
+                if target.is_text() || target.is_binary() {
+                    crate::write::insert_assignment_scratch(target, value)
+                } else {
+                    0
+                }
+            })
+            .sum()
     }
 
     fn apply(&self, row: &mut [Cell], context: EvalContext<'_>) -> Result<()> {

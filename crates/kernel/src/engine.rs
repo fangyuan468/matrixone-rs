@@ -3592,7 +3592,6 @@ impl Session {
                     };
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     let _access = view.column_access();
-                    let mut source_charges = Vec::new();
                     let (command, selected_rows) = insert_select::materialize_staged(
                         self,
                         command,
@@ -3600,7 +3599,6 @@ impl Session {
                         context,
                         &load_variables,
                         &staged.writes,
-                        &mut source_charges,
                     )?;
                     crate::write::execute_staged(
                         (command, selected_rows),

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -136,6 +137,77 @@ func TestRRInsertSelectWireModes(t *testing.T) {
 			exec(a, "DEALLOCATE PREPARE q")
 		}
 		exec(a, "SET autocommit=1")
+	}
+}
+
+func TestRRInsertSelectWireErrors(t *testing.T) {
+	engine, err := kernel.OpenService(t.TempDir(), "REPEATABLE-READ", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := startFixtureGateway(t, engine)
+	admin := joinClient(t, addr, "fixture", "fixture-only", "default")
+	for _, q := range []string{
+		"CREATE TABLE src(id INT PRIMARY KEY)",
+		"CREATE TABLE dst(id INT PRIMARY KEY)",
+		"CREATE TABLE prior(id INT PRIMARY KEY)",
+		"INSERT INTO src VALUES(1),(2)",
+		"INSERT INTO dst VALUES(2)",
+		"CREATE ROLE rr_copy",
+		"CREATE USER rr_user IDENTIFIED BY 'synthetic-copy' DEFAULT ROLE rr_copy",
+		"GRANT SELECT ON TABLE default.src TO rr_copy",
+		"GRANT INSERT ON TABLE default.dst TO rr_copy",
+		"GRANT SELECT ON TABLE default.dst TO rr_copy",
+		"GRANT INSERT ON TABLE default.prior TO rr_copy",
+		"GRANT SELECT ON TABLE default.prior TO rr_copy",
+	} {
+		joinExec(t, admin, q)
+	}
+	for _, mode := range []string{"text", "sql_prepare", "binary_prepare"} {
+		t.Run(mode, func(t *testing.T) {
+			const selectSQL = "INSERT INTO default.dst SELECT id FROM default.src WHERE id>="
+			user := joinClient(t, addr, "sys:rr_user", "synthetic-copy", "")
+			execute := func() (*mysql.Result, error) { return user.Execute(selectSQL + "1") }
+			switch mode {
+			case "sql_prepare":
+				joinExec(t, user, "PREPARE p FROM '"+selectSQL+"?'")
+				joinExec(t, user, "SET @min=1")
+				execute = func() (*mysql.Result, error) { return user.Execute("EXECUTE p USING @min") }
+			case "binary_prepare":
+				stmt, err := user.Prepare(selectSQL + "?")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stmt.Close()
+				execute = func() (*mysql.Result, error) { return stmt.Execute(int64(1)) }
+			}
+			assertError := func(code uint16) {
+				t.Helper()
+				r, err := execute()
+				if r != nil {
+					r.Close()
+				}
+				var sqlErr *mysql.MyError
+				if !errors.As(err, &sqlErr) || sqlErr.Code != code || sqlErr.State != "HY000" {
+					t.Fatalf("execute returned %v, want %d/HY000", err, code)
+				}
+				t.Logf("execute returned %s", sqlErr)
+			}
+			joinExec(t, user, "BEGIN")
+			joinExec(t, user, "INSERT INTO default.prior VALUES(1)")
+			assertError(1062)
+			if !strings.Contains(user.StatusString(), "SERVER_STATUS_IN_TRANS") {
+				t.Fatalf("lost RR transaction: %s", user.StatusString())
+			}
+			checkJoinRow(t, user, "SELECT 1, COUNT(*) FROM default.dst", 1)
+			checkJoinRow(t, user, "SELECT 1, COUNT(*) FROM default.prior", 1)
+			joinExec(t, admin, "REVOKE SELECT ON TABLE default.src FROM rr_copy")
+			assertError(20101)
+			joinExec(t, user, "ROLLBACK")
+			checkJoinRow(t, admin, "SELECT 1, COUNT(*) FROM dst", 1)
+			checkJoinRow(t, admin, "SELECT 1, COUNT(*) FROM prior", 0)
+			joinExec(t, admin, "GRANT SELECT ON TABLE default.src TO rr_copy")
+		})
 	}
 }
 

@@ -460,7 +460,7 @@ pub(crate) fn write_column(
     let ivfflat = prepare_column_ivfflat(tx, table, schema, old_rows, changes, cancel)?;
     if schema.indexes.iter().any(Index::has_secondary_entries) {
         let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
-        write_regular(&mut entries, table, schema, old_rows, changes, cancel)?;
+        write_regular(&mut entries, table, schema, old_rows, changes, None, cancel)?;
     }
     crate::ivfflat::apply(tx, ivfflat.as_ref())
 }
@@ -699,6 +699,54 @@ pub(crate) fn stage_secondary_batch(
     Ok(())
 }
 
+// Upper bound for one index entry's working buffers. Include value clones,
+// JSON escaping, hex, prefix/row identity copies, and the duplicate diagnostic.
+fn index_scratch(table: &str, index: &Index, schema: &Schema, key: &str, row: &[Cell]) -> usize {
+    let values = index
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(position, &i)| {
+            let prefix = index
+                .prefix_lengths
+                .get(position)
+                .copied()
+                .flatten()
+                .map(|n| n as usize);
+            let json = match &row[i] {
+                Cell::Text(s)
+                | Cell::Date(s)
+                | Cell::DateTime(s)
+                | Cell::Timestamp(s)
+                | Cell::Decimal(s)
+                | Cell::Json(s) => {
+                    let end = prefix
+                        .and_then(|n| s.char_indices().nth(n))
+                        .map_or(s.len(), |(offset, _)| offset);
+                    s[..end]
+                        .bytes()
+                        .map(|b| match b {
+                            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
+                            0..=31 => 6,
+                            _ => 1,
+                        })
+                        .sum::<usize>()
+                }
+                Cell::Binary(v) => prefix.map_or(v.len(), |n| n.min(v.len())).saturating_mul(4),
+                _ => 32,
+            };
+            (json + 48)
+                .saturating_mul(16)
+                .saturating_add(schema.fields[i].name.len().saturating_mul(4))
+        })
+        .sum::<usize>();
+    values
+        .saturating_add(256)
+        .saturating_add(table.len().saturating_mul(8))
+        .saturating_add(index.name.len().saturating_mul(8))
+        .saturating_add(key.len().saturating_mul(4))
+}
+
 /// Large statements use the same private table as the uniqueness workspace.
 /// The caller must roll back the statement if any delta fails.
 pub(crate) fn write_regular(
@@ -707,6 +755,7 @@ pub(crate) fn write_regular(
     schema: &Schema,
     old_rows: &std::collections::HashMap<String, Row>,
     changes: &[(String, Option<Vec<u8>>)],
+    workspace: Option<&crate::rocks::sql_writes::Charge>,
     cancel: &AtomicBool,
 ) -> Result<()> {
     let indexes = schema.secondary_indexes().count();
@@ -714,11 +763,12 @@ pub(crate) fn write_regular(
         return Ok(());
     }
     let inserted = changes.iter().filter(|(_, value)| value.is_some()).count();
-    if old_rows
-        .len()
-        .saturating_add(inserted)
-        .saturating_mul(indexes)
-        <= MAX_WRITE_ENTRIES
+    if workspace.is_none()
+        && old_rows
+            .len()
+            .saturating_add(inserted)
+            .saturating_mul(indexes)
+            <= MAX_WRITE_ENTRIES
     {
         match prepare_regular(entries, table, schema, old_rows, changes, cancel)? {
             RegularPlan::Inline(plan) => return apply_regular(entries, &plan),
@@ -750,14 +800,30 @@ pub(crate) fn write_regular(
     for (row_key, value) in changes {
         check_cancel(cancel)?;
         let Some(value) = value else { continue };
+        let decode = workspace
+            .map(|charge| {
+                charge
+                    .reserve(row_decode_scratch(schema, value))
+                    .map_err(storage)
+            })
+            .transpose()?;
         let row: Row = serde_json::from_slice(value).map_err(storage)?;
         for index in schema.secondary_indexes() {
             check_cancel(cancel)?;
+            let scratch = workspace
+                .map(|charge| {
+                    charge
+                        .reserve(index_scratch(table, index, schema, row_key, &row))
+                        .map_err(storage)
+                })
+                .transpose()?;
             let Some(entry) = entry(table, index, schema, row_key, &row)? else {
                 continue;
             };
             stage_entry(entries, entry, &mut bytes)?;
+            drop(scratch);
         }
+        drop((row, decode));
     }
     Ok(())
 }

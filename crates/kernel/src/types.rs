@@ -27,7 +27,7 @@ pub struct Error {
     pub(crate) aggregate_spill_limit: bool,
 }
 pub type Result<T> = std::result::Result<T, Error>;
-fn row_cell_payload(cell: &Cell) -> usize {
+pub(crate) fn row_cell_payload(cell: &Cell) -> usize {
     match cell {
         Cell::Decimal(v)
         | Cell::Date(v)
@@ -38,6 +38,35 @@ fn row_cell_payload(cell: &Cell) -> usize {
         Cell::Binary(v) => v.len(),
         _ => 0,
     }
+}
+
+pub(crate) fn cell_heap_capacity(cell: &Cell) -> usize {
+    match cell {
+        Cell::Decimal(v)
+        | Cell::Date(v)
+        | Cell::DateTime(v)
+        | Cell::Timestamp(v)
+        | Cell::Json(v)
+        | Cell::Text(v) => v.capacity(),
+        Cell::Binary(v) => v.capacity(),
+        Cell::Vector(v) => v.capacity().saturating_mul(std::mem::size_of::<f32>()),
+        Cell::Vector64(v) => v.capacity().saturating_mul(std::mem::size_of::<f64>()),
+        _ => 0,
+    }
+}
+
+pub(crate) fn row_heap_capacity(row: &Row) -> usize {
+    row.capacity()
+        .saturating_mul(std::mem::size_of::<Cell>())
+        .saturating_add(row.iter().map(cell_heap_capacity).sum::<usize>())
+}
+
+pub(crate) fn row_decode_scratch(schema: &Schema, value: &[u8]) -> usize {
+    // Deserializing an owned row allocates the cells, variable-width data,
+    // and serde's unescaping buffer. Growable vectors may double capacity.
+    (schema.fields.len() * 2 * std::mem::size_of::<Cell>())
+        .saturating_add(value.len().saturating_mul(4))
+        .saturating_add(128)
 }
 
 /// Size estimate for an owned row and its variable-width scalar payload.

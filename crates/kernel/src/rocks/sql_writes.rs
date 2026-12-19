@@ -76,6 +76,13 @@ impl TxnBudget {
         })
     }
     pub(crate) fn reserve(self: &Arc<Self>, kind: BudgetKind, bytes: usize) -> io::Result<Charge> {
+        if bytes == 0 {
+            return Ok(Charge {
+                budget: self.clone(),
+                kind,
+                bytes: 0,
+            });
+        }
         let index = kind.index();
         self.local[index]
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -118,6 +125,12 @@ impl TxnBudget {
     }
 
     #[cfg(test)]
+    pub(crate) fn reset_workspace_peak(&self) {
+        self.workspace_peak
+            .store(self.used_kind(BudgetKind::Workspace), Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
     fn used(&self) -> usize {
         self.local[0].load(Ordering::Acquire)
     }
@@ -126,10 +139,70 @@ impl TxnBudget {
         self.local[kind.index()].load(Ordering::Acquire)
     }
 }
+impl Charge {
+    pub(crate) fn reserve(&self, bytes: usize) -> io::Result<Self> {
+        self.budget.reserve(self.kind, bytes)
+    }
+
+    pub(crate) fn grow(&mut self, bytes: usize) -> io::Result<()> {
+        if bytes != 0 {
+            let mut added = self.reserve(bytes)?;
+            self.bytes += added.bytes;
+            added.bytes = 0;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release(&mut self, bytes: usize) {
+        self.bytes -= bytes;
+        self.budget.local[self.kind.index()].fetch_sub(bytes, Ordering::AcqRel);
+        self.budget.instance.used[self.kind.index()].fetch_sub(bytes, Ordering::AcqRel);
+    }
+
+    /// Replace the old live buffer with the output covered by scratch space.
+    pub(crate) fn replace(&mut self, old: usize, new: usize, mut scratch: Self) -> io::Result<()> {
+        if new > old {
+            let growth = new - old;
+            let from_scratch = growth.min(scratch.bytes);
+            self.grow(growth - from_scratch)?;
+            scratch.bytes -= from_scratch;
+            self.bytes += from_scratch;
+        } else if old > new {
+            self.release(old - new);
+        }
+        Ok(())
+    }
+
+    /// Charge the backing allocation, including the old buffer until growth completes.
+    pub(crate) fn reserve_vec<T>(&mut self, vec: &mut Vec<T>, needed: usize) -> io::Result<()> {
+        let old = vec.capacity();
+        if needed <= old {
+            return Ok(());
+        }
+        let size = std::mem::size_of::<T>();
+        let capacity = needed.max(old.saturating_mul(2)).max(4);
+        self.grow(capacity.checked_mul(size).ok_or_else(budget_error)?)?;
+        vec.try_reserve_exact(capacity - vec.len())
+            .map_err(io::Error::other)?;
+        self.release(old * size);
+        debug_assert_eq!(vec.capacity(), capacity);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workspace_usage(&self) -> (usize, usize) {
+        (
+            self.budget.used_kind(self.kind),
+            self.budget.workspace_peak(),
+        )
+    }
+}
+
 impl Drop for Charge {
     fn drop(&mut self) {
-        self.budget.local[self.kind.index()].fetch_sub(self.bytes, Ordering::AcqRel);
-        self.budget.instance.used[self.kind.index()].fetch_sub(self.bytes, Ordering::AcqRel);
+        if self.bytes != 0 {
+            self.release(self.bytes);
+        }
     }
 }
 fn budget_error() -> io::Error {
@@ -435,7 +508,14 @@ impl SqlWrites {
         s.undo.shrink_to_fit();
     }
     pub(crate) fn discard_undo_prefix(&self, count: usize) {
-        self.state.lock().unwrap().undo.drain(..count);
+        if count != 0 {
+            let mut state = self.state.lock().unwrap();
+            state.undo.drain(..count);
+            // Refunded undo records no longer cover an oversized backing buffer.
+            if state.undo.capacity() > state.undo.len().saturating_mul(2) {
+                state.undo.shrink_to_fit();
+            }
+        }
     }
     pub(crate) fn discard_undo(&self) {
         self.state.lock().unwrap().undo = Vec::new();
