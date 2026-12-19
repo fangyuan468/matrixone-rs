@@ -352,6 +352,34 @@ mod column_id_tests {
     use crate::storage::column_format::column_key;
 
     #[test]
+    fn exact_row_reservations_sync_once_per_window() {
+        let db = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        WriteTransaction::take_column_row_reservations_for_test();
+        for expected in 1..=32 {
+            assert_eq!(
+                reserve_column_ids(&db, ColumnIdKind::Row, 1).unwrap(),
+                expected..=expected
+            );
+        }
+        assert_eq!(WriteTransaction::take_column_row_reservations_for_test(), 1);
+        assert_eq!(
+            reserve_column_ids(&db, ColumnIdKind::Row, 1).unwrap(),
+            33..=33
+        );
+        assert_eq!(WriteTransaction::take_column_row_reservations_for_test(), 1);
+        let other = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        assert_eq!(
+            reserve_column_ids(&other, ColumnIdKind::Row, 1).unwrap(),
+            1..=1
+        );
+        assert_eq!(WriteTransaction::take_column_row_reservations_for_test(), 1);
+    }
+
+    #[test]
     fn reservations_survive_abort_and_reopen() {
         let path = std::env::temp_dir().join(format!(
             "mors-column-identities-{}-{:?}",
@@ -390,9 +418,10 @@ mod column_id_tests {
                 reserve_column_ids(&db, ColumnIdKind::Block, 2).unwrap(),
                 3..=4
             );
+            // Reopen skips the full durable window, including unissued IDs.
             assert_eq!(
                 reserve_column_ids(&db, ColumnIdKind::Transaction, 1).unwrap(),
-                2..=2
+                33..=33
             );
             let view = db.begin_read().unwrap();
             assert_eq!(
@@ -468,7 +497,7 @@ mod column_id_tests {
             let db = Database::builder().open(&path).unwrap();
             assert_eq!(
                 reserve_column_ids(&db, ColumnIdKind::Row, 1).unwrap(),
-                2..=2
+                33..=33
             );
         }
         std::fs::remove_dir_all(path).unwrap();

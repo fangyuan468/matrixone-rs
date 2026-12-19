@@ -5679,6 +5679,14 @@ fn session_writer_stages_private_fragments_under_both_leases() {
                 .is_none()
         );
         let staged_view = engine.db.begin_read().unwrap();
+        let durable_through = staged_view
+            .open_table(FORMAT)
+            .unwrap()
+            .get("column_last_transaction_id")
+            .unwrap()
+            .unwrap()
+            .value();
+        assert!(durable_through >= owner);
         let outcome = Publisher::publish_in(*tx, owner, None, None, |tx, _seq| {
             let mut rows = Vec::new();
             for reference in writes.fragments() {
@@ -5746,9 +5754,11 @@ fn session_writer_stages_private_fragments_under_both_leases() {
                 .unwrap(),
             Some(b"last".to_vec())
         );
+        // Reopen skips the unused part of the durable transaction ID window.
+        let first_after_reopen = durable_through + 1;
         assert_eq!(
             reserve_column_ids(&engine.db, ColumnIdKind::Transaction, 1).unwrap(),
-            (owner + 1)..=(owner + 1)
+            first_after_reopen..=first_after_reopen
         );
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
