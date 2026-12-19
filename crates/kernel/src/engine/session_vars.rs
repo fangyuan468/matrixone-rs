@@ -1,5 +1,5 @@
 //! Implemented session and global settings; unrelated SETs use the SQL parser.
-use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, roles};
+use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, TransactionIsolation, roles};
 use crate::types::{Cell, Column, Kind};
 use crate::variables::{DEFAULT_IDLE_TIMEOUT, session_integer_name, transaction_isolation_name};
 use sqlparser::{
@@ -12,62 +12,64 @@ fn word(token: Option<&Token>, value: &str) -> bool {
     matches!(token, Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(value))
 }
 
-// MO's frontend accepts these characteristics and deliberately performs no
-// semantic action. Retain this syntax for native Engine callers.
-fn set_transaction(tokens: &[Token]) -> Result<()> {
+// Native Engine callers retain the fixed MO syntax-only contract.
+fn set_transaction(tokens: &[Token], service: bool) -> Result<Option<TransactionIsolation>> {
     let mut index = 1;
-    let mut characteristics = 0;
-    while index < tokens.len() {
-        characteristics += 1;
+    let mut isolation = None;
+    let mut access_mode = false;
+    if index == tokens.len() {
+        return Err(Error::unsupported("empty transaction characteristic list"));
+    }
+    loop {
         if word(tokens.get(index), "isolation") {
             if !word(tokens.get(index + 1), "level") {
                 return Err(Error::unsupported("invalid transaction isolation level"));
             }
             index += 2;
-            if word(tokens.get(index), "read") {
-                if !word(tokens.get(index + 1), "committed")
-                    && !word(tokens.get(index + 1), "uncommitted")
-                {
-                    return Err(Error::unsupported("invalid transaction isolation level"));
-                }
-                index += 2;
-            } else if word(tokens.get(index), "repeatable") {
-                if !word(tokens.get(index + 1), "read") {
-                    return Err(Error::unsupported("invalid transaction isolation level"));
-                }
-                index += 2;
-            } else if word(tokens.get(index), "serializable") {
-                index += 1;
+            let first = tokens.get(index);
+            let second = tokens.get(index + 1);
+            let (requested, width) = if word(first, "read") && word(second, "committed") {
+                (Some(TransactionIsolation::ReadCommitted), 2)
+            } else if word(first, "repeatable") && word(second, "read") {
+                (Some(TransactionIsolation::Snapshot), 2)
+            } else if word(first, "read") && word(second, "uncommitted") {
+                (None, 2)
+            } else if word(first, "serializable") {
+                (None, 1)
             } else {
                 return Err(Error::unsupported("invalid transaction isolation level"));
+            };
+            if service {
+                let requested = requested
+                    .ok_or_else(|| Error::unsupported("unsupported transaction isolation level"))?;
+                if isolation.is_some() {
+                    return Err(Error::unsupported("repeated transaction isolation level"));
+                }
+                isolation = Some(requested);
             }
+            index += width;
         } else if word(tokens.get(index), "read") {
             if !word(tokens.get(index + 1), "write") && !word(tokens.get(index + 1), "only") {
                 return Err(Error::unsupported("invalid transaction access mode"));
             }
+            if service && access_mode {
+                return Err(Error::unsupported("repeated transaction access mode"));
+            }
+            access_mode = true;
             index += 2;
         } else {
             return Err(Error::unsupported("invalid transaction characteristic"));
         }
         if index == tokens.len() {
-            break;
+            return Ok(isolation);
         }
-        if tokens.get(index) != Some(&Token::Comma) {
+        if tokens.get(index) != Some(&Token::Comma) || index + 1 == tokens.len() {
             return Err(Error::unsupported(
                 "invalid transaction characteristic list",
             ));
         }
         index += 1;
-        if index == tokens.len() {
-            return Err(Error::unsupported(
-                "invalid transaction characteristic list",
-            ));
-        }
     }
-    if characteristics == 0 || index != tokens.len() {
-        return Err(Error::unsupported("empty transaction characteristic list"));
-    }
-    Ok(())
 }
 
 fn integer_target(token: Option<&Token>) -> Option<&'static str> {
@@ -494,34 +496,12 @@ pub(super) fn execute(
         if prepare || !params.is_empty() {
             return Err(Error::unsupported("SET TRANSACTION cannot be prepared"));
         }
-        if !session.engine.service {
-            set_transaction(&tokens[index..])?;
-        } else {
-            use super::TransactionIsolation::*;
-            let requested = &tokens[index + 1..];
-            let isolation = match requested {
-                [a, b, c, d] if word(Some(a), "isolation") && word(Some(b), "level") => {
-                    if word(Some(c), "read") && word(Some(d), "committed") {
-                        ReadCommitted
-                    } else if word(Some(c), "repeatable") && word(Some(d), "read") {
-                        Snapshot
-                    } else {
-                        return Err(Error::unsupported(
-                            "unsupported transaction isolation level",
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(Error::unsupported(
-                        "SET TRANSACTION requires one supported isolation level",
-                    ));
-                }
-            };
-            if global {
-                return Err(Error::unsupported(
-                    "GLOBAL transaction isolation assignment is not implemented",
-                ));
-            }
+        if session.engine.service && global {
+            return Err(Error::unsupported(
+                "GLOBAL transaction characteristics are not implemented",
+            ));
+        }
+        if let Some(isolation) = set_transaction(&tokens[index..], session.engine.service)? {
             if session.transaction.is_some() {
                 return Err(Error::new(
                     1568,

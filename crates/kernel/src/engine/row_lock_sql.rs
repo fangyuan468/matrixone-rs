@@ -43,6 +43,145 @@ fn ready_expression(expr: &Expr) -> bool {
     }
 }
 
+pub(super) fn acquire_staged_commit_locks(
+    session: &Session,
+    staged: &StagedWriteTxn,
+    logical: &row_locks::Transaction,
+) -> Result<()> {
+    use crate::rocks::sql_writes::{BudgetKind, SECONDARY_PREFIX};
+    use crate::storage::column_format::integer_sort_rank;
+
+    let writes = staged.writes.read_state();
+    let budget = staged.writes.budget();
+    let binding_bytes = writes.bindings().fold(0usize, |total, (_, name, _)| {
+        total.saturating_add(name.len()).saturating_add(256)
+    });
+    let _bindings = budget
+        .reserve(BudgetKind::Locks, binding_bytes)
+        .map_err(storage)?;
+    let mut tables = BTreeMap::new();
+    // The bindings already identify local persistent relations. Read only
+    // their frozen catalog records while holding the write-set guard.
+    let catalog = staged.snapshot.open_table(CATALOG).map_err(storage)?;
+    for (tenant, name, binding) in writes.bindings() {
+        check_cancel(&session.cancel)?;
+        let table = View::Read(&staged.snapshot, tenant, None).key(name);
+        let record = catalog
+            .get(table.as_str())
+            .map_err(storage)?
+            .ok_or_else(|| storage("missing staged catalog binding"))?;
+        let schema: Schema = serde_json::from_slice(record.value()).map_err(storage)?;
+        let integer_primary = schema.single_primary().is_some_and(|i| {
+            schema.fields[i].kind.is_integer() && !schema.extended_primary_format()
+        });
+        let unique = schema
+            .secondary_indexes()
+            .filter(|index| index.unique)
+            .map(|index| index.name.clone())
+            .collect::<Vec<_>>();
+        tables.insert(binding.table_id, (table, integer_primary, unique));
+    }
+    let by_name: BTreeMap<_, _> = tables
+        .iter()
+        .map(|(&id, (table, _, unique))| (table.as_str(), (id, unique)))
+        .collect();
+
+    let table_for = |id| {
+        tables
+            .get(&id)
+            .ok_or_else(|| storage("missing staged row binding"))
+    };
+    let mut bytes = 0usize;
+    let mut last_range = None;
+    for (key, _) in writes.columns() {
+        let (table, integer, _) = table_for(key.table)?;
+        if *integer || key.primary_index == u64::MAX {
+            bytes = bytes.saturating_add(table.len()).saturating_add(48);
+        } else if last_range != Some(key.table) {
+            bytes = bytes.saturating_add(48);
+            last_range = Some(key.table);
+        } else {
+            continue;
+        }
+        bytes = bytes.saturating_add(2 * std::mem::size_of::<row_locks::Lock>());
+    }
+    for (key, _) in writes.kv() {
+        bytes = bytes
+            .saturating_add(key.len())
+            .saturating_add(48 + 2 * std::mem::size_of::<row_locks::Lock>());
+    }
+    let _requests = budget.reserve(BudgetKind::Locks, bytes).map_err(storage)?;
+    let mut locks = Vec::new();
+    let mut last_range = None;
+    for (key, delta) in writes.columns() {
+        check_cancel(&session.cancel)?;
+        let (table, integer, _) = table_for(key.table)?;
+        let id = if key.primary_index == u64::MAX {
+            Some(
+                delta
+                    .origin
+                    .ok_or_else(|| storage("missing staged hidden row identity"))?
+                    .row_id as i64,
+            )
+        } else if *integer {
+            let rank = integer_sort_rank(&key.sort_key)
+                .ok_or_else(|| storage("invalid staged integer sort key"))?;
+            Some((rank ^ (1 << 63)) as i64)
+        } else {
+            None
+        };
+        if let Some(id) = id {
+            locks.push(row_locks::Lock::Row(row_lock_key(
+                key.table,
+                &crate::storage::row_key(table, id),
+            )));
+        } else if last_range != Some(key.table) {
+            locks.push(prefix_range(format!("{}:", key.table)));
+            last_range = Some(key.table);
+        }
+    }
+    for (key, _) in writes.kv() {
+        check_cancel(&session.cancel)?;
+        let entry = key
+            .strip_prefix(SECONDARY_PREFIX)
+            .ok_or_else(|| storage("invalid SQL workspace table"))?;
+        let entry = std::str::from_utf8(entry).map_err(storage)?;
+        let (prefix, _) = entry
+            .rsplit_once('/')
+            .ok_or_else(|| storage("invalid secondary index entry"))?;
+        let (index_path, _) = prefix
+            .rsplit_once('/')
+            .ok_or_else(|| storage("invalid secondary index prefix"))?;
+        let (table, index) = index_path
+            .rsplit_once('/')
+            .ok_or_else(|| storage("invalid secondary index name"))?;
+        let (id, unique) = by_name
+            .get(table)
+            .ok_or_else(|| storage("missing staged index binding"))?;
+        if unique.iter().any(|candidate| candidate == index) {
+            // The overlay stores both removed and added entries, including their
+            // row suffix. RC locks the equality prefix shared by all such rows.
+            locks.push(unique_lock(*id, &entry[..=prefix.len()]));
+        }
+    }
+    drop(writes);
+    logical.acquire_many(
+        &locks,
+        &session.cancel,
+        Some(&session.engine.stopped),
+        session.statement_write_timeout(),
+        false,
+    )
+}
+
+fn row_lock_key(schema_id: u64, key: &str) -> Vec<u8> {
+    format!("{schema_id}:{key}").into_bytes()
+}
+
+fn unique_lock(schema_id: u64, prefix: &str) -> row_locks::Lock {
+    row_locks::Lock::Row(format!("\0index/{schema_id}/{prefix}").into_bytes())
+}
+
 pub(super) fn candidate(
     session: &Session,
     command: &crate::sql::Command,
@@ -668,7 +807,7 @@ fn classify_in_context(
         };
         let key = |id| {
             let key = crate::storage::row_key(&view.key(&name), id);
-            format!("{schema_id}:{key}").into_bytes()
+            row_lock_key(schema_id, &key)
         };
         let lock = if start == end {
             row_locks::Lock::Row(key(start))
@@ -1181,9 +1320,7 @@ fn collect_matching_locks(
                 return Ok(false);
             }
             matches += 1;
-            locks.push(row_locks::Lock::Row(
-                format!("{schema_id}:{key}").into_bytes(),
-            ));
+            locks.push(row_locks::Lock::Row(row_lock_key(schema_id, &key)));
             if let Some(table_key) = &table_key {
                 let updated = if let Some(assignments) = &assignments {
                     let Ok(updated) = crate::write::updated_row(&row, assignments, schema, context)
@@ -1364,9 +1501,7 @@ fn unique_locks(
     for index in schema.indexes.iter().filter(|index| index.unique) {
         for row in rows.into_iter().flatten() {
             if let Some(unique) = crate::indexes::unique_key(table, index, schema, row)? {
-                let lock = row_locks::Lock::Row(
-                    format!("\0index/{schema_id}/{}", unique.prefix).into_bytes(),
-                );
+                let lock = unique_lock(schema_id, &unique.prefix);
                 if !locks.contains(&lock) {
                     locks.push(lock);
                 }

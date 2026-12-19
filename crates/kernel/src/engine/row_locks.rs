@@ -1562,4 +1562,93 @@ mod tests {
         drop(engine);
         let _ = std::fs::remove_dir_all(&path);
     }
+
+    #[test]
+    fn service_rr_commit_cancellation_refunds_partial_and_fully_acquired_locks() {
+        use super::super::{Engine, Session, Transaction as SqlTransaction, TransactionIsolation};
+        let path =
+            std::env::temp_dir().join(format!("mors-rr-commit-cancel-{}", std::process::id()));
+        let engine =
+            Engine::open_service(&path, TransactionIsolation::ReadCommitted, false).unwrap();
+        let sql =
+            |session: &mut Session, statement| session.execute(statement, &[], false).unwrap();
+        let mut rc = engine.session();
+        sql(&mut rc, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+        sql(&mut rc, "INSERT INTO t VALUES(1,10),(2,20)");
+        for native in [false, true] {
+            let mut rr = engine.session();
+            sql(&mut rr, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+            sql(&mut rr, "SET lock_wait_timeout=10");
+            sql(&mut rr, "BEGIN");
+            sql(&mut rr, "UPDATE t SET v=v+1 WHERE id BETWEEN 1 AND 2");
+            let Some(SqlTransaction::Staged(staged)) = rr.transaction.as_ref() else {
+                panic!("expected staged transaction")
+            };
+            let budget = staged.writes.budget();
+            let cancel = rr.cancel.clone();
+            let mut writer = None;
+            if native {
+                // A native writer on disjoint logical scope holds the publication
+                // permit. RR must refund both row locks if that wait is canceled.
+                let logical = Arc::new(engine.logical_locks.transaction().unwrap());
+                take(&logical, Lock::Intent).unwrap();
+                writer = Some(
+                    engine
+                        .write_wait(&AtomicBool::new(false), Duration::ZERO, logical, false)
+                        .unwrap(),
+                );
+            } else {
+                sql(&mut rc, "BEGIN");
+                sql(&mut rc, "SELECT v FROM t WHERE id=2 FOR UPDATE");
+            }
+            let worker = std::thread::spawn(move || {
+                let error = rr.execute("COMMIT", &[], false).unwrap_err();
+                (rr, error)
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let waiting = if native {
+                    engine.write_gate.lock().unwrap().waiting_exclusive == 1
+                } else {
+                    !engine
+                        .logical_locks
+                        .state
+                        .lock()
+                        .unwrap()
+                        .waiters
+                        .is_empty()
+                };
+                if waiting {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "commit did not wait");
+                std::thread::yield_now();
+            }
+            assert!(budget.used_kind(BudgetKind::Locks) > 0);
+            engine.cancel(&cancel);
+            let (mut rr, error) = worker.join().unwrap();
+            assert_eq!((error.code, error.state), (1317, "70100"));
+            assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+            if let Some((tx, permit)) = writer {
+                drop(tx);
+                drop(permit);
+            } else {
+                sql(&mut rc, "ROLLBACK");
+            }
+            cancel.store(false, Ordering::Release);
+            assert!(sql(&mut rr, "SELECT v FROM t").in_transaction);
+            assert!(!sql(&mut rr, "COMMIT").in_transaction);
+            assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+            assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
+        }
+        assert_eq!(
+            sql(&mut rc, "SELECT v FROM t ORDER BY id").rows,
+            vec![
+                vec![crate::types::Cell::Int(12)],
+                vec![crate::types::Cell::Int(22)]
+            ]
+        );
+        drop((rc, engine));
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }

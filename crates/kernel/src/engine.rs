@@ -5046,40 +5046,50 @@ impl Session {
 
     fn finish_transaction(&mut self, commit: bool) -> Result<()> {
         if commit
-            && matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.writes.is_empty())
+            && let Some(Transaction::Staged(staged)) = &self.transaction
+            && !staged.writes.is_empty()
         {
-            let repeatable_read = self.transaction_isolation() == TransactionIsolation::Snapshot;
+            let repeatable_read = staged.repeatable_read_epoch.is_some();
             let logical = if repeatable_read {
-                self.acquire_logical_lock(
-                    row_locks::Lock::Exclusive,
-                    self.statement_write_timeout(),
-                )?
+                self.logical_lock_owner()?
             } else {
                 self.logical
                     .as_ref()
                     .ok_or_else(|| storage("staged writes without logical owner"))?
                     .clone()
             };
-            let (permit, tx) = {
+            let publish = || {
+                if repeatable_read {
+                    row_lock_sql::acquire_staged_commit_locks(self, staged, &logical)?;
+                }
                 let (tx, permit) = self.engine.write_wait(
                     &self.cancel,
                     self.statement_write_timeout(),
-                    logical,
+                    logical.clone(),
                     false,
                 )?;
-                (permit, tx)
-            };
-            if let Some(Transaction::Staged(staged)) = &self.transaction
-                && let Err(mut error) = staged.replay_into(&tx, &self.cancel)
-            {
-                error.fatal = false;
-                drop(tx);
-                drop(permit);
-                if repeatable_read && matches!(error.code, 20619 | 1062) {
-                    self.finish_transaction(false)?;
+                if let Err(mut error) = staged.replay_into(&tx, &self.cancel) {
+                    error.fatal = false;
+                    drop(tx);
+                    drop(permit);
+                    return Err(error);
                 }
-                return Err(error);
-            }
+                Ok((tx, permit))
+            };
+            let checkpoint = repeatable_read.then(|| logical.checkpoint()).transpose()?;
+            let (tx, permit) = match publish() {
+                Ok(writer) => writer,
+                Err(error) => {
+                    if let Some(checkpoint) = checkpoint {
+                        logical.rollback_to(checkpoint);
+                    }
+                    if repeatable_read && matches!(error.code, 20619 | 1062) {
+                        self.finish_transaction(false)?;
+                    }
+                    return Err(error);
+                }
+            };
+            drop(logical);
             self.transaction.take();
             let result = commit_sql_write(tx, &self.engine, None);
             if result.as_ref().is_err_and(|error| error.fatal) {

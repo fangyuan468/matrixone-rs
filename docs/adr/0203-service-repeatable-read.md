@@ -6,10 +6,19 @@
 
 DuckDB 同时在 StartTransaction 固定数据和目录版本，更新使用版本竞争检查。mors 以同步确认后取得的 RocksDB 物理快照覆盖目录、索引和数据，并使用现有读者登记固定冷对象寿命。保持 RC 会违反显式 RR 的读契约。直接升级原生事务需要在原生读写及维护的各个入口保持旧物理快照并重验约束。本决定复用现有 SQL 写集，避免另建版本系统。 [DuckDB 数据与目录读点](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/transaction/duck_transaction_manager.cpp#L83-L114) · [DuckDB 更新冲突测试](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/test/sql/update/test_update_snapshot_versions.test#L13-L96)
 
-服务缺省为 RC。启动配置确定新会话默认，SESSION 的两个变量别名共用设置，DEFAULT 还原启动配置。GLOBAL 值反映启动配置，写入拒绝。服务支持 SET SESSION/LOCAL TRANSACTION 的 RC 和 RR，以及无修饰 SET TRANSACTION 为下一笔事务选择级别。正在运行的事务拒绝改隔离。其他级别及组合显式拒绝。原生 `Engine::open*` 保留原事务策略及 SET TRANSACTION 语法契约。
+服务缺省为 RC。启动配置确定新会话默认，SESSION 的两个变量别名共用设置，DEFAULT 还原启动配置。GLOBAL 值反映启动配置，写入拒绝。服务支持 SET SESSION/LOCAL TRANSACTION 的 RC 和 RR，以及无修饰 SET TRANSACTION 为下一笔事务选择级别。正在运行的事务拒绝改隔离。服务接受单项 READ ONLY 或 READ WRITE，以及一个访问模式和一个受支持隔离级别的组合。访问模式沿用 [ADR 0154](0154-transaction-access-mode.md#2026-12-02-决策修订mo-428-事务访问模式)，写权限和独立的只读变量沿原规则处理。重复或冲突的特征、其他隔离级别和 GLOBAL 设置显式拒绝。原生 `Engine::open*` 保留原事务策略及 SET TRANSACTION 语法契约。
 
-BEGIN 固定 RR 快照。autocommit=0 在首个隐式事务语句建立读点，准备阶段无需创建事务。RC 保留每语句刷新及等待后重验。RR 普通读取、乐观 FOR UPDATE 和首次暂存 DML 共享事务快照并叠加私有写入；权限和对象身份在当前已确认目录检查。CREATE INDEX 保留对象身份，旧查询继续使用原目录，同表暂存写因定义变化在提交时冲突。重建物理表的 ALTER 和同名重建会替换对象身份，旧事务访问该对象返回 20619/HY000。保存点恢复写集，回滚、断连和终态提交释放快照。RR 暂存行首次修改记录物理行逻辑身份及版本。提交独占准入后重验目标表定义、约束、行版本和唯一索引，随后原子同步发布。同键冲突结束事务。即使另一事务插入又删除同一主键，仍用已确认索引墓碑检测该键的变动。显式 COMMIT 的行写冲突返回 20619/HY000，BEGIN 隐式提交旧事务时返回固定 MO 的 20101/HY000。语句失败回退该语句，未知提交沿用现有封锁与重开路径。
+BEGIN 固定 RR 快照。autocommit=0 在首个隐式事务语句建立读点，准备阶段无需创建事务。RC 保留每语句刷新及等待后重验。RR 普通读取、乐观 FOR UPDATE 和首次暂存 DML 共享事务快照并叠加私有写入；权限和对象身份在当前已确认目录检查。CREATE INDEX 保留对象身份，旧查询继续使用原目录，同表暂存写因定义变化在提交时冲突。重建物理表的 ALTER 和同名重建会替换对象身份，旧事务访问该对象返回 20619/HY000。保存点恢复写集，回滚、断连和终态提交释放快照。RR 暂存行首次修改记录物理行逻辑身份及版本。提交先按写集获取逻辑锁，再取得独占原生发布许可。持有两者期间重验目标表定义、约束、行版本和唯一索引，随后原子同步发布。同键冲突结束事务。即使另一事务插入又删除同一主键，仍用已确认索引墓碑检测该键的变动。显式 COMMIT 的行写冲突返回 20619/HY000，BEGIN 隐式提交旧事务时返回固定 MO 的 20101/HY000。语句失败回退该语句，未知提交沿用现有封锁与重开路径。
 
 需要独占原生写事务的命令仍通过原入口。RR 只有能证明其间无其他 SQL 发布时才可提升；无法证明两个读点等价时显式拒绝，原事务及视图继续有效。现有写纪元仅用于此保守提升保护与原生接口原有契约。持有独占许可期间保留快照语义及原生自读。服务管理写入沿用 RC 等待策略。格式继续为 91。
 
 事务内普通单表行写使用暂存路径，范围包括有主键的 INSERT VALUES、UPDATE、DELETE 及现有支持的部分隐藏行键 DELETE。原生提升保护仍覆盖 DDL、临时表写、批量导入、INSERT SELECT、INSERT IGNORE、REPLACE、去重更新、多表修改，以及暂存路径未支持的隐藏行键写、外键、向量和专用索引写。已读视图过期时返回 1235/0A000，调用方可保留该事务的读取或重新开始事务。
+
+
+## 暂存写的提交准入
+
+全局逻辑排他会让只持有独立键锁的 RC 事务阻塞 RR COMMIT。RR 从冻结目录和写集定位旧键、新键和两侧的唯一索引变更，按 RC 的逻辑行键和唯一键获取锁。整数主键和隐藏 RowId 使用点锁，其余主键使用现有表行键范围。锁覆盖实际存在的目标行以及 RC 分类器表示的范围，不新增间隙锁。
+
+原生发布许可内的版本重验可发现已提交的行变动、同键墓碑、目录和唯一性冲突。RC 暂存写或锁定读可以在持有逻辑锁时不持有发布许可，因此单用版本重验或意向锁会跨过其行锁与范围锁。DDL 沿现有独占逻辑准入，与表内请求冲突。RR 先等待逻辑锁，再进入原生发布区，阻塞方可在等待期间结束事务。重试保留原快照与私有写，失败回收本次 COMMIT 获取的锁和预算。版本或唯一性冲突仍结束事务。
+
+DuckDB 在目标行检查版本冲突，并在提交互斥区内完成发布。mors 在本地复用已有逻辑锁处理 RC 与 RR 的交互，原生发布区继续承担重验、同步和未知结果封锁。 [DuckDB 行冲突](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/table/chunk_info.cpp#L476-L505) · [DuckDB 提交](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/transaction/duck_transaction_manager.cpp#L419-L439)

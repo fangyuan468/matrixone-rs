@@ -39,7 +39,7 @@
 | [crates/kernel/src/datetime.rs](../crates/kernel/src/datetime.rs) | 190 |
 | [crates/kernel/src/decimal.rs](../crates/kernel/src/decimal.rs) | 1636 |
 | [crates/kernel/src/default_expr.rs](../crates/kernel/src/default_expr.rs) | 115 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 5294 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 5304 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 347 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 1292 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 192 |
@@ -69,15 +69,15 @@
 | [crates/kernel/src/engine/role_rules.rs](../crates/kernel/src/engine/role_rules.rs) | 686 |
 | [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 1259 |
 | [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 3212 |
-| [crates/kernel/src/engine/row_lock_sql.rs](../crates/kernel/src/engine/row_lock_sql.rs) | 1987 |
-| [crates/kernel/src/engine/row_locks.rs](../crates/kernel/src/engine/row_locks.rs) | 1565 |
+| [crates/kernel/src/engine/row_lock_sql.rs](../crates/kernel/src/engine/row_lock_sql.rs) | 2122 |
+| [crates/kernel/src/engine/row_locks.rs](../crates/kernel/src/engine/row_locks.rs) | 1654 |
 | [crates/kernel/src/engine/select_lock.rs](../crates/kernel/src/engine/select_lock.rs) | 169 |
 | [crates/kernel/src/engine/select_source.rs](../crates/kernel/src/engine/select_source.rs) | 130 |
 | [crates/kernel/src/engine/select_source_tests.rs](../crates/kernel/src/engine/select_source_tests.rs) | 563 |
 | [crates/kernel/src/engine/service_initialization_tests.rs](../crates/kernel/src/engine/service_initialization_tests.rs) | 1121 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 398 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 97 |
-| [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 1131 |
+| [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 1111 |
 | [crates/kernel/src/engine/snapshot_query.rs](../crates/kernel/src/engine/snapshot_query.rs) | 164 |
 | [crates/kernel/src/engine/sort_result_tests.rs](../crates/kernel/src/engine/sort_result_tests.rs) | 78 |
 | [crates/kernel/src/engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) | 2801 |
@@ -353,7 +353,7 @@
 | [crates/kernel/tests/integration/tenant_namespaces.rs](../crates/kernel/tests/integration/tenant_namespaces.rs) | 262 |
 | [crates/kernel/tests/integration/time_columns.rs](../crates/kernel/tests/integration/time_columns.rs) | 176 |
 | [crates/kernel/tests/integration/timestamp_columns.rs](../crates/kernel/tests/integration/timestamp_columns.rs) | 170 |
-| [crates/kernel/tests/integration/transaction_isolation.rs](../crates/kernel/tests/integration/transaction_isolation.rs) | 779 |
+| [crates/kernel/tests/integration/transaction_isolation.rs](../crates/kernel/tests/integration/transaction_isolation.rs) | 1123 |
 | [crates/kernel/tests/integration/transaction_snapshots.rs](../crates/kernel/tests/integration/transaction_snapshots.rs) | 212 |
 | [crates/kernel/tests/integration/truncate.rs](../crates/kernel/tests/integration/truncate.rs) | 101 |
 | [crates/kernel/tests/integration/unicode_identifiers.rs](../crates/kernel/tests/integration/unicode_identifiers.rs) | 323 |
@@ -555,6 +555,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 548 个代码文件，332780 行。
+合计 548 个代码文件，333338 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。
