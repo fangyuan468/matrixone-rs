@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-20 — C-08 多核 morsel 调度第一轮
+
+- **Changed** `CpuPool` 按 `MORS_PARALLEL_WORKERS` 和主机并行度创建共享 CPU 许可，FIFO 等待队列支持取消唤醒。向量冷块扫描使用多个 scoped worker lane、有界输入和结果槽，并按提交顺序合并结果。
+- **Changed** 直接冷计数的 worker 通过共享 CPU 许可执行，生产入口从查询 `Budget` 派生并行子预算。`ObjectCache` 增加命中、未命中、锁等待、错误和取消计数，缓存结构暂不改变。
+- **Validation** `cargo fmt --all`、`cargo check --locked --tests -p mors-kernel`、`/opt/homebrew/bin/python3.14 scripts/code_inventory.py` 和 58 个 Python 门禁测试已通过。Linux Docker 窄测试、`make check-docker` 和 1/2/4 worker 对照因 Docker daemon 不可用尚未执行。
+
 ### 2026-12-20 — B-07 RR INSERT SELECT JSON 预算
 
 - 修复 JSON 文本赋值按固定倍率预留暂存空间导致合法长字符串在解析前误报 1037/HY001。预算现在按 JSON 结构节点、字符串内容和规范化与渲染缓冲的重叠生命周期估算，继续受事务与实例上限约束。

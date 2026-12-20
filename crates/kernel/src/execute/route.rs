@@ -948,8 +948,9 @@ impl Route {
                             )?;
                             drop(early);
                             if let Some(worker) = &mut worker {
-                                if let Some(previous) =
-                                    worker.drain(&mut coordinator.borrow_mut())?
+                                if worker.capacity() == 0
+                                    && let Some(previous) =
+                                        worker.drain(&mut coordinator.borrow_mut())?
                                 {
                                     previous.merge(&mut sum, cancel)?;
                                 }
@@ -969,10 +970,12 @@ impl Route {
                         })
                     },
                 );
-                if let Some(worker) = &mut worker
-                    && let Some(previous) = worker.drain(&mut coordinator.borrow_mut())?
-                {
-                    previous.merge(&mut sum, cancel)?;
+                if let Some(worker) = &mut worker {
+                    while worker.pending()
+                        && let Some(previous) = worker.drain(&mut coordinator.borrow_mut())?
+                    {
+                        previous.merge(&mut sum, cancel)?;
+                    }
                 }
                 scan
             },

@@ -11,7 +11,7 @@ mod join;
 mod physical;
 pub(crate) mod plan;
 pub(crate) mod route;
-mod scheduler;
+pub(crate) mod scheduler;
 mod set;
 #[cfg(test)]
 pub(crate) mod spill;

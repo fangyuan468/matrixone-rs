@@ -241,9 +241,7 @@ fn parallel_count_workers() -> Option<usize> {
 }
 
 fn parallel_workers(minimum: usize) -> Option<usize> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(8);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
     let workers = std::env::var("MORS_PARALLEL_WORKERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
@@ -2365,12 +2363,25 @@ impl View<'_> {
         Err(bad(format!("unknown relation {name}")))
     }
 
+    #[cfg(test)]
     pub(crate) fn parallel_count(
         &self,
         name: &str,
         schema: &Schema,
         cancel: &AtomicBool,
         columns: &[Option<usize>],
+    ) -> Result<Option<Vec<i64>>> {
+        let budget = crate::batch::lease::Budget::new(MAX_SCAN);
+        self.parallel_count_with_budget(name, schema, cancel, columns, &budget)
+    }
+
+    pub(crate) fn parallel_count_with_budget(
+        &self,
+        name: &str,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        columns: &[Option<usize>],
+        budget: &crate::batch::lease::Budget,
     ) -> Result<Option<Vec<i64>>> {
         if let Self::Write(tx, _, _) = self
             && let Some((tenant, stored)) = self.column_table(name)?
@@ -2402,8 +2413,8 @@ impl View<'_> {
             Ok(inputs) => inputs,
             Err(_) => return Ok(None),
         };
-        let Some(mut counts) = column_engine_read::parallel_count_cold(
-            &view, tenant, table, schema, &inputs, cancel, workers, columns,
+        let Some(mut counts) = column_engine_read::parallel_count_cold_with_budget(
+            &view, tenant, table, schema, &inputs, cancel, workers, columns, budget,
         )?
         else {
             return Ok(None);

@@ -1474,9 +1474,17 @@ impl ScanOp {
                         let peer_io = |read: &mut dyn FnMut() -> Result<()>| {
                             peer.borrow_mut().without_cpu(read)
                         };
+                        let mut counted_worker = false;
                         while let Some(block) = next_shared_block(&peer)? {
                             if input.stop.load(AtomicOrdering::Acquire) {
                                 break;
+                            }
+                            if !counted_worker {
+                                scan_ctx
+                                    .stats
+                                    .workers_used
+                                    .fetch_add(1, AtomicOrdering::Relaxed);
+                                counted_worker = true;
                             }
                             reader.scan_cold_block(
                                 block,
@@ -1565,19 +1573,23 @@ impl ScanOp {
                                 },
                             );
                         };
-                        // Put the peeked block first by scanning it on primary while the worker
-                        // drains the continuous stream from shared_pages without pair barriers.
+                        // Keep one bounded task per worker. Each task owns its reader and takes
+                        // the next block from the shared catalog cursor, while the coordinator
+                        // scans the peeked block on its own permit.
+                        let worker_count = worker.capacity();
                         scan_ctx
                             .stats
                             .workers_used
-                            .fetch_max(2, AtomicOrdering::Relaxed);
-                        worker.submit(
-                            ColdScanInput {
-                                tx,
-                                stop: stop.clone(),
-                            },
-                            scan_ctx.cancel,
-                        )?;
+                            .fetch_max(1, AtomicOrdering::Relaxed);
+                        for _ in 0..worker_count {
+                            worker.submit(
+                                ColdScanInput {
+                                    tx: tx.clone(),
+                                    stop: stop.clone(),
+                                },
+                                scan_ctx.cancel,
+                            )?;
+                        }
 
                         let main_res: Result<()> = (|| {
                             let mut next_b = Some(first_worker_block);
@@ -1639,7 +1651,12 @@ impl ScanOp {
                             stop.store(true, AtomicOrdering::Release);
                         }
                         drop(rx);
-                        let drain_res = worker.drain(&mut primary.borrow_mut());
+                        let drain_res = (|| {
+                            while worker.pending() {
+                                worker.drain(&mut primary.borrow_mut())?;
+                            }
+                            Ok(())
+                        })();
                         main_res?;
                         drain_res?;
 
@@ -4403,7 +4420,13 @@ impl HashAggregateOp {
                 let Ok(_scratch) = exec.budget.reserve(crate::types::MAX_SCAN) else {
                     return Ok(None);
                 };
-                view.parallel_count(&scan.table, &scan.schema, exec.cancel, &columns)
+                view.parallel_count_with_budget(
+                    &scan.table,
+                    &scan.schema,
+                    exec.cancel,
+                    &columns,
+                    exec.budget,
+                )
             }
             PhysicalOp::Filter(FilterOp {
                 input,

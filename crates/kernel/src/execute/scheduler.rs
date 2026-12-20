@@ -1,17 +1,19 @@
 //! Bound CPU use across sessions and hand off one owned morsel at a time.
+use std::collections::VecDeque;
 use std::sync::{
-    Condvar, Mutex, OnceLock,
+    Arc, Condvar, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc::{Receiver, SyncSender, sync_channel},
 };
 
 use crate::types::{Result, check_cancel, storage};
 
-pub(super) struct CpuPool {
+pub(crate) struct CpuPool {
     limit: usize,
     active: Mutex<usize>,
+    waiters: Mutex<VecDeque<u64>>,
+    next_waiter: std::sync::atomic::AtomicU64,
     available: Condvar,
-    worker: AtomicBool,
 }
 
 impl CpuPool {
@@ -19,12 +21,13 @@ impl CpuPool {
         Self {
             limit,
             active: Mutex::new(0),
+            waiters: Mutex::new(VecDeque::new()),
+            next_waiter: std::sync::atomic::AtomicU64::new(0),
             available: Condvar::new(),
-            worker: AtomicBool::new(false),
         }
     }
 
-    pub(super) fn shared() -> &'static Self {
+    pub(crate) fn shared() -> &'static Self {
         static POOL: OnceLock<CpuPool> = OnceLock::new();
         POOL.get_or_init(|| {
             let available = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -32,7 +35,7 @@ impl CpuPool {
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(2);
-            Self::new(available.min(requested).clamp(1, 2))
+            Self::new(available.min(requested).max(1))
         })
     }
 
@@ -41,11 +44,41 @@ impl CpuPool {
         *self.active.lock().unwrap_or_else(|err| err.into_inner())
     }
 
+    pub(crate) fn with_permit<T>(
+        &self,
+        cancel: &AtomicBool,
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let _permit = self.acquire(cancel)?;
+        run()
+    }
+
     fn acquire(&self, cancel: &AtomicBool) -> Result<CpuPermit<'_>> {
+        check_cancel(cancel)?;
         let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
+        let ticket = self.next_waiter.fetch_add(1, Ordering::Relaxed);
+        self.waiters
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push_back(ticket);
         loop {
-            check_cancel(cancel)?;
-            if *active < self.limit {
+            if cancel.load(Ordering::Acquire) {
+                self.remove_waiter(ticket);
+                self.available.notify_all();
+                return Err(check_cancel(cancel).unwrap_err());
+            }
+            let first = self
+                .waiters
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .front()
+                .copied()
+                == Some(ticket);
+            if *active < self.limit && first {
+                self.waiters
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .pop_front();
                 *active += 1;
                 return Ok(CpuPermit { pool: self });
             }
@@ -56,13 +89,20 @@ impl CpuPool {
         }
     }
 
+    fn remove_waiter(&self, ticket: u64) {
+        let mut waiters = self.waiters.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(index) = waiters.iter().position(|queued| *queued == ticket) {
+            waiters.remove(index);
+        }
+    }
+
     pub(super) fn wake(&self) {
         let _lock = self.active.lock().unwrap_or_else(|err| err.into_inner());
         self.available.notify_all();
     }
 
     pub(super) fn has_idle_worker(&self) -> bool {
-        self.limit >= 2 && !self.worker.load(Ordering::Acquire)
+        self.limit >= 2
     }
 
     /// A raw correlated subquery can invoke another column plan on the
@@ -84,7 +124,7 @@ impl CpuPool {
         &self,
         cancel: &AtomicBool,
         parallel: bool,
-        mut run: impl FnMut(I) -> Result<O> + Send,
+        run: impl Fn(I) -> Result<O> + Send + Sync,
         produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
     ) -> Result<T> {
         let mut coordinator = Coordinator {
@@ -97,13 +137,6 @@ impl CpuPool {
         } else {
             produce(&mut coordinator, None)
         }
-    }
-}
-
-struct WorkerSlot<'a>(&'a AtomicBool);
-impl Drop for WorkerSlot<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -129,57 +162,71 @@ pub(super) struct Coordinator<'a> {
 }
 
 pub(super) struct Worker<I, O> {
+    lanes: Vec<WorkerLane<I, O>>,
+    pending: VecDeque<usize>,
+    next_lane: usize,
+}
+
+struct WorkerLane<I, O> {
     supply: SyncSender<I>,
     results: Receiver<Result<O>>,
-    pending: bool,
 }
 
 impl Coordinator<'_> {
     pub(super) fn with_worker<I: Send, O: Send, T>(
         &mut self,
-        mut run: impl FnMut(I, &mut Coordinator<'_>) -> Result<O> + Send,
+        run: impl Fn(I, &mut Coordinator<'_>) -> Result<O> + Send + Sync,
         produce: impl FnOnce(&mut Coordinator<'_>, Option<Worker<I, O>>) -> Result<T>,
     ) -> Result<T> {
         let (pool, cancel) = (self.pool, self.cancel);
-        if self.permit.is_none() || pool.limit < 2 || pool.worker.swap(true, Ordering::AcqRel) {
+        if self.permit.is_none() || pool.limit < 2 {
             return produce(self, None);
         }
-        let _worker = WorkerSlot(&pool.worker);
         std::thread::scope(|scope| {
-            let (supply, next) = sync_channel(1);
-            let (complete, results) = sync_channel(1);
-            let task = std::thread::Builder::new()
-                .name("mors-morsel".into())
-                .spawn_scoped(scope, move || {
-                    while let Ok(input) = next.recv() {
-                        let result = pool.acquire(cancel).and_then(|permit| {
-                            run(
-                                input,
-                                &mut Coordinator {
-                                    pool,
-                                    cancel,
-                                    permit: Some(permit),
-                                },
-                            )
-                        });
-                        if complete.send(result).is_err() || check_cancel(cancel).is_err() {
-                            break;
+            let run = Arc::new(run);
+            let mut lanes = Vec::with_capacity(pool.limit - 1);
+            let mut tasks = Vec::with_capacity(pool.limit - 1);
+            for index in 0..pool.limit - 1 {
+                let (supply, next) = sync_channel(1);
+                let (complete, results) = sync_channel(1);
+                let run = Arc::clone(&run);
+                let task = std::thread::Builder::new()
+                    .name(format!("mors-morsel-{index}"))
+                    .spawn_scoped(scope, move || {
+                        while let Ok(input) = next.recv() {
+                            let result = pool.acquire(cancel).and_then(|permit| {
+                                run(
+                                    input,
+                                    &mut Coordinator {
+                                        pool,
+                                        cancel,
+                                        permit: Some(permit),
+                                    },
+                                )
+                            });
+                            if complete.send(result).is_err() || check_cancel(cancel).is_err() {
+                                break;
+                            }
                         }
-                    }
-                })
-                .map_err(storage)?;
+                    })
+                    .map_err(storage)?;
+                lanes.push(WorkerLane { supply, results });
+                tasks.push(task);
+            }
             let result = produce(
                 self,
                 Some(Worker {
-                    supply,
-                    results,
-                    pending: false,
+                    lanes,
+                    pending: VecDeque::new(),
+                    next_lane: 0,
                 }),
             );
             // A stopped producer may leave a read in flight. Let it reacquire
             // CPU and release its snapshot borrow before returning.
             drop(self.permit.take());
-            task.join().map_err(|_| storage("morsel worker panicked"))?;
+            for task in tasks {
+                task.join().map_err(|_| storage("morsel worker panicked"))?;
+            }
             result
         })
     }
@@ -209,23 +256,41 @@ impl Coordinator<'_> {
 }
 
 impl<I, O> Worker<I, O> {
+    pub(super) fn capacity(&self) -> usize {
+        self.lanes.len().saturating_sub(self.pending.len())
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(super) fn submit(&mut self, input: I, cancel: &AtomicBool) -> Result<()> {
-        debug_assert!(!self.pending);
-        if self.supply.try_send(input).is_err() {
-            check_cancel(cancel)?;
+        if self.lanes.is_empty() {
             return Err(storage("morsel worker stopped"));
         }
-        self.pending = true;
-        Ok(())
+        let mut input = Some(input);
+        for offset in 0..self.lanes.len() {
+            let index = (self.next_lane + offset) % self.lanes.len();
+            match self.lanes[index].supply.try_send(input.take().unwrap()) {
+                Ok(()) => {
+                    self.pending.push_back(index);
+                    self.next_lane = (index + 1) % self.lanes.len();
+                    return Ok(());
+                }
+                Err(std::sync::mpsc::TrySendError::Full(value)) => input = Some(value),
+                Err(std::sync::mpsc::TrySendError::Disconnected(value)) => input = Some(value),
+            }
+        }
+        check_cancel(cancel)?;
+        Err(storage("morsel worker queue is full or stopped"))
     }
 
     pub(super) fn drain(&mut self, coordinator: &mut Coordinator<'_>) -> Result<Option<O>> {
-        if !self.pending {
+        let Some(index) = self.pending.pop_front() else {
             return Ok(None);
-        }
-        self.pending = false;
+        };
         drop(coordinator.permit.take());
-        let result = self
+        let result = self.lanes[index]
             .results
             .recv()
             .map_err(|_| storage("morsel worker stopped"));
@@ -240,6 +305,145 @@ impl<I, O> Worker<I, O> {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn configured_four_workers_run_bounded_tasks_on_distinct_lanes() {
+        let pool = CpuPool::new(4);
+        let cancel = AtomicBool::new(false);
+        let barrier = Arc::new(Barrier::new(3));
+        let thread_ids = Arc::new(Mutex::new(std::collections::HashSet::new()));
+        let result = pool
+            .run_ready(
+                &cancel,
+                true,
+                {
+                    let barrier = Arc::clone(&barrier);
+                    let thread_ids = Arc::clone(&thread_ids);
+                    move |value: usize| {
+                        thread_ids
+                            .lock()
+                            .unwrap()
+                            .insert(std::thread::current().id());
+                        barrier.wait();
+                        Ok::<_, crate::types::Error>(value * 2)
+                    }
+                },
+                |coordinator, worker| {
+                    let mut worker = worker.unwrap();
+                    assert_eq!(worker.capacity(), 3);
+                    for value in 1..=3 {
+                        worker.submit(value, &cancel)?;
+                    }
+                    let mut values = Vec::new();
+                    while worker.pending() {
+                        values.push(worker.drain(coordinator)?.unwrap());
+                    }
+                    values.sort_unstable();
+                    Ok(values)
+                },
+            )
+            .unwrap();
+        assert_eq!(result, vec![2, 4, 6]);
+        assert_eq!(thread_ids.lock().unwrap().len(), 3);
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn worker_limit_one_two_and_four_has_expected_lane_count() {
+        for (limit, expected) in [(1, None), (2, Some(1)), (4, Some(3))] {
+            let pool = CpuPool::new(limit);
+            let cancel = AtomicBool::new(false);
+            pool.run_ready(
+                &cancel,
+                true,
+                |_: ()| Ok::<_, crate::types::Error>(()),
+                |_, worker| {
+                    assert_eq!(worker.as_ref().map(Worker::capacity), expected);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(pool.active_for_test(), 0);
+        }
+    }
+
+    #[test]
+    fn cpu_waiters_acquire_permits_in_fifo_ticket_order() {
+        use std::time::{Duration, Instant};
+
+        let pool = CpuPool::new(1);
+        let cancel = AtomicBool::new(false);
+        let held = pool.acquire(&cancel).unwrap();
+        let (order_tx, order_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let pool_ref = &pool;
+            let cancel_ref = &cancel;
+            for index in 0..3 {
+                let order_tx = order_tx.clone();
+                scope.spawn(move || {
+                    let permit = pool_ref.acquire(cancel_ref).unwrap();
+                    order_tx.send(index).unwrap();
+                    drop(permit);
+                });
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while pool.waiters.lock().unwrap().len() < index + 1 {
+                    assert!(Instant::now() < deadline, "waiter did not join the queue");
+                    std::thread::yield_now();
+                }
+            }
+            drop(held);
+            let order: Vec<_> = (0..3).map(|_| order_rx.recv().unwrap()).collect();
+            assert_eq!(order, vec![0, 1, 2]);
+        });
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn cancelled_cpu_waiter_is_removed_before_the_next_ticket_runs() {
+        use std::time::{Duration, Instant};
+
+        let pool = CpuPool::new(1);
+        let held_cancel = AtomicBool::new(false);
+        let held = pool.acquire(&held_cancel).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let next_cancel = AtomicBool::new(false);
+        let (cancelled_tx, cancelled_rx) = std::sync::mpsc::channel();
+        let (next_tx, next_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                cancelled_tx
+                    .send(pool.acquire(&cancelled).err().unwrap().code)
+                    .unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while pool.waiters.lock().unwrap().len() < 1 {
+                assert!(
+                    Instant::now() < deadline,
+                    "cancelled waiter did not join queue"
+                );
+                std::thread::yield_now();
+            }
+            scope.spawn(|| {
+                let permit = pool.acquire(&next_cancel).unwrap();
+                next_tx.send(()).unwrap();
+                drop(permit);
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while pool.waiters.lock().unwrap().len() < 2 {
+                assert!(Instant::now() < deadline, "next waiter did not join queue");
+                std::thread::yield_now();
+            }
+            cancelled.store(true, Ordering::Release);
+            pool.wake();
+            assert_eq!(
+                cancelled_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+                1317
+            );
+            drop(held);
+            next_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+        assert_eq!(pool.active_for_test(), 0);
+    }
 
     #[test]
     fn w4_p1b3_missing_object_error_does_not_wait_for_cache_or_cpu() {
@@ -374,7 +578,7 @@ mod tests {
             assert!(error.message.contains("earlier worker budget error"));
         });
         assert_eq!(parent.used(), 0);
-        assert!(!pool.worker.load(Ordering::Acquire));
+        assert_eq!(pool.active_for_test(), 0);
         assert_eq!(*pool.active.lock().unwrap(), 0);
     }
 
@@ -392,9 +596,9 @@ mod tests {
                 let (complete, results) = sync_channel::<Result<()>>(1);
                 drop(complete);
                 let mut worker = Worker {
-                    supply,
-                    results,
-                    pending: true,
+                    lanes: vec![WorkerLane { supply, results }],
+                    pending: VecDeque::from([0]),
+                    next_lane: 0,
                 };
                 let mut coordinator = Coordinator {
                     pool: &pool,
@@ -403,7 +607,7 @@ mod tests {
                 };
                 let error = worker.drain(&mut coordinator).unwrap_err();
                 cancel.store(true, Ordering::Release);
-                worker.pending = true;
+                worker.pending.push_back(0);
                 let cancelled = worker.drain(&mut coordinator).unwrap_err();
                 done_tx.send((error, cancelled)).unwrap();
             });
@@ -539,7 +743,7 @@ mod tests {
     fn w4_p1b3_cancelled_object_read_does_not_wait_for_cache_cleanup() {
         use crate::storage::{
             column_format::encode_column,
-            column_objects::{ColumnObjects, with_cache_lock_for_test},
+            column_objects::{ColumnObjects, cache_metrics_for_test, with_cache_lock_for_test},
         };
         use crate::types::{Cell, Kind};
         use std::time::Duration;
@@ -556,6 +760,7 @@ mod tests {
         let ranges = objects.persist(31, &[(9, 2, &payload)], 4096).unwrap();
         let pool = CpuPool::new(2);
         let cancel = AtomicBool::new(false);
+        let metrics_before = cache_metrics_for_test();
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -605,6 +810,10 @@ mod tests {
             drop((first, second));
         });
         assert_eq!(*pool.active.lock().unwrap(), 0);
+        assert!(
+            cache_metrics_for_test().4 > metrics_before.4,
+            "cancelled cache read was not recorded"
+        );
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -638,7 +847,7 @@ mod tests {
         );
         assert!(result.unwrap_err().message.contains("earlier worker error"));
         assert_eq!(parent.used(), 0);
-        assert!(!pool.worker.load(Ordering::Acquire));
+        assert_eq!(pool.active_for_test(), 0);
         assert_eq!(*pool.active.lock().unwrap(), 0);
         let result = pool.run_ready(
             &cancel,
@@ -658,7 +867,7 @@ mod tests {
         );
         assert_eq!(result.unwrap_err().code, 1317);
         assert_eq!(parent.used(), 0);
-        assert!(!pool.worker.load(Ordering::Acquire));
+        assert_eq!(pool.active_for_test(), 0);
         assert_eq!(*pool.active.lock().unwrap(), 0);
     }
 
@@ -705,7 +914,7 @@ mod tests {
             result.unwrap_err().message,
             "storage failure: synthetic worker error"
         );
-        assert!(!pool.worker.load(Ordering::Acquire));
+        assert_eq!(pool.active_for_test(), 0);
         assert_eq!(*pool.active.lock().unwrap(), 0);
 
         pool.run_ready(&cancel, true, work, |_, worker| {
@@ -713,7 +922,7 @@ mod tests {
             worker.submit(3, &cancel)
         })
         .unwrap();
-        assert!(!pool.worker.load(Ordering::Acquire));
+        assert_eq!(pool.active_for_test(), 0);
         assert_eq!(*pool.active.lock().unwrap(), 0);
     }
 
@@ -739,9 +948,9 @@ mod tests {
                             cancel.store(true, Ordering::Release);
                         }
                         let mut disconnected = Worker {
-                            supply,
-                            results,
-                            pending: false,
+                            lanes: vec![WorkerLane { supply, results }],
+                            pending: VecDeque::new(),
+                            next_lane: 0,
                         };
                         let result = disconnected.submit(1, &cancel);
                         closing.join().unwrap();
@@ -754,7 +963,7 @@ mod tests {
             } else {
                 assert_eq!(error.message, "storage failure: morsel worker stopped");
             }
-            assert!(!pool.worker.load(Ordering::Acquire));
+            assert_eq!(pool.active_for_test(), 0);
             assert_eq!(*pool.active.lock().unwrap(), 0);
         }
     }

@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 const HEADER: u64 = 32;
 const ENTRY: u64 = 32;
@@ -89,10 +89,38 @@ fn cache() -> &'static Mutex<ObjectCache> {
     CACHE.get_or_init(|| Mutex::new(ObjectCache::default()))
 }
 
+static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+static CACHE_LOCK_WAITS: AtomicU64 = AtomicU64::new(0);
+static CACHE_ERRORS: AtomicU64 = AtomicU64::new(0);
+static CACHE_CANCELLATIONS: AtomicU64 = AtomicU64::new(0);
+
+fn cache_lock() -> MutexGuard<'static, ObjectCache> {
+    match cache().try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::WouldBlock) => {
+            CACHE_LOCK_WAITS.fetch_add(1, Ordering::Relaxed);
+            cache().lock().unwrap_or_else(|err| err.into_inner())
+        }
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn with_cache_lock_for_test<T>(run: impl FnOnce() -> T) -> T {
-    let _guard = cache().lock().unwrap();
+    let _guard = cache_lock();
     run()
+}
+
+#[cfg(test)]
+pub(crate) fn cache_metrics_for_test() -> (u64, u64, u64, u64, u64) {
+    (
+        CACHE_HITS.load(Ordering::Relaxed),
+        CACHE_MISSES.load(Ordering::Relaxed),
+        CACHE_LOCK_WAITS.load(Ordering::Relaxed),
+        CACHE_ERRORS.load(Ordering::Relaxed),
+        CACHE_CANCELLATIONS.load(Ordering::Relaxed),
+    )
 }
 
 #[cfg(test)]
@@ -111,6 +139,14 @@ fn cached_object_with_io(
     let identity = match super::column_engine_read::scan_io(io, || fs::metadata(path)) {
         Ok(meta) => FileIdentity::from_metadata(&meta),
         Err(error) => {
+            if error
+                .get_ref()
+                .is_some_and(|source| source.is::<crate::rocks::ScanIoError>())
+            {
+                CACHE_CANCELLATIONS.fetch_add(1, Ordering::Relaxed);
+            } else {
+                CACHE_ERRORS.fetch_add(1, Ordering::Relaxed);
+            }
             if !error
                 .get_ref()
                 .is_some_and(|e| e.is::<crate::rocks::ScanIoError>())
@@ -125,7 +161,7 @@ fn cached_object_with_io(
                             cache.remove(path);
                         }
                     } else {
-                        cache().lock().unwrap().remove(path);
+                        cache_lock().remove(path);
                     }
                     Err::<(), _>(io::Error::other("cache cleanup after failed read"))
                 });
@@ -135,7 +171,7 @@ fn cached_object_with_io(
     };
     // The guard must be dropped inside the handoff, before reacquiring CPU.
     let hit = super::column_engine_read::scan_io(io, || {
-        let mut cache = cache().lock().unwrap();
+        let mut cache = cache_lock();
         if let Some(index) = cache
             .entries
             .iter()
@@ -151,8 +187,10 @@ fn cached_object_with_io(
         }
     })?;
     if let Some(hit) = hit {
+        CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Ok((hit, 0));
     }
+    CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
     let file = super::column_engine_read::scan_io(io, || File::open(path))?;
     let opened =
         FileIdentity::from_metadata(&super::column_engine_read::scan_io(io, || file.metadata())?);
@@ -224,7 +262,7 @@ fn cached_object_with_io(
     // Serialize installation and identity recheck with GC; return only after
     // dropping the guard so CPU reacquisition cannot block other readers.
     super::column_engine_read::scan_io(io, || {
-        let mut cache = cache().lock().unwrap();
+        let mut cache = cache_lock();
         if FileIdentity::from_metadata(&fs::metadata(path)?) != identity {
             return Err(invalid("object changed during open"));
         }
@@ -441,7 +479,7 @@ impl ColumnObjects {
     }
 
     pub(crate) fn evict(&self, object_id: u64) {
-        cache().lock().unwrap().remove(&self.path(object_id));
+        cache_lock().remove(&self.path(object_id));
     }
 
     fn temporary(&self) -> io::Result<(TempFile, File)> {
@@ -643,7 +681,7 @@ impl ColumnObjects {
 
     #[cfg(test)]
     pub(crate) fn evict_for_test(&self, id: u64) {
-        cache().lock().unwrap().remove(&self.path(id));
+        cache_lock().remove(&self.path(id));
     }
 
     pub(crate) fn read(&self, range: &ObjectRange, budget: usize) -> io::Result<Vec<u8>> {
@@ -1137,9 +1175,40 @@ mod tests {
             .persist(1, &[(1, 2, &payload)], 4096)
             .unwrap()
             .remove(0);
+        objects.evict_for_test(1);
+        let metrics_before = cache_metrics_for_test();
         let first = cached_object(&objects.path(1), 1, usize::MAX).unwrap().0;
         let second = cached_object(&objects.path(1), 1, usize::MAX).unwrap().0;
         assert!(Arc::ptr_eq(&first, &second));
+        let metrics_after = cache_metrics_for_test();
+        assert!(
+            metrics_after.0 > metrics_before.0,
+            "cache hit was not recorded"
+        );
+        assert!(
+            metrics_after.1 > metrics_before.1,
+            "cache miss was not recorded"
+        );
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let path = objects.path(1);
+        let metrics_before_lock = cache_metrics_for_test();
+        let blocked = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            cached_object(&path, 1, usize::MAX).unwrap();
+        });
+        with_cache_lock_for_test(|| {
+            started_rx.recv().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while cache_metrics_for_test().2 == metrics_before_lock.2 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "cache lock wait was not recorded"
+                );
+                std::thread::yield_now();
+            }
+        });
+        blocked.join().unwrap();
+        assert!(cache_metrics_for_test().2 > metrics_before_lock.2);
         let workers: Vec<_> = (0..8)
             .map(|_| {
                 let objects = Arc::clone(&objects);
@@ -1163,7 +1232,7 @@ mod tests {
             objects.read(&range, 4096).unwrap();
         }
         {
-            let cache = cache().lock().unwrap();
+            let cache = cache_lock();
             assert!(cache.entries.len() <= CACHE_HANDLES);
             assert!(cache.bytes <= CACHE_BYTES);
             assert!(
@@ -1173,12 +1242,14 @@ mod tests {
                     .any(|(path, _)| *path == objects.path(1))
             );
         }
+        let metrics_before_error = cache_metrics_for_test();
         objects.read(&range, 4096).unwrap();
         fs::remove_file(objects.path(1)).unwrap();
         assert_eq!(
             objects.read(&range, 4096).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+        assert!(cache_metrics_for_test().3 > metrics_before_error.3);
         assert!(
             !cache()
                 .lock()

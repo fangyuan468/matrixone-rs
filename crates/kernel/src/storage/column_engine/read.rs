@@ -2628,6 +2628,7 @@ fn retry_with_fewer_workers<T>(
 // Each bounded page is processed once, then reduced in catalog order. No SQL
 // expression or thread-local execution context crosses the worker boundary.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn parallel_count_cold(
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
@@ -2637,6 +2638,32 @@ pub(crate) fn parallel_count_cold(
     cancel: &AtomicBool,
     workers: usize,
     count_columns: &[Option<usize>],
+) -> Result<Option<Vec<i64>>> {
+    let budget = crate::batch::lease::Budget::new(crate::types::MAX_SCAN);
+    parallel_count_cold_with_budget(
+        view,
+        tenant,
+        table,
+        schema,
+        inputs,
+        cancel,
+        workers,
+        count_columns,
+        &budget,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parallel_count_cold_with_budget(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    schema: &crate::types::Schema,
+    inputs: &ScanInputs,
+    cancel: &AtomicBool,
+    workers: usize,
+    count_columns: &[Option<usize>],
+    budget: &crate::batch::lease::Budget,
 ) -> Result<Option<Vec<i64>>> {
     retry_with_fewer_workers(workers, |workers, retry| {
         parallel_count_cold_attempt(
@@ -2648,6 +2675,7 @@ pub(crate) fn parallel_count_cold(
             cancel,
             workers,
             count_columns,
+            budget,
             retry,
         )
     })
@@ -2663,6 +2691,7 @@ fn parallel_count_cold_attempt(
     cancel: &AtomicBool,
     workers: usize,
     count_columns: &[Option<usize>],
+    budget: &crate::batch::lease::Budget,
     retry: &mut bool,
 ) -> Result<Option<Vec<i64>>> {
     use std::sync::atomic::Ordering;
@@ -2705,6 +2734,8 @@ fn parallel_count_cold_attempt(
     let started = AtomicUsize::new(0);
     #[cfg(test)]
     let peer_stopped = AtomicBool::new(false);
+    let parallel_budget =
+        crate::batch::lease::Budget::with_parent(crate::types::MAX_SCAN / 2, budget);
     loop {
         check_cancel(cancel)?;
         let mut blocks = Vec::new();
@@ -2744,6 +2775,7 @@ fn parallel_count_cold_attempt(
         std::thread::scope(|scope| {
             for _ in 0..workers.min(blocks.len()) {
                 let blocks = &blocks;
+                let parallel_budget = parallel_budget.clone();
                 let next = &next;
                 let stop = &stop;
                 let results = &results;
@@ -2776,7 +2808,8 @@ fn parallel_count_cold_attempt(
                         #[cfg(test)]
                         crate::exec_guard::reset_stats();
                         let mut batches = 0usize;
-                        let result = scan_rows_impl(
+                        let result = parallel_budget.reserve(worker_budget).and_then(|_ticket| {
+                            crate::execute::scheduler::CpuPool::shared().with_permit(cancel, || scan_rows_impl(
                             view,
                             tenant,
                             table,
@@ -2839,8 +2872,9 @@ fn parallel_count_cold_attempt(
                             None,
                             None,
                             None,
-)
-                        .map(|trace| (counts, batches, trace, std::thread::current().id()));
+))
+                            .map(|trace| (counts, batches, trace, std::thread::current().id()))
+                        });
                         #[cfg(test)]
                         if diagnose && let Err(error) = &result {
                             eprintln!("count diagnostic error workers={workers} budget={worker_budget} block={} rows={} encoded_bytes={} index={index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
@@ -2980,6 +3014,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
     let cancel_on_worker = PARALLEL_COUNT_CANCEL.with(|slot| slot.get());
     #[cfg(test)]
     let mut max_threads = 0usize;
+    let parallel_budget = crate::batch::lease::Budget::new(crate::types::MAX_SCAN / 2);
     loop {
         check_cancel(cancel)?;
         let mut blocks = Vec::new();
@@ -3026,6 +3061,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                     &predicate_columns,
                     &catalog,
                 );
+                let parallel_budget = parallel_budget.clone();
                 #[cfg(test)]
                 let worker_stats = &worker_stats;
                 scope.spawn(move || {
@@ -3045,7 +3081,8 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                         crate::exec_guard::reset_stats();
                         #[cfg(test)]
                         let mut batches = 0usize;
-                        let result = scan_rows_impl(
+                        let result = parallel_budget.reserve(worker_budget).and_then(|_ticket| {
+                            crate::execute::scheduler::CpuPool::shared().with_permit(cancel, || scan_rows_impl(
                             view,
                             tenant,
                             table,
@@ -3087,8 +3124,9 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                             None,
                             None,
                             None,
-)
-                        .map(|_| state);
+))
+                            .map(|_| state)
+                        });
                         #[cfg(test)]
                         if let Err(error) = &result && std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
                             eprintln!("aggregate diagnostic workers={workers} scan_budget={worker_budget} group_budget={group_budget} block={} rows={} encoded_bytes={} index={index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
