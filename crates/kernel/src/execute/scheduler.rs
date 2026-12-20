@@ -416,7 +416,7 @@ mod tests {
                     .unwrap();
             });
             let deadline = Instant::now() + Duration::from_secs(2);
-            while pool.waiters.lock().unwrap().len() < 1 {
+            while pool.waiters.lock().unwrap().is_empty() {
                 assert!(
                     Instant::now() < deadline,
                     "cancelled waiter did not join queue"
