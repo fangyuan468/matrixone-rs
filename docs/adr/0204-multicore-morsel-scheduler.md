@@ -27,4 +27,3 @@ MatrixOne 的 `pkg/vm/pipeline/pipeline.go`、`pkg/vm/process/process2.go` 和 `
 ## 保留限制
 
 当前第一轮只把普通冷块扫描、直接冷计数和直接聚合测试路径接入统一 CPU 许可。复杂算子的局部状态仍由各自算子契约管理。冷计数的生产入口已经接收查询 `Budget`，旧的测试辅助入口使用独立合成预算。并行度、吞吐、尾延迟、峰值内存、缓存锁等待和 spill 字节必须在 Linux Docker 中以 1、2、4 worker 使用同一份合成数据重复测量后，才可声明收益或退化。
-
