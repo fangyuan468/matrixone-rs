@@ -14,6 +14,10 @@ pub(crate) struct CpuPool {
     waiters: Mutex<VecDeque<u64>>,
     next_waiter: std::sync::atomic::AtomicU64,
     available: Condvar,
+    #[cfg(test)]
+    wait_count: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    wait_nanos: std::sync::atomic::AtomicU64,
 }
 
 impl CpuPool {
@@ -24,6 +28,10 @@ impl CpuPool {
             waiters: Mutex::new(VecDeque::new()),
             next_waiter: std::sync::atomic::AtomicU64::new(0),
             available: Condvar::new(),
+            #[cfg(test)]
+            wait_count: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            wait_nanos: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -44,6 +52,14 @@ impl CpuPool {
         *self.active.lock().unwrap_or_else(|err| err.into_inner())
     }
 
+    #[cfg(test)]
+    pub(crate) fn wait_stats_for_test(&self) -> (u64, u64) {
+        (
+            self.wait_count.load(Ordering::Relaxed),
+            self.wait_nanos.load(Ordering::Relaxed),
+        )
+    }
+
     pub(crate) fn with_permit<T>(
         &self,
         cancel: &AtomicBool,
@@ -54,9 +70,24 @@ impl CpuPool {
     }
 
     fn acquire(&self, cancel: &AtomicBool) -> Result<CpuPermit<'_>> {
+        self.acquire_with_stop(cancel, None)
+    }
+
+    fn acquire_with_stop(
+        &self,
+        cancel: &AtomicBool,
+        stop: Option<&AtomicBool>,
+    ) -> Result<CpuPermit<'_>> {
         check_cancel(cancel)?;
+        if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+            return Err(storage("morsel worker stopped"));
+        }
         let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
         let ticket = self.next_waiter.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        let queued_at = std::time::Instant::now();
+        #[cfg(test)]
+        let mut waited = false;
         self.waiters
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -65,7 +96,22 @@ impl CpuPool {
             if cancel.load(Ordering::Acquire) {
                 self.remove_waiter(ticket);
                 self.available.notify_all();
+                #[cfg(test)]
+                if waited {
+                    self.wait_nanos
+                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
                 return Err(check_cancel(cancel).unwrap_err());
+            }
+            if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+                self.remove_waiter(ticket);
+                self.available.notify_all();
+                #[cfg(test)]
+                if waited {
+                    self.wait_nanos
+                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
+                return Err(storage("morsel worker stopped"));
             }
             let first = self
                 .waiters
@@ -80,7 +126,17 @@ impl CpuPool {
                     .unwrap_or_else(|err| err.into_inner())
                     .pop_front();
                 *active += 1;
+                #[cfg(test)]
+                if waited {
+                    self.wait_nanos
+                        .fetch_add(queued_at.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
                 return Ok(CpuPermit { pool: self });
+            }
+            #[cfg(test)]
+            {
+                waited = true;
+                self.wait_count.fetch_add(1, Ordering::Relaxed);
             }
             active = self
                 .available
@@ -138,6 +194,11 @@ impl CpuPool {
             produce(&mut coordinator, None)
         }
     }
+}
+
+fn signal_stop(pool: &CpuPool, stop: &AtomicBool) {
+    stop.store(true, Ordering::Release);
+    pool.wake();
 }
 
 struct CpuPermit<'a> {
@@ -205,27 +266,28 @@ impl Coordinator<'_> {
                             }
                             let result =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    pool.acquire(cancel).and_then(|permit| {
-                                        run(
-                                            input,
-                                            &mut Coordinator {
-                                                pool,
-                                                cancel,
-                                                permit: Some(permit),
-                                            },
-                                        )
-                                    })
+                                    pool.acquire_with_stop(cancel, Some(stop.as_ref()))
+                                        .and_then(|permit| {
+                                            run(
+                                                input,
+                                                &mut Coordinator {
+                                                    pool,
+                                                    cancel,
+                                                    permit: Some(permit),
+                                                },
+                                            )
+                                        })
                                 }))
                                 .unwrap_or_else(|_| Err(storage("morsel worker panicked")));
                             if result.is_err() {
-                                stop.store(true, Ordering::Release);
+                                signal_stop(pool, stop.as_ref());
                             }
                             if complete.send(result).is_err() {
-                                stop.store(true, Ordering::Release);
+                                signal_stop(pool, stop.as_ref());
                                 break;
                             }
                             if check_cancel(cancel).is_err() {
-                                stop.store(true, Ordering::Release);
+                                signal_stop(pool, stop.as_ref());
                                 break;
                             }
                             if stop.load(Ordering::Acquire) {
@@ -247,13 +309,16 @@ impl Coordinator<'_> {
                 }),
             );
             if result.is_err() {
-                stop.store(true, Ordering::Release);
+                signal_stop(pool, stop.as_ref());
             }
             // A stopped producer may leave a read in flight. Let it reacquire
             // CPU and release its snapshot borrow before returning.
             drop(self.permit.take());
             for task in tasks {
-                task.join().map_err(|_| storage("morsel worker panicked"))?;
+                if task.join().is_err() {
+                    signal_stop(pool, stop.as_ref());
+                    return Err(storage("morsel worker panicked"));
+                }
             }
             result
         })
@@ -301,12 +366,24 @@ impl<I, O> Worker<I, O> {
     }
 
     pub(super) fn submit(&mut self, input: I, cancel: &AtomicBool) -> Result<()> {
+        if self.stop.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) {
+                return Err(check_cancel(cancel).unwrap_err());
+            }
+            return Err(storage("morsel worker stopped"));
+        }
         if self.lanes.is_empty() {
             return Err(storage("morsel worker stopped"));
         }
         let mut input = Some(input);
         let mut disconnected = true;
         for offset in 0..self.lanes.len() {
+            if self.stop.load(Ordering::Acquire) {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(check_cancel(cancel).unwrap_err());
+                }
+                return Err(storage("morsel worker stopped"));
+            }
             let index = (self.next_lane + offset) % self.lanes.len();
             match self.lanes[index].supply.try_send(input.take().unwrap()) {
                 Ok(()) => {
@@ -322,6 +399,9 @@ impl<I, O> Worker<I, O> {
             }
         }
         check_cancel(cancel)?;
+        if self.stop.load(Ordering::Acquire) {
+            return Err(storage("morsel worker stopped"));
+        }
         if disconnected {
             return Err(storage("morsel worker stopped"));
         }
@@ -338,16 +418,16 @@ impl<I, O> Worker<I, O> {
             .recv()
             .map_err(|_| storage("morsel worker stopped"));
         if result.is_err() {
-            self.stop.store(true, Ordering::Release);
+            signal_stop(coordinator.pool, self.stop.as_ref());
         }
         if let Err(error) = check_cancel(coordinator.cancel) {
-            self.stop.store(true, Ordering::Release);
+            signal_stop(coordinator.pool, self.stop.as_ref());
             return Err(error);
         }
         let output = match result? {
             Ok(output) => output,
             Err(error) => {
-                self.stop.store(true, Ordering::Release);
+                signal_stop(coordinator.pool, self.stop.as_ref());
                 return Err(error);
             }
         };
@@ -501,6 +581,74 @@ mod tests {
     }
 
     #[test]
+    fn worker_stop_wakes_queued_cpu_waiter_without_running_it() {
+        use std::time::{Duration, Instant};
+
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let coordinator_permit = pool.acquire(&cancel).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let run_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (first_ready_tx, first_ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (first_error_tx, first_error_rx) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            let pool_ref = &pool;
+            let cancel_ref = &cancel;
+            let stop_ref = Arc::clone(&stop);
+            scope.spawn(move || {
+                let permit = pool_ref
+                    .acquire_with_stop(cancel_ref, Some(stop_ref.as_ref()))
+                    .unwrap();
+                first_ready_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                let error = storage("synthetic first worker error");
+                signal_stop(pool_ref, stop_ref.as_ref());
+                drop(permit);
+                first_error_tx.send(error).unwrap();
+            });
+
+            first_ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let pool_ref = &pool;
+            let cancel_ref = &cancel;
+            let stop_ref = Arc::clone(&stop);
+            let run_calls_ref = Arc::clone(&run_calls);
+            let queued = scope.spawn(move || {
+                match pool_ref.acquire_with_stop(cancel_ref, Some(stop_ref.as_ref())) {
+                    Ok(permit) => {
+                        run_calls_ref.fetch_add(1, Ordering::Relaxed);
+                        drop(permit);
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while pool.waiters.lock().unwrap().is_empty() {
+                assert!(Instant::now() < deadline, "worker did not join CPU queue");
+                std::thread::yield_now();
+            }
+
+            release_tx.send(()).unwrap();
+            let first_error = first_error_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(
+                first_error.message,
+                "storage failure: synthetic first worker error"
+            );
+            let queued_error = queued.join().unwrap().unwrap_err();
+            assert_eq!(
+                queued_error.message,
+                "storage failure: morsel worker stopped"
+            );
+        });
+
+        drop(coordinator_permit);
+        assert_eq!(run_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
     fn w4_p1b3_missing_object_error_does_not_wait_for_cache_or_cpu() {
         use crate::storage::{
             column_format::encode_column,
@@ -638,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn w4_p1b3_disconnected_drain_prefers_cancel_without_cpu() {
+    fn disconnected_result_broadcasts_stop_and_refunds_cpu() {
         use std::time::Duration;
         let pool = CpuPool::new(2);
         let cancel = AtomicBool::new(false);
@@ -662,6 +810,7 @@ mod tests {
                     permit: None,
                 };
                 let error = worker.drain(&mut coordinator).unwrap_err();
+                assert!(worker.stop.load(Ordering::Acquire));
                 cancel.store(true, Ordering::Release);
                 worker.pending.push_back(0);
                 let cancelled = worker.drain(&mut coordinator).unwrap_err();
@@ -1065,6 +1214,32 @@ mod tests {
             result.unwrap_err().message,
             "storage failure: morsel worker panicked"
         );
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn stopped_worker_rejects_submit_without_invoking_run() {
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let run_calls = std::sync::atomic::AtomicUsize::new(0);
+        let result = pool.run_ready(
+            &cancel,
+            true,
+            |_: usize| {
+                run_calls.fetch_add(1, Ordering::Relaxed);
+                Ok::<_, crate::types::Error>(())
+            },
+            |_, worker| {
+                let mut worker = worker.unwrap();
+                let stop = worker.stop_signal();
+                signal_stop(&pool, stop.as_ref());
+                let error = worker.submit(1, &cancel).unwrap_err();
+                assert_eq!(error.message, "storage failure: morsel worker stopped");
+                Ok(())
+            },
+        );
+        result.unwrap();
+        assert_eq!(run_calls.load(Ordering::Relaxed), 0);
         assert_eq!(pool.active_for_test(), 0);
     }
 

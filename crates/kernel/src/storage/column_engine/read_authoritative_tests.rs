@@ -599,9 +599,13 @@ fn retry_only_proven_budget_failures() {
 fn q15_parallel_attempt_and_fallback() {
     use crate::batch::lease::Budget;
     use crate::engine::Engine;
-    use crate::execute::route::{LAST_STATS, TEST_PARENT_BUDGET, TEST_READ_HOOK};
+    use crate::execute::route::{
+        LAST_STATS, LAST_WORKERS_USED, TEST_PARENT_BUDGET, TEST_READ_HOOK,
+    };
+    use crate::execute::scheduler::CpuPool;
     use crate::storage::View;
     use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+    use crate::storage::column_objects::cache_metrics_for_test;
     use crate::types::Cell;
     use std::sync::atomic::Ordering;
 
@@ -689,6 +693,8 @@ fn q15_parallel_attempt_and_fallback() {
         "q15 in-memory result {}",
         serde_json::to_string(&expected).unwrap()
     );
+    let cache_before = cache_metrics_for_test();
+    let wait_before = CpuPool::shared().wait_stats_for_test();
     for threshold in [0, 1] {
         crate::sort::TEST_DISTINCT_MEMORY.with(|slot| slot.set(threshold));
         let actual = session.execute(statement, &[], false).unwrap();
@@ -697,9 +703,22 @@ fn q15_parallel_attempt_and_fallback() {
             serde_json::to_vec(&expected).unwrap()
         );
         let (parts, bytes, _, _) = LAST_STATS.get();
+        let workers = LAST_WORKERS_USED.get();
+        let cache_after = cache_metrics_for_test();
+        let wait_after = CpuPool::shared().wait_stats_for_test();
         assert_eq!(parts > 0 && bytes > 0, threshold > 0);
         assert_eq!(parent.used(), 0);
-        println!("q15 threshold={threshold} spill_partitions={parts} spill_bytes={bytes}");
+        println!(
+            "q15 threshold={threshold} workers_used={workers} budget_peak={} spill_partitions={parts} spill_bytes={bytes} cache_delta=({}, {}, {}, {}, {}) cpu_wait_delta=({}, {})",
+            parent.peak(),
+            cache_after.0.saturating_sub(cache_before.0),
+            cache_after.1.saturating_sub(cache_before.1),
+            cache_after.2.saturating_sub(cache_before.2),
+            cache_after.3.saturating_sub(cache_before.3),
+            cache_after.4.saturating_sub(cache_before.4),
+            wait_after.0.saturating_sub(wait_before.0),
+            wait_after.1.saturating_sub(wait_before.1),
+        );
     }
     crate::sort::TEST_DISTINCT_MEMORY.with(|slot| slot.set(0));
     let cancel = session.cancel.clone();

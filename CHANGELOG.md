@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-20 — C-08 stop waiter 竞态与生产统计
+
+- **Fixed** worker stop 置位同步唤醒 `CpuPool` 的 CPU waiter。排队 worker 会在取得 permit 前再次检查 stop，停止后的 `submit` 会拒绝新任务。
+- **Changed** 生产测试读取普通冷扫描的 `workers_used`，并输出 Budget peak、ObjectCache 增量、CPU waiter 增量和 spill 统计。
+- **Validation** 新增 stop waiter 交错、stop 后 submit、结果断连和 panic peer 回归。当前候选 `make check-docker` 退出码为 `0`，`MORS_PARALLEL_WORKERS=1/2/4` 各完成五次 direct COUNT 重复。Hash Join、排序和关联子查询的 C-08 lane 命中仍未验证。
+
 ### 2026-12-20 — C-08 多核调度错误广播与 COUNT 许可修复
 
 - **Fixed** worker 执行错误、panic 和结果通道断开通过调度器共享停止信号广播给其他 lane。冷块扫描会尽快退出并保留首个真实错误。

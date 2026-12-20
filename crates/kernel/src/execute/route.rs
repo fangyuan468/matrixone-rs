@@ -32,6 +32,7 @@ type TestCandidateReadHook = Option<Box<dyn Fn()>>;
 thread_local! {
     pub(crate) static TEST_DISABLE_DECIMAL_SPECIALIZATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static LAST_STATS: std::cell::Cell<(u64, u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
+    pub(crate) static LAST_WORKERS_USED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_PARENT_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(crate) static TEST_QUERY_BUDGET: std::cell::RefCell<Option<Budget>> = const { std::cell::RefCell::new(None) };
     pub(crate) static TEST_READ_HOOK: std::cell::RefCell<TestReadHook> = const { std::cell::RefCell::new(None) };
@@ -693,6 +694,12 @@ impl Route {
                 .rf_pruned_rows
                 .load(std::sync::atomic::Ordering::Relaxed),
         ));
+        #[cfg(test)]
+        LAST_WORKERS_USED.set(
+            stats
+                .workers_used
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
         let mut reply = result?;
         if let Some(trace) = context.lock_trace {
             let key_count = crate::sql::sources(query)?.len();
