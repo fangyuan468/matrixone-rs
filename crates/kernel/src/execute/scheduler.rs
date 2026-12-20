@@ -240,12 +240,16 @@ impl Coordinator<'_> {
     }
 
     pub(super) fn pause<T>(&mut self, wait: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.pause_with(|_| wait())
+    }
+
+    pub(super) fn pause_with<T>(&mut self, wait: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         check_cancel(self.cancel)?;
         if self.permit.is_none() {
-            return wait();
+            return wait(self);
         }
         drop(self.permit.take());
-        let result = wait()?;
+        let result = wait(self)?;
         self.permit = Some(self.pool.acquire(self.cancel)?);
         Ok(result)
     }
@@ -269,6 +273,7 @@ impl<I, O> Worker<I, O> {
             return Err(storage("morsel worker stopped"));
         }
         let mut input = Some(input);
+        let mut disconnected = true;
         for offset in 0..self.lanes.len() {
             let index = (self.next_lane + offset) % self.lanes.len();
             match self.lanes[index].supply.try_send(input.take().unwrap()) {
@@ -277,11 +282,17 @@ impl<I, O> Worker<I, O> {
                     self.next_lane = (index + 1) % self.lanes.len();
                     return Ok(());
                 }
-                Err(std::sync::mpsc::TrySendError::Full(value)) => input = Some(value),
+                Err(std::sync::mpsc::TrySendError::Full(value)) => {
+                    disconnected = false;
+                    input = Some(value);
+                }
                 Err(std::sync::mpsc::TrySendError::Disconnected(value)) => input = Some(value),
             }
         }
         check_cancel(cancel)?;
+        if disconnected {
+            return Err(storage("morsel worker stopped"));
+        }
         Err(storage("morsel worker queue is full or stopped"))
     }
 

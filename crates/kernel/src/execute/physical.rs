@@ -1444,18 +1444,19 @@ impl ScanOp {
                 let shared_pages = Mutex::new(source.cold_blocks());
                 let next_shared_block =
                     |coord: &RefCell<&mut Coordinator<'_>>| -> Result<Option<ColdScanBlock>> {
-                        let fetch_io = |read: &mut dyn FnMut() -> Result<()>| {
-                            coord.borrow_mut().without_cpu(read)
-                        };
                         loop {
                             check_cancel(scan_ctx.cancel)?;
                             if limit_stop.is_some_and(|s| s.load(AtomicOrdering::Relaxed)) {
                                 return Ok(None);
                             }
-                            let block = {
+                            let block = coord.borrow_mut().pause_with(|coordinator| {
+                                let coordinator = RefCell::new(coordinator);
+                                let fetch_io = |read: &mut dyn FnMut() -> Result<()>| {
+                                    coordinator.borrow_mut().without_cpu(read)
+                                };
                                 let mut pages = shared_pages.lock().unwrap();
-                                pages.next_scan_block(scan_ctx.budget, Some(&fetch_io))?
-                            };
+                                pages.next_scan_block(scan_ctx.budget, Some(&fetch_io))
+                            })?;
                             let Some(block) = block else {
                                 return Ok(None);
                             };
@@ -1590,6 +1591,7 @@ impl ScanOp {
                                 scan_ctx.cancel,
                             )?;
                         }
+                        drop(tx);
 
                         let main_res: Result<()> = (|| {
                             let mut next_b = Some(first_worker_block);

@@ -2,7 +2,7 @@
 
 ## 状态
 
-C-08 第一轮实现。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界，性能结论等待 Linux Docker 门禁和同输入对照完成后补入。
+C-08 第一轮实现。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界。Linux Docker 门禁和 1、2、4 worker 窄测试已完成，未收集足够重复样本支持性能结论。
 
 ## 背景
 
@@ -27,3 +27,7 @@ MatrixOne 的 `pkg/vm/pipeline/pipeline.go`、`pkg/vm/process/process2.go` 和 `
 ## 保留限制
 
 当前第一轮只把普通冷块扫描、直接冷计数和直接聚合测试路径接入统一 CPU 许可。复杂算子的局部状态仍由各自算子契约管理。冷计数的生产入口已经接收查询 `Budget`，旧的测试辅助入口使用独立合成预算。并行度、吞吐、尾延迟、峰值内存、缓存锁等待和 spill 字节必须在 Linux Docker 中以 1、2、4 worker 使用同一份合成数据重复测量后，才可声明收益或退化。
+
+## 验证结果
+
+`execute_frames_an_ordered_result_above_eight_mib` 在 `MORS_PARALLEL_WORKERS=1`、`2`、`4` 下分别通过，单次耗时为 0.99 秒、0.96 秒和 0.93 秒。调度器单元测试验证 CPU limit 为 1、2、4 时的 lane 数为无、1、3，四许可测试观察到 3 个不同 worker 线程。完整 `make check-docker` 以退出码 0 完成，Rust 单元测试为 884 通过、37 忽略，集成测试为 1171 通过、1 忽略，Go race 测试和 `go vet` 通过。上述单次耗时不构成性能收益或退化结论。

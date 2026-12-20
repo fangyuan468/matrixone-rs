@@ -4,7 +4,8 @@
 
 - **Changed** `CpuPool` 按 `MORS_PARALLEL_WORKERS` 和主机并行度创建共享 CPU 许可，FIFO 等待队列支持取消唤醒。向量冷块扫描使用多个 scoped worker lane、有界输入和结果槽，并按提交顺序合并结果。
 - **Changed** 直接冷计数的 worker 通过共享 CPU 许可执行，生产入口从查询 `Budget` 派生并行子预算。`ObjectCache` 增加命中、未命中、锁等待、错误和取消计数，缓存结构暂不改变。
-- **Validation** `cargo fmt --all`、`cargo check --locked --tests -p mors-kernel`、`/opt/homebrew/bin/python3.14 scripts/code_inventory.py` 和 58 个 Python 门禁测试已通过。Linux Docker 窄测试、`make check-docker` 和 1/2/4 worker 对照因 Docker daemon 不可用尚未执行。
+- **Fixed** 冷块扫描在共享游标 I/O 前释放 CPU 许可，并在提交 worker 后释放协调者持有的结果发送端，避免多 worker 下的许可互等和接收端永久等待。worker 提交区分全 lane 断开与队列已满，保留取消错误优先级。
+- **Validation** `cargo fmt --all`、`cargo check --locked --tests -p mors-kernel`、`/opt/homebrew/bin/python3.14 scripts/code_inventory.py` 和 58 个 Python 门禁测试已通过。Docker 中 1、2、4 worker 窄测试均通过，完整 `make check-docker` 通过，包含 Rust 单元与集成测试、Go race 测试和 `go vet`。单次窄测试耗时为 0.99、0.96、0.93 秒，未据此宣称性能收益。
 
 ### 2026-12-20 — B-07 RR INSERT SELECT JSON 预算
 
