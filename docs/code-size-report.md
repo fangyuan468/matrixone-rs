@@ -125,7 +125,7 @@
 | [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 801 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 908 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1815 |
-| [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 1106 |
+| [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 1185 |
 | [crates/kernel/src/keys.rs](../crates/kernel/src/keys.rs) | 174 |
 | [crates/kernel/src/keys/tests.rs](../crates/kernel/src/keys/tests.rs) | 113 |
 | [crates/kernel/src/labels.rs](../crates/kernel/src/labels.rs) | 517 |
@@ -197,7 +197,7 @@
 | [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 222 |
 | [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 1266 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 6600 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 6596 |
 | [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2391 |
 | [crates/kernel/tests/integration.rs](../crates/kernel/tests/integration.rs) | 360 |
 | [crates/kernel/tests/integration/account_all.rs](../crates/kernel/tests/integration/account_all.rs) | 234 |
@@ -353,7 +353,7 @@
 | [crates/kernel/tests/integration/tenant_namespaces.rs](../crates/kernel/tests/integration/tenant_namespaces.rs) | 262 |
 | [crates/kernel/tests/integration/time_columns.rs](../crates/kernel/tests/integration/time_columns.rs) | 176 |
 | [crates/kernel/tests/integration/timestamp_columns.rs](../crates/kernel/tests/integration/timestamp_columns.rs) | 170 |
-| [crates/kernel/tests/integration/transaction_isolation.rs](../crates/kernel/tests/integration/transaction_isolation.rs) | 1613 |
+| [crates/kernel/tests/integration/transaction_isolation.rs](../crates/kernel/tests/integration/transaction_isolation.rs) | 1666 |
 | [crates/kernel/tests/integration/transaction_snapshots.rs](../crates/kernel/tests/integration/transaction_snapshots.rs) | 212 |
 | [crates/kernel/tests/integration/truncate.rs](../crates/kernel/tests/integration/truncate.rs) | 101 |
 | [crates/kernel/tests/integration/unicode_identifiers.rs](../crates/kernel/tests/integration/unicode_identifiers.rs) | 323 |
@@ -405,7 +405,7 @@
 | [internal/gateway/executable_comment_test.go](../internal/gateway/executable_comment_test.go) | 341 |
 | [internal/gateway/field_list_test.go](../internal/gateway/field_list_test.go) | 111 |
 | [internal/gateway/generate_series_test.go](../internal/gateway/generate_series_test.go) | 55 |
-| [internal/gateway/insert_select_test.go](../internal/gateway/insert_select_test.go) | 246 |
+| [internal/gateway/insert_select_test.go](../internal/gateway/insert_select_test.go) | 460 |
 | [internal/gateway/integer_32_test.go](../internal/gateway/integer_32_test.go) | 62 |
 | [internal/gateway/join_binding_test.go](../internal/gateway/join_binding_test.go) | 211 |
 | [internal/gateway/json_test.go](../internal/gateway/json_test.go) | 281 |
@@ -555,6 +555,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 548 个代码文件，335328 行。
+合计 548 个代码文件，335670 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

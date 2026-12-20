@@ -1,6 +1,6 @@
 # ADR 0203 服务事务的可重复读
 
-日期为 2026-12-19。基线为 `7890bcd213f2de733e35c4d8ca5c5c25f1c1a6b2`。本决定修订 [ADR 0181](0181-single-node-pessimistic-rc.md) 的服务隔离选择，沿用 [ADR 0202](0202-confirmed-read-view.md) 的同步读门。
+日期为 2026-12-20。基线为 `7890bcd213f2de733e35c4d8ca5c5c25f1c1a6b2`。本决定修订 [ADR 0181](0181-single-node-pessimistic-rc.md) 的服务隔离选择，沿用 [ADR 0202](0202-confirmed-read-view.md) 的同步读门。
 
 固定 MO `f964de9b` 的两个独立 CN 分别用悲观 RC 和乐观 SI。A 在 BEGIN 后尚未读取数据时，B 将 10 改为 11；A 第一次读后 B 又改为 12。RC 两次读为 11、12，SI 为 10、10。SI 的 FOR UPDATE 使用事务快照，同键的另一写者可以提交。SI 中不同键的两次更新可分别提交，同键竞争的后提交方在 COMMIT 收到 20619/HY000。MO 的变量写入只改变显示，SET TRANSACTION 只处理语法。 [CN 配置](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/cnservice/server.go#L704-L713) · [SET TRANSACTION](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/self_handle.go#L526-L529)
 
@@ -38,3 +38,11 @@ DuckDB 在目标行检查版本冲突，并在提交互斥区内完成发布。m
 整句累加源行、转换行和序列化的预留会在 32 MiB 上限下拒绝原来能写入的批次。完全取消临时记账会把内部查询结果、转义后的编码和查重容器留在事务及实例预算之外。选择按持有量记账。源行完成物化后原位转换为目标行，编码逐行消费目标输入并释放其额度，编码结果和查重状态分别计费。暂存安装期间，借用编码结果检查主键和普通索引，独立的暂存 payload 由写集计费。索引检查结束后释放临时编码，随后安装列写及 undo。存活的副本各自计费，临时的扩张预留只保留到相应分配完成。事务 32 MiB、实例 128 MiB 和独立锁预算沿用现有限额。
 
 固定 MO 按保留的 [插入批大小](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/disttae/txn.go#L175-L180) 计量，在[批次移出工作区时扣减](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/disttae/txn.go#L716-L756)。DuckDB [校验列块后追加到事务本地存储](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/data_table.cpp#L1037-L1057)，[估算实际保留的结构](https://github.com/duckdb/duckdb/blob/c3bea7d613bd28a9ef7408b12d55e2134ba2e83a/src/storage/local_storage.cpp#L110)。mors 沿用自己的暂存写集与回滚边界，复用该所有权原则。
+
+## JSON 赋值的暂存预算
+
+固定倍率会把 JSON 文本的每个字节当成解析树开销。300,002 字节的合法 JSON 字符串因此在解析前被预留约 38.4 MiB，超过事务 32 MiB 上限并返回 1037/HY001。完全取消这项预留又会把规范化文本、`serde_json::Value`、解码字符串和渲染缓冲移出预算。选择在 JSON 赋值边界做一次线性 token 扫描，识别容器、标量、字符串和容器分隔符，按文本复制、节点结构、字符串解码和渲染扩张的上界计费。扫描识别引号、转义引号和反斜杠的生命周期，不构造第二棵解析树，语法校验仍由现有解析器完成。
+
+该估算通过现有 `Charge` 作为暂存预留传入 `write.rs`。行的源值和转换结果继续由行持有方计费，`Charge::replace` 在结果容量安装后归还重叠期额度。密集短节点会随节点数增加结构费用，长字符串不会再按固定倍率扩张。事务 32 MiB 和实例 128 MiB 上限保持不变。正常预算内的非法 JSON 仍在执行期返回 20301/HY000，并只回滚当前语句，先前私有写和事务状态保持有效。
+
+取舍依据是固定 MO 文本转换入口按 token 解析并构建节点，DuckDB 将转换临时分配绑定到局部生命周期。mors 继续使用 `serde_json` 和现有规范化输出，不引入 ByteJSON 存储布局变化，也不改变重复键、键长度、Unicode、转义、负零和诊断语义。内核集成测试验证 300,002 字节字符串的 RR 快照复制，真实 MySQL 客户端覆盖普通语句、SQL PREPARE 和二进制 PREPARE。

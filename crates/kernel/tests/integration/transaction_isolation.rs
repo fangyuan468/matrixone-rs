@@ -915,6 +915,59 @@ fn service_repeatable_read_insert_select_uses_private_snapshot() {
 }
 
 #[test]
+fn service_repeatable_read_insert_select_copies_large_json_from_snapshot() {
+    let f = Fixture::open(|path| {
+        mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)
+            .unwrap()
+    });
+    let mut a = f.session();
+    let mut b = f.session();
+    let mut c = f.session();
+    let input = format!("\"{}\"", "x".repeat(300_000));
+    let replacement = format!("\"{}\"", "y".repeat(300_000));
+    sql(
+        &mut b,
+        "CREATE TABLE js_src(id INT PRIMARY KEY, v LONGTEXT)",
+    );
+    sql(&mut b, "CREATE TABLE js_dst(id INT PRIMARY KEY, v JSON)");
+    b.execute(
+        "INSERT INTO js_src VALUES(?, ?)",
+        &[Cell::Int(1), Cell::Text(input.clone())],
+        false,
+    )
+    .unwrap();
+    sql(
+        &mut a,
+        "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+    );
+    sql(&mut a, "BEGIN");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM js_src").rows,
+        vec![vec![Cell::Text(input.clone())]]
+    );
+    b.execute(
+        "UPDATE js_src SET v=? WHERE id=1",
+        &[Cell::Text(replacement)],
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        sql(&mut a, "INSERT INTO js_dst SELECT id,v FROM js_src").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM js_dst").rows,
+        vec![vec![Cell::Json(input.clone())]]
+    );
+    assert!(sql(&mut c, "SELECT v FROM js_dst").rows.is_empty());
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut c, "SELECT v FROM js_dst").rows,
+        vec![vec![Cell::Json(input)]]
+    );
+}
+
+#[test]
 fn service_repeatable_read_uses_begin_view_and_validates_only_affected_rows() {
     let f = Fixture::open(|path| {
         mors_kernel::engine::Engine::open_service(path, TransactionIsolation::ReadCommitted, false)

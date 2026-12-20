@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"strings"
 	"testing"
@@ -137,6 +139,218 @@ func TestRRInsertSelectWireModes(t *testing.T) {
 			exec(a, "DEALLOCATE PREPARE q")
 		}
 		exec(a, "SET autocommit=1")
+	}
+}
+
+func TestRRInsertSelectWireJSONBudget(t *testing.T) {
+	engine, err := kernel.OpenService(t.TempDir(), "READ-COMMITTED", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := startFixtureGateway(t, engine)
+	connect := func() *client.Conn {
+		t.Helper()
+		c, err := client.Connect(addr, "fixture", "fixture-only", "default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	a, b, c := connect(), connect(), connect()
+	query := func(conn *client.Conn, sql string) *mysql.Result {
+		t.Helper()
+		r, err := conn.Execute(sql)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return r
+	}
+	exec := func(conn *client.Conn, sql string) { t.Helper(); query(conn, sql).Close() }
+	count := func(conn *client.Conn, table string) int64 {
+		t.Helper()
+		r := query(conn, "SELECT COUNT(*) FROM "+table)
+		defer r.Close()
+		value, err := r.GetInt(0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	readRowID := func(conn *client.Conn, table string) int64 {
+		t.Helper()
+		r := query(conn, "SELECT id FROM "+table)
+		defer r.Close()
+		if r.RowNumber() != 1 {
+			t.Fatalf("%s returned %d rows", table, r.RowNumber())
+		}
+		id, err := r.GetInt(0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const prefix = `"`
+	input := prefix + strings.Repeat("x", 300000) + prefix
+	inputHash := sha256.Sum256([]byte(input))
+	exec(b, "CREATE TABLE js_src(id INT PRIMARY KEY, v LONGTEXT)")
+	exec(b, "CREATE TABLE js_dst(id INT PRIMARY KEY, v JSON)")
+	source, err := b.Prepare("INSERT INTO js_src VALUES(1,?)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendJSONLongData(b, source.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	if packet, err := executeLongData(b, source.ID); err != nil || len(packet) == 0 || packet[0] != mysql.OK_HEADER {
+		t.Fatalf("insert source JSON: packet=%x err=%v", packet, err)
+	}
+	source.Close()
+	if result := query(b, "SELECT LENGTH(v) FROM js_src"); result != nil {
+		length, lengthErr := result.GetInt(0, 0)
+		result.Close()
+		if lengthErr != nil || length != int64(len(input)) {
+			t.Fatalf("source insert length=%d err=%v want=%d", length, lengthErr, len(input))
+		}
+	}
+	exec(a, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+
+	for _, mode := range []string{"text", "sql_prepare", "binary_prepare"} {
+		t.Run(mode, func(t *testing.T) {
+			exec(b, "DELETE FROM js_dst")
+			exec(b, "UPDATE js_src SET v=CONCAT(CHAR(34), REPEAT('x',300000), CHAR(34)) WHERE id=1")
+			var stmt *client.Stmt
+			if mode == "sql_prepare" {
+				exec(a, "PREPARE js_copy FROM 'INSERT INTO js_dst SELECT id,v FROM js_src WHERE id=?'")
+				exec(a, "SET @js_id=1")
+			} else if mode == "binary_prepare" {
+				stmt, err = a.Prepare("INSERT INTO js_dst SELECT id,v FROM js_src WHERE id=?")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stmt.Close()
+			}
+			if count(c, "js_dst") != 0 {
+				t.Fatal("prepare changed destination")
+			}
+			exec(a, "BEGIN")
+			if id := readRowID(a, "js_src"); id != 1 {
+				t.Fatalf("source snapshot id=%d", id)
+			}
+			exec(b, "UPDATE js_src SET v=CONCAT(CHAR(34), REPEAT('y',300000), CHAR(34)) WHERE id=1")
+			var result *mysql.Result
+			var executeErr error
+			switch mode {
+			case "text":
+				result, executeErr = a.Execute("INSERT INTO js_dst SELECT id,v FROM js_src WHERE id=1")
+			case "sql_prepare":
+				result, executeErr = a.Execute("EXECUTE js_copy USING @js_id")
+			default:
+				result, executeErr = stmt.Execute(int64(1))
+			}
+			if executeErr != nil {
+				t.Fatal(executeErr)
+			}
+			if result.AffectedRows != 1 || result.Status&mysql.SERVER_STATUS_IN_TRANS == 0 {
+				t.Fatalf("affected=%d status=%d", result.AffectedRows, result.Status)
+			}
+			result.Close()
+			if id := readRowID(a, "js_dst"); id != 1 {
+				t.Fatalf("self-read id=%d", id)
+			}
+			if count(c, "js_dst") != 0 {
+				t.Fatal("uncommitted JSON became visible")
+			}
+			exec(a, "COMMIT")
+			if id := readRowID(c, "js_dst"); id != 1 {
+				t.Fatalf("committed id=%d", id)
+			}
+			t.Logf("mode=%s bytes=%d sha256=%x", mode, len(input), inputHash)
+			if mode == "sql_prepare" {
+				exec(a, "DEALLOCATE PREPARE js_copy")
+			}
+		})
+	}
+}
+
+func sendJSONLongData(c *client.Conn, statement uint32, value string) error {
+	const chunkSize = 64 * 1024
+	for offset := 0; offset < len(value); {
+		end := offset + chunkSize
+		if end > len(value) {
+			end = len(value)
+		}
+		chunk := []byte(value[offset:end])
+		packet := make([]byte, 4+7+len(chunk))
+		packet[4] = mysql.COM_STMT_SEND_LONG_DATA
+		binary.LittleEndian.PutUint32(packet[5:9], statement)
+		copy(packet[11:], chunk)
+		c.ResetSequence()
+		if err := c.WritePacket(packet); err != nil {
+			return err
+		}
+		offset = end
+	}
+	return nil
+}
+
+func TestRRInsertSelectWireJSONInvalidIsStatementScoped(t *testing.T) {
+	engine, err := kernel.OpenService(t.TempDir(), "REPEATABLE-READ", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := startFixtureGateway(t, engine)
+	c, err := client.Connect(addr, "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, query := range []string{
+		"CREATE TABLE js_bad_src(id INT PRIMARY KEY, v LONGTEXT)",
+		"CREATE TABLE js_bad_dst(id INT PRIMARY KEY, v JSON)",
+		"CREATE TABLE js_prior(id INT PRIMARY KEY)",
+		"INSERT INTO js_bad_src VALUES(1,'not json')",
+		"PREPARE js_bad_copy FROM 'INSERT INTO js_bad_dst SELECT id,v FROM js_bad_src'",
+		"BEGIN",
+		"INSERT INTO js_prior VALUES(1)",
+	} {
+		if _, err := c.Execute(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := c.Execute("EXECUTE js_bad_copy")
+	if result != nil {
+		result.Close()
+	}
+	var sqlErr *mysql.MyError
+	if !errors.As(err, &sqlErr) || sqlErr.Code != 20301 || sqlErr.State != "HY000" {
+		t.Fatalf("execute returned %v, want 20301/HY000", err)
+	}
+	if !strings.Contains(c.StatusString(), "SERVER_STATUS_IN_TRANS") {
+		t.Fatalf("transaction ended after invalid JSON: %s", c.StatusString())
+	}
+	if result, err := c.Execute("SELECT COUNT(*) FROM js_bad_dst"); err != nil {
+		t.Fatal(err)
+	} else if got, getErr := result.GetInt(0, 0); getErr != nil || got != 0 {
+		t.Fatalf("partial JSON write count=%d err=%v", got, getErr)
+	} else {
+		result.Close()
+	}
+	if result, err := c.Execute("SELECT COUNT(*) FROM js_prior"); err != nil {
+		t.Fatal(err)
+	} else if got, getErr := result.GetInt(0, 0); getErr != nil || got != 1 {
+		t.Fatalf("private write count=%d err=%v", got, getErr)
+	} else {
+		result.Close()
+	}
+	if _, err := c.Execute("INSERT INTO js_prior VALUES(2)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Execute("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Execute("DEALLOCATE PREPARE js_bad_copy"); err != nil {
+		t.Fatal(err)
 	}
 }
 

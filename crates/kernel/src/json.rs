@@ -872,6 +872,69 @@ pub(crate) fn assignment(value: Cell) -> Result<Cell> {
     }
 }
 
+/// Estimates the allocations that overlap while assigning JSON text.
+///
+/// The source text is already charged as part of the row. This estimate covers
+/// the normalized copy, parsed values, decoded strings and the rendered output
+/// buffer while they overlap. It deliberately scans only token boundaries and
+/// does not parse or validate the document a second time.
+pub(crate) fn assignment_scratch(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut nodes = 0usize;
+    let mut string_bytes = 0usize;
+    let mut separators = 0usize;
+    let mut index = 0usize;
+
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                nodes = nodes.saturating_add(1);
+                let start = index + 1;
+                index = start;
+                let mut escaped = false;
+                while index < bytes.len() {
+                    let byte = bytes[index];
+                    if escaped {
+                        escaped = false;
+                    } else if byte == b'\\' {
+                        escaped = true;
+                    } else if byte == b'"' {
+                        break;
+                    }
+                    index += 1;
+                }
+                string_bytes = string_bytes.saturating_add(index.saturating_sub(start));
+                index = index.saturating_add(1);
+            }
+            b'{' | b'[' => {
+                nodes = nodes.saturating_add(1);
+                index += 1;
+            }
+            b',' | b':' => {
+                separators = separators.saturating_add(1);
+                index += 1;
+            }
+            b'-' | b'0'..=b'9' | b't' | b'f' | b'n' => {
+                nodes = nodes.saturating_add(1);
+                index += 1;
+                while index < bytes.len()
+                    && !matches!(bytes[index], b',' | b':' | b']' | b'}')
+                    && !bytes[index].is_ascii_whitespace()
+                {
+                    index += 1;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+
+    text.len()
+        .saturating_add(nodes.saturating_mul(192))
+        .saturating_add(string_bytes.saturating_mul(2))
+        .saturating_add(text.len().saturating_add(separators).saturating_mul(2))
+        .saturating_add(256)
+}
+
 // MO parses the integer token -0 as i64 zero, but preserves the sign of
 // floating -0.0. serde_json otherwise represents both as negative float zero.
 fn normalize_integer_zero(text: &str) -> String {
@@ -1102,5 +1165,21 @@ mod tests {
             assignment(Cell::Text(too_long_key)).unwrap_err().code,
             20301
         );
+    }
+
+    #[test]
+    fn assignment_scratch_tracks_json_shape_and_quoted_content() {
+        let long_string = format!("\"{}\"", "x".repeat(300_000));
+        let long_scratch = assignment_scratch(&long_string);
+        assert!(long_scratch > long_string.len());
+        assert!(long_scratch < long_string.len() * 16);
+
+        let dense = format!("[{}]", ["0"; 10_000].join(","));
+        assert!(assignment_scratch(&dense) > assignment_scratch("[0]") * 100);
+
+        let quoted = r#"["[],:","a\"b","a\\b"]"#;
+        let plain = r#"["abcd","aXYb","aXYb"]"#;
+        assert_eq!(quoted.len(), plain.len());
+        assert_eq!(assignment_scratch(quoted), assignment_scratch(plain));
     }
 }

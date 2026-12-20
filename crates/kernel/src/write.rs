@@ -1163,11 +1163,7 @@ pub(crate) fn insert_assignment_scratch(kind: &Kind, value: &Cell) -> usize {
                 .saturating_add(128)
         }
         (kind, Cell::Text(_) | Cell::Binary(_)) if kind.is_text() || kind.is_binary() => 0,
-        (Kind::Json, Cell::Text(text)) => {
-            // The JSON parser holds a tree and normalized text while rendering.
-            // Even a one-byte scalar may occupy a full Value and tree slot.
-            128usize.saturating_mul(text.len()).saturating_add(128)
-        }
+        (Kind::Json, Cell::Text(text)) => crate::json::assignment_scratch(text),
         (Kind::Decimal(..) | Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_), value) => {
             cell_heap_capacity(value).saturating_add(256)
         }
