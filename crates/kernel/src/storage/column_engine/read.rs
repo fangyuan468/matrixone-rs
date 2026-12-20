@@ -2733,6 +2733,10 @@ fn parallel_count_cold_attempt(
     #[cfg(test)]
     let started = AtomicUsize::new(0);
     #[cfg(test)]
+    let active_workers = std::sync::Arc::new(AtomicUsize::new(0));
+    #[cfg(test)]
+    let max_active_workers = std::sync::Arc::new(AtomicUsize::new(0));
+    #[cfg(test)]
     let peer_stopped = AtomicBool::new(false);
     let parallel_budget =
         crate::batch::lease::Budget::with_parent(crate::types::MAX_SCAN / 2, budget);
@@ -2788,6 +2792,10 @@ fn parallel_count_cold_attempt(
                 let peer_stopped = &peer_stopped;
                 #[cfg(test)]
                 let worker_stats = &worker_stats;
+                #[cfg(test)]
+                let active_workers = &active_workers;
+                #[cfg(test)]
+                let max_active_workers = &max_active_workers;
                 scope.spawn(move || {
                     loop {
                         if stop.load(Ordering::Acquire) {
@@ -2809,71 +2817,86 @@ fn parallel_count_cold_attempt(
                         crate::exec_guard::reset_stats();
                         let mut batches = 0usize;
                         let result = parallel_budget.reserve(worker_budget).and_then(|_ticket| {
-                            crate::execute::scheduler::CpuPool::shared().with_permit(cancel, || scan_rows_impl(
-                            view,
-                            tenant,
-                            table,
-                            ScanRowsRequest {
-                                scan: ScanRequest {
-                                    schema,
-                                    projection,
-                                    predicate_columns,
-                                    inputs,
-                                    budget: worker_budget,
-                                    cancel,
-                                },
-                                private: &[],
-                                target: None,
-                            },
-                            |_| {
+                            crate::execute::scheduler::CpuPool::shared().with_permit(cancel, || {
                                 #[cfg(test)]
-                                if hold_first && index == 0 {
-                                    let deadline = std::time::Instant::now()
-                                        + std::time::Duration::from_secs(5);
-                                    while !stop.load(Ordering::Acquire)
-                                        && std::time::Instant::now() < deadline
-                                    {
-                                        std::thread::yield_now();
-                                    }
-                                    peer_stopped
-                                        .store(stop.load(Ordering::Acquire), Ordering::Release);
-                                }
-                                Ok(true)
-                            },
-                            |_| Ok(true),
-                            |batch, _| {
-                                batches += 1;
+                                let active = active_workers.fetch_add(1, Ordering::AcqRel) + 1;
                                 #[cfg(test)]
-                                if cancel_on_worker {
-                                    // Cancel only after a real block produced rows.
-                                    cancel.store(true, Ordering::Release);
-                                }
-                                let selection = (0..batch.rows() as u32).collect::<Vec<_>>();
-                                for (count, column) in counts.iter_mut().zip(count_columns) {
-                                    let add = if let Some(column) = column {
-                                        batch.count_valid(*column, &selection).ok_or_else(|| {
-                                            crate::types::Error::resource(
-                                                "unsupported count vector",
-                                            )
-                                        })?
-                                    } else {
-                                        batch.rows()
-                                    };
-                                    *count = count.checked_add(add as i64).ok_or_else(|| {
-                                        crate::types::Error::new(1105, "HY000", "COUNT overflow")
-                                    })?;
-                                }
-                                Ok(true)
-                            },
-                            Some(block),
-                            Some(catalog),
-                            Some(stop),
-                            #[cfg(test)]
-                            None,
-                            None,
-                            None,
-))
-                            .map(|trace| (counts, batches, trace, std::thread::current().id()))
+                                max_active_workers.fetch_max(active, Ordering::AcqRel);
+                                let result = scan_rows_impl(
+                                    view,
+                                    tenant,
+                                    table,
+                                    ScanRowsRequest {
+                                        scan: ScanRequest {
+                                            schema,
+                                            projection,
+                                            predicate_columns,
+                                            inputs,
+                                            budget: worker_budget,
+                                            cancel,
+                                        },
+                                        private: &[],
+                                        target: None,
+                                    },
+                                    |_| {
+                                        #[cfg(test)]
+                                        if hold_first && index == 0 {
+                                            let deadline = std::time::Instant::now()
+                                                + std::time::Duration::from_secs(5);
+                                            while !stop.load(Ordering::Acquire)
+                                                && std::time::Instant::now() < deadline
+                                            {
+                                                std::thread::yield_now();
+                                            }
+                                            peer_stopped.store(
+                                                stop.load(Ordering::Acquire),
+                                                Ordering::Release,
+                                            );
+                                        }
+                                        Ok(true)
+                                    },
+                                    |_| Ok(true),
+                                    |batch, _| {
+                                        batches += 1;
+                                        #[cfg(test)]
+                                        if cancel_on_worker {
+                                            // Cancel only after a real block produced rows.
+                                            cancel.store(true, Ordering::Release);
+                                        }
+                                        let selection = (0..batch.rows() as u32).collect::<Vec<_>>();
+                                        for (count, column) in counts.iter_mut().zip(count_columns) {
+                                            let add = if let Some(column) = column {
+                                                batch.count_valid(*column, &selection).ok_or_else(|| {
+                                                    crate::types::Error::resource(
+                                                        "unsupported count vector",
+                                                    )
+                                                })?
+                                            } else {
+                                                batch.rows()
+                                            };
+                                            *count = count.checked_add(add as i64).ok_or_else(|| {
+                                                crate::types::Error::new(
+                                                    1105,
+                                                    "HY000",
+                                                    "COUNT overflow",
+                                                )
+                                            })?;
+                                        }
+                                        Ok(true)
+                                    },
+                                    Some(block),
+                                    Some(catalog),
+                                    Some(stop),
+                                    #[cfg(test)]
+                                    None,
+                                    None,
+                                    None,
+                                )
+                                .map(|trace| (counts, batches, trace, std::thread::current().id()));
+                                #[cfg(test)]
+                                active_workers.fetch_sub(1, Ordering::AcqRel);
+                                result
+                            })
                         });
                         #[cfg(test)]
                         if diagnose && let Err(error) = &result {
@@ -2942,6 +2965,9 @@ fn parallel_count_cold_attempt(
     }
     #[cfg(test)]
     PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(max_threads));
+    #[cfg(test)]
+    PARALLEL_COUNT_MAX_ACTIVE
+        .with(|slot| slot.set(max_active_workers.load(std::sync::atomic::Ordering::Acquire)));
     Ok(Some(total))
 }
 
@@ -3638,6 +3664,7 @@ thread_local! {
     static PARALLEL_AGGREGATE_ATTEMPTS: std::cell::RefCell<Vec<(usize, usize, Vec<usize>)>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(crate) static PARALLEL_OUTCOME: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_COMPLETED_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARALLEL_COUNT_MAX_ACTIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_AGGREGATE_PRODUCTIVE_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PARALLEL_AGGREGATE_FORCE_REORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PARALLEL_AGGREGATE_REORDERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

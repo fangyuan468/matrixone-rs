@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-20 — C-08 多核调度错误广播与 COUNT 许可修复
+
+- **Fixed** worker 执行错误、panic 和结果通道断开通过调度器共享停止信号广播给其他 lane。冷块扫描会尽快退出并保留首个真实错误。
+- **Fixed** 直接 COUNT 等待并行 worker 时通过 `Coordinator::pause` 归还协调者 CPU 许可。查询 `Budget` 的父子 reservation 和现有 spill reservation 仍由原生命周期管理。
+- **Validation** Docker 窄测覆盖 18 项调度器测试，以及独立进程 `MORS_PARALLEL_WORKERS=1`、`2`、`4` 的直接 COUNT 生产入口。每个配置完成五次重复并记录实际 worker 数和耗时。当前候选 `make check-docker` 退出码为 `0`。现有入口未暴露峰值 RSS、Budget 峰值、CPU 等待和 ObjectCache 锁等待，因此不宣称性能收益。
+
 ### 2026-12-20 — C-08 多核 morsel 调度第一轮
 
 - **Changed** `CpuPool` 按 `MORS_PARALLEL_WORKERS` 和主机并行度创建共享 CPU 许可，FIFO 等待队列支持取消唤醒。向量冷块扫描使用多个 scoped worker lane、有界输入和结果槽，并按提交顺序合并结果。

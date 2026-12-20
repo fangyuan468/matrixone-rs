@@ -193,6 +193,7 @@ impl Scan<'_> {
                                 let Some(mut worker) = worker else {
                                     return Ok(());
                                 };
+                                let worker_stop = worker.stop_signal();
                                 executed = true;
                                 let primary = RefCell::new(primary);
                                 let io = |read: &mut dyn FnMut() -> Result<()>| {
@@ -216,7 +217,7 @@ impl Scan<'_> {
                                         match pages.next_scan_block(&peer_budget, Some(&io)) {
                                             Ok(Some(block)) => {
                                                 let (windows, receiver) = sync_channel(0);
-                                                let stop = Arc::new(AtomicBool::new(false));
+                                                let stop = worker_stop.clone();
                                                 worker.submit(
                                                     PeerInput {
                                                         block,

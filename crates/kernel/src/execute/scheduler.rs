@@ -165,6 +165,7 @@ pub(super) struct Worker<I, O> {
     lanes: Vec<WorkerLane<I, O>>,
     pending: VecDeque<usize>,
     next_lane: usize,
+    stop: Arc<AtomicBool>,
 }
 
 struct WorkerLane<I, O> {
@@ -184,27 +185,50 @@ impl Coordinator<'_> {
         }
         std::thread::scope(|scope| {
             let run = Arc::new(run);
+            let stop = Arc::new(AtomicBool::new(false));
             let mut lanes = Vec::with_capacity(pool.limit - 1);
             let mut tasks = Vec::with_capacity(pool.limit - 1);
             for index in 0..pool.limit - 1 {
                 let (supply, next) = sync_channel(1);
                 let (complete, results) = sync_channel(1);
                 let run = Arc::clone(&run);
+                let stop = Arc::clone(&stop);
                 let task = std::thread::Builder::new()
                     .name(format!("mors-morsel-{index}"))
                     .spawn_scoped(scope, move || {
-                        while let Ok(input) = next.recv() {
-                            let result = pool.acquire(cancel).and_then(|permit| {
-                                run(
-                                    input,
-                                    &mut Coordinator {
-                                        pool,
-                                        cancel,
-                                        permit: Some(permit),
-                                    },
-                                )
-                            });
-                            if complete.send(result).is_err() || check_cancel(cancel).is_err() {
+                        while !stop.load(Ordering::Acquire) {
+                            let Ok(input) = next.recv() else {
+                                break;
+                            };
+                            if stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    pool.acquire(cancel).and_then(|permit| {
+                                        run(
+                                            input,
+                                            &mut Coordinator {
+                                                pool,
+                                                cancel,
+                                                permit: Some(permit),
+                                            },
+                                        )
+                                    })
+                                }))
+                                .unwrap_or_else(|_| Err(storage("morsel worker panicked")));
+                            if result.is_err() {
+                                stop.store(true, Ordering::Release);
+                            }
+                            if complete.send(result).is_err() {
+                                stop.store(true, Ordering::Release);
+                                break;
+                            }
+                            if check_cancel(cancel).is_err() {
+                                stop.store(true, Ordering::Release);
+                                break;
+                            }
+                            if stop.load(Ordering::Acquire) {
                                 break;
                             }
                         }
@@ -219,8 +243,12 @@ impl Coordinator<'_> {
                     lanes,
                     pending: VecDeque::new(),
                     next_lane: 0,
+                    stop: Arc::clone(&stop),
                 }),
             );
+            if result.is_err() {
+                stop.store(true, Ordering::Release);
+            }
             // A stopped producer may leave a read in flight. Let it reacquire
             // CPU and release its snapshot borrow before returning.
             drop(self.permit.take());
@@ -268,6 +296,10 @@ impl<I, O> Worker<I, O> {
         !self.pending.is_empty()
     }
 
+    pub(super) fn stop_signal(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
     pub(super) fn submit(&mut self, input: I, cancel: &AtomicBool) -> Result<()> {
         if self.lanes.is_empty() {
             return Err(storage("morsel worker stopped"));
@@ -305,8 +337,20 @@ impl<I, O> Worker<I, O> {
             .results
             .recv()
             .map_err(|_| storage("morsel worker stopped"));
-        check_cancel(coordinator.cancel)?;
-        let output = result??;
+        if result.is_err() {
+            self.stop.store(true, Ordering::Release);
+        }
+        if let Err(error) = check_cancel(coordinator.cancel) {
+            self.stop.store(true, Ordering::Release);
+            return Err(error);
+        }
+        let output = match result? {
+            Ok(output) => output,
+            Err(error) => {
+                self.stop.store(true, Ordering::Release);
+                return Err(error);
+            }
+        };
         coordinator.permit = Some(coordinator.pool.acquire(coordinator.cancel)?);
         Ok(Some(output))
     }
@@ -610,6 +654,7 @@ mod tests {
                     lanes: vec![WorkerLane { supply, results }],
                     pending: VecDeque::from([0]),
                     next_lane: 0,
+                    stop: Arc::new(AtomicBool::new(false)),
                 };
                 let mut coordinator = Coordinator {
                     pool: &pool,
@@ -938,6 +983,92 @@ mod tests {
     }
 
     #[test]
+    fn four_lanes_broadcast_worker_error_and_stop_peers() {
+        struct Task {
+            id: usize,
+            stop: Arc<AtomicBool>,
+        }
+
+        let pool = CpuPool::new(4);
+        let cancel = AtomicBool::new(false);
+        let result = pool.run_ready(
+            &cancel,
+            true,
+            |task: Task| {
+                if task.id == 0 {
+                    return Err(storage("synthetic first worker error"));
+                }
+                while !task.stop.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                Ok(())
+            },
+            |coordinator, worker| {
+                let mut worker = worker.unwrap();
+                let stop = worker.stop_signal();
+                for id in 0..3 {
+                    worker.submit(
+                        Task {
+                            id,
+                            stop: stop.clone(),
+                        },
+                        &cancel,
+                    )?;
+                }
+                worker.drain(coordinator)
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().message,
+            "storage failure: synthetic first worker error"
+        );
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn four_lanes_convert_worker_panic_to_error_and_stop_peers() {
+        struct Task {
+            id: usize,
+            stop: Arc<AtomicBool>,
+        }
+
+        let pool = CpuPool::new(4);
+        let cancel = AtomicBool::new(false);
+        let result = pool.run_ready(
+            &cancel,
+            true,
+            |task: Task| {
+                if task.id == 0 {
+                    panic!("synthetic worker panic");
+                }
+                while !task.stop.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                Ok(())
+            },
+            |coordinator, worker| {
+                let mut worker = worker.unwrap();
+                let stop = worker.stop_signal();
+                for id in 0..3 {
+                    worker.submit(
+                        Task {
+                            id,
+                            stop: stop.clone(),
+                        },
+                        &cancel,
+                    )?;
+                }
+                worker.drain(coordinator)
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().message,
+            "storage failure: morsel worker panicked"
+        );
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
     fn w4_p1b3_disconnected_submit_prefers_cancel_and_refunds() {
         let pool = CpuPool::new(2);
         let cancel = AtomicBool::new(false);
@@ -962,6 +1093,7 @@ mod tests {
                             lanes: vec![WorkerLane { supply, results }],
                             pending: VecDeque::new(),
                             next_lane: 0,
+                            stop: Arc::new(AtomicBool::new(false)),
                         };
                         let result = disconnected.submit(1, &cancel);
                         closing.join().unwrap();

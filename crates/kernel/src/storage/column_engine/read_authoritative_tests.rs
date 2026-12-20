@@ -1186,7 +1186,15 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     .unwrap();
     PARALLEL_COUNT_HOLD_FIRST.with(|slot| slot.set(false));
     assert!(fallback.is_none());
-    assert!(PARALLEL_COUNT_PEER_STOPPED.with(|slot| slot.get()));
+    let configured_workers = std::env::var("MORS_PARALLEL_WORKERS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(2);
+    if configured_workers >= 2 {
+        assert!(PARALLEL_COUNT_PEER_STOPPED.with(|slot| slot.get()));
+    } else {
+        assert!(!PARALLEL_COUNT_PEER_STOPPED.with(|slot| slot.get()));
+    }
     assert!(PARALLEL_COUNT_STARTED.with(|slot| slot.get()) >= 2);
     assert!(!cancel.load(Ordering::Acquire));
     let projection = vec![false; schema.fields.len()];
@@ -1378,6 +1386,10 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     );
     assert_eq!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()), 0);
     PARALLEL_COUNT_TEST_ENABLED.with(|slot| slot.set(true));
+    let requested = std::env::var("MORS_PARALLEL_WORKERS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(2);
     let old_snapshot = engine.test_db().begin_read().unwrap();
     sql(
         &mut session,
@@ -1396,7 +1408,11 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
             )
             .unwrap()
     };
-    assert_eq!(old_counts.unwrap(), vec![60_000, 54_545, 55_384]);
+    if requested >= 2 {
+        assert_eq!(old_counts.unwrap(), vec![60_000, 54_545, 55_384]);
+    } else {
+        assert!(old_counts.is_none());
+    }
     assert_eq!(
         sql(&mut session, "SELECT COUNT(*) FROM sample").rows,
         vec![vec![Cell::Int(59_999)]]
@@ -1434,6 +1450,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     let attempted_threads = PARALLEL_COUNT_THREADS.with(|slot| slot.get());
     let count_complete = PARALLEL_COUNT_COMPLETE.with(|slot| slot.get());
     let count_stats = snapshot_stats();
+    let max_active_count_workers = PARALLEL_COUNT_MAX_ACTIVE.with(|slot| slot.get());
     PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(Some(1)));
     let started = std::time::Instant::now();
     let one_worker = sql(
@@ -1464,10 +1481,17 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         serde_json::to_vec(&scalar_count).unwrap()
     );
     assert_eq!(count[0][0], Cell::Int(60_000));
-    let requested = std::env::var("MORS_PARALLEL_WORKERS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(8);
+    let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let expected_active_count_workers = available.min(requested);
+    let expected_active_count_workers = if expected_active_count_workers >= 2 {
+        expected_active_count_workers
+    } else {
+        0
+    };
+    assert_eq!(
+        max_active_count_workers, expected_active_count_workers,
+        "direct COUNT did not use the configured CPU permits"
+    );
     for statement in [
         "SELECT SUM(b + @@auto_increment_offset) FROM sample",
         "SELECT SUM(b + `@@auto_increment_offset`) FROM sample",

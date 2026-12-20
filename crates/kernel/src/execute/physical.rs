@@ -1556,7 +1556,7 @@ impl ScanOp {
                         };
 
                         let (tx, rx) = sync_channel(16);
-                        let stop = Arc::new(AtomicBool::new(false));
+                        let stop = worker.stop_signal();
                         let Some(first_worker_block) = next_shared_block(&primary)? else {
                             return source.scan_hot_rows(
                                 scan_ctx.cancel,
@@ -4422,13 +4422,15 @@ impl HashAggregateOp {
                 let Ok(_scratch) = exec.budget.reserve(crate::types::MAX_SCAN) else {
                     return Ok(None);
                 };
-                view.parallel_count_with_budget(
-                    &scan.table,
-                    &scan.schema,
-                    exec.cancel,
-                    &columns,
-                    exec.budget,
-                )
+                exec.coordinator.borrow_mut().pause(|| {
+                    view.parallel_count_with_budget(
+                        &scan.table,
+                        &scan.schema,
+                        exec.cancel,
+                        &columns,
+                        exec.budget,
+                    )
+                })
             }
             PhysicalOp::Filter(FilterOp {
                 input,
