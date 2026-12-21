@@ -241,11 +241,7 @@ fn parallel_count_workers() -> Option<usize> {
 }
 
 fn parallel_workers(minimum: usize) -> Option<usize> {
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let workers = std::env::var("MORS_PARALLEL_WORKERS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .map_or(workers, |limit| workers.min(limit));
+    let workers = crate::execute::scheduler::CpuPool::shared().limit();
     #[cfg(test)]
     let workers = column_engine_read::PARALLEL_COUNT_TEST_LIMIT
         .with(|slot| slot.get().map_or(workers, |limit| workers.min(limit)));

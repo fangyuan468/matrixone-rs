@@ -2,15 +2,17 @@
 
 ## 状态
 
-C-08 收尾修复。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界。worker 内部 stop 传播、q15 独立配置验证、调度器窄测和完整 Docker 门禁已完成。五次 direct COUNT 重复沿用上一轮候选基线，并明确标注未在本轮 stop 修复后重采集。
+C-08.1 收尾修复。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界。worker 内部 stop 传播、统一 worker 上限、q15 独立配置验证和调度器窄测已完成。完整 Docker 门禁与最终证据在本任务交付时更新。
 
 ## 背景
 
-旧的 `CpuPool` 用进程级单一 worker 标志限制了所有执行协调者。共享许可虽然限制了协调者和 worker 的总数，冷计数路径仍直接创建 scoped 线程并使用整数预算。普通冷块扫描因此只能形成一个协调者和一个 worker，多个查询也可能在独立路径上重复超卖 CPU 和工作内存。
+`execute/scheduler.rs::CpuPool::shared()` 已经通过 `available_parallelism()` 和 `MORS_PARALLEL_WORKERS` 形成共享 CPU permit 上限，未设置环境变量时默认值为 2。`storage.rs::parallel_workers()` 过去在未设置环境变量时直接使用 `available_parallelism()`，因此直接 COUNT 与测试专用直接聚合会以另一套默认值创建 scoped worker 线程，再在 worker 执行时申请共享 permit。高核机器上这会形成多于共享 permit 上限的阻塞线程，并让预算和等待统计失去同一上限口径。
 
 ## 决定
 
-`CpuPool` 使用启动时确定的 `min(available_parallelism, MORS_PARALLEL_WORKERS)` 作为共享许可数，缺省值为 `2`。等待许可的查询取得单调递增的 FIFO ticket。取消会从等待队列移除 ticket 并唤醒其他等待者。协调者持有一个许可，worker lane 只有真正执行输入时才取得许可，阻塞接收和存储 I/O 通过现有 `Coordinator` 接口归还许可。
+`execute/scheduler.rs::effective_worker_limit()` 是有效 worker 上限的唯一配置来源。它使用主机可用并行度和 `MORS_PARALLEL_WORKERS`，未设置、负数文本或非数字文本回退到默认 2，`0` 归一为 1，正数受主机可用并行度限制。`CpuPool::shared()` 在 `OnceLock` 初始化时使用该函数。`storage.rs::parallel_workers()` 读取已初始化 `CpuPool` 的 `limit()`，再叠加现有的测试限制和最低 worker 数判断。这样 scheduler permit、普通冷块扫描、直接 COUNT 和测试专用直接聚合只使用同一个有效上限。
+
+实际调用链保持在现有职责内。SQL 路由由 `execute/route.rs` 调用 `CpuPool::run_ready()`，物理扫描在 `execute/physical.rs` 的 `Coordinator::with_worker()` 创建 scoped lane。直接 COUNT 从 `storage.rs::parallel_count_with_budget()` 进入 `column_engine/read.rs::parallel_count_cold_with_budget()`，直接聚合测试入口沿同一 `parallel_workers()` 计算 worker 数。每个存储 worker 仍先通过 `Budget::reserve()`，再调用 `CpuPool::shared().with_permit()`，spill 继续由 `execute/spill.rs` 的 `SpillReservation` 管理。
 
 一次 scoped worker 生命周期创建 `limit - 1` 个 lane。每个 lane 只有一个有界输入槽和一个有界结果槽，`Worker` 按提交顺序记录 lane 并按相同顺序 drain，保证批次合并顺序。worker 只持有自己的 reader、输入和局部结果。普通冷块扫描让所有 lane 从共享的只读块游标取块，协调者处理一个块并按输出 channel 消费 worker 结果。直接聚合路径在提交下一个批次前先取得共享 CPU 许可，并从查询 `Budget` 派生并行子预算，每个 worker 在扫描前先 reservation。
 
@@ -28,10 +30,14 @@ DuckDB 的 `src/parallel/task_scheduler.cpp` 和 `src/parallel/task_executor.cpp
 
 MatrixOne 的 `pkg/vm/pipeline/pipeline.go`、`pkg/vm/process/process2.go` 和 `pkg/sql/colexec/hashjoin` 展示了 pipeline 批循环、每个 operator 的 local state 以及错误时清理并行 process 的机制。mors 复用这些机制上的职责划分，但保留 Rust `View`、`Budget`、MOBJ 读保护和 Go↔Rust ABI 边界，不复制 Go process 或其批表示。
 
+本次统一策略借鉴 DuckDB 在 `src/parallel/task_scheduler.cpp` 中由数据库级 scheduler 维护线程数，在 `src/parallel/task_executor.cpp` 中集中处理 task error 和 cancel-and-drain，以及 `src/parallel/pipeline_executor.cpp` 和 `src/parallel/pipeline_schedule.cpp` 对 pipeline local state 与阶段依赖的拆分。MatrixOne 的 `pkg/vm/pipeline/pipeline.go` 保留批循环，`pkg/vm/process/process2.go` 提供 query 与 pipeline context 的生命周期和 child process 清理。mors 只采用共享资源上限和集中回收的机制，继续使用 Rust 的 scoped worker、`View`、`Budget`、MOBJ 读保护和现有 ABI 边界。
+
+异常配置的可复核结果是 `available=8` 时未设置为 2，`1` 为 1，`2` 为 2，`4` 为 4，`0` 为 1，`-1` 和非数字文本为 2，超过主机并行度的配置为 8。主机可用并行度为 1 时所有配置都归一为 1。最低 worker 数判断仍由调用方保留，因此直接 COUNT 在有效上限为 1 时返回 fallback，普通向量扫描继续使用其现有串行路径。
+
 ## 保留限制
 
-当前第一轮只把普通冷块扫描、直接冷计数和直接聚合测试路径接入统一 CPU 许可。复杂算子的局部状态仍由各自算子契约管理。冷计数的生产入口已经接收查询 `Budget`，旧的测试辅助入口使用独立合成预算。q15 子进程继承外部 `MORS_PARALLEL_WORKERS`，1 worker 明确走 fallback，2 和 4 worker 记录实际 `workers_used`。普通 q15 生产查询读取每次独立的 `workers_used`、Budget peak、ObjectCache 增量、CPU waiter 增量和 spill 分区/字节。峰值 RSS 仍没有在当前容器中采集，Hash Join、排序和关联子查询没有独立接入 C-08 lane 计数，结果测试不作为多核命中证据。direct COUNT 五次重复样本来自 `a81b4a51` 之前已完成的同一候选采集，本轮没有因 stop 生命周期修复重新采集。该样本中的 2、4 worker direct COUNT 中位耗时高于串行参考，不宣称性能收益。
+当前第一轮只把普通冷块扫描、直接冷计数和直接聚合测试路径接入统一 CPU 许可。复杂算子的局部状态仍由各自算子契约管理。冷计数的生产入口已经接收查询 `Budget`，旧的测试辅助入口使用独立合成预算。q15 子进程继承外部 `MORS_PARALLEL_WORKERS`，1 worker 明确走 fallback，2 和 4 worker 记录实际 `workers_used`。普通 q15 生产查询读取每次独立的 `workers_used`、Budget peak、ObjectCache 增量、CPU waiter 增量和 spill 分区/字节。峰值 RSS 仍没有在当前容器中采集，Hash Join、排序和关联子查询没有独立接入 C-08 lane 计数，结果测试不作为多核命中证据。线程创建统计只记录直接 COUNT 每轮的最大 scoped worker 数，累计多轮创建数不用于判断并发上限。没有同输入修前修后吞吐对照，不宣称性能收益。
 
 ## 验证结果
 
-调度器窄测在 `mors-check:local` 中通过 22 项，覆盖 CPU limit 为 1、2、4 时的 lane 数、FIFO 等待、取消、断连、错误广播、panic、排队 waiter stop 唤醒、Coordinator 重新取 permit 的 stop 传播、后提交真实错误优先、stop 后 submit 拒绝和许可退费。q15 独立进程的退出码均为 0。1 worker 两次 SQL 查询都报告 `workers_used=0`，2 worker 报告 `workers_used=2`，4 worker 报告 `workers_used=4`。每次查询的结果、元数据、NULL、错误码、Budget 释放和 spill 断言均通过。完整 Docker 门禁和 Python 门禁结果以最终 verification 文件为准。
+调度器窄测命令在 `mors-check:local` 中通过 25 项，覆盖 CPU limit 为 1、2、4 时的 lane 数、FIFO 等待、取消、断连、错误广播、panic、排队 waiter stop 唤醒、Coordinator 重新取 permit 的 stop 传播、后提交真实错误优先、stop 后 submit 拒绝和许可退费，并包含统一配置策略的正反例。直接 COUNT 的 `sql_large_cold_aggregate_matches_scalar_with_overlays` 在默认、1、2、4 配置下独立进程退出码均为 0，结果与普通聚合和串行路径一致。最终日志 `target/c08-worker-cap/count-default.log`、`count-1.log`、`count-2.log` 和 `count-4.log` 分别记录了有效上限为 2、1、2、4，实际活动 worker 为 2、0、2、4，最大并发 scoped worker 创建数为 2、0、2、4，且 `max_active_workers` 与上限一致。q15 日志还记录了 Budget peak、ObjectCache 增量、CPU waiter 增量和 spill 统计。`make check-docker` 退出码为 0，Rust 单元测试通过 893 项、集成测试通过 1171 项，Python 脚本门禁通过 58 项。完整证据位于 `target/c08-worker-cap/`。

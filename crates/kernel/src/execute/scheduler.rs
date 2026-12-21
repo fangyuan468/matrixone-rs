@@ -8,6 +8,24 @@ use std::sync::{
 
 use crate::types::{Error, Result, check_cancel, storage};
 
+const DEFAULT_PARALLEL_WORKERS: usize = 2;
+
+pub(crate) fn effective_worker_limit() -> usize {
+    let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+    configured_worker_limit(
+        available,
+        std::env::var("MORS_PARALLEL_WORKERS").ok().as_deref(),
+    )
+}
+
+fn configured_worker_limit(available: usize, configured: Option<&str>) -> usize {
+    let available = available.max(1);
+    let requested = configured
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_PARALLEL_WORKERS);
+    available.min(requested).max(1)
+}
+
 pub(crate) struct CpuPool {
     limit: usize,
     active: Mutex<usize>,
@@ -37,14 +55,11 @@ impl CpuPool {
 
     pub(crate) fn shared() -> &'static Self {
         static POOL: OnceLock<CpuPool> = OnceLock::new();
-        POOL.get_or_init(|| {
-            let available = std::thread::available_parallelism().map_or(1, |n| n.get());
-            let requested = std::env::var("MORS_PARALLEL_WORKERS")
-                .ok()
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(2);
-            Self::new(available.min(requested).max(1))
-        })
+        POOL.get_or_init(|| Self::new(effective_worker_limit()))
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
     }
 
     #[cfg(test)]
@@ -513,6 +528,19 @@ fn prefer_worker_error(
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn configured_worker_limit_has_one_explicit_policy() {
+        assert_eq!(configured_worker_limit(8, None), 2);
+        assert_eq!(configured_worker_limit(8, Some("1")), 1);
+        assert_eq!(configured_worker_limit(8, Some("2")), 2);
+        assert_eq!(configured_worker_limit(8, Some("4")), 4);
+        assert_eq!(configured_worker_limit(8, Some("0")), 1);
+        assert_eq!(configured_worker_limit(8, Some("-1")), 2);
+        assert_eq!(configured_worker_limit(8, Some("invalid")), 2);
+        assert_eq!(configured_worker_limit(2, Some("4")), 2);
+        assert_eq!(configured_worker_limit(0, Some("4")), 1);
+    }
 
     #[test]
     fn configured_four_workers_run_bounded_tasks_on_distinct_lanes() {

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-21 — C-08.1 统一多核 worker 上限
+
+- **Fixed** `CpuPool` 与存储并行入口各自计算 worker 上限的问题。`storage::parallel_workers()` 现在读取共享 CPU 池的有效上限，默认值仍为 2 并受主机并行度限制。
+- **Defined** `MORS_PARALLEL_WORKERS=0` 归一为 1，负数和非数字文本回退默认值 2，超过主机并行度的正数被限制到主机并行度。worker 数低于直接 COUNT 最低要求时继续走现有 fallback。
+- **Validation** 增加配置策略和直接 COUNT 线程并发上限证据，验证默认、1、2、4 worker 的结果与资源归还。Hash Join、排序、关联子查询和 RSS 仍未纳入本轮多核性能验证。
+
 ### 2026-12-21 — C-08 worker 错误优先级补修
 
 - **Fixed** `Coordinator::with_worker`、`Worker::submit` 和 `Worker::drain` 在共享 stop 已发布真实错误时统一返回该错误，覆盖成功 output 后 permit reacquire，producer 自身真实错误保持不变。

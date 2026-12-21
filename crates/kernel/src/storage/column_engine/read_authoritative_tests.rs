@@ -696,6 +696,7 @@ fn q15_parallel_attempt_and_fallback() {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(2);
+    let effective_workers = CpuPool::shared().limit();
     for threshold in [0, 1] {
         let query_parent = Budget::new(64 * 1024 * 1024);
         TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(query_parent.clone()));
@@ -717,9 +718,10 @@ fn q15_parallel_attempt_and_fallback() {
         } else {
             assert!(workers > 0, "parallel q15 must report a worker");
         }
+        assert!(workers <= effective_workers as u64);
         assert_eq!(query_parent.used(), 0);
         println!(
-            "q15 requested_workers={requested_workers} threshold={threshold} workers_used={workers} budget_peak={} spill_partitions={parts} spill_bytes={bytes} cache_delta=({}, {}, {}, {}, {}) cpu_wait_delta=({}, {})",
+            "q15 requested_workers={requested_workers} effective_workers={effective_workers} threshold={threshold} workers_used={workers} budget_peak={} spill_partitions={parts} spill_bytes={bytes} cache_delta=({}, {}, {}, {}, {}) cpu_wait_delta=({}, {})",
             query_parent.peak(),
             cache_after.0.saturating_sub(cache_before.0),
             cache_after.1.saturating_sub(cache_before.1),
@@ -1424,6 +1426,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(2);
+    let effective_workers = crate::execute::scheduler::CpuPool::shared().limit();
     let old_snapshot = engine.test_db().begin_read().unwrap();
     sql(
         &mut session,
@@ -1442,7 +1445,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
             )
             .unwrap()
     };
-    if requested >= 2 {
+    if effective_workers >= 2 {
         assert_eq!(old_counts.unwrap(), vec![60_000, 54_545, 55_384]);
     } else {
         assert!(old_counts.is_none());
@@ -1470,6 +1473,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         vec![vec![Cell::Null]]
     );
     PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+    PARALLEL_COUNT_SPAWNED_THREADS.with(|slot| slot.set(0));
     PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
     PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
     reset_stats();
@@ -1482,9 +1486,14 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     let count_elapsed = started.elapsed();
     let count_threads = PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.get());
     let attempted_threads = PARALLEL_COUNT_THREADS.with(|slot| slot.get());
+    let max_spawned_threads = PARALLEL_COUNT_SPAWNED_THREADS.with(|slot| slot.get());
     let count_complete = PARALLEL_COUNT_COMPLETE.with(|slot| slot.get());
     let count_stats = snapshot_stats();
     let max_active_count_workers = PARALLEL_COUNT_MAX_ACTIVE.with(|slot| slot.get());
+    assert!(attempted_threads <= effective_workers);
+    assert!(count_threads <= effective_workers);
+    assert!(max_spawned_threads <= effective_workers);
+    assert!(max_active_count_workers <= effective_workers);
     PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(Some(1)));
     let started = std::time::Instant::now();
     let one_worker = sql(
@@ -1668,7 +1677,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         requested,
     );
     eprintln!(
-        "count workers_limit={requested} attempted_workers={attempted_threads} completed_workers={count_threads} elapsed={count_elapsed:?} workers1={one_worker_elapsed:?} scalar={scalar_count_elapsed:?}"
+        "count requested_workers={requested} effective_workers={effective_workers} attempted_workers={attempted_threads} completed_workers={count_threads} max_spawned_threads={max_spawned_threads} max_active_workers={max_active_count_workers} elapsed={count_elapsed:?} workers1={one_worker_elapsed:?} scalar={scalar_count_elapsed:?}"
     );
     PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
     PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));

@@ -53,7 +53,7 @@ flowchart TD
 
 ## 计算资源与索引
 
-[调度器](../crates/kernel/src/execute/scheduler.rs)当前把共享 CPU 池的工作线程数限制在 1 到 2 之间。这不代表整个进程只有两个线程。算子工作内存由 [Budget](../crates/kernel/src/batch/lease.rs) 计费，支持外部计算的算子可[溢写](../crates/kernel/src/execute/spill.rs)。其他路径应明确报告资源不足。预算覆盖、临时文件释放和取消后会话可用性要分别验证。`exec_guard.rs` 仅用于测试。
+[调度器](../crates/kernel/src/execute/scheduler.rs)使用一个进程级共享 CPU 池。有效上限取主机可用并行度与 `MORS_PARALLEL_WORKERS` 的较小值，未设置配置时默认使用 2，至少保留 1。冷存储并行入口直接读取同一个上限，避免执行调度器与存储路径各自计算 worker 数。这不代表整个进程只有该数量的线程。算子工作内存由 [Budget](../crates/kernel/src/batch/lease.rs) 计费，支持外部计算的算子可[溢写](../crates/kernel/src/execute/spill.rs)。其他路径应明确报告资源不足。预算覆盖、临时文件释放和取消后会话可用性要分别验证。`exec_guard.rs` 仅用于测试。
 
 **向量化执行**是计算数据的方式。**向量检索**是按相似度找数据的能力。两者共享事务视图和资源约束。普通订单查询同样使用列批。
 

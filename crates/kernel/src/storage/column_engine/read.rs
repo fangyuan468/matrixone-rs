@@ -2777,7 +2777,12 @@ fn parallel_count_cold_attempt(
         #[cfg(test)]
         let worker_stats = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
-            for _ in 0..workers.min(blocks.len()) {
+            let spawned_workers = workers.min(blocks.len());
+            #[cfg(test)]
+            PARALLEL_COUNT_SPAWNED_THREADS.with(|slot| {
+                slot.set(slot.get().max(spawned_workers));
+            });
+            for _ in 0..spawned_workers {
                 let blocks = &blocks;
                 let parallel_budget = parallel_budget.clone();
                 let next = &next;
@@ -3671,6 +3676,7 @@ thread_local! {
     static PARALLEL_AGGREGATE_TOTAL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(crate) static PARALLEL_COUNT_COMPLETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static PARALLEL_COUNT_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARALLEL_COUNT_SPAWNED_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_TEST_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static PARALLEL_COUNT_TEST_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(crate) static PARALLEL_COUNT_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
