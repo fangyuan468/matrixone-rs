@@ -5,6 +5,8 @@
 - **Fixed** `CpuPool` 与存储并行入口各自计算 worker 上限的问题。`storage::parallel_workers()` 现在读取共享 CPU 池的有效上限，默认值仍为 2 并受主机并行度限制。
 - **Defined** `MORS_PARALLEL_WORKERS=0` 归一为 1，负数和非数字文本回退默认值 2，超过主机并行度的正数被限制到主机并行度。worker 数低于直接 COUNT 最低要求时继续走现有 fallback。
 - **Validation** 增加配置策略和直接 COUNT 线程并发上限证据，验证默认、1、2、4 worker 的结果与资源归还。Hash Join、排序、关联子查询和 RSS 仍未纳入本轮多核性能验证。
+- **Fixed** q15 回归测试按原始环境变量判断 fallback 的问题。测试现在使用共享 CPU 池的有效上限，`MORS_PARALLEL_WORKERS=0` 明确验证为有效上限 1 并走串行 fallback。
+- **Validation** 在 Docker 中验证未设置、0、1、2、4 配置的 q15 和 direct COUNT 入口，所有退出码为 0。该修复补齐测试和验收证据，不宣称新增性能收益。
 
 ### 2026-12-21 — C-08 worker 错误优先级补修
 

@@ -697,6 +697,12 @@ fn q15_parallel_attempt_and_fallback() {
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(2);
     let effective_workers = CpuPool::shared().limit();
+    if requested_workers == 0 {
+        assert_eq!(
+            effective_workers, 1,
+            "zero worker configuration must normalize to one worker"
+        );
+    }
     for threshold in [0, 1] {
         let query_parent = Budget::new(64 * 1024 * 1024);
         TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(query_parent.clone()));
@@ -713,7 +719,7 @@ fn q15_parallel_attempt_and_fallback() {
         let cache_after = cache_metrics_for_test();
         let wait_after = CpuPool::shared().wait_stats_for_test();
         assert_eq!(parts > 0 && bytes > 0, threshold > 0);
-        if requested_workers == 1 {
+        if effective_workers < 2 {
             assert_eq!(workers, 0, "single worker must use the serial fallback");
         } else {
             assert!(workers > 0, "parallel q15 must report a worker");
@@ -802,7 +808,7 @@ fn q15_parallel_attempt_and_fallback() {
         crate::types::MAX_SCAN / 16,
     )
     .unwrap();
-    let expected_aggregate_workers = requested_workers.clamp(1, 2);
+    let expected_aggregate_workers = effective_workers.clamp(1, 2);
     for stage in ["validate", "merge", "hot"] {
         PARALLEL_AGGREGATE_ATTEMPTS.with(|v| v.borrow_mut().clear());
         if stage == "hot" {
@@ -1222,11 +1228,8 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     .unwrap();
     PARALLEL_COUNT_HOLD_FIRST.with(|slot| slot.set(false));
     assert!(fallback.is_none());
-    let configured_workers = std::env::var("MORS_PARALLEL_WORKERS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(2);
-    if configured_workers >= 2 {
+    let effective_workers = crate::execute::scheduler::CpuPool::shared().limit();
+    if effective_workers >= 2 {
         assert!(PARALLEL_COUNT_PEER_STOPPED.with(|slot| slot.get()));
     } else {
         assert!(!PARALLEL_COUNT_PEER_STOPPED.with(|slot| slot.get()));
@@ -1426,7 +1429,6 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(2);
-    let effective_workers = crate::execute::scheduler::CpuPool::shared().limit();
     let old_snapshot = engine.test_db().begin_read().unwrap();
     sql(
         &mut session,
@@ -1524,10 +1526,8 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
         serde_json::to_vec(&scalar_count).unwrap()
     );
     assert_eq!(count[0][0], Cell::Int(60_000));
-    let available = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let expected_active_count_workers = available.min(requested);
-    let expected_active_count_workers = if expected_active_count_workers >= 2 {
-        expected_active_count_workers
+    let expected_active_count_workers = if effective_workers >= 2 {
+        effective_workers
     } else {
         0
     };
@@ -1864,7 +1864,7 @@ fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
     );
     assert_eq!(prefix_result.rows[0][0], Cell::Decimal("9".repeat(38)));
     let _ = prefix_outcome;
-    if requested >= 4 && std::thread::available_parallelism().unwrap().get() >= 4 {
+    if effective_workers >= 4 {
         let statement = "SELECT label,category,SUM(price),SUM(quantity),SUM(price * (1 - factor)),SUM(price * (1 - factor) * (1 + factor)),AVG(price),AVG(quantity),COUNT(*),COUNT(price) FROM sample GROUP BY label,category";
         PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(Some(4)));
         PARALLEL_AGGREGATE_TOTAL_BUDGET.with(|slot| slot.set(Some(200_000)));

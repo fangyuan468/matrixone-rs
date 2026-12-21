@@ -2,7 +2,7 @@
 
 ## 状态
 
-C-08.1 收尾修复。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界。worker 内部 stop 传播、统一 worker 上限、q15 独立配置验证和调度器窄测已完成。完整 Docker 门禁与最终证据在本任务交付时更新。
+C-08.1 收尾修复。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界。worker 内部 stop 传播、统一 worker 上限、q15 独立配置验证和调度器窄测已完成。本次补修了 q15 测试对原始配置值的错误判断，并补充了 `MORS_PARALLEL_WORKERS=0` 的 Docker 证据。
 
 ## 背景
 
@@ -34,10 +34,12 @@ MatrixOne 的 `pkg/vm/pipeline/pipeline.go`、`pkg/vm/process/process2.go` 和 `
 
 异常配置的可复核结果是 `available=8` 时未设置为 2，`1` 为 1，`2` 为 2，`4` 为 4，`0` 为 1，`-1` 和非数字文本为 2，超过主机并行度的配置为 8。主机可用并行度为 1 时所有配置都归一为 1。最低 worker 数判断仍由调用方保留，因此直接 COUNT 在有效上限为 1 时返回 fallback，普通向量扫描继续使用其现有串行路径。
 
+q15 回归测试之前根据原始 `MORS_PARALLEL_WORKERS` 文本判断是否应该有 worker。这样 `MORS_PARALLEL_WORKERS=0` 虽然生产策略已经归一到有效上限 1，测试仍会错误进入并行断言。测试现在根据 `CpuPool::shared().limit()` 判断 fallback，并用同一有效上限计算直接聚合测试的期望 worker 数。原始配置值继续保留在日志中。Docker 验证的 0 配置记录了 `effective_workers=1`、`workers_used=0`，q15 退出码为 0。
+
 ## 保留限制
 
 当前第一轮只把普通冷块扫描、直接冷计数和直接聚合测试路径接入统一 CPU 许可。复杂算子的局部状态仍由各自算子契约管理。冷计数的生产入口已经接收查询 `Budget`，旧的测试辅助入口使用独立合成预算。q15 子进程继承外部 `MORS_PARALLEL_WORKERS`，1 worker 明确走 fallback，2 和 4 worker 记录实际 `workers_used`。普通 q15 生产查询读取每次独立的 `workers_used`、Budget peak、ObjectCache 增量、CPU waiter 增量和 spill 分区/字节。峰值 RSS 仍没有在当前容器中采集，Hash Join、排序和关联子查询没有独立接入 C-08 lane 计数，结果测试不作为多核命中证据。线程创建统计只记录直接 COUNT 每轮的最大 scoped worker 数，累计多轮创建数不用于判断并发上限。没有同输入修前修后吞吐对照，不宣称性能收益。
 
 ## 验证结果
 
-调度器窄测命令在 `mors-check:local` 中通过 25 项，覆盖 CPU limit 为 1、2、4 时的 lane 数、FIFO 等待、取消、断连、错误广播、panic、排队 waiter stop 唤醒、Coordinator 重新取 permit 的 stop 传播、后提交真实错误优先、stop 后 submit 拒绝和许可退费，并包含统一配置策略的正反例。直接 COUNT 的 `sql_large_cold_aggregate_matches_scalar_with_overlays` 在默认、1、2、4 配置下独立进程退出码均为 0，结果与普通聚合和串行路径一致。最终日志 `target/c08-worker-cap/count-default.log`、`count-1.log`、`count-2.log` 和 `count-4.log` 分别记录了有效上限为 2、1、2、4，实际活动 worker 为 2、0、2、4，最大并发 scoped worker 创建数为 2、0、2、4，且 `max_active_workers` 与上限一致。q15 日志还记录了 Budget peak、ObjectCache 增量、CPU waiter 增量和 spill 统计。`make check-docker` 退出码为 0，Rust 单元测试通过 893 项、集成测试通过 1171 项，Python 脚本门禁通过 58 项。完整证据位于 `target/c08-worker-cap/`。
+调度器窄测命令在 `mors-check:local` 中通过 25 项，覆盖 CPU limit 为 1、2、4 时的 lane 数、FIFO 等待、取消、断连、错误广播、panic、排队 waiter stop 唤醒、Coordinator 重新取 permit 的 stop 传播、后提交真实错误优先、stop 后 submit 拒绝和许可退费，并包含统一配置策略的正反例。q15 的 `q15_parallel_attempt_and_fallback` 在未设置、0、1、2、4 配置下独立进程退出码均为 0，其中 0 配置日志记录 `effective_workers=1` 和 `workers_used=0`。直接 COUNT 的 `sql_large_cold_aggregate_matches_scalar_with_overlays` 在默认、0、1、2、4 配置下独立进程退出码均为 0，0 配置记录有效上限为 1、实际活动 worker 为 0、最大 scoped worker 创建数为 0，其余配置分别记录有效上限 2、1、2、4，活动 worker 为 2、0、2、4，最大创建数为 2、0、2、4。q15 日志还记录了 Budget peak、ObjectCache 增量、CPU waiter 增量和 spill 统计。修复前 0 配置的 q15 失败日志保留在本次修补前的运行记录中，失败位置为原始配置断言。修复后完整证据位于 `target/c08-worker-cap-fix/`。`make check-docker`、Python 脚本门禁和 `make inventory` 的最终退出码在该目录记录。
