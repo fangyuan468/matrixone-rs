@@ -29,7 +29,7 @@
 | [crates/kernel/src/bind/columns.rs](../crates/kernel/src/bind/columns.rs) | 341 |
 | [crates/kernel/src/boolean.rs](../crates/kernel/src/boolean.rs) | 47 |
 | [crates/kernel/src/branch_metadata.rs](../crates/kernel/src/branch_metadata.rs) | 76 |
-| [crates/kernel/src/c08_multilane_audit_tests.rs](../crates/kernel/src/c08_multilane_audit_tests.rs) | 1235 |
+| [crates/kernel/src/c08_multilane_audit_tests.rs](../crates/kernel/src/c08_multilane_audit_tests.rs) | 1368 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 578 |
 | [crates/kernel/src/column_buffer.rs](../crates/kernel/src/column_buffer.rs) | 850 |
 | [crates/kernel/src/comment_storage_tests.rs](../crates/kernel/src/comment_storage_tests.rs) | 264 |
@@ -40,7 +40,7 @@
 | [crates/kernel/src/datetime.rs](../crates/kernel/src/datetime.rs) | 190 |
 | [crates/kernel/src/decimal.rs](../crates/kernel/src/decimal.rs) | 1636 |
 | [crates/kernel/src/default_expr.rs](../crates/kernel/src/default_expr.rs) | 115 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 5313 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 5320 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 347 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 1292 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 192 |
@@ -509,7 +509,7 @@
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 138 |
 | [scripts/TesterCleanupCheck.java](../scripts/TesterCleanupCheck.java) | 40 |
 | [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
-| [scripts/c08_multilane_summarize.py](../scripts/c08_multilane_summarize.py) | 669 |
+| [scripts/c08_multilane_summarize.py](../scripts/c08_multilane_summarize.py) | 694 |
 | [scripts/code_inventory.py](../scripts/code_inventory.py) | 728 |
 | [scripts/mo_compare.py](../scripts/mo_compare.py) | 419 |
 | [scripts/mo_regression.py](../scripts/mo_regression.py) | 496 |
@@ -518,7 +518,7 @@
 | [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 233 |
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 38 |
 | [scripts/stage_bridge_archive.py](../scripts/stage_bridge_archive.py) | 40 |
-| [scripts/test_c08_multilane_summarize.py](../scripts/test_c08_multilane_summarize.py) | 198 |
+| [scripts/test_c08_multilane_summarize.py](../scripts/test_c08_multilane_summarize.py) | 244 |
 | [scripts/test_code_inventory.py](../scripts/test_code_inventory.py) | 321 |
 | [scripts/test_mo_compare.py](../scripts/test_mo_compare.py) | 71 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 658 |
@@ -558,6 +558,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 551 个代码文件，338976 行。
+合计 551 个代码文件，339187 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

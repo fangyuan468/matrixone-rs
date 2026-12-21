@@ -101,6 +101,7 @@ FAIRNESS_RE = re.compile(
     r"entered_order=\[(?P<entered_order>[0-9, ]*)\] "
     r"single_query_ms=(?P<single_query_ms>\d+(?:\.\d+)?) deadline_ms=(?P<deadline_ms>\d+(?:\.\d+)?) "
     r"index0_entered_ns=(?P<index0_entered>\d+) index0_cancelled_ns=(?P<index0_cancelled>\d+) "
+    r"index0_finished_ns=(?P<index0_finished>\d+) "
     r"results=.* active_permits=(?P<active>\d+)$",
     re.MULTILINE,
 )
@@ -108,7 +109,9 @@ FAIR_QUERY_RE = re.compile(
     r"^C08_FAIR_QUERY config=(?P<config>\S+) requested_workers=(?P<requested>\S+) "
     r"available_workers=(?P<available>\d+) effective_workers=(?P<effective>\d+) "
     r"concurrency=(?P<concurrency>\d+) index=(?P<index>\d+) "
-    r"entered_ns=(?P<entered>\d+) cancelled_ns=(?P<cancelled>Some\(\d+\)|None) "
+    r"launch_seq=(?P<launch_seq>\d+) launch_ns=(?P<launch_ns>\d+) "
+    r"entered_seq=(?P<entered_seq>\d+) entered_ns=(?P<entered>\d+) "
+    r"cancelled_ns=(?P<cancelled>Some\(\d+\)|None) "
     r"finished_ns=(?P<finished>\d+) rows=(?P<rows>Some\(\d+\)|None) "
     r"error_code=(?P<error>Some\(\d+\)|None) "
     r"result_sha256=(?P<hash>Some\(\"[0-9a-f]+\"\)|None) "
@@ -488,6 +491,7 @@ def validate_fairness(text, source, config):
         record["deadline_ms"] = float(record["deadline_ms"])
         record["index0_entered"] = int(record["index0_entered"])
         record["index0_cancelled"] = int(record["index0_cancelled"])
+        record["index0_finished"] = int(record["index0_finished"])
         if record["blocks"] < 2:
             fail(f"{source}: fairness fixture has fewer than two blocks")
         expected_indexes = list(range(concurrency))
@@ -512,7 +516,7 @@ def validate_fairness(text, source, config):
         FAIR_QUERY_RE, text, source, "C08_FAIR_QUERY", "C08_FAIR_QUERY"
     ):
         for key in (
-            "concurrency", "index", "entered", "finished", "budget_peak", "budget_used",
+            "concurrency", "index", "launch_seq", "launch_ns", "entered_seq", "entered", "finished", "budget_peak", "budget_used",
             "spill_partitions", "spill_bytes", "wait_count", "wait_ns",
         ):
             record[key] = int(record[key])
@@ -543,9 +547,30 @@ def validate_fairness(text, source, config):
             fail(f"{source}: fairness query count for {concurrency} is {len(values)}")
         if {record["index"] for record in values} != set(range(concurrency)):
             fail(f"{source}: fairness indexes are incomplete for {concurrency}")
+        expected_indexes = list(range(concurrency))
+        launch_sequences = sorted(record["launch_seq"] for record in values)
+        entered_sequences = sorted(record["entered_seq"] for record in values)
+        if launch_sequences != expected_indexes:
+            fail(f"{source}: launch sequences are incomplete or duplicated for {concurrency}")
+        if entered_sequences != expected_indexes:
+            fail(f"{source}: entered sequences are incomplete or duplicated for {concurrency}")
+        summary = fairness[concurrency]
+        launch_order = [record["index"] for record in sorted(values, key=lambda item: item["launch_seq"])]
+        entered_order = [record["index"] for record in sorted(values, key=lambda item: item["entered_seq"])]
+        if launch_order != summary["launch_order"]:
+            fail(f"{source}: summary launch order differs from query launch sequences")
+        if entered_order != summary["entered_order"]:
+            fail(f"{source}: summary entered order differs from query entered sequences")
+        index_zero = next(record for record in values if record["index"] == 0)
+        if (
+            summary["index0_entered"] != index_zero["entered"]
+            or summary["index0_cancelled"] != index_zero["cancelled"]
+            or summary["index0_finished"] != index_zero["finished"]
+        ):
+            fail(f"{source}: index 0 summary timestamps differ from query record")
         for record in values:
-            if record["finished"] < record["entered"]:
-                fail(f"{source}: query finished before entered")
+            if not record["launch_ns"] <= record["entered"] <= record["finished"]:
+                fail(f"{source}: query launch/entered/finished timestamps are invalid")
             if record["budget_used"] != 0 or not record["root_empty"]:
                 fail(f"{source}: query resources were not returned")
             if record["index"] == 0:

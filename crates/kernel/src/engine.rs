@@ -30,6 +30,7 @@ mod column_concurrency_tests;
 mod sort_result_tests;
 #[cfg(test)]
 thread_local! {
+    pub(crate) static TEST_SESSION_EXECUTE_HOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static TEST_LAST_WRITE_SHARED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 mod column_maintenance;
@@ -2124,6 +2125,12 @@ impl Session {
     }
 
     pub fn execute(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
+        #[cfg(test)]
+        let test_execute_hook = TEST_SESSION_EXECUTE_HOOK.with(|slot| slot.borrow_mut().take());
+        #[cfg(test)]
+        if let Some(hook) = test_execute_hook {
+            hook();
+        }
         self.execute_statement(sql, params, prepare, sql)
     }
 

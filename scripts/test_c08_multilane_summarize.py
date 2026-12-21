@@ -80,7 +80,7 @@ class C08SummarizeTest(unittest.TestCase):
                 f"launch_order={[index for index in range(concurrency)]} "
                 f"entered_order={[index for index in range(concurrency)]} "
                 "single_query_ms=100.0 deadline_ms=2000.0 "
-                "index0_entered_ns=1 index0_cancelled_ns=2 results=[] "
+                "index0_entered_ns=2 index0_cancelled_ns=3 index0_finished_ns=4 results=[] "
                 "cpu_wait_delta=(0, 0) active_permits=0"
             )
             for index in range(concurrency):
@@ -88,7 +88,7 @@ class C08SummarizeTest(unittest.TestCase):
                     rows = "None"
                     error = "Some(1317)"
                     result_hash = "None"
-                    cancelled = "Some(2)"
+                    cancelled = "Some(3)"
                 else:
                     rows = "Some(20000)"
                     error = "None"
@@ -96,8 +96,8 @@ class C08SummarizeTest(unittest.TestCase):
                     cancelled = "None"
                 lines.append(
                     f"C08_FAIR_QUERY config=default requested_workers=unset available_workers=4 "
-                    f"effective_workers=2 concurrency={concurrency} index={index} entered_ns=1 "
-                    f"cancelled_ns={cancelled} finished_ns=3 rows={rows} error_code={error} "
+                    f"effective_workers=2 concurrency={concurrency} index={index} launch_seq={index} launch_ns=1 "
+                    f"entered_seq={index} entered_ns=2 cancelled_ns={cancelled} finished_ns=4 rows={rows} error_code={error} "
                     f"result_sha256={result_hash} budget_peak=1024 budget_used=0 spill_partitions=0 "
                     "spill_bytes=0 cpu_wait_delta=(0, 0) spill_root_empty=true"
                 )
@@ -182,6 +182,52 @@ class C08SummarizeTest(unittest.TestCase):
     def test_fairness_rejects_index_zero_priority_launch(self):
         text = self.fairness_text().replace(
             "launch_policy=simultaneous", "launch_policy=index0_first", 1
+        )
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_summary_entered_timestamp_mismatch(self):
+        text = self.fairness_text().replace("index0_entered_ns=2", "index0_entered_ns=1", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_summary_cancelled_timestamp_mismatch(self):
+        text = self.fairness_text().replace("index0_cancelled_ns=3", "index0_cancelled_ns=2", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_summary_finished_timestamp_mismatch(self):
+        text = self.fairness_text().replace("index0_finished_ns=4", "index0_finished_ns=3", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_entered_sequence_binding(self):
+        text = self.fairness_text().replace("index=1 launch_seq=1 launch_ns=1 entered_seq=1", "index=1 launch_seq=1 launch_ns=1 entered_seq=0", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_launch_sequence_binding(self):
+        text = self.fairness_text().replace("index=1 launch_seq=1 launch_ns=1", "index=1 launch_seq=0 launch_ns=1", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_query_unknown_index(self):
+        text = self.fairness_text().replace("concurrency=2 index=1", "concurrency=2 index=2", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_duplicate_launch_sequence(self):
+        text = self.fairness_text().replace(
+            "concurrency=2 index=1 launch_seq=1", "concurrency=2 index=1 launch_seq=0", 1
+        )
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_missing_entered_sequence(self):
+        text = self.fairness_text().replace(
+            "concurrency=2 index=1 launch_seq=1 launch_ns=1 entered_seq=1",
+            "concurrency=2 index=1 launch_seq=1 launch_ns=1 entered_seq=2",
+            1,
         )
         with self.assertRaises(RuntimeError):
             SUMMARIZE.validate_fairness(text, "synthetic", "default")

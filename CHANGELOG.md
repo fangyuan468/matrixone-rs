@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-22 — C-08 证据序列绑定与并发语义收口
+
+- **Fixed** fairness worker 在 `Session::execute` 的 test-only thread-local hook 中分配 `launch_seq` 并记录调用边界时间，gate 进入事件分配独立的 `entered_seq`。summary 的 launch/entered order 和 index 0 的 entered、cancelled、finished 时间现在逐条绑定到对应 `C08_FAIR_QUERY`。
+- **Evidence** 汇总脚本拒绝序号缺失、重复、未知、时间顺序错误和 summary/query 错配。Python 反例覆盖时间、序列、索引和配置字段篡改，正式结论限定为固定 fixture 下的 simultaneous launch、并发取消、资源归还和 cancel-and-drain。
+- **Scope** 没有修改生产 scheduler，也没有实现 Hash Join、ORDER BY 排序主体或关联子查询的生产并行化。没有跨负载公平阈值或修前修后同输入基线，不宣称通用 fairness、FIFO 或性能收益。
+
 ### 2026-12-22 — C-08 fairness 真实并发语义收口
 
 - **Fixed** fairness 查询现在在同一 launch barrier 后同时进入 `session.execute`，不再由 index 0 优先启动。测试记录真实 launch/entered order，index 0 只有在实际 entered 后才取消，其他查询继续完成 20,000 行。deadline 由固定 fixture 的实测单查询耗时、调度余量、effective permit 上限和最多并发数个串行竞争轮次推导，超时会取消、释放并 join 全部线程。

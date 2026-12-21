@@ -11,8 +11,9 @@ use crate::storage::{View, column_catalog, column_layout, column_mvcc::CommitOut
 use crate::types::{Cell, Reply};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::any::Any;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -25,15 +26,53 @@ enum GateKind {
 
 #[derive(Clone, Copy)]
 struct GateSignal {
+    index: usize,
+    entered_seq: usize,
     started: Instant,
     entered: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct LaunchSignal {
+    index: usize,
+    launch_seq: usize,
+    started: Instant,
+    launched: Instant,
+}
+
+struct GateRecorder {
+    entered: mpsc::Sender<GateSignal>,
+    sequence: Arc<AtomicUsize>,
+}
+
+fn panic_payload(payload: Box<dyn Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        return message.clone();
+    }
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        return (*message).to_owned();
+    }
+    "non-string panic payload".to_owned()
+}
+
+fn join_fairness_threads<T>(handles: Vec<std::thread::JoinHandle<T>>) -> Vec<(usize, String)> {
+    handles
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, handle)| {
+            handle
+                .join()
+                .err()
+                .map(|payload| (index, panic_payload(payload)))
+        })
+        .collect()
 }
 
 type ReleaseReceiver = Arc<Mutex<mpsc::Receiver<()>>>;
 type BlockedReservation = Arc<Mutex<Option<crate::batch::lease::Reservation>>>;
 
 fn gated_hook(
-    entered: mpsc::Sender<(usize, GateSignal)>,
+    recorder: GateRecorder,
     release: ReleaseReceiver,
     fired: Arc<AtomicBool>,
     parent: Option<Budget>,
@@ -45,18 +84,20 @@ fn gated_hook(
         if fired.swap(true, Ordering::AcqRel) {
             return;
         }
+        let entered_seq = recorder.sequence.fetch_add(1, Ordering::AcqRel);
+        let entered = Instant::now();
         if let (Some(parent), Some(blocked)) = (&parent, &blocked) {
             let reservation = parent.reserve(parent.remaining()).unwrap();
             *blocked.lock().unwrap() = Some(reservation);
         }
-        entered
-            .send((
+        recorder
+            .entered
+            .send(GateSignal {
                 index,
-                GateSignal {
-                    started,
-                    entered: Instant::now(),
-                },
-            ))
+                entered_seq,
+                started,
+                entered,
+            })
             .unwrap();
         release.lock().unwrap().recv().unwrap();
     })
@@ -83,6 +124,7 @@ fn install_gate(kind: GateKind, hook: Box<dyn Fn()>) {
 }
 
 fn clear_gates() {
+    crate::engine::TEST_SESSION_EXECUTE_HOOK.with(|slot| *slot.borrow_mut() = None);
     crate::execute::TEST_HASH_JOIN_BUILD_HOOK.with(|slot| *slot.borrow_mut() = None);
     crate::execute::TEST_SORT_RUN_HOOK.with(|slot| *slot.borrow_mut() = None);
     crate::execute::route::TEST_CANDIDATE_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
@@ -341,6 +383,7 @@ fn cancel_and_rerun(
     let parent = Budget::new(512 * 1024 * 1024);
     let cancel = session.cancel.clone();
     let (entered_tx, entered_rx) = mpsc::channel();
+    let entered_seq = Arc::new(AtomicUsize::new(0));
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let (cancel_tx, cancel_rx) = mpsc::sync_channel(1);
     let (rerun_tx, rerun_rx) = mpsc::sync_channel(1);
@@ -353,7 +396,18 @@ fn cancel_and_rerun(
         let fired = Arc::new(AtomicBool::new(false));
         install_gate(
             gate_kind,
-            gated_hook(entered_tx, release, fired, None, None, started, 0),
+            gated_hook(
+                GateRecorder {
+                    entered: entered_tx,
+                    sequence: entered_seq,
+                },
+                release,
+                fired,
+                None,
+                None,
+                started,
+                0,
+            ),
         );
         TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(query_parent));
         crate::execute::TEST_SPILL_ROOT.with(|slot| {
@@ -374,7 +428,7 @@ fn cancel_and_rerun(
         crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(0));
         (session, rerun)
     });
-    let (_, signal) = entered_rx
+    let signal = entered_rx
         .recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("{label}: production gate was not entered"));
     let cancelled = Instant::now();
@@ -443,6 +497,7 @@ fn budget_failure_and_rerun(
     let parent = Budget::new(512 * 1024 * 1024);
     let blocker: BlockedReservation = Arc::new(Mutex::new(None));
     let (entered_tx, entered_rx) = mpsc::channel();
+    let entered_seq = Arc::new(AtomicUsize::new(0));
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let (failed_tx, failed_rx) = mpsc::sync_channel(1);
     let (rerun_tx, rerun_rx) = mpsc::sync_channel(1);
@@ -457,7 +512,10 @@ fn budget_failure_and_rerun(
         install_gate(
             GateKind::CandidateRead,
             gated_hook(
-                entered_tx,
+                GateRecorder {
+                    entered: entered_tx,
+                    sequence: entered_seq,
+                },
                 release,
                 fired,
                 Some(query_parent.clone()),
@@ -481,7 +539,7 @@ fn budget_failure_and_rerun(
         crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
         (session, rerun)
     });
-    let (_, signal) = entered_rx
+    let signal = entered_rx
         .recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("{label}: candidate path was not entered"));
     release_tx.send(()).unwrap();
@@ -957,6 +1015,8 @@ fn c08_multilane_concurrent_fairness() {
         let cancel_slots = Arc::new(Mutex::new(vec![None; concurrency]));
         let (entered_tx, entered_rx) = mpsc::channel();
         let (launch_tx, launch_rx) = mpsc::channel();
+        let launch_seq = Arc::new(AtomicUsize::new(0));
+        let entered_seq = Arc::new(AtomicUsize::new(0));
         let mut release_slots = Vec::new();
         let mut handles = Vec::new();
         for index in 0..concurrency {
@@ -965,6 +1025,8 @@ fn c08_multilane_concurrent_fairness() {
             let cancel_slots = Arc::clone(&cancel_slots);
             let entered_tx = entered_tx.clone();
             let launch_tx = launch_tx.clone();
+            let launch_seq = Arc::clone(&launch_seq);
+            let entered_seq = Arc::clone(&entered_seq);
             let (release_tx, release_rx) = mpsc::sync_channel(1);
             release_slots.push(release_tx);
             handles.push(std::thread::spawn(move || {
@@ -980,16 +1042,37 @@ fn c08_multilane_concurrent_fairness() {
                 });
                 crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(64 * 1024));
                 let started = Instant::now();
+                crate::engine::TEST_SESSION_EXECUTE_HOOK.with(|slot| {
+                    *slot.borrow_mut() = Some(Box::new(move || {
+                        let launch_seq = launch_seq.fetch_add(1, Ordering::AcqRel);
+                        launch_tx
+                            .send(LaunchSignal {
+                                index,
+                                launch_seq,
+                                started,
+                                launched: Instant::now(),
+                            })
+                            .unwrap();
+                    }));
+                });
                 let fired = Arc::new(AtomicBool::new(false));
                 let release = Arc::new(Mutex::new(release_rx));
                 install_gate(
                     GateKind::SortRun,
-                    gated_hook(entered_tx, release, fired, None, None, started, index),
+                    gated_hook(
+                        GateRecorder {
+                            entered: entered_tx,
+                            sequence: entered_seq,
+                        },
+                        release,
+                        fired,
+                        None,
+                        None,
+                        started,
+                        index,
+                    ),
                 );
                 barrier.wait();
-                launch_tx.send(index).unwrap_or_else(|_| {
-                    panic!("fairness-{concurrency}-{index}: launch signal lost")
-                });
                 let wait_before = CpuPool::shared().wait_stats_for_test();
                 let result = session.execute(fairness_statement, &[], false);
                 let finished = Instant::now();
@@ -1048,18 +1131,20 @@ fn c08_multilane_concurrent_fairness() {
             }
         };
         let remaining = || deadline.saturating_duration_since(Instant::now());
-        let mut launch_order = Vec::new();
-        let mut launch_seen = vec![false; concurrency];
+        let mut launch_signals: Vec<Option<LaunchSignal>> =
+            (0..concurrency).map(|_| None).collect();
         let mut failure = None;
-        while launch_order.len() < concurrency {
+        while launch_signals.iter().any(Option::is_none) {
             match launch_rx.recv_timeout(remaining()) {
-                Ok(index) if index < concurrency && !launch_seen[index] => {
-                    launch_seen[index] = true;
-                    launch_order.push(index);
+                Ok(signal)
+                    if signal.index < concurrency && launch_signals[signal.index].is_none() =>
+                {
+                    launch_signals[signal.index] = Some(signal);
                 }
-                Ok(index) => {
+                Ok(signal) => {
                     failure = Some(format!(
-                        "fairness-{concurrency}: invalid launch index {index}"
+                        "fairness-{concurrency}: duplicate or invalid launch index {}",
+                        signal.index
                     ));
                     break;
                 }
@@ -1075,31 +1160,44 @@ fn c08_multilane_concurrent_fairness() {
         if let Some(reason) = failure.take() {
             cancel_all();
             release_all();
-            for handle in handles {
-                let _ = handle.join();
+            let join_failures = join_fairness_threads(handles);
+            if join_failures.is_empty() {
+                panic!("{reason}");
             }
-            panic!("{reason}");
+            panic!("{reason}; fairness-{concurrency}: thread join failed for {join_failures:?}");
         }
+        let mut launch_events: Vec<_> = launch_signals.iter().flatten().copied().collect();
+        launch_events.sort_unstable_by_key(|signal| signal.launch_seq);
+        for (expected, signal) in launch_events.iter().enumerate() {
+            assert_eq!(
+                signal.launch_seq, expected,
+                "fairness-{concurrency}: launch sequence is not contiguous"
+            );
+        }
+        let launch_order: Vec<_> = launch_events.iter().map(|signal| signal.index).collect();
         let mut entered_signals: Vec<Option<GateSignal>> = (0..concurrency).map(|_| None).collect();
-        let mut entered_order = Vec::new();
         while entered_signals[0].is_none() {
             match entered_rx.recv_timeout(remaining()) {
-                Ok((index, signal)) if index < concurrency && entered_signals[index].is_none() => {
-                    entered_order.push(index);
-                    entered_signals[index] = Some(signal);
-                    if index != 0 {
+                Ok(signal)
+                    if signal.index < concurrency && entered_signals[signal.index].is_none() =>
+                {
+                    entered_signals[signal.index] = Some(signal);
+                    if signal.index != 0 {
+                        let index = signal.index;
                         release_slots[index].send(()).unwrap();
                     }
                 }
-                Ok((index, _)) if index < concurrency => {
+                Ok(signal) if signal.index < concurrency => {
                     failure = Some(format!(
-                        "fairness-{concurrency}: duplicate entered index {index}"
+                        "fairness-{concurrency}: duplicate entered index {}",
+                        signal.index
                     ));
                     break;
                 }
-                Ok((index, _)) => {
+                Ok(signal) => {
                     failure = Some(format!(
-                        "fairness-{concurrency}: invalid entered index {index}"
+                        "fairness-{concurrency}: invalid entered index {}",
+                        signal.index
                     ));
                     break;
                 }
@@ -1115,10 +1213,11 @@ fn c08_multilane_concurrent_fairness() {
         if let Some(reason) = failure.take() {
             cancel_all();
             release_all();
-            for handle in handles {
-                let _ = handle.join();
+            let join_failures = join_fairness_threads(handles);
+            if join_failures.is_empty() {
+                panic!("{reason}");
             }
-            panic!("{reason}");
+            panic!("{reason}; fairness-{concurrency}: thread join failed for {join_failures:?}");
         }
         let index_zero_entered = *entered_signals[0].as_ref().unwrap();
         let cancelled = Instant::now();
@@ -1129,20 +1228,24 @@ fn c08_multilane_concurrent_fairness() {
         release_slots[0].send(()).unwrap();
         while entered_signals.iter().any(Option::is_none) {
             match entered_rx.recv_timeout(remaining()) {
-                Ok((index, signal)) if index < concurrency && entered_signals[index].is_none() => {
-                    entered_order.push(index);
+                Ok(signal)
+                    if signal.index < concurrency && entered_signals[signal.index].is_none() =>
+                {
+                    let index = signal.index;
                     entered_signals[index] = Some(signal);
                     release_slots[index].send(()).unwrap();
                 }
-                Ok((index, _)) if index < concurrency => {
+                Ok(signal) if signal.index < concurrency => {
                     failure = Some(format!(
-                        "fairness-{concurrency}: duplicate entered index {index}"
+                        "fairness-{concurrency}: duplicate entered index {}",
+                        signal.index
                     ));
                     break;
                 }
-                Ok((index, _)) => {
+                Ok(signal) => {
                     failure = Some(format!(
-                        "fairness-{concurrency}: invalid entered index {index}"
+                        "fairness-{concurrency}: invalid entered index {}",
+                        signal.index
                     ));
                     break;
                 }
@@ -1158,18 +1261,37 @@ fn c08_multilane_concurrent_fairness() {
         if let Some(reason) = failure.take() {
             cancel_all();
             release_all();
-            for handle in handles {
-                let _ = handle.join();
+            let join_failures = join_fairness_threads(handles);
+            if join_failures.is_empty() {
+                panic!("{reason}");
             }
-            panic!("{reason}");
+            panic!("{reason}; fairness-{concurrency}: thread join failed for {join_failures:?}");
         }
-        let mut results = Vec::new();
-        for handle in handles {
-            results.push(handle.join().unwrap());
+        let mut entered_events: Vec<_> = entered_signals.iter().flatten().copied().collect();
+        entered_events.sort_unstable_by_key(|signal| signal.entered_seq);
+        for (expected, signal) in entered_events.iter().enumerate() {
+            assert_eq!(
+                signal.entered_seq, expected,
+                "fairness-{concurrency}: entered sequence is not contiguous"
+            );
         }
+        let entered_order: Vec<_> = entered_events.iter().map(|signal| signal.index).collect();
+        let mut results = Vec::with_capacity(handles.len());
+        let mut join_failures = Vec::new();
+        for (index, handle) in handles.into_iter().enumerate() {
+            match handle.join() {
+                Ok(result) => results.push(result),
+                Err(payload) => join_failures.push((index, panic_payload(payload))),
+            }
+        }
+        if !join_failures.is_empty() {
+            panic!("fairness-{concurrency}: thread join failed for {join_failures:?}");
+        }
+        results.sort_unstable_by_key(|result| result.0);
         let after = CpuPool::shared().wait_stats_for_test();
+        let index_zero_finished = results.iter().find(|(index, ..)| *index == 0).unwrap().2;
         println!(
-            "C08_FAIRNESS config={config} concurrency={concurrency} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} fixture_blocks={fixture_blocks} launch_barrier_passed=true launch_policy=simultaneous launch_order={launch_order:?} entered_order={entered_order:?} single_query_ms={} deadline_ms={} index0_entered_ns={} index0_cancelled_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
+            "C08_FAIRNESS config={config} concurrency={concurrency} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} fixture_blocks={fixture_blocks} launch_barrier_passed=true launch_policy=simultaneous launch_order={launch_order:?} entered_order={entered_order:?} single_query_ms={} deadline_ms={} index0_entered_ns={} index0_cancelled_ns={} index0_finished_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
             CpuPool::shared().limit(),
             single_query_elapsed.as_millis(),
             fairness_deadline.as_millis(),
@@ -1178,6 +1300,9 @@ fn c08_multilane_concurrent_fairness() {
                 .duration_since(index_zero_entered.started)
                 .as_nanos(),
             cancelled
+                .duration_since(index_zero_entered.started)
+                .as_nanos(),
+            index_zero_finished
                 .duration_since(index_zero_entered.started)
                 .as_nanos(),
             after.0.saturating_sub(before.0),
@@ -1199,10 +1324,18 @@ fn c08_multilane_concurrent_fairness() {
                 waits,
                 root_empty,
             ) = result;
+            let launch = launch_signals[*index].as_ref().unwrap();
             let entered = entered_signals[*index].as_ref().unwrap();
+            assert_eq!(launch.started, *started);
+            assert_eq!(entered.started, *started);
+            assert!(launch.launched <= entered.entered);
+            assert!(entered.entered <= *finished);
             println!(
-                "C08_FAIR_QUERY config={config} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} concurrency={concurrency} index={index} entered_ns={} cancelled_ns={:?} finished_ns={} rows={rows:?} error_code={code:?} result_sha256={hash:?} budget_peak={peak} budget_used={used} spill_partitions={spill_partitions} spill_bytes={spill_bytes} cpu_wait_delta={:?} spill_root_empty={root_empty}",
+                "C08_FAIR_QUERY config={config} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} concurrency={concurrency} index={index} launch_seq={} launch_ns={} entered_seq={} entered_ns={} cancelled_ns={:?} finished_ns={} rows={rows:?} error_code={code:?} result_sha256={hash:?} budget_peak={peak} budget_used={used} spill_partitions={spill_partitions} spill_bytes={spill_bytes} cpu_wait_delta={:?} spill_root_empty={root_empty}",
                 CpuPool::shared().limit(),
+                launch.launch_seq,
+                launch.launched.duration_since(*started).as_nanos(),
+                entered.entered_seq,
                 entered.entered.duration_since(*started).as_nanos(),
                 if *index == 0 {
                     Some(cancelled.duration_since(*started).as_nanos())
