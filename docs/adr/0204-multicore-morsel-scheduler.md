@@ -145,7 +145,7 @@ Hash Join 内存和强制 spill 的结果哈希都是 `5272dc09ff2348d62b39e5d3e
 - 本轮没有同一输入上的修前修后基线，因此不能宣称性能收益。worker=1、2、4 的差异只描述当前实现的观测值。
 - RSS 由 Linux 容器内 `target/c08-multilane-audit/rss_sample.py` 对已编译测试进程采样并读取 `VmHWM`。它是测试进程峰值，包含 fixture 建立，不是单条 SQL 的峰值 RSS。
 - Hash Join、排序和关联子查询本身没有新增生产 lane。`workers_used=0` 是实际运行计数和 `max_active_permits=1` 的证据，输入扫描仍可能独立命中 lane。
-- C-08 fixture 对 ORDER BY 的取消和排序失败临时文件清理没有单独增加一条场景测试。现有 `sort.rs` spill 失败预算测试继续覆盖外部排序的清理，C-08 场景覆盖了取消后的重新执行和强制 spill 的结果一致性。
+- C-08 fixture 现在通过实际 SQL 入口覆盖 ORDER BY run 写入后的取消、spill 预算失败、专用临时目录清理和失败后的重跑。现有 `sort.rs` spill 失败预算测试继续作为外部排序清理的窄测补充。
 - 公平性只使用固定的 20,000 行合成表、2 个冷块和 2/4 并发，各配置 5 次。没有据此定义跨负载的公平性阈值。
 - 证据、汇总脚本和真实退出码位于 `target/c08-multilane-audit/`。本节的数字来自重采集后的 `repair-summary.tsv`，早期探测日志没有纳入汇总。
 
