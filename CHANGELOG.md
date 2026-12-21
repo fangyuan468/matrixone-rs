@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-21 — C-08.2 多算子并行性能审计
+
+- **Measurement** 在统一 Linux Docker 构建产物上对冷块扫描聚合、Hash Join 内存与 spill、ORDER BY 内存与外部排序、LIMIT/OFFSET、EXISTS、IN、标量子查询及 2/4 并发公平性各配置重复五次，记录结果哈希、p50/p95/p99、实际 worker、最大活动 permit、RSS、Budget、spill、ObjectCache 和 CPU waiter。
+- **Evidence** 证明冷块扫描和 ORDER BY 输入扫描命中 worker lane。Hash Join 的 build、probe、runtime filter、结果合并和 spill，关联子查询的候选构建、依赖探测和结果合并仍在 producer 线程。取消 index 0 后其他公平性查询均完成，所有查询结束后 permit 和 Budget 均归还。
+- **Validation** 新增 `c08_multilane_audit_tests` 测量和资源断言，更新 C-08 ADR。Hash Join 内存与强制 spill、ORDER BY 内存与强制 spill 的结果哈希一致。没有同输入修前修后基线，不宣称性能收益。ORDER BY 取消和排序失败临时文件清理沿用现有 sort 测试，未在本 fixture 中单独扩展。
+
 ### 2026-12-21 — C-08.1 统一多核 worker 上限
 
 - **Fixed** `CpuPool` 与存储并行入口各自计算 worker 上限的问题。`storage::parallel_workers()` 现在读取共享 CPU 池的有效上限，默认值仍为 2 并受主机并行度限制。

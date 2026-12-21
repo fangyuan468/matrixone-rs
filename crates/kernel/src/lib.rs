@@ -73,6 +73,8 @@ mod write;
 #[cfg(test)]
 mod binary_storage_tests;
 #[cfg(test)]
+mod c08_multilane_audit_tests;
+#[cfg(test)]
 mod comment_storage_tests;
 #[cfg(test)]
 mod exec_guard;

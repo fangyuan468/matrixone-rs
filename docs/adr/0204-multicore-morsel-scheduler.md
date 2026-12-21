@@ -2,7 +2,7 @@
 
 ## 状态
 
-C-08.1 收尾修复。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界。worker 内部 stop 传播、统一 worker 上限、q15 独立配置验证和调度器窄测已完成。本次补修了 q15 测试对原始配置值的错误判断，并补充了 `MORS_PARALLEL_WORKERS=0` 的 Docker 证据。
+C-08.2 第一轮多算子性能审计已完成。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界，并记录 Hash Join、ORDER BY、关联子查询和冷块扫描的实际并行边界。worker 内部 stop 传播、统一 worker 上限、q15 独立配置验证、调度器窄测和本轮容器证据已完成。本次没有改写 Hash Join、排序或关联子查询的生产算法。
 
 ## 背景
 
@@ -43,3 +43,108 @@ q15 回归测试之前根据原始 `MORS_PARALLEL_WORKERS` 文本判断是否应
 ## 验证结果
 
 调度器窄测命令在 `mors-check:local` 中通过 25 项，覆盖 CPU limit 为 1、2、4 时的 lane 数、FIFO 等待、取消、断连、错误广播、panic、排队 waiter stop 唤醒、Coordinator 重新取 permit 的 stop 传播、后提交真实错误优先、stop 后 submit 拒绝和许可退费，并包含统一配置策略的正反例。q15 的 `q15_parallel_attempt_and_fallback` 在未设置、0、1、2、4 配置下独立进程退出码均为 0，其中 0 配置日志记录 `effective_workers=1` 和 `workers_used=0`。直接 COUNT 的 `sql_large_cold_aggregate_matches_scalar_with_overlays` 在默认、0、1、2、4 配置下独立进程退出码均为 0，0 配置记录有效上限为 1、实际活动 worker 为 0、最大 scoped worker 创建数为 0，其余配置分别记录有效上限 2、1、2、4，活动 worker 为 2、0、2、4，最大创建数为 2、0、2、4。q15 日志还记录了 Budget peak、ObjectCache 增量、CPU waiter 增量和 spill 统计。修复前 0 配置的 q15 失败日志保留在本次修补前的运行记录中，失败位置为原始配置断言。修复后完整证据位于 `target/c08-worker-cap-fix/`。`make check-docker`、Python 脚本门禁和 `make inventory` 的最终退出码在该目录记录。
+
+## C-08.2 第一轮多算子审计
+
+### 实际调用链和并行边界
+
+SQL 路由在 `execute/route.rs` 进入 `CpuPool::run_ready()`。物理计划的扫描节点通过 `execute/physical.rs` 中的 `Coordinator::with_worker()` 提交冷块 morsel。`run_ready()` 持有 producer 的 CPU permit，`with_worker()` 为其余 lane 创建 scoped 线程，每个 lane 通过 `Budget`、共享 CPU permit 和有界 channel 执行自己的扫描工作，producer 按提交顺序 drain 结果。`LAST_WORKERS_USED` 是冷块扫描和 ORDER BY 输入扫描实际使用 lane 的计数。
+
+Hash Join 由 `physical.rs::HashJoinOp::execute` 在 producer 线程执行。build 表构建、probe、runtime filter、结果拼接以及内存路径和 spill 分区递归都没有进入 `with_worker()`。本轮普通 Hash Join 和强制 spill 的 `workers_used` 都是 0，最大活动 permit 是 1。输入表的冷块扫描可以命中 lane，但这不能作为 Hash Join 本身并行的证据。
+
+ORDER BY 的输入扫描沿物理扫描路径进入 `with_worker()`，所以内存排序、外部排序的 run 写入和 LIMIT/OFFSET 输入都能观察到扫描 lane。排序比较、run spill、run merge、完整结果构造和 LIMIT/OFFSET 选择仍在 producer 线程。排序场景的 `workers_used` 为 2，单 worker 配置为 0，Hash Join 的排序结果核对保留重复行和 NULL。
+
+关联子查询由 `execute/subquery.rs` 的 `run_nested()` 同步执行候选构建、依赖探测和结果合并。`run_nested()` 创建不带 worker 的 `Coordinator`，因此 EXISTS、IN 和标量子查询的 `workers_used` 都是 0，最大活动 permit 是 1。`ExecutionStats` 仍记录了候选构建、依赖计划和 probe 计数，证明执行的是现有关联子查询路径。
+
+冷块扫描和聚合是本轮唯一同时具备实际 lane 计数和多 worker 命中的算子级外围路径。默认、2 和 4 worker 的 `cold_scan_aggregate` 分别记录 `workers_used=2`、`2` 和 `4`，1 worker 记录 0 并走串行 fallback。四类场景都在同一合成数据上运行，所有重复的结果哈希一致。数据规模是冷块表 12,000 行，build 和 probe 各 2,500 行，排序表 12,000 行，外层表 3,000 行，内层表 900 行。冷块 fixture 实际产生 8 个冷块，公平性 fixture 实际产生 2 个冷块。
+
+`Budget` 由 `batch::lease::Budget` 沿物理计划和存储读取路径计费，worker 在读取前 reservation，查询完成后所有场景 `budget_used=0`。Hash Join spill 由 `execute/spill.rs` 的 `SpillReservation` 和 `HashPartitions` 负责，排序 spill 由 `sort.rs` 的外部 run 和同一账本负责。ObjectCache 计数来自 `storage/column_engine/object.rs`，五元组依次表示命中、未命中、锁等待、错误和取消。查询取消由 Session cancel 传播，worker stop 由 scheduler 唤醒 permit waiter。排序和 Hash Join 结果由 producer 按现有顺序语义合并。
+
+### 五次重复的查询测量
+
+下表的时间单位是毫秒，格式为 `p50/p95/p99`。`w` 是实际 worker lane 数，`m` 是查询期间观测到的最大活动 CPU permit。RSS 是 Linux 容器内测试进程的峰值 `VmHWM`，按配置下五个场景进程取 p50/p95/p99，单位是 KiB。它包含 fixture 建立和同一测试进程中的场景执行，不能解释为单条 SQL 的独立 RSS。
+
+| 场景 | 配置 | 时间 | rows | w | m | RSS p50/p95/p99 |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 冷块扫描聚合 | default | 290.30/313.20/316.75 | 1 | 2 | 2 | 119404/119590/119627 |
+| 冷块扫描聚合 | 1 | 290.68/302.66/304.95 | 1 | 0 | 1 | 118216/118219/118220 |
+| 冷块扫描聚合 | 2 | 300.32/310.16/311.21 | 1 | 2 | 2 | 119388/119591/119630 |
+| 冷块扫描聚合 | 4 | 289.41/294.83/295.68 | 1 | 4 | 3,4 | 119892/120174/120217 |
+| Hash Join 内存 | default | 212.97/233.68/236.42 | 29729 | 0 | 1 | 119404/119590/119627 |
+| Hash Join 内存 | 1 | 213.71/342.69/368.19 | 29729 | 0 | 1 | 118216/118219/118220 |
+| Hash Join 内存 | 2 | 216.92/226.22/228.06 | 29729 | 0 | 1 | 119388/119591/119630 |
+| Hash Join 内存 | 4 | 209.89/212.65/212.69 | 29729 | 0 | 1 | 119892/120174/120217 |
+| Hash Join 强制 spill | default | 266.87/281.03/282.59 | 29729 | 0 | 1 | 119404/119590/119627 |
+| Hash Join 强制 spill | 1 | 265.14/297.20/303.57 | 29729 | 0 | 1 | 118216/118219/118220 |
+| Hash Join 强制 spill | 2 | 263.41/271.43/272.92 | 29729 | 0 | 1 | 119388/119591/119630 |
+| Hash Join 强制 spill | 4 | 257.78/269.31/271.41 | 29729 | 0 | 1 | 119892/120174/120217 |
+| ORDER BY 内存 | default | 36.56/43.63/44.79 | 12000 | 2 | 2 | 119404/119590/119627 |
+| ORDER BY 内存 | 1 | 40.68/41.62/41.69 | 12000 | 0 | 1 | 118216/118219/118220 |
+| ORDER BY 内存 | 2 | 37.90/40.36/40.67 | 12000 | 2 | 2 | 119388/119591/119630 |
+| ORDER BY 内存 | 4 | 37.46/37.79/37.82 | 12000 | 2 | 3 | 119892/120174/120217 |
+| ORDER BY 强制 spill | default | 56.03/68.90/71.27 | 12000 | 2 | 2 | 119404/119590/119627 |
+| ORDER BY 强制 spill | 1 | 59.33/59.94/60.02 | 12000 | 0 | 1 | 118216/118219/118220 |
+| ORDER BY 强制 spill | 2 | 56.33/62.74/63.71 | 12000 | 2 | 2 | 119388/119591/119630 |
+| ORDER BY 强制 spill | 4 | 55.82/56.56/56.62 | 12000 | 2 | 3,4 | 119892/120174/120217 |
+| ORDER BY LIMIT/OFFSET | default | 12.59/14.61/14.95 | 20 | 2 | 2 | 119404/119590/119627 |
+| ORDER BY LIMIT/OFFSET | 1 | 16.18/16.41/16.44 | 20 | 0 | 1 | 118216/118219/118220 |
+| ORDER BY LIMIT/OFFSET | 2 | 13.10/15.74/16.19 | 20 | 2 | 2 | 119388/119591/119630 |
+| ORDER BY LIMIT/OFFSET | 4 | 12.57/13.26/13.37 | 20 | 2 | 3 | 119892/120174/120217 |
+| 关联 EXISTS | default | 147.62/158.91/159.41 | 1178 | 0 | 1 | 119404/119590/119627 |
+| 关联 EXISTS | 1 | 145.40/148.06/148.47 | 1178 | 0 | 1 | 118216/118219/118220 |
+| 关联 EXISTS | 2 | 148.45/158.66/160.48 | 1178 | 0 | 1 | 119388/119591/119630 |
+| 关联 EXISTS | 4 | 140.87/144.33/144.86 | 1178 | 0 | 1 | 119892/120174/120217 |
+| 关联 IN | default | 129.00/140.09/141.11 | 1178 | 0 | 1 | 119404/119590/119627 |
+| 关联 IN | 1 | 126.01/137.69/139.94 | 1178 | 0 | 1 | 118216/118219/118220 |
+| 关联 IN | 2 | 131.21/135.85/135.99 | 1178 | 0 | 1 | 119388/119591/119630 |
+| 关联 IN | 4 | 125.66/128.07/128.53 | 1178 | 0 | 1 | 119892/120174/120217 |
+| 关联标量子查询 | default | 125.49/125.78/125.82 | 3000 | 0 | 1 | 119404/119590/119627 |
+| 关联标量子查询 | 1 | 122.76/125.72/125.94 | 3000 | 0 | 1 | 118216/118219/118220 |
+| 关联标量子查询 | 2 | 127.13/131.53/132.16 | 3000 | 0 | 1 | 119388/119591/119630 |
+| 关联标量子查询 | 4 | 121.87/126.71/127.53 | 3000 | 0 | 1 | 119892/120174/120217 |
+
+资源结果按配置归纳如下。每个配置都重复 5 次，表内预算是该场景五次运行中固定输入下的 `Budget peak`，最终 `Budget used` 均为 0。ObjectCache 只列命中、未命中、锁等待、错误、取消。CPU waiter 只列等待次数和累计等待纳秒。
+
+| 场景 | 配置 | Budget peak KiB | spill 分区/字节 | runtime filter | ObjectCache | CPU waiter |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| 冷块扫描聚合 | default / 1 / 2 / 4 | 6978 / 3590 / 6968 / 7784 | 0 / 0 | 0 | (32,0,0,0,0) / (32,0,0,0,0) / (32,0,0,0,0) / (32,0,0,0,0) | (0,0) / (0,0) / (0,0) / (0,0) |
+| Hash Join 内存 | default / 1 / 2 / 4 | 7612 / 7612 / 7612 / 7612 | 0 / 0 | 1, 60 rows pruned | (0,0,0,0,0) | (0,0) |
+| Hash Join 强制 spill | default / 1 / 2 / 4 | 7620 / 7620 / 7620 / 7620 | 266 / 215604 | 1, 60 rows pruned | (0,0,0,0,0) | (0,0) |
+| ORDER BY 内存 | default / 1 / 2 / 4 | 5649 / 4204 / 5649 / 5649 | 0 / 0 | 0 | (8,0,0,0,0) | (0,0) |
+| ORDER BY 强制 spill | default / 1 / 2 / 4 | 5649 / 4204 / 5649 / 5649 | 21 / 564720 | 0 | (8,0,0,0,0) | (0,0) |
+| ORDER BY LIMIT/OFFSET | default / 1 / 2 / 4 | 5649 / 4204 / 5649 / 5649 | 0 / 0 | 0 | (8,0,0,0,0) | (0,0) |
+| 关联 EXISTS | default / 1 / 2 / 4 | 4924 / 4924 / 4924 / 4924 | 0 / 0 | 0 | (0,0,0,0,0) | (0,0) |
+| 关联 IN | default / 1 / 2 / 4 | 2598 / 2598 / 2598 / 2598 | 0 / 0 | 0 | (0,0,0,0,0) | (0,0) |
+| 关联标量子查询 | default / 1 / 2 / 4 | 3477 / 3477 / 3477 / 3477 | 0 / 0 | 0 | (0,0,0,0,0) | (0,0) |
+
+Hash Join 内存和强制 spill 的结果哈希都是 `5272dc09ff2348d62b39e5d3e38e35f328ff3c6ae36f584d5adeb6d94eaa9974`。ORDER BY 内存和强制 spill 的结果哈希都是 `d977366a8c482f59ffe015ab78a7051683c25d87dcd6a103e2f06cfb12780ee4`，LIMIT/OFFSET 的哈希是 `48f0a7db457b31b2b3a2e2d8862a11242758f681461429e720cd554af40bdf21`。EXISTS 和 IN 的哈希都是 `b771f94c1fc5a4bda9e442fa46f18c78c038b3cc3f9a979307c6b948a257a0cd`，标量子查询哈希是 `26c3583e7f7a54e751cf1aa3e3aa6b50e4c2d0770e671ec81ef030200d7507c1`。每个重复的哈希集合只有一个值，说明 NULL、重复键、重复行和完整排序结果在配置间保持一致。
+
+### 并发公平性
+
+公平性测试在独立会话中同时启动 2 个和 4 个查询，每个配置重复 5 次。index 0 查询被取消并返回 1317，其余查询均返回 20,000 行。default、1、2、4 配置的有效 worker 分别为 2、1、2、4。2 并发时未观察到等待循环。4 并发时五次累计等待循环和等待纳秒范围如下，等待计数是 `Condvar` 等待循环次数，不是查询数量。
+
+| 配置 | 4 并发 p50/p95/p99 秒 | 等待循环范围 | 等待纳秒范围 | 其他查询 |
+| --- | ---: | ---: | ---: | --- |
+| default | 3.67–3.80 / 3.67–3.80 / 3.67–3.80 | 289011–332775 | 7,151,387,600–7,877,026,405 | 3 个查询均 20,000 行 |
+| 1 | 4.76–5.09 / 4.79–5.12 / 4.79–5.13 | 436077–442908 | 10,740,373,087–11,574,087,033 | 3 个查询均 20,000 行 |
+| 2 | 3.62–3.97 / 3.62–3.97 / 3.62–3.97 | 288794–334019 | 7,086,781,362–8,157,509,796 | 3 个查询均 20,000 行 |
+| 4 | 0.61–0.65 / 0.62–0.65 / 0.62–0.65 | 0–513 | 0–31,572,504 | 3 个查询均 20,000 行 |
+
+所有公平性运行结束后 `active_permits=0`。场景查询和重执行都断言 `Budget.used()==0`，Hash Join、排序、取消重执行和公平性线程均没有发现 permit 或 spill 资源泄漏。2 并发和 4 并发都证明取消 index 0 后其他会话可以完成，但本轮没有建立长期饥饿的统计阈值，结论限于这组固定输入和 5 次重复。
+
+### 参考实现取舍和下一刀
+
+本轮继续采用 DuckDB `src/parallel/task_scheduler.cpp`、`task_executor.cpp`、`pipeline_executor.cpp` 和 `pipeline_schedule.cpp` 中的数据库级任务上限、集中错误处理、cancel-and-drain 和 pipeline 阶段依赖思想。没有引入 DuckDB 的常驻 scheduler、work stealing 或 operator local state，因为 mors 当前的 scoped worker、`View` 借用和查询 `Budget` 生命周期要求在 coordinator 返回前完成 lane drain。
+
+本轮参考 MatrixOne `pkg/vm/pipeline/pipeline.go`、`pkg/vm/process/process2.go`、`pkg/sql/colexec/hashjoin`、`pkg/container/batch` 和 `pkg/container/vector` 对批循环、process local state、operator local state 和错误清理的职责划分。没有复制 Go process 或 MO 批类型，仍使用 Rust `View`、`Budget`、MOBJ 读保护和既有 Go 到 Rust ABI 边界。
+
+下一轮只选择 Hash Join。证据表明它的 build、probe、runtime filter、结果合并和 spill 分区执行都在 producer 线程，内存和 spill 两条路径的 `workers_used` 都是 0，而冷块输入扫描已经具备 lane。最小设计范围是把 build partition、probe partition 或独立 spill partition 作为可拥有的 morsel，给每个 worker 分配 operator local hash state，按 partition 顺序由 producer 合并结果。实现前必须明确 build/probe state 的所有权、重复键和 NULL 语义、runtime filter 发布点、输出顺序约束、`Budget` 和 `SpillReservation` 计费点、cancel-and-drain 错误传播以及 spill 递归的最大并行深度。排序和关联子查询暂不与 Hash Join 同轮改动。
+
+### 未完成项和证据限制
+
+- 本轮没有同一输入上的修前修后基线，因此不能宣称性能收益。worker=1、2、4 的差异只描述当前实现的观测值。
+- RSS 由 Linux 容器内 `target/c08-multilane-audit/rss_sample.py` 对已编译测试进程采样并读取 `VmHWM`。它是测试进程峰值，包含 fixture 建立，不是单条 SQL 的峰值 RSS。
+- Hash Join、排序和关联子查询本身没有新增生产 lane。`workers_used=0` 是实际运行计数和 `max_active_permits=1` 的证据，输入扫描仍可能独立命中 lane。
+- C-08 fixture 对 ORDER BY 的取消和排序失败临时文件清理没有单独增加一条场景测试。现有 `sort.rs` spill 失败预算测试继续覆盖外部排序的清理，C-08 场景覆盖了取消后的重新执行和强制 spill 的结果一致性。
+- 公平性只使用固定的 20,000 行合成表、2 个冷块和 2/4 并发，各配置 5 次。没有据此定义跨负载的公平性阈值。
+- 证据、汇总脚本和真实退出码位于 `target/c08-multilane-audit/`。本节的数字来自重采集后的 `summary.tsv`，早期探测日志没有纳入汇总。

@@ -36,6 +36,8 @@ pub(crate) struct CpuPool {
     wait_count: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     wait_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    max_active: std::sync::atomic::AtomicUsize,
 }
 
 impl CpuPool {
@@ -50,6 +52,8 @@ impl CpuPool {
             wait_count: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             wait_nanos: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            max_active: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -63,7 +67,7 @@ impl CpuPool {
     }
 
     #[cfg(test)]
-    pub(super) fn active_for_test(&self) -> usize {
+    pub(crate) fn active_for_test(&self) -> usize {
         *self.active.lock().unwrap_or_else(|err| err.into_inner())
     }
 
@@ -73,6 +77,16 @@ impl CpuPool {
             self.wait_count.load(Ordering::Relaxed),
             self.wait_nanos.load(Ordering::Relaxed),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_max_active_for_test(&self) {
+        self.max_active.store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn max_active_for_test(&self) -> usize {
+        self.max_active.load(Ordering::Relaxed)
     }
 
     pub(crate) fn with_permit<T>(
@@ -141,6 +155,8 @@ impl CpuPool {
                     .unwrap_or_else(|err| err.into_inner())
                     .pop_front();
                 *active += 1;
+                #[cfg(test)]
+                self.max_active.fetch_max(*active, Ordering::Relaxed);
                 #[cfg(test)]
                 if waited {
                     self.wait_nanos
