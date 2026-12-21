@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-21 — C-08.2 证据配置绑定与 ORDER BY fixture 修复
+
+- **Fixed** `target/c08-multilane-audit/summarize.py` 现在把正式文件名 `default`、`1`、`2`、`4` 分别绑定到日志中的 `requested_workers=unset`、`1`、`2`、`4`，并按 host `available_workers` 与 scheduler 规则机械核验 effective worker、metric、worker assertion 和 fairness 记录。配置改名、字段篡改、非零退出码和资源字段篡改均返回非零。
+- **Fixed** C-08 场景为 `audit_sort` 独立调用 `seal_blocks()` 并记录真实 `sort_blocks`。冷块聚合使用 `cold_blocks`，四个 ORDER BY 输入扫描断言使用 `sort_blocks`。本轮没有实现 Hash Join、ORDER BY 排序主体或关联子查询的生产并行化。
+- **Validation** Docker 中 C-08、scheduler、sort、spill、subquery 和相关执行器窄测退出码均为 0，40 个正式进程最终退出码均为 0，严格汇总、`make check-docker`、`make inventory` 和 Python 3.14 门禁结果记录在 `target/c08-multilane-audit/`。没有修前修后同输入基线，不宣称性能收益。
+
 ### 2026-12-21 — C-08.2 多核命中强断言与正式证据门禁
 
 - **Validation** C-08 测试现在对冷块聚合和 ORDER BY 输入扫描的多 lane 命中、1 worker 串行 fallback、Hash Join producer 边界及关联子查询 `run_nested()` 边界执行失败即停断言。断言依据共享 `CpuPool` 有效上限和 fixture 块数，不对完整测试套件的全局 active permit 做绝对断言。

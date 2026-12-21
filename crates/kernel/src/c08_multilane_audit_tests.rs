@@ -201,7 +201,14 @@ fn seal_table(engine: &Engine, table: &str) {
     }
 }
 
-fn assert_scan_workers(label: &str, workers: u64, effective_workers: usize, fixture_blocks: usize) {
+fn assert_scan_workers(
+    label: &str,
+    workers: u64,
+    requested_workers: &str,
+    available_workers: usize,
+    effective_workers: usize,
+    fixture_blocks: usize,
+) {
     let lane_limit = effective_workers.min(fixture_blocks);
     assert!(
         fixture_blocks >= 2,
@@ -227,7 +234,7 @@ fn assert_scan_workers(label: &str, workers: u64, effective_workers: usize, fixt
         );
     }
     println!(
-        "C08_WORKER_ASSERT label={label} effective_workers={effective_workers} fixture_blocks={fixture_blocks} workers_used={workers}"
+        "C08_WORKER_ASSERT label={label} requested_workers={requested_workers} available_workers={available_workers} effective_workers={effective_workers} fixture_blocks={fixture_blocks} workers_used={workers}"
     );
 }
 
@@ -495,7 +502,7 @@ fn c08_multilane_audit_scenarios() {
         "CREATE TABLE audit_cold(id INT PRIMARY KEY, k INT, v INT)",
         "CREATE TABLE audit_build(k INT, v INT)",
         "CREATE TABLE audit_probe(k INT, v INT)",
-        "CREATE TABLE audit_sort(id INT, k INT)",
+        "CREATE TABLE audit_sort(id INT PRIMARY KEY, k INT)",
         "CREATE TABLE audit_outer(id INT, k INT, x INT)",
         "CREATE TABLE audit_inner(k INT, v INT)",
         "INSERT INTO audit_cold SELECT result, CASE WHEN result % 19 = 0 THEN NULL ELSE result % 251 END, result FROM generate_series(1,12000) g",
@@ -508,10 +515,13 @@ fn c08_multilane_audit_scenarios() {
         sql(&mut session, statement);
     }
     let cold_blocks = seal_blocks(&engine, "default.audit_cold", 8, 1000);
+    let sort_blocks = seal_blocks(&engine, "default.audit_sort", 8, 1000);
+    let requested_workers =
+        std::env::var("MORS_PARALLEL_WORKERS").unwrap_or_else(|_| "unset".into());
+    let available_workers = std::thread::available_parallelism().unwrap().get();
+    let effective_workers = CpuPool::shared().limit();
     println!(
-        "C08_FIXTURE requested_workers={} effective_workers={} cold_blocks={cold_blocks} cold_rows=12000 build_rows=2500 probe_rows=2500 sort_rows=12000 outer_rows=3000 inner_rows=900",
-        std::env::var("MORS_PARALLEL_WORKERS").unwrap_or_else(|_| "unset".into()),
-        CpuPool::shared().limit(),
+        "C08_FIXTURE requested_workers={requested_workers} available_workers={available_workers} effective_workers={effective_workers} cold_blocks={cold_blocks} sort_blocks={sort_blocks} cold_rows=12000 build_rows=2500 probe_rows=2500 sort_rows=12000 outer_rows=3000 inner_rows=900"
     );
 
     let cold = measure(
@@ -524,7 +534,9 @@ fn c08_multilane_audit_scenarios() {
     assert_scan_workers(
         "cold_scan_aggregate",
         LAST_WORKERS_USED.get(),
-        CpuPool::shared().limit(),
+        &requested_workers,
+        available_workers,
+        effective_workers,
         cold_blocks,
     );
     assert_eq!(cold.rows, vec![vec![Cell::Int(11369), Cell::Int(68217476)]]);
@@ -575,8 +587,10 @@ fn c08_multilane_audit_scenarios() {
     assert_scan_workers(
         "order_by_memory",
         LAST_WORKERS_USED.get(),
-        CpuPool::shared().limit(),
-        cold_blocks,
+        &requested_workers,
+        available_workers,
+        effective_workers,
+        sort_blocks,
     );
     let sort_spilled = measure(
         &mut session,
@@ -588,8 +602,10 @@ fn c08_multilane_audit_scenarios() {
     assert_scan_workers(
         "order_by_forced_spill",
         LAST_WORKERS_USED.get(),
-        CpuPool::shared().limit(),
-        cold_blocks,
+        &requested_workers,
+        available_workers,
+        effective_workers,
+        sort_blocks,
     );
     assert_eq!(
         serde_json::to_vec(&sort_normal).unwrap(),
@@ -605,8 +621,10 @@ fn c08_multilane_audit_scenarios() {
     assert_scan_workers(
         "order_by_limit_offset",
         LAST_WORKERS_USED.get(),
-        CpuPool::shared().limit(),
-        cold_blocks,
+        &requested_workers,
+        available_workers,
+        effective_workers,
+        sort_blocks,
     );
     assert_eq!(page.rows, sort_normal.rows[30..50]);
     assert_eq!(
@@ -668,8 +686,10 @@ fn c08_multilane_audit_scenarios() {
     assert_scan_workers(
         "order_by_after_failure",
         LAST_WORKERS_USED.get(),
-        CpuPool::shared().limit(),
-        cold_blocks,
+        &requested_workers,
+        available_workers,
+        effective_workers,
+        sort_blocks,
     );
     assert_eq!(
         serde_json::to_vec(&sort_after_failure).unwrap(),
@@ -853,7 +873,10 @@ fn c08_multilane_concurrent_fairness() {
     }
     drop(setup);
     seal_table(&engine, "default.fairness");
-    let cold_blocks = seal_blocks(&engine, "default.fairness", 0, 1000);
+    let fixture_blocks = seal_blocks(&engine, "default.fairness", 0, 1000);
+    let requested_workers =
+        std::env::var("MORS_PARALLEL_WORKERS").unwrap_or_else(|_| "unset".into());
+    let available_workers = std::thread::available_parallelism().unwrap().get();
 
     for concurrency in [2usize, 4] {
         let before = CpuPool::shared().wait_stats_for_test();
@@ -972,7 +995,7 @@ fn c08_multilane_concurrent_fairness() {
         let after = CpuPool::shared().wait_stats_for_test();
         let index_zero_entered = index_zero_entered.unwrap();
         println!(
-            "C08_FAIRNESS concurrency={concurrency} effective_workers={} cold_blocks={cold_blocks} index0_entered_ns={} index0_cancelled_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
+            "C08_FAIRNESS concurrency={concurrency} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} fixture_blocks={fixture_blocks} index0_entered_ns={} index0_cancelled_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
             CpuPool::shared().limit(),
             index_zero_entered
                 .entered

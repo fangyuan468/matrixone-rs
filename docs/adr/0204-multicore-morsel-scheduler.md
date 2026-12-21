@@ -172,3 +172,13 @@ ORDER BY 的输入扫描可以命中 lane，排序比较、run 写入、run merg
 RSS 是 Linux 容器内测试进程的 `VmHWM` 峰值，包含 fixture 建立和同一进程内的全部场景，属于进程级观测，不是 SQL 级 RSS。汇总脚本对时间输出 p50/p95/p99，对 Budget、spill、ObjectCache、CPU waiter 和最终 used 输出 p50/p95/p99、固定值或集合。五次结果哈希、列定义哈希和 schema 哈希出现多个值时脚本返回非零。没有修前修后同一输入、同一环境的对照基线，因此本轮不宣称性能收益，也不据 wall time 或 RSS 观测推导性能退化。
 
 下一刀仍只选择 Hash Join。它已经有冷块输入 lane，串行边界集中在 build、probe、runtime filter、结果合并和 spill。实施前需设计可拥有的 build/probe 或 spill partition morsel、每 worker 的 operator-local hash state、重复键和 NULL 的语义保持、runtime filter 发布点、结果顺序约束、Budget 与 SpillReservation 计费、cancel-and-drain、错误优先级以及 spill 递归最大并行深度。ORDER BY 和关联子查询继续保留现有 producer 串行边界，等待独立设计和证据。
+
+## C-08.2 证据配置绑定与独立 fixture 修复
+
+本轮修复 C-08.2 证据门禁的两个缺口。汇总脚本把正式文件名 `default`、`1`、`2`、`4` 绑定到日志中的 `requested_workers=unset`、`1`、`2`、`4`。场景 fixture、每条 metric、worker assertion 和 fairness 记录都带有请求值、host `available_workers` 和 effective worker。汇总脚本按 `max(1, min(available_workers, requested_limit))` 重算 effective，其中 default 的请求上限为 2，显式配置的上限分别为 1、2、4。内部字段互相相等不足以通过，文件改名或字段篡改会返回非零。
+
+`audit_sort` 现在使用独立的主键列存 fixture，并在数据写入后单独调用 `seal_blocks()`。`C08_FIXTURE` 同时记录 `cold_blocks` 和 `sort_blocks`。冷块聚合的 worker assertion 只能使用 `cold_blocks`，`order_by_memory`、`order_by_forced_spill`、`order_by_limit_offset` 和 `order_by_after_failure` 只能使用 `sort_blocks`。两类 fixture 都要求至少两个 block，避免用另一张表的碰巧相同数量证明 ORDER BY 输入扫描。
+
+本次正式证据运行在 host `available_workers=4` 上。default 的 requested 为 `unset`、effective 为 2，配置 1 的 requested 为 1、effective 为 1，配置 2 的 requested 为 2、effective 为 2，配置 4 的 requested 为 4、effective 为 4。每组场景日志的 `cold_blocks=8`、`sort_blocks=8`，公平性 fixture 为 2 blocks。窄测、40 个正式进程和严格汇总均以真实退出码记录在 `target/c08-multilane-audit/`。
+
+Hash Join 的 build、probe、runtime filter、结果合并和 spill 仍在 producer 线程。ORDER BY 的排序比较、run 写入、run merge 和结果选择仍在 producer 线程，只有输入扫描可以命中 lane。关联 EXISTS、IN 和标量子查询仍通过 `run_nested()` 同步完成，`workers_used=0`。本轮没有实现上述三类生产路径的并行化，也没有同输入修前修后基线，因此不宣称性能收益。
