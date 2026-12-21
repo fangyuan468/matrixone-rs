@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-21 — C-08 worker 错误优先级补修
+
+- **Fixed** `Coordinator::with_worker`、`Worker::submit` 和 `Worker::drain` 在共享 stop 已发布真实错误时统一返回该错误，覆盖成功 output 后 permit reacquire，producer 自身真实错误保持不变。
+- **Fixed** 查询取消继续优先返回错误码 `1317`，并通过同步回归测试确认 submit、drain reacquire 和 CPU permit 释放。
+- **Validation** Docker scheduler 窄测 24 项通过。全量 `make check-docker`、Python 3.14 门禁和 `make inventory` 的退出码记录在 C-08 证据文件中。
+
 ### 2026-12-21 — C-08 Coordinator stop 传播与 q15 配置校正
 
 - **Fixed** worker 专用 `Coordinator` 在 `pause`、`pause_with`、`receive` 和结果 drain 后重新取得 CPU permit 时继续检查 scoped stop。stop 会唤醒 CPU waiter，worker 在 stop 后不再取得 permit 或执行后续 `run`。

@@ -322,7 +322,8 @@ impl Coordinator<'_> {
                     stop: Arc::clone(&stop),
                     fatal_error: Arc::clone(&fatal_error),
                 }),
-            );
+            )
+            .map_err(|error| prefer_worker_error(error, &fatal_error, cancel));
             if result.is_err() {
                 signal_stop(pool, stop.as_ref());
             }
@@ -382,22 +383,28 @@ impl<I, O> Worker<I, O> {
 
     pub(super) fn submit(&mut self, input: I, cancel: &AtomicBool) -> Result<()> {
         if self.stop.load(Ordering::Acquire) {
-            if cancel.load(Ordering::Acquire) {
-                return Err(check_cancel(cancel).unwrap_err());
-            }
-            return Err(storage("morsel worker stopped"));
+            return Err(prefer_worker_error(
+                storage("morsel worker stopped"),
+                &self.fatal_error,
+                cancel,
+            ));
         }
         if self.lanes.is_empty() {
-            return Err(storage("morsel worker stopped"));
+            return Err(prefer_worker_error(
+                storage("morsel worker stopped"),
+                &self.fatal_error,
+                cancel,
+            ));
         }
         let mut input = Some(input);
         let mut disconnected = true;
         for offset in 0..self.lanes.len() {
             if self.stop.load(Ordering::Acquire) {
-                if cancel.load(Ordering::Acquire) {
-                    return Err(check_cancel(cancel).unwrap_err());
-                }
-                return Err(storage("morsel worker stopped"));
+                return Err(prefer_worker_error(
+                    storage("morsel worker stopped"),
+                    &self.fatal_error,
+                    cancel,
+                ));
             }
             let index = (self.next_lane + offset) % self.lanes.len();
             match self.lanes[index].supply.try_send(input.take().unwrap()) {
@@ -415,10 +422,18 @@ impl<I, O> Worker<I, O> {
         }
         check_cancel(cancel)?;
         if self.stop.load(Ordering::Acquire) {
-            return Err(storage("morsel worker stopped"));
+            return Err(prefer_worker_error(
+                storage("morsel worker stopped"),
+                &self.fatal_error,
+                cancel,
+            ));
         }
         if disconnected {
-            return Err(storage("morsel worker stopped"));
+            return Err(prefer_worker_error(
+                storage("morsel worker stopped"),
+                &self.fatal_error,
+                cancel,
+            ));
         }
         Err(storage("morsel worker queue is full or stopped"))
     }
@@ -442,37 +457,31 @@ impl<I, O> Worker<I, O> {
         let result = match result {
             Ok(result) => result,
             Err(error) => {
-                if let Some(fatal_error) = self
-                    .fatal_error
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .clone()
-                {
-                    return Err(fatal_error);
-                }
-                return Err(error);
+                return Err(prefer_worker_error(
+                    error,
+                    &self.fatal_error,
+                    coordinator.cancel,
+                ));
             }
         };
         let output = match result {
             Ok(output) => output,
             Err(error) => {
                 signal_stop(coordinator.pool, self.stop.as_ref());
-                if is_worker_stop_error(&error)
-                    && let Some(fatal_error) = self
-                        .fatal_error
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .clone()
-                {
-                    return Err(fatal_error);
-                }
-                return Err(error);
+                return Err(prefer_worker_error(
+                    error,
+                    &self.fatal_error,
+                    coordinator.cancel,
+                ));
             }
         };
         coordinator.permit = Some(
             coordinator
                 .pool
-                .acquire_with_stop(coordinator.cancel, coordinator.stop)?,
+                .acquire_with_stop(coordinator.cancel, Some(self.stop.as_ref()))
+                .map_err(|error| {
+                    prefer_worker_error(error, &self.fatal_error, coordinator.cancel)
+                })?,
         );
         Ok(Some(output))
     }
@@ -480,6 +489,24 @@ impl<I, O> Worker<I, O> {
 
 fn is_worker_stop_error(error: &Error) -> bool {
     error.message == "storage failure: morsel worker stopped"
+}
+
+fn prefer_worker_error(
+    error: Error,
+    fatal_error: &Mutex<Option<Error>>,
+    cancel: &AtomicBool,
+) -> Error {
+    if !is_worker_stop_error(&error) {
+        return error;
+    }
+    if cancel.load(Ordering::Acquire) {
+        return check_cancel(cancel).unwrap_err();
+    }
+    fatal_error
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+        .unwrap_or(error)
 }
 
 #[cfg(test)]
@@ -704,6 +731,7 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let release_rx = Arc::new(Mutex::new(release_rx));
         let (failed_tx, failed_rx) = std::sync::mpsc::channel();
+        let lanes_ready = Arc::new(Barrier::new(2));
         let after_work = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let after_work_ref = Arc::clone(&after_work);
         let mut coordinator = Coordinator {
@@ -716,7 +744,9 @@ mod tests {
         let result = coordinator.with_worker(
             move |id: usize, worker_coordinator| {
                 if id == 0 {
+                    let lanes_ready = Arc::clone(&lanes_ready);
                     let mut read = || {
+                        lanes_ready.wait();
                         entered_tx.send(()).unwrap();
                         release_rx
                             .lock()
@@ -731,6 +761,7 @@ mod tests {
                     }
                     result
                 } else {
+                    lanes_ready.wait();
                     failed_tx.send(()).unwrap();
                     Err::<(), _>(storage("later lane real error"))
                 }
@@ -822,6 +853,135 @@ mod tests {
             result.unwrap_err().message,
             "storage failure: later lane real error"
         );
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn producer_submit_preserves_published_worker_error() {
+        use std::time::{Duration, Instant};
+
+        struct Task {
+            id: usize,
+            stop: Arc<AtomicBool>,
+        }
+
+        let pool = CpuPool::new(3);
+        let cancel = AtomicBool::new(false);
+        let (failed_tx, failed_rx) = std::sync::mpsc::channel();
+        let extra_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let extra_runs_ref = Arc::clone(&extra_runs);
+        let result = pool.run_ready(
+            &cancel,
+            true,
+            move |task: Task| {
+                if task.id == 1 {
+                    failed_tx.send(()).unwrap();
+                    return Err(storage("synthetic peer error"));
+                }
+                while !task.stop.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                if task.id == 2 {
+                    extra_runs_ref.fetch_add(1, Ordering::Relaxed);
+                }
+                Err::<(), _>(storage("morsel worker stopped"))
+            },
+            |_, worker| {
+                let mut worker = worker.unwrap();
+                let stop = worker.stop_signal();
+                worker.submit(
+                    Task {
+                        id: 0,
+                        stop: Arc::clone(&stop),
+                    },
+                    &cancel,
+                )?;
+                worker.submit(
+                    Task {
+                        id: 1,
+                        stop: Arc::clone(&stop),
+                    },
+                    &cancel,
+                )?;
+                failed_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("peer worker did not start failing");
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !stop.load(Ordering::Acquire) {
+                    assert!(Instant::now() < deadline, "worker stop was not published");
+                    std::thread::yield_now();
+                }
+                let error = worker.submit(Task { id: 2, stop }, &cancel).unwrap_err();
+                assert_eq!(error.message, "storage failure: synthetic peer error");
+                Ok(())
+            },
+        );
+
+        result.unwrap();
+        assert_eq!(extra_runs.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn drain_reacquire_preserves_published_worker_error() {
+        use std::time::{Duration, Instant};
+
+        let pool = CpuPool::new(3);
+        let cancel = AtomicBool::new(false);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (failed_tx, failed_rx) = std::sync::mpsc::channel();
+        let lanes_ready = Arc::new(Barrier::new(2));
+        let mut coordinator = Coordinator {
+            pool: &pool,
+            cancel: &cancel,
+            stop: None,
+            permit: Some(pool.acquire(&cancel).unwrap()),
+        };
+
+        let result = coordinator.with_worker(
+            move |id: usize, worker_coordinator| {
+                if id == 0 {
+                    let lanes_ready = Arc::clone(&lanes_ready);
+                    drop(worker_coordinator.permit.take());
+                    lanes_ready.wait();
+                    entered_tx.send(()).unwrap();
+                    release_rx
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .recv()
+                        .unwrap();
+                    return Ok(());
+                }
+                lanes_ready.wait();
+                failed_tx.send(()).unwrap();
+                Err::<(), _>(storage("synthetic peer error"))
+            },
+            |coordinator, worker| {
+                let mut worker = worker.unwrap();
+                worker.submit(0, &cancel)?;
+                worker.submit(1, &cancel)?;
+                entered_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("lane 0 did not reach its pause");
+                failed_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("lane 1 did not start failing");
+                let stop = worker.stop_signal();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !stop.load(Ordering::Acquire) {
+                    assert!(Instant::now() < deadline, "worker stop was not published");
+                    std::thread::yield_now();
+                }
+                release_tx.send(()).unwrap();
+                let error = worker.drain(coordinator).unwrap_err();
+                assert_eq!(error.message, "storage failure: synthetic peer error");
+                Ok(())
+            },
+        );
+
+        result.unwrap();
         assert_eq!(pool.active_for_test(), 0);
     }
 

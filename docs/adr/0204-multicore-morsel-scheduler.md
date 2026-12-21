@@ -16,7 +16,9 @@ C-08 收尾修复。该 ADR 约束当前向量扫描和直接冷计数路径的�
 
 `Budget` reservation 发生在 worker 扫描开始前，队列和结果的在途数量由 lane 数和固定同步 channel 容量限制。已有 `SpillReservation` 继续负责进程级 spill 上限。协调者在直接 COUNT 等待并行 worker 的阶段通过 `pause` 归还 CPU 许可，完成等待后重新取得许可。worker 执行错误、panic、结果通道断开、取消和 scoped join 错误通过共享内部停止信号让其他 lane 退出，并保留首个可见错误。stop 置位后同步调用 `CpuPool::wake`，使排队的 `acquire_with_stop` waiter 重新检查 stop，不再取得 permit 或调用 `run`。RAII 释放 CPU、Budget 和 spill reservation。
 
-worker 创建的 `Coordinator` 持有当前 scoped worker 的可选 stop 引用。worker 在 `pause`、`pause_with`、`receive` 和结果 drain 后重新取得 permit 时都调用 `acquire_with_stop`。主协调者和嵌套普通路径继续使用无 stop 引用的 Coordinator。已发布的真实 worker 错误保存在共享错误槽中，先提交 lane 因 stop 退出产生的通用 stopped 错误会让位于该真实错误。查询级 cancel 仍先于 worker stop 返回。
+worker 创建的 `Coordinator` 持有当前 scoped worker 的可选 stop 引用。worker 在 `pause`、`pause_with`、`receive` 和结果 drain 后重新取得 permit 时都调用 `acquire_with_stop`。主协调者和嵌套普通路径继续使用无 stop 引用的 Coordinator。已发布的真实 worker 错误保存在共享错误槽中，`Coordinator::with_worker`、`Worker::submit` 和 `Worker::drain` 的通用 stopped 返回路径统一只在查询未取消时提升为该真实错误，包含成功 output 后的 permit reacquire。producer 自身产生的非 stopped 错误保持原值。查询级 cancel 仍先于 worker stop 返回。
+
+本次修复沿用“真实错误先发布、stop 只负责唤醒和阻止后续工作、读取方选择可见错误”的生命周期。DuckDB 的 task error manager 与 cancel-and-drain 体现同样的错误集中发布和工作回收机制，MatrixOne 的 pipeline 清理路径也在并行过程结束时回收其他 process。mors 的 scoped worker、`Budget` reservation、snapshot 借用和本地 CPU permit 生命周期不同，因此只补充共享错误槽和读取方优先级判断，不引入常驻线程、work stealing 或 Go process 抽象。
 
 `ObjectCache` 继续使用全局互斥锁。新增命中、未命中、锁等待、错误和取消计数，锁等待通过非阻塞尝试失败后计数。没有 Linux 对照数据前不改变缓存结构。
 
