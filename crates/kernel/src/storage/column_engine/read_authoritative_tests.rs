@@ -617,7 +617,6 @@ fn q15_parallel_attempt_and_fallback() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "storage::column_engine_read::authoritative_tests::q15_parallel_attempt_and_fallback", "--nocapture"])
             .env("MORS_TEST_Q15_RETRY_CHILD", "1")
-            .env("MORS_PARALLEL_WORKERS", "2")
             .status().unwrap();
         assert!(status.success(), "Q15 evidence child failed: {status}");
         return;
@@ -693,9 +692,15 @@ fn q15_parallel_attempt_and_fallback() {
         "q15 in-memory result {}",
         serde_json::to_string(&expected).unwrap()
     );
-    let cache_before = cache_metrics_for_test();
-    let wait_before = CpuPool::shared().wait_stats_for_test();
+    let requested_workers = std::env::var("MORS_PARALLEL_WORKERS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(2);
     for threshold in [0, 1] {
+        let query_parent = Budget::new(64 * 1024 * 1024);
+        TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(query_parent.clone()));
+        let cache_before = cache_metrics_for_test();
+        let wait_before = CpuPool::shared().wait_stats_for_test();
         crate::sort::TEST_DISTINCT_MEMORY.with(|slot| slot.set(threshold));
         let actual = session.execute(statement, &[], false).unwrap();
         assert_eq!(
@@ -707,10 +712,15 @@ fn q15_parallel_attempt_and_fallback() {
         let cache_after = cache_metrics_for_test();
         let wait_after = CpuPool::shared().wait_stats_for_test();
         assert_eq!(parts > 0 && bytes > 0, threshold > 0);
-        assert_eq!(parent.used(), 0);
+        if requested_workers == 1 {
+            assert_eq!(workers, 0, "single worker must use the serial fallback");
+        } else {
+            assert!(workers > 0, "parallel q15 must report a worker");
+        }
+        assert_eq!(query_parent.used(), 0);
         println!(
-            "q15 threshold={threshold} workers_used={workers} budget_peak={} spill_partitions={parts} spill_bytes={bytes} cache_delta=({}, {}, {}, {}, {}) cpu_wait_delta=({}, {})",
-            parent.peak(),
+            "q15 requested_workers={requested_workers} threshold={threshold} workers_used={workers} budget_peak={} spill_partitions={parts} spill_bytes={bytes} cache_delta=({}, {}, {}, {}, {}) cpu_wait_delta=({}, {})",
+            query_parent.peak(),
             cache_after.0.saturating_sub(cache_before.0),
             cache_after.1.saturating_sub(cache_before.1),
             cache_after.2.saturating_sub(cache_before.2),
@@ -721,6 +731,7 @@ fn q15_parallel_attempt_and_fallback() {
         );
     }
     crate::sort::TEST_DISTINCT_MEMORY.with(|slot| slot.set(0));
+    TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
     let cancel = session.cancel.clone();
     TEST_READ_HOOK.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move |_| cancel.store(true, Ordering::Release)));
@@ -789,6 +800,7 @@ fn q15_parallel_attempt_and_fallback() {
         crate::types::MAX_SCAN / 16,
     )
     .unwrap();
+    let expected_aggregate_workers = requested_workers.clamp(1, 2);
     for stage in ["validate", "merge", "hot"] {
         PARALLEL_AGGREGATE_ATTEMPTS.with(|v| v.borrow_mut().clear());
         if stage == "hot" {
@@ -825,7 +837,7 @@ fn q15_parallel_attempt_and_fallback() {
                     &schema,
                     &inputs,
                     &session.cancel,
-                    2,
+                    expected_aggregate_workers,
                     &[],
                     &FailAt(stage),
                     None,
@@ -836,7 +848,10 @@ fn q15_parallel_attempt_and_fallback() {
         }
         PARALLEL_AGGREGATE_ATTEMPTS.with(|v| {
             let attempts = v.borrow();
-            assert_eq!((attempts[0].0, attempts[0].1), (2, 2));
+            assert_eq!(
+                (attempts[0].0, attempts[0].1),
+                (expected_aggregate_workers, expected_aggregate_workers)
+            );
         });
     }
     drop(read);

@@ -6,7 +6,7 @@ use std::sync::{
     mpsc::{Receiver, SyncSender, sync_channel},
 };
 
-use crate::types::{Result, check_cancel, storage};
+use crate::types::{Error, Result, check_cancel, storage};
 
 pub(crate) struct CpuPool {
     limit: usize,
@@ -172,6 +172,7 @@ impl CpuPool {
         produce(&mut Coordinator {
             pool: self,
             cancel,
+            stop: None,
             permit: None,
         })
     }
@@ -186,6 +187,7 @@ impl CpuPool {
         let mut coordinator = Coordinator {
             pool: self,
             cancel,
+            stop: None,
             permit: Some(self.acquire(cancel)?),
         };
         if parallel {
@@ -219,6 +221,7 @@ impl Drop for CpuPermit<'_> {
 pub(super) struct Coordinator<'a> {
     pool: &'a CpuPool,
     cancel: &'a AtomicBool,
+    stop: Option<&'a AtomicBool>,
     permit: Option<CpuPermit<'a>>,
 }
 
@@ -227,6 +230,7 @@ pub(super) struct Worker<I, O> {
     pending: VecDeque<usize>,
     next_lane: usize,
     stop: Arc<AtomicBool>,
+    fatal_error: Arc<Mutex<Option<Error>>>,
 }
 
 struct WorkerLane<I, O> {
@@ -247,6 +251,7 @@ impl Coordinator<'_> {
         std::thread::scope(|scope| {
             let run = Arc::new(run);
             let stop = Arc::new(AtomicBool::new(false));
+            let fatal_error = Arc::new(Mutex::new(None));
             let mut lanes = Vec::with_capacity(pool.limit - 1);
             let mut tasks = Vec::with_capacity(pool.limit - 1);
             for index in 0..pool.limit - 1 {
@@ -254,6 +259,7 @@ impl Coordinator<'_> {
                 let (complete, results) = sync_channel(1);
                 let run = Arc::clone(&run);
                 let stop = Arc::clone(&stop);
+                let fatal_error = Arc::clone(&fatal_error);
                 let task = std::thread::Builder::new()
                     .name(format!("mors-morsel-{index}"))
                     .spawn_scoped(scope, move || {
@@ -273,13 +279,21 @@ impl Coordinator<'_> {
                                                 &mut Coordinator {
                                                     pool,
                                                     cancel,
+                                                    stop: Some(stop.as_ref()),
                                                     permit: Some(permit),
                                                 },
                                             )
                                         })
                                 }))
                                 .unwrap_or_else(|_| Err(storage("morsel worker panicked")));
-                            if result.is_err() {
+                            if let Err(error) = &result {
+                                if !is_worker_stop_error(error) && !cancel.load(Ordering::Acquire) {
+                                    let mut first_error =
+                                        fatal_error.lock().unwrap_or_else(|err| err.into_inner());
+                                    if first_error.is_none() {
+                                        *first_error = Some(error.clone());
+                                    }
+                                }
                                 signal_stop(pool, stop.as_ref());
                             }
                             if complete.send(result).is_err() {
@@ -306,6 +320,7 @@ impl Coordinator<'_> {
                     pending: VecDeque::new(),
                     next_lane: 0,
                     stop: Arc::clone(&stop),
+                    fatal_error: Arc::clone(&fatal_error),
                 }),
             );
             if result.is_err() {
@@ -328,7 +343,7 @@ impl Coordinator<'_> {
         drop(self.permit.take());
         let item = receiver.recv().ok();
         check_cancel(self.cancel)?;
-        self.permit = Some(self.pool.acquire(self.cancel)?);
+        self.permit = Some(self.pool.acquire_with_stop(self.cancel, self.stop)?);
         Ok(item)
     }
 
@@ -343,7 +358,7 @@ impl Coordinator<'_> {
         }
         drop(self.permit.take());
         let result = wait(self)?;
-        self.permit = Some(self.pool.acquire(self.cancel)?);
+        self.permit = Some(self.pool.acquire_with_stop(self.cancel, self.stop)?);
         Ok(result)
     }
 
@@ -424,16 +439,47 @@ impl<I, O> Worker<I, O> {
             signal_stop(coordinator.pool, self.stop.as_ref());
             return Err(error);
         }
-        let output = match result? {
-            Ok(output) => output,
+        let result = match result {
+            Ok(result) => result,
             Err(error) => {
-                signal_stop(coordinator.pool, self.stop.as_ref());
+                if let Some(fatal_error) = self
+                    .fatal_error
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .clone()
+                {
+                    return Err(fatal_error);
+                }
                 return Err(error);
             }
         };
-        coordinator.permit = Some(coordinator.pool.acquire(coordinator.cancel)?);
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => {
+                signal_stop(coordinator.pool, self.stop.as_ref());
+                if is_worker_stop_error(&error)
+                    && let Some(fatal_error) = self
+                        .fatal_error
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .clone()
+                {
+                    return Err(fatal_error);
+                }
+                return Err(error);
+            }
+        };
+        coordinator.permit = Some(
+            coordinator
+                .pool
+                .acquire_with_stop(coordinator.cancel, coordinator.stop)?,
+        );
         Ok(Some(output))
     }
+}
+
+fn is_worker_stop_error(error: &Error) -> bool {
+    error.message == "storage failure: morsel worker stopped"
 }
 
 #[cfg(test)]
@@ -649,6 +695,137 @@ mod tests {
     }
 
     #[test]
+    fn worker_coordinator_stop_blocks_reacquire_after_without_cpu() {
+        use std::time::{Duration, Instant};
+
+        let pool = CpuPool::new(3);
+        let cancel = AtomicBool::new(false);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (failed_tx, failed_rx) = std::sync::mpsc::channel();
+        let after_work = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let after_work_ref = Arc::clone(&after_work);
+        let mut coordinator = Coordinator {
+            pool: &pool,
+            cancel: &cancel,
+            stop: None,
+            permit: Some(pool.acquire(&cancel).unwrap()),
+        };
+
+        let result = coordinator.with_worker(
+            move |id: usize, worker_coordinator| {
+                if id == 0 {
+                    let mut read = || {
+                        entered_tx.send(()).unwrap();
+                        release_rx
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner())
+                            .recv()
+                            .unwrap();
+                        Ok(())
+                    };
+                    let result = worker_coordinator.without_cpu(&mut read);
+                    if result.is_ok() {
+                        after_work_ref.fetch_add(1, Ordering::Relaxed);
+                    }
+                    result
+                } else {
+                    failed_tx.send(()).unwrap();
+                    Err::<(), _>(storage("later lane real error"))
+                }
+            },
+            |coordinator, worker| {
+                let mut worker = worker.unwrap();
+                worker.submit(0, &cancel)?;
+                worker.submit(1, &cancel)?;
+                entered_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("first worker did not release CPU");
+                failed_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("later worker did not fail");
+                let stop = worker.stop_signal();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !stop.load(Ordering::Acquire) {
+                    assert!(Instant::now() < deadline, "worker stop was not published");
+                    std::thread::yield_now();
+                }
+                release_tx.send(()).unwrap();
+                worker.drain(coordinator)
+            },
+        );
+
+        assert_eq!(
+            result.unwrap_err().message,
+            "storage failure: later lane real error"
+        );
+        assert_eq!(after_work.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
+    fn published_worker_error_beats_stopped_lane_error() {
+        use std::time::{Duration, Instant};
+
+        struct Task {
+            id: usize,
+            stop: Arc<AtomicBool>,
+        }
+
+        let pool = CpuPool::new(3);
+        let cancel = AtomicBool::new(false);
+        let (failed_tx, failed_rx) = std::sync::mpsc::channel();
+        let result = pool.run_ready(
+            &cancel,
+            true,
+            move |task: Task| {
+                if task.id == 1 {
+                    failed_tx.send(()).unwrap();
+                    return Err(storage("later lane real error"));
+                }
+                while !task.stop.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                Err::<(), _>(storage("morsel worker stopped"))
+            },
+            |coordinator, worker| {
+                let mut worker = worker.unwrap();
+                let stop = worker.stop_signal();
+                worker.submit(
+                    Task {
+                        id: 0,
+                        stop: Arc::clone(&stop),
+                    },
+                    &cancel,
+                )?;
+                worker.submit(
+                    Task {
+                        id: 1,
+                        stop: Arc::clone(&stop),
+                    },
+                    &cancel,
+                )?;
+                failed_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("later worker did not publish its failure");
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !stop.load(Ordering::Acquire) {
+                    assert!(Instant::now() < deadline, "worker stop was not published");
+                    std::thread::yield_now();
+                }
+                worker.drain(coordinator)
+            },
+        );
+
+        assert_eq!(
+            result.unwrap_err().message,
+            "storage failure: later lane real error"
+        );
+        assert_eq!(pool.active_for_test(), 0);
+    }
+
+    #[test]
     fn w4_p1b3_missing_object_error_does_not_wait_for_cache_or_cpu() {
         use crate::storage::{
             column_format::encode_column,
@@ -803,10 +980,12 @@ mod tests {
                     pending: VecDeque::from([0]),
                     next_lane: 0,
                     stop: Arc::new(AtomicBool::new(false)),
+                    fatal_error: Arc::new(Mutex::new(None)),
                 };
                 let mut coordinator = Coordinator {
                     pool: &pool,
                     cancel: &cancel,
+                    stop: None,
                     permit: None,
                 };
                 let error = worker.drain(&mut coordinator).unwrap_err();
@@ -1269,6 +1448,7 @@ mod tests {
                             pending: VecDeque::new(),
                             next_lane: 0,
                             stop: Arc::new(AtomicBool::new(false)),
+                            fatal_error: Arc::new(Mutex::new(None)),
                         };
                         let result = disconnected.submit(1, &cancel);
                         closing.join().unwrap();

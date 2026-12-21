@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-21 — C-08 Coordinator stop 传播与 q15 配置校正
+
+- **Fixed** worker 专用 `Coordinator` 在 `pause`、`pause_with`、`receive` 和结果 drain 后重新取得 CPU permit 时继续检查 scoped stop。stop 会唤醒 CPU waiter，worker 在 stop 后不再取得 permit 或执行后续 `run`。
+- **Fixed** 已发布的真实 worker 错误优先于先提交 lane 因 stop 退出产生的通用 stopped 错误，同时保持查询级 cancel 优先级和资源 RAII 释放。
+- **Changed** q15 子进程继承外部 `MORS_PARALLEL_WORKERS`，独立验证 1、2、4 配置，并按每次查询记录 Budget peak、ObjectCache 增量、CPU waiter 增量、spill 和 `workers_used`。
+- **Validation** Docker scheduler 窄测 22 项通过，q15 的 1、2、4 独立进程退出码均为 `0`。Hash Join、排序和关联子查询仍没有独立 C-08 lane 计数，RSS 和公平性指标仍未采集。
+
 ### 2026-12-20 — C-08 stop waiter 竞态与生产统计
 
 - **Fixed** worker stop 置位同步唤醒 `CpuPool` 的 CPU waiter。排队 worker 会在取得 permit 前再次检查 stop，停止后的 `submit` 会拒绝新任务。
