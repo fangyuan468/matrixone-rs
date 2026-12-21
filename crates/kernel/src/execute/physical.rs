@@ -47,6 +47,14 @@ const MAX_SPILL_DEPTH: usize = 3;
 const RF_BLOOM_WORDS: usize = 32 * 1024;
 const RF_BLOOM_MAX_ROWS: usize = 524_288;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_HASH_JOIN_BUILD_HOOK: RefCell<Option<Box<dyn Fn()>>> =
+        const { RefCell::new(None) };
+    pub(crate) static TEST_SORT_RUN_HOOK: RefCell<Option<Box<dyn Fn()>>> =
+        const { RefCell::new(None) };
+}
+
 pub(super) fn join_spill_threshold() -> usize {
     #[cfg(test)]
     if let Some(limit) = spill::TEST_FORCE_JOIN_SPILL_BYTES.get() {
@@ -3065,6 +3073,12 @@ impl HashJoinOp {
             let build_exec = exec.without_limit_stop();
             let mut build_rows = 0usize;
             let mut dummy_unmatched = ChunkGather::new(self.output_schema.clone(), exec.budget);
+            #[cfg(test)]
+            TEST_HASH_JOIN_BUILD_HOOK.with(|hook| {
+                if let Some(hook) = hook.borrow().as_ref() {
+                    hook();
+                }
+            });
             self.build.execute(&build_exec, &mut |chunk| {
                 self.ingest_build_chunk(
                     &chunk,
@@ -3104,6 +3118,12 @@ impl HashJoinOp {
 
         let build_exec = exec.without_limit_stop();
         let mut build_rows = 0usize;
+        #[cfg(test)]
+        TEST_HASH_JOIN_BUILD_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
         self.build.execute(&build_exec, &mut |chunk| {
             if collect_rf {
                 self.collect_rf_from_chunk(
@@ -5042,6 +5062,12 @@ impl SortOp {
                     vec_ticket = exec.budget.reserve(0)?;
                     buffered_bytes = 0;
                     runs.as_mut().unwrap().write_run(drained)?;
+                    #[cfg(test)]
+                    crate::execute::physical::TEST_SORT_RUN_HOOK.with(|hook| {
+                        if let Some(hook) = hook.borrow().as_ref() {
+                            hook();
+                        }
+                    });
                 }
 
                 if entries.len() == entries.capacity() {

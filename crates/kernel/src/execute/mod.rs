@@ -25,8 +25,11 @@ pub(crate) use physical::CHUNK_ROWS as TEST_CHUNK_ROWS;
 pub(crate) use physical::PhysicalPlan;
 #[cfg(test)]
 pub(crate) use physical::{
-    TEST_DERIVED_EXECUTIONS, TEST_FUNCTION_ROWS, TEST_SPOOL_MATERIALIZATIONS,
+    TEST_DERIVED_EXECUTIONS, TEST_FUNCTION_ROWS, TEST_HASH_JOIN_BUILD_HOOK, TEST_SORT_RUN_HOOK,
+    TEST_SPOOL_MATERIALIZATIONS,
 };
+#[cfg(test)]
+pub(crate) use spill::{TEST_SPILL_CAP, TEST_SPILL_ROOT, spill_used_bytes};
 
 pub(crate) struct BoundView {
     pub(crate) plan: PhysicalPlan,

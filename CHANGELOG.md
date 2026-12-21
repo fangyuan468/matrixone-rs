@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-21 — C-08.2 证据补全
+
+- **Evidence** 在 Hash Join build、ORDER BY 外部 run 和关联子查询候选路径已经进入后，通过测试闸门完成取消、预算不足、资源释放和同 Session 重跑验证。取消返回 1317，ORDER BY SQL 入口预算失败返回 1037，专用 spill 目录、Budget 和 spill reservation 均已清理。
+- **Validation** EXISTS、IN、标量子查询保存完整 Reply、列定义和 schema 哈希，并用独立 JOIN/GROUP BY 基线核对行值、NULL 和重复外行。default、1、2、4 worker 的场景与 2/4 并发 fairness 各重复 5 次，严格汇总、相关窄测和 40 个修正版采集进程退出码均为 0。
+- **Scope** 输入扫描和 ORDER BY 输入仍可命中 worker lane。Hash Join、ORDER BY 主体和关联子查询主体仍在 producer 线程，本轮没有生产并行化。RSS 是包含 fixture 建立的测试进程级峰值，没有修前修后同输入基线，不宣称性能收益。
+
 ### 2026-12-21 — C-08.2 多算子并行性能审计
 
 - **Measurement** 在统一 Linux Docker 构建产物上对冷块扫描聚合、Hash Join 内存与 spill、ORDER BY 内存与外部排序、LIMIT/OFFSET、EXISTS、IN、标量子查询及 2/4 并发公平性各配置重复五次，记录结果哈希、p50/p95/p99、实际 worker、最大活动 permit、RSS、Budget、spill、ObjectCache 和 CPU waiter。

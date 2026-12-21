@@ -26,8 +26,10 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     pub(super) static TEST_FORCE_SORT_SPILL_BYTES: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
-    pub(super) static TEST_SPILL_CAP: std::cell::Cell<Option<usize>> =
+    pub(crate) static TEST_SPILL_CAP: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_SPILL_ROOT: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn shared_spill_counter() -> &'static AtomicUsize {
@@ -36,7 +38,7 @@ fn shared_spill_counter() -> &'static AtomicUsize {
 }
 
 #[cfg(test)]
-pub(super) fn spill_used_bytes() -> usize {
+pub(crate) fn spill_used_bytes() -> usize {
     shared_spill_counter().load(Ordering::SeqCst)
 }
 
@@ -122,7 +124,13 @@ pub(super) struct SpillDir {
 impl SpillDir {
     pub(super) fn new(prefix: &str) -> Result<Self> {
         let id = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+        #[cfg(test)]
+        let root = TEST_SPILL_ROOT
+            .with(|slot| slot.borrow().clone())
+            .unwrap_or_else(std::env::temp_dir);
+        #[cfg(not(test))]
+        let root = std::env::temp_dir();
+        let dir = root.join(format!("{prefix}-{}-{id}", std::process::id()));
         create_private_dir(&dir)?;
         Ok(Self { dir })
     }

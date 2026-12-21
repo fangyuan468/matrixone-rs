@@ -9,11 +9,89 @@ use crate::execute::scheduler::CpuPool;
 use crate::rocks::ReadableDatabase;
 use crate::storage::{View, column_catalog, column_layout, column_mvcc::CommitOutcome};
 use crate::types::{Cell, Reply};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+enum GateKind {
+    HashJoinBuild,
+    SortRun,
+    CandidateRead,
+}
+
+struct GateSignal {
+    started: Instant,
+    entered: Instant,
+}
+
+type ReleaseReceiver = Arc<Mutex<mpsc::Receiver<()>>>;
+type BlockedReservation = Arc<Mutex<Option<crate::batch::lease::Reservation>>>;
+
+fn gated_hook(
+    entered: mpsc::Sender<(usize, GateSignal)>,
+    release: ReleaseReceiver,
+    fired: Arc<AtomicBool>,
+    parent: Option<Budget>,
+    blocked: Option<BlockedReservation>,
+    started: Instant,
+    index: usize,
+) -> Box<dyn Fn()> {
+    Box::new(move || {
+        if fired.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let (Some(parent), Some(blocked)) = (&parent, &blocked) {
+            let reservation = parent.reserve(parent.remaining()).unwrap();
+            *blocked.lock().unwrap() = Some(reservation);
+        }
+        entered
+            .send((
+                index,
+                GateSignal {
+                    started,
+                    entered: Instant::now(),
+                },
+            ))
+            .unwrap();
+        release.lock().unwrap().recv().unwrap();
+    })
+}
+
+fn install_gate(kind: GateKind, hook: Box<dyn Fn()>) {
+    match kind {
+        GateKind::HashJoinBuild => {
+            crate::execute::TEST_HASH_JOIN_BUILD_HOOK.with(|slot| {
+                *slot.borrow_mut() = Some(hook);
+            });
+        }
+        GateKind::SortRun => {
+            crate::execute::TEST_SORT_RUN_HOOK.with(|slot| {
+                *slot.borrow_mut() = Some(hook);
+            });
+        }
+        GateKind::CandidateRead => {
+            crate::execute::route::TEST_CANDIDATE_READ_HOOK.with(|slot| {
+                *slot.borrow_mut() = Some(hook);
+            });
+        }
+    }
+}
+
+fn clear_gates() {
+    crate::execute::TEST_HASH_JOIN_BUILD_HOOK.with(|slot| *slot.borrow_mut() = None);
+    crate::execute::TEST_SORT_RUN_HOOK.with(|slot| *slot.borrow_mut() = None);
+    crate::execute::route::TEST_CANDIDATE_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
+}
+
+fn result_value_hash<T: Serialize>(value: &T) -> String {
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(value).unwrap());
+    format!("{:x}", digest.finalize())
+}
 
 fn temp_path(prefix: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
@@ -30,9 +108,17 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 fn result_hash(reply: &Reply) -> String {
-    let mut digest = Sha256::new();
-    digest.update(serde_json::to_vec(reply).unwrap());
-    format!("{:x}", digest.finalize())
+    result_value_hash(reply)
+}
+
+fn print_result(label: &str, reply: &Reply) {
+    println!(
+        "C08_RESULT label={label} rows={} result_sha256={} columns_sha256={} schema_sha256={}",
+        reply.rows.len(),
+        result_hash(reply),
+        result_value_hash(&reply.columns),
+        result_value_hash(&reply.result_schema),
+    );
 }
 
 fn seal_blocks(engine: &Engine, table: &str, count: usize, max_rows: usize) -> usize {
@@ -154,10 +240,14 @@ fn measure(
         wait_after.0.saturating_sub(wait_before.0),
         wait_after.1.saturating_sub(wait_before.1),
     );
+    let spill_used = crate::execute::spill_used_bytes();
     TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
     crate::execute::route::TEST_QUERY_BUDGET.with(|slot| *slot.borrow_mut() = None);
     crate::execute::spill::TEST_FORCE_JOIN_SPILL_BYTES.set(None);
     crate::sort::TEST_SORT_MEMORY.with(|cell| cell.set(0));
+    crate::sort::TEST_SORT_SPILL_LIMIT.with(|cell| cell.set(usize::MAX));
+    crate::execute::TEST_SPILL_CAP.set(None);
+    crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
     println!(
         "C08_METRIC label={label} requested_workers={} effective_workers={} wall_ns={} rows={} result_sha256={} workers_used={workers} max_active_permits={} active_permits={} budget_peak={} budget_used={} spill_partitions={spill_partitions} spill_bytes={spill_bytes} runtime_filters={runtime_filters} rf_pruned_rows={rf_pruned_rows} sort_spilled={} object_cache_delta={:?} cpu_wait_delta={:?} subquery_builds={} dependent_plans={} subquery_probes={} batch_exists_rows={} batch_mark_rows={}",
         std::env::var("MORS_PARALLEL_WORKERS").unwrap_or_else(|_| "unset".into()),
@@ -178,8 +268,187 @@ fn measure(
         stats.batch_exists_rows,
         stats.batch_mark_rows,
     );
+    print_result(label, &reply);
+    println!("C08_RESOURCE label={label} spill_used_after={spill_used}");
     assert_eq!(parent.used(), 0, "{label}: query budget was not returned");
     reply
+}
+
+fn cancel_and_rerun(
+    mut session: Session,
+    label: &str,
+    statement: &str,
+    gate_kind: GateKind,
+    sort_memory: Option<usize>,
+    spill_root: PathBuf,
+    expected: &Reply,
+) -> Session {
+    std::fs::create_dir_all(&spill_root).unwrap();
+    let parent = Budget::new(512 * 1024 * 1024);
+    let cancel = session.cancel.clone();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    let (cancel_tx, cancel_rx) = mpsc::sync_channel(1);
+    let (rerun_tx, rerun_rx) = mpsc::sync_channel(1);
+    let release = Arc::new(Mutex::new(release_rx));
+    let statement = statement.to_owned();
+    let query_parent = parent.clone();
+    let query_root = spill_root.clone();
+    let handle = std::thread::spawn(move || {
+        let started = Instant::now();
+        let fired = Arc::new(AtomicBool::new(false));
+        install_gate(
+            gate_kind,
+            gated_hook(entered_tx, release, fired, None, None, started, 0),
+        );
+        TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(query_parent));
+        crate::execute::TEST_SPILL_ROOT.with(|slot| {
+            *slot.borrow_mut() = Some(query_root);
+        });
+        if let Some(memory) = sort_memory {
+            crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(memory));
+        }
+        let result = session.execute(&statement, &[], false);
+        let finished = Instant::now();
+        clear_gates();
+        cancel_tx.send((result, finished)).unwrap();
+        rerun_rx.recv().unwrap();
+        let rerun = session.execute(&statement, &[], false);
+        clear_gates();
+        TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
+        crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(0));
+        (session, rerun)
+    });
+    let (_, signal) = entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{label}: production gate was not entered"));
+    let cancelled = Instant::now();
+    cancel.store(true, Ordering::Release);
+    release_tx.send(()).unwrap();
+    let (cancelled_result, finished) = cancel_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{label}: cancelled query did not finish"));
+    let error = cancelled_result.unwrap_err();
+    assert_eq!(error.code, 1317, "{label}: unexpected cancel error");
+    println!(
+        "C08_CANCEL label={label} entered_ns={} cancelled_ns={} finished_ns={} error_code={} budget_used={} spill_used_after={}",
+        signal.entered.duration_since(signal.started).as_nanos(),
+        cancelled.duration_since(signal.started).as_nanos(),
+        finished.duration_since(signal.started).as_nanos(),
+        error.code,
+        parent.used(),
+        crate::execute::spill_used_bytes(),
+    );
+    cancel.store(false, Ordering::Release);
+    rerun_tx.send(()).unwrap();
+    let (session, rerun) = handle.join().unwrap();
+    let rerun = rerun.unwrap_or_else(|error| panic!("{label}: rerun failed: {error:?}"));
+    assert_eq!(
+        serde_json::to_vec(&rerun).unwrap(),
+        serde_json::to_vec(expected).unwrap()
+    );
+    print_result(&format!("{label}_rerun"), &rerun);
+    assert_eq!(parent.used(), 0, "{label}: budget was not returned");
+    assert_eq!(
+        crate::execute::spill_used_bytes(),
+        0,
+        "{label}: spill leaked"
+    );
+    assert!(
+        std::fs::read_dir(&spill_root).unwrap().next().is_none(),
+        "{label}: spill root retained files"
+    );
+    std::fs::remove_dir_all(spill_root).unwrap();
+    session
+}
+
+fn budget_failure_and_rerun(
+    mut session: Session,
+    label: &str,
+    statement: &str,
+    expected: &Reply,
+    spill_root: PathBuf,
+) -> Session {
+    std::fs::create_dir_all(&spill_root).unwrap();
+    let parent = Budget::new(512 * 1024 * 1024);
+    let blocker: BlockedReservation = Arc::new(Mutex::new(None));
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    let (failed_tx, failed_rx) = mpsc::sync_channel(1);
+    let (rerun_tx, rerun_rx) = mpsc::sync_channel(1);
+    let release = Arc::new(Mutex::new(release_rx));
+    let fired = Arc::new(AtomicBool::new(false));
+    let query_parent = parent.clone();
+    let query_blocker = Arc::clone(&blocker);
+    let query_root = spill_root.clone();
+    let statement = statement.to_owned();
+    let handle = std::thread::spawn(move || {
+        let started = Instant::now();
+        install_gate(
+            GateKind::CandidateRead,
+            gated_hook(
+                entered_tx,
+                release,
+                fired,
+                Some(query_parent.clone()),
+                Some(query_blocker),
+                started,
+                0,
+            ),
+        );
+        TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(query_parent));
+        crate::execute::TEST_SPILL_ROOT.with(|slot| {
+            *slot.borrow_mut() = Some(query_root);
+        });
+        let result = session.execute(&statement, &[], false);
+        let finished = Instant::now();
+        clear_gates();
+        failed_tx.send((result, finished)).unwrap();
+        rerun_rx.recv().unwrap();
+        let rerun = session.execute(&statement, &[], false);
+        clear_gates();
+        TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
+        (session, rerun)
+    });
+    let (_, signal) = entered_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{label}: candidate path was not entered"));
+    release_tx.send(()).unwrap();
+    let (failed_result, finished) = failed_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{label}: budget failure did not finish"));
+    let error = failed_result.unwrap_err();
+    assert_eq!(error.code, 1037, "{label}: unexpected budget error");
+    let used_before_release = parent.used();
+    *blocker.lock().unwrap() = None;
+    println!(
+        "C08_BUDGET label={label} entered_ns={} finished_ns={} error_code={} used_before_release={} used_after_release={} spill_used_after={}",
+        signal.entered.duration_since(signal.started).as_nanos(),
+        finished.duration_since(signal.started).as_nanos(),
+        error.code,
+        used_before_release,
+        parent.used(),
+        crate::execute::spill_used_bytes(),
+    );
+    rerun_tx.send(()).unwrap();
+    let (session, rerun) = handle.join().unwrap();
+    let rerun = rerun.unwrap_or_else(|error| panic!("{label}: rerun failed: {error:?}"));
+    assert_eq!(
+        serde_json::to_vec(&rerun).unwrap(),
+        serde_json::to_vec(expected).unwrap()
+    );
+    print_result(&format!("{label}_rerun"), &rerun);
+    assert_eq!(parent.used(), 0, "{label}: budget was not returned");
+    assert_eq!(
+        crate::execute::spill_used_bytes(),
+        0,
+        "{label}: spill leaked"
+    );
+    assert!(std::fs::read_dir(&spill_root).unwrap().next().is_none());
+    std::fs::remove_dir_all(spill_root).unwrap();
+    session
 }
 
 #[test]
@@ -234,8 +503,20 @@ fn c08_multilane_audit_scenarios() {
         Some(4096),
         None,
     );
-    assert_eq!(join_normal.rows, join_spilled.rows);
+    assert_eq!(
+        serde_json::to_vec(&join_normal).unwrap(),
+        serde_json::to_vec(&join_spilled).unwrap()
+    );
     assert!(!join_normal.rows.is_empty());
+    session = cancel_and_rerun(
+        session,
+        "hash_join_cancel",
+        join_sql,
+        GateKind::HashJoinBuild,
+        None,
+        temp_path("hash-join-cancel"),
+        &join_normal,
+    );
 
     let sort_sql = "SELECT id, k FROM audit_sort ORDER BY k, id";
     let sort_normal = measure(&mut session, "order_by_memory", sort_sql, None, None);
@@ -246,7 +527,10 @@ fn c08_multilane_audit_scenarios() {
         None,
         Some(64 * 1024),
     );
-    assert_eq!(sort_normal.rows, sort_spilled.rows);
+    assert_eq!(
+        serde_json::to_vec(&sort_normal).unwrap(),
+        serde_json::to_vec(&sort_spilled).unwrap()
+    );
     let page = measure(
         &mut session,
         "order_by_limit_offset",
@@ -255,6 +539,66 @@ fn c08_multilane_audit_scenarios() {
         Some(64 * 1024),
     );
     assert_eq!(page.rows, sort_normal.rows[30..50]);
+    assert_eq!(
+        serde_json::to_vec(&page.columns).unwrap(),
+        serde_json::to_vec(&sort_normal.columns).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_vec(&page.result_schema).unwrap(),
+        serde_json::to_vec(&sort_normal.result_schema).unwrap()
+    );
+
+    session = cancel_and_rerun(
+        session,
+        "order_by_cancel",
+        sort_sql,
+        GateKind::SortRun,
+        Some(64 * 1024),
+        temp_path("order-by-cancel"),
+        &sort_spilled,
+    );
+
+    let sort_failure_root = temp_path("order-by-failure");
+    std::fs::create_dir_all(&sort_failure_root).unwrap();
+    let sort_failure_parent = Budget::new(512 * 1024 * 1024);
+    TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(sort_failure_parent.clone()));
+    crate::execute::TEST_SPILL_ROOT.with(|slot| {
+        *slot.borrow_mut() = Some(sort_failure_root.clone());
+    });
+    crate::sort::TEST_SORT_MEMORY.with(|cell| cell.set(64 * 1024));
+    crate::execute::TEST_SPILL_CAP.set(Some(1));
+    let sort_error = session.execute(sort_sql, &[], false).unwrap_err();
+    TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+    crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
+    crate::sort::TEST_SORT_MEMORY.with(|cell| cell.set(0));
+    crate::sort::TEST_SORT_SPILL_LIMIT.with(|cell| cell.set(usize::MAX));
+    crate::execute::TEST_SPILL_CAP.set(None);
+    assert_eq!(sort_error.code, 1037);
+    assert_eq!(sort_failure_parent.used(), 0);
+    assert!(
+        std::fs::read_dir(&sort_failure_root)
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    println!(
+        "C08_SORT_FAILURE error_code={} budget_used={} spill_used_after={} root_empty=true",
+        sort_error.code,
+        sort_failure_parent.used(),
+        crate::execute::spill_used_bytes(),
+    );
+    std::fs::remove_dir_all(sort_failure_root).unwrap();
+    let sort_after_failure = measure(
+        &mut session,
+        "order_by_after_failure",
+        sort_sql,
+        None,
+        Some(64 * 1024),
+    );
+    assert_eq!(
+        serde_json::to_vec(&sort_after_failure).unwrap(),
+        serde_json::to_vec(&sort_spilled).unwrap()
+    );
 
     let exists = measure(
         &mut session,
@@ -277,9 +621,87 @@ fn c08_multilane_audit_scenarios() {
         None,
         None,
     );
-    assert!(!exists.rows.is_empty());
-    assert_eq!(exists.rows.len(), in_rows.rows.len());
-    assert_eq!(scalar.rows.len(), 3000);
+    let exists_baseline = sql(
+        &mut session,
+        "SELECT o.id FROM audit_outer o JOIN (SELECT k, MAX(v) AS max_v FROM audit_inner GROUP BY k) i ON i.k=o.k AND i.max_v>o.x ORDER BY o.id",
+    );
+    let in_baseline = sql(
+        &mut session,
+        "SELECT o.id FROM audit_outer o JOIN (SELECT k, MAX(v) AS max_v FROM audit_inner GROUP BY k) i ON i.k=o.k AND i.max_v>o.x ORDER BY o.id",
+    );
+    let scalar_baseline = sql(
+        &mut session,
+        "SELECT o.id, i.max_v FROM audit_outer o LEFT JOIN (SELECT k, MAX(v) AS max_v FROM audit_inner GROUP BY k) i ON i.k=o.k ORDER BY o.id",
+    );
+    assert_eq!(
+        serde_json::to_vec(&exists).unwrap(),
+        serde_json::to_vec(&exists_baseline).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_vec(&in_rows).unwrap(),
+        serde_json::to_vec(&in_baseline).unwrap()
+    );
+    assert_eq!(
+        scalar.rows, scalar_baseline.rows,
+        "correlated scalar rows differ from the independent aggregate baseline"
+    );
+    let scalar_shape = scalar.result_schema.as_ref().map(|schema| {
+        schema
+            .fields
+            .iter()
+            .map(|field| (&field.kind, field.nullable))
+            .collect::<Vec<_>>()
+    });
+    let scalar_baseline_shape = scalar_baseline.result_schema.as_ref().map(|schema| {
+        schema
+            .fields
+            .iter()
+            .map(|field| (&field.kind, field.nullable))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(scalar_shape, scalar_baseline_shape);
+    assert!(exists.rows.iter().any(|row| row.contains(&Cell::Int(1))));
+    assert!(
+        scalar
+            .rows
+            .iter()
+            .any(|row| row.iter().any(|cell| matches!(cell, Cell::Null)))
+    );
+
+    for (label, statement, expected) in [
+        (
+            "correlated_exists",
+            "SELECT o.id FROM audit_outer o WHERE EXISTS (SELECT 1 FROM audit_inner i WHERE i.k=o.k AND i.v>o.x) ORDER BY o.id",
+            &exists,
+        ),
+        (
+            "correlated_in",
+            "SELECT o.id FROM audit_outer o WHERE o.k IN (SELECT i.k FROM audit_inner i WHERE i.v>o.x) ORDER BY o.id",
+            &in_rows,
+        ),
+        (
+            "correlated_scalar",
+            "SELECT o.id, (SELECT MAX(i.v) FROM audit_inner i WHERE i.k=o.k) FROM audit_outer o ORDER BY o.id",
+            &scalar,
+        ),
+    ] {
+        session = budget_failure_and_rerun(
+            session,
+            label,
+            statement,
+            expected,
+            temp_path(&format!("{label}-budget")),
+        );
+        session = cancel_and_rerun(
+            session,
+            &format!("{label}_cancel"),
+            statement,
+            GateKind::CandidateRead,
+            None,
+            temp_path(&format!("{label}-cancel")),
+            expected,
+        );
+    }
 
     let insufficient = Budget::new(0);
     TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(insufficient.clone()));
@@ -346,62 +768,183 @@ fn c08_multilane_concurrent_fairness() {
         let before = CpuPool::shared().wait_stats_for_test();
         let barrier = Arc::new(Barrier::new(concurrency + 1));
         let cancel_slot = Arc::new(Mutex::new(None));
-        let (started_tx, started_rx) = mpsc::channel();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let mut release_slots = Vec::new();
         let mut handles = Vec::new();
         for index in 0..concurrency {
             let engine = Arc::clone(&engine);
             let barrier = Arc::clone(&barrier);
             let cancel_slot = Arc::clone(&cancel_slot);
-            let started_tx = started_tx.clone();
+            let entered_tx = entered_tx.clone();
+            let (release_tx, release_rx) = mpsc::sync_channel(1);
+            release_slots.push(release_tx);
             handles.push(std::thread::spawn(move || {
                 let mut session = engine.session();
                 if index == 0 {
                     *cancel_slot.lock().unwrap() = Some(session.cancel.clone());
                 }
+                let parent = Budget::new(512 * 1024 * 1024);
+                TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
+                let root = temp_path(&format!("fairness-{concurrency}-{index}"));
+                std::fs::create_dir_all(&root).unwrap();
+                crate::execute::TEST_SPILL_ROOT.with(|slot| {
+                    *slot.borrow_mut() = Some(root.clone());
+                });
+                crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(64 * 1024));
+                let started = Instant::now();
+                let fired = Arc::new(AtomicBool::new(false));
+                let release = Arc::new(Mutex::new(release_rx));
+                install_gate(
+                    GateKind::SortRun,
+                    gated_hook(entered_tx, release, fired, None, None, started, index),
+                );
                 barrier.wait();
-                let start = Instant::now();
-                let _ = started_tx.send(index);
+                let wait_before = CpuPool::shared().wait_stats_for_test();
                 let result = session.execute(
                     "SELECT id, SUM(v) FROM fairness GROUP BY id ORDER BY id",
                     &[],
                     false,
                 );
-                let elapsed = start.elapsed();
-                let (rows, code) = match result {
-                    Ok(reply) => (Some(reply.rows.len()), None),
-                    Err(error) => (None, Some(error.code)),
+                let finished = Instant::now();
+                let (rows, code, hash) = match result {
+                    Ok(reply) => (Some(reply.rows.len()), None, Some(result_hash(&reply))),
+                    Err(error) => (None, Some(error.code), None),
                 };
-                (index, elapsed, rows, code)
+                let (spill_partitions, spill_bytes, _, _) = LAST_STATS.get();
+                let wait_after = CpuPool::shared().wait_stats_for_test();
+                let used = parent.used();
+                let peak = parent.peak();
+                let root_empty = std::fs::read_dir(&root).unwrap().next().is_none();
+                clear_gates();
+                TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+                crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
+                crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(0));
+                let _ = std::fs::remove_dir_all(root);
+                (
+                    index,
+                    started,
+                    finished,
+                    rows,
+                    code,
+                    hash,
+                    peak,
+                    used,
+                    spill_partitions,
+                    spill_bytes,
+                    (
+                        wait_after.0.saturating_sub(wait_before.0),
+                        wait_after.1.saturating_sub(wait_before.1),
+                    ),
+                    root_empty,
+                )
             }));
         }
         barrier.wait();
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut index_zero_entered = None;
+        let mut entered_signals = Vec::new();
+        while index_zero_entered.is_none() {
+            match entered_rx.recv_timeout(Duration::from_secs(10)) {
+                Ok((0, signal)) => index_zero_entered = Some(signal),
+                Ok((index, signal)) => {
+                    entered_signals.push((index, signal));
+                    release_slots[index].send(()).unwrap();
+                }
+                Err(_) => {
+                    for release in &release_slots {
+                        let _ = release.send(());
+                    }
+                    panic!("fairness-{concurrency}: index 0 did not enter production execution");
+                }
+            }
+        }
+        let cancelled = Instant::now();
         if let Some(cancel) = cancel_slot.lock().unwrap().clone() {
             cancel.store(true, Ordering::Release);
             engine.cancel(&cancel);
+        }
+        for release in &release_slots {
+            let _ = release.send(());
+        }
+        while entered_signals.len() + 1 < concurrency {
+            entered_signals.push(
+                entered_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap_or_else(|_| {
+                        panic!("fairness-{concurrency}: a query did not enter production execution")
+                    }),
+            );
         }
         let mut results = Vec::new();
         for handle in handles {
             results.push(handle.join().unwrap());
         }
         let after = CpuPool::shared().wait_stats_for_test();
+        let index_zero_entered = index_zero_entered.unwrap();
         println!(
-            "C08_FAIRNESS concurrency={concurrency} effective_workers={} cold_blocks={cold_blocks} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
+            "C08_FAIRNESS concurrency={concurrency} effective_workers={} cold_blocks={cold_blocks} index0_entered_ns={} index0_cancelled_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
             CpuPool::shared().limit(),
+            index_zero_entered
+                .entered
+                .duration_since(index_zero_entered.started)
+                .as_nanos(),
+            cancelled
+                .duration_since(index_zero_entered.started)
+                .as_nanos(),
             after.0.saturating_sub(before.0),
             after.1.saturating_sub(before.1),
             CpuPool::shared().active_for_test(),
         );
+        for result in &results {
+            let (
+                index,
+                started,
+                finished,
+                rows,
+                code,
+                hash,
+                peak,
+                used,
+                spill_partitions,
+                spill_bytes,
+                waits,
+                root_empty,
+            ) = result;
+            let entered = if *index == 0 {
+                &index_zero_entered
+            } else {
+                &entered_signals
+                    .iter()
+                    .find(|(found, _)| found == index)
+                    .unwrap()
+                    .1
+            };
+            println!(
+                "C08_FAIR_QUERY concurrency={concurrency} index={index} entered_ns={} cancelled_ns={:?} finished_ns={} rows={rows:?} error_code={code:?} result_sha256={hash:?} budget_peak={peak} budget_used={used} spill_partitions={spill_partitions} spill_bytes={spill_bytes} cpu_wait_delta={:?} spill_root_empty={root_empty}",
+                entered.entered.duration_since(*started).as_nanos(),
+                if *index == 0 {
+                    Some(cancelled.duration_since(*started).as_nanos())
+                } else {
+                    None
+                },
+                finished.duration_since(*started).as_nanos(),
+                waits,
+            );
+            assert!(*finished >= entered.entered);
+            assert_eq!(*used, 0);
+            assert!(*root_empty);
+        }
         assert!(
             results
                 .iter()
-                .any(|(index, _, _, code)| *index == 0 && *code == Some(1317))
+                .any(|(index, _, _, _, code, _, _, _, _, _, _, _)| *index == 0
+                    && *code == Some(1317))
         );
         assert!(
             results
                 .iter()
-                .filter(|(index, _, _, _)| *index != 0)
-                .all(|(_, _, rows, code)| code.is_none() && rows == &Some(20000))
+                .filter(|(index, _, _, _, _, _, _, _, _, _, _, _)| *index != 0)
+                .all(|(_, _, _, rows, code, _, _, _, _, _, _, _)| code.is_none()
+                    && rows == &Some(20000))
         );
     }
     drop(engine);

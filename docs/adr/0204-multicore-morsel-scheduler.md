@@ -147,4 +147,22 @@ Hash Join 内存和强制 spill 的结果哈希都是 `5272dc09ff2348d62b39e5d3e
 - Hash Join、排序和关联子查询本身没有新增生产 lane。`workers_used=0` 是实际运行计数和 `max_active_permits=1` 的证据，输入扫描仍可能独立命中 lane。
 - C-08 fixture 对 ORDER BY 的取消和排序失败临时文件清理没有单独增加一条场景测试。现有 `sort.rs` spill 失败预算测试继续覆盖外部排序的清理，C-08 场景覆盖了取消后的重新执行和强制 spill 的结果一致性。
 - 公平性只使用固定的 20,000 行合成表、2 个冷块和 2/4 并发，各配置 5 次。没有据此定义跨负载的公平性阈值。
-- 证据、汇总脚本和真实退出码位于 `target/c08-multilane-audit/`。本节的数字来自重采集后的 `summary.tsv`，早期探测日志没有纳入汇总。
+- 证据、汇总脚本和真实退出码位于 `target/c08-multilane-audit/`。本节的数字来自重采集后的 `repair-summary.tsv`，早期探测日志没有纳入汇总。
+
+### C-08.2 证据补全
+
+2026-12-21 在 `c08-multilane-audit` 工作树补齐了 C-08.2 的执行中取消、预算失败、临时目录清理和完整结果证据。生产代码只增加了 `#[cfg(test)]` 的 Hash Join build、排序 run 和 spill 根目录测试闸门，没有实施 Hash Join、ORDER BY 或关联子查询的生产并行化。
+
+最终修正版窄测在 `mors-check:local` 中退出码为 0。`repair-c08-narrow-r5.exit` 记录两个 C-08 测试通过，`repair-scheduler-narrow.exit`、`repair-sort-narrow.exit`、`repair-spill-narrow.exit`、`repair-subquery-narrow.exit` 和 `repair-related-tests.exit` 均为 0。default、1、2、4 worker 的场景和公平性证据各重复 5 次，40 个测试进程的退出码均为 0，严格汇总脚本 `repair-summary.exit` 为 0。
+
+Hash Join 的内存路径和强制 spill 路径都由 producer 执行 build、probe、runtime filter、结果合并和 spill 分区递归。输入扫描可以命中 lane，但不代表 Hash Join 主体并行。最终窄测中 Hash Join 取消闸门的 `entered_ns=16842167`、`cancelled_ns=16862375`、`finished_ns=16898500`，返回错误码 1317。清除 cancel 后同一 Session 重跑 29,729 行，结果哈希为 `5272dc09ff2348d62b39e5d3e38e35f328ff3c6ae36f584d5adeb6d94eaa9974`，列定义哈希为 `772fec1b0523f09fb19f75c7c94c9606d8fce70c7aa82fea3e8b565aaadfef49`，schema 哈希为 `34962a5bb52612395b99b64603e37ce463074a86a3f7c2a7034a38f0c2fccb66`。取消结束时 Budget、spill 计数和专用 spill 目录均已归还或为空。
+
+ORDER BY 的输入扫描可以命中 lane，排序比较、run 写入、run merge、结果构造和 LIMIT/OFFSET 选择仍在 producer 线程。强制外部排序产生 21 个 spill 分区和 564720 字节，内存与 spill 结果哈希均为 `d977366a8c482f59ffe015ab78a7051683c25d87dcd6a103e2f06cfb12780ee4`。取消闸门的 `entered_ns=7584500`、`cancelled_ns=7601250`、`finished_ns=7730125`，返回错误码 1317，重跑返回 12,000 行并保留相同列定义和 schema 哈希。SQL 入口受控 spill 预算失败返回 1037，`budget_used=0`、`spill_used_after=0`、专用目录为空，失败后同一 Session 重跑结果恢复一致。LIMIT/OFFSET 返回 20 行并与完整排序结果切片一致。
+
+关联 EXISTS、IN 和标量子查询都通过 `run_nested()` 同步完成候选构建、依赖探测和 probe，`workers_used=0`。每类查询都保存完整 Reply、列定义哈希和 schema 哈希，并用独立 JOIN/GROUP BY 基线比较行值和字段类型。EXISTS 与 IN 各返回 1,178 行，哈希为 `b771f94c1fc5a4bda9e442fa46f18c78c038b3cc3f9a979307c6b948a257a0cd`。标量子查询返回 3,000 行，哈希为 `26c3583e7f7a54e751cf1aa3e3aa6b50e4c2d0770e671ec81ef030200d7507c1`，结果包含无匹配键的 NULL。候选路径进入后父 Budget 失败返回 1037，释放后父 Budget 和 spill 账本归零。执行中取消的代表性时序为 EXISTS `entered_ns=2543375`、`cancelled_ns=2559667`、`finished_ns=2646209`，IN `2318500/2338333/2417791`，标量 `2378916/2393750/2465708`，三者均返回 1317，重跑结果和元数据恢复一致。
+
+公平性测试在每个独立 Session 中持有独立 Budget、spill 根目录和 ExecutionStats。index 0 收到生产路径 entered 信号后才取消，其他查询在 2 和 4 并发下均完成 20,000 行。每条 `C08_FAIR_QUERY` 都记录 entered、cancelled、finished、Budget peak/used、spill 分区/字节、CPU waiter 次数/时间和目录清理状态。最终窄测的 2 并发 index 0 时序为 `489764834/489789459/490045542`，4 并发 index 0 时序为 `4980855378/4980867253/4983922628`，两者都返回 1317。所有未取消查询返回 20,000 行，Budget used 为 0，spill 根目录为空，测试结束 active permits 为 0。公平性结论只适用于固定合成数据、default/1/2/4 worker、2/4 并发和每组 5 次重复。本轮没有定义跨负载阈值，因此文档使用“并发取消与资源释放”，不把 waiter 观察值解释成通用公平性保证。
+
+RSS 是 Linux 容器内测试进程的 `VmHWM` 峰值，包含 fixture 建立和同一进程内的全部场景，属于进程级观测，不是 SQL 级 RSS。汇总脚本对时间输出 p50/p95/p99，对 Budget、spill、ObjectCache、CPU waiter 和最终 used 输出 p50/p95/p99、固定值或集合。五次结果哈希、列定义哈希和 schema 哈希出现多个值时脚本返回非零。没有修前修后同一输入、同一环境的对照基线，因此本轮不宣称性能收益，也不据 wall time 或 RSS 观测推导性能退化。
+
+下一刀仍只选择 Hash Join。它已经有冷块输入 lane，串行边界集中在 build、probe、runtime filter、结果合并和 spill。实施前需设计可拥有的 build/probe 或 spill partition morsel、每 worker 的 operator-local hash state、重复键和 NULL 的语义保持、runtime filter 发布点、结果顺序约束、Budget 与 SpillReservation 计费、cancel-and-drain、错误优先级以及 spill 递归最大并行深度。ORDER BY 和关联子查询继续保留现有 producer 串行边界，等待独立设计和证据。
