@@ -96,7 +96,12 @@ WORKER_ASSERT_RE = re.compile(
 FAIRNESS_RE = re.compile(
     r"^C08_FAIRNESS config=(?P<config>\S+) concurrency=(?P<concurrency>\d+) requested_workers=(?P<requested>\S+) "
     r"available_workers=(?P<available>\d+) effective_workers=(?P<effective>\d+) "
-    r"fixture_blocks=(?P<blocks>\d+).* active_permits=(?P<active>\d+)$",
+    r"fixture_blocks=(?P<blocks>\d+) launch_barrier_passed=(?P<barrier>true|false) "
+    r"launch_policy=(?P<policy>\S+) launch_order=\[(?P<launch_order>[0-9, ]*)\] "
+    r"entered_order=\[(?P<entered_order>[0-9, ]*)\] "
+    r"single_query_ms=(?P<single_query_ms>\d+(?:\.\d+)?) deadline_ms=(?P<deadline_ms>\d+(?:\.\d+)?) "
+    r"index0_entered_ns=(?P<index0_entered>\d+) index0_cancelled_ns=(?P<index0_cancelled>\d+) "
+    r"results=.* active_permits=(?P<active>\d+)$",
     re.MULTILINE,
 )
 FAIR_QUERY_RE = re.compile(
@@ -177,6 +182,12 @@ def set_text(values):
 
 def parse_tuple(value):
     return tuple(int(part.strip()) for part in value[1:-1].split(","))
+
+
+def parse_order(value):
+    if not value.strip():
+        return []
+    return [int(part.strip()) for part in value.split(",")]
 
 
 def optional_integer(value):
@@ -470,8 +481,26 @@ def validate_fairness(text, source, config):
         record["available"] = available
         record["blocks"] = int(record["blocks"])
         record["active"] = int(record["active"])
+        record["barrier"] = record["barrier"] == "true"
+        record["launch_order"] = parse_order(record["launch_order"])
+        record["entered_order"] = parse_order(record["entered_order"])
+        record["single_query_ms"] = float(record["single_query_ms"])
+        record["deadline_ms"] = float(record["deadline_ms"])
+        record["index0_entered"] = int(record["index0_entered"])
+        record["index0_cancelled"] = int(record["index0_cancelled"])
         if record["blocks"] < 2:
             fail(f"{source}: fairness fixture has fewer than two blocks")
+        expected_indexes = list(range(concurrency))
+        if not record["barrier"] or record["policy"] != "simultaneous":
+            fail(f"{source}: fairness launch barrier is not simultaneous")
+        if sorted(record["launch_order"]) != expected_indexes:
+            fail(f"{source}: fairness launch order is incomplete or duplicated")
+        if sorted(record["entered_order"]) != expected_indexes:
+            fail(f"{source}: fairness entered order is incomplete or duplicated")
+        if record["index0_cancelled"] < record["index0_entered"]:
+            fail(f"{source}: fairness index 0 summary cancellation precedes entry")
+        if record["deadline_ms"] <= 0 or record["single_query_ms"] <= 0:
+            fail(f"{source}: fairness deadline evidence is invalid")
         fairness[concurrency] = record
     if set(fairness) != {2, 4}:
         fail(f"{source}: fairness concurrency values are {sorted(fairness)}")

@@ -18,9 +18,9 @@ python3 scripts/c08_multilane_summarize.py --root target/c08-multilane-audit
 python3 -m unittest scripts/test_c08_multilane_summarize.py
 ```
 
-正式目录必须包含四个配置各 5 次的 40 组文件。允许的文件模式为 `scenarios-{default,1,2,4}-r{1..5}.{log,exit}` 和 `fairness-{default,1,2,4}-r{1..5}.{log,exit}`。旧命名、首轮失败和 retry 文件放在 `target/c08-multilane-audit/history/`，不会作为正式输入。
+正式汇总输入只允许四个配置各 5 次的 40 组精确编号文件。允许的文件模式为 `scenarios-{default,1,2,4}-r{1..5}.{log,exit}` 和 `fairness-{default,1,2,4}-r{1..5}.{log,exit}`。target 根目录可以保留 wrapper、verification、RSS helper 和辅助日志，旧 scenarios/fairness 无编号文件、首轮失败和 retry 文件必须放在 `target/c08-multilane-audit/history/`，不会作为正式输入。
 
-汇总失败条件包括缺少或非零退出码、正式根目录未编号文件、记录缺失、重复或未知 label、字段缺失或值错误、结果 rows 与 metric 不一致、五次结果或元数据哈希不一致、配置与文件名不一致、effective worker 与 host 和请求上限不一致、非零 active permit 或 Budget、非零 spill、非空专用目录、取消或预算失败时间顺序错误、错误码不匹配、生产并行边界字段改变，以及 fairness query 与同并发 summary 的配置不一致。
+汇总失败条件包括缺少或非零退出码、正式输入缺失、记录缺失、重复或未知 label、字段缺失或值错误、结果 rows 与 metric 不一致、五次结果或元数据哈希不一致、配置与文件名不一致、effective worker 与 host 和请求上限不一致、fairness 非 simultaneous launch、launch/entered order 缺失或重复、非零 active permit 或 Budget、非零 spill、非空专用目录、取消或预算失败时间顺序错误、错误码不匹配、生产并行边界字段改变，以及 fairness query 与同并发 summary 的配置不一致。
 
 C-08 审计至少需要 2 个 host CPU。配置 1 仍在至少 2 个 host CPU 上验证 1 worker 的串行 fallback。单核主机上的测试会失败并提示 host CPU 要求，不能成功退出而产生空证据。该证据只覆盖固定合成 fixture、default/1/2/4 配置、2/4 并发和每项 5 次重复，不支持性能收益声明。
 

@@ -1,8 +1,14 @@
 # Changelog
 
+### 2026-12-22 — C-08 fairness 真实并发语义收口
+
+- **Fixed** fairness 查询现在在同一 launch barrier 后同时进入 `session.execute`，不再由 index 0 优先启动。测试记录真实 launch/entered order，index 0 只有在实际 entered 后才取消，其他查询继续完成 20,000 行。deadline 由固定 fixture 的实测单查询耗时、调度余量、effective permit 上限和最多并发数个串行竞争轮次推导，超时会取消、释放并 join 全部线程。
+- **Evidence** 汇总脚本校验 simultaneous launch、完整且无重复的 launch/entered order、index 0 取消时序和其他查询结果。target 根目录允许 helper、wrapper 和 verification，正式汇总输入仍严格限定 40 组精确编号日志和退出码，历史证据保留在 `history/`。
+- **Scope** 没有修改生产 scheduler 或实现生产算子并行化，没有同输入修前修后基线，因此不宣称性能收益。
+
 ### 2026-12-22 — C-08.2 证据最终收口
 
-- **Fixed** C-08 fairness 测试先等待 index 0 实际进入 SortRun 闸门，再取消 index 0，并显式启动其余查询。超时会释放全部 start/release slot、等待线程结束并失败退出。测试线程的闸门、Budget、spill root 和排序 hook 在正常、取消、预算失败及 panic 路径清理，生产构建不包含这些 hook。
+- **Fixed** C-08 fairness 测试保留 SortRun 闸门、Budget、spill root 和排序 hook 的正常、取消、预算失败及 panic 清理，并在超时时取消会话、释放闸门、等待线程结束后失败退出。并发启动和 index 0 取消时序由后续 C-08 fairness 语义收口更新。
 - **Evidence** 取消、预算失败、排序失败和 fault 日志现在带有错误码、时间顺序、Budget、spill 和目录状态。`scripts/c08_multilane_summarize.py` 是受版本控制的唯一严格汇总入口，`scripts/test_c08_multilane_summarize.py` 覆盖 malformed log 反例。正式证据只读取四个配置各 5 次的 40 个精确编号文件，旧证据保留在 `target/c08-multilane-audit/history/`。
 - **Scope** 本轮没有实现 Hash Join、ORDER BY 排序主体或关联子查询的生产并行化，没有同输入修前修后基线，因此不宣称性能收益。
 

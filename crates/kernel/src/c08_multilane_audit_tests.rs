@@ -23,6 +23,7 @@ enum GateKind {
     CandidateRead,
 }
 
+#[derive(Clone, Copy)]
 struct GateSignal {
     started: Instant,
     entered: Instant,
@@ -939,29 +940,36 @@ fn c08_multilane_concurrent_fairness() {
         requested_workers.as_str()
     };
     let available_workers = std::thread::available_parallelism().unwrap().get();
+    let fairness_statement = "SELECT id, SUM(v) FROM fairness GROUP BY id ORDER BY id";
+    crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(64 * 1024));
+    let single_query_started = Instant::now();
+    let single_query = engine
+        .session()
+        .execute(fairness_statement, &[], false)
+        .unwrap();
+    let single_query_elapsed = single_query_started.elapsed();
+    crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(0));
+    assert_eq!(single_query.rows.len(), 20000);
 
     for concurrency in [2usize, 4] {
         let before = CpuPool::shared().wait_stats_for_test();
         let barrier = Arc::new(Barrier::new(concurrency + 1));
-        let cancel_slot = Arc::new(Mutex::new(None));
+        let cancel_slots = Arc::new(Mutex::new(vec![None; concurrency]));
         let (entered_tx, entered_rx) = mpsc::channel();
+        let (launch_tx, launch_rx) = mpsc::channel();
         let mut release_slots = Vec::new();
-        let mut start_slots = Vec::new();
         let mut handles = Vec::new();
         for index in 0..concurrency {
             let engine = Arc::clone(&engine);
             let barrier = Arc::clone(&barrier);
-            let cancel_slot = Arc::clone(&cancel_slot);
+            let cancel_slots = Arc::clone(&cancel_slots);
             let entered_tx = entered_tx.clone();
+            let launch_tx = launch_tx.clone();
             let (release_tx, release_rx) = mpsc::sync_channel(1);
-            let (start_tx, start_rx) = mpsc::sync_channel(1);
             release_slots.push(release_tx);
-            start_slots.push(start_tx);
             handles.push(std::thread::spawn(move || {
                 let mut session = engine.session();
-                if index == 0 {
-                    *cancel_slot.lock().unwrap() = Some(session.cancel.clone());
-                }
+                cancel_slots.lock().unwrap()[index] = Some(session.cancel.clone());
                 let parent = Budget::new(512 * 1024 * 1024);
                 TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
                 let root = temp_path(&format!("fairness-{concurrency}-{index}"));
@@ -979,17 +987,11 @@ fn c08_multilane_concurrent_fairness() {
                     gated_hook(entered_tx, release, fired, None, None, started, index),
                 );
                 barrier.wait();
-                if index != 0 {
-                    start_rx.recv().unwrap_or_else(|_| {
-                        panic!("fairness-{concurrency}-{index}: start signal lost")
-                    });
-                }
+                launch_tx.send(index).unwrap_or_else(|_| {
+                    panic!("fairness-{concurrency}-{index}: launch signal lost")
+                });
                 let wait_before = CpuPool::shared().wait_stats_for_test();
-                let result = session.execute(
-                    "SELECT id, SUM(v) FROM fairness GROUP BY id ORDER BY id",
-                    &[],
-                    false,
-                );
+                let result = session.execute(fairness_statement, &[], false);
                 let finished = Instant::now();
                 let (rows, code, hash) = match result {
                     Ok(reply) => (Some(reply.rows.len()), None, Some(result_hash(&reply))),
@@ -1020,62 +1022,146 @@ fn c08_multilane_concurrent_fairness() {
             }));
         }
         barrier.wait();
+        // One query can occupy the producer permit and up to the effective
+        // worker width while its 20,000-row sort is draining. With one
+        // effective worker, each earlier query can therefore consume a full
+        // measured-query interval before index 0 reaches the permit queue.
+        let permit_contention_factor = CpuPool::shared().limit().saturating_add(1) as u32;
+        let contention_rounds = concurrency as u32;
+        let fairness_deadline = std::cmp::max(
+            single_query_elapsed
+                .saturating_mul((concurrency + 2) as u32)
+                .saturating_mul(permit_contention_factor)
+                .saturating_mul(contention_rounds),
+            Duration::from_secs(2),
+        );
+        let deadline = Instant::now() + fairness_deadline;
         let release_all = || {
-            for start in start_slots.iter().skip(1) {
-                let _ = start.send(());
-            }
             for release in &release_slots {
-                let _ = release.send(());
+                let _ = release.try_send(());
             }
         };
-        let index_zero_entered = match entered_rx.recv_timeout(Duration::from_secs(10)) {
-            Ok((0, signal)) => signal,
-            Ok((index, _)) => {
-                release_all();
-                for handle in handles {
-                    let _ = handle.join();
-                }
-                panic!("fairness-{concurrency}: index {index} entered before index 0");
-            }
-            Err(_) => {
-                release_all();
-                for handle in handles {
-                    let _ = handle.join();
-                }
-                panic!("fairness-{concurrency}: index 0 did not enter production execution");
+        let cancel_all = || {
+            for cancel in cancel_slots.lock().unwrap().iter().flatten() {
+                cancel.store(true, Ordering::Release);
+                engine.cancel(cancel);
             }
         };
+        let remaining = || deadline.saturating_duration_since(Instant::now());
+        let mut launch_order = Vec::new();
+        let mut launch_seen = vec![false; concurrency];
+        let mut failure = None;
+        while launch_order.len() < concurrency {
+            match launch_rx.recv_timeout(remaining()) {
+                Ok(index) if index < concurrency && !launch_seen[index] => {
+                    launch_seen[index] = true;
+                    launch_order.push(index);
+                }
+                Ok(index) => {
+                    failure = Some(format!(
+                        "fairness-{concurrency}: invalid launch index {index}"
+                    ));
+                    break;
+                }
+                Err(_) => {
+                    failure = Some(format!(
+                        "fairness-{concurrency}: launch barrier did not release all queries within {:?}",
+                        fairness_deadline
+                    ));
+                    break;
+                }
+            }
+        }
+        if let Some(reason) = failure.take() {
+            cancel_all();
+            release_all();
+            for handle in handles {
+                let _ = handle.join();
+            }
+            panic!("{reason}");
+        }
+        let mut entered_signals: Vec<Option<GateSignal>> = (0..concurrency).map(|_| None).collect();
+        let mut entered_order = Vec::new();
+        while entered_signals[0].is_none() {
+            match entered_rx.recv_timeout(remaining()) {
+                Ok((index, signal)) if index < concurrency && entered_signals[index].is_none() => {
+                    entered_order.push(index);
+                    entered_signals[index] = Some(signal);
+                    if index != 0 {
+                        release_slots[index].send(()).unwrap();
+                    }
+                }
+                Ok((index, _)) if index < concurrency => {
+                    failure = Some(format!(
+                        "fairness-{concurrency}: duplicate entered index {index}"
+                    ));
+                    break;
+                }
+                Ok((index, _)) => {
+                    failure = Some(format!(
+                        "fairness-{concurrency}: invalid entered index {index}"
+                    ));
+                    break;
+                }
+                Err(_) => {
+                    failure = Some(format!(
+                        "fairness-{concurrency}: index 0 did not enter within {:?}",
+                        fairness_deadline
+                    ));
+                    break;
+                }
+            }
+        }
+        if let Some(reason) = failure.take() {
+            cancel_all();
+            release_all();
+            for handle in handles {
+                let _ = handle.join();
+            }
+            panic!("{reason}");
+        }
+        let index_zero_entered = *entered_signals[0].as_ref().unwrap();
         let cancelled = Instant::now();
-        if let Some(cancel) = cancel_slot.lock().unwrap().clone() {
+        if let Some(cancel) = cancel_slots.lock().unwrap()[0].clone() {
             cancel.store(true, Ordering::Release);
             engine.cancel(&cancel);
         }
-        let _ = release_slots[0].send(());
-        for start in start_slots.iter().skip(1) {
-            start.send(()).unwrap();
-        }
-        let mut entered_signals = Vec::new();
-        while entered_signals.len() < concurrency - 1 {
-            match entered_rx.recv_timeout(Duration::from_secs(10)) {
-                Ok((0, _)) => {
-                    release_all();
-                    for handle in handles {
-                        let _ = handle.join();
-                    }
-                    panic!("fairness-{concurrency}: index 0 entered more than once");
-                }
-                Ok((index, signal)) => {
-                    entered_signals.push((index, signal));
+        release_slots[0].send(()).unwrap();
+        while entered_signals.iter().any(Option::is_none) {
+            match entered_rx.recv_timeout(remaining()) {
+                Ok((index, signal)) if index < concurrency && entered_signals[index].is_none() => {
+                    entered_order.push(index);
+                    entered_signals[index] = Some(signal);
                     release_slots[index].send(()).unwrap();
                 }
+                Ok((index, _)) if index < concurrency => {
+                    failure = Some(format!(
+                        "fairness-{concurrency}: duplicate entered index {index}"
+                    ));
+                    break;
+                }
+                Ok((index, _)) => {
+                    failure = Some(format!(
+                        "fairness-{concurrency}: invalid entered index {index}"
+                    ));
+                    break;
+                }
                 Err(_) => {
-                    release_all();
-                    for handle in handles {
-                        let _ = handle.join();
-                    }
-                    panic!("fairness-{concurrency}: a query did not enter production execution");
+                    failure = Some(format!(
+                        "fairness-{concurrency}: not all queries entered within {:?}",
+                        fairness_deadline
+                    ));
+                    break;
                 }
             }
+        }
+        if let Some(reason) = failure.take() {
+            cancel_all();
+            release_all();
+            for handle in handles {
+                let _ = handle.join();
+            }
+            panic!("{reason}");
         }
         let mut results = Vec::new();
         for handle in handles {
@@ -1083,8 +1169,10 @@ fn c08_multilane_concurrent_fairness() {
         }
         let after = CpuPool::shared().wait_stats_for_test();
         println!(
-            "C08_FAIRNESS config={config} concurrency={concurrency} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} fixture_blocks={fixture_blocks} index0_entered_ns={} index0_cancelled_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
+            "C08_FAIRNESS config={config} concurrency={concurrency} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} fixture_blocks={fixture_blocks} launch_barrier_passed=true launch_policy=simultaneous launch_order={launch_order:?} entered_order={entered_order:?} single_query_ms={} deadline_ms={} index0_entered_ns={} index0_cancelled_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
             CpuPool::shared().limit(),
+            single_query_elapsed.as_millis(),
+            fairness_deadline.as_millis(),
             index_zero_entered
                 .entered
                 .duration_since(index_zero_entered.started)
@@ -1111,15 +1199,7 @@ fn c08_multilane_concurrent_fairness() {
                 waits,
                 root_empty,
             ) = result;
-            let entered = if *index == 0 {
-                &index_zero_entered
-            } else {
-                &entered_signals
-                    .iter()
-                    .find(|(found, _)| found == index)
-                    .unwrap()
-                    .1
-            };
+            let entered = entered_signals[*index].as_ref().unwrap();
             println!(
                 "C08_FAIR_QUERY config={config} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} concurrency={concurrency} index={index} entered_ns={} cancelled_ns={:?} finished_ns={} rows={rows:?} error_code={code:?} result_sha256={hash:?} budget_peak={peak} budget_used={used} spill_partitions={spill_partitions} spill_bytes={spill_bytes} cpu_wait_delta={:?} spill_root_empty={root_empty}",
                 CpuPool::shared().limit(),

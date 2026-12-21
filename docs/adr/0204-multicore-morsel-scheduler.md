@@ -2,7 +2,7 @@
 
 ## 状态
 
-C-08.2 多算子证据审计和最终证据收口已完成。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界，并记录 Hash Join、ORDER BY、关联子查询和冷块扫描的实际并行边界。worker 内部 stop 传播、统一 worker 上限、配置绑定、fairness 确定性同步、严格汇总和容器证据已完成。本次没有改写 Hash Join、排序或关联子查询的生产算法。
+C-08.2 多算子证据审计和最终证据收口已完成。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界，并记录 Hash Join、ORDER BY、关联子查询和冷块扫描的实际并行边界。worker 内部 stop 传播、统一 worker 上限、配置绑定、fairness 同时启动与资源释放语义、严格汇总和容器证据已完成。本次没有改写 Hash Join、排序或关联子查询的生产算法。
 
 ### C-08 最终证据契约
 
@@ -14,7 +14,7 @@ python3 scripts/c08_multilane_summarize.py --root target/c08-multilane-audit
 
 脚本只接受 `scenarios-{default,1,2,4}-r{1..5}.{log,exit}` 和 `fairness-{default,1,2,4}-r{1..5}.{log,exit}`。旧命名、失败首轮和 retry 证据保存在 `target/c08-multilane-audit/history/`，正式根目录出现未编号的同前缀文件会失败。每个 `C08_METRIC`、`C08_RESULT`、`C08_RESOURCE`、`C08_WORKER_ASSERT`、取消、预算、边界、排序失败、fault 和 fairness query 记录都做完整字段解析。脚本校验请求配置、host available、effective worker、rows、结果哈希、列定义哈希、schema 哈希、错误码、时间顺序、Budget、spill、root 状态和 fairness summary 绑定。
 
-fairness 测试在并发线程进入 barrier 后只允许 index 0 先执行。主线程收到 index 0 的实际 SortRun entered 信号后才取消它、释放其闸门并发送其他线程的 start 信号。每个非零 index 仍需单独发送 entered 信号并完成 20,000 行。所有等待都有 10 秒上限。超时会释放全部 start/release slot、join 所有线程并 panic，线程 Drop 清理 test-only hook、Budget、spill root 和 sort 状态。
+fairness 测试让所有查询在同一个 launch barrier 后直接调用 `session.execute`，不赋予 index 0 启动优先级。主线程按真实 entered 信号记录 launch order 和 entered order，非零 index 先进入时立即释放其 SortRun 闸门，收到 index 0 的 entered 信号后才取消 index 0 并释放其闸门。每个非零 index 仍需单独发送 entered 信号并完成 20,000 行。deadline 由同一固定 fixture 的单查询实测耗时、`concurrency+2` 的调度余量、producer permit 加 effective worker width 的 permit 因子和最多 `concurrency` 个串行竞争轮次推导，并设置 2 秒最小值。这覆盖有效 worker 为 1 时前序查询依次排空 permit 的情况，同时保持有界等待。超时会取消全部 session、释放未消费的 gate、join 所有线程并 panic，线程 Drop 清理 test-only hook、Budget、spill root 和 sort 状态。
 
 本轮的生产并行边界保持为输入扫描可以命中 lane，Hash Join build/probe/runtime filter/result merge/spill、ORDER BY 排序主体和关联子查询仍由 producer 串行执行。新增同步只存在 C-08 测试代码，未引入常驻 scheduler、work stealing、Go process 或 metrics framework。没有同输入修前修后基线，因此证据只支持正确性、资源归还和测试稳定性结论。
 
@@ -64,7 +64,7 @@ q15 回归测试之前根据原始 `MORS_PARALLEL_WORKERS` 文本判断是否应
 
 `c08_multilane_audit_tests.rs` 现在把扫描 lane 计数作为测试契约。冷块聚合以及 ORDER BY 内存、强制 spill、LIMIT/OFFSET 和失败后重跑场景读取 `CpuPool::shared().limit()` 与当前 fixture 块数。有效上限为 1 时必须保留串行 fallback，较大上限时必须实际命中至少两个 lane，并且不能超过有效 worker 与 fixture 块数的较小值。Hash Join 内存和 spill 场景固定断言 `workers_used=0`，关联 EXISTS、IN 和标量子查询固定断言 `workers_used=0`，同时保留 `run_nested()` 的候选构建、依赖计划和 probe 计数。测试不对完整测试套件中的全局 active permit 做绝对断言。
 
-`target/c08-multilane-audit/summarize.py` 只读取 `scenarios-{default,1,2,4}-r{1..5}` 和 `fairness-{default,1,2,4}-r{1..5}` 这 40 组正式日志及退出码。缺文件、非零退出码、字段解析失败、重复结果或五次结果/列定义/schema 哈希不一致都会返回非零。脚本还校验扫描 lane、Hash Join 和关联子查询的主体边界，每个场景的 `active_permits`、Budget、spill reservation，以及 fairness 的最终 permit、取消错误码、20,000 行结果、Budget 和目录清理。它继续输出 p50、p95、p99 和集合值，历史 `repair-*` 文件不参与正式汇总。
+`scripts/c08_multilane_summarize.py` 只读取 `scenarios-{default,1,2,4}-r{1..5}` 和 `fairness-{default,1,2,4}-r{1..5}` 这 40 组正式输入日志及退出码。target 下的 wrapper、verification、RSS helper 和辅助日志可以存在，但旧 scenarios/fairness 无编号文件、retry 文件和失败首轮必须在 history。缺文件、非零退出码、字段解析失败、重复结果、launch/entered order 缺失或重复、结果/列定义/schema 哈希不一致都会返回非零。脚本还校验扫描 lane、Hash Join 和关联子查询的主体边界，每个场景的 `active_permits`、Budget、spill reservation，以及 fairness 的 simultaneous launch、最终 permit、index 0 取消错误码、20,000 行结果、Budget 和目录清理。它继续输出 p50、p95、p99 和集合值。
 
 ### 实际调用链和并行边界
 
@@ -181,7 +181,7 @@ ORDER BY 的输入扫描可以命中 lane，排序比较、run 写入、run merg
 
 关联 EXISTS、IN 和标量子查询都通过 `run_nested()` 同步完成候选构建、依赖探测和 probe，`workers_used=0`。每类查询都保存完整 Reply、列定义哈希和 schema 哈希，并用独立 JOIN/GROUP BY 基线比较行值和字段类型。EXISTS 与 IN 各返回 1,178 行，哈希为 `b771f94c1fc5a4bda9e442fa46f18c78c038b3cc3f9a979307c6b948a257a0cd`。标量子查询返回 3,000 行，哈希为 `26c3583e7f7a54e751cf1aa3e3aa6b50e4c2d0770e671ec81ef030200d7507c1`，结果包含无匹配键的 NULL。候选路径进入后父 Budget 失败返回 1037，释放后父 Budget 和 spill 账本归零。执行中取消的代表性时序为 EXISTS `entered_ns=2543375`、`cancelled_ns=2559667`、`finished_ns=2646209`，IN `2318500/2338333/2417791`，标量 `2378916/2393750/2465708`，三者均返回 1317，重跑结果和元数据恢复一致。
 
-公平性测试在每个独立 Session 中持有独立 Budget、spill 根目录和 ExecutionStats。index 0 收到生产路径 entered 信号后才取消，其他查询在 2 和 4 并发下均完成 20,000 行。每条 `C08_FAIR_QUERY` 都记录 entered、cancelled、finished、Budget peak/used、spill 分区/字节、CPU waiter 次数/时间和目录清理状态。最终窄测的 2 并发 index 0 时序为 `489764834/489789459/490045542`，4 并发 index 0 时序为 `4980855378/4980867253/4983922628`，两者都返回 1317。所有未取消查询返回 20,000 行，Budget used 为 0，spill 根目录为空，测试结束 active permits 为 0。公平性结论只适用于固定合成数据、default/1/2/4 worker、2/4 并发和每组 5 次重复。本轮没有定义跨负载阈值，因此文档使用“并发取消与资源释放”，不把 waiter 观察值解释成通用公平性保证。
+公平性测试在每个独立 Session 中持有独立 Budget、spill 根目录和 ExecutionStats。所有 session 在同一个 launch barrier 后真实调用 `session.execute`，日志保存 launch order 和 entered order。index 0 收到生产路径 entered 信号后才取消，其他查询可以先 entered，且在 2 和 4 并发下均完成 20,000 行。每条 `C08_FAIR_QUERY` 都记录 entered、cancelled、finished、Budget peak/used、spill 分区/字节、CPU waiter 次数/时间和目录清理状态。公平性结论只适用于固定合成数据、default/1/2/4 worker、2/4 并发和每组 5 次重复。本轮没有定义跨负载阈值，因此文档使用“同时启动、并发取消与资源释放”，不把 waiter 观察值解释成通用公平性保证。
 
 RSS 是 Linux 容器内测试进程的 `VmHWM` 峰值，包含 fixture 建立和同一进程内的全部场景，属于进程级观测，不是 SQL 级 RSS。汇总脚本对时间输出 p50/p95/p99，对 Budget、spill、ObjectCache、CPU waiter 和最终 used 输出 p50/p95/p99、固定值或集合。五次结果哈希、列定义哈希和 schema 哈希出现多个值时脚本返回非零。没有修前修后同一输入、同一环境的对照基线，因此本轮不宣称性能收益，也不据 wall time 或 RSS 观测推导性能退化。
 

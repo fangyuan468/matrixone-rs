@@ -76,7 +76,12 @@ class C08SummarizeTest(unittest.TestCase):
             lines.append(
                 f"C08_FAIRNESS config=default concurrency={concurrency} requested_workers=unset "
                 "available_workers=4 effective_workers=2 fixture_blocks=2 "
-                "index0_entered_ns=1 index0_cancelled_ns=2 results=[] cpu_wait_delta=(0, 0) active_permits=0"
+                "launch_barrier_passed=true launch_policy=simultaneous "
+                f"launch_order={[index for index in range(concurrency)]} "
+                f"entered_order={[index for index in range(concurrency)]} "
+                "single_query_ms=100.0 deadline_ms=2000.0 "
+                "index0_entered_ns=1 index0_cancelled_ns=2 results=[] "
+                "cpu_wait_delta=(0, 0) active_permits=0"
             )
             for index in range(concurrency):
                 if index == 0:
@@ -156,6 +161,28 @@ class C08SummarizeTest(unittest.TestCase):
         text = self.fairness_text()
         SUMMARIZE.validate_fairness(text, "synthetic", "default")
         text = text.replace("C08_FAIR_QUERY config=default", "C08_FAIR_QUERY config=1", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_entered_order_missing(self):
+        text = self.fairness_text().replace("entered_order=[0, 1]", "entered_order=[0]", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_entered_order_duplicate(self):
+        text = self.fairness_text().replace("entered_order=[0, 1]", "entered_order=[0, 0]", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_entered_order_unknown_index(self):
+        text = self.fairness_text().replace("entered_order=[0, 1]", "entered_order=[0, 2]", 1)
+        with self.assertRaises(RuntimeError):
+            SUMMARIZE.validate_fairness(text, "synthetic", "default")
+
+    def test_fairness_rejects_index_zero_priority_launch(self):
+        text = self.fairness_text().replace(
+            "launch_policy=simultaneous", "launch_policy=index0_first", 1
+        )
         with self.assertRaises(RuntimeError):
             SUMMARIZE.validate_fairness(text, "synthetic", "default")
 
