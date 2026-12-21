@@ -46,6 +46,12 @@ q15 回归测试之前根据原始 `MORS_PARALLEL_WORKERS` 文本判断是否应
 
 ## C-08.2 第一轮多算子审计
 
+### 断言和正式证据门禁
+
+`c08_multilane_audit_tests.rs` 现在把扫描 lane 计数作为测试契约。冷块聚合以及 ORDER BY 内存、强制 spill、LIMIT/OFFSET 和失败后重跑场景读取 `CpuPool::shared().limit()` 与当前 fixture 块数。有效上限为 1 时必须保留串行 fallback，较大上限时必须实际命中至少两个 lane，并且不能超过有效 worker 与 fixture 块数的较小值。Hash Join 内存和 spill 场景固定断言 `workers_used=0`，关联 EXISTS、IN 和标量子查询固定断言 `workers_used=0`，同时保留 `run_nested()` 的候选构建、依赖计划和 probe 计数。测试不对完整测试套件中的全局 active permit 做绝对断言。
+
+`target/c08-multilane-audit/summarize.py` 只读取 `scenarios-{default,1,2,4}-r{1..5}` 和 `fairness-{default,1,2,4}-r{1..5}` 这 40 组正式日志及退出码。缺文件、非零退出码、字段解析失败、重复结果或五次结果/列定义/schema 哈希不一致都会返回非零。脚本还校验扫描 lane、Hash Join 和关联子查询的主体边界，每个场景的 `active_permits`、Budget、spill reservation，以及 fairness 的最终 permit、取消错误码、20,000 行结果、Budget 和目录清理。它继续输出 p50、p95、p99 和集合值，历史 `repair-*` 文件不参与正式汇总。
+
 ### 实际调用链和并行边界
 
 SQL 路由在 `execute/route.rs` 进入 `CpuPool::run_ready()`。物理计划的扫描节点通过 `execute/physical.rs` 中的 `Coordinator::with_worker()` 提交冷块 morsel。`run_ready()` 持有 producer 的 CPU permit，`with_worker()` 为其余 lane 创建 scoped 线程，每个 lane 通过 `Budget`、共享 CPU permit 和有界 channel 执行自己的扫描工作，producer 按提交顺序 drain 结果。`LAST_WORKERS_USED` 是冷块扫描和 ORDER BY 输入扫描实际使用 lane 的计数。

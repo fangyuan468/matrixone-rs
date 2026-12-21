@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-21 — C-08.2 多核命中强断言与正式证据门禁
+
+- **Validation** C-08 测试现在对冷块聚合和 ORDER BY 输入扫描的多 lane 命中、1 worker 串行 fallback、Hash Join producer 边界及关联子查询 `run_nested()` 边界执行失败即停断言。断言依据共享 `CpuPool` 有效上限和 fixture 块数，不对完整测试套件的全局 active permit 做绝对断言。
+- **Evidence** `target/c08-multilane-audit/summarize.py` 只读取 40 个正式 `scenarios-*` / `fairness-*` 文件，机械校验退出码、重复哈希、worker 语义、active permit、Budget、spill、取消结果和 fairness 资源释放，并保留 p50/p95/p99 输出。故意修改 worker、退出码或资源字段时必须返回非零。
+- **Scope** 冷块扫描和 ORDER BY 输入扫描仍是唯一命中 worker lane 的路径。Hash Join、ORDER BY 排序主体和关联子查询主体没有生产并行化。本轮没有同输入修前修后基线，因此不宣称性能收益。
+
 ### 2026-12-21 — C-08.2 证据补全
 
 - **Evidence** 在 Hash Join build、ORDER BY 外部 run 和关联子查询候选路径已经进入后，通过测试闸门完成取消、预算不足、资源释放和同 Session 重跑验证。取消返回 1317，ORDER BY SQL 入口预算失败返回 1037，专用 spill 目录、Budget 和 spill reservation 均已清理。

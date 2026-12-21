@@ -201,6 +201,36 @@ fn seal_table(engine: &Engine, table: &str) {
     }
 }
 
+fn assert_scan_workers(label: &str, workers: u64, effective_workers: usize, fixture_blocks: usize) {
+    let lane_limit = effective_workers.min(fixture_blocks);
+    assert!(
+        fixture_blocks >= 2,
+        "{label}: fixture must expose multiple blocks"
+    );
+    if effective_workers <= 1 {
+        assert_eq!(
+            workers, 0,
+            "{label}: one effective worker must use the serial fallback"
+        );
+    } else {
+        assert!(
+            lane_limit >= 2,
+            "{label}: fixture and worker limit do not allow multiple lanes"
+        );
+        assert!(
+            workers >= 2,
+            "{label}: expected multiple scan lanes, got {workers}"
+        );
+        assert!(
+            workers <= lane_limit as u64,
+            "{label}: workers_used={workers} exceeds effective worker/block limit {lane_limit}"
+        );
+    }
+    println!(
+        "C08_WORKER_ASSERT label={label} effective_workers={effective_workers} fixture_blocks={fixture_blocks} workers_used={workers}"
+    );
+}
+
 fn measure(
     session: &mut Session,
     label: &str,
@@ -491,17 +521,39 @@ fn c08_multilane_audit_scenarios() {
         None,
         None,
     );
+    assert_scan_workers(
+        "cold_scan_aggregate",
+        LAST_WORKERS_USED.get(),
+        CpuPool::shared().limit(),
+        cold_blocks,
+    );
     assert_eq!(cold.rows, vec![vec![Cell::Int(11369), Cell::Int(68217476)]]);
 
     let join_sql =
         "SELECT p.k, b.v FROM audit_probe p JOIN audit_build b ON p.k=b.k ORDER BY p.k, b.v";
     let join_normal = measure(&mut session, "hash_join_memory", join_sql, None, None);
+    assert_eq!(
+        LAST_WORKERS_USED.get(),
+        0,
+        "Hash Join build/probe and result merge must remain on the producer"
+    );
+    println!(
+        "C08_BOUNDARY label=hash_join_memory input_scan_workers_used=0 hash_join_body=producer_serial build=producer probe=producer runtime_filter=producer result_merge=producer spill=producer"
+    );
     let join_spilled = measure(
         &mut session,
         "hash_join_forced_spill",
         join_sql,
         Some(4096),
         None,
+    );
+    assert_eq!(
+        LAST_WORKERS_USED.get(),
+        0,
+        "Hash Join forced spill must remain on the producer"
+    );
+    println!(
+        "C08_BOUNDARY label=hash_join_forced_spill input_scan_workers_used=0 hash_join_body=producer_serial build=producer probe=producer runtime_filter=producer result_merge=producer spill=producer"
     );
     assert_eq!(
         serde_json::to_vec(&join_normal).unwrap(),
@@ -520,12 +572,24 @@ fn c08_multilane_audit_scenarios() {
 
     let sort_sql = "SELECT id, k FROM audit_sort ORDER BY k, id";
     let sort_normal = measure(&mut session, "order_by_memory", sort_sql, None, None);
+    assert_scan_workers(
+        "order_by_memory",
+        LAST_WORKERS_USED.get(),
+        CpuPool::shared().limit(),
+        cold_blocks,
+    );
     let sort_spilled = measure(
         &mut session,
         "order_by_forced_spill",
         sort_sql,
         None,
         Some(64 * 1024),
+    );
+    assert_scan_workers(
+        "order_by_forced_spill",
+        LAST_WORKERS_USED.get(),
+        CpuPool::shared().limit(),
+        cold_blocks,
     );
     assert_eq!(
         serde_json::to_vec(&sort_normal).unwrap(),
@@ -537,6 +601,12 @@ fn c08_multilane_audit_scenarios() {
         "SELECT id, k FROM audit_sort ORDER BY k, id LIMIT 20 OFFSET 30",
         None,
         Some(64 * 1024),
+    );
+    assert_scan_workers(
+        "order_by_limit_offset",
+        LAST_WORKERS_USED.get(),
+        CpuPool::shared().limit(),
+        cold_blocks,
     );
     assert_eq!(page.rows, sort_normal.rows[30..50]);
     assert_eq!(
@@ -595,6 +665,12 @@ fn c08_multilane_audit_scenarios() {
         None,
         Some(64 * 1024),
     );
+    assert_scan_workers(
+        "order_by_after_failure",
+        LAST_WORKERS_USED.get(),
+        CpuPool::shared().limit(),
+        cold_blocks,
+    );
     assert_eq!(
         serde_json::to_vec(&sort_after_failure).unwrap(),
         serde_json::to_vec(&sort_spilled).unwrap()
@@ -607,6 +683,11 @@ fn c08_multilane_audit_scenarios() {
         None,
         None,
     );
+    assert_eq!(
+        LAST_WORKERS_USED.get(),
+        0,
+        "correlated EXISTS must stay in synchronous run_nested"
+    );
     let in_rows = measure(
         &mut session,
         "correlated_in",
@@ -614,12 +695,22 @@ fn c08_multilane_audit_scenarios() {
         None,
         None,
     );
+    assert_eq!(
+        LAST_WORKERS_USED.get(),
+        0,
+        "correlated IN must stay in synchronous run_nested"
+    );
     let scalar = measure(
         &mut session,
         "correlated_scalar",
         "SELECT o.id, (SELECT MAX(i.v) FROM audit_inner i WHERE i.k=o.k) FROM audit_outer o ORDER BY o.id",
         None,
         None,
+    );
+    assert_eq!(
+        LAST_WORKERS_USED.get(),
+        0,
+        "correlated scalar subquery must stay in synchronous run_nested"
     );
     let exists_baseline = sql(
         &mut session,
