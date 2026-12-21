@@ -2,7 +2,21 @@
 
 ## 状态
 
-C-08.2 第一轮多算子性能审计已完成。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界，并记录 Hash Join、ORDER BY、关联子查询和冷块扫描的实际并行边界。worker 内部 stop 传播、统一 worker 上限、q15 独立配置验证、调度器窄测和本轮容器证据已完成。本次没有改写 Hash Join、排序或关联子查询的生产算法。
+C-08.2 多算子证据审计和最终证据收口已完成。该 ADR 约束当前向量扫描和直接冷计数路径的实现边界，并记录 Hash Join、ORDER BY、关联子查询和冷块扫描的实际并行边界。worker 内部 stop 传播、统一 worker 上限、配置绑定、fairness 确定性同步、严格汇总和容器证据已完成。本次没有改写 Hash Join、排序或关联子查询的生产算法。
+
+### C-08 最终证据契约
+
+永久汇总入口为受版本控制的 `scripts/c08_multilane_summarize.py`，malformed-log 回归在 `scripts/test_c08_multilane_summarize.py`。正式运行命令如下。
+
+```bash
+python3 scripts/c08_multilane_summarize.py --root target/c08-multilane-audit
+```
+
+脚本只接受 `scenarios-{default,1,2,4}-r{1..5}.{log,exit}` 和 `fairness-{default,1,2,4}-r{1..5}.{log,exit}`。旧命名、失败首轮和 retry 证据保存在 `target/c08-multilane-audit/history/`，正式根目录出现未编号的同前缀文件会失败。每个 `C08_METRIC`、`C08_RESULT`、`C08_RESOURCE`、`C08_WORKER_ASSERT`、取消、预算、边界、排序失败、fault 和 fairness query 记录都做完整字段解析。脚本校验请求配置、host available、effective worker、rows、结果哈希、列定义哈希、schema 哈希、错误码、时间顺序、Budget、spill、root 状态和 fairness summary 绑定。
+
+fairness 测试在并发线程进入 barrier 后只允许 index 0 先执行。主线程收到 index 0 的实际 SortRun entered 信号后才取消它、释放其闸门并发送其他线程的 start 信号。每个非零 index 仍需单独发送 entered 信号并完成 20,000 行。所有等待都有 10 秒上限。超时会释放全部 start/release slot、join 所有线程并 panic，线程 Drop 清理 test-only hook、Budget、spill root 和 sort 状态。
+
+本轮的生产并行边界保持为输入扫描可以命中 lane，Hash Join build/probe/runtime filter/result merge/spill、ORDER BY 排序主体和关联子查询仍由 producer 串行执行。新增同步只存在 C-08 测试代码，未引入常驻 scheduler、work stealing、Go process 或 metrics framework。没有同输入修前修后基线，因此证据只支持正确性、资源归还和测试稳定性结论。
 
 ## 背景
 

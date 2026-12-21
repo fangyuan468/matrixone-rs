@@ -87,6 +87,22 @@ fn clear_gates() {
     crate::execute::route::TEST_CANDIDATE_READ_HOOK.with(|slot| *slot.borrow_mut() = None);
 }
 
+struct FairnessThreadCleanup {
+    root: PathBuf,
+}
+
+impl Drop for FairnessThreadCleanup {
+    fn drop(&mut self) {
+        clear_gates();
+        TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        crate::execute::route::TEST_QUERY_BUDGET.with(|slot| *slot.borrow_mut() = None);
+        crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
+        crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(0));
+        crate::sort::TEST_SORT_SPILL_LIMIT.with(|slot| slot.set(usize::MAX));
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 fn result_value_hash<T: Serialize>(value: &T) -> String {
     let mut digest = Sha256::new();
     digest.update(serde_json::to_vec(value).unwrap());
@@ -368,14 +384,29 @@ fn cancel_and_rerun(
         .unwrap_or_else(|_| panic!("{label}: cancelled query did not finish"));
     let error = cancelled_result.unwrap_err();
     assert_eq!(error.code, 1317, "{label}: unexpected cancel error");
+    let spill_used_after = crate::execute::spill_used_bytes();
+    let root_empty = std::fs::read_dir(&spill_root).unwrap().next().is_none();
+    assert_eq!(
+        parent.used(),
+        0,
+        "{label}: budget was not returned after cancel"
+    );
+    assert_eq!(
+        spill_used_after, 0,
+        "{label}: spill was not returned after cancel"
+    );
+    assert!(
+        root_empty,
+        "{label}: spill root retained files after cancel"
+    );
     println!(
-        "C08_CANCEL label={label} entered_ns={} cancelled_ns={} finished_ns={} error_code={} budget_used={} spill_used_after={}",
+        "C08_CANCEL label={label} entered_ns={} cancelled_ns={} finished_ns={} error_code={} budget_used={} spill_used_after={} root_empty={root_empty}",
         signal.entered.duration_since(signal.started).as_nanos(),
         cancelled.duration_since(signal.started).as_nanos(),
         finished.duration_since(signal.started).as_nanos(),
         error.code,
         parent.used(),
-        crate::execute::spill_used_bytes(),
+        spill_used_after,
     );
     cancel.store(false, Ordering::Release);
     rerun_tx.send(()).unwrap();
@@ -460,14 +491,20 @@ fn budget_failure_and_rerun(
     assert_eq!(error.code, 1037, "{label}: unexpected budget error");
     let used_before_release = parent.used();
     *blocker.lock().unwrap() = None;
+    let used_after_release = parent.used();
+    let spill_used_after = crate::execute::spill_used_bytes();
+    let root_empty = std::fs::read_dir(&spill_root).unwrap().next().is_none();
+    assert_eq!(used_after_release, 0, "{label}: budget was not returned");
+    assert_eq!(spill_used_after, 0, "{label}: spill was not returned");
+    assert!(root_empty, "{label}: spill root retained files");
     println!(
-        "C08_BUDGET label={label} entered_ns={} finished_ns={} error_code={} used_before_release={} used_after_release={} spill_used_after={}",
+        "C08_BUDGET label={label} entered_ns={} finished_ns={} error_code={} used_before_release={} used_after_release={} spill_used_after={} root_empty={root_empty}",
         signal.entered.duration_since(signal.started).as_nanos(),
         finished.duration_since(signal.started).as_nanos(),
         error.code,
         used_before_release,
-        parent.used(),
-        crate::execute::spill_used_bytes(),
+        used_after_release,
+        spill_used_after,
     );
     rerun_tx.send(()).unwrap();
     let (session, rerun) = handle.join().unwrap();
@@ -490,10 +527,10 @@ fn budget_failure_and_rerun(
 
 #[test]
 fn c08_multilane_audit_scenarios() {
-    if std::thread::available_parallelism().unwrap().get() < 2 {
-        eprintln!("C08 audit requires at least two host CPUs");
-        return;
-    }
+    assert!(
+        std::thread::available_parallelism().unwrap().get() >= 2,
+        "C08 audit requires at least two host CPUs"
+    );
     let path = temp_path("scenarios");
     let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -814,6 +851,9 @@ fn c08_multilane_audit_scenarios() {
         );
     }
 
+    let fault_root = temp_path("fault");
+    std::fs::create_dir_all(&fault_root).unwrap();
+    crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = Some(fault_root.clone()));
     let insufficient = Budget::new(0);
     TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(insufficient.clone()));
     let error = session
@@ -821,10 +861,15 @@ fn c08_multilane_audit_scenarios() {
         .unwrap_err();
     TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
     assert_eq!(error.code, 1037);
+    let fault_budget_used = insufficient.used();
+    let fault_budget_spill = crate::execute::spill_used_bytes();
+    let fault_budget_root_empty = std::fs::read_dir(&fault_root).unwrap().next().is_none();
+    assert_eq!(fault_budget_used, 0);
+    assert_eq!(fault_budget_spill, 0);
+    assert!(fault_budget_root_empty);
     println!(
-        "C08_FAULT budget_insufficient code={} parent_used={}",
-        error.code,
-        insufficient.used()
+        "C08_FAULT budget_insufficient code={} parent_used={} spill_used_after={} root_empty={fault_budget_root_empty}",
+        error.code, fault_budget_used, fault_budget_spill
     );
 
     session.cancel.store(true, Ordering::Release);
@@ -833,7 +878,19 @@ fn c08_multilane_audit_scenarios() {
         .unwrap_err();
     session.cancel.store(false, Ordering::Release);
     assert_eq!(error.code, 1317);
-    println!("C08_FAULT cancelled code={} reexecute=begin", error.code);
+    let fault_cancel_budget = crate::execute::route::TEST_QUERY_BUDGET
+        .with(|slot| slot.borrow().as_ref().map_or(0, Budget::used));
+    let fault_cancel_spill = crate::execute::spill_used_bytes();
+    let fault_cancel_root_empty = std::fs::read_dir(&fault_root).unwrap().next().is_none();
+    assert_eq!(fault_cancel_budget, 0);
+    assert_eq!(fault_cancel_spill, 0);
+    assert!(fault_cancel_root_empty);
+    println!(
+        "C08_FAULT cancelled code={} reexecute=begin budget_used={} spill_used_after={} root_empty={fault_cancel_root_empty}",
+        error.code, fault_cancel_budget, fault_cancel_spill
+    );
+    crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
+    std::fs::remove_dir_all(fault_root).unwrap();
     let recovered = measure(
         &mut session,
         "cancel_reexecute",
@@ -850,10 +907,10 @@ fn c08_multilane_audit_scenarios() {
 
 #[test]
 fn c08_multilane_concurrent_fairness() {
-    if std::thread::available_parallelism().unwrap().get() < 2 {
-        eprintln!("C08 fairness requires at least two host CPUs");
-        return;
-    }
+    assert!(
+        std::thread::available_parallelism().unwrap().get() >= 2,
+        "C08 fairness requires at least two host CPUs"
+    );
     let path = temp_path("fairness");
     let engine = Engine::open(&path).unwrap();
     engine.stop_column_maintenance_for_test();
@@ -876,6 +933,11 @@ fn c08_multilane_concurrent_fairness() {
     let fixture_blocks = seal_blocks(&engine, "default.fairness", 0, 1000);
     let requested_workers =
         std::env::var("MORS_PARALLEL_WORKERS").unwrap_or_else(|_| "unset".into());
+    let config = if requested_workers == "unset" {
+        "default"
+    } else {
+        requested_workers.as_str()
+    };
     let available_workers = std::thread::available_parallelism().unwrap().get();
 
     for concurrency in [2usize, 4] {
@@ -884,6 +946,7 @@ fn c08_multilane_concurrent_fairness() {
         let cancel_slot = Arc::new(Mutex::new(None));
         let (entered_tx, entered_rx) = mpsc::channel();
         let mut release_slots = Vec::new();
+        let mut start_slots = Vec::new();
         let mut handles = Vec::new();
         for index in 0..concurrency {
             let engine = Arc::clone(&engine);
@@ -891,7 +954,9 @@ fn c08_multilane_concurrent_fairness() {
             let cancel_slot = Arc::clone(&cancel_slot);
             let entered_tx = entered_tx.clone();
             let (release_tx, release_rx) = mpsc::sync_channel(1);
+            let (start_tx, start_rx) = mpsc::sync_channel(1);
             release_slots.push(release_tx);
+            start_slots.push(start_tx);
             handles.push(std::thread::spawn(move || {
                 let mut session = engine.session();
                 if index == 0 {
@@ -901,6 +966,7 @@ fn c08_multilane_concurrent_fairness() {
                 TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = Some(parent.clone()));
                 let root = temp_path(&format!("fairness-{concurrency}-{index}"));
                 std::fs::create_dir_all(&root).unwrap();
+                let _cleanup = FairnessThreadCleanup { root: root.clone() };
                 crate::execute::TEST_SPILL_ROOT.with(|slot| {
                     *slot.borrow_mut() = Some(root.clone());
                 });
@@ -913,6 +979,11 @@ fn c08_multilane_concurrent_fairness() {
                     gated_hook(entered_tx, release, fired, None, None, started, index),
                 );
                 barrier.wait();
+                if index != 0 {
+                    start_rx.recv().unwrap_or_else(|_| {
+                        panic!("fairness-{concurrency}-{index}: start signal lost")
+                    });
+                }
                 let wait_before = CpuPool::shared().wait_stats_for_test();
                 let result = session.execute(
                     "SELECT id, SUM(v) FROM fairness GROUP BY id ORDER BY id",
@@ -929,11 +1000,6 @@ fn c08_multilane_concurrent_fairness() {
                 let used = parent.used();
                 let peak = parent.peak();
                 let root_empty = std::fs::read_dir(&root).unwrap().next().is_none();
-                clear_gates();
-                TEST_PARENT_BUDGET.with(|slot| *slot.borrow_mut() = None);
-                crate::execute::TEST_SPILL_ROOT.with(|slot| *slot.borrow_mut() = None);
-                crate::sort::TEST_SORT_MEMORY.with(|slot| slot.set(0));
-                let _ = std::fs::remove_dir_all(root);
                 (
                     index,
                     started,
@@ -954,48 +1020,70 @@ fn c08_multilane_concurrent_fairness() {
             }));
         }
         barrier.wait();
-        let mut index_zero_entered = None;
-        let mut entered_signals = Vec::new();
-        while index_zero_entered.is_none() {
-            match entered_rx.recv_timeout(Duration::from_secs(10)) {
-                Ok((0, signal)) => index_zero_entered = Some(signal),
-                Ok((index, signal)) => {
-                    entered_signals.push((index, signal));
-                    release_slots[index].send(()).unwrap();
-                }
-                Err(_) => {
-                    for release in &release_slots {
-                        let _ = release.send(());
-                    }
-                    panic!("fairness-{concurrency}: index 0 did not enter production execution");
-                }
+        let release_all = || {
+            for start in start_slots.iter().skip(1) {
+                let _ = start.send(());
             }
-        }
+            for release in &release_slots {
+                let _ = release.send(());
+            }
+        };
+        let index_zero_entered = match entered_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok((0, signal)) => signal,
+            Ok((index, _)) => {
+                release_all();
+                for handle in handles {
+                    let _ = handle.join();
+                }
+                panic!("fairness-{concurrency}: index {index} entered before index 0");
+            }
+            Err(_) => {
+                release_all();
+                for handle in handles {
+                    let _ = handle.join();
+                }
+                panic!("fairness-{concurrency}: index 0 did not enter production execution");
+            }
+        };
         let cancelled = Instant::now();
         if let Some(cancel) = cancel_slot.lock().unwrap().clone() {
             cancel.store(true, Ordering::Release);
             engine.cancel(&cancel);
         }
-        for release in &release_slots {
-            let _ = release.send(());
+        let _ = release_slots[0].send(());
+        for start in start_slots.iter().skip(1) {
+            start.send(()).unwrap();
         }
-        while entered_signals.len() + 1 < concurrency {
-            entered_signals.push(
-                entered_rx
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap_or_else(|_| {
-                        panic!("fairness-{concurrency}: a query did not enter production execution")
-                    }),
-            );
+        let mut entered_signals = Vec::new();
+        while entered_signals.len() < concurrency - 1 {
+            match entered_rx.recv_timeout(Duration::from_secs(10)) {
+                Ok((0, _)) => {
+                    release_all();
+                    for handle in handles {
+                        let _ = handle.join();
+                    }
+                    panic!("fairness-{concurrency}: index 0 entered more than once");
+                }
+                Ok((index, signal)) => {
+                    entered_signals.push((index, signal));
+                    release_slots[index].send(()).unwrap();
+                }
+                Err(_) => {
+                    release_all();
+                    for handle in handles {
+                        let _ = handle.join();
+                    }
+                    panic!("fairness-{concurrency}: a query did not enter production execution");
+                }
+            }
         }
         let mut results = Vec::new();
         for handle in handles {
             results.push(handle.join().unwrap());
         }
         let after = CpuPool::shared().wait_stats_for_test();
-        let index_zero_entered = index_zero_entered.unwrap();
         println!(
-            "C08_FAIRNESS concurrency={concurrency} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} fixture_blocks={fixture_blocks} index0_entered_ns={} index0_cancelled_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
+            "C08_FAIRNESS config={config} concurrency={concurrency} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} fixture_blocks={fixture_blocks} index0_entered_ns={} index0_cancelled_ns={} results={results:?} cpu_wait_delta=({}, {}) active_permits={}",
             CpuPool::shared().limit(),
             index_zero_entered
                 .entered
@@ -1033,7 +1121,8 @@ fn c08_multilane_concurrent_fairness() {
                     .1
             };
             println!(
-                "C08_FAIR_QUERY concurrency={concurrency} index={index} entered_ns={} cancelled_ns={:?} finished_ns={} rows={rows:?} error_code={code:?} result_sha256={hash:?} budget_peak={peak} budget_used={used} spill_partitions={spill_partitions} spill_bytes={spill_bytes} cpu_wait_delta={:?} spill_root_empty={root_empty}",
+                "C08_FAIR_QUERY config={config} requested_workers={requested_workers} available_workers={available_workers} effective_workers={} concurrency={concurrency} index={index} entered_ns={} cancelled_ns={:?} finished_ns={} rows={rows:?} error_code={code:?} result_sha256={hash:?} budget_peak={peak} budget_used={used} spill_partitions={spill_partitions} spill_bytes={spill_bytes} cpu_wait_delta={:?} spill_root_empty={root_empty}",
+                CpuPool::shared().limit(),
                 entered.entered.duration_since(*started).as_nanos(),
                 if *index == 0 {
                     Some(cancelled.duration_since(*started).as_nanos())

@@ -9,6 +9,21 @@
 | 怎样补齐门禁？ | 第 5 节：修编排器、恢复 CI、补 RESTORE 触发、扩大架构检查 | 各项独立验收，进度见第 5 节 |
 | 能否替换现役 MO？ | 第 6 节：同机正式对照、隔离空库业务验收、迁移与回退 | 按[兼容矩阵的最终替代判定](compatibility.md#最终替代判定)单独放行 |
 
+## C-08 多 lane 证据门禁
+
+C-08 的永久汇总逻辑位于 `scripts/c08_multilane_summarize.py`，反例回归位于 `scripts/test_c08_multilane_summarize.py`。从干净 checkout 运行同一门禁使用以下命令。
+
+```bash
+python3 scripts/c08_multilane_summarize.py --root target/c08-multilane-audit
+python3 -m unittest scripts/test_c08_multilane_summarize.py
+```
+
+正式目录必须包含四个配置各 5 次的 40 组文件。允许的文件模式为 `scenarios-{default,1,2,4}-r{1..5}.{log,exit}` 和 `fairness-{default,1,2,4}-r{1..5}.{log,exit}`。旧命名、首轮失败和 retry 文件放在 `target/c08-multilane-audit/history/`，不会作为正式输入。
+
+汇总失败条件包括缺少或非零退出码、正式根目录未编号文件、记录缺失、重复或未知 label、字段缺失或值错误、结果 rows 与 metric 不一致、五次结果或元数据哈希不一致、配置与文件名不一致、effective worker 与 host 和请求上限不一致、非零 active permit 或 Budget、非零 spill、非空专用目录、取消或预算失败时间顺序错误、错误码不匹配、生产并行边界字段改变，以及 fairness query 与同并发 summary 的配置不一致。
+
+C-08 审计至少需要 2 个 host CPU。配置 1 仍在至少 2 个 host CPU 上验证 1 worker 的串行 fallback。单核主机上的测试会失败并提示 host CPU 要求，不能成功退出而产生空证据。该证据只覆盖固定合成 fixture、default/1/2/4 配置、2/4 并发和每项 5 次重复，不支持性能收益声明。
+
 ## 1. 开工与预检
 
 在本次任务的独立工作树内运行以下命令。遵守 [AGENTS.md](../AGENTS.md) 的工作树与授权规则。以下代码块按 Bash 编写；在工作树根目录启动一次 `bash`，同一节的命令使用同一会话。macOS 如已通过 Homebrew 安装 Python 3.14，可先执行 `export PATH="$(brew --prefix python@3.14)/libexec/bin:$PATH"`。任何检查失败都先处理首个错误。

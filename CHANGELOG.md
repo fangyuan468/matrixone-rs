@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-22 — C-08.2 证据最终收口
+
+- **Fixed** C-08 fairness 测试先等待 index 0 实际进入 SortRun 闸门，再取消 index 0，并显式启动其余查询。超时会释放全部 start/release slot、等待线程结束并失败退出。测试线程的闸门、Budget、spill root 和排序 hook 在正常、取消、预算失败及 panic 路径清理，生产构建不包含这些 hook。
+- **Evidence** 取消、预算失败、排序失败和 fault 日志现在带有错误码、时间顺序、Budget、spill 和目录状态。`scripts/c08_multilane_summarize.py` 是受版本控制的唯一严格汇总入口，`scripts/test_c08_multilane_summarize.py` 覆盖 malformed log 反例。正式证据只读取四个配置各 5 次的 40 个精确编号文件，旧证据保留在 `target/c08-multilane-audit/history/`。
+- **Scope** 本轮没有实现 Hash Join、ORDER BY 排序主体或关联子查询的生产并行化，没有同输入修前修后基线，因此不宣称性能收益。
+
 ### 2026-12-21 — C-08.2 证据配置绑定与 ORDER BY fixture 修复
 
 - **Fixed** `target/c08-multilane-audit/summarize.py` 现在把正式文件名 `default`、`1`、`2`、`4` 分别绑定到日志中的 `requested_workers=unset`、`1`、`2`、`4`，并按 host `available_workers` 与 scheduler 规则机械核验 effective worker、metric、worker assertion 和 fairness 记录。配置改名、字段篡改、非零退出码和资源字段篡改均返回非零。
