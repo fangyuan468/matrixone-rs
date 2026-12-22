@@ -5317,3 +5317,9 @@
 - 实验候选中的列存表按单列 VARCHAR 主键和字符串字面量等值更新、删除时复用主键访问路径。通过剩余条件的记录继续走原有写入、索引维护、约束与事务提交路径。
 - Validation [同驱动 SQL、业务入口和已知限制](compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md)。
 - Validation 第九候选在真实 MOI 上恢复了当前工作区权限和知识库基础记录读写。语义模型创建仍为 500，工作流发布未达标。[逐请求与性能](compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md)
+
+### 2026-12-22 — C-09.1a typed batch codec 契约
+
+- **Added** 固定版本化 typed column batch 的测试 codec 边界、Rust/Go golden bytes 和非法帧拒绝测试。
+- **Validation** 覆盖头部、长度、sequence、NULL bitmap、定长列、错误 UTF-8 和资源上限。生产 SQL 路由、JSON 通道、ABI 和存储均未改变。
+- **Limitations** 本轮没有性能收益结论，schema/decimal/temporal/vector/status 完整 golden fixture 和生产 SELECT 接入留待下一刀。

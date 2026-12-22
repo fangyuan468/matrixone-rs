@@ -212,3 +212,14 @@ C-09.1 的边界是一个可协商的 typed batch SELECT 结果入口和它的 f
 本轮 runner 每个正式样本只调用一次公共 `Session` API。阶段字段在没有同次 test-only 观测时保持为零，避免用第二次 SQL 执行伪造分段成本。只读场景机械核对五次结果哈希、行列形状，错误场景核对 1037/HY001、1064/HY000 和 1146/42S02。特殊场景要求五次完整重复，并把慢消费、取消 pending cursor 与断连后新 session 的结果写入 `target/c09-binary-batch-baseline-fix/`。
 
 本轮仍是 JSON 基线和协议设计，没有实现二进制结果帧，也没有性能收益结论。
+
+
+## C-09.1a codec contract (2026-12-22)
+
+C-09.1a fixes the test-only typed column batch contract. The fixed header is 49 bytes at offsets 0, 8, 10, 11, 15, 17, 25, 33 and 41 for magic, version, frame type, flags, header length, frame length, statement, cursor and sequence. `frame_len` includes the header. Version 1 accepts frame types SCHEMA=1, BATCH=2, STATUS=3, ERROR=4, END=5 and CANCEL_ACK=6. Header length is 49..256, frame length is at most 8 MiB, and fields are at most 4 MiB. Columns are capped at 4096 and rows at 1,048,576. Unknown flags, versions, types and cell kinds, truncation, checked-arithmetic overflow, mismatched identifiers or sequence, invalid UTF-8, malformed NULL bitmap, non-monotonic or out-of-range offsets, and trailing bytes reject the complete frame. NULL bits are low-bit-first and NULL values have no payload. Variable columns carry exactly `row_count + 1` little-endian offsets. ERROR carries u16 code, five ASCII SQLSTATE bytes, u16 message length and bounded UTF-8 message.
+
+The Rust and Go tests independently decode the fixed END and one-row batch golden bytes plus hand-mutated invalid frames. The codec remains outside production SQL routing, JSON, ABI negotiation, Reply, cursor and token lifecycle. Future integration must copy the complete `mors_call` buffer into Go-owned bytes and release the token on every exit path. No Rust borrow crosses the boundary.
+
+The contract takes DuckDB's fixed schema, column vectors, validity mask, cardinality and stream boundary from `src/include/duckdb/common/types/data_chunk.hpp`, `src/common/types/data_chunk.cpp`, `src/common/types/vector.cpp`, `src/main/capi/v2/capi_v2_data_chunk.cpp` and `src/include/duckdb/main/query_result_stream.hpp`. It takes MatrixOne's batch/vector/nulls separation and lifecycle awareness from `pkg/container/batch/batch.go`, `pkg/container/vector/vector.go`, `pkg/container/nulls/nulls.go`, `pkg/vm/pipeline/pipeline.go` and `pkg/vm/process/process2.go`. Their internal binary formats, mpool, process and pipeline are deliberately not adopted. Arrow C Data Interface is deferred because this ABI has no release callback or borrowed-lifetime contract.
+
+This slice has no SQL route, ABI feature negotiation or performance result. Decimal metadata, temporal display semantics, vectors, STATUS and full schema fixtures remain next-step coverage before production SELECT integration.
