@@ -356,7 +356,7 @@ func c09CheckReply(name string, reply Reply) error {
 			return fmt.Errorf("wait_timeout=%d, want 3", reply.WaitTimeout)
 		}
 	case "dml_insert_metadata":
-		if reply.Affected != 1 || reply.InsertID == 0 || reply.Autocommit != true {
+		if reply.Affected != 1 || reply.InsertID == 0 || reply.InTransaction != false || reply.Autocommit != true {
 			return fmt.Errorf("invalid DML metadata: affected=%d insert_id=%d in_tx=%v autocommit=%v", reply.Affected, reply.InsertID, reply.InTransaction, reply.Autocommit)
 		}
 	case "prepared_success":
@@ -519,6 +519,11 @@ func TestC09JSONBridgeBaseline(t *testing.T) {
 				if reset := c09InstrumentedCall(map[string]any{"op": "reset_cancel", "handle": target.handle}, nil); reset.Error != nil {
 					_ = target.Close()
 					t.Fatalf("special cancel pending cleanup: %v", reset.Error)
+				}
+				cleared := c09InstrumentedCall(map[string]any{"op": "fetch", "handle": target.handle}, &Reply{})
+				if cleared.Error == nil || !strings.Contains(cleared.Error.Error(), "no result continuation") {
+					_ = target.Close()
+					t.Fatalf("special cancel pending cursor was not cleared: %v", cleared.Error)
 				}
 				final, runErr = target.Execute(ctx, "SELECT 1")
 				if runErr != nil || len(final.Rows) != 1 || len(final.Columns) != 1 || string(final.Rows[0][0].Value) != `1` {

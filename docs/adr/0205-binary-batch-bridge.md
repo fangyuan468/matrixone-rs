@@ -72,9 +72,9 @@ C-09.0 的测量边界是 Go 公共 API 的端到端结果。`C.mors_call` 仍�
 
 ### 正式场景结果
 
-最终 JSON 逐样本保存 5 次正式重复、行列形状、结果哈希、分配、GC、p50/p95/p99、成功元数据和错误码。普通只读场景机械核对五次哈希一致。`one_row_over_8m` 核对 `1037/HY001`，`prepared_error` 核对准备期 `1064/HY000`，`execution_error` 核对执行期 `1146/42S02`。SET 核对 `WaitTimeout=3`，DML 核对 `Affected`、`InsertID`、事务状态和 autocommit，prepared success 核对绑定值和列定义。
+最终 JSON 逐样本保存 5 次正式重复、行列形状、结果哈希、分配、GC、p50/p95/p99、成功元数据和错误码。普通只读场景机械核对五次哈希一致。`one_row_over_8m` 核对 `1037/HY001`，`prepared_error` 核对准备期 `1064/HY000`，`execution_error` 核对执行期 `1146/42S02`。SET 核对 `WaitTimeout=3`，DML 核对 `Affected`、`InsertID`、`InTransaction=false` 和 `Autocommit=true`，prepared success 核对绑定值和列定义。
 
-`slow_consumer` 在每个后续 fetch 间注入延迟并核对多帧完整结果。`cancel_and_reuse` 在 pending cursor 存在时取消，验证取消错误、reset 清理和后续 `SELECT 1`。`disconnect_and_reuse` 关闭持有 cursor 的 session 后新建 session 并验证 `SELECT 1`。
+`slow_consumer` 在每个后续 fetch 间注入延迟并核对多帧完整结果。`cancel_and_reuse` 在 pending cursor 存在时取消，验证取消错误，reset 后对原 handle 的 fetch 明确返回 `no result continuation`，再验证后续 `SELECT 1`。`disconnect_and_reuse` 关闭持有 cursor 的 session 后新建 session 并验证 `SELECT 1`。
 
 ### 计算成本与桥接成本
 

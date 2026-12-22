@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-22 — C-09.0 最终验收补修
+
+- **Evidence** DML runner 明确断言 `InTransaction=false` 与 `Autocommit=true`。取消场景在 reset 后对原 pending cursor 执行预期失败的 fetch，机械证明 pending 已清理。
+
 ### 2026-12-22 — C-09.0 基线证据最终闭环
 
 - **Fixed** 特殊场景现在逐帧慢消费，取消验证 pending 清理，断连后创建新 session，并对 5 次结果的行列数、帧数和哈希做机械核对。
