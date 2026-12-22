@@ -1,5 +1,24 @@
 # Changelog
 
+### 2026-12-22 — C-09.1a final gate hardening
+
+- **Fixed** Rust and Go now assert the exact manifest case count and retain all fixture coverage.
+- **Fixed** added `sequence-limit.bin`, derived from `end.bin` with only header sequence offset 41 changed from 0 to 65536. Both decoders reject it as `sequence`.
+- **Validation** the codec remains test-only, the default SQL route remains JSON, and no ABI or performance claim changed.
+
+### 2026-12-22 — C-09.1a semantic closure
+
+- **Fixed** Rust and Go now fully compare every legal typed batch fixture against the same manifest expected object, including schema columns, batch columns, NULLs, vectors, STATUS and ERROR.
+- **Fixed** aligned sequence limits, decimal schema validation, 4 MiB field limits and fixed-width payload length errors across both decoders. Added a single-mutation decimal schema negative fixture.
+- **Validation** narrow Rust and Go codec tests pass in Docker. The codec remains test-only, default SQL remains JSON, and no ABI or performance claim was added.
+
+### 2026-12-22 — C-09.1a typed batch fixture normalization
+
+- **Fixed** 规范化共享 typed batch 负例为单一协议错误，`start.bin` 只保留 out-of-range offset。
+- **Fixed** Go 测试 codec 按 kind 使用固定列宽，逐字段比较 manifest 结果，并保留 ERROR 的实际 SQLSTATE。
+- **Validation** Rust 和 Go 均遍历同一 manifest 和 `.bin` fixture。默认 SQL 仍走 JSON，没有 ABI 变更或性能收益声明。
+
+
 ### 2026-12-22 — C-09.0 最终验收补修
 
 - **Evidence** DML runner 明确断言 `InTransaction=false` 与 `Autocommit=true`。取消场景在 reset 后对原 pending cursor 执行预期失败的 fetch，机械证明 pending 已清理。
@@ -5317,3 +5336,21 @@
 - 实验候选中的列存表按单列 VARCHAR 主键和字符串字面量等值更新、删除时复用主键访问路径。通过剩余条件的记录继续走原有写入、索引维护、约束与事务提交路径。
 - Validation [同驱动 SQL、业务入口和已知限制](compatibility/results/2026-12-12-moi-bootstrap/point-dml-comparison.md)。
 - Validation 第九候选在真实 MOI 上恢复了当前工作区权限和知识库基础记录读写。语义模型创建仍为 500，工作流发布未达标。[逐请求与性能](compatibility/results/2026-12-12-moi-bootstrap/moi-business-status.md)
+
+### 2026-12-22 — C-09.1a typed batch codec 契约
+
+- **Added** 固定版本化 typed column batch 的测试 codec 边界、Rust/Go golden bytes 和非法帧拒绝测试。
+- **Validation** 覆盖头部、长度、sequence、NULL bitmap、定长列、错误 UTF-8 和资源上限。生产 SQL 路由、JSON 通道、ABI 和存储均未改变。
+- **Limitations** 本轮没有性能收益结论，schema/decimal/temporal/vector/status 完整 golden fixture 和生产 SELECT 接入留待下一刀。
+
+### 2026-12-22 — C-09.1a codec 补修完成
+
+- **Fixed** Rust/Go 共同读取版本化二进制 golden fixture，补齐 NULL-aware batch、变长列、Vector/Vector64、STATUS、ERROR 和非法帧拒绝边界。
+- **Validation** Docker Rust/Go 窄测、`make check-docker`、inventory、Python unittest 和 diff 检查均通过。
+- **Limitations** typed batch 仍未接入默认 JSON SQL 路径，没有 ABI 变更和性能收益结论。
+
+### 2026-12-22 — C-09.1a semantic codec closure
+
+- **Fixed** Rust and Go now decode shared typed-batch fixtures into structured semantic results and compare NULL positions, values, vectors, STATUS and ERROR fields.
+- **Validation** Both language narrow suites consume the same legal and illegal fixture files.
+- **Limitations** This remains codec-only. Default SQL stays JSON and C-09.1b negotiation/SELECT integration is pending.

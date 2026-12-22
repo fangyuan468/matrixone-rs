@@ -6,7 +6,7 @@
 
 **C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。当前生产路径中，冷块扫描和 ORDER BY 输入扫描可以命中 worker lane，Hash Join 主体、ORDER BY 排序主体和关联子查询主体仍由 producer 执行。C-08 没有同输入修前修后基线，因此不宣称性能收益。
 
-**当前下一步是 C-09.0。** 先用真实 Go 网关建立 JSON 请求和结果通道的编解码、复制、分帧、GC 和取消基线，再写二进制批量通道 ADR。基线和协议设计完成前不修改 ABI 或替换结果通道。
+**C-09.0 已完成，当前进入 C-09.1a。** typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试已完成。当前仍不修改 ABI 或替换 JSON 结果通道。
 
 | 顺序 | 目标 | 完成后有什么变化 |
 |---|---|---|

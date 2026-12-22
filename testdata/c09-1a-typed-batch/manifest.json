@@ -1,0 +1,685 @@
+{
+  "version": 1,
+  "bitmap": "low-bit-first",
+  "binary": "hex",
+  "json": "UTF-8 string",
+  "vectors": {
+    "12": "float32",
+    "13": "float64"
+  },
+  "cases": [
+    {
+      "name": "end",
+      "schema": "",
+      "expected": {
+        "type": 5,
+        "flags": 3,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 0
+      }
+    },
+    {
+      "name": "cancel-ack",
+      "schema": "",
+      "expected": {
+        "type": 6,
+        "flags": 3,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 0
+      }
+    },
+    {
+      "name": "status",
+      "schema": "",
+      "expected": {
+        "type": 3,
+        "flags": 11,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 0,
+        "status": {
+          "affected": 3,
+          "insert_id": 4,
+          "in_transaction": true,
+          "autocommit": false,
+          "wait_timeout": 30
+        }
+      }
+    },
+    {
+      "name": "error",
+      "schema": "",
+      "expected": {
+        "type": 4,
+        "flags": 3,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 0,
+        "error": {
+          "code": 1064,
+          "state": "HY000",
+          "message": "bad"
+        }
+      }
+    },
+    {
+      "name": "schema-int",
+      "schema": "",
+      "expected": {
+        "type": 1,
+        "flags": 21,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 0,
+        "schema": [
+          {
+            "ordinal": 0,
+            "name": "列0",
+            "kind": 1,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 1,
+            "name": "列1",
+            "kind": 2,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 2,
+            "name": "列2",
+            "kind": 3,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "schema",
+      "schema": "",
+      "expected": {
+        "type": 1,
+        "flags": 21,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 0,
+        "schema": [
+          {
+            "ordinal": 0,
+            "name": "列0",
+            "kind": 0,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 1,
+            "name": "列1",
+            "kind": 1,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 2,
+            "name": "列2",
+            "kind": 2,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 3,
+            "name": "列3",
+            "kind": 3,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 4,
+            "name": "列4",
+            "kind": 4,
+            "width": 10,
+            "scale": 2,
+            "dimension": 0
+          },
+          {
+            "ordinal": 5,
+            "name": "列5",
+            "kind": 5,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 6,
+            "name": "列6",
+            "kind": 6,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 7,
+            "name": "列7",
+            "kind": 7,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 8,
+            "name": "列8",
+            "kind": 8,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 9,
+            "name": "列9",
+            "kind": 9,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 10,
+            "name": "列10",
+            "kind": 10,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 11,
+            "name": "列11",
+            "kind": 11,
+            "width": 0,
+            "scale": 0,
+            "dimension": 0
+          },
+          {
+            "ordinal": 12,
+            "name": "列12",
+            "kind": 12,
+            "width": 0,
+            "scale": 0,
+            "dimension": 2
+          },
+          {
+            "ordinal": 13,
+            "name": "列13",
+            "kind": 13,
+            "width": 0,
+            "scale": 0,
+            "dimension": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "batch-int",
+      "schema": "schema-int",
+      "expected": {
+        "type": 2,
+        "flags": 16,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 1,
+        "rows": 1,
+        "count": 3,
+        "columns": [
+          {
+            "kind": 1,
+            "dimension": 0,
+            "nulls": [],
+            "values": [
+              -42
+            ]
+          },
+          {
+            "kind": 2,
+            "dimension": 0,
+            "nulls": [],
+            "values": [
+              18446744073709551615
+            ]
+          },
+          {
+            "kind": 3,
+            "dimension": 0,
+            "nulls": [],
+            "values": [
+              1.25
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "batch-mixed",
+      "schema": "schema",
+      "expected": {
+        "type": 2,
+        "flags": 16,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 1,
+        "rows": 3,
+        "count": 14,
+        "columns": [
+          {
+            "kind": 0,
+            "dimension": 0,
+            "nulls": [
+              0,
+              1,
+              2
+            ],
+            "values": []
+          },
+          {
+            "kind": 1,
+            "dimension": 0,
+            "nulls": [
+              0
+            ],
+            "values": [
+              -1,
+              42
+            ]
+          },
+          {
+            "kind": 2,
+            "dimension": 0,
+            "nulls": [
+              1
+            ],
+            "values": [
+              0,
+              7
+            ]
+          },
+          {
+            "kind": 3,
+            "dimension": 0,
+            "nulls": [
+              2
+            ],
+            "values": [
+              1.5,
+              -2.5
+            ]
+          },
+          {
+            "kind": 4,
+            "dimension": 0,
+            "nulls": [
+              0
+            ],
+            "values": [
+              "-123",
+              "0"
+            ]
+          },
+          {
+            "kind": 5,
+            "dimension": 0,
+            "nulls": [
+              1
+            ],
+            "values": [
+              "2026-01-01",
+              "2026-01-01"
+            ]
+          },
+          {
+            "kind": 6,
+            "dimension": 0,
+            "nulls": [
+              2
+            ],
+            "values": [
+              "2026-01-01 12:00:00",
+              "2026-01-01 12:00:00"
+            ]
+          },
+          {
+            "kind": 7,
+            "dimension": 0,
+            "nulls": [
+              0
+            ],
+            "values": [
+              "2026-01-01 00:00:00",
+              "2026-01-01 00:00:00"
+            ]
+          },
+          {
+            "kind": 8,
+            "dimension": 0,
+            "nulls": [
+              1
+            ],
+            "values": [
+              -12,
+              8
+            ]
+          },
+          {
+            "kind": 9,
+            "dimension": 0,
+            "nulls": [
+              2
+            ],
+            "values": [
+              "中",
+              ""
+            ]
+          },
+          {
+            "kind": 10,
+            "dimension": 0,
+            "nulls": [
+              0
+            ],
+            "values": [
+              "{\"x\":1}",
+              "null"
+            ]
+          },
+          {
+            "kind": 11,
+            "dimension": 0,
+            "nulls": [
+              1
+            ],
+            "values": [
+              "00ff",
+              "01"
+            ]
+          },
+          {
+            "kind": 12,
+            "dimension": 2,
+            "nulls": [
+              2
+            ],
+            "values": [
+              [
+                1.25,
+                -2
+              ],
+              [
+                3,
+                4
+              ]
+            ]
+          },
+          {
+            "kind": 13,
+            "dimension": 2,
+            "nulls": [
+              0
+            ],
+            "values": [
+              [
+                1.0000000001,
+                2
+              ],
+              [
+                3,
+                -4
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bad-magic",
+      "schema": "",
+      "error": "magic"
+    },
+    {
+      "name": "bad-version",
+      "schema": "",
+      "error": "version"
+    },
+    {
+      "name": "bad-type",
+      "schema": "",
+      "error": "type"
+    },
+    {
+      "name": "bad-flags",
+      "schema": "",
+      "error": "flags"
+    },
+    {
+      "name": "bad-header",
+      "schema": "",
+      "error": "length"
+    },
+    {
+      "name": "bad-length",
+      "schema": "",
+      "error": "length"
+    },
+    {
+      "name": "bad-sequence",
+      "schema": "",
+      "error": "sequence"
+    },
+    {
+      "name": "sequence-limit",
+      "schema": "",
+      "error": "sequence"
+    },
+    {
+      "name": "bad-statement",
+      "schema": "",
+      "error": "identity"
+    },
+    {
+      "name": "bad-cursor",
+      "schema": "",
+      "error": "identity"
+    },
+    {
+      "name": "bad-limit",
+      "schema": "",
+      "error": "limit"
+    },
+    {
+      "name": "truncated",
+      "schema": "",
+      "error": "truncated"
+    },
+    {
+      "name": "trailing",
+      "schema": "",
+      "error": "trailing"
+    },
+    {
+      "name": "ack-extra",
+      "schema": "",
+      "error": "trailing"
+    },
+    {
+      "name": "status-extra",
+      "schema": "",
+      "error": "trailing"
+    },
+    {
+      "name": "error-extra",
+      "schema": "",
+      "error": "trailing"
+    },
+    {
+      "name": "short-status",
+      "schema": "",
+      "error": "truncated"
+    },
+    {
+      "name": "short-error",
+      "schema": "",
+      "error": "truncated"
+    },
+    {
+      "name": "short-vector",
+      "schema": "schema",
+      "error": "truncated"
+    },
+    {
+      "name": "bad-utf8",
+      "schema": "",
+      "error": "utf8"
+    },
+    {
+      "name": "bad-state",
+      "schema": "",
+      "error": "state"
+    },
+    {
+      "name": "bad-message",
+      "schema": "",
+      "error": "limit"
+    },
+    {
+      "name": "bad-bool",
+      "schema": "",
+      "error": "bool"
+    },
+    {
+      "name": "bad-decimal",
+      "schema": "",
+      "error": "schema"
+    },
+    {
+      "name": "bad-kind",
+      "schema": "",
+      "error": "kind"
+    },
+    {
+      "name": "rows",
+      "schema": "schema",
+      "error": "limit"
+    },
+    {
+      "name": "columns",
+      "schema": "schema",
+      "error": "limit"
+    },
+    {
+      "name": "count",
+      "schema": "schema",
+      "error": "schema"
+    },
+    {
+      "name": "repeat",
+      "schema": "schema",
+      "error": "sequence"
+    },
+    {
+      "name": "gap",
+      "schema": "schema",
+      "error": "sequence"
+    },
+    {
+      "name": "bitmap",
+      "schema": "schema",
+      "error": "bitmap"
+    },
+    {
+      "name": "padding",
+      "schema": "schema",
+      "error": "bitmap"
+    },
+    {
+      "name": "overflow",
+      "schema": "schema",
+      "error": "overflow"
+    },
+    {
+      "name": "missing",
+      "schema": "schema",
+      "error": "offset"
+    },
+    {
+      "name": "start",
+      "schema": "schema",
+      "error": "offset"
+    },
+    {
+      "name": "reverse",
+      "schema": "schema",
+      "error": "offset"
+    },
+    {
+      "name": "outside",
+      "schema": "schema",
+      "error": "offset"
+    },
+    {
+      "name": "extra",
+      "schema": "schema",
+      "error": "offset"
+    },
+    {
+      "name": "text",
+      "schema": "schema",
+      "error": "utf8"
+    },
+    {
+      "name": "dimension",
+      "schema": "schema",
+      "error": "limit"
+    },
+    {
+      "name": "zero",
+      "schema": "schema",
+      "error": "limit"
+    },
+    {
+      "name": "mismatch",
+      "schema": "schema",
+      "error": "schema"
+    },
+    {
+      "name": "fixed-null",
+      "schema": "schema",
+      "error": "length"
+    },
+    {
+      "name": "unknown",
+      "schema": "schema",
+      "error": "kind"
+    },
+    {
+      "name": "error-42S02",
+      "schema": "",
+      "expected": {
+        "type": 4,
+        "flags": 3,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 0,
+        "error": {
+          "code": 1146,
+          "state": "42S02",
+          "message": "no table"
+        }
+      }
+    }
+  ]
+}

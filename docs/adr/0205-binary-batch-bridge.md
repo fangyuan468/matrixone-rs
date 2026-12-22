@@ -212,3 +212,34 @@ C-09.1 的边界是一个可协商的 typed batch SELECT 结果入口和它的 f
 本轮 runner 每个正式样本只调用一次公共 `Session` API。阶段字段在没有同次 test-only 观测时保持为零，避免用第二次 SQL 执行伪造分段成本。只读场景机械核对五次结果哈希、行列形状，错误场景核对 1037/HY001、1064/HY000 和 1146/42S02。特殊场景要求五次完整重复，并把慢消费、取消 pending cursor 与断连后新 session 的结果写入 `target/c09-binary-batch-baseline-fix/`。
 
 本轮仍是 JSON 基线和协议设计，没有实现二进制结果帧，也没有性能收益结论。
+
+
+## C-09.1a codec contract (2026-12-22)
+
+C-09.1a fixes the test-only typed column batch contract. The fixed header is 49 bytes at offsets 0, 8, 10, 11, 15, 17, 25, 33 and 41 for magic, version, frame type, flags, header length, frame length, statement, cursor and sequence. `frame_len` includes the header. Version 1 accepts frame types SCHEMA=1, BATCH=2, STATUS=3, ERROR=4, END=5 and CANCEL_ACK=6. Header length is 49..256, frame length is at most 8 MiB, and fields are at most 4 MiB. Columns are capped at 4096 and rows at 1,048,576. Unknown flags, versions, types and cell kinds, truncation, checked-arithmetic overflow, mismatched identifiers or sequence, invalid UTF-8, malformed NULL bitmap, non-monotonic or out-of-range offsets, and trailing bytes reject the complete frame. NULL bits are low-bit-first and NULL values have no payload. Variable columns carry exactly `row_count + 1` little-endian offsets. ERROR carries u16 code, five ASCII SQLSTATE bytes, u16 message length and bounded UTF-8 message.
+
+The Rust and Go tests independently decode the fixed END and one-row batch golden bytes plus hand-mutated invalid frames. The codec remains outside production SQL routing, JSON, ABI negotiation, Reply, cursor and token lifecycle. Future integration must copy the complete `mors_call` buffer into Go-owned bytes and release the token on every exit path. No Rust borrow crosses the boundary.
+
+The contract takes DuckDB's fixed schema, column vectors, validity mask, cardinality and stream boundary from `src/include/duckdb/common/types/data_chunk.hpp`, `src/common/types/data_chunk.cpp`, `src/common/types/vector.cpp`, `src/main/capi/v2/capi_v2_data_chunk.cpp` and `src/include/duckdb/main/query_result_stream.hpp`. It takes MatrixOne's batch/vector/nulls separation and lifecycle awareness from `pkg/container/batch/batch.go`, `pkg/container/vector/vector.go`, `pkg/container/nulls/nulls.go`, `pkg/vm/pipeline/pipeline.go` and `pkg/vm/process/process2.go`. Their internal binary formats, mpool, process and pipeline are deliberately not adopted. Arrow C Data Interface is deferred because this ABI has no release callback or borrowed-lifetime contract.
+
+This slice has no SQL route, ABI feature negotiation or performance result. Decimal metadata, temporal display semantics, vectors, STATUS and full schema fixtures remain next-step coverage before production SELECT integration.
+
+### C-09.1a补修状态
+
+共享 `testdata/c09-1a-typed-batch/` fixture 已由 Rust 和 Go 测试直接读取，包含 END、定长整数 batch、混合 NULL/Text/JSON-shaped/Binary/Vector/Vector64 batch、STATUS、ERROR，以及 magic、version、type、flags、length、sequence、截断、UTF-8 和 trailing bytes 反例。codec 对 NULL bitmap 的低位优先规则按非 NULL 数量消费定长值，变长列固定 `row_count + 1` offsets，Vector/Vector64 校验 dimension。该实现仍是测试域协议代码，没有默认 SQL 路由、ABI 协商或性能结论。
+
+### C-09.1a semantic codec closure
+
+`testdata/c09-1a-typed-batch/manifest.json` is the canonical fixture manifest. Rust and Go read the same `.bin` files and perform semantic checks. The legal set includes SCHEMA, signed/unsigned/float batch, mixed NULL/Text/JSON-shaped/Binary/Vector/Vector64 batch, STATUS, ERROR, END and CANCEL_ACK. Mixed batch assertions include NULL rows, exact text and binary payloads, f32/f64 dimensions and every vector element. Negative fixtures are read by both languages and classify magic, version, type, flags, length, identity, sequence, truncation, UTF-8, SQLSTATE, kind, bitmap, offset, dimension and resource failures. The codec remains test-owned and does not change the JSON SQL route.
+
+### C-09.1a fixture normalization closure
+
+每个负例 fixture 从对应合法 frame 派生，只改变一个协议字段或一个 payload 约束。`start.bin` 从 `batch-mixed.bin` 复制，仅把列 9 的终点 offset 从 3 改为 2，保留 magic、版本、frame type、flags、header、frame length、identity、sequence、schema、bitmap 和所有 payload 合法，因此只触发 `offset`。Rust 和 Go 都遍历同一 manifest 并读取同一 `.bin`，逐字段比较合法结果和错误类别。Go 固定宽度列按 kind 读取，NULL 只减少读取次数，ERROR 返回 fixture 中实际的五字节 SQLSTATE。默认 SQL 继续走 JSON，没有 ABI feature negotiation，也没有性能收益结论。
+
+### C-09.1a semantic closure (2026-12-22)
+
+Rust and Go now compare every legal fixture result to the same manifest `expected` object, including all schema fields, every batch column, NULL positions and values, STATUS fields, and ERROR code, SQLSTATE and message. Both decoders reject sequence values at or above 65,536, enforce decimal width 1..38 with scale no greater than width, apply the 4 MiB field limit before allocation, and classify fixed-width payload size failures as `length`. The added `bad-decimal.bin` is derived from `schema.bin` by changing only the decimal width from 10 to 39. This remains a test-only contract with the JSON SQL route and ABI unchanged.
+
+### C-09.1a final gate hardening (2026-12-22)
+
+The Rust and Go fixture tests assert the exact canonical manifest case count. `sequence-limit.bin` is derived from `end.bin` with only the eight-byte sequence field at offset 41 changed from 0 to 65,536, and both decoders classify it as `sequence`. This is an independent upper-bound negative case alongside `bad-sequence.bin`, which continues to cover a sequence mismatch. The codec remains test-only and the default SQL path remains JSON.
