@@ -35,7 +35,7 @@ flowchart LR
 | 对比项 | MatrixOne | matrixone-rs |
 |---|---|---|
 | 内核 | 主要用 Go 实现 SQL 和存储引擎 | Go 负责连接与会话，Rust 负责 SQL、事务与存储 |
-| 查询 | [列式算子](https://github.com/matrixorigin/matrixone/tree/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec)按批处理数据 | [向量化执行器](crates/kernel/src/execute/)已承接扫描、聚合、窗口函数和 JOIN，部分复杂查询仍在迁移 |
+| 查询 | [列式算子](https://github.com/matrixorigin/matrixone/tree/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec)按批处理数据 | [向量化执行器](crates/kernel/src/execute/)已承接扫描、聚合、窗口函数、JOIN、集合、派生来源、视图和受支持的子查询形状。未实现或尚未完成对齐的形状按[兼容矩阵](docs/compatibility.md)单列 |
 | 存储 | [TAE](https://github.com/matrixorigin/matrixone/tree/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/tae) 存储引擎，支持对象存储 | RocksDB 接收写入，后台将数据封装为本地不可变的 MOBJ 列块 |
 | 部署 | 支持单机部署和存算分离的分布式部署 | 单机、单进程，可用 Docker 启动 |
 
@@ -133,13 +133,13 @@ make build
 
 ## 开发路线
 
-**已合入**　[统一列存](docs/adr/0192-single-column-engine.md)、[JOIN](docs/adr/0195-unify-vector-executor-p3a.md)、[集合与派生来源](docs/adr/0196-unify-vector-executor-p3b.md)、[基础子查询](docs/adr/0197-unify-vector-executor-p3c1.md)和[部分复杂关联子查询](docs/adr/0198-unify-vector-executor-p3c2.md)。其余子查询仍在迁移。
+**执行器统一已合入**　[统一列存](docs/adr/0192-single-column-engine.md)、[JOIN](docs/adr/0195-unify-vector-executor-p3a.md)、[集合与派生来源](docs/adr/0196-unify-vector-executor-p3b.md)、[基础子查询](docs/adr/0197-unify-vector-executor-p3c1.md)、[关联子查询](docs/adr/0198-unify-vector-executor-p3c2.md)、[统一子查询绑定和物理执行](docs/adr/0199-unify-vector-executor-p3c3.md)以及[统一查询执行入口](docs/adr/0200-single-query-executor.md)。已接入的查询来源共用列批编译器和物理执行路径，尚未实现的查询形状按兼容矩阵单列，不再保留旧执行器迁移任务。
 
 | 阶段 | 要解决的问题 |
 |---|---|
-| **A · 当前** | 统一子查询和预处理，移除旧执行器与回退开关 |
+| **A · 已完成** | 统一查询执行入口，移除旧执行器与回退开关 |
 | **B · 事务** | 降低读写等待，验证真正的可重复读 |
-| **C · 计算** | 多核调度、跨语言二进制批量传输与成本优化 |
+| **C · 当前** | 先建立 JSON 通道基线，再设计和实现跨语言二进制批量传输，并继续做成本优化 |
 | **D · 检索** | 完善已有的 IVFFlat，实现目前尚不支持的 HNSW，验证向量与全文混合查询 |
 | **E · 单机验收** | 回放固定 MO 用例，检查业务、性能、存储与恢复 |
 | **F · 分布式** | 单机达标后评审复制、对象存储和读写扩展 |

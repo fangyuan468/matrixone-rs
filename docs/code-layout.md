@@ -1,6 +1,6 @@
 # 代码导览
 
-按问题找入口。完整文件列表和物理行数由 [make inventory](code-size-report.md) 维护。设计边界看[系统架构](architecture.md)，开发顺序看[路线图](roadmap.md)。查询执行路径按[阶段 A 第 4 刀候选](adr/0200-single-query-executor.md)核对。
+按问题找入口。完整文件列表和物理行数由 [make inventory](code-size-report.md) 维护。设计边界看[系统架构](architecture.md)，开发顺序看[路线图](roadmap.md)。查询执行路径按[统一查询执行入口](adr/0200-single-query-executor.md)核对。
 
 ## 从客户端追到查询结果
 
@@ -9,6 +9,7 @@
 | 服务启动、版本和关闭 | [cmd/mors](../cmd/mors/) | [网关](../internal/gateway/)的握手、连接与协议处理 |
 | 结果类型或二进制编码不对 | [gateway/result.go](../internal/gateway/result.go) | Rust 返回的列类型、长度和符号。不要在 Go 猜 SQL 返回类型 |
 | ABI 版本、请求、释放或取下一帧 | [internal/kernel](../internal/kernel/) | [桥接层](../crates/bridge/src/database.rs)的句柄、pending、fetch 和 token，见[接口契约](native-api.md) |
+| Go↔Rust 通道成本或结果分帧 | [internal/kernel/database.go](../internal/kernel/database.go) | 当前 JSON request/reply、8 MiB 帧、`fetch` 累积和 C buffer 所有权。C-09.0 先建立真实网关基线 |
 | 会话、权限和预处理不一致 | [engine.rs](../crates/kernel/src/engine.rs) | [SQL PREPARE](../crates/kernel/src/engine/session_prepare.rs)、[来源授权与路由](../crates/kernel/src/engine/select_source.rs) |
 | 列名、类型、参数或表达式错误 | [sql.rs](../crates/kernel/src/sql.rs)、[bind.rs](../crates/kernel/src/bind.rs) | [类型](../crates/kernel/src/types.rs)、[算术](../crates/kernel/src/arithmetic.rs)、[求值](../crates/kernel/src/expr.rs)及列批表达式 |
 

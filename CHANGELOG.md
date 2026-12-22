@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-22 — 明确 C-09 二进制批量通道先测量后实现
+
+- **Docs** 明确 C-08 已完成多核调度基础和证据收口，当前生产并行边界仍限于冷块扫描与 ORDER BY 输入扫描，未宣称 Hash Join、排序主体或关联子查询主体并行化，也未宣称性能收益。
+- **Docs** 明确 C-09.0 先用真实 Go 网关建立当前 JSON 通道的编解码、复制、分帧、GC、取消和连接重用基线，再写协议 ADR。二进制批量通道的 ABI、所有权和背压设计在基线完成前不视为已实现。
+- **Docs** 更新 README、ADR 索引和子查询 ADR 的执行器状态，明确 A-4 已完成、当前阶段为 C-09.0，避免把已合入的统一执行器写成仍在迁移。
+
 ### 2026-12-22 — C-08 证据序列绑定与并发语义收口
 
 - **Fixed** fairness worker 在 `Session::execute` 的 test-only thread-local hook 中分配 `launch_seq` 并记录调用边界时间，gate 进入事件分配独立的 `entered_seq`。summary 的 launch/entered order 和 index 0 的 entered、cancelled、finished 时间现在逐条绑定到对应 `C08_FAIR_QUERY`。
