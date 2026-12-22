@@ -1,7 +1,111 @@
-//! Test-only v1 decoder. JSON values are the owned comparison model, never the wire format.
+//! Typed result frame encoder. The test decoder below remains the semantic fixture oracle.
+use mors_kernel::engine::{Error, Reply};
+#[cfg(test)]
 use serde_json::{Value, json};
+#[cfg(test)]
 type Result<T> = std::result::Result<T, &'static str>;
+
+fn header(typ: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(49 + payload.len());
+    out.extend_from_slice(b"MORSBCH1");
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.push(typ);
+    out.extend_from_slice(&[0u32, 21, 16, 11, 3, 3, 3][typ as usize].to_le_bytes());
+    out.extend_from_slice(&49u16.to_le_bytes());
+    out.extend_from_slice(&((49 + payload.len()) as u64).to_le_bytes());
+    out.extend_from_slice(&7u64.to_le_bytes());
+    out.extend_from_slice(&9u64.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+pub(crate) fn encode_schema(reply: &Reply) -> std::result::Result<Vec<u8>, Error> {
+    let mut p = Vec::new();
+    p.extend_from_slice(&(reply.columns.len() as u32).to_le_bytes());
+    for (i, c) in reply.columns.iter().enumerate() {
+        let (kind, width, scale, dim) = match c.kind.as_str() {
+            "int" => (1, 0, 0, 0),
+            "boolean" => (0, 0, 0, 0),
+            "varchar" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
+            "text" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
+            "json" => (10, 0, 0, 0),
+            _ => return Err(Error::unsupported(format!("typed kind {}", c.kind))),
+        };
+        if c.name.len() > u16::MAX as usize {
+            return Err(Error::new(1037, "HY001", "typed schema too large"));
+        }
+        p.extend_from_slice(&(i as u16).to_le_bytes());
+        p.push(kind);
+        p.extend_from_slice(&(width as u32).to_le_bytes());
+        p.push(scale as u8);
+        p.extend_from_slice(&(dim as u32).to_le_bytes());
+        p.extend_from_slice(&(c.name.len() as u16).to_le_bytes());
+        p.extend_from_slice(c.name.as_bytes());
+    }
+    Ok(header(1, 0, &p))
+}
+pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u8>, Error> {
+    let rows = reply.rows.len();
+    let cols = reply.columns.len();
+    let mut p = Vec::new();
+    p.extend_from_slice(&(rows as u32).to_le_bytes());
+    p.extend_from_slice(&(cols as u32).to_le_bytes());
+    for col in 0..cols {
+        let kind = match reply.columns[col].kind.as_str() {
+            "int" => 1,
+            "boolean" => 0,
+            "text" | "varchar" => 9,
+            "json" => 10,
+            _ => {
+                return Err(Error::unsupported(format!(
+                    "typed kind {}",
+                    reply.columns[col].kind
+                )));
+            }
+        };
+        p.push(kind);
+        p.extend_from_slice(&0u32.to_le_bytes());
+        let mut bitmap = vec![0u8; rows.div_ceil(8)];
+        let mut data = Vec::new();
+        let mut offsets = Vec::with_capacity(rows + 1);
+        offsets.push(0u32);
+        for (r, row) in reply.rows.iter().enumerate() {
+            match row.get(col) {
+                Some(mors_kernel::engine::Cell::Null) | None => bitmap[r / 8] |= 1 << (r % 8),
+                Some(mors_kernel::engine::Cell::Int(v)) if kind == 1 => {
+                    data.extend_from_slice(&v.to_le_bytes())
+                }
+                Some(mors_kernel::engine::Cell::Text(s))
+                | Some(mors_kernel::engine::Cell::Json(s))
+                    if kind == 9 || kind == 10 =>
+                {
+                    data.extend_from_slice(s.as_bytes())
+                }
+                _ => return Err(Error::unsupported("typed cell kind")),
+            };
+            offsets.push(data.len() as u32);
+        }
+        p.extend_from_slice(&(bitmap.len() as u32).to_le_bytes());
+        p.extend_from_slice(&bitmap);
+        p.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        if kind == 9 || kind == 10 {
+            for x in offsets {
+                p.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        p.extend_from_slice(&data);
+    }
+    if p.len() + 49 > 8 * 1024 * 1024 {
+        return Err(Error::new(1037, "HY001", "typed frame exceeds 8 MiB"));
+    }
+    Ok(header(2, seq, &p))
+}
+pub(crate) fn encode_end(seq: u64) -> Vec<u8> {
+    header(5, seq, &[])
+}
+#[cfg(test)]
 struct Reader<'a>(&'a [u8]);
+#[cfg(test)]
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let (a, b) = self.0.split_at_checked(n).ok_or("truncated")?;
@@ -152,6 +256,7 @@ impl<'a> Reader<'a> {
         Ok(json!({"kind":k,"dimension":dim,"nulls":nulls,"values":values}))
     }
 }
+#[cfg(test)]
 fn number(x: f64) -> Result<Value> {
     if !x.is_finite() {
         return Err("float");
@@ -162,6 +267,7 @@ fn number(x: f64) -> Result<Value> {
         Ok(json!(x))
     }
 }
+#[cfg(test)]
 fn check_kind(k: u8, d: usize) -> Result<()> {
     if k > 13 {
         return Err("kind");
@@ -174,6 +280,7 @@ fn check_kind(k: u8, d: usize) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
 fn decode_frame(b: &[u8], schema: &[Value], seq: u64) -> Result<Value> {
     if b.len() < 49 {
         return Err("truncated");

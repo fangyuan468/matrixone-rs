@@ -3,7 +3,6 @@
 const ABI_VERSION: u32 = (15 << 16) | 3;
 
 mod database;
-#[cfg(test)]
 mod typed_batch;
 
 /// ABI version is `(major << 16) | minor`. Major mismatches are incompatible.

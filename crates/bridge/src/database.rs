@@ -1,3 +1,4 @@
+use crate::typed_batch;
 use mors_kernel::engine::{
     AuthAttempt, Cell, Engine, Error, MAX_NATIVE_REQUEST, MAX_RESPONSE, Reply, Session,
     TransactionIsolation, UserSessionIdentity,
@@ -19,10 +20,15 @@ use std::{
 struct Connection {
     state: Mutex<Session>,
     // One unsent result per connection. Lock session, then this.
-    pending: Mutex<Option<Reply>>,
+    pending: Mutex<Option<Pending>>,
     engine: Arc<Engine>,
     cancel: Arc<AtomicBool>,
     closed: AtomicBool,
+}
+struct Pending {
+    reply: Reply,
+    stage: u8,
+    sequence: u64,
 }
 #[derive(Default)]
 struct Registry {
@@ -192,6 +198,8 @@ enum Request {
         prepare: bool,
         #[serde(default)]
         prepared_execution: bool,
+        #[serde(default)]
+        result_format: Option<String>,
     },
     LocalInspect {
         handle: u64,
@@ -322,7 +330,12 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     finished: false,
                     cancel: Arc::clone(&connection.cancel),
                 };
-                frame_reply(&connection, session.execute_local(&sql, Box::new(reader))?)
+                frame_reply(
+                    &connection,
+                    session.execute_local(&sql, Box::new(reader))?,
+                    0,
+                    0,
+                )
             }));
             match result {
                 Ok(value) => value,
@@ -338,6 +351,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
             params: vec![],
             prepare: false,
             prepared_execution: false,
+            result_format: None,
         }),
         Request::Execute {
             handle,
@@ -345,6 +359,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
             params,
             prepare,
             prepared_execution,
+            result_format,
         } => {
             let connection = connection(handle)?;
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -359,6 +374,11 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .pending
                     .lock()
                     .map_err(|_| internal("session poisoned"))? = None;
+                let typed = match result_format.as_deref().unwrap_or("json") {
+                    "json" => false,
+                    "typed_batch" => true,
+                    _ => return Err(internal("unknown result_format")),
+                };
                 let reply = if prepared_execution {
                     if prepare {
                         return Err(invalid());
@@ -367,7 +387,10 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 } else {
                     session.execute(&sql, &params, prepare)?
                 };
-                frame_reply(&connection, reply)
+                if typed && reply.columns.is_empty() {
+                    return Err(Error::unsupported("typed_batch requires a SELECT result"));
+                }
+                frame_reply(&connection, reply, if typed { 1 } else { 0 }, 0)
             }));
             match result {
                 Ok(value) => value,
@@ -395,7 +418,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .take()
                     .ok_or_else(|| internal("no result continuation"))?
             };
-            let value = frame_reply(&connection, stored);
+            let value = frame_reply(&connection, stored.reply, stored.stage, stored.sequence);
             drop(session);
             value
         }
@@ -665,13 +688,67 @@ fn invoke_value(request: Request) -> Result<Value> {
     }
 }
 
-fn frame_reply(connection: &Connection, mut reply: Reply) -> Result<Vec<u8>> {
+fn frame_reply(
+    connection: &Connection,
+    mut reply: Reply,
+    stage: u8,
+    sequence: u64,
+) -> Result<Vec<u8>> {
+    if stage == 1 {
+        *connection
+            .pending
+            .lock()
+            .map_err(|_| internal("session poisoned"))? = Some(Pending {
+            reply,
+            stage: 2,
+            sequence: 1,
+        });
+        let pending = connection
+            .pending
+            .lock()
+            .map_err(|_| internal("session poisoned"))?;
+        let frame = typed_batch::encode_schema(&pending.as_ref().unwrap().reply);
+        drop(pending);
+        if frame.is_err() {
+            *connection
+                .pending
+                .lock()
+                .map_err(|_| internal("session poisoned"))? = None;
+        }
+        return frame;
+    }
+    if stage == 2 {
+        let next = reply.detach_continuation()?.map(|rest| Pending {
+            reply: rest,
+            stage: 2,
+            sequence: sequence + 1,
+        });
+        let frame = typed_batch::encode_batch(&reply, sequence)?;
+        *connection
+            .pending
+            .lock()
+            .map_err(|_| internal("session poisoned"))? = next.or_else(|| {
+            Some(Pending {
+                reply: Reply::default(),
+                stage: 3,
+                sequence: sequence + 1,
+            })
+        });
+        return Ok(frame);
+    }
+    if stage == 3 {
+        return Ok(typed_batch::encode_end(sequence));
+    }
     if let Some(rest) = reply.detach_continuation()? {
         reply.cursor = 1;
         *connection
             .pending
             .lock()
-            .map_err(|_| internal("session poisoned"))? = Some(rest);
+            .map_err(|_| internal("session poisoned"))? = Some(Pending {
+            reply: rest,
+            stage: 0,
+            sequence: 0,
+        });
     } else {
         reply.cursor = 0;
     }
@@ -917,6 +994,7 @@ mod tests {
                             params: vec![],
                             prepare: false,
                             prepared_execution: false,
+                            result_format: None,
                         })
                         .unwrap();
                         invoke(Request::SessionClose { handle: session }).unwrap();

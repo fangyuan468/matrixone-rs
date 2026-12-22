@@ -397,6 +397,52 @@ func (s *Session) Close() error {
 func (s *Session) Execute(ctx context.Context, sql string, args ...any) (Reply, error) {
 	return s.execute(ctx, sql, args, false, false)
 }
+func (s *Session) ExecuteTyped(ctx context.Context, sql string, args ...any) (Reply, error) {
+	var result Reply
+	if !utf8.ValidString(sql) {
+		return result, errors.New("SQL must be UTF-8")
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	params := make([]Cell, len(args))
+	for i, v := range args {
+		c, e := parameter(v)
+		if e != nil {
+			return result, e
+		}
+		params[i] = c
+	}
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	s.stateMu.Lock()
+	if s.closed {
+		s.stateMu.Unlock()
+		return result, errors.New("session is closed")
+	}
+	resetErr := call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
+	s.stateMu.Unlock()
+	if resetErr != nil {
+		return result, resetErr
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-ctx.Done():
+			_ = s.Cancel()
+		case <-stop:
+		}
+	}()
+	result, err := typedCall(ctx, map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": false, "prepared_execution": false, "result_format": "typed_batch"})
+	close(stop)
+	<-done
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Reply{}, ctxErr
+	}
+	return result, err
+}
 func (s *Session) ExecutePrepared(ctx context.Context, sql string, args ...any) (Reply, error) {
 	return s.execute(ctx, sql, args, false, true)
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-23 — C-09.1b-1 typed SELECT handoff repair
+
+- **Fixed** aligned text/VARCHAR and JSON wire kinds with the C-09.1a contract, completed SCHEMA/BATCH/END continuation state, and preserved typed SQL error fallback through the existing JSON envelope.
+- **Validation** added lifecycle cancellation, decode bounds, JSON/typed parity, and a real multi-batch SELECT test. Capability bit 5 remains unadvertised.
+
 ### 2026-12-22 — C-09.1a final gate hardening
 
 - **Fixed** Rust and Go now assert the exact manifest case count and retain all fixture coverage.
