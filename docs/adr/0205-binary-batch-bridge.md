@@ -227,3 +227,7 @@ This slice has no SQL route, ABI feature negotiation or performance result. Deci
 ### C-09.1a补修状态
 
 共享 `testdata/c09-1a-typed-batch/` fixture 已由 Rust 和 Go 测试直接读取，包含 END、定长整数 batch、混合 NULL/Text/JSON-shaped/Binary/Vector/Vector64 batch、STATUS、ERROR，以及 magic、version、type、flags、length、sequence、截断、UTF-8 和 trailing bytes 反例。codec 对 NULL bitmap 的低位优先规则按非 NULL 数量消费定长值，变长列固定 `row_count + 1` offsets，Vector/Vector64 校验 dimension。该实现仍是测试域协议代码，没有默认 SQL 路由、ABI 协商或性能结论。
+
+### C-09.1a semantic codec closure
+
+`testdata/c09-1a-typed-batch/manifest.json` is the canonical fixture manifest. Rust and Go read the same `.bin` files and perform semantic checks. The legal set includes SCHEMA, signed/unsigned/float batch, mixed NULL/Text/JSON-shaped/Binary/Vector/Vector64 batch, STATUS, ERROR, END and CANCEL_ACK. Mixed batch assertions include NULL rows, exact text and binary payloads, f32/f64 dimensions and every vector element. Negative fixtures are read by both languages and classify magic, version, type, flags, length, identity, sequence, truncation, UTF-8, SQLSTATE, kind, bitmap, offset, dimension and resource failures. The codec remains test-owned and does not change the JSON SQL route.

@@ -87,7 +87,11 @@ func fixture(t *testing.T, name string) []byte {
 }
 func TestTypedBatchSharedFixtures(t *testing.T) {
 	for _, name := range []string{"end", "batch-int", "batch-mixed", "status", "error"} {
-		if err := typedDecode(fixture(t, name), 0, 7, 9); err != nil {
+		seq := uint64(0)
+		if name == "batch-int" || name == "batch-mixed" {
+			seq = 1
+		}
+		if err := typedDecode(fixture(t, name), seq, 7, 9); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}

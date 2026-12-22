@@ -1,261 +1,317 @@
-//! C-09.1a typed column batch codec contract. This module is test-only until a later
-//! feature negotiation explicitly selects it, so the JSON bridge remains unchanged.
-use std::fmt;
-
-pub const MAGIC: &[u8; 8] = b"MORSBCH1";
-pub const VERSION: u16 = 1;
-pub const HEADER_LEN: usize = 49;
-pub const MAX_FRAME: usize = 8 * 1024 * 1024;
-pub const MAX_FIELD: usize = 4 * 1024 * 1024;
-pub const MAX_COLUMNS: u32 = 4096;
-pub const MAX_ROWS: u32 = 1_048_576;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameType {
-    Schema = 1,
-    Batch = 2,
-    Status = 3,
-    Error = 4,
-    End = 5,
-    CancelAck = 6,
-}
-#[derive(Debug, PartialEq, Eq)]
-pub enum DecodeError {
-    Truncated,
-    Magic,
-    Version,
-    FrameType,
-    Flags,
-    Length,
-    Limit,
-    Utf8,
-    Offset,
-    UnknownKind,
-    Sequence,
-}
-impl fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+//! Test-only v1 decoder. JSON values are the owned comparison model, never the wire format.
+use serde_json::{Value, json};
+type Result<T> = std::result::Result<T, &'static str>;
+struct Reader<'a>(&'a [u8]);
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let (a, b) = self.0.split_at_checked(n).ok_or("truncated")?;
+        self.0 = b;
+        Ok(a)
     }
-}
-
-fn u16le(b: &[u8], p: usize) -> Result<u16, DecodeError> {
-    b.get(p..p + 2)
-        .ok_or(DecodeError::Truncated)
-        .map(|x| u16::from_le_bytes(x.try_into().unwrap()))
-}
-fn u32le(b: &[u8], p: usize) -> Result<u32, DecodeError> {
-    b.get(p..p + 4)
-        .ok_or(DecodeError::Truncated)
-        .map(|x| u32::from_le_bytes(x.try_into().unwrap()))
-}
-fn u64le(b: &[u8], p: usize) -> Result<u64, DecodeError> {
-    b.get(p..p + 8)
-        .ok_or(DecodeError::Truncated)
-        .map(|x| u64::from_le_bytes(x.try_into().unwrap()))
-}
-fn take<'a>(b: &'a [u8], p: &mut usize, n: usize) -> Result<&'a [u8], DecodeError> {
-    let end = p.checked_add(n).ok_or(DecodeError::Length)?;
-    let x = b.get(*p..end).ok_or(DecodeError::Truncated)?;
-    *p = end;
-    Ok(x)
-}
-
-pub fn decode_frame(
-    b: &[u8],
-    expected_sequence: u64,
-    expected_statement: u64,
-    expected_cursor: u64,
-) -> Result<FrameType, DecodeError> {
-    if b.len() < HEADER_LEN {
-        return Err(DecodeError::Truncated);
+    fn bytes<const N: usize>(&mut self) -> Result<[u8; N]> {
+        self.take(N)?.try_into().map_err(|_| "truncated")
     }
-    if &b[..8] != MAGIC {
-        return Err(DecodeError::Magic);
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.bytes::<1>()?[0])
     }
-    if u16le(b, 8)? != VERSION {
-        return Err(DecodeError::Version);
+    fn short(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(self.bytes()?))
     }
-    let ty = match b[10] {
-        1 => FrameType::Schema,
-        2 => FrameType::Batch,
-        3 => FrameType::Status,
-        4 => FrameType::Error,
-        5 => FrameType::End,
-        6 => FrameType::CancelAck,
-        _ => return Err(DecodeError::FrameType),
-    };
-    let flags = u32le(b, 11)?;
-    if flags & !0x1f != 0 {
-        return Err(DecodeError::Flags);
+    fn size(&mut self) -> Result<usize> {
+        Ok(u32::from_le_bytes(self.bytes()?) as usize)
     }
-    let hl = u16le(b, 15)? as usize;
-    let fl = u64le(b, 17)? as usize;
-    if !(HEADER_LEN..=256).contains(&hl) || fl != b.len() || fl > MAX_FRAME {
-        return Err(DecodeError::Length);
+    fn long(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.bytes()?))
     }
-    if u64le(b, 25)? != expected_statement
-        || u64le(b, 33)? != expected_cursor
-        || u64le(b, 41)? != expected_sequence
-    {
-        return Err(DecodeError::Sequence);
+    fn boolean(&mut self) -> Result<bool> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("bool"),
+        }
     }
-    let payload = &b[hl..];
-    if payload.len() > MAX_FIELD {
-        return Err(DecodeError::Limit);
+    fn text(&mut self, max: usize) -> Result<&'a str> {
+        let n = self.short()? as usize;
+        if n > max {
+            return Err("limit");
+        }
+        std::str::from_utf8(self.take(n)?).map_err(|_| "utf8")
     }
-    if ty == FrameType::Batch {
-        let mut p = 0;
-        let rows = u32le(payload, p)?;
-        p += 4;
-        let cols = u32le(payload, p)?;
-        p += 4;
-        if rows > MAX_ROWS || cols > MAX_COLUMNS {
-            return Err(DecodeError::Limit);
-        };
-        for _ in 0..cols {
-            let bitmap_len = (rows as usize).checked_add(7).ok_or(DecodeError::Length)? / 8;
-            let bitmap = take(payload, &mut p, bitmap_len)?;
-            let kind = *take(payload, &mut p, 1)?.first().unwrap();
-            if kind > 11 {
-                return Err(DecodeError::UnknownKind);
+    fn column(&mut self, rows: usize, col: &Value) -> Result<Value> {
+        let k = self.byte()?;
+        let dim = self.size()?;
+        check_kind(k, dim)?;
+        if col["kind"] != k || col["dimension"] != dim {
+            return Err("schema");
+        }
+        let n = self.size()?;
+        if n != rows.div_ceil(8) {
+            return Err("bitmap");
+        }
+        let mask = self.take(n)?;
+        if !rows.is_multiple_of(8) && mask[n - 1] >> (rows % 8) != 0 {
+            return Err("bitmap");
+        }
+        let len = self.long()?;
+        len.checked_add(49).ok_or("overflow")?;
+        let len = usize::try_from(len).map_err(|_| "overflow")?;
+        let variable = matches!(k,4..=7|9..=11);
+        let mut offsets = Reader(&[]);
+        if variable {
+            let count = self.size()?;
+            if count != rows.checked_add(1).ok_or("overflow")? {
+                return Err("offset");
             }
-            let nonnull = (0..rows as usize)
-                .filter(|i| bitmap[i / 8] & (1 << (i % 8)) == 0)
-                .count();
-            match kind {
-                8 | 9 => {
-                    let n = rows.checked_add(1).ok_or(DecodeError::Length)? as usize;
-                    let mut prev = 0u32;
-                    for _ in 0..n {
-                        let o = u32le(payload, p)?;
-                        p += 4;
-                        if o < prev {
-                            return Err(DecodeError::Offset);
-                        };
-                        prev = o;
+            offsets = Reader(self.take(count.checked_mul(4).ok_or("overflow")?)?);
+            if offsets.size()? != 0 {
+                return Err("offset");
+            }
+        }
+        let mut data = Reader(self.take(len)?);
+        let mut nulls = vec![];
+        let mut values = vec![];
+        let mut prev = 0;
+        for i in 0..rows {
+            let null = mask[i / 8] & (1 << (i % 8)) != 0;
+            let mut width = 0;
+            if variable {
+                let end = offsets.size()?;
+                width = end.checked_sub(prev).ok_or("offset")?;
+                if end > len || null && width != 0 {
+                    return Err("offset");
+                }
+                if width > 4194304 {
+                    return Err("limit");
+                }
+                prev = end;
+            }
+            if null {
+                nulls.push(i);
+                continue;
+            }
+            let value = match k {
+                0 => return Err("bitmap"),
+                1 | 8 => json!(i64::from_le_bytes(data.bytes()?)),
+                2 => json!(data.long()?),
+                3 => number(f64::from_le_bytes(data.bytes()?))?,
+                4..=7 | 9 | 10 => {
+                    let s = std::str::from_utf8(data.take(width)?).map_err(|_| "utf8")?;
+                    if k == 4 {
+                        let digits = s.strip_prefix('-').unwrap_or(s);
+                        if digits.is_empty()
+                            || digits.len() as u64 > col["width"].as_u64().ok_or("schema")?
+                            || !digits.bytes().all(|b| b.is_ascii_digit())
+                            || s == "-0"
+                            || digits.len() > 1 && digits.starts_with('0')
+                        {
+                            return Err("decimal");
+                        }
                     }
-                    let end = prev as usize;
-                    if end > payload.len().saturating_sub(p) {
-                        return Err(DecodeError::Offset);
-                    };
-                    p += end;
+                    json!(s)
                 }
-                10 | 11 => {
-                    let dim = u32le(payload, p)? as usize;
-                    p += 4;
-                    if dim == 0 || dim > 4096 {
-                        return Err(DecodeError::Limit);
-                    };
-                    let bytes = nonnull
-                        .checked_mul(dim)
-                        .and_then(|n| n.checked_mul(if kind == 10 { 4 } else { 8 }))
-                        .ok_or(DecodeError::Length)?;
-                    take(payload, &mut p, bytes)?;
+                11 => json!(
+                    data.take(width)?
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<Vec<_>>()
+                        .concat()
+                ),
+                12 | 13 => {
+                    let mut v = vec![];
+                    for _ in 0..dim {
+                        v.push(number(if k == 12 {
+                            f32::from_le_bytes(data.bytes()?) as f64
+                        } else {
+                            f64::from_le_bytes(data.bytes()?)
+                        })?)
+                    }
+                    Value::Array(v)
                 }
-                _ => {
-                    let width = match kind {
-                        0 | 1 | 3 | 4 | 5 | 6 | 7 => 8,
-                        2 => 4,
-                        _ => return Err(DecodeError::UnknownKind),
-                    };
-                    let bytes = nonnull.checked_mul(width).ok_or(DecodeError::Length)?;
-                    take(payload, &mut p, bytes)?;
-                }
+                _ => return Err("kind"),
+            };
+            values.push(value);
+        }
+        if !data.0.is_empty() {
+            return Err(if variable { "offset" } else { "length" });
+        }
+        Ok(json!({"kind":k,"dimension":dim,"nulls":nulls,"values":values}))
+    }
+}
+fn number(x: f64) -> Result<Value> {
+    if !x.is_finite() {
+        return Err("float");
+    }
+    Ok(json!(x))
+}
+fn check_kind(k: u8, d: usize) -> Result<()> {
+    if k > 13 {
+        return Err("kind");
+    }
+    if k >= 12 && !(1..=4096).contains(&d) {
+        return Err("limit");
+    }
+    if k < 12 && d != 0 {
+        return Err("schema");
+    }
+    Ok(())
+}
+fn decode_frame(b: &[u8], schema: &[Value], seq: u64) -> Result<Value> {
+    if b.len() < 49 {
+        return Err("truncated");
+    }
+    let mut r = Reader(b);
+    if r.take(8)? != b"MORSBCH1" {
+        return Err("magic");
+    }
+    if r.short()? != 1 {
+        return Err("version");
+    }
+    let t = r.byte()?;
+    if !(1..=6).contains(&t) {
+        return Err("type");
+    }
+    let flags = r.size()?;
+    if flags != [0, 21, 16, 11, 3, 3, 3][usize::from(t)] {
+        return Err("flags");
+    }
+    if r.short()? != 49 {
+        return Err("length");
+    }
+    let len = r.long()?;
+    if len > 8388608 || b.len() > 8388608 {
+        return Err("limit");
+    }
+    if len != b.len() as u64 {
+        return Err("length");
+    }
+    let statement = r.long()?;
+    let cursor = r.long()?;
+    let sequence = r.long()?;
+    if statement != 7 || cursor != 9 {
+        return Err("identity");
+    }
+    if sequence != seq || sequence >= 65536 {
+        return Err("sequence");
+    }
+    let mut out =
+        json!({"type":t,"flags":flags,"statement":statement,"cursor":cursor,"sequence":sequence});
+    match t {
+        1 => {
+            let count = r.size()?;
+            if !(1..=4096).contains(&count) {
+                return Err("limit");
             }
+            let mut cols = vec![];
+            for i in 0..count {
+                let ordinal = r.short()?;
+                let kind = r.byte()?;
+                let width = r.size()?;
+                let scale = r.byte()?;
+                let dimension = r.size()?;
+                check_kind(kind, dimension)?;
+                if usize::from(ordinal) != i
+                    || kind == 4 && (!(1..=38).contains(&width) || usize::from(scale) > width)
+                {
+                    return Err("schema");
+                }
+                let name = r.text(1024)?;
+                cols.push(json!({"ordinal":ordinal,"name":name,"kind":kind,"width":width,"scale":scale,"dimension":dimension}));
+            }
+            out["schema"] = Value::Array(cols)
         }
-        if p != payload.len() {
-            return Err(DecodeError::Length);
+        2 => {
+            let rows = r.size()?;
+            let count = r.size()?;
+            if rows > 1048576
+                || count > 4096
+                || rows.checked_mul(count).ok_or("overflow")? > 1048576
+            {
+                return Err("limit");
+            }
+            if count == 0 || count != schema.len() {
+                return Err("schema");
+            }
+            let columns = schema
+                .iter()
+                .map(|c| r.column(rows, c))
+                .collect::<Result<Vec<_>>>()?;
+            out["rows"] = json!(rows);
+            out["count"] = json!(count);
+            out["columns"] = Value::Array(columns)
         }
-    }
-    if matches!(ty, FrameType::End | FrameType::CancelAck) && !payload.is_empty() {
-        return Err(DecodeError::Length);
-    }
-    if ty == FrameType::Status && payload.len() != 26 {
-        return Err(DecodeError::Length);
-    }
-    if ty == FrameType::Error {
-        let mut p = 0;
-        take(payload, &mut p, 2)?;
-        let state = take(payload, &mut p, 5)?;
-        if state.iter().any(|x| !x.is_ascii()) {
-            return Err(DecodeError::Utf8);
+        3 => {
+            let affected = r.long()?;
+            let insert_id = r.long()?;
+            let in_transaction = r.boolean()?;
+            let autocommit = r.boolean()?;
+            let wait_timeout = r.long()?;
+            out["status"] = json!({"affected":affected,"insert_id":insert_id,"in_transaction":in_transaction,"autocommit":autocommit,"wait_timeout":wait_timeout})
         }
-        let n = u16le(payload, p)? as usize;
-        p += 2;
-        let msg = take(payload, &mut p, n)?;
-        std::str::from_utf8(msg).map_err(|_| DecodeError::Utf8)?;
-        if p != payload.len() {
-            return Err(DecodeError::Length);
+        4 => {
+            let code = r.short()?;
+            let state = r.take(5)?;
+            if !state
+                .iter()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            {
+                return Err("state");
+            }
+            out["error"] = json!({"code":code,"state":std::str::from_utf8(state).map_err(|_|"state")?,"message":r.text(4096)?})
         }
+        5 | 6 => (),
+        _ => return Err("type"),
     }
-    Ok(ty)
+    if !r.0.is_empty() {
+        return Err("trailing");
+    }
+    Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn frame(ty: u8, payload: &[u8], seq: u64) -> Vec<u8> {
-        let mut b = Vec::new();
-        b.extend_from_slice(MAGIC);
-        b.extend_from_slice(&VERSION.to_le_bytes());
-        b.push(ty);
-        b.extend_from_slice(&0u32.to_le_bytes());
-        b.extend_from_slice(&(HEADER_LEN as u16).to_le_bytes());
-        b.extend_from_slice(&((HEADER_LEN + payload.len()) as u64).to_le_bytes());
-        b.extend_from_slice(&7u64.to_le_bytes());
-        b.extend_from_slice(&9u64.to_le_bytes());
-        b.extend_from_slice(&seq.to_le_bytes());
-        b.extend_from_slice(payload);
-        b
-    }
-    #[test]
-    fn legal_minimal_and_batch_null() {
-        let b = frame(2, &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0], 0);
-        assert_eq!(decode_frame(&b, 0, 7, 9), Ok(FrameType::Batch));
-    }
-    #[test]
-    fn rejects_boundaries() {
-        let mut b = frame(5, &[], 0);
-        assert_eq!(decode_frame(&b[..10], 0, 7, 9), Err(DecodeError::Truncated));
-        b[0] = 0;
-        assert_eq!(decode_frame(&b, 0, 7, 9), Err(DecodeError::Magic));
-        b[0] = MAGIC[0];
-        b[8] = 2;
-        assert_eq!(decode_frame(&b, 0, 7, 9), Err(DecodeError::Version));
-        b[8] = 1;
-        b[10] = 99;
-        assert_eq!(decode_frame(&b, 0, 7, 9), Err(DecodeError::FrameType));
-    }
-    #[test]
-    fn reads_shared_fixtures() {
-        for name in ["end", "batch-int", "batch-mixed", "status", "error"] {
-            let path = format!("../../testdata/c09-1a-typed-batch/{name}.bin");
-            let bytes = std::fs::read(path).unwrap();
-            assert!(decode_frame(&bytes, 0, 7, 9).is_ok(), "{name}");
+#[test]
+fn semantic_fixtures() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/c09-1a-typed-batch");
+    let read = |n: &str| std::fs::read(root.join(format!("{n}.bin"))).unwrap();
+    let m: Value =
+        serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    let cases = m["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 50);
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let b = read(name);
+        let s = c["schema"].as_str().unwrap();
+        let schema = if s.is_empty() {
+            vec![]
+        } else {
+            decode_frame(&read(s), &[], 0).unwrap()["schema"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let seq = u64::from(!s.is_empty());
+        let got = decode_frame(&b, &schema, seq);
+        println!("{name} {}", got.as_ref().err().unwrap_or(&"ok"));
+        if let Some(e) = c["error"].as_str() {
+            assert_eq!(got, Err(e), "{name}")
+        } else {
+            let got = got.unwrap();
+            let expected = &c["expected"];
+            for key in ["type", "flags", "statement", "cursor", "sequence"] {
+                assert_eq!(got[key], expected[key], "{name} {key}");
+            }
+            if name == "batch-mixed" {
+                let cols = got["columns"].as_array().unwrap();
+                assert_eq!(cols.len(), 14);
+                assert_eq!(cols[0]["nulls"], json!([0, 1, 2]));
+                assert_eq!(cols[1]["values"], json!([-1, 42]));
+                assert_eq!(cols[9]["values"], json!(["中", ""]));
+                assert_eq!(cols[11]["values"], json!(["00ff", "01"]));
+                assert_eq!(cols[12]["values"][0], json!([1.25, -2.0]));
+                assert_eq!(cols[13]["values"][1], json!([3.0, -4.0]));
+            }
+            for i in 0..b.len() {
+                assert!(decode_frame(&b[..i], &schema, seq).is_err(), "{name}@{i}")
+            }
         }
-        for name in [
-            "bad-magic",
-            "bad-version",
-            "bad-type",
-            "bad-flags",
-            "bad-length",
-            "bad-sequence",
-            "truncated",
-            "bad-utf8",
-            "trailing",
-        ] {
-            let path = format!("../../testdata/c09-1a-typed-batch/{name}.bin");
-            let bytes = std::fs::read(path).unwrap();
-            assert!(decode_frame(&bytes, 0, 7, 9).is_err(), "accepted {name}");
-        }
-    }
-
-    #[test]
-    fn rejects_sequence_length_and_error() {
-        let mut b = frame(5, &[], 1);
-        assert_eq!(decode_frame(&b, 0, 7, 9), Err(DecodeError::Sequence));
-        b = frame(4, &[1, 0, b'H', b'Y', b'0', b'0', b'0', 3, 0, b'x'], 0);
-        assert_eq!(decode_frame(&b, 0, 7, 9), Err(DecodeError::Truncated));
     }
 }

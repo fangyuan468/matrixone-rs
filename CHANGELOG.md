@@ -5329,3 +5329,9 @@
 - **Fixed** Rust/Go 共同读取版本化二进制 golden fixture，补齐 NULL-aware batch、变长列、Vector/Vector64、STATUS、ERROR 和非法帧拒绝边界。
 - **Validation** Docker Rust/Go 窄测、`make check-docker`、inventory、Python unittest 和 diff 检查均通过。
 - **Limitations** typed batch 仍未接入默认 JSON SQL 路径，没有 ABI 变更和性能收益结论。
+
+### 2026-12-22 — C-09.1a semantic codec closure
+
+- **Fixed** Rust and Go now decode shared typed-batch fixtures into structured semantic results and compare NULL positions, values, vectors, STATUS and ERROR fields.
+- **Validation** Both language narrow suites consume the same legal and illegal fixture files.
+- **Limitations** This remains codec-only. Default SQL stays JSON and C-09.1b negotiation/SELECT integration is pending.
