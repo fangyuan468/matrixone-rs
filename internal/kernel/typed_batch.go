@@ -81,11 +81,15 @@ func typedHeaderMinimal(b []byte) (byte, typedWireReader, error) {
 	if len(b) < 49 || string(b[:8]) != "MORSBCH1" || binary.LittleEndian.Uint16(b[8:10]) != 1 {
 		return 0, typedWireReader{}, errors.New("invalid typed frame")
 	}
-	if binary.LittleEndian.Uint16(b[15:17]) != 49 || binary.LittleEndian.Uint64(b[17:25]) != uint64(len(b)) {
+	if b[10] < 1 || b[10] > 6 || binary.LittleEndian.Uint32(b[11:15]) != []uint32{0, 21, 16, 11, 3, 3, 3}[b[10]] || binary.LittleEndian.Uint16(b[15:17]) != 49 || binary.LittleEndian.Uint64(b[17:25]) != uint64(len(b)) || len(b) > 8*1024*1024 {
 		return 0, typedWireReader{}, errors.New("invalid typed frame length")
+	}
+	if binary.LittleEndian.Uint64(b[25:33]) != 7 || binary.LittleEndian.Uint64(b[33:41]) != 9 {
+		return 0, typedWireReader{}, errors.New("invalid typed frame identity")
 	}
 	return b[10], typedWireReader{b: b[49:]}, nil
 }
+func typedSequence(b []byte) uint64 { return binary.LittleEndian.Uint64(b[41:49]) }
 func typedCall(ctx context.Context, request map[string]any) (out Reply, err error) {
 	out.Autocommit = true
 	started := false
@@ -111,6 +115,9 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 	}
 	if typ != 1 {
 		return out, errors.New("typed schema frame required")
+	}
+	if typedSequence(data) != 0 {
+		return out, errors.New("typed schema sequence mismatch")
 	}
 	count, e := r.u32()
 	if e != nil || count == 0 || count > 4096 {
@@ -154,7 +161,20 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 		case 0:
 			c.Kind = "boolean"
 		case 1:
-			c.Kind = "int"
+			switch width {
+			case 8:
+				c.Kind = "int8"
+			case 16:
+				c.Kind = "int16"
+			case 24:
+				c.Kind = "int24"
+			case 32:
+				c.Kind = "int32"
+			case 64:
+				c.Kind = "int64"
+			default:
+				c.Kind = "int"
+			}
 		case 9:
 			c.Kind = "varchar"
 			c.Length = &width
@@ -168,6 +188,8 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 	if len(r.b) != 0 {
 		return out, errors.New("typed schema trailing bytes")
 	}
+	expectedSequence := uint64(1)
+	statusSeen := false
 	for {
 		if err = ctx.Err(); err != nil {
 			return out, err
@@ -183,11 +205,56 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 		if e != nil {
 			return out, e
 		}
+		if typedSequence(data) != expectedSequence {
+			return out, errors.New("typed frame sequence mismatch")
+		}
 		if typ == 5 {
+			if !statusSeen {
+				return out, errors.New("typed END before STATUS")
+			}
 			if len(r.b) != 0 {
 				return out, errors.New("typed END trailing bytes")
 			}
 			break
+		}
+		if typ == 3 {
+			if statusSeen {
+				return out, errors.New("duplicate typed STATUS")
+			}
+			if len(r.b) != 26 {
+				return out, errors.New("invalid typed STATUS length")
+			}
+			out.Affected, e = r.u64()
+			if e != nil {
+				return out, e
+			}
+			out.InsertID, e = r.u64()
+			if e != nil {
+				return out, e
+			}
+			inTx, e := r.u8()
+			if e != nil || inTx > 1 {
+				return out, errors.New("invalid typed in_transaction")
+			}
+			auto, e := r.u8()
+			if e != nil || auto > 1 {
+				return out, errors.New("invalid typed autocommit")
+			}
+			out.InTransaction = inTx == 1
+			out.Autocommit = auto == 1
+			out.WaitTimeout, e = r.u64()
+			if e != nil {
+				return out, e
+			}
+			if len(r.b) != 0 {
+				return out, errors.New("typed STATUS trailing bytes")
+			}
+			statusSeen = true
+			expectedSequence++
+			continue
+		}
+		if statusSeen {
+			return out, errors.New("typed BATCH after STATUS")
 		}
 		if typ != 2 {
 			return out, fmt.Errorf("unexpected typed frame type %d", typ)
@@ -195,6 +262,10 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 		if e = decodeTypedBatch(&out, &r); e != nil {
 			return out, e
 		}
+		expectedSequence++
+	}
+	if params, ok := request["params"].([]Cell); ok {
+		out.Parameters = len(params)
 	}
 	return out, nil
 }
@@ -232,7 +303,7 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 		switch out.Columns[c].Kind {
 		case "boolean":
 			expectedKind = 0
-		case "int":
+		case "int", "int8", "int16", "int24", "int32", "int64":
 			expectedKind = 1
 		case "varchar", "text":
 			expectedKind = 9
@@ -294,6 +365,7 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 		if kind == 0 && payloadN != 0 {
 			return errors.New("typed boolean payload mismatch")
 		}
+		valueIndex := 0
 		for i := 0; i < rows; i++ {
 			if bitmap[i/8]&(1<<uint(i%8)) != 0 {
 				vals[i][c] = Cell{Type: "null"}
@@ -303,7 +375,12 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 			case 0:
 				return errors.New("non-null boolean is unsupported")
 			case 1:
-				v := int64(binary.LittleEndian.Uint64(payload[i*8:]))
+				start := valueIndex * 8
+				if start < 0 || start+8 > len(payload) {
+					return errors.New("typed integer payload truncated")
+				}
+				v := int64(binary.LittleEndian.Uint64(payload[start : start+8]))
+				valueIndex++
 				raw, _ := json.Marshal(v)
 				vals[i][c] = Cell{Type: "int", Value: raw}
 			case 9, 10:

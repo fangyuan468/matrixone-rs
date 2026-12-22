@@ -27,4 +27,4 @@
 
 ## 验收与后续
 
-接口改动按[开发门禁](development-gates.md)核对版本混用、C 布局、错误输入、重复释放、关闭与取消竞争、跨帧读取、真实驱动和恢复。阶段 C 的[二进制批量通道](roadmap.md#stage-c)分为两步。C-09.0 先用真实 Go 网关测量当前 JSON 通道的编解码、复制、分帧、GC 和取消成本，再在 ADR 中定义 typed column batch、所有权、背压、断连清理和版本协商。C-09.1 完成协议实现后，才更新 C 头文件、Rust 导出、Go 启动检查和契约测试。当前 ABI 15.3 仍使用 JSON。
+接口改动按[开发门禁](development-gates.md)核对版本混用、C 布局、错误输入、重复释放、关闭与取消竞争、跨帧读取、真实驱动和恢复。阶段 C 的[二进制批量通道](roadmap.md#stage-c)分为两步。C-09.0 的 JSON 基线已完成，C-09.1a 定义并验证 typed column batch 契约，C-09.1b-1 接入显式、未广告的窄 plain SELECT 结果路径。默认 JSON 保持不变，ABI 15.3 的布局和 `MorsBuffer` 所有权保持不变。当前 typed 路径支持整数、NULL、文本/VARCHAR 和 JSON，并通过同一会话 fetch 读取后续批次。

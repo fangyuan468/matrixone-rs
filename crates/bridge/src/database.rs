@@ -29,6 +29,26 @@ struct Pending {
     reply: Reply,
     stage: u8,
     sequence: u64,
+    status: TypedStatus,
+}
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TypedStatus {
+    pub(crate) affected: u64,
+    pub(crate) insert_id: u64,
+    pub(crate) in_transaction: bool,
+    pub(crate) autocommit: bool,
+    pub(crate) wait_timeout: u64,
+}
+impl TypedStatus {
+    fn from_reply(reply: &Reply) -> Self {
+        Self {
+            affected: reply.affected,
+            insert_id: reply.insert_id,
+            in_transaction: reply.in_transaction,
+            autocommit: reply.autocommit,
+            wait_timeout: reply.wait_timeout,
+        }
+    }
 }
 #[derive(Default)]
 struct Registry {
@@ -335,6 +355,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     session.execute_local(&sql, Box::new(reader))?,
                     0,
                     0,
+                    TypedStatus::default(),
                 )
             }));
             match result {
@@ -379,6 +400,14 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     "typed_batch" => true,
                     _ => return Err(internal("unknown result_format")),
                 };
+                if typed && (prepare || prepared_execution) {
+                    return Err(Error::unsupported(
+                        "typed_batch prepared SELECT is not supported",
+                    ));
+                }
+                if typed {
+                    session.validate_typed_select(&sql, &params)?;
+                }
                 let reply = if prepared_execution {
                     if prepare {
                         return Err(invalid());
@@ -390,7 +419,11 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 if typed && reply.columns.is_empty() {
                     return Err(Error::unsupported("typed_batch requires a SELECT result"));
                 }
-                frame_reply(&connection, reply, if typed { 1 } else { 0 }, 0)
+                if typed {
+                    typed_batch::validate_reply(&reply)?;
+                }
+                let status = TypedStatus::from_reply(&reply);
+                frame_reply(&connection, reply, if typed { 1 } else { 0 }, 0, status)
             }));
             match result {
                 Ok(value) => value,
@@ -418,7 +451,13 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .take()
                     .ok_or_else(|| internal("no result continuation"))?
             };
-            let value = frame_reply(&connection, stored.reply, stored.stage, stored.sequence);
+            let value = frame_reply(
+                &connection,
+                stored.reply,
+                stored.stage,
+                stored.sequence,
+                stored.status,
+            );
             drop(session);
             value
         }
@@ -693,8 +732,10 @@ fn frame_reply(
     mut reply: Reply,
     stage: u8,
     sequence: u64,
+    status: TypedStatus,
 ) -> Result<Vec<u8>> {
     if stage == 1 {
+        let status = TypedStatus::from_reply(&reply);
         *connection
             .pending
             .lock()
@@ -702,6 +743,7 @@ fn frame_reply(
             reply,
             stage: 2,
             sequence: 1,
+            status,
         });
         let pending = connection
             .pending
@@ -722,6 +764,7 @@ fn frame_reply(
             reply: rest,
             stage: 2,
             sequence: sequence + 1,
+            status,
         });
         let frame = typed_batch::encode_batch(&reply, sequence)?;
         *connection
@@ -732,11 +775,24 @@ fn frame_reply(
                 reply: Reply::default(),
                 stage: 3,
                 sequence: sequence + 1,
+                status,
             })
         });
         return Ok(frame);
     }
     if stage == 3 {
+        *connection
+            .pending
+            .lock()
+            .map_err(|_| internal("session poisoned"))? = Some(Pending {
+            reply: Reply::default(),
+            stage: 4,
+            sequence: sequence + 1,
+            status,
+        });
+        return Ok(typed_batch::encode_status(status, sequence));
+    }
+    if stage == 4 {
         return Ok(typed_batch::encode_end(sequence));
     }
     if let Some(rest) = reply.detach_continuation()? {
@@ -748,6 +804,7 @@ fn frame_reply(
             reply: rest,
             stage: 0,
             sequence: 0,
+            status,
         });
     } else {
         reply.cursor = 0;

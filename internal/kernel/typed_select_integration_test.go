@@ -36,6 +36,101 @@ func TestTypedSelectJSONParity(t *testing.T) {
 			t.Fatalf("parity %s\njson=%s\ntyped=%s", sql, j, typedJSON)
 		}
 	}
+	for _, sql := range []string{"SELECT NULL, 7", "SELECT 1, NULL, 3"} {
+		jsonReply, err := session.Execute(ctx, sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		typedReply, err := session.ExecuteTyped(ctx, sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, _ := json.Marshal(jsonReply)
+		tj, _ := json.Marshal(typedReply)
+		if string(j) != string(tj) {
+			t.Fatalf("NULL parity %s\njson=%s\ntyped=%s", sql, j, tj)
+		}
+	}
+	if _, err := session.Execute(ctx, "CREATE TEMPORARY TABLE typed_nulls(id INT, v INT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Execute(ctx, "INSERT INTO typed_nulls VALUES (1, NULL), (2, 7), (3, NULL), (4, 9), (5, NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	jsonReply, err := session.Execute(ctx, "SELECT v FROM typed_nulls ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typedReply, err := session.ExecuteTyped(ctx, "SELECT v FROM typed_nulls ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := json.Marshal(jsonReply)
+	tj, _ := json.Marshal(typedReply)
+	if string(j) != string(tj) {
+		t.Fatalf("multi-row NULL parity\njson=%s\ntyped=%s", j, tj)
+	}
+	jsonReply, err = session.Execute(ctx, "SELECT ?", int64(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	typedReply, err = session.ExecuteTyped(ctx, "SELECT ?", int64(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ = json.Marshal(jsonReply)
+	tj, _ = json.Marshal(typedReply)
+	if string(j) != string(tj) {
+		t.Fatalf("parameter parity\njson=%s\ntyped=%s", j, tj)
+	}
+	if _, err := session.Execute(ctx, "BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	jsonReply, err = session.Execute(ctx, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typedReply, err = session.ExecuteTyped(ctx, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jsonReply.InTransaction != typedReply.InTransaction || jsonReply.Autocommit != typedReply.Autocommit {
+		t.Fatalf("transaction status mismatch JSON=%+v typed=%+v", jsonReply, typedReply)
+	}
+	if _, err := session.Execute(ctx, "SET autocommit = 0"); err != nil {
+		t.Fatal(err)
+	}
+	jsonReply, err = session.Execute(ctx, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typedReply, err = session.ExecuteTyped(ctx, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jsonReply.Autocommit != typedReply.Autocommit {
+		t.Fatalf("autocommit mismatch JSON=%v typed=%v", jsonReply.Autocommit, typedReply.Autocommit)
+	}
+	if _, err := session.Execute(ctx, "CREATE TEMPORARY TABLE typed_guard(id INT)"); err != nil {
+		t.Fatal(err)
+	}
+	bad, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": "INSERT INTO typed_guard VALUES (1)", "params": []Cell{}, "prepare": false, "prepared_execution": false, "result_format": "typed_batch"})
+	if err != nil || nativeError(bad) == nil {
+		t.Fatalf("typed INSERT should be rejected before execution err=%v", err)
+	}
+	countReply, err := session.Execute(ctx, "SELECT COUNT(*) FROM typed_guard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(countReply.Rows) != 1 || string(countReply.Rows[0][0].Value) != "0" {
+		t.Fatalf("typed guard wrote a row: %+v", countReply.Rows)
+	}
+	if _, err := session.ExecuteTyped(ctx, "SELECT TRUE"); err == nil {
+		t.Fatal("unsupported boolean should fail")
+	}
+	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("reuse after unsupported kind: %v", err)
+	}
 	if _, err := session.ExecuteTyped(ctx, "SELECT does_not_exist"); err == nil {
 		t.Fatal("expected SQL error")
 	} else {
@@ -75,10 +170,21 @@ func TestTypedSelectJSONParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	typ, _, err = typedHeaderMinimal(frame)
+	if err != nil || typ != 3 {
+		t.Fatalf("status frame type=%d err=%v", typ, err)
+	}
+	if got := binary.LittleEndian.Uint64(frame[41:49]); got != 2 {
+		t.Fatalf("status sequence=%d", got)
+	}
+	frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, _, err = typedHeaderMinimal(frame)
 	if err != nil || typ != 5 {
 		t.Fatalf("end frame type=%d err=%v", typ, err)
 	}
-	if got := binary.LittleEndian.Uint64(frame[41:49]); got != 2 {
+	if got := binary.LittleEndian.Uint64(frame[41:49]); got != 3 {
 		t.Fatalf("end sequence=%d", got)
 	}
 
@@ -120,6 +226,14 @@ func TestTypedSelectJSONParity(t *testing.T) {
 	seq2 := binary.LittleEndian.Uint64(frame[41:49])
 	if seq2 != seq1+1 {
 		t.Fatalf("continuation sequence %d after %d", seq2, seq1)
+	}
+	frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, _, err = typedHeaderMinimal(frame)
+	if err != nil || typ != 3 {
+		t.Fatalf("large status type=%d err=%v", typ, err)
 	}
 	frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
 	if err != nil {

@@ -1,9 +1,9 @@
 # Changelog
 
-### 2026-12-23 — C-09.1b-1 typed SELECT handoff repair
+### 2026-12-23 — C-09.1b-1 typed SELECT correctness repair
 
-- **Fixed** aligned text/VARCHAR and JSON wire kinds with the C-09.1a contract, completed SCHEMA/BATCH/END continuation state, and preserved typed SQL error fallback through the existing JSON envelope.
-- **Validation** added lifecycle cancellation, decode bounds, JSON/typed parity, and a real multi-batch SELECT test. Capability bit 5 remains unadvertised.
+- **Fixed** added a pre-execution Rust SELECT guard, fixed NULL-compressed integer decoding, restored Reply status through STATUS frames, and made unsupported typed values fail before a typed frame is exposed.
+- **Validation** covered JSON/typed parity, first/middle/last integer NULL rows, multi-batch continuation, transaction state, cancellation, SQL errors, and typed DML no-side-effect behavior. Capability bit 5 remains unadvertised and default JSON is unchanged.
 
 ### 2026-12-22 — C-09.1a final gate hardening
 

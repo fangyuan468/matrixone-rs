@@ -10,9 +10,9 @@
 | [cmd/mors-compare/main.go](../cmd/mors-compare/main.go) | 83 |
 | [cmd/mors/main.go](../cmd/mors/main.go) | 154 |
 | [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 400 |
-| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 1122 |
+| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 1179 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 34 |
-| [crates/bridge/src/typed_batch.rs](../crates/bridge/src/typed_batch.rs) | 431 |
+| [crates/bridge/src/typed_batch.rs](../crates/bridge/src/typed_batch.rs) | 474 |
 | [crates/kernel/src/account_privileges.rs](../crates/kernel/src/account_privileges.rs) | 285 |
 | [crates/kernel/src/aes_functions.rs](../crates/kernel/src/aes_functions.rs) | 129 |
 | [crates/kernel/src/aggregate.rs](../crates/kernel/src/aggregate.rs) | 32 |
@@ -41,7 +41,7 @@
 | [crates/kernel/src/datetime.rs](../crates/kernel/src/datetime.rs) | 190 |
 | [crates/kernel/src/decimal.rs](../crates/kernel/src/decimal.rs) | 1636 |
 | [crates/kernel/src/default_expr.rs](../crates/kernel/src/default_expr.rs) | 115 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 5320 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 5330 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 347 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 1292 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 192 |
@@ -510,9 +510,9 @@
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 273 |
 | [internal/kernel/rocks_statement_cancel_test.go](../internal/kernel/rocks_statement_cancel_test.go) | 107 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 138 |
-| [internal/kernel/typed_batch.go](../internal/kernel/typed_batch.go) | 327 |
+| [internal/kernel/typed_batch.go](../internal/kernel/typed_batch.go) | 404 |
 | [internal/kernel/typed_batch_codec_test.go](../internal/kernel/typed_batch_codec_test.go) | 515 |
-| [internal/kernel/typed_select_integration_test.go](../internal/kernel/typed_select_integration_test.go) | 144 |
+| [internal/kernel/typed_select_integration_test.go](../internal/kernel/typed_select_integration_test.go) | 258 |
 | [scripts/TesterCleanupCheck.java](../scripts/TesterCleanupCheck.java) | 40 |
 | [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
 | [scripts/c08_multilane_summarize.py](../scripts/c08_multilane_summarize.py) | 694 |
@@ -564,6 +564,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 557 个代码文件，341359 行。
+合计 557 个代码文件，341660 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

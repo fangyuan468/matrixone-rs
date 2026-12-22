@@ -6,7 +6,7 @@
 
 **C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。当前生产路径中，冷块扫描和 ORDER BY 输入扫描可以命中 worker lane，Hash Join 主体、ORDER BY 排序主体和关联子查询主体仍由 producer 执行。C-08 没有同输入修前修后基线，因此不宣称性能收益。
 
-**C-09.0 已完成，当前进入 C-09.1a。** typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试已完成。当前仍不修改 ABI 或替换 JSON 结果通道。
+**C-09.0、C-09.1a 和 C-09.1b-1 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，覆盖多帧 fetch、Reply 状态恢复、取消、NULL 和无副作用 guard。默认 JSON、ABI 布局和 capability bit 保持不变。当前不支持 prepared SELECT、非 NULL boolean、float、decimal、日期时间、binary、vector 及其他未列出的 Cell 类型，也没有性能收益结论。
 
 | 顺序 | 目标 | 完成后有什么变化 |
 |---|---|---|

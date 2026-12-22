@@ -1,5 +1,5 @@
 //! Typed result frame encoder. The test decoder below remains the semantic fixture oracle.
-use mors_kernel::engine::{Error, Reply};
+use mors_kernel::engine::{Cell, Error, Reply};
 #[cfg(test)]
 use serde_json::{Value, json};
 #[cfg(test)]
@@ -25,6 +25,11 @@ pub(crate) fn encode_schema(reply: &Reply) -> std::result::Result<Vec<u8>, Error
     for (i, c) in reply.columns.iter().enumerate() {
         let (kind, width, scale, dim) = match c.kind.as_str() {
             "int" => (1, 0, 0, 0),
+            "int8" => (1, 8, 0, 0),
+            "int16" => (1, 16, 0, 0),
+            "int24" => (1, 24, 0, 0),
+            "int32" => (1, 32, 0, 0),
+            "int64" => (1, 64, 0, 0),
             "boolean" => (0, 0, 0, 0),
             "varchar" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
             "text" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
@@ -44,6 +49,35 @@ pub(crate) fn encode_schema(reply: &Reply) -> std::result::Result<Vec<u8>, Error
     }
     Ok(header(1, 0, &p))
 }
+pub(crate) fn validate_reply(reply: &Reply) -> std::result::Result<(), Error> {
+    for column in &reply.columns {
+        match column.kind.as_str() {
+            "int" | "int8" | "int16" | "int24" | "int32" | "int64" | "boolean" | "varchar"
+            | "text" | "json" => {}
+            kind => return Err(Error::unsupported(format!("typed kind {kind}"))),
+        }
+    }
+    for row in &reply.rows {
+        for (index, cell) in row.iter().enumerate() {
+            let kind = reply.columns.get(index).map(|column| column.kind.as_str());
+            match (kind, cell) {
+                (Some("int" | "int8" | "int16" | "int24" | "int32" | "int64"), Cell::Int(_))
+                | (Some("varchar"), Cell::Text(_))
+                | (Some("text"), Cell::Text(_))
+                | (Some("json"), Cell::Json(_))
+                | (Some(_), Cell::Null) => {}
+                (Some("boolean"), _) => {
+                    return Err(Error::unsupported("non-null boolean is unsupported"));
+                }
+                (Some(kind), _) => {
+                    return Err(Error::unsupported(format!("typed cell kind {kind}")));
+                }
+                (None, _) => return Err(Error::unsupported("typed row column mismatch")),
+            }
+        }
+    }
+    Ok(())
+}
 pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u8>, Error> {
     let rows = reply.rows.len();
     let cols = reply.columns.len();
@@ -52,7 +86,7 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
     p.extend_from_slice(&(cols as u32).to_le_bytes());
     for col in 0..cols {
         let kind = match reply.columns[col].kind.as_str() {
-            "int" => 1,
+            "int" | "int8" | "int16" | "int24" | "int32" | "int64" => 1,
             "boolean" => 0,
             "text" | "varchar" => 9,
             "json" => 10,
@@ -102,6 +136,15 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
 }
 pub(crate) fn encode_end(seq: u64) -> Vec<u8> {
     header(5, seq, &[])
+}
+pub(crate) fn encode_status(status: crate::database::TypedStatus, seq: u64) -> Vec<u8> {
+    let mut p = Vec::with_capacity(26);
+    p.extend_from_slice(&status.affected.to_le_bytes());
+    p.extend_from_slice(&status.insert_id.to_le_bytes());
+    p.push(u8::from(status.in_transaction));
+    p.push(u8::from(status.autocommit));
+    p.extend_from_slice(&status.wait_timeout.to_le_bytes());
+    header(3, seq, &p)
 }
 #[cfg(test)]
 struct Reader<'a>(&'a [u8]);

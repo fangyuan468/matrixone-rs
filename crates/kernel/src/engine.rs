@@ -2138,6 +2138,16 @@ impl Session {
         self.execute_statement(sql, params, false, "")
     }
 
+    /// Classify a typed-result request before execution using the same compiler
+    /// that produces the execution command. Writes and control commands are
+    /// rejected before they can acquire locks or commit side effects.
+    pub fn validate_typed_select(&self, sql: &str, params: &[Cell]) -> Result<usize> {
+        match crate::sql::compile(sql, params, false)? {
+            crate::sql::Command::Select(_, parameters) => Ok(parameters),
+            _ => Err(Error::unsupported("typed_batch requires a SELECT result")),
+        }
+    }
+
     fn execute_statement(
         &mut self,
         sql: &str,
