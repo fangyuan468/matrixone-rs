@@ -235,3 +235,7 @@ This slice has no SQL route, ABI feature negotiation or performance result. Deci
 ### C-09.1a fixture normalization closure
 
 每个负例 fixture 从对应合法 frame 派生，只改变一个协议字段或一个 payload 约束。`start.bin` 从 `batch-mixed.bin` 复制，仅把列 9 的终点 offset 从 3 改为 2，保留 magic、版本、frame type、flags、header、frame length、identity、sequence、schema、bitmap 和所有 payload 合法，因此只触发 `offset`。Rust 和 Go 都遍历同一 manifest 并读取同一 `.bin`，逐字段比较合法结果和错误类别。Go 固定宽度列按 kind 读取，NULL 只减少读取次数，ERROR 返回 fixture 中实际的五字节 SQLSTATE。默认 SQL 继续走 JSON，没有 ABI feature negotiation，也没有性能收益结论。
+
+### C-09.1a semantic closure (2026-12-22)
+
+Rust and Go now compare every legal fixture result to the same manifest `expected` object, including all schema fields, every batch column, NULL positions and values, STATUS fields, and ERROR code, SQLSTATE and message. Both decoders reject sequence values at or above 65,536, enforce decimal width 1..38 with scale no greater than width, apply the 4 MiB field limit before allocation, and classify fixed-width payload size failures as `length`. The added `bad-decimal.bin` is derived from `schema.bin` by changing only the decimal width from 10 to 39. This remains a test-only contract with the JSON SQL route and ABI unchanged.

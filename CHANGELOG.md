@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-22 — C-09.1a semantic closure
+
+- **Fixed** Rust and Go now fully compare every legal typed batch fixture against the same manifest expected object, including schema columns, batch columns, NULLs, vectors, STATUS and ERROR.
+- **Fixed** aligned sequence limits, decimal schema validation, 4 MiB field limits and fixed-width payload length errors across both decoders. Added a single-mutation decimal schema negative fixture.
+- **Validation** narrow Rust and Go codec tests pass in Docker. The codec remains test-only, default SQL remains JSON, and no ABI or performance claim was added.
+
 ### 2026-12-22 — C-09.1a typed batch fixture normalization
 
 - **Fixed** 规范化共享 typed batch 负例为单一协议错误，`start.bin` 只保留 out-of-range offset。

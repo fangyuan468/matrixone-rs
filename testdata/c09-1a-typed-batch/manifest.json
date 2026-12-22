@@ -556,6 +556,11 @@
       "error": "bool"
     },
     {
+      "name": "bad-decimal",
+      "schema": "",
+      "error": "schema"
+    },
+    {
       "name": "bad-kind",
       "schema": "",
       "error": "kind"

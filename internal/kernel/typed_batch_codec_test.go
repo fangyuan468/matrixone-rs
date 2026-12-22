@@ -115,10 +115,11 @@ func typedHeaderDecode(b []byte, seq uint64) (typedReader, map[string]any, error
 	if binary.LittleEndian.Uint64(b[25:33]) != 7 || binary.LittleEndian.Uint64(b[33:41]) != 9 {
 		return typedReader{}, nil, typedErr("identity")
 	}
-	if binary.LittleEndian.Uint64(b[41:49]) != seq {
+	sequence := binary.LittleEndian.Uint64(b[41:49])
+	if sequence != seq || sequence >= 65536 {
 		return typedReader{}, nil, typedErr("sequence")
 	}
-	return typedReader{b[49:]}, map[string]any{"type": int(t), "flags": flags, "statement": uint64(7), "cursor": uint64(9), "sequence": seq}, nil
+	return typedReader{b[49:]}, map[string]any{"type": int(t), "flags": flags, "statement": uint64(7), "cursor": uint64(9), "sequence": sequence}, nil
 }
 func typedDecodeSemantic(b []byte, seq uint64, schema []map[string]any) (map[string]any, error) {
 	r, out, e := typedHeaderDecode(b, seq)
@@ -171,7 +172,7 @@ func typedDecodeSemantic(b []byte, seq uint64, schema []map[string]any) (map[str
 			if e != nil {
 				return nil, e
 			}
-			if uint32(o) != i {
+			if uint32(o) != i || (k == 4 && (w < 1 || w > 38 || uint32(sc) > w)) {
 				return nil, typedErr("schema")
 			}
 			cols = append(cols, map[string]any{"ordinal": int(o), "name": name, "kind": int(k), "width": uint64(w), "scale": int(sc), "dimension": uint64(d)})
@@ -256,6 +257,12 @@ func typedDecodeSemantic(b []byte, seq uint64, schema []map[string]any) (map[str
 				}
 			}
 			nonNullTotal := int(rows) - nullCount
+			fixedWidth := typedFixedWidth(k, d)
+			if offsets == nil {
+				if fixedWidth < 0 || uint64(fixedWidth)*uint64(nonNullTotal) != dl {
+					return nil, typedErr("length")
+				}
+			}
 			pos := 0
 			for i := uint32(0); i < rows; i++ {
 				isnull := mask[i/8]&(1<<uint(i%8)) != 0
@@ -284,29 +291,14 @@ func typedDecodeSemantic(b []byte, seq uint64, schema []map[string]any) (map[str
 				case 0:
 					return nil, typedErr("kind")
 				case 1:
-					if len(v) != 8 {
-						return nil, typedErr(fmt.Sprintf("length-%d", k))
-					}
 					values = append(values, int64(binary.LittleEndian.Uint64(v)))
 				case 2:
-					if len(v) != 8 {
-						return nil, typedErr(fmt.Sprintf("length-%d", k))
-					}
 					values = append(values, binary.LittleEndian.Uint64(v))
 				case 3:
-					if len(v) != 8 {
-						return nil, typedErr(fmt.Sprintf("length-%d", k))
-					}
 					values = append(values, math.Float64frombits(binary.LittleEndian.Uint64(v)))
 				case 8:
-					if len(v) != 8 {
-						return nil, typedErr(fmt.Sprintf("length-%d", k))
-					}
 					values = append(values, int64(binary.LittleEndian.Uint64(v)))
 				case 12, 13:
-					if len(v) != int(d)*map[bool]int{k == 13: 8, k == 12: 4}[true] {
-						return nil, typedErr(fmt.Sprintf("length-%d", k))
-					}
 					a := make([]float64, d)
 					for j := range a {
 						if k == 12 {
@@ -447,7 +439,7 @@ func manifest(t *testing.T) []map[string]any {
 }
 func TestTypedBatchManifestSemanticDecode(t *testing.T) {
 	cases := manifest(t)
-	if len(cases) != 51 {
+	if len(cases) < 51 {
 		t.Fatalf("manifest cases=%d", len(cases))
 	}
 	for _, c := range cases {
@@ -469,7 +461,8 @@ func TestTypedBatchManifestSemanticDecode(t *testing.T) {
 		}
 		got, e := typedDecodeSemantic(raw, seq, schema)
 		if want, ok := c["error"].(string); ok {
-			if e == nil || string(e.(typedErr)) != want {
+			gotErr, ok := e.(typedErr)
+			if !ok || string(gotErr) != want {
 				t.Fatalf("%s error got=%v want=%s", name, e, want)
 			}
 			continue

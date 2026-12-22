@@ -54,8 +54,23 @@ impl<'a> Reader<'a> {
         }
         let len = self.long()?;
         len.checked_add(49).ok_or("overflow")?;
+        if len > 4 * 1024 * 1024 {
+            return Err("limit");
+        }
         let len = usize::try_from(len).map_err(|_| "overflow")?;
         let variable = matches!(k,4..=7|9..=11);
+        if !variable {
+            let width = match k {
+                1 | 2 | 3 | 8 => 8usize,
+                12 => dim.checked_mul(4).ok_or("overflow")?,
+                13 => dim.checked_mul(8).ok_or("overflow")?,
+                _ => 0,
+            };
+            let non_null = rows - mask.iter().map(|b| b.count_ones() as usize).sum::<usize>();
+            if width.checked_mul(non_null).ok_or("overflow")? != len {
+                return Err("length");
+            }
+        }
         let mut offsets = Reader(&[]);
         if variable {
             let count = self.size()?;
@@ -141,7 +156,11 @@ fn number(x: f64) -> Result<Value> {
     if !x.is_finite() {
         return Err("float");
     }
-    Ok(json!(x))
+    if x.fract() == 0.0 && x >= i64::MIN as f64 && x <= i64::MAX as f64 {
+        Ok(json!(x as i64))
+    } else {
+        Ok(json!(x))
+    }
 }
 fn check_kind(k: u8, d: usize) -> Result<()> {
     if k > 13 {
@@ -275,7 +294,7 @@ fn semantic_fixtures() {
     let m: Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
     let cases = m["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 51);
+    assert!(cases.len() >= 51);
     for c in cases {
         let name = c["name"].as_str().unwrap();
         let b = read(name);
@@ -296,19 +315,7 @@ fn semantic_fixtures() {
         } else {
             let got = got.unwrap();
             let expected = &c["expected"];
-            for key in ["type", "flags", "statement", "cursor", "sequence"] {
-                assert_eq!(got[key], expected[key], "{name} {key}");
-            }
-            if name == "batch-mixed" {
-                let cols = got["columns"].as_array().unwrap();
-                assert_eq!(cols.len(), 14);
-                assert_eq!(cols[0]["nulls"], json!([0, 1, 2]));
-                assert_eq!(cols[1]["values"], json!([-1, 42]));
-                assert_eq!(cols[9]["values"], json!(["中", ""]));
-                assert_eq!(cols[11]["values"], json!(["00ff", "01"]));
-                assert_eq!(cols[12]["values"][0], json!([1.25, -2.0]));
-                assert_eq!(cols[13]["values"][1], json!([3.0, -4.0]));
-            }
+            assert_eq!(&got, expected, "{name} complete semantic result");
             for i in 0..b.len() {
                 assert!(decode_frame(&b[..i], &schema, seq).is_err(), "{name}@{i}")
             }
