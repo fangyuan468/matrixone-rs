@@ -5323,3 +5323,9 @@
 - **Added** 固定版本化 typed column batch 的测试 codec 边界、Rust/Go golden bytes 和非法帧拒绝测试。
 - **Validation** 覆盖头部、长度、sequence、NULL bitmap、定长列、错误 UTF-8 和资源上限。生产 SQL 路由、JSON 通道、ABI 和存储均未改变。
 - **Limitations** 本轮没有性能收益结论，schema/decimal/temporal/vector/status 完整 golden fixture 和生产 SELECT 接入留待下一刀。
+
+### 2026-12-22 — C-09.1a codec 补修完成
+
+- **Fixed** Rust/Go 共同读取版本化二进制 golden fixture，补齐 NULL-aware batch、变长列、Vector/Vector64、STATUS、ERROR 和非法帧拒绝边界。
+- **Validation** Docker Rust/Go 窄测、`make check-docker`、inventory、Python unittest 和 diff 检查均通过。
+- **Limitations** typed batch 仍未接入默认 JSON SQL 路径，没有 ABI 变更和性能收益结论。

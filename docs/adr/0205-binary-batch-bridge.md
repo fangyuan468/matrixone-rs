@@ -223,3 +223,7 @@ The Rust and Go tests independently decode the fixed END and one-row batch golde
 The contract takes DuckDB's fixed schema, column vectors, validity mask, cardinality and stream boundary from `src/include/duckdb/common/types/data_chunk.hpp`, `src/common/types/data_chunk.cpp`, `src/common/types/vector.cpp`, `src/main/capi/v2/capi_v2_data_chunk.cpp` and `src/include/duckdb/main/query_result_stream.hpp`. It takes MatrixOne's batch/vector/nulls separation and lifecycle awareness from `pkg/container/batch/batch.go`, `pkg/container/vector/vector.go`, `pkg/container/nulls/nulls.go`, `pkg/vm/pipeline/pipeline.go` and `pkg/vm/process/process2.go`. Their internal binary formats, mpool, process and pipeline are deliberately not adopted. Arrow C Data Interface is deferred because this ABI has no release callback or borrowed-lifetime contract.
 
 This slice has no SQL route, ABI feature negotiation or performance result. Decimal metadata, temporal display semantics, vectors, STATUS and full schema fixtures remain next-step coverage before production SELECT integration.
+
+### C-09.1a补修状态
+
+共享 `testdata/c09-1a-typed-batch/` fixture 已由 Rust 和 Go 测试直接读取，包含 END、定长整数 batch、混合 NULL/Text/JSON-shaped/Binary/Vector/Vector64 batch、STATUS、ERROR，以及 magic、version、type、flags、length、sequence、截断、UTF-8 和 trailing bytes 反例。codec 对 NULL bitmap 的低位优先规则按非 NULL 数量消费定长值，变长列固定 `row_count + 1` offsets，Vector/Vector64 校验 dimension。该实现仍是测试域协议代码，没有默认 SQL 路由、ABI 协商或性能结论。

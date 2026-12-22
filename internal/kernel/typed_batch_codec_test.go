@@ -3,6 +3,8 @@ package kernel
 import (
 	"encoding/binary"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"unicode/utf8"
 )
@@ -24,6 +26,9 @@ func typedDecode(b []byte, seq, stmt, cursor uint64) error {
 	if binary.LittleEndian.Uint16(b[8:10]) != 1 {
 		return typedErr("version")
 	}
+	if binary.LittleEndian.Uint32(b[11:15]) & ^uint32(0x1f) != 0 {
+		return typedErr("flags")
+	}
 	if b[10] < 1 || b[10] > 6 {
 		return typedErr("frame type")
 	}
@@ -36,6 +41,12 @@ func typedDecode(b []byte, seq, stmt, cursor uint64) error {
 		return typedErr("sequence")
 	}
 	p := b[hl:]
+	if (b[10] == 5 || b[10] == 6) && len(p) != 0 {
+		return typedErr("length")
+	}
+	if b[10] == 3 && len(p) != 26 {
+		return typedErr("length")
+	}
 	if len(p) > 4*1024*1024 {
 		return typedErr("limit")
 	}
@@ -66,22 +77,24 @@ func typedFrame(typ byte, p []byte, seq uint64) []byte {
 	copy(b[typedHeader:], p)
 	return b
 }
-func TestTypedBatchRustGoldenAndRejects(t *testing.T) {
-	b := typedFrame(5, nil, 0)
-	if err := typedDecode(b, 0, 7, 9); err != nil {
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "c09-1a-typed-batch", name+".bin"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, x := range []struct {
-		name   string
-		mutate func([]byte) []byte
-	}{{"truncate", func(x []byte) []byte { return x[:10] }}, {"magic", func(x []byte) []byte { x[0] = 0; return x }}, {"version", func(x []byte) []byte { x[8] = 2; return x }}, {"type", func(x []byte) []byte { x[10] = 99; return x }}, {"sequence", func(x []byte) []byte { x[41] = 1; return x }}} {
-		t.Run(x.name, func(t *testing.T) {
-			y := append([]byte(nil), b...)
-			y = x.mutate(y)
-			if err := typedDecode(y, 0, 7, 9); err == nil {
-				t.Fatal("accepted invalid frame")
-			}
-		})
+	return b
+}
+func TestTypedBatchSharedFixtures(t *testing.T) {
+	for _, name := range []string{"end", "batch-int", "batch-mixed", "status", "error"} {
+		if err := typedDecode(fixture(t, name), 0, 7, 9); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for _, name := range []string{"bad-magic", "bad-version", "bad-type", "bad-flags", "bad-length", "bad-sequence", "truncated", "bad-utf8", "trailing"} {
+		if err := typedDecode(fixture(t, name), 0, 7, 9); err == nil {
+			t.Fatalf("accepted %s", name)
+		}
 	}
 }
 func TestTypedBatchErrorUTF8AndReleaseBoundary(t *testing.T) {

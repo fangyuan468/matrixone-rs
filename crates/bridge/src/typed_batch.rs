@@ -115,43 +115,64 @@ pub fn decode_frame(
         };
         for _ in 0..cols {
             let bitmap_len = (rows as usize).checked_add(7).ok_or(DecodeError::Length)? / 8;
-            take(payload, &mut p, bitmap_len)?;
+            let bitmap = take(payload, &mut p, bitmap_len)?;
             let kind = *take(payload, &mut p, 1)?.first().unwrap();
-            if kind > 12 {
+            if kind > 11 {
                 return Err(DecodeError::UnknownKind);
-            };
-            if kind >= 8 {
-                let n = rows.checked_add(1).ok_or(DecodeError::Length)? as usize;
-                let mut prev = 0u32;
-                for _ in 0..n {
-                    let o = u32le(payload, p)?;
-                    p += 4;
-                    if o < prev {
+            }
+            let nonnull = (0..rows as usize)
+                .filter(|i| bitmap[i / 8] & (1 << (i % 8)) == 0)
+                .count();
+            match kind {
+                8 | 9 => {
+                    let n = rows.checked_add(1).ok_or(DecodeError::Length)? as usize;
+                    let mut prev = 0u32;
+                    for _ in 0..n {
+                        let o = u32le(payload, p)?;
+                        p += 4;
+                        if o < prev {
+                            return Err(DecodeError::Offset);
+                        };
+                        prev = o;
+                    }
+                    let end = prev as usize;
+                    if end > payload.len().saturating_sub(p) {
                         return Err(DecodeError::Offset);
                     };
-                    prev = o;
+                    p += end;
                 }
-                let end = prev as usize;
-                if end > payload.len().saturating_sub(p) {
-                    return Err(DecodeError::Offset);
-                };
-                p += end;
-            } else {
-                let width = match kind {
-                    0 | 1 => 8,
-                    2 => 4,
-                    3 => 8,
-                    4 => 16,
-                    _ => 1,
-                };
-                let nonnull = rows as usize;
-                let bytes = nonnull.checked_mul(width).ok_or(DecodeError::Length)?;
-                take(payload, &mut p, bytes)?;
+                10 | 11 => {
+                    let dim = u32le(payload, p)? as usize;
+                    p += 4;
+                    if dim == 0 || dim > 4096 {
+                        return Err(DecodeError::Limit);
+                    };
+                    let bytes = nonnull
+                        .checked_mul(dim)
+                        .and_then(|n| n.checked_mul(if kind == 10 { 4 } else { 8 }))
+                        .ok_or(DecodeError::Length)?;
+                    take(payload, &mut p, bytes)?;
+                }
+                _ => {
+                    let width = match kind {
+                        0 | 1 | 3 | 4 | 5 | 6 | 7 => 8,
+                        2 => 4,
+                        _ => return Err(DecodeError::UnknownKind),
+                    };
+                    let bytes = nonnull.checked_mul(width).ok_or(DecodeError::Length)?;
+                    take(payload, &mut p, bytes)?;
+                }
             }
         }
         if p != payload.len() {
             return Err(DecodeError::Length);
         }
+    }
+    if matches!(ty, FrameType::End | FrameType::CancelAck) && !payload.is_empty() {
+        return Err(DecodeError::Length);
+    }
+    if ty == FrameType::Status && payload.len() != 26 {
+        return Err(DecodeError::Length);
     }
     if ty == FrameType::Error {
         let mut p = 0;
@@ -190,11 +211,7 @@ mod tests {
     }
     #[test]
     fn legal_minimal_and_batch_null() {
-        let b = frame(
-            2,
-            &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 42, 0, 0, 0, 1],
-            0,
-        );
+        let b = frame(2, &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0], 0);
         assert_eq!(decode_frame(&b, 0, 7, 9), Ok(FrameType::Batch));
     }
     #[test]
@@ -210,6 +227,30 @@ mod tests {
         b[10] = 99;
         assert_eq!(decode_frame(&b, 0, 7, 9), Err(DecodeError::FrameType));
     }
+    #[test]
+    fn reads_shared_fixtures() {
+        for name in ["end", "batch-int", "batch-mixed", "status", "error"] {
+            let path = format!("../../testdata/c09-1a-typed-batch/{name}.bin");
+            let bytes = std::fs::read(path).unwrap();
+            assert!(decode_frame(&bytes, 0, 7, 9).is_ok(), "{name}");
+        }
+        for name in [
+            "bad-magic",
+            "bad-version",
+            "bad-type",
+            "bad-flags",
+            "bad-length",
+            "bad-sequence",
+            "truncated",
+            "bad-utf8",
+            "trailing",
+        ] {
+            let path = format!("../../testdata/c09-1a-typed-batch/{name}.bin");
+            let bytes = std::fs::read(path).unwrap();
+            assert!(decode_frame(&bytes, 0, 7, 9).is_err(), "accepted {name}");
+        }
+    }
+
     #[test]
     fn rejects_sequence_length_and_error() {
         let mut b = frame(5, &[], 1);
