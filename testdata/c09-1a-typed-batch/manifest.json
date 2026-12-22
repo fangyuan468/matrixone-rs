@@ -481,6 +481,11 @@
       "error": "sequence"
     },
     {
+      "name": "sequence-limit",
+      "schema": "",
+      "error": "sequence"
+    },
+    {
       "name": "bad-statement",
       "schema": "",
       "error": "identity"

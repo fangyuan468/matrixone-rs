@@ -239,3 +239,7 @@ This slice has no SQL route, ABI feature negotiation or performance result. Deci
 ### C-09.1a semantic closure (2026-12-22)
 
 Rust and Go now compare every legal fixture result to the same manifest `expected` object, including all schema fields, every batch column, NULL positions and values, STATUS fields, and ERROR code, SQLSTATE and message. Both decoders reject sequence values at or above 65,536, enforce decimal width 1..38 with scale no greater than width, apply the 4 MiB field limit before allocation, and classify fixed-width payload size failures as `length`. The added `bad-decimal.bin` is derived from `schema.bin` by changing only the decimal width from 10 to 39. This remains a test-only contract with the JSON SQL route and ABI unchanged.
+
+### C-09.1a final gate hardening (2026-12-22)
+
+The Rust and Go fixture tests assert the exact canonical manifest case count. `sequence-limit.bin` is derived from `end.bin` with only the eight-byte sequence field at offset 41 changed from 0 to 65,536, and both decoders classify it as `sequence`. This is an independent upper-bound negative case alongside `bad-sequence.bin`, which continues to cover a sequence mismatch. The codec remains test-only and the default SQL path remains JSON.

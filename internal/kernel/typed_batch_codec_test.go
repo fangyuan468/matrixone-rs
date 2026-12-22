@@ -439,7 +439,7 @@ func manifest(t *testing.T) []map[string]any {
 }
 func TestTypedBatchManifestSemanticDecode(t *testing.T) {
 	cases := manifest(t)
-	if len(cases) < 51 {
+	if len(cases) != 53 {
 		t.Fatalf("manifest cases=%d", len(cases))
 	}
 	for _, c := range cases {

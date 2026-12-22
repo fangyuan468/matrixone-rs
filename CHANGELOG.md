@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-22 — C-09.1a final gate hardening
+
+- **Fixed** Rust and Go now assert the exact manifest case count and retain all fixture coverage.
+- **Fixed** added `sequence-limit.bin`, derived from `end.bin` with only header sequence offset 41 changed from 0 to 65536. Both decoders reject it as `sequence`.
+- **Validation** the codec remains test-only, the default SQL route remains JSON, and no ABI or performance claim changed.
+
 ### 2026-12-22 — C-09.1a semantic closure
 
 - **Fixed** Rust and Go now fully compare every legal typed batch fixture against the same manifest expected object, including schema columns, batch columns, NULLs, vectors, STATUS and ERROR.
