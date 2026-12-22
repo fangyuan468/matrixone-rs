@@ -275,7 +275,7 @@ fn semantic_fixtures() {
     let m: Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
     let cases = m["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 50);
+    assert_eq!(cases.len(), 51);
     for c in cases {
         let name = c["name"].as_str().unwrap();
         let b = read(name);

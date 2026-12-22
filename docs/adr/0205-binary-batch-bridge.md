@@ -231,3 +231,7 @@ This slice has no SQL route, ABI feature negotiation or performance result. Deci
 ### C-09.1a semantic codec closure
 
 `testdata/c09-1a-typed-batch/manifest.json` is the canonical fixture manifest. Rust and Go read the same `.bin` files and perform semantic checks. The legal set includes SCHEMA, signed/unsigned/float batch, mixed NULL/Text/JSON-shaped/Binary/Vector/Vector64 batch, STATUS, ERROR, END and CANCEL_ACK. Mixed batch assertions include NULL rows, exact text and binary payloads, f32/f64 dimensions and every vector element. Negative fixtures are read by both languages and classify magic, version, type, flags, length, identity, sequence, truncation, UTF-8, SQLSTATE, kind, bitmap, offset, dimension and resource failures. The codec remains test-owned and does not change the JSON SQL route.
+
+### C-09.1a fixture normalization closure
+
+每个负例 fixture 从对应合法 frame 派生，只改变一个协议字段或一个 payload 约束。`start.bin` 从 `batch-mixed.bin` 复制，仅把列 9 的终点 offset 从 3 改为 2，保留 magic、版本、frame type、flags、header、frame length、identity、sequence、schema、bitmap 和所有 payload 合法，因此只触发 `offset`。Rust 和 Go 都遍历同一 manifest 并读取同一 `.bin`，逐字段比较合法结果和错误类别。Go 固定宽度列按 kind 读取，NULL 只减少读取次数，ERROR 返回 fixture 中实际的五字节 SQLSTATE。默认 SQL 继续走 JSON，没有 ABI feature negotiation，也没有性能收益结论。

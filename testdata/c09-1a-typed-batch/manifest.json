@@ -654,6 +654,22 @@
       "name": "unknown",
       "schema": "schema",
       "error": "kind"
+    },
+    {
+      "name": "error-42S02",
+      "schema": "",
+      "expected": {
+        "type": 4,
+        "flags": 3,
+        "statement": 7,
+        "cursor": 9,
+        "sequence": 0,
+        "error": {
+          "code": 1146,
+          "state": "42S02",
+          "message": "no table"
+        }
+      }
     }
   ]
 }

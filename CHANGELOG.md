@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-22 — C-09.1a typed batch fixture normalization
+
+- **Fixed** 规范化共享 typed batch 负例为单一协议错误，`start.bin` 只保留 out-of-range offset。
+- **Fixed** Go 测试 codec 按 kind 使用固定列宽，逐字段比较 manifest 结果，并保留 ERROR 的实际 SQLSTATE。
+- **Validation** Rust 和 Go 均遍历同一 manifest 和 `.bin` fixture。默认 SQL 仍走 JSON，没有 ABI 变更或性能收益声明。
+
+
 ### 2026-12-22 — C-09.0 最终验收补修
 
 - **Evidence** DML runner 明确断言 `InTransaction=false` 与 `Autocommit=true`。取消场景在 reset 后对原 pending cursor 执行预期失败的 fetch，机械证明 pending 已清理。
