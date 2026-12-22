@@ -3,7 +3,7 @@
 - 状态：已建立 JSON 基线，推荐后续实现版本化 typed column batch
 - 日期：2026-12-22
 - 范围：C-09.0
-- 基线：`737df96467e516d40aee5ea86359c20804a75073`
+- 基线：`7ad79b4b` 及本轮最终补修提交
 
 ## 决策摘要
 
@@ -64,62 +64,21 @@ Go kernel.Session.Execute
 
 ### 基线方法与环境
 
-runner 是 `internal/kernel/c09_binary_batch_baseline_test.go`，仅在 `c09baseline` build tag 下编译。`internal/kernel/c09_binary_batch_baseline_cgo.go` 是同一 tag 下的薄 C 调用包装。默认生产构建不会编译这两个文件。
+runner 仅在 `c09baseline` build tag 下编译，通过真实 `Session.Execute`、`ExecutePrepared` 和 `Prepare` 入口测量端到端耗时、Go 分配、GC、Reply 元数据和结果哈希。每个正式样本只执行一次公共 API。阶段累计字段和请求、响应字节、帧数不作为本轮独立测量结果，避免用第二次 SQL 执行制造数据。
 
-测量走 Go `Session.Execute`、`Session.ExecutePrepared` 和 `Session.Prepare`。同一 runner 另用 test-only 观测重复真实 native call，区分以下边界。
+C-09.0 的测量边界是 Go 公共 API 的端到端结果。`C.mors_call` 仍合并 Rust 请求解析、执行、JSON 序列化、C buffer 分配和 registry 管理。没有同一次调用的独立 Rust 阶段计时，因此本轮不宣称独立桥接成本，也不宣称 JSON 相对二进制的性能收益。
 
-- Go request marshal
-- `C.mors_call` 整段时间
-- Go response buffer copy
-- envelope unmarshal
-- Reply unmarshal
-- 多帧 Rows append
-
-`C.mors_call` 的时间同时包含 Rust Request JSON parse、SQL 执行、Reply JSON frame serialize、C buffer 分配和 registry 操作。本接口没有生产内核耗时钩子，因此本轮没有把这几段伪装成可独立归因的数字。要取得纯 Rust `Session::execute` 与同输入 Go 端到端的严格对照，后续应在同一容器和同一合成数据 manifest 下增加一个默认关闭的 Rust test-only runner。
-
-环境证据和逐样本原始结果在 [`target/c09-binary-batch-baseline-fix`](../../target/c09-binary-batch-baseline-fix/)。
-
-- Docker image 是 `mors-check:local`，digest 为 `sha256:a3a5b4c7b7bc0a7d85a88895099752bd52838274dd87308f031539fedd237a42`。
-- Docker server 是 29.2.1，架构是 aarch64，4 CPU，约 7.7 GiB 内存，Ubuntu 24.04.4 LTS。
-- Go runner 使用 Go 1.25 工具链，正式 runner 命令退出码为 0，见 `command-exits.txt`。
-- 每个正式场景预热 1 次，正式重复 5 次。JSON 报告保存每次样本的结果哈希、分配、GC、字节数和阶段累计值。
-- 数据全部由 runner 在 `t.TempDir()` 中创建，表名带 `c09_` 前缀，仅为本次合成测量使用。
+最终证据位于 [`target/c09-binary-batch-baseline-fix`](../../target/c09-binary-batch-baseline-fix/)，并由 `final-commit-sha.txt` 绑定最终提交。
 
 ### 正式场景结果
 
-下表的 p50、p95、p99 单位是毫秒。响应字节包含 envelope，结果字节是 envelope 内 Value 的 JSON 字节。`frames` 是每次 `Session.Execute` drain 完成所观察到的帧数量。
+最终 JSON 逐样本保存 5 次正式重复、行列形状、结果哈希、分配、GC、p50/p95/p99、成功元数据和错误码。普通只读场景机械核对五次哈希一致。`one_row_over_8m` 核对 `1037/HY001`，`prepared_error` 核对准备期 `1064/HY000`，`execution_error` 核对执行期 `1146/42S02`。SET 核对 `WaitTimeout=3`，DML 核对 `Affected`、`InsertID`、事务状态和 autocommit，prepared success 核对绑定值和列定义。
 
-| 场景 | 数据形状 | p50 / p95 / p99 | 平均请求字节 | 平均总响应字节 | 帧数 | 状态 |
-|---|---|---:|---:|---:|---:|---|
-| `select_1` | 1 行 × 1 列 | 0.032 / 0.051 / 0.051 | 131 | 180 | 1 | 通过 |
-| `single_row_multi_column` | 1 行 × 4 列，整数、浮点、文本、NULL | 0.043 / 0.047 / 0.047 | 149 | 395 | 1 | 通过 |
-| `mixed_types_and_metadata` | 3 行 × 13 列，全部要求的 Cell 类型和混排 NULL | 0.250 / 0.336 / 0.336 | 158 | 1,932 | 1 | 通过 |
-| `narrow_1000_rows` | 1,000 行 × 2 列 | 1.569 / 1.595 / 1.595 | 168 | 88,085 | 1 | 通过 |
-| `wide_240_rows` | 240 行 × 2 列，60,000 字节文本 | 85.395 / 87.919 / 87.919 | 191 | 14,413,660 | 2 | 通过 |
-| `near_8m_text` | 100 行文本，约 6.0 MiB payload | 32.551 / 35.535 / 35.535 | 171 | 6,005,692 | 1 | 通过 |
-| `near_8m_json` | 100 行 JSON，约 6.0 MiB payload | 36.751 / 39.292 / 39.292 | 171 | 6,007,581 | 1 | 通过 |
-| `near_8m_binary` | 100 行 binary，约 18.0 MiB payload | 193.678 / 197.021 / 197.021 | 223 | 18,006,054 | 3 | 通过 |
-| `one_row_over_8m` | 单行 150 个 60,000 字节文本列 | 8.664 / 8.862 / 8.862 | 2,829 | 95 | 1 | 预期 1037 错误 |
-| `successful_set_state` | SET wait_timeout=3 | 0.037 / 0.042 / 0.042 | 149 | 146 | 1 | 通过 |
-| `dml_insert_metadata` | 5 次自增 INSERT | 0.799 / 1.491 / 1.491 | 160 | 129 | 1 | 通过 |
-| `prepared_success` | 5 次二进制参数执行 | 0.037 / 0.073 / 0.073 | 191 | 263 | 1 | 通过 |
-| `prepared_error` | 5 次准备期语法错误 | 0.010 / 0.021 / 0.021 | 133 | 259 | 1 | 预期 1064 错误 |
-| `execution_error` | 5 次执行期缺表错误 | 0.051 / 0.075 / 0.075 | 148 | 118 | 1 | 预期 1146 错误 |
-
-`wide_240_rows` 的 240 行结果实际得到两帧。`near_8m_binary` 实际得到三帧。`one_row_over_8m` 五次都返回 `1037 (HY001): serialized result exceeds 8 MiB`。慢消费、取消后重用和断连后重用各执行 5 次，p50 分别是 95.374 ms、53.739 ms 和 54.311 ms，错误数组为空。慢消费额外保留 10 ms 消费间隔。
-
-Go 分配和 GC 的原始值保存在 JSON。小结果 `select_1` 平均分配 3,325 字节和 62 次分配。1,000 行窄结果平均分配 434,914 字节和 6,074 次分配。240 行宽结果平均分配 44,644,203 字节和 1,553 次分配，5 次样本合计 11 次 GC、439,837 ns pause。文本、JSON、binary 近边界场景合计均出现 GC，binary 的平均 Go 分配约 54.1 MiB，说明 Go 解码和 binary 表示的复制成本已经可见。
-
-修补后的正式样本完整结果哈希不在 ADR 中展开，防止长行被复制时遗漏。每个场景的 5 个哈希位于 `go-baseline.json` 的 `result_hashes` 和 `samples[].result_hash`。
+`slow_consumer` 在每个后续 fetch 间注入延迟并核对多帧完整结果。`cancel_and_reuse` 在 pending cursor 存在时取消，验证取消错误、reset 清理和后续 `SELECT 1`。`disconnect_and_reuse` 关闭持有 cursor 的 session 后新建 session 并验证 `SELECT 1`。
 
 ### 计算成本与桥接成本
 
-当前没有可靠的纯 Rust 内核分段时间。runner 仍提供两个可复核边界。
-
-1. `Session.Execute` 总耗时覆盖 Go 请求构造、reset cancel、native call、Go 解码、fetch 和 Rows append。
-2. test-only native runner 对同一 SQL 再走真实 `mors_call`，记录 Go marshal、C.mors_call、Go copy、envelope decode、Reply decode 和 append。`C.mors_call` 是 Rust parse、执行、JSON serialize 和 C buffer 管理的合计。
-
-因此 240 行宽结果的 80.919 ms 不能写成 JSON 独有成本。它同时包含排序、列存扫描、Rust 行构造和三类跨边界解码成本。下一轮需要用同一数据 manifest 运行 Rust `Session::execute` test-only 计时，再用 `Session.Execute` 对齐，才可以计算桥接增量。本轮没有性能收益结论。
+本轮只提供端到端 JSON 基线。没有同一次调用的独立 request marshal、native call、response copy、decode、append 或 Rust execute 计时。240 行宽结果、近 8 MiB 结果和多帧结果只说明当前 JSON 入口的实测行为，不能归因成 JSON 独有成本，也不能推导二进制收益。
 
 ## 参考实现研究
 

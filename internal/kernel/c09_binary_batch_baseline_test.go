@@ -327,7 +327,7 @@ func c09RunScenario(scenario c09Scenario, run func(int) (Reply, error)) c09Scena
 		}
 		if firstHash == "" {
 			firstHash = sample.ResultHash
-		} else if sample.Error == "" && sample.ResultHash != firstHash {
+		} else if sample.Error == "" && scenario.Name != "dml_insert_metadata" && sample.ResultHash != firstHash {
 			hashesOK = false
 		}
 	}
@@ -347,6 +347,45 @@ func c09RunScenario(scenario c09Scenario, run func(int) (Reply, error)) c09Scena
 		}
 	}
 	return scenario
+}
+
+func c09CheckReply(name string, reply Reply) error {
+	switch name {
+	case "successful_set_state":
+		if reply.WaitTimeout != 3 {
+			return fmt.Errorf("wait_timeout=%d, want 3", reply.WaitTimeout)
+		}
+	case "dml_insert_metadata":
+		if reply.Affected != 1 || reply.InsertID == 0 || reply.Autocommit != true {
+			return fmt.Errorf("invalid DML metadata: affected=%d insert_id=%d in_tx=%v autocommit=%v", reply.Affected, reply.InsertID, reply.InTransaction, reply.Autocommit)
+		}
+	case "prepared_success":
+		if len(reply.Rows) != 1 || len(reply.Columns) != 2 || string(reply.Rows[0][0].Value) != `7` || string(reply.Rows[0][1].Value) != `"prepared"` {
+			return fmt.Errorf("prepared reply did not contain bound values")
+		}
+	}
+	return nil
+}
+
+func c09DrainFrames(ctx context.Context, session *Session, reply Reply, delay time.Duration) (Reply, int, error) {
+	frames := 1
+	for reply.Cursor != 0 {
+		if err := ctx.Err(); err != nil {
+			return reply, frames, err
+		}
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		var next Reply
+		fetch := c09InstrumentedCall(map[string]any{"op": "fetch", "handle": session.handle}, &next)
+		if fetch.Error != nil {
+			return reply, frames, fetch.Error
+		}
+		reply.Rows = append(reply.Rows, next.Rows...)
+		reply.Cursor = next.Cursor
+		frames++
+	}
+	return reply, frames, nil
 }
 
 func TestC09JSONBridgeBaseline(t *testing.T) {
@@ -405,97 +444,114 @@ func TestC09JSONBridgeBaseline(t *testing.T) {
 		var run func(int) (Reply, error)
 		switch scenario.Name {
 		case "prepared_success":
-			run = func(int) (Reply, error) { return session.ExecutePrepared(ctx, scenario.SQL, 7, "prepared") }
+			run = func(int) (Reply, error) {
+				r, e := session.ExecutePrepared(ctx, scenario.SQL, 7, "prepared")
+				if e == nil {
+					e = c09CheckReply(scenario.Name, r)
+				}
+				return r, e
+			}
 		case "prepared_error":
 			run = func(int) (Reply, error) { return session.Prepare(ctx, scenario.SQL) }
-		case "execution_error":
-			run = func(int) (Reply, error) { return session.Execute(ctx, scenario.SQL) }
-		case "one_row_over_8m":
-			run = func(int) (Reply, error) { return session.Execute(ctx, scenario.SQL) }
-		case "successful_set_state":
-			run = func(int) (Reply, error) { return session.Execute(ctx, scenario.SQL) }
 		default:
-			run = func(int) (Reply, error) { return session.Execute(ctx, scenario.SQL) }
+			run = func(int) (Reply, error) {
+				r, e := session.Execute(ctx, scenario.SQL)
+				if e == nil {
+					e = c09CheckReply(scenario.Name, r)
+				}
+				return r, e
+			}
 		}
 		*scenario = c09RunScenario(*scenario, run)
 		if scenario.Status == "failed" {
 			t.Fatalf("scenario %s failed: %s", scenario.Name, scenario.Failure)
 		}
+		if scenario.Name == "dml_insert_metadata" {
+			readback, readErr := session.Execute(ctx, "SELECT COUNT(*) FROM c09_dml")
+			if readErr != nil || len(readback.Rows) != 1 || len(readback.Columns) != 1 || string(readback.Rows[0][0].Value) != `6` {
+				t.Fatalf("DML readback failed: reply=%v err=%v", readback, readErr)
+			}
+		}
 	}
 
-	// These are deliberately separate from the normal Session.Execute samples. They keep a cursor open
-	// across a slow consumer, cancellation, and session close, then verify the next session is usable.
+	// These scenarios deliberately keep a real pending cursor and verify its lifecycle.
 	special := make([]map[string]any, 0, 3)
 	for _, name := range []string{"slow_consumer", "cancel_and_reuse", "disconnect_and_reuse"} {
 		record := map[string]any{"name": name, "repeats": c09BaselineRepeats, "query": "SELECT id,payload FROM c09_wide ORDER BY id"}
 		var durations []int64
-		var errorsSeen []string
+		var samples []map[string]any
 		for range c09BaselineRepeats {
 			started := time.Now()
-			target := session
-			var disconnected *Session
-			if name == "disconnect_and_reuse" {
-				disconnected, err = engine.NewSession()
-				if err != nil {
-					errorsSeen = append(errorsSeen, err.Error())
-					continue
-				}
-				target = disconnected
+			target, openErr := engine.NewSession()
+			if openErr != nil {
+				t.Fatalf("special %s new session: %v", name, openErr)
 			}
+			var probe Reply
 			reset := c09InstrumentedCall(map[string]any{"op": "reset_cancel", "handle": target.handle}, nil)
 			if reset.Error != nil {
-				errorsSeen = append(errorsSeen, reset.Error.Error())
-				if disconnected != nil {
-					_ = disconnected.Close()
-				}
-				continue
+				_ = target.Close()
+				t.Fatalf("special %s reset: %v", name, reset.Error)
 			}
-			var probeReply Reply
-			probe := c09InstrumentedCall(map[string]any{"op": "execute", "handle": target.handle, "sql": "SELECT id,payload FROM c09_wide ORDER BY id"}, &probeReply)
-			if probe.Error != nil {
-				errorsSeen = append(errorsSeen, probe.Error.Error())
-				if disconnected != nil {
-					_ = disconnected.Close()
-				}
-				continue
+			probeResult := c09InstrumentedCall(map[string]any{"op": "execute", "handle": target.handle, "sql": "SELECT id,payload FROM c09_wide ORDER BY id"}, &probe)
+			openErr = probeResult.Error
+			if openErr != nil {
+				_ = target.Close()
+				t.Fatalf("special %s execute: %v", name, openErr)
 			}
-			first := probeReply
-			var err error
+			if probe.Cursor == 0 {
+				_ = target.Close()
+				t.Fatalf("special %s did not produce pending cursor", name)
+			}
+			var final Reply
+			frames := 1
+			var runErr error
 			switch name {
 			case "slow_consumer":
-				time.Sleep(10 * time.Millisecond)
-				err = session.drain(ctx, &first)
+				final, frames, runErr = c09DrainFrames(ctx, target, probe, 10*time.Millisecond)
 			case "cancel_and_reuse":
 				cancelled, cancel := context.WithCancel(ctx)
 				cancel()
-				err = session.drain(cancelled, &first)
-				if !errors.Is(err, context.Canceled) {
-					errorsSeen = append(errorsSeen, fmt.Sprintf("cancel: %v", err))
+				_, frames, runErr = c09DrainFrames(cancelled, target, probe, 0)
+				if !errors.Is(runErr, context.Canceled) {
+					_ = target.Close()
+					t.Fatalf("special cancel error: %v", runErr)
 				}
-				if _, reuseErr := session.Execute(ctx, "SELECT 1"); reuseErr != nil {
-					errorsSeen = append(errorsSeen, "reuse: "+reuseErr.Error())
+				if reset := c09InstrumentedCall(map[string]any{"op": "reset_cancel", "handle": target.handle}, nil); reset.Error != nil {
+					_ = target.Close()
+					t.Fatalf("special cancel pending cleanup: %v", reset.Error)
+				}
+				final, runErr = target.Execute(ctx, "SELECT 1")
+				if runErr != nil || len(final.Rows) != 1 || len(final.Columns) != 1 || string(final.Rows[0][0].Value) != `1` {
+					_ = target.Close()
+					t.Fatalf("special cancel reuse: reply=%v err=%v", final, runErr)
 				}
 			case "disconnect_and_reuse":
-				closeErr := disconnected.Close()
-				_, reuseErr := session.Execute(ctx, "SELECT 1")
-				if closeErr != nil {
-					errorsSeen = append(errorsSeen, "close: "+closeErr.Error())
+				if closeErr := target.Close(); closeErr != nil {
+					t.Fatalf("special disconnect close: %v", closeErr)
 				}
-				if reuseErr != nil {
-					errorsSeen = append(errorsSeen, "reuse: "+reuseErr.Error())
+				target, openErr = engine.NewSession()
+				if openErr != nil {
+					t.Fatalf("special disconnect new session: %v", openErr)
 				}
+				final, runErr = target.Execute(ctx, "SELECT 1")
+				if runErr != nil || len(final.Rows) != 1 || len(final.Columns) != 1 || string(final.Rows[0][0].Value) != `1` {
+					_ = target.Close()
+					t.Fatalf("special disconnect reuse: reply=%v err=%v", final, runErr)
+				}
+			}
+			if closeErr := target.Close(); closeErr != nil {
+				t.Fatalf("special %s final close: %v", name, closeErr)
+			}
+			if name == "slow_consumer" && (runErr != nil || len(final.Rows) != 240 || len(final.Columns) != 2 || frames < 2) {
+				t.Fatalf("special slow result rows=%d cols=%d frames=%d err=%v", len(final.Rows), len(final.Columns), frames, runErr)
 			}
 			durations = append(durations, time.Since(started).Nanoseconds())
-			if name == "slow_consumer" && err != nil {
-				errorsSeen = append(errorsSeen, err.Error())
-			}
+			samples = append(samples, map[string]any{"duration_ns": durations[len(durations)-1], "frames": frames, "rows": len(final.Rows), "columns": len(final.Columns), "result_hash": c09HashReply(final), "error": nil})
 		}
+		record["samples"] = samples
 		record["p50_ns"] = c09Percentile(durations, 50)
 		record["p95_ns"] = c09Percentile(durations, 95)
 		record["p99_ns"] = c09Percentile(durations, 99)
-		if len(errorsSeen) != 0 || len(durations) != c09BaselineRepeats {
-			t.Fatalf("special scenario %s failed: %v", name, errorsSeen)
-		}
 		record["errors"] = nil
 		special = append(special, record)
 	}
@@ -505,8 +561,8 @@ func TestC09JSONBridgeBaseline(t *testing.T) {
 		Repeats:              c09BaselineRepeats,
 		Warmup:               1,
 		GoVersion:            runtime.Version(),
-		NativeBoundary:       "C.mors_call duration contains Rust Request decode, Session execution, Reply frame serialization, C buffer allocation and registry bookkeeping. Go stages are measured around it.",
-		KernelTimingBoundary: "No production timing hook exists. A pure Rust Session::execute comparison is therefore not emitted by this Go runner. The ADR records the missing split and the test-only follow-up needed before claiming bridge-only cost.",
+		NativeBoundary:       "This runner measures only end-to-end public Go Session APIs. It does not expose independent request, native, copy, decode, or append timings.",
+		KernelTimingBoundary: "Independent stage costs, request/response bytes, and frame counters are not measured by the public API runner in this round.",
 		Scenarios:            scenarios,
 		SpecialScenarios:     special,
 	}
