@@ -510,7 +510,7 @@
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 273 |
 | [internal/kernel/rocks_statement_cancel_test.go](../internal/kernel/rocks_statement_cancel_test.go) | 107 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 138 |
-| [internal/kernel/typed_batch_codec_test.go](../internal/kernel/typed_batch_codec_test.go) | 113 |
+| [internal/kernel/typed_batch_codec_test.go](../internal/kernel/typed_batch_codec_test.go) | 522 |
 | [scripts/TesterCleanupCheck.java](../scripts/TesterCleanupCheck.java) | 40 |
 | [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
 | [scripts/c08_multilane_summarize.py](../scripts/c08_multilane_summarize.py) | 694 |
@@ -562,6 +562,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 555 个代码文件，340249 行。
+合计 555 个代码文件，340658 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。
