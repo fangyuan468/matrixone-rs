@@ -6,7 +6,7 @@
 
 **C-08 已合入。** 多核调度的共享 worker 上限、stop 传播、错误优先级、Budget、spill、取消和资源归还已经完成验证。当前生产路径中，冷块扫描和 ORDER BY 输入扫描可以命中 worker lane，Hash Join 主体、ORDER BY 排序主体和关联子查询主体仍由 producer 执行。C-08 没有同输入修前修后基线，因此不宣称性能收益。
 
-**C-09.0、C-09.1a、C-09.1b-1、C-09.1b-2 和 C-09.2 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，C-09.2 复用同一生命周期接入已用 JSON Prepare 注册的 typed prepared SELECT，覆盖多帧 fetch、Reply 状态恢复、取消、NULL、错误 envelope、格式隔离和无副作用 guard。C-09.1b-2 的最终性能 benchmark 只运行一次，最终报告以源码基线 `f19ffd7dc039cfd58540b278348f992a1eb05cf4` 为起点，所有性能数字统一来自同一 JSON，后续 Go 窄测没有覆盖该 JSON。7 个场景逐字段 hash 一致。p95/p99 只有 10 个正式样本，接近最大样本，只用于方向判断。3.9 MiB 场景不是 8 MiB，14 MiB 双列结果由 JSON 2 帧和 typed 5 帧完成。告警实际出现在 benchmark stdout 第 5 行，数据不能外推到后台列维护持续运行环境。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 保持不变。当前不支持非 NULL boolean、float、decimal、日期时间、binary、vector 及其他未列出的 Cell 类型，ERROR typed frame 也未接入，单个变长列还有 4 MiB payload 限制。C-09.2 没有性能收益结论，性能另需同输入 benchmark。
+**C-09.0、C-09.1a、C-09.1b-1、C-09.1b-2 和 C-09.2 已完成各自范围。** C-09.1a 完成 typed column batch 协议契约、Rust/Go 共享 golden fixture 和非法帧 codec 测试。C-09.1b-1 接入显式 `typed_batch` 的窄 plain SELECT 真实链路，C-09.2 复用同一生命周期接入已用 JSON Prepare 注册的 typed prepared SELECT，覆盖多帧 fetch、Reply 状态恢复、取消、NULL、错误 envelope、格式隔离和无副作用 guard。C-09.1b-2 的最终性能 benchmark 只运行一次，最终报告以源码基线 `f19ffd7dc039cfd58540b278348f992a1eb05cf4` 为起点，所有性能数字统一来自同一 JSON，后续 Go 窄测没有覆盖该 JSON。7 个场景逐字段 hash 一致。p95/p99 只有 10 个正式样本，接近最大样本，只用于方向判断。3.9 MiB 场景不是 8 MiB，14 MiB 双列结果由 JSON 2 帧和 typed 5 帧完成。告警实际出现在 benchmark stdout 第 5 行，数据不能外推到后台列维护持续运行环境。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 保持不变。C-09.3a 新增boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。仍不支持 FLOAT(M,D)、DOUBLE(M,D)、vector_metric、Decimal、Date、DateTime、Timestamp、Time、Binary/Blob、Char、Vector、Vector64 及其他未列出的 Cell 类型，ERROR typed frame 也未接入，单个变长列还有 4 MiB payload 限制。C-09.2 没有性能收益结论，性能另需同输入 benchmark。
 
 | 顺序 | 目标 | 完成后有什么变化 |
 |---|---|---|
@@ -80,7 +80,7 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 | 顺序 | 实施方向 | 验收证据 |
 |---|---|---|
 | 08 多核执行（已完成基础收口） | 统一 worker 上限，沿现有列批路径调度数据块，检查 Budget、spill、ObjectCache 和取消清理 | 已验证冷块扫描与 ORDER BY 输入扫描的 lane 命中、并发取消、资源归还和 cancel-and-drain。Hash Join、ORDER BY 主体和关联子查询主体的生产并行化仍待实测 |
-| 09 二进制批量通道（C-09.2 已接入） | C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 显式 plain SELECT typed 链路、C-09.2 typed prepared SELECT 和同输入性能门禁 | 已验证 plain 与 prepared 的多帧 fetch、大结果完整内容、NULL、Reply 状态、fetch 中取消、连接关闭、错误 code/SQLSTATE、无副作用 guard、失败 pending 清理、格式隔离和 session 重用。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 没有变化。非 NULL boolean、float、decimal、日期时间、binary、vector、其他未列 Cell 类型和 ERROR typed frame 仍未接入，单个变长列的 4 MiB payload 限制仍待处理。C-09.2 没有性能收益结论 |
+| 09 二进制批量通道（C-09.3a 已接入） | C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 显式 plain SELECT typed 链路、C-09.2 typed prepared SELECT 和同输入性能门禁 | 已验证 plain 与 prepared 的多帧 fetch、大结果完整内容、NULL、Reply 状态、fetch 中取消、连接关闭、错误 code/SQLSTATE、无副作用 guard、失败 pending 清理、格式隔离和 session 重用。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 没有变化。FLOAT(M,D)、DOUBLE(M,D)、vector_metric、Decimal、Date、DateTime、Timestamp、Time、Binary/Blob、Char、Vector、Vector64、其他未列 Cell 类型和 ERROR typed frame 仍未接入，单个变长列的 4 MiB payload 限制仍待处理。C-09.2 没有性能收益结论 |
 | 10 成本优化 | 盘点已有统计、裁剪、推下、Join 选择和运行时过滤。先修基数估算误差最大的路径，再评估索引和 Top-N 成本 | 同一数据比较估计与实际行数、访问量、内存和耗时。禁止按基准表名、列名或题号特判 |
 
 C-09.0 的基线必须区分 SQL 执行成本和 Go↔Rust 通道成本，覆盖当前 `Cell` 类型、列元数据、NULL、Vector、Vector64、8 MiB 分帧、fetch、慢消费、取消、断连和连接重用。没有同输入前后对照时，只记录基线和设计结论，不宣称优化收益。

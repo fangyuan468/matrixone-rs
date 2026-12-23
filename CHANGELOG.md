@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-23 — C-09.3a 固定宽度 typed SELECT
+
+- plain 与 prepared 支持boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。Rust 与 Go 校验值域和精度，用完整 Reply hash、多帧顺序、拒绝后会话复用及原有 53 个共享 fixture 验证。
+- FLOAT(M,D)、DOUBLE(M,D)、vector_metric、Decimal、Date、DateTime、Timestamp、Time、Binary/Blob、Char、Vector、Vector64 和 ERROR typed frame 仍未接入。默认 JSON、MySQL 网关协议、ABI 主布局和 capability bit 不变。本轮未跑 benchmark，无性能收益结论。
+
 ### 2026-12-23 — C-09.1b-2 typed 与 JSON 最终性能证据修复
 
 - **Validation** 从源码基线 `f19ffd7dc039cfd58540b278348f992a1eb05cf4` 只执行一次最终性能 benchmark，覆盖 7 个场景、2 次 warmup 和 10 次正式重复。JSON/typed 使用公共 API 交替执行，逐字段、NULL、Reply 状态和完整 hash 一致。

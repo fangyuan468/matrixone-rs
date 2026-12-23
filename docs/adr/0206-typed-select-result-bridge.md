@@ -1,4 +1,4 @@
-# ADR 0206. C-09.1b-1 / C-09.2 typed SELECT result bridge
+# ADR 0206. C-09.1b-1 / C-09.2 / C-09.3a typed SELECT result bridge
 
 ## Decision
 
@@ -31,7 +31,7 @@ special case is introduced.
 
 ## Limits
 
-This stage covers a narrow plain and prepared SELECT result path. Prepared
+C-09.2 covered a narrow plain and prepared SELECT result path. Prepared
 execution is exposed by `Session.ExecutePreparedTyped` and uses the same typed
 frame and fetch lifecycle as plain SELECT. It supports integer, NULL,
 text/VARCHAR-compatible text and JSON values. Non-NULL boolean, floating,
@@ -39,12 +39,35 @@ decimal, date/time, binary, vector and other Cell kinds are rejected safely. It
 does not migrate control, DML, DDL or LOCAL responses and makes no performance
 claim. The capability bit remains unadvertised.
 
-The wire kind mapping is fixed to kind 1 for signed integers, kind 9 for text
-and VARCHAR-compatible text, and kind 10 for JSON. Kind 0 is reserved for
-boolean and only NULL boolean cells are accepted. SQL and execution errors
+The C-09.2 wire kind mapping was fixed to kind 1 for signed integers, kind 9 for text
+and VARCHAR-compatible text, and kind 10 for JSON. Kind 0 represented the all-NULL placeholder. SQL and execution errors
 continue to use the existing JSON error envelope in this stage. Go converts
 that envelope to the existing Error, preserving code, SQLSTATE and message.
 ERROR typed frames are deferred. Remaining Cell kinds and performance
 measurement remain outside this handoff. Prepare errors and prepared execution
 errors continue to use the existing JSON error envelope. This change does not
 alter the default JSON path or the MySQL gateway protocol.
+
+## C-09.3a fixed-width results (supersedes the type restrictions above)
+
+Both SELECT paths reuse the signed lane (kind 1, width 1) for boolean 0/1,
+including nullable columns. Kind 0 remains the all-NULL fixture placeholder,
+so all 53 C-09.1a fixtures stay unchanged. Kind 2 widths 8/16/32/64 carry
+unsigned integers. Only uint64 becomes a uint Cell, preserving the gateway's
+int contract for smaller widths. Kind 3 widths 32/64 carry float32/float.
+Each present value occupies eight little-endian bytes. Require finite f64
+and exact f32 round trips for width 32. Reject private column metadata and
+length, scale or dimension on fixed-width and JSON columns before streaming.
+
+Cargo.lock pins serde_json 1.0.154 and zmij 1.0.23. Follow zmij src/lib.rs
+FIXED_DEC_EXP for f64 and Go strconv's shortest round-trip digits. Use fixed
+notation for decimal exponents -5 through 15, retaining .0 on integers and
+signed zero. Otherwise retain the exponent sign and omit leading zeros.
+
+FLOAT(M,D), DOUBLE(M,D), vector_metric, Decimal, Date, DateTime, Timestamp,
+Time, Binary/Blob, Char, Vector, Vector64 and typed ERROR remain unsupported.
+Default JSON, MySQL protocol, ABI layout and capability bits stay unchanged.
+No benchmark or performance claim.
+
+The guard follows Column.kind. In this kernel L2_NORM is vector_metric,
+while L2_DISTANCE produces an ordinary float (vector_metrics::is_metric).

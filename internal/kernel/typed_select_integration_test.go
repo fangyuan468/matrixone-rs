@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -220,9 +221,10 @@ func TestTypedSelectJSONParity(t *testing.T) {
 	if len(countReply.Rows) != 1 || string(countReply.Rows[0][0].Value) != "0" {
 		t.Fatalf("typed guard wrote a row: %+v", countReply.Rows)
 	}
-	if _, err := session.ExecuteTyped(ctx, "SELECT TRUE"); err == nil {
-		t.Fatal("unsupported boolean should fail")
+	if _, err := session.ExecuteTyped(ctx, "SELECT CAST(1.25 AS DECIMAL(10,2))"); errorFrom(err) == nil || errorFrom(err).Code != 1235 || errorFrom(err).State != "0A000" {
+		t.Fatalf("decimal: %v", err)
 	}
+	requireNoContinuation(t, session)
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
 		t.Fatalf("reuse after unsupported kind: %v", err)
 	}
@@ -293,7 +295,7 @@ func TestTypedSelectJSONParity(t *testing.T) {
 	if _, err := session.Execute(ctx, "INSERT INTO typed_many VALUES "+strings.Join(values, ",")); err != nil {
 		t.Fatal(err)
 	}
-	largeSelect := "SELECT id, v1, v2 FROM typed_many ORDER BY id"
+	largeSelect := "SELECT id, v1, v2, id > 1 FROM typed_many ORDER BY id"
 	jsonLarge, err := session.Execute(ctx, largeSelect)
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +330,7 @@ func TestTypedSelectJSONParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	typ, _, err = typedHeaderMinimal(frame)
-	if err != nil || typ != 1 {
+	if err != nil || typ != 1 || typedSequence(frame) != 0 {
 		t.Fatalf("large schema type=%d err=%v", typ, err)
 	}
 	frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
@@ -569,17 +571,17 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
 		t.Fatalf("session unusable after typed prepared error: %v", err)
 	}
-	if _, err := session.Prepare(ctx, "SELECT TRUE"); err != nil {
+	if _, err := session.Prepare(ctx, "SELECT CAST(1.25 AS DECIMAL(10,2))"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.ExecutePreparedTyped(ctx, "SELECT TRUE"); err == nil {
-		t.Fatal("prepared non-NULL boolean should be rejected")
+	if _, err := session.ExecutePreparedTyped(ctx, "SELECT CAST(1.25 AS DECIMAL(10,2))"); err == nil {
+		t.Fatal("prepared decimal should be rejected")
 	} else {
-		var booleanNative *Error
-		if !errors.As(err, &booleanNative) || booleanNative.Code != 1235 || booleanNative.State != "0A000" || !strings.Contains(strings.ToLower(booleanNative.Message), "boolean") {
-			t.Fatalf("unexpected prepared boolean error: %v", err)
+		var decimalNative *Error
+		if !errors.As(err, &decimalNative) || decimalNative.Code != 1235 || decimalNative.State != "0A000" || !strings.Contains(strings.ToLower(decimalNative.Message), "decimal") {
+			t.Fatalf("unexpected prepared decimal error: %v", err)
 		}
-		t.Logf("prepared boolean error_sha256=%s code=%d state=%s", errorContentHash(err), booleanNative.Code, booleanNative.State)
+		t.Logf("prepared decimal error_sha256=%s code=%d state=%s", errorContentHash(err), decimalNative.Code, decimalNative.State)
 	}
 	requireNoContinuation(t, session)
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
@@ -611,7 +613,7 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if _, err := session.Execute(ctx, "INSERT INTO typed_prepared_many VALUES "+strings.Join(values, ",")); err != nil {
 		t.Fatal(err)
 	}
-	largeSQL := "SELECT id, v1, v2 FROM typed_prepared_many ORDER BY id"
+	largeSQL := "SELECT id, v1, v2, id > 1 FROM typed_prepared_many ORDER BY id"
 	preparedJSON, err = nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": true, "prepared_execution": false})
 	if err != nil || nativeError(preparedJSON) != nil {
 		t.Fatalf("large JSON prepare: err=%v response=%q", err, preparedJSON)
@@ -628,7 +630,7 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if len(jsonPreparedLarge.Rows) != 140 || len(typedPreparedLarge.Rows) != 140 {
 		t.Fatalf("prepared large row count JSON=%d typed=%d", len(jsonPreparedLarge.Rows), len(typedPreparedLarge.Rows))
 	}
-	t.Logf("prepared large reply_sha256=%s", replyContentHash(typedPreparedLarge))
+	t.Logf("prepared large json_sha256=%s typed_sha256=%s", replyContentHash(jsonPreparedLarge), replyContentHash(typedPreparedLarge))
 
 	jsonRaw, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": false, "prepared_execution": true})
 	if err != nil {
@@ -667,6 +669,7 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if err != nil || typ != 1 || typedSequence(frame) != 0 {
 		t.Fatalf("prepared schema frame type=%d sequence=%d err=%v", typ, typedSequence(frame), err)
 	}
+	statusSeen := false
 	batchCount := 0
 	expectedSequence := uint64(1)
 frameLoop:
@@ -681,12 +684,22 @@ frameLoop:
 		}
 		switch typ {
 		case 2:
+			if statusSeen {
+				t.Fatal("batch after status")
+			}
 			batchCount++
 		case 3:
+			if statusSeen {
+				t.Fatal("duplicate status")
+			}
+			statusSeen = true
 			if batchCount < 2 {
 				t.Fatalf("prepared result had only %d BATCH frames", batchCount)
 			}
 		case 5:
+			if !statusSeen {
+				t.Fatal("missing status")
+			}
 			t.Logf("prepared raw frames batches=%d status_sequence=%d end_sequence=%d", batchCount, expectedSequence-1, typedSequence(frame))
 			requireNoContinuation(t, session)
 			pendingFrame, pendingErr := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": false, "prepared_execution": true, "result_format": "typed_batch"})
@@ -745,7 +758,7 @@ frameLoop:
 	if _, err := session2.Execute(ctx, "INSERT INTO typed_prepared_close VALUES "+strings.Join(values, ",")); err != nil {
 		t.Fatal(err)
 	}
-	closeSQL := "SELECT id, v1, v2 FROM typed_prepared_close ORDER BY id"
+	closeSQL := "SELECT id, v1, v2, id > 1 FROM typed_prepared_close ORDER BY id"
 	if _, err := session2.Prepare(ctx, closeSQL); err != nil {
 		t.Fatal(err)
 	}
@@ -798,4 +811,160 @@ frameLoop:
 	}
 	assertReplyParity(t, "session3 prepared", json3, typed3)
 	t.Logf("session3 prepared reply_sha256=%s", replyContentHash(typed3))
+}
+
+func TestTypedFixedWidth(t *testing.T) {
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ctx := context.Background()
+	for _, q := range []string{
+		"CREATE TEMPORARY TABLE fw(id INT,b BOOL,u TINYINT UNSIGNED,s SMALLINT UNSIGNED,i INT UNSIGNED,n BIGINT UNSIGNED,f FLOAT,d DOUBLE,v VARCHAR(10),j JSON)",
+		`INSERT INTO fw VALUES
+(1,true,0,0,0,0,0.0,0.0,'a','{}'),
+(2,false,1,256,65536,9223372036854775807,-0.0,-0.0,'b','[]'),
+(3,NULL,255,65535,4294967295,9223372036854775808,1.0,1.0,NULL,NULL),
+(4,true,NULL,NULL,NULL,18446744073709551615,-42.0,-42.0,'c','{}'),
+(5,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+(6,false,0,0,0,0,0.1,0.1,'a','{}'),
+(7,true,0,0,0,0,3.14,1.25,'a','{}'),
+(8,true,0,0,0,0,1e-38,1e-5,'a','{}'),
+(9,true,0,0,0,0,3.4e38,1e20,'a','{}'),
+(10,true,0,0,0,0,1,1e-20,'a','{}'),
+(11,true,0,0,0,0,1,1.79e308,'a','{}'),
+(12,true,0,0,0,0,1,2.23e-308,'a','{}'),
+(13,true,0,0,0,0,1,1e15,'a','{}'),
+(14,true,0,0,0,0,1,1e16,'a','{}'),
+(15,true,0,0,0,0,1,1e-6,'a','{}')`,
+		"CREATE TEMPORARY TABLE unsupported(f FLOAT(6,2),d DOUBLE(10,2),x BINARY(2),v VECF32(2))",
+		"INSERT INTO unsupported VALUES(1,1,'ab','[1,2]')",
+	} {
+		if _, err := session.Execute(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	for _, mode := range []string{"plain", "prepared"} {
+		execute, typed := session.Execute, session.ExecuteTyped
+		if mode == "prepared" {
+			execute, typed = session.ExecutePrepared, session.ExecutePreparedTyped
+		}
+		for _, tc := range []struct {
+			name, q string
+			args    []any
+			reject  bool
+		}{
+			{"bool", "SELECT TRUE, FALSE, NULL, 1 = 1, 1 = 2", nil, false},
+			{"params", "SELECT ? = ?, ? > ?", []any{int64(1), int64(1), int64(2), int64(3)}, false},
+			{"uint", "SELECT u,s,i,n FROM fw ORDER BY id", nil, false},
+			{"float", "SELECT f,d FROM fw ORDER BY id", nil, false},
+			{"mixed", "SELECT b,u,s,i,n,f,d,id,v,j FROM fw ORDER BY id", nil, false},
+			{"floatDisplay", "SELECT f FROM unsupported", nil, true},
+			{"doubleDisplay", "SELECT d FROM unsupported", nil, true},
+			{"vector_metric", "SELECT L2_NORM(v) FROM unsupported", nil, true},
+			{"decimal", "SELECT CAST(1.25 AS DECIMAL(10,2))", nil, true},
+			{"date", "SELECT DATE '2026-12-23'", nil, true},
+			{"binary", "SELECT x FROM unsupported", nil, true},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				if mode == "prepared" {
+					if _, err := session.Prepare(ctx, tc.q); err != nil {
+						t.Fatal(err)
+					}
+				}
+				j, err := execute(ctx, tc.q, tc.args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := typed(ctx, tc.q, tc.args...)
+				if tc.reject {
+					if tc.name == "vector_metric" && j.Columns[0].Kind != "vector_metric" {
+						t.Fatal(j.Columns)
+					}
+					e := errorFrom(err)
+					if e == nil || e.Code != 1235 || e.State != "0A000" {
+						t.Fatalf("columns=%v err=%v", j.Columns, err)
+					}
+					t.Logf("%s %s code=%d state=%s hash=%s", mode, tc.name, e.Code, e.State, errorContentHash(err))
+					requireNoContinuation(t, session)
+					if _, err = session.Execute(ctx, "SELECT 1"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = session.ExecuteTyped(ctx, "SELECT 1"); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertReplyParity(t, tc.name, j, r)
+				if tc.name == "mixed" {
+					if len(r.Rows) != 15 {
+						t.Fatal(len(r.Rows))
+					}
+					for i, k := range []string{"boolean", "uint8", "uint16", "uint32", "uint64", "float32", "float", "int32", "varchar", "json"} {
+						if r.Columns[i].Kind != k {
+							t.Fatal(r.Columns)
+						}
+					}
+					for i, k := range []string{"int", "int", "int", "int", "uint", "float", "float"} {
+						if r.Rows[0][i].Type != k || r.Rows[4][i].Type != "null" {
+							t.Fatal(r.Rows[0], r.Rows[4])
+						}
+					}
+				}
+				if tc.name == "uint" {
+					for i, want := range []string{"0", "9223372036854775807", "9223372036854775808", "18446744073709551615"} {
+						if got := string(r.Rows[i][3].Value); got != want {
+							t.Fatalf("uint64 got %s want %s", got, want)
+						}
+					}
+				}
+				if tc.name == "float" {
+					raw, _ := json.Marshal(r.Rows)
+					t.Logf("float rows=%s", raw)
+				}
+				t.Logf("%s %s json_sha256=%s typed_sha256=%s", mode, tc.name, replyContentHash(j), replyContentHash(r))
+			})
+		}
+	}
+}
+
+func TestTypedFixedWidthInvalid(t *testing.T) {
+	for _, k := range []byte{2, 3} {
+		for _, w := range []uint32{0, 128} {
+			schema := make([]byte, 18)
+			schema[0], schema[6] = 1, k
+			binary.LittleEndian.PutUint32(schema[7:], w)
+			if err := decodeTypedSchema(&Reply{}, &typedWireReader{b: schema}); err == nil {
+				t.Fatal(k, w)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		k    byte
+		name string
+		bits uint64
+	}{
+		{1, "boolean", 2}, {1, "boolean", math.MaxUint64}, {2, "uint8", 256}, {2, "uint16", 65536}, {2, "uint32", 1 << 32},
+		{3, "float", math.Float64bits(math.NaN())}, {3, "float", math.Float64bits(math.Inf(1))}, {3, "float32", math.Float64bits(math.Inf(-1))}, {3, "float32", math.Float64bits(0.1)},
+	} {
+		b := make([]byte, 34)
+		b[0], b[4], b[8], b[13], b[18] = 1, 1, tc.k, 1, 8
+		out := Reply{Columns: []Column{{Kind: tc.name}}}
+		if err := decodeTypedBatch(&out, &typedWireReader{b: b}); err != nil {
+			t.Fatal(err)
+		}
+		binary.LittleEndian.PutUint64(b[26:], tc.bits)
+		if err := decodeTypedBatch(&out, &typedWireReader{b: b}); err == nil {
+			t.Fatal(tc)
+		}
+	}
 }

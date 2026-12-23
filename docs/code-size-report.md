@@ -12,7 +12,7 @@
 | [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 400 |
 | [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 1181 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 34 |
-| [crates/bridge/src/typed_batch.rs](../crates/bridge/src/typed_batch.rs) | 474 |
+| [crates/bridge/src/typed_batch.rs](../crates/bridge/src/typed_batch.rs) | 578 |
 | [crates/kernel/src/account_privileges.rs](../crates/kernel/src/account_privileges.rs) | 285 |
 | [crates/kernel/src/aes_functions.rs](../crates/kernel/src/aes_functions.rs) | 129 |
 | [crates/kernel/src/aggregate.rs](../crates/kernel/src/aggregate.rs) | 32 |
@@ -190,7 +190,7 @@
 | [crates/kernel/src/time.rs](../crates/kernel/src/time.rs) | 178 |
 | [crates/kernel/src/time_zone.rs](../crates/kernel/src/time_zone.rs) | 110 |
 | [crates/kernel/src/timestamp.rs](../crates/kernel/src/timestamp.rs) | 79 |
-| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 802 |
+| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 806 |
 | [crates/kernel/src/unicode_name_storage_tests.rs](../crates/kernel/src/unicode_name_storage_tests.rs) | 211 |
 | [crates/kernel/src/unnest.rs](../crates/kernel/src/unnest.rs) | 265 |
 | [crates/kernel/src/user_variable.rs](../crates/kernel/src/user_variable.rs) | 63 |
@@ -511,9 +511,9 @@
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 273 |
 | [internal/kernel/rocks_statement_cancel_test.go](../internal/kernel/rocks_statement_cancel_test.go) | 107 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 138 |
-| [internal/kernel/typed_batch.go](../internal/kernel/typed_batch.go) | 406 |
+| [internal/kernel/typed_batch.go](../internal/kernel/typed_batch.go) | 463 |
 | [internal/kernel/typed_batch_codec_test.go](../internal/kernel/typed_batch_codec_test.go) | 515 |
-| [internal/kernel/typed_select_integration_test.go](../internal/kernel/typed_select_integration_test.go) | 801 |
+| [internal/kernel/typed_select_integration_test.go](../internal/kernel/typed_select_integration_test.go) | 970 |
 | [scripts/TesterCleanupCheck.java](../scripts/TesterCleanupCheck.java) | 40 |
 | [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
 | [scripts/c08_multilane_summarize.py](../scripts/c08_multilane_summarize.py) | 694 |
@@ -565,6 +565,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 558 个代码文件，342581 行。
+合计 558 个代码文件，342915 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

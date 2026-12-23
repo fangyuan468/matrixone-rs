@@ -580,6 +580,10 @@ impl Field {
 }
 
 impl Column {
+    pub fn has_metadata(&self) -> bool {
+        self.metadata.is_some()
+    }
+
     pub(crate) fn new(name: String, kind: &Kind) -> Self {
         Self {
             name,

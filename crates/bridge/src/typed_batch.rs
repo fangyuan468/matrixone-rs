@@ -1,5 +1,5 @@
 //! Typed result frame encoder. The test decoder below remains the semantic fixture oracle.
-use mors_kernel::engine::{Cell, Error, Reply};
+use mors_kernel::engine::{Cell, Column, Error, Reply};
 #[cfg(test)]
 use serde_json::{Value, json};
 #[cfg(test)]
@@ -19,23 +19,61 @@ fn header(typ: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
     out.extend_from_slice(payload);
     out
 }
+fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Error> {
+    if c.has_metadata()
+        || (!matches!(c.kind.as_str(), "varchar" | "text")
+            && (c.length.is_some() || c.scale.is_some() || c.dimension.is_some()))
+    {
+        return Err(Error::unsupported(format!(
+            "typed {} column metadata",
+            c.kind
+        )));
+    }
+    Ok(match c.kind.as_str() {
+        "int" => (1, 0, 0, 0),
+        "int8" => (1, 8, 0, 0),
+        "int16" => (1, 16, 0, 0),
+        "int24" => (1, 24, 0, 0),
+        "int32" => (1, 32, 0, 0),
+        "int64" => (1, 64, 0, 0),
+        "boolean" => (1, 1, 0, 0),
+        "uint8" => (2, 8, 0, 0),
+        "uint16" => (2, 16, 0, 0),
+        "uint32" => (2, 32, 0, 0),
+        "uint64" => (2, 64, 0, 0),
+        "float32" => (3, 32, 0, 0),
+        "float" => (3, 64, 0, 0),
+        "varchar" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
+        "text" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
+        "json" => (10, 0, 0, 0),
+        _ => return Err(Error::unsupported(format!("typed kind {}", c.kind))),
+    })
+}
+
+fn fixed_bytes(kind: &str, cell: &Cell) -> std::result::Result<[u8; 8], Error> {
+    match (kind, cell) {
+        ("int" | "int8" | "int16" | "int24" | "int32" | "int64", Cell::Int(v)) => {
+            Ok(v.to_le_bytes())
+        }
+        ("boolean", Cell::Int(v @ 0..=1)) => Ok(v.to_le_bytes()),
+        ("uint8", Cell::Int(v)) if u8::try_from(*v).is_ok() => Ok((*v as u64).to_le_bytes()),
+        ("uint16", Cell::Int(v)) if u16::try_from(*v).is_ok() => Ok((*v as u64).to_le_bytes()),
+        ("uint32", Cell::Int(v)) if u32::try_from(*v).is_ok() => Ok((*v as u64).to_le_bytes()),
+        ("uint64", Cell::UInt(v)) => Ok(v.to_le_bytes()),
+        ("float" | "float32", Cell::Float(v))
+            if v.is_finite() && (kind == "float" || f64::from(*v as f32) == *v) =>
+        {
+            Ok(v.to_bits().to_le_bytes())
+        }
+        _ => Err(Error::unsupported(format!("typed cell kind {kind}"))),
+    }
+}
+
 pub(crate) fn encode_schema(reply: &Reply) -> std::result::Result<Vec<u8>, Error> {
     let mut p = Vec::new();
     p.extend_from_slice(&(reply.columns.len() as u32).to_le_bytes());
     for (i, c) in reply.columns.iter().enumerate() {
-        let (kind, width, scale, dim) = match c.kind.as_str() {
-            "int" => (1, 0, 0, 0),
-            "int8" => (1, 8, 0, 0),
-            "int16" => (1, 16, 0, 0),
-            "int24" => (1, 24, 0, 0),
-            "int32" => (1, 32, 0, 0),
-            "int64" => (1, 64, 0, 0),
-            "boolean" => (0, 0, 0, 0),
-            "varchar" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
-            "text" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
-            "json" => (10, 0, 0, 0),
-            _ => return Err(Error::unsupported(format!("typed kind {}", c.kind))),
-        };
+        let (kind, width, scale, dim) = wire_column(c)?;
         if c.name.len() > u16::MAX as usize {
             return Err(Error::new(1037, "HY001", "typed schema too large"));
         }
@@ -51,28 +89,19 @@ pub(crate) fn encode_schema(reply: &Reply) -> std::result::Result<Vec<u8>, Error
 }
 pub(crate) fn validate_reply(reply: &Reply) -> std::result::Result<(), Error> {
     for column in &reply.columns {
-        match column.kind.as_str() {
-            "int" | "int8" | "int16" | "int24" | "int32" | "int64" | "boolean" | "varchar"
-            | "text" | "json" => {}
-            kind => return Err(Error::unsupported(format!("typed kind {kind}"))),
-        }
+        wire_column(column)?;
     }
     for row in &reply.rows {
-        for (index, cell) in row.iter().enumerate() {
-            let kind = reply.columns.get(index).map(|column| column.kind.as_str());
-            match (kind, cell) {
-                (Some("int" | "int8" | "int16" | "int24" | "int32" | "int64"), Cell::Int(_))
-                | (Some("varchar"), Cell::Text(_))
-                | (Some("text"), Cell::Text(_))
-                | (Some("json"), Cell::Json(_))
-                | (Some(_), Cell::Null) => {}
-                (Some("boolean"), _) => {
-                    return Err(Error::unsupported("non-null boolean is unsupported"));
+        if row.len() != reply.columns.len() {
+            return Err(Error::unsupported("typed row column mismatch"));
+        }
+        for (c, cell) in reply.columns.iter().zip(row) {
+            match (c.kind.as_str(), cell) {
+                (_, Cell::Null) | ("varchar" | "text", Cell::Text(_)) | ("json", Cell::Json(_)) => {
                 }
-                (Some(kind), _) => {
-                    return Err(Error::unsupported(format!("typed cell kind {kind}")));
+                (kind, _) => {
+                    fixed_bytes(kind, cell)?;
                 }
-                (None, _) => return Err(Error::unsupported("typed row column mismatch")),
             }
         }
     }
@@ -85,18 +114,8 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
     p.extend_from_slice(&(rows as u32).to_le_bytes());
     p.extend_from_slice(&(cols as u32).to_le_bytes());
     for col in 0..cols {
-        let kind = match reply.columns[col].kind.as_str() {
-            "int" | "int8" | "int16" | "int24" | "int32" | "int64" => 1,
-            "boolean" => 0,
-            "text" | "varchar" => 9,
-            "json" => 10,
-            _ => {
-                return Err(Error::unsupported(format!(
-                    "typed kind {}",
-                    reply.columns[col].kind
-                )));
-            }
-        };
+        let column = &reply.columns[col];
+        let (kind, _, _, _) = wire_column(column)?;
         p.push(kind);
         p.extend_from_slice(&0u32.to_le_bytes());
         let mut bitmap = vec![0u8; rows.div_ceil(8)];
@@ -104,19 +123,14 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
         let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0u32);
         for (r, row) in reply.rows.iter().enumerate() {
-            match row.get(col) {
-                Some(mors_kernel::engine::Cell::Null) | None => bitmap[r / 8] |= 1 << (r % 8),
-                Some(mors_kernel::engine::Cell::Int(v)) if kind == 1 => {
-                    data.extend_from_slice(&v.to_le_bytes())
-                }
-                Some(mors_kernel::engine::Cell::Text(s))
-                | Some(mors_kernel::engine::Cell::Json(s))
-                    if kind == 9 || kind == 10 =>
-                {
+            match (kind, row.get(col)) {
+                (_, Some(Cell::Null)) => bitmap[r / 8] |= 1 << (r % 8),
+                (9, Some(Cell::Text(s))) | (10, Some(Cell::Json(s))) => {
                     data.extend_from_slice(s.as_bytes())
                 }
-                _ => return Err(Error::unsupported("typed cell kind")),
-            };
+                (_, Some(cell)) => data.extend_from_slice(&fixed_bytes(&column.kind, cell)?),
+                (_, None) => return Err(Error::unsupported("typed row column mismatch")),
+            }
             offsets.push(data.len() as u32);
         }
         p.extend_from_slice(&(bitmap.len() as u32).to_le_bytes());
@@ -468,6 +482,96 @@ fn semantic_fixtures() {
             assert_eq!(&got, expected, "{name} complete semantic result");
             for i in 0..b.len() {
                 assert!(decode_frame(&b[..i], &schema, seq).is_err(), "{name}@{i}")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fixed_width {
+    use super::*;
+
+    fn single(kind: &str, cell: Cell) -> Reply {
+        let mut reply = Reply::default();
+        reply
+            .columns
+            .push(serde_json::from_value(json!({"name":"x","kind":kind})).unwrap());
+        reply.rows.push(vec![cell]);
+        reply
+    }
+
+    #[test]
+    fn schema_and_payload() {
+        for (name, kind, width, cell, bits) in [
+            ("boolean", 1, 1_u32, Cell::Int(1), 1_u64),
+            ("uint8", 2, 8, Cell::Int(255), 255),
+            ("uint16", 2, 16, Cell::Int(65535), 65535),
+            ("uint32", 2, 32, Cell::Int(4294967295), 4294967295),
+            ("uint64", 2, 64, Cell::UInt(u64::MAX), u64::MAX),
+            ("float32", 3, 32, Cell::Float(-0.0), (-0.0_f64).to_bits()),
+            ("float", 3, 64, Cell::Float(0.1), 0.1_f64.to_bits()),
+        ] {
+            let mut r = single(name, cell);
+            r.rows.push(vec![Cell::Null]);
+            validate_reply(&r).unwrap();
+            let schema = encode_schema(&r).unwrap();
+            assert_eq!(schema[55], kind);
+            assert_eq!(schema[56..60], width.to_le_bytes());
+            assert_eq!(schema[60..65], [0; 5]);
+            let batch = encode_batch(&r, 1).unwrap();
+            assert_eq!(batch[57], kind);
+            assert_eq!(batch[66], 2);
+            assert_eq!(batch[67..75], 8_u64.to_le_bytes());
+            assert_eq!(batch[75..], bits.to_le_bytes());
+        }
+    }
+    fn rejected(r: &Reply) {
+        for e in [
+            validate_reply(r).unwrap_err(),
+            encode_batch(r, 1).unwrap_err(),
+        ] {
+            assert_eq!((e.code, e.state), (1235, "0A000"));
+        }
+    }
+    #[test]
+    fn invalid_cells() {
+        for (kind, cell) in [
+            ("boolean", Cell::Int(2)),
+            ("boolean", Cell::Int(-1)),
+            ("uint8", Cell::Int(-1)),
+            ("uint8", Cell::Int(256)),
+            ("uint8", Cell::UInt(1)),
+            ("uint16", Cell::Int(65536)),
+            ("uint32", Cell::Int(1 << 32)),
+            ("uint64", Cell::Int(1)),
+            ("float", Cell::Float(f64::NAN)),
+            ("float", Cell::Float(f64::INFINITY)),
+            ("float", Cell::Float(f64::NEG_INFINITY)),
+            ("float32", Cell::Float(0.1)),
+            ("float32", Cell::Float(f64::MAX)),
+        ] {
+            rejected(&single(kind, cell));
+        }
+    }
+    #[test]
+    fn metadata() {
+        for kind in [
+            "boolean", "float", "float32", "int", "json", "uint64", "varchar",
+        ] {
+            for key in ["metadata", "length", "scale", "dimension"] {
+                if kind == "varchar" && key != "metadata" {
+                    continue;
+                }
+                let mut r = single(kind, Cell::Null);
+                let value = if key == "metadata" {
+                    json!("direct")
+                } else {
+                    json!(1)
+                };
+                r.columns[0] =
+                    serde_json::from_value(json!({"name":"x","kind":kind,(key):value})).unwrap();
+                rejected(&r);
+                assert!(encode_schema(&r).is_err());
             }
         }
     }
