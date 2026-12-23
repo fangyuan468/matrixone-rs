@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-23 — C-09.1b-1 final gate
+
+- **Validation** `TestTypedSelectJSONParity` now compares a 140-row, two-column result through `Session.Execute` and `Session.ExecuteTyped`, including columns, row order, NULL positions, values, Reply status and complete-content SHA-256. Raw `MORSBCH1` checks retain the two BATCH frames followed by STATUS and END sequence validation.
+- **Docs** clarified the native API JSON request and result envelopes, typed frame transport and limits, and updated the C-09 roadmap status. Default JSON, ABI layout and capability advertisement remain unchanged.
+
 ### 2026-12-23 — C-09.1b-1 typed SELECT correctness repair
 
 - **Fixed** added a pre-execution Rust SELECT guard, fixed NULL-compressed integer decoding, restored Reply status through STATUS frames, and made unsupported typed values fail before a typed frame is exposed.

@@ -2,12 +2,22 @@ package kernel
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func replyContentHash(reply Reply) string {
+	data, _ := json.Marshal(reply)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
 
 func TestTypedSelectJSONParity(t *testing.T) {
 	engine, err := Open(t.TempDir())
@@ -188,17 +198,47 @@ func TestTypedSelectJSONParity(t *testing.T) {
 		t.Fatalf("end sequence=%d", got)
 	}
 
-	if _, err := session.Execute(ctx, "CREATE TEMPORARY TABLE typed_many(v VARCHAR(65535))"); err != nil {
+	if _, err := session.Execute(ctx, "CREATE TEMPORARY TABLE typed_many(id INT, v1 VARCHAR(50000), v2 VARCHAR(50000))"); err != nil {
 		t.Fatal(err)
 	}
 	values := make([]string, 140)
 	for i := range values {
-		values[i] = "(repeat('x', 65535))"
+		values[i] = fmt.Sprintf("(%d, repeat('x', 50000), repeat('y', 50000))", i+1)
 	}
 	if _, err := session.Execute(ctx, "INSERT INTO typed_many VALUES "+strings.Join(values, ",")); err != nil {
 		t.Fatal(err)
 	}
-	frame, err = nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": "SELECT v FROM typed_many", "params": []Cell{}, "prepare": false, "prepared_execution": false, "result_format": "typed_batch"})
+	largeSelect := "SELECT id, v1, v2 FROM typed_many ORDER BY id"
+	jsonLarge, err := session.Execute(ctx, largeSelect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typedLarge, err := session.ExecuteTyped(ctx, largeSelect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(jsonLarge.Columns, typedLarge.Columns) {
+		t.Fatalf("large columns mismatch JSON=%v typed=%v", jsonLarge.Columns, typedLarge.Columns)
+	}
+	if len(jsonLarge.Rows) != 140 || len(typedLarge.Rows) != len(jsonLarge.Rows) {
+		t.Fatalf("large row count JSON=%d typed=%d", len(jsonLarge.Rows), len(typedLarge.Rows))
+	}
+	if !reflect.DeepEqual(jsonLarge.Rows, typedLarge.Rows) {
+		t.Fatal("large rows differ in order, NULL positions, or values")
+	}
+	if jsonLarge.Affected != typedLarge.Affected || jsonLarge.InsertID != typedLarge.InsertID ||
+		jsonLarge.InTransaction != typedLarge.InTransaction || jsonLarge.Autocommit != typedLarge.Autocommit ||
+		jsonLarge.Parameters != typedLarge.Parameters || jsonLarge.WaitTimeout != typedLarge.WaitTimeout {
+		t.Fatalf("large reply status mismatch JSON=%+v typed=%+v", jsonLarge, typedLarge)
+	}
+	jsonHash := replyContentHash(jsonLarge)
+	typedHash := replyContentHash(typedLarge)
+	if jsonHash != typedHash {
+		t.Fatalf("large content hash mismatch JSON=%s typed=%s", jsonHash, typedHash)
+	}
+	t.Logf("large result rows=%d json_sha256=%s typed_sha256=%s", len(jsonLarge.Rows), jsonHash, typedHash)
+
+	frame, err = nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSelect, "params": []Cell{}, "prepare": false, "prepared_execution": false, "result_format": "typed_batch"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,34 +254,49 @@ func TestTypedSelectJSONParity(t *testing.T) {
 	if err != nil || typ != 2 {
 		t.Fatalf("large batch 1 type=%d err=%v", typ, err)
 	}
-	seq1 := binary.LittleEndian.Uint64(frame[41:49])
-	frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
-	if err != nil {
-		t.Fatal(err)
-	}
-	typ, _, err = typedHeaderMinimal(frame)
-	if err != nil || typ != 2 {
-		t.Fatalf("large batch 2 type=%d err=%v", typ, err)
-	}
-	seq2 := binary.LittleEndian.Uint64(frame[41:49])
-	if seq2 != seq1+1 {
-		t.Fatalf("continuation sequence %d after %d", seq2, seq1)
-	}
-	frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
-	if err != nil {
-		t.Fatal(err)
-	}
-	typ, _, err = typedHeaderMinimal(frame)
-	if err != nil || typ != 3 {
-		t.Fatalf("large status type=%d err=%v", typ, err)
-	}
-	frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
-	if err != nil {
-		t.Fatal(err)
-	}
-	typ, _, err = typedHeaderMinimal(frame)
-	if err != nil || typ != 5 {
-		t.Fatalf("large end type=%d err=%v", typ, err)
+	batchSequences := []uint64{binary.LittleEndian.Uint64(frame[41:49])}
+	for {
+		frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
+		if err != nil {
+			t.Fatal(err)
+		}
+		typ, _, err = typedHeaderMinimal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if typ == 2 {
+			batchSequences = append(batchSequences, binary.LittleEndian.Uint64(frame[41:49]))
+			continue
+		}
+		if typ != 3 {
+			t.Fatalf("large continuation type=%d", typ)
+		}
+		statusSeq := binary.LittleEndian.Uint64(frame[41:49])
+		if len(batchSequences) < 2 {
+			t.Fatalf("large result had only %d BATCH frames", len(batchSequences))
+		}
+		for i, sequence := range batchSequences {
+			if sequence != uint64(i+1) {
+				t.Fatalf("large batch sequence[%d]=%d", i, sequence)
+			}
+		}
+		if statusSeq != uint64(len(batchSequences)+1) {
+			t.Fatalf("large status sequence=%d batches=%d", statusSeq, len(batchSequences))
+		}
+		frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
+		if err != nil {
+			t.Fatal(err)
+		}
+		typ, _, err = typedHeaderMinimal(frame)
+		if err != nil || typ != 5 {
+			t.Fatalf("large end type=%d err=%v", typ, err)
+		}
+		endSeq := binary.LittleEndian.Uint64(frame[41:49])
+		if endSeq != statusSeq+1 {
+			t.Fatalf("large end sequence=%d status=%d", endSeq, statusSeq)
+		}
+		t.Logf("large raw frames batches=%d sequences=%v status=%d end=%d", len(batchSequences), batchSequences, statusSeq, endSeq)
+		break
 	}
 
 	canceled, cancel := context.WithCancel(ctx)

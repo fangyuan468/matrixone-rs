@@ -9,7 +9,7 @@
 | 接口 | 调用者责任 |
 |---|---|
 | `mors_abi_version`、`mors_feature_bits`、`mors_kernel_version` | 启动时核对版本与能力。版本字符串在进程生命周期内有效，不释放 |
-| `mors_call` | 只在同步调用期间借用有效输入字节，检查返回状态、长度与 token。请求和结果使用 UTF-8 JSON |
+| `mors_call` | 只在同步调用期间借用有效输入字节，检查返回状态、长度与 token。请求使用 UTF-8 JSON envelope。默认结果使用 JSON envelope，显式 `result_format: "typed_batch"` 的 plain SELECT 返回 `MORSBCH1` typed frames。两种结果都通过同一个 `MorsBuffer` 和 token 返回 |
 | `mors_buffer_free` | 使用 Rust 返回的 token 恰好释放一次。禁止 C.free、释放后读取或复用 token |
 
 ## 从准备到取完结果
@@ -27,4 +27,4 @@
 
 ## 验收与后续
 
-接口改动按[开发门禁](development-gates.md)核对版本混用、C 布局、错误输入、重复释放、关闭与取消竞争、跨帧读取、真实驱动和恢复。阶段 C 的[二进制批量通道](roadmap.md#stage-c)分为两步。C-09.0 的 JSON 基线已完成，C-09.1a 定义并验证 typed column batch 契约，C-09.1b-1 接入显式、未广告的窄 plain SELECT 结果路径。默认 JSON 保持不变，ABI 15.3 的布局和 `MorsBuffer` 所有权保持不变。当前 typed 路径支持整数、NULL、文本/VARCHAR 和 JSON，并通过同一会话 fetch 读取后续批次。
+接口改动按[开发门禁](development-gates.md)核对版本混用、C 布局、错误输入、重复释放、关闭与取消竞争、跨帧读取、真实驱动和恢复。阶段 C 的[二进制批量通道](roadmap.md#stage-c)分为两步。C-09.0 的 JSON 基线已完成，C-09.1a 定义并验证 typed column batch 契约，C-09.1b-1 接入显式、未广告的窄 plain SELECT 结果路径。默认 JSON 保持不变，ABI 15.3 的布局和 `MorsBuffer` 所有权保持不变。当前 typed 路径支持整数、NULL、文本/VARCHAR 和 JSON，并通过同一会话 fetch 读取后续批次。typed capability bit 仍未广告，prepared SELECT 和未列出的 Cell 类型未接入。

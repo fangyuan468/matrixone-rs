@@ -177,7 +177,9 @@ func typedCall(ctx context.Context, request map[string]any) (out Reply, err erro
 			}
 		case 9:
 			c.Kind = "varchar"
-			c.Length = &width
+			if width != 0 {
+				c.Length = &width
+			}
 		case 10:
 			c.Kind = "json"
 		default:

@@ -80,7 +80,7 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 | 顺序 | 实施方向 | 验收证据 |
 |---|---|---|
 | 08 多核执行（已完成基础收口） | 统一 worker 上限，沿现有列批路径调度数据块，检查 Budget、spill、ObjectCache 和取消清理 | 已验证冷块扫描与 ORDER BY 输入扫描的 lane 命中、并发取消、资源归还和 cancel-and-drain。Hash Join、ORDER BY 主体和关联子查询主体的生产并行化仍待实测 |
-| 09 二进制批量通道（先做 C-09.0） | 先度量 JSON 编解码、复制、Go GC 和多帧累积，再设计有类型列批、NULL、所有权、背压和版本协商 | C-09.0 交付真实网关基线和 ADR。C-09.1 再比较真实客户端大结果、跨帧、慢消费、断连和取消，并验证 ABI 生命周期、并发和无截断 |
+| 09 二进制批量通道（C-09.1b-1 已完成窄接入） | C-09.0 JSON 基线、C-09.1a codec 契约，以及显式 plain SELECT typed 链路 | 已验证多帧 fetch、大结果完整内容、NULL、Reply 状态、取消和无副作用 guard。默认 JSON、ABI 布局和 capability bit 没有变化。prepared SELECT、非 NULL boolean、float、decimal、日期时间、binary、vector 和其他未列 Cell 类型仍未接入，当前没有性能收益结论 |
 | 10 成本优化 | 盘点已有统计、裁剪、推下、Join 选择和运行时过滤。先修基数估算误差最大的路径，再评估索引和 Top-N 成本 | 同一数据比较估计与实际行数、访问量、内存和耗时。禁止按基准表名、列名或题号特判 |
 
 C-09.0 的基线必须区分 SQL 执行成本和 Go↔Rust 通道成本，覆盖当前 `Cell` 类型、列元数据、NULL、Vector、Vector64、8 MiB 分帧、fetch、慢消费、取消、断连和连接重用。没有同输入前后对照时，只记录基线和设计结论，不宣称优化收益。

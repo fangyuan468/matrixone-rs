@@ -760,11 +760,15 @@ fn frame_reply(
         return frame;
     }
     if stage == 2 {
-        let next = reply.detach_continuation()?.map(|rest| Pending {
-            reply: rest,
-            stage: 2,
-            sequence: sequence + 1,
-            status,
+        let columns = reply.columns.clone();
+        let next = reply.detach_continuation()?.map(|mut rest| {
+            rest.columns = columns;
+            Pending {
+                reply: rest,
+                stage: 2,
+                sequence: sequence + 1,
+                status,
+            }
         });
         let frame = typed_batch::encode_batch(&reply, sequence)?;
         *connection
