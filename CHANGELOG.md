@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-23 — C-09.1b-2 typed 与 JSON 性能对照
+
+- **Validation** 在同一 Linux Docker 工具链和合成数据库中，以相同 SQL 交替测量 `Session.Execute` 与 `Session.ExecuteTyped`，覆盖 7 个场景、每场景 2 次 warmup 和 10 次正式重复。逐字段 Reply、NULL、完整结果 hash、延迟、分配、GC 与额外 frame/byte 观测已留存。
+- **Scope** 本轮是性能测量和决策，不改变默认 JSON 路径、typed 类型范围、prepared SELECT、ABI、feature bit、MySQL 协议或存储。typed 单个变长列的 4 MiB payload 限制仍未扩展。
+
 ### 2026-12-23 — C-09.1b-1 final gate
 
 - **Validation** `TestTypedSelectJSONParity` now compares a 140-row, two-column result through `Session.Execute` and `Session.ExecuteTyped`, including columns, row order, NULL positions, values, Reply status and complete-content SHA-256. Raw `MORSBCH1` checks retain the two BATCH frames followed by STATUS and END sequence validation.

@@ -243,3 +243,23 @@ Rust and Go now compare every legal fixture result to the same manifest `expecte
 ### C-09.1a final gate hardening (2026-12-22)
 
 The Rust and Go fixture tests assert the exact canonical manifest case count. `sequence-limit.bin` is derived from `end.bin` with only the eight-byte sequence field at offset 41 changed from 0 to 65,536, and both decoders classify it as `sequence`. This is an independent upper-bound negative case alongside `bad-sequence.bin`, which continues to cover a sequence mismatch. The codec remains test-only and the default SQL path remains JSON.
+
+## C-09.1b-2 typed 与 JSON 同输入性能对照（2026-12-23）
+
+本轮在同一 Linux Docker 工具链、同一合成数据库和同一 `Session` 条件下，交替调用公共 `Session.Execute(ctx, sql)` 与 `Session.ExecuteTyped(ctx, sql)`。每个场景先 warmup 2 次，再正式重复 10 次。每次成功结果都核对行数、列数、列定义、NULL 位置、值顺序、Reply 状态和完整 Reply SHA-256。性能数字是 Go 端到端调用成本，包含 Rust 执行、C bridge、结果传输和 Go 解码。没有独立 Rust 阶段计时，因此不把数字归因成 Rust 执行成本，也不把额外 wire 探针当作公共 API 性能结果。
+
+正式场景覆盖 `SELECT 1`、整数与 NULL 窄结果、1000 行窄表、单列约 3.6 MiB 结果、双文本列多帧结果、约 3.9 MiB 文本结果和约 3.9 MiB JSON 结果。双文本列场景明确产生多帧。`TEXT` 列会造成 JSON 列定义 `text` 与 typed `varchar` 的差异，因而本轮使用现有 typed 集成测试同样采用的 `VARCHAR` 列来保证逐字段一致。当前 typed 单个变长列的 4 MiB payload 上限也使单列超过该边界的场景无法作为成功对照，已列入限制。
+
+| 场景 | JSON p50/p95/p99 | typed p50/p95/p99 | JSON/typed 结果 hash | 额外 wire 观测 |
+|---|---:|---:|---|---|
+| `SELECT 1` | 28.6/59.5/59.5 µs | 36.5/61.0/61.0 µs | 一致 | JSON 1 帧 168 B，typed 4 帧 275 B |
+| 整数与 NULL | 131.8/211.0/211.0 µs | 149.0/211.4/211.4 µs | 一致 | JSON 1 帧 251 B，typed 4 帧 283 B |
+| 1000 行窄表 | 1.38/1.52/1.52 ms | 0.67/0.81/0.81 ms | 一致 | JSON 1 帧 88,073 B，typed 4 帧 44,559 B |
+| 单列约 3.6 MiB | 19.38/20.96/20.96 ms | 6.19/8.78/8.78 ms | 一致 | JSON 1 帧 3,603,471 B，typed 4 帧 3,601,045 B |
+| 双文本列多帧 | 82.25/86.70/86.70 ms | 28.54/31.17/31.17 ms | 一致 | JSON 2 帧 14,011,860 B，typed 5 帧 14,002,768 B |
+| 约 3.9 MiB 文本 | 23.69/25.65/25.65 ms | 6.63/7.61/7.61 ms | 一致 | JSON 1 帧 3,903,746 B，typed 4 帧 3,901,107 B |
+| 约 3.9 MiB JSON | 22.78/23.96/23.96 ms | 5.77/7.45/7.45 ms | 一致 | JSON 1 帧 3,904,978 B，typed 4 帧 3,902,082 B |
+
+typed 在本次 7 个场景的 p50 端到端延迟中有 5 个明显下降，两个窄结果略慢。宽结果的 Go 分配次数和分配字节没有统一下降，完整样本、GC 次数、GC pause 增量和结果 hash 保存在 `target/c09-1b-2-typed-json-benchmark/typed-json-report.json`。额外 wire 观测显示 typed 结果帧包含 schema、batch、status 和 end，帧数可能高于 JSON，不能用帧数单独推断性能。
+
+本轮结论是保留 typed plain SELECT 的窄范围并继续收集真实负载证据。当前数据支持评估后续类型扩展，但不足以宣布 typed 替代 JSON，也不足以单独批准 prepared SELECT。完整 Cell 类型和 prepared SELECT 是否进入下一步，需在补齐单列变长 payload 边界、未支持 Cell 类型和 prepared 语义后另行决策。默认 JSON、ABI 布局、feature bit、MySQL 网关协议和生产 Rust 文件均未改变。
