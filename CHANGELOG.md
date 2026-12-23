@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-12-23 — M-01 只读全量固定 MO 兼容基线摸底
+
+- 新增 [M-01 基线报告](docs/benchmarks/m01-mo-baseline.md)，同步兼容矩阵和执行路线。`a8e6e977` 冻结构件的 72 域直跑覆盖 1,009 份原例，281 份通过。45 份隔离重跑替换后 283 份通过，两个口径均有 42 份未报告。阶段 A 3a 的 8 份核心原例保持已登记计数。第 29 版对照有 13 条新增报差。
+- 普通 release、tester 两项自检、结构化报告、81 项 Python unittest、清单、diff 和 M-01 链接校验通过。变更仅限报告文档。本次为 REPEATABLE READ 回放，未执行 READ COMMITTED 全量、性能 benchmark、`make check` 或 `make check-docker`。
+
 ### 2026-12-23 — C-09.3c typed SELECT 向量
 
 - plain 与 prepared 接入定长 VECF32/VECF64（1–4096 维）。双端校验 kind、维度、有限元素和每批单列 4 MiB 上限。验证完整 Reply、浮点格式、0 行、NULL、高维、跨批精度、非法帧和 53 个共享 fixture。
