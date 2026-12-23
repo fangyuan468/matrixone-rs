@@ -244,24 +244,24 @@ Rust and Go now compare every legal fixture result to the same manifest `expecte
 
 The Rust and Go fixture tests assert the exact canonical manifest case count. `sequence-limit.bin` is derived from `end.bin` with only the eight-byte sequence field at offset 41 changed from 0 to 65,536, and both decoders classify it as `sequence`. This is an independent upper-bound negative case alongside `bad-sequence.bin`, which continues to cover a sequence mismatch. The codec remains test-only and the default SQL path remains JSON.
 
-## C-09.1b-2 typed 与 JSON 同输入性能对照（2026-12-23，证据统一修复）
+## C-09.1b-2 typed 与 JSON 同输入性能对照（2026-12-23，最终证据）
 
-本轮最终性能报告的源码基线是 `9ca634518cfe8c0c2aaa9d387eb4b8170e7e5649`，最终 commit SHA 记录在 `target/c09-1b-2-typed-json-evidence-reconcile/final-commit-sha.txt`。所有性能数字均来自同一份 `target/c09-1b-2-typed-json-evidence-reconcile/typed-json-report.json`，本节不复用上一轮其他运行的数字。
+本轮唯一最终 benchmark 的源码基线是 `f19ffd7dc039cfd58540b278348f992a1eb05cf4`。最终 commit SHA 记录在 `target/c09-1b-2-typed-json-final-evidence/final-commit-sha.txt`。所有性能数字和结果 hash 均来自唯一文件 `target/c09-1b-2-typed-json-final-evidence/typed-json-report.json`。后续 Go 窄测使用不匹配性能测试的精确过滤器，没有覆盖该 JSON。
 
-测试在同一 Linux Docker 工具链、同一合成数据库和同一会话条件下，交替调用公共 `Session.Execute(ctx, sql)` 与 `Session.ExecuteTyped(ctx, sql)`。每个场景 warmup 2 次，正式重复 10 次。每次成功结果都核对行数、列数、列定义、NULL 位置、值顺序、Reply 状态和完整 Reply SHA-256。p50、p95、p99 都来自 10 个正式样本。由于样本数较小，p95 和 p99 接近最大样本，只用于方向判断。性能数字是 Go 端到端调用成本，包含 Rust 执行、C bridge、结果传输和 Go 解码。当前没有独立 Rust 阶段计时。
+测试在同一 Linux Docker 工具链、同一合成数据库和同一会话条件下，交替调用公共 `Session.Execute(ctx, sql)` 与 `Session.ExecuteTyped(ctx, sql)`。每个场景 warmup 2 次，正式重复 10 次。每次成功结果都核对行数、列数、列定义、NULL 位置、值顺序、Reply 状态和完整 Reply SHA-256。p50、p95、p99 都来自每组 10 个正式样本。p95 和 p99 接近最大样本，只用于方向判断。性能数字是 Go 端到端调用成本，包含 Rust 执行、C bridge、结果传输和 Go 解码。当前没有独立 Rust 阶段计时。
 
-| 场景 | rows x cols | JSON p50/p95/p99 | typed p50/p95/p99 | JSON/typed alloc B per sample | JSON/typed GC cycles/pause ns | JSON frames/bytes | typed frames/BATCH/bytes |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `select_1` | 1 x 1 | 28.8 µs/51.5 µs/51.5 µs | 35.7 µs/66.2 µs/66.2 µs | 3344/5238 B | 0/0/0/0 | 1/168 B | 4/1/275 B |
-| `integer_null_narrow` | 5 x 1 | 138.9 µs/154.2 µs/154.2 µs | 156.2 µs/215.5 µs/215.5 µs | 4112/5704 B | 0/0/0/0 | 1/251 B | 4/1/283 B |
-| `narrow_1000_rows` | 1000 x 2 | 1.35 ms/1.59 ms/1.59 ms | 661.0 µs/770.4 µs/770.4 µs | 434643/297733 B | 1/24500/0/0 | 1/88073 B | 4/1/44559 B |
-| `wide_single_column_limit` | 60 x 2 | 18.49 ms/22.15 ms/22.15 ms | 5.70 ms/9.14 ms/9.14 ms | 11156290/11536768 B | 11/322417/8/186375 | 1/3603471 B | 4/1/3601045 B |
-| `multiframe_two_text_columns` | 140 x 3 | 76.87 ms/86.99 ms/86.99 ms | 27.65 ms/37.46 ms/37.46 ms | 44165358/46208739 B | 8/315416/15/396878 | 2/14011860 B | 5/2/14002768 B |
-| `near_4m_text` | 65 x 2 | 20.87 ms/23.64 ms/23.64 ms | 6.35 ms/8.66 ms/8.66 ms | 12091021/12483033 B | 7/239628/9/337373 | 1/3903746 B | 4/1/3901107 B |
-| `near_4m_json` | 65 x 2 | 21.59 ms/25.06 ms/25.06 ms | 5.04 ms/6.91 ms/6.91 ms | 12091066/12509226 B | 6/182457/7/186292 | 1/3904978 B | 4/1/3902082 B |
+| 场景 | 完整 Reply hash | JSON p50/p95/p99 | typed p50/p95/p99 | JSON/typed alloc B | JSON/typed GC cycles/pause ns | JSON frames/bytes | typed frames/BATCH/bytes |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `select_1` | `a8b918f409644d5742b8faca17d727c8d7284f522fc08177b299130dad76d603` | 29.4 µs/80.4 µs/80.4 µs | 36.8 µs/58.3 µs/58.3 µs | 3344/5238 B | 0/0/0/0 | 1/168 B | 4/1/275 B |
+| `integer_null_narrow` | `21f537c3b37bcdee89f0b98a9507220dd44e68a21a032f359b4a1d36ac525eec` | 133.1 µs/160.8 µs/160.8 µs | 153.5 µs/200.5 µs/200.5 µs | 4112/5704 B | 0/0/0/0 | 1/251 B | 4/1/283 B |
+| `narrow_1000_rows` | `4af48e75f76e07178a7e1f2376cdc4fb27f9b9f0cc3f0330b69238b65c02ab88` | 1.36 ms/1.41 ms/1.41 ms | 670.4 µs/854.7 µs/854.7 µs | 434634/297625 B | 0/0/1/88291 | 1/88073 B | 4/1/44559 B |
+| `wide_single_column_limit` | `600ee5c3180b7cc6f74ef5b011d8719778b88d094d8e6db8bb177b0a25c4821e` | 19.97 ms/24.81 ms/24.81 ms | 6.30 ms/9.98 ms/9.98 ms | 11156274/11550075 B | 10/346751/10/333287 | 1/3603471 B | 4/1/3601045 B |
+| `multiframe_two_text_columns` | `3e70a0818af8a93023ae631115e1c7f53b7b7a0fdfe2a8db408bd5ef2267c47f` | 84.11 ms/94.61 ms/94.61 ms | 28.94 ms/37.24 ms/37.24 ms | 44165528/46230918 B | 8/342500/11/438458 | 2/14011860 B | 5/2/14002768 B |
+| `near_4m_text` | `cb6ba78c5ac03157caafa31866fa05cfef120df472e31c08f521e5cf70264484` | 23.47 ms/28.21 ms/28.21 ms | 7.35 ms/11.46 ms/11.46 ms | 12090926/12522632 B | 8/328206/12/426791 | 1/3903746 B | 4/1/3901107 B |
+| `near_4m_json` | `36932c9ce4ba433cb1439d6f75122aa23de75a21e0cc94c71f6b63933902175e` | 22.33 ms/26.19 ms/26.19 ms | 5.25 ms/7.35 ms/7.35 ms | 12091038/12535383 B | 7/236124/8/276041 | 1/3904978 B | 4/1/3902082 B |
 
-7 个场景的 JSON/typed 逐字段结果和完整 Reply hash 均一致。`near_4m_text` 和 `near_4m_json` 的实际 wire 结果约为 3.9 MiB，不能称为接近 8 MiB。`multiframe_two_text_columns` 的真实总 wire 结果约为 14 MiB，JSON 为 2 帧，typed 为 5 帧、2 个 BATCH。单列 typed 变长 payload 仍受 4 MiB 限制，这也是单列超过该边界不能作为成功对照的原因。
+7 个场景的 JSON/typed 逐字段结果和完整 Reply hash 均一致。`near_4m_text` 和 `near_4m_json` 的实际 wire 结果约为 3.9 MiB，不能称为接近 8 MiB。`multiframe_two_text_columns` 的总 wire 结果约为 14 MiB，JSON 为 2 帧，typed 为 5 帧、2 个 BATCH。typed 单列变长 payload 仍受 4 MiB 限制，超过该边界的单列结果未作为成功对照。
 
-benchmark 期间 stderr 出现既有后台告警 `column maintenance stopped: column exceeds budget`。告警没有造成 benchmark 失败，也没有造成结果 hash 不一致。它表示本轮数据是在后台列维护停止后的合成测试环境中取得，性能数字不能外推到后台维护持续运行时的完整性能。
+唯一 benchmark 的环境告警实际出现在 `benchmark.stdout` 第 5 行，证据位置是 `target/c09-1b-2-typed-json-final-evidence/benchmark.stdout:5`，内容为 `column maintenance stopped: column exceeds budget`。`benchmark.stderr` 没有该告警。benchmark 退出码为 0，告警没有造成 benchmark 失败，也没有造成结果 hash 不一致。该数据是在后台列维护停止后的合成测试环境中取得，不能外推到后台列维护持续运行时的完整性能。
 
-本轮实测支持继续评估 typed plain SELECT 的类型扩展，但不足以宣布 typed 替代默认 JSON，也没有接入 prepared SELECT。未测项包括 prepared SELECT、boolean、float、decimal、日期时间、binary、vector 及其他当前 typed 不支持的 Cell 类型。额外 wire frame/byte 是补充观测，不替代公共 API 性能样本。
+本轮实测支持继续评估 typed plain SELECT 的类型扩展，但不足以宣布 typed 替代默认 JSON，也没有接入 prepared SELECT。未测项包括 prepared SELECT、boolean、float、decimal、日期时间、binary、vector 和其他当前 typed 不支持的 Cell 类型。额外 wire frame/byte 是补充观测，不替代公共 API 性能样本。

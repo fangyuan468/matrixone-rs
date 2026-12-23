@@ -500,7 +500,7 @@
 | [internal/kernel/account_test.go](../internal/kernel/account_test.go) | 53 |
 | [internal/kernel/c09_binary_batch_baseline_cgo.go](../internal/kernel/c09_binary_batch_baseline_cgo.go) | 44 |
 | [internal/kernel/c09_binary_batch_baseline_test.go](../internal/kernel/c09_binary_batch_baseline_test.go) | 586 |
-| [internal/kernel/c09_typed_json_benchmark_test.go](../internal/kernel/c09_typed_json_benchmark_test.go) | 370 |
+| [internal/kernel/c09_typed_json_benchmark_test.go](../internal/kernel/c09_typed_json_benchmark_test.go) | 368 |
 | [internal/kernel/current_database_test.go](../internal/kernel/current_database_test.go) | 61 |
 | [internal/kernel/database.go](../internal/kernel/database.go) | 633 |
 | [internal/kernel/database_test.go](../internal/kernel/database_test.go) | 354 |
@@ -565,6 +565,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 558 个代码文件，342091 行。
+合计 558 个代码文件，342089 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

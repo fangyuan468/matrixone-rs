@@ -1,10 +1,10 @@
 # Changelog
 
-### 2026-12-23 — C-09.1b-2 typed 与 JSON 性能证据统一修复
+### 2026-12-23 — C-09.1b-2 typed 与 JSON 最终性能证据修复
 
-- **Validation** 从源码基线 `9ca634518cfe8c0c2aaa9d387eb4b8170e7e5649` 重新执行同一 test-only benchmark。7 个场景均使用 2 次 warmup、10 次正式重复、交替 JSON/typed 公共 API 调用，逐字段和完整 Reply hash 一致。p95/p99 样本量限制、3.9 MiB 单列结果、14 MiB 多帧结果和 4 MiB 单列 payload 限制已按最终 JSON 统一。
-- **Evidence** 统一报告与文档数字到 `target/c09-1b-2-typed-json-evidence-reconcile/typed-json-report.json`。测试期间出现 `column maintenance stopped: column exceeds budget`，未导致失败或 hash 差异，但性能结论限定在后台列维护停止的合成环境。
-- **Scope** 没有改变默认 JSON、typed 能力范围、prepared SELECT、ABI、feature bit、MySQL 协议或存储。当前没有独立 Rust 阶段计时，也没有宣称 typed 替代 JSON。
+- **Validation** 从源码基线 `f19ffd7dc039cfd58540b278348f992a1eb05cf4` 只执行一次最终性能 benchmark，覆盖 7 个场景、2 次 warmup 和 10 次正式重复。JSON/typed 使用公共 API 交替执行，逐字段、NULL、Reply 状态和完整 hash 一致。
+- **Evidence** 最终数字唯一来自 `target/c09-1b-2-typed-json-final-evidence/typed-json-report.json`。后续 Go 窄测精确排除 `TestC09TypedJSONPerformanceGate`，没有覆盖该文件。告警实际出现在 `benchmark.stdout:5`，不是 stderr，未导致失败或 hash 差异，但性能结论限定在后台列维护停止的合成环境。
+- **Scope** 3.9 MiB 场景、14 MiB 多帧、4 MiB 单列限制和 10 样本 p95/p99 限制已同步。没有改变默认 JSON、typed 能力范围、prepared SELECT、ABI、feature bit、MySQL 协议或存储。
 
 ### 2026-12-23 — C-09.1b-1 final gate
 

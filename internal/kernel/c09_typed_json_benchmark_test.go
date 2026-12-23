@@ -64,16 +64,15 @@ type c09TypedJSONScenarioReport struct {
 }
 
 type c09TypedJSONReport struct {
-	Protocol            string                       `json:"protocol"`
-	GoVersion           string                       `json:"go_version"`
-	Warmup              int                          `json:"warmup"`
-	Repeats             int                          `json:"repeats"`
-	ExecutionOrder      string                       `json:"execution_order_policy"`
-	NativeBoundary      string                       `json:"native_boundary"`
-	KernelBoundary      string                       `json:"kernel_timing_boundary"`
-	PercentileNote      string                       `json:"percentile_note"`
-	EnvironmentWarnings []string                     `json:"environment_warnings"`
-	Scenarios           []c09TypedJSONScenarioReport `json:"scenarios"`
+	Protocol       string                       `json:"protocol"`
+	GoVersion      string                       `json:"go_version"`
+	Warmup         int                          `json:"warmup"`
+	Repeats        int                          `json:"repeats"`
+	ExecutionOrder string                       `json:"execution_order_policy"`
+	NativeBoundary string                       `json:"native_boundary"`
+	KernelBoundary string                       `json:"kernel_timing_boundary"`
+	PercentileNote string                       `json:"percentile_note"`
+	Scenarios      []c09TypedJSONScenarioReport `json:"scenarios"`
 }
 
 type c09TypedJSONScenario struct {
@@ -268,11 +267,10 @@ func TestC09TypedJSONPerformanceGate(t *testing.T) {
 	report := c09TypedJSONReport{
 		Protocol:  "C-09.1b-2 public Session.Execute versus Session.ExecuteTyped",
 		GoVersion: runtime.Version(), Warmup: c09TypedJSONWarmup, Repeats: c09TypedJSONRepeats,
-		ExecutionOrder:      "warmup twice, then alternate JSON first and typed first on each formal repetition",
-		NativeBoundary:      "End-to-end Go public API, including Rust execution, C bridge, response transfer and Go decode",
-		KernelBoundary:      "No independent Rust stage timer is present. Rust execution cost is not isolated",
-		PercentileNote:      "p95 and p99 use 10 formal samples and are therefore close to the maximum sample. They are directional only",
-		EnvironmentWarnings: []string{"column maintenance stopped: column exceeds budget"},
+		ExecutionOrder: "warmup twice, then alternate JSON first and typed first on each formal repetition",
+		NativeBoundary: "End-to-end Go public API, including Rust execution, C bridge, response transfer and Go decode",
+		KernelBoundary: "No independent Rust stage timer is present. Rust execution cost is not isolated",
+		PercentileNote: "p95 and p99 use 10 formal samples and are therefore close to the maximum sample. They are directional only",
 	}
 	for index, scenario := range scenarios {
 		var jsonSamples, typedSamples []c09TypedJSONMetric
@@ -357,7 +355,7 @@ func TestC09TypedJSONPerformanceGate(t *testing.T) {
 	}
 	out := os.Getenv("MORS_C09_TYPED_JSON_OUT")
 	if out == "" {
-		out = "target/c09-1b-2-typed-json-evidence-reconcile/typed-json-report.json"
+		out = "target/c09-1b-2-typed-json-final-evidence/typed-json-report.json"
 	}
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
