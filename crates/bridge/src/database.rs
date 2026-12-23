@@ -400,10 +400,8 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     "typed_batch" => true,
                     _ => return Err(internal("unknown result_format")),
                 };
-                if typed && (prepare || prepared_execution) {
-                    return Err(Error::unsupported(
-                        "typed_batch prepared SELECT is not supported",
-                    ));
+                if typed && prepare {
+                    return Err(Error::unsupported("typed_batch prepare is not supported"));
                 }
                 if typed {
                     session.validate_typed_select(&sql, &params)?;

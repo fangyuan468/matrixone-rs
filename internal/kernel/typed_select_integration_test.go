@@ -19,6 +19,16 @@ func replyContentHash(reply Reply) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func errorContentHash(err error) string {
+	var native *Error
+	if !errors.As(err, &native) {
+		return ""
+	}
+	data, _ := json.Marshal(native)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func TestTypedSelectJSONParity(t *testing.T) {
 	engine, err := Open(t.TempDir())
 	if err != nil {
@@ -309,5 +319,185 @@ func TestTypedSelectJSONParity(t *testing.T) {
 	}
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
 		t.Fatalf("reuse after typed error/cancel: %v", err)
+	}
+}
+
+func TestTypedPreparedSelectLifecycle(t *testing.T) {
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ctx := context.Background()
+
+	preparedJSON, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": "SELECT ?, ?", "params": []Cell{}, "prepare": true, "prepared_execution": false})
+	if err != nil || nativeError(preparedJSON) != nil || strings.HasPrefix(string(preparedJSON), "MORSBCH1") {
+		t.Fatalf("prepare must stay JSON: err=%v response=%q", err, preparedJSON)
+	}
+	typedPrepare, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": "SELECT ?, ?", "params": []Cell{}, "prepare": true, "prepared_execution": false, "result_format": "typed_batch"})
+	if err != nil || nativeError(typedPrepare) == nil {
+		t.Fatalf("typed prepare should be rejected: err=%v response=%q", err, typedPrepare)
+	}
+	jsonWithoutPrepare, jsonErr := session.ExecutePrepared(ctx, "SELECT 1")
+	typedWithoutPrepare, typedErr := session.ExecutePreparedTyped(ctx, "SELECT 1")
+	if (jsonErr == nil) != (typedErr == nil) {
+		t.Fatalf("unprepared typed execution changed prepared semantics: json=%v typed=%v", jsonErr, typedErr)
+	}
+	if jsonErr == nil && !reflect.DeepEqual(jsonWithoutPrepare, typedWithoutPrepare) {
+		t.Fatalf("unprepared prepared reply mismatch\njson=%+v\ntyped=%+v", jsonWithoutPrepare, typedWithoutPrepare)
+	}
+
+	if _, err := session.Prepare(ctx, "SELECT ?, ?"); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	jsonReply, err := session.ExecutePrepared(ctx, "SELECT ?, ?", int64(7), "prepared")
+	if err != nil {
+		t.Fatalf("json prepared: %v", err)
+	}
+	typedReply, err := session.ExecutePreparedTyped(ctx, "SELECT ?, ?", int64(7), "prepared")
+	if err != nil {
+		t.Fatalf("typed prepared: %v", err)
+	}
+	if !reflect.DeepEqual(jsonReply, typedReply) {
+		t.Fatalf("prepared JSON/typed mismatch\njson=%+v\ntyped=%+v", jsonReply, typedReply)
+	}
+	if got := replyContentHash(typedReply); got != replyContentHash(jsonReply) {
+		t.Fatalf("prepared reply hash mismatch json=%s typed=%s", replyContentHash(jsonReply), got)
+	}
+	t.Logf("prepared scalar reply_sha256=%s", replyContentHash(typedReply))
+
+	if _, err := session.Prepare(ctx, "SELECT ?, ?"); err != nil {
+		t.Fatal(err)
+	}
+	withNull, err := session.ExecutePreparedTyped(ctx, "SELECT ?, ?", nil, "text")
+	if err != nil {
+		t.Fatalf("typed prepared NULL: %v", err)
+	}
+	if len(withNull.Rows) != 1 || len(withNull.Rows[0]) != 2 || withNull.Rows[0][0].Value != nil {
+		t.Fatalf("typed prepared NULL was not preserved: %+v", withNull.Rows)
+	}
+	t.Logf("prepared NULL reply_sha256=%s", replyContentHash(withNull))
+
+	if _, err := session.Execute(ctx, "CREATE TEMPORARY TABLE typed_prepared(id INT, v VARCHAR(20), j JSON, n INT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Execute(ctx, "INSERT INTO typed_prepared VALUES (1, 'a', JSON_OBJECT('k', 1), NULL), (2, 'b', JSON_OBJECT('k', 2), 9), (3, 'c', JSON_OBJECT('k', 3), NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	selectSQL := "SELECT id, v, j, n FROM typed_prepared ORDER BY id"
+	if _, err := session.Prepare(ctx, selectSQL); err != nil {
+		t.Fatal(err)
+	}
+	jsonReply, err = session.ExecutePrepared(ctx, selectSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typedReply, err = session.ExecutePreparedTyped(ctx, selectSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(jsonReply, typedReply) || replyContentHash(jsonReply) != replyContentHash(typedReply) {
+		t.Fatalf("prepared table JSON/typed mismatch\njson=%+v\ntyped=%+v", jsonReply, typedReply)
+	}
+	if len(typedReply.Rows) != 3 || len(typedReply.Columns) != 4 {
+		t.Fatalf("prepared table shape rows=%d columns=%d", len(typedReply.Rows), len(typedReply.Columns))
+	}
+	t.Logf("prepared table reply_sha256=%s", replyContentHash(typedReply))
+
+	if _, err := session.Execute(ctx, "CREATE TEMPORARY TABLE typed_prepared_guard(id INT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Prepare(ctx, "INSERT INTO typed_prepared_guard VALUES (?)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.ExecutePreparedTyped(ctx, "INSERT INTO typed_prepared_guard VALUES (?)", int64(1)); err == nil {
+		t.Fatal("typed prepared DML should be rejected")
+	} else {
+		var native *Error
+		if !errors.As(err, &native) || native.Code != 1235 || native.State != "0A000" || !strings.Contains(native.Message, "SELECT") {
+			t.Fatalf("unexpected typed prepared DML error: %v", err)
+		}
+		t.Logf("prepared DML error_sha256=%s code=%d state=%s", errorContentHash(err), native.Code, native.State)
+	}
+	count, err := session.Execute(ctx, "SELECT COUNT(*) FROM typed_prepared_guard")
+	if err != nil || len(count.Rows) != 1 || string(count.Rows[0][0].Value) != "0" {
+		t.Fatalf("typed prepared DML had side effects: reply=%+v err=%v", count, err)
+	}
+
+	if _, err := session.ExecutePreparedTyped(ctx, "SELECT typed_prepared_missing"); err == nil {
+		t.Fatal("missing table should fail")
+	} else {
+		var native *Error
+		if !errors.As(err, &native) || native.Code == 0 || native.State == "" || native.Message == "" {
+			t.Fatalf("missing table error lost fields: %v", err)
+		}
+		t.Logf("prepared missing-table error_sha256=%s code=%d state=%s", errorContentHash(err), native.Code, native.State)
+	}
+	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("session unusable after typed prepared error: %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := session.ExecutePreparedTyped(canceled, "SELECT 1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel error=%v", err)
+	}
+	t.Log("prepared canceled execution returned context.Canceled")
+	if _, err := session.ExecuteTyped(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("session unusable after typed prepared cancel: %v", err)
+	}
+
+	if _, err := session.Execute(ctx, "CREATE TEMPORARY TABLE typed_prepared_many(id INT, v1 VARCHAR(50000), v2 VARCHAR(50000))"); err != nil {
+		t.Fatal(err)
+	}
+	values := make([]string, 140)
+	for i := range values {
+		values[i] = fmt.Sprintf("(%d, repeat('x', 50000), repeat('y', 50000))", i+1)
+	}
+	if _, err := session.Execute(ctx, "INSERT INTO typed_prepared_many VALUES "+strings.Join(values, ",")); err != nil {
+		t.Fatal(err)
+	}
+	largeSQL := "SELECT id, v1, v2 FROM typed_prepared_many ORDER BY id"
+	preparedJSON, err = nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": true, "prepared_execution": false})
+	if err != nil || nativeError(preparedJSON) != nil {
+		t.Fatalf("large JSON prepare: err=%v response=%q", err, preparedJSON)
+	}
+	frame, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": false, "prepared_execution": true, "result_format": "typed_batch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, _, err := typedHeaderMinimal(frame)
+	if err != nil || typ != 1 || typedSequence(frame) != 0 {
+		t.Fatalf("prepared schema frame type=%d sequence=%d err=%v", typ, typedSequence(frame), err)
+	}
+	batchCount := 0
+	expectedSequence := uint64(1)
+	for {
+		frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
+		if err != nil {
+			t.Fatal(err)
+		}
+		typ, _, err = typedHeaderMinimal(frame)
+		if err != nil || typedSequence(frame) != expectedSequence {
+			t.Fatalf("prepared frame type=%d sequence=%d expected=%d err=%v", typ, typedSequence(frame), expectedSequence, err)
+		}
+		switch typ {
+		case 2:
+			batchCount++
+		case 3:
+			if batchCount < 2 {
+				t.Fatalf("prepared result had only %d BATCH frames", batchCount)
+			}
+		case 5:
+			t.Logf("prepared raw frames batches=%d status_sequence=%d end_sequence=%d", batchCount, expectedSequence-1, typedSequence(frame))
+			return
+		default:
+			t.Fatalf("unexpected prepared frame type=%d", typ)
+		}
+		expectedSequence++
 	}
 }

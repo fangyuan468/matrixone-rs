@@ -5370,3 +5370,8 @@
 - **Fixed** Rust and Go now decode shared typed-batch fixtures into structured semantic results and compare NULL positions, values, vectors, STATUS and ERROR fields.
 - **Validation** Both language narrow suites consume the same legal and illegal fixture files.
 - **Limitations** This remains codec-only. Default SQL stays JSON and C-09.1b negotiation/SELECT integration is pending.
+### 2026-12-23 — C-09.2 typed prepared SELECT 窄接入
+
+- Added：新增 `Session.ExecutePreparedTyped`，复用 plain typed SELECT 的参数转换、取消、pending fetch、Reply 状态和 token 生命周期。prepare 阶段继续使用 JSON，prepared execution 使用 `prepare: false`、`prepared_execution: true`、`result_format: "typed_batch"`。
+- Validation：覆盖整数、NULL、文本/VARCHAR、JSON、JSON/typed Reply hash 对照、多帧 frame 顺序和 sequence、错误 code/SQLSTATE、typed DML 无副作用、取消及 session 重用。默认 JSON、MySQL 网关协议、ABI 和 capability bit 未改变。
+- Limitations：非 NULL boolean、UInt、Float、Decimal、日期时间、Binary、Vector、其他未列 Cell 类型以及 ERROR typed frame 仍未接入。本轮没有性能收益结论。

@@ -1,13 +1,14 @@
-# ADR 0206. C-09.1b-1 typed SELECT result bridge
+# ADR 0206. C-09.2 typed prepared SELECT result bridge
 
 ## Decision
 
 The native request has an explicit `result_format` field. Its default and `json`
-value preserve the existing JSON envelope. `typed_batch` is accepted only for a
-plain SELECT. The Rust `Session` classifies SQL with the normal compiler before
-execution, so DML, DDL, SHOW, EXPLAIN, SET, LOCAL, management requests and
-session operations are rejected without side effects. Prepared typed SELECT is
-explicitly unsupported in this stage. An unknown value is an error.
+value preserve the existing JSON envelope. `typed_batch` is accepted for plain
+SELECT and for prepared SELECT execution after an existing JSON `Prepare`.
+`prepare: true` remains JSON-only. The Rust `Session` validates the typed SELECT
+before calling either normal or prepared execution, so DML, DDL, SHOW, EXPLAIN,
+SET, LOCAL, management requests and session operations are rejected without side
+effects. An unknown value is an error.
 
 Bit 5 remains unadvertised in this stage. The existing synchronous
 `mors_call`, `MorsBuffer`, token ownership and 8 MiB response limit remain in
@@ -30,12 +31,13 @@ special case is introduced.
 
 ## Limits
 
-This stage covers a narrow plain SELECT result path. It supports integer, NULL,
+This stage covers a narrow plain and prepared SELECT result path. Prepared
+execution is exposed by `Session.ExecutePreparedTyped` and uses the same typed
+frame and fetch lifecycle as plain SELECT. It supports integer, NULL,
 text/VARCHAR-compatible text and JSON values. Non-NULL boolean, floating,
 decimal, date/time, binary, vector and other Cell kinds are rejected safely. It
 does not migrate control, DML, DDL or LOCAL responses and makes no performance
-claim. The capability bit remains unadvertised. Prepared SELECT is not included
-in this stage.
+claim. The capability bit remains unadvertised.
 
 The wire kind mapping is fixed to kind 1 for signed integers, kind 9 for text
 and VARCHAR-compatible text, and kind 10 for JSON. Kind 0 is reserved for
@@ -43,4 +45,6 @@ boolean and only NULL boolean cells are accepted. SQL and execution errors
 continue to use the existing JSON error envelope in this stage. Go converts
 that envelope to the existing Error, preserving code, SQLSTATE and message.
 ERROR typed frames are deferred. Remaining Cell kinds and performance
-measurement remain outside this handoff.
+measurement remain outside this handoff. Prepare errors and prepared execution
+errors continue to use the existing JSON error envelope. This change does not
+alter the default JSON path or the MySQL gateway protocol.

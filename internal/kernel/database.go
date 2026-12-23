@@ -398,6 +398,12 @@ func (s *Session) Execute(ctx context.Context, sql string, args ...any) (Reply, 
 	return s.execute(ctx, sql, args, false, false)
 }
 func (s *Session) ExecuteTyped(ctx context.Context, sql string, args ...any) (Reply, error) {
+	return s.executeTyped(ctx, sql, false, args...)
+}
+func (s *Session) ExecutePreparedTyped(ctx context.Context, sql string, args ...any) (Reply, error) {
+	return s.executeTyped(ctx, sql, true, args...)
+}
+func (s *Session) executeTyped(ctx context.Context, sql string, preparedExecution bool, args ...any) (Reply, error) {
 	var result Reply
 	if !utf8.ValidString(sql) {
 		return result, errors.New("SQL must be UTF-8")
@@ -435,7 +441,7 @@ func (s *Session) ExecuteTyped(ctx context.Context, sql string, args ...any) (Re
 		case <-stop:
 		}
 	}()
-	result, err := typedCall(ctx, map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": false, "prepared_execution": false, "result_format": "typed_batch"})
+	result, err := typedCall(ctx, map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": false, "prepared_execution": preparedExecution, "result_format": "typed_batch"})
 	close(stop)
 	<-done
 	if ctxErr := ctx.Err(); ctxErr != nil {

@@ -9,13 +9,13 @@
 | 接口 | 调用者责任 |
 |---|---|
 | `mors_abi_version`、`mors_feature_bits`、`mors_kernel_version` | 启动时核对版本与能力。版本字符串在进程生命周期内有效，不释放 |
-| `mors_call` | 只在同步调用期间借用有效输入字节，检查返回状态、长度与 token。请求使用 UTF-8 JSON envelope。默认结果使用 JSON envelope，显式 `result_format: "typed_batch"` 的 plain SELECT 返回 `MORSBCH1` typed frames。两种结果都通过同一个 `MorsBuffer` 和 token 返回 |
+| `mors_call` | 只在同步调用期间借用有效输入字节，检查返回状态、长度与 token。请求使用 UTF-8 JSON envelope。默认结果使用 JSON envelope，显式 `result_format: "typed_batch"` 的 plain 或 prepared SELECT 返回 `MORSBCH1` typed frames。两种结果都通过同一个 `MorsBuffer` 和 token 返回 |
 | `mors_buffer_free` | 使用 Rust 返回的 token 恰好释放一次。禁止 C.free、释放后读取或复用 token |
 
 ## 从准备到取完结果
 
 1. 认证和打开会话由受信任的进程内调用完成。客户端不能自行指定内部句柄或身份。会话选择数据库时由 Rust 校验。15.2 加入的 `has_current_database` 供 COM_FIELD_LIST 使用。
-2. `execute` 的 `prepare` 表示准备阶段。15.3 增加 `prepared_execution` 标明二进制预处理的执行。省略该字段沿用文本执行语义。两者不能混同，详见 [Go 请求构造](../internal/kernel/database.go) 与 [Rust 分派](../crates/bridge/src/database.rs)。
+2. `execute` 的 `prepare` 表示准备阶段。15.3 增加 `prepared_execution` 标明二进制预处理的执行。typed prepared execution 的请求固定为 `prepare: false`、`prepared_execution: true` 和 `result_format: "typed_batch"`，调用者必须先用 JSON `Prepare` 注册 SELECT。省略 `result_format` 沿用 JSON。两者不能混同，详见 [Go 请求构造](../internal/kernel/database.go) 与 [Rust 分派](../crates/bridge/src/database.rs)。
 3. [请求和响应上限](../crates/kernel/src/types.rs)各为 8 MiB。结果还有后续行时返回 `cursor=1`，Go 在同一会话用 `fetch` 继续读取，直到 cursor 为 0 或缺省。每连接保存一份待取结果。单行放不进一帧时返回资源错误。分帧不保证整个查询只占一帧内存。
 4. 列定义与值分别传输。整数保持有符号或无符号精度，二进制值、向量和 NULL 各有类型。要同时核对准备期列定义、执行结果列定义和实际编码值。
 
@@ -27,4 +27,4 @@
 
 ## 验收与后续
 
-接口改动按[开发门禁](development-gates.md)核对版本混用、C 布局、错误输入、重复释放、关闭与取消竞争、跨帧读取、真实驱动和恢复。阶段 C 的[二进制批量通道](roadmap.md#stage-c)分为两步。C-09.0 的 JSON 基线已完成，C-09.1a 定义并验证 typed column batch 契约，C-09.1b-1 接入显式、未广告的窄 plain SELECT 结果路径。默认 JSON 保持不变，ABI 15.3 的布局和 `MorsBuffer` 所有权保持不变。当前 typed 路径支持整数、NULL、文本/VARCHAR 和 JSON，并通过同一会话 fetch 读取后续批次。typed capability bit 仍未广告，prepared SELECT 和未列出的 Cell 类型未接入。
+接口改动按[开发门禁](development-gates.md)核对版本混用、C 布局、错误输入、重复释放、关闭与取消竞争、跨帧读取、真实驱动和恢复。阶段 C 的[二进制批量通道](roadmap.md#stage-c)分为两步。C-09.0 的 JSON 基线已完成，C-09.1a 定义并验证 typed column batch 契约，C-09.1b-1 接入显式、未广告的窄 plain SELECT 结果路径，C-09.2 接入已有 JSON Prepare 后的 typed prepared SELECT。默认 JSON 和 MySQL 网关协议保持不变，ABI 15.3 的布局和 `MorsBuffer` 所有权保持不变。当前 typed 路径支持整数、NULL、文本/VARCHAR 和 JSON，并通过同一会话 fetch 读取后续批次。typed capability bit 仍未广告，非 NULL boolean、float、decimal、日期时间、binary、vector、其他未列出的 Cell 类型和 ERROR typed frame 未接入。取消、pending 清理、token 释放和 session 重用沿用 plain typed 生命周期。
