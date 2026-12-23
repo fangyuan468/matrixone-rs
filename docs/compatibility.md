@@ -2,6 +2,8 @@
 
 > [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
 
+**C-09.3b 原生结果通道。** C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。BLOB、CHAR、带显示精度的浮点、向量与 vector_metric 仍拒绝。
+
 **C-09.3a 原生结果通道。** 显式 plain 与 prepared typed SELECT 新增boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。验证范围是与默认 JSON 的 Reply 一致性，未扩大 MySQL 协议能力。见 [ADR 0206](adr/0206-typed-select-result-bridge.md)。
 
 **B-07 RR INSERT SELECT（Partially confirmed）。** 普通 INSERT SELECT 在有显式主键、普通或唯一索引且符合暂存准入的本租户持久表上复用事务快照和私有写集。合成回归覆盖事务复制并提交 30,000 行整数、5,000 行 1 KiB 文本和 300,002 字节 JSON 字符串。JSON 文本暂存预算按结构与重叠缓冲估算，现有事务和实例预算仍约束更大的工作集。定向测试覆盖三种 MySQL 入口、转义字符串与复合主键、复合字符串主键的冲突对照、语句失败与资源错误回滚、保存点和执行前撤权及对象重建。固定 MO 乐观 SI 的合成三连接对照中，复制使用旧快照并在提交后可见。目标临时表、共享映射、隐藏主键、外键、向量和专用索引，以及 IGNORE、REPLACE、去重更新继续受原路径约束。受影响的固定 MO 原例中，乐观隔离 198 条、写冲突 12 条、INSERT 函数 49 条匹配；悲观隔离 235 条匹配，保留一条既有未知列错误文案差异，另有 13 条上游忽略。 [事务契约](adr/0203-service-repeatable-read.md)

@@ -20,14 +20,27 @@ fn header(typ: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
     out
 }
 fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Error> {
-    if c.has_metadata()
-        || (!matches!(c.kind.as_str(), "varchar" | "text")
-            && (c.length.is_some() || c.scale.is_some() || c.dimension.is_some()))
-    {
+    if c.has_metadata() || c.dimension.is_some() {
         return Err(Error::unsupported(format!(
             "typed {} column metadata",
             c.kind
         )));
+    }
+    match (c.kind.as_str(), c.length, c.scale) {
+        ("decimal", Some(w @ 1..=76), Some(s)) if s <= w => return Ok((4, w, s, 0)),
+        ("date", None, None) => return Ok((5, 0, 0, 0)),
+        ("datetime", None, Some(s @ 0..=6)) => return Ok((6, 0, s, 0)),
+        ("timestamp", None, Some(s @ 0..=6)) => return Ok((7, 0, s, 0)),
+        ("time", None, Some(s @ 0..=6)) => return Ok((8, 0, s, 0)),
+        ("binary", None, None) => return Ok((11, 0, 0, 0)),
+        ("binary", Some(w @ 0..=65535), None) => return Ok((11, w, 1, 0)),
+        ("varchar" | "text", _, _) | (_, None, None) => {}
+        _ => {
+            return Err(Error::unsupported(format!(
+                "typed {} column metadata",
+                c.kind
+            )));
+        }
     }
     Ok(match c.kind.as_str() {
         "int" => (1, 0, 0, 0),
@@ -50,8 +63,87 @@ fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Err
     })
 }
 
-fn fixed_bytes(kind: &str, cell: &Cell) -> std::result::Result<[u8; 8], Error> {
+fn valid_decimal(s: &str, scale: usize) -> bool {
+    let s = s.strip_prefix('-').unwrap_or(s);
+    let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    match s.split_once('.') {
+        Some((whole, frac)) => digits(whole) && digits(frac) && frac.len() <= scale,
+        None => digits(s),
+    }
+}
+
+// The kernel's calendar module is private. Validate canonical ASCII fields
+// directly, including Gregorian century boundaries, without normalizing input.
+fn valid_calendar(s: &str, scale: Option<usize>) -> bool {
+    let b = s.as_bytes();
+    if b.len() != if scale.is_some() { 26 } else { 10 } {
+        return false;
+    }
+    let pair = |i: usize| -> u32 {
+        if b[i].is_ascii_digit() && b[i + 1].is_ascii_digit() {
+            u32::from(b[i] - b'0') * 10 + u32::from(b[i + 1] - b'0')
+        } else {
+            100
+        }
+    };
+    let year = pair(0) * 100 + pair(2);
+    if pair(0) > 99 || pair(2) > 99 || year == 0 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match pair(5) {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    if !(1..=days).contains(&pair(8)) {
+        return false;
+    }
+    scale.is_none_or(|n| {
+        b[10] == b' '
+            && pair(11) < 24
+            && b[13] == b':'
+            && pair(14) < 60
+            && b[16] == b':'
+            && pair(17) < 60
+            && b[19] == b'.'
+            && b[20..].iter().all(u8::is_ascii_digit)
+            && b[20 + n..].iter().all(|&x| x == b'0')
+    })
+}
+
+fn variable_bytes<'a>(c: &Column, cell: &'a Cell) -> std::result::Result<&'a [u8], Error> {
+    match (c.kind.as_str(), cell) {
+        ("decimal", Cell::Decimal(s)) if valid_decimal(s, c.scale.unwrap_or_default()) => {
+            Ok(s.as_bytes())
+        }
+        ("date", Cell::Date(s)) if valid_calendar(s, None) => Ok(s.as_bytes()),
+        ("datetime", Cell::DateTime(s)) | ("timestamp", Cell::Timestamp(s))
+            if valid_calendar(s, c.scale) =>
+        {
+            Ok(s.as_bytes())
+        }
+        ("binary", Cell::Binary(b)) => Ok(b),
+        ("varchar" | "text", Cell::Text(s)) | ("json", Cell::Json(s)) => Ok(s.as_bytes()),
+        _ => Err(Error::unsupported(format!("typed cell kind {}", c.kind))),
+    }
+}
+
+fn variable(kind: u8) -> bool {
+    matches!(kind, 4..=7 | 9..=11)
+}
+
+fn fixed_bytes(c: &Column, cell: &Cell) -> std::result::Result<[u8; 8], Error> {
+    let kind = c.kind.as_str();
+    const MAX_TIME: u64 = (2562047787 * 3600 + 59 * 60 + 59) * 1_000_000 + 999_999;
     match (kind, cell) {
+        ("time", Cell::Time(v))
+            if v.unsigned_abs() <= MAX_TIME
+                && v % 10_i64.pow(6 - c.scale.unwrap_or_default() as u32) == 0 =>
+        {
+            Ok(v.to_le_bytes())
+        }
         ("int" | "int8" | "int16" | "int24" | "int32" | "int64", Cell::Int(v)) => {
             Ok(v.to_le_bytes())
         }
@@ -88,20 +180,24 @@ pub(crate) fn encode_schema(reply: &Reply) -> std::result::Result<Vec<u8>, Error
     Ok(header(1, 0, &p))
 }
 pub(crate) fn validate_reply(reply: &Reply) -> std::result::Result<(), Error> {
-    for column in &reply.columns {
-        wire_column(column)?;
+    if reply
+        .rows
+        .iter()
+        .any(|row| row.len() != reply.columns.len())
+    {
+        return Err(Error::unsupported("typed row column mismatch"));
     }
-    for row in &reply.rows {
-        if row.len() != reply.columns.len() {
-            return Err(Error::unsupported("typed row column mismatch"));
-        }
-        for (c, cell) in reply.columns.iter().zip(row) {
-            match (c.kind.as_str(), cell) {
-                (_, Cell::Null) | ("varchar" | "text", Cell::Text(_)) | ("json", Cell::Json(_)) => {
-                }
-                (kind, _) => {
-                    fixed_bytes(kind, cell)?;
-                }
+    for (i, c) in reply.columns.iter().enumerate() {
+        let (kind, _, _, _) = wire_column(c)?;
+        for row in &reply.rows {
+            let cell = &row[i];
+            if matches!(cell, Cell::Null) {
+                continue;
+            }
+            if variable(kind) {
+                variable_bytes(c, cell)?;
+            } else {
+                fixed_bytes(c, cell)?;
             }
         }
     }
@@ -125,10 +221,18 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
         for (r, row) in reply.rows.iter().enumerate() {
             match (kind, row.get(col)) {
                 (_, Some(Cell::Null)) => bitmap[r / 8] |= 1 << (r % 8),
-                (9, Some(Cell::Text(s))) | (10, Some(Cell::Json(s))) => {
-                    data.extend_from_slice(s.as_bytes())
+                (_, Some(cell)) if variable(kind) => {
+                    let bytes = variable_bytes(column, cell)?;
+                    if bytes.len() > 4 * 1024 * 1024 - data.len() {
+                        return Err(Error::new(
+                            1037,
+                            "HY001",
+                            "typed column payload exceeds 4 MiB",
+                        ));
+                    }
+                    data.extend_from_slice(bytes);
                 }
-                (_, Some(cell)) => data.extend_from_slice(&fixed_bytes(&column.kind, cell)?),
+                (_, Some(cell)) => data.extend_from_slice(&fixed_bytes(column, cell)?),
                 (_, None) => return Err(Error::unsupported("typed row column mismatch")),
             }
             offsets.push(data.len() as u32);
@@ -136,7 +240,7 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
         p.extend_from_slice(&(bitmap.len() as u32).to_le_bytes());
         p.extend_from_slice(&bitmap);
         p.extend_from_slice(&(data.len() as u64).to_le_bytes());
-        if kind == 9 || kind == 10 {
+        if variable(kind) {
             for x in offsets {
                 p.extend_from_slice(&x.to_le_bytes());
             }
@@ -488,7 +592,7 @@ fn semantic_fixtures() {
 }
 
 #[cfg(test)]
-mod fixed_width {
+mod encoder_tests {
     use super::*;
 
     fn single(kind: &str, cell: Cell) -> Reply {
@@ -574,5 +678,136 @@ mod fixed_width {
                 assert!(encode_schema(&r).is_err());
             }
         }
+    }
+    #[test]
+    fn extended_columns() {
+        for (name, k, length, scale, cell) in [
+            (
+                "decimal",
+                4,
+                Some(76),
+                Some(0),
+                Cell::Decimal("9".repeat(76)),
+            ),
+            ("date", 5, None, None, Cell::Date("2000-02-29".into())),
+            (
+                "datetime",
+                6,
+                None,
+                Some(3),
+                Cell::DateTime("2026-12-23 17:30:45.123000".into()),
+            ),
+            (
+                "timestamp",
+                7,
+                None,
+                Some(0),
+                Cell::Timestamp("2026-12-23 17:30:45.000000".into()),
+            ),
+            ("time", 8, None, Some(3), Cell::Time(-1000)),
+            ("binary", 11, None, None, Cell::Binary(vec![0, 128, 255])),
+            ("binary", 11, Some(0), None, Cell::Binary(vec![])),
+            (
+                "binary",
+                11,
+                Some(65535),
+                None,
+                Cell::Binary(vec![0, 128, 255]),
+            ),
+        ] {
+            let mut r = single(name, cell);
+            r.columns[0].length = length;
+            r.columns[0].scale = scale;
+            validate_reply(&r).unwrap();
+            let schema = encode_schema(&r).unwrap();
+            assert_eq!(schema[55], k);
+            assert_eq!(
+                schema[56..60],
+                (length.unwrap_or_default() as u32).to_le_bytes()
+            );
+            assert_eq!(
+                schema[60],
+                scale.unwrap_or(usize::from(length.is_some())) as u8
+            );
+            let b = encode_batch(&r, 1).unwrap();
+            if let Cell::Binary(bytes) = &r.rows[0][0] {
+                assert_eq!(&b[83..], bytes);
+            }
+            if k == 8 {
+                assert_eq!(b[75..], (-1000_i64).to_le_bytes());
+            }
+            let mut private = single(name, Cell::Null);
+            private.columns[0] = serde_json::from_value(json!({
+                "name":"x", "kind":name, "length":length, "scale":scale, "metadata":"direct"
+            }))
+            .unwrap();
+            rejected(&private);
+            assert!(encode_schema(&private).is_err());
+            let invalid = match k {
+                4 => vec![
+                    (None, scale),
+                    (Some(0), scale),
+                    (Some(77), scale),
+                    (length, None),
+                    (Some(1), Some(2)),
+                ],
+                5 => vec![(Some(0), None), (None, Some(0))],
+                6..=8 => vec![(None, None), (None, Some(7)), (Some(0), scale)],
+                _ => vec![(Some(65536), None), (length, Some(0))],
+            };
+            for (l, s) in invalid.into_iter().chain([(length, scale)]) {
+                r.columns[0].length = l;
+                r.columns[0].scale = s;
+                r.columns[0].dimension = if (l, s) == (length, scale) {
+                    Some(0)
+                } else {
+                    None
+                };
+                assert!(encode_schema(&r).is_err());
+                rejected(&r);
+            }
+        }
+    }
+    #[test]
+    fn extended_invalid_values() {
+        for s in ["", "-", "NaN", "1e5", "abc", "1.234", "1.", " 1", "1.2.3"] {
+            let mut r = single("decimal", Cell::Decimal(s.into()));
+            r.columns[0].length = Some(10);
+            r.columns[0].scale = Some(2);
+            rejected(&r);
+        }
+        for s in ["2026-02-30", "0000-00-00", "bad", "0000-01-01"] {
+            rejected(&single("date", Cell::Date(s.into())));
+        }
+        for s in [
+            "bad",
+            "2026-02-30 12:00:00.000000",
+            "2026-01-01 24:00:00.000000",
+            "2026-01-01 12:00:00.000001",
+        ] {
+            for (name, cell) in [
+                ("datetime", Cell::DateTime(s.into())),
+                ("timestamp", Cell::Timestamp(s.into())),
+            ] {
+                let mut r = single(name, cell);
+                r.columns[0].scale = Some(3);
+                rejected(&r);
+            }
+        }
+        for v in [1, i64::MIN, i64::MAX, 9_223_372_036_800_000_000] {
+            let mut r = single("time", Cell::Time(v));
+            r.columns[0].scale = Some(3);
+            rejected(&r);
+        }
+        rejected(&single("binary", Cell::Text(String::new())));
+        rejected(&single("varchar", Cell::Binary(vec![])));
+        let mut r = single("binary", Cell::Binary(vec![0; 4 * 1024 * 1024]));
+        encode_batch(&r, 1).unwrap();
+        r.rows.push(vec![Cell::Binary(vec![1])]);
+        let e = encode_batch(&r, 1).unwrap_err();
+        assert_eq!(
+            (e.code, e.state, e.message.as_str()),
+            (1037, "HY001", "typed column payload exceeds 4 MiB")
+        );
     }
 }

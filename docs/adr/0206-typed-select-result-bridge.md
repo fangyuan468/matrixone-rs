@@ -71,3 +71,30 @@ No benchmark or performance claim.
 
 The guard follows Column.kind. In this kernel L2_NORM is vector_metric,
 while L2_DISTANCE produces an ordinary float (vector_metrics::is_metric).
+
+## C-09.3b plain and prepared SELECT (supersedes the exclusions above)
+
+Use the existing SCHEMA fields and NULL bitmap. Dimension is zero and private
+metadata is rejected. Following MO pkg/container/types/types.go, keep Time
+as a signed integer and preserve Decimal256 precision. At the bridge use
+the kernel's exact decimal strings instead of converting through floats.
+
+| Kind | Width | Scale | Non-NULL payload |
+|---|---|---|---|
+| 4 decimal | 1–76 | 0–width | signed decimal text without exponent |
+| 5 date | 0 | 0 | YYYY-MM-DD |
+| 6 datetime, 7 timestamp | 0 | 0–6 | YYYY-MM-DD HH:MM:SS.ffffff |
+| 8 time | 0 | 0–6 | little-endian i64 microseconds |
+| 11 binary | 0–65535 | length present flag | raw bytes |
+
+Preserve zero scales for decimal and temporal types with fractional precision.
+Reject invalid dates and excess fractional precision. Timestamp already carries
+the session display time. Go restores datetime cells as date_time. Binary flag
+zero requires width zero and restores nil length. Flag one preserves even zero
+length. Rebuild JSON integer arrays including [] without UTF-8 or base64 conversion.
+Variable offsets start at zero, skip NULLs and end at payload size (at most
+4 MiB per column per batch). All other variable payloads require UTF-8.
+
+Keep all 53 C-09.1a fixtures, default JSON, MySQL, ABI and capabilities unchanged.
+Blob, Char, display-precision floats, vector_metric, Vector, Vector64 and typed
+ERROR remain out of scope. No benchmark or performance claim.

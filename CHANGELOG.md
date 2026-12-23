@@ -1,5 +1,9 @@
 # Changelog
 
+### 2026-12-23 — C-09.3b typed SELECT
+
+- plain 与 prepared 新增 Decimal、Date、DateTime、Timestamp、Time 和 Binary。双端校验精度、日历和每批单列 4 MiB 上限，Go 校验变长偏移和 UTF-8，Binary 保留原始字节。用完整 Reply 哈希、时区切换、多帧顺序、非法输入与 53 个共享 fixture 验证。默认 JSON、网关、ABI 和能力位不变，未做性能测试。
+
 ### 2026-12-23 — C-09.3a 固定宽度 typed SELECT
 
 - plain 与 prepared 支持boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float。Rust 与 Go 校验值域和精度，用完整 Reply hash、多帧顺序、拒绝后会话复用及原有 53 个共享 fixture 验证。

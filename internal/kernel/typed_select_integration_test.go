@@ -221,8 +221,8 @@ func TestTypedSelectJSONParity(t *testing.T) {
 	if len(countReply.Rows) != 1 || string(countReply.Rows[0][0].Value) != "0" {
 		t.Fatalf("typed guard wrote a row: %+v", countReply.Rows)
 	}
-	if _, err := session.ExecuteTyped(ctx, "SELECT CAST(1.25 AS DECIMAL(10,2))"); errorFrom(err) == nil || errorFrom(err).Code != 1235 || errorFrom(err).State != "0A000" {
-		t.Fatalf("decimal: %v", err)
+	if _, err := session.ExecuteTyped(ctx, "SELECT UNHEX('01')"); errorFrom(err) == nil || errorFrom(err).Code != 1235 || errorFrom(err).State != "0A000" {
+		t.Fatalf("blob: %v", err)
 	}
 	requireNoContinuation(t, session)
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
@@ -295,7 +295,7 @@ func TestTypedSelectJSONParity(t *testing.T) {
 	if _, err := session.Execute(ctx, "INSERT INTO typed_many VALUES "+strings.Join(values, ",")); err != nil {
 		t.Fatal(err)
 	}
-	largeSelect := "SELECT id, v1, v2, id > 1 FROM typed_many ORDER BY id"
+	largeSelect := "SELECT id, v1, v2, id > 1, CAST(id AS DECIMAL(10,2)) FROM typed_many ORDER BY id"
 	jsonLarge, err := session.Execute(ctx, largeSelect)
 	if err != nil {
 		t.Fatal(err)
@@ -571,27 +571,27 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
 		t.Fatalf("session unusable after typed prepared error: %v", err)
 	}
-	if _, err := session.Prepare(ctx, "SELECT CAST(1.25 AS DECIMAL(10,2))"); err != nil {
+	if _, err := session.Prepare(ctx, "SELECT UNHEX('01')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.ExecutePreparedTyped(ctx, "SELECT CAST(1.25 AS DECIMAL(10,2))"); err == nil {
-		t.Fatal("prepared decimal should be rejected")
+	if _, err := session.ExecutePreparedTyped(ctx, "SELECT UNHEX('01')"); err == nil {
+		t.Fatal("prepared blob should be rejected")
 	} else {
-		var decimalNative *Error
-		if !errors.As(err, &decimalNative) || decimalNative.Code != 1235 || decimalNative.State != "0A000" || !strings.Contains(strings.ToLower(decimalNative.Message), "decimal") {
-			t.Fatalf("unexpected prepared decimal error: %v", err)
+		var blobNative *Error
+		if !errors.As(err, &blobNative) || blobNative.Code != 1235 || blobNative.State != "0A000" || !strings.Contains(strings.ToLower(blobNative.Message), "blob") {
+			t.Fatalf("unexpected prepared blob error: %v", err)
 		}
-		t.Logf("prepared decimal error_sha256=%s code=%d state=%s", errorContentHash(err), decimalNative.Code, decimalNative.State)
+		t.Logf("prepared blob error_sha256=%s code=%d state=%s", errorContentHash(err), blobNative.Code, blobNative.State)
 	}
 	requireNoContinuation(t, session)
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
-		t.Fatalf("session unusable after prepared boolean rejection: %v", err)
+		t.Fatalf("session unusable after prepared blob rejection: %v", err)
 	}
 	if _, err := session.ExecuteTyped(ctx, "SELECT 1"); err != nil {
-		t.Fatalf("typed session unusable after prepared boolean rejection: %v", err)
+		t.Fatalf("typed session unusable after prepared blob rejection: %v", err)
 	}
 	if _, err := session.ExecutePreparedTyped(ctx, "SELECT 1"); err != nil {
-		t.Fatalf("prepared typed session unusable after prepared boolean rejection: %v", err)
+		t.Fatalf("prepared typed session unusable after prepared blob rejection: %v", err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -613,7 +613,7 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if _, err := session.Execute(ctx, "INSERT INTO typed_prepared_many VALUES "+strings.Join(values, ",")); err != nil {
 		t.Fatal(err)
 	}
-	largeSQL := "SELECT id, v1, v2, id > 1 FROM typed_prepared_many ORDER BY id"
+	largeSQL := "SELECT id, v1, v2, id > 1, CAST(id AS DECIMAL(10,2)) FROM typed_prepared_many ORDER BY id"
 	preparedJSON, err = nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": true, "prepared_execution": false})
 	if err != nil || nativeError(preparedJSON) != nil {
 		t.Fatalf("large JSON prepare: err=%v response=%q", err, preparedJSON)
@@ -843,8 +843,8 @@ func TestTypedFixedWidth(t *testing.T) {
 (13,true,0,0,0,0,1,1e15,'a','{}'),
 (14,true,0,0,0,0,1,1e16,'a','{}'),
 (15,true,0,0,0,0,1,1e-6,'a','{}')`,
-		"CREATE TEMPORARY TABLE unsupported(f FLOAT(6,2),d DOUBLE(10,2),x BINARY(2),v VECF32(2))",
-		"INSERT INTO unsupported VALUES(1,1,'ab','[1,2]')",
+		"CREATE TEMPORARY TABLE unsupported(f FLOAT(6,2),d DOUBLE(10,2),x BLOB,v VECF32(2),ch CHAR(4),w VECF64(2))",
+		"INSERT INTO unsupported VALUES(1,1,'ab','[1,2]','a','[3,4]')",
 	} {
 		if _, err := session.Execute(ctx, q); err != nil {
 			t.Fatal(q, err)
@@ -868,9 +868,10 @@ func TestTypedFixedWidth(t *testing.T) {
 			{"floatDisplay", "SELECT f FROM unsupported", nil, true},
 			{"doubleDisplay", "SELECT d FROM unsupported", nil, true},
 			{"vector_metric", "SELECT L2_NORM(v) FROM unsupported", nil, true},
-			{"decimal", "SELECT CAST(1.25 AS DECIMAL(10,2))", nil, true},
-			{"date", "SELECT DATE '2026-12-23'", nil, true},
-			{"binary", "SELECT x FROM unsupported", nil, true},
+			{"blob", "SELECT x FROM unsupported", nil, true},
+			{"char", "SELECT ch FROM unsupported", nil, true},
+			{"vecf32", "SELECT v FROM unsupported", nil, true},
+			{"vecf64", "SELECT w FROM unsupported", nil, true},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				if mode == "prepared" {
@@ -965,6 +966,191 @@ func TestTypedFixedWidthInvalid(t *testing.T) {
 		binary.LittleEndian.PutUint64(b[26:], tc.bits)
 		if err := decodeTypedBatch(&out, &typedWireReader{b: b}); err == nil {
 			t.Fatal(tc)
+		}
+	}
+}
+
+func TestTypedExtendedFrames(t *testing.T) {
+	schema := func(k byte, w uint32, s byte) (Reply, error) {
+		b := make([]byte, 18)
+		b[0], b[6], b[11] = 1, k, s
+		binary.LittleEndian.PutUint32(b[7:], w)
+		var out Reply
+		err := decodeTypedSchema(&out, &typedWireReader{b: b})
+		return out, err
+	}
+	for _, tc := range []struct {
+		k byte
+		w uint32
+		s byte
+	}{
+		{4, 0, 0}, {4, 77, 0}, {4, 1, 2}, {5, 1, 0}, {5, 0, 1}, {6, 0, 7}, {7, 0, 7}, {8, 0, 7}, {11, 0, 2}, {11, 1, 0}, {11, 65536, 1},
+	} {
+		if _, err := schema(tc.k, tc.w, tc.s); err == nil {
+			t.Fatal(tc)
+		}
+	}
+	for _, k := range []byte{4, 5, 6, 7, 8, 9, 10, 11} {
+		var width uint32
+		if k == 4 {
+			width = 76
+		}
+		out, err := schema(k, width, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(payload string, start, null byte, valid bool) {
+			t.Helper()
+			b := make([]byte, 26)
+			b[0], b[4], b[8], b[13], b[17], b[18] = 1, 1, k, 1, null, byte(len(payload))
+			if k != 8 {
+				b = append(b, start, 0, 0, 0, byte(len(payload)), 0, 0, 0)
+			}
+			err := decodeTypedBatch(&out, &typedWireReader{b: append(b, payload...)})
+			if (err == nil) != valid {
+				t.Fatalf("kind=%d payload=%q start=%d null=%d err=%v", k, payload, start, null, err)
+			}
+		}
+		if k == 8 {
+			for _, v := range []int64{1, math.MaxInt64, math.MinInt64, 9223372036800000000} {
+				check(string(binary.LittleEndian.AppendUint64(nil, uint64(v))), 0, 0, false)
+			}
+			check("short", 0, 0, false)
+			continue
+		}
+		good := map[byte]string{4: strings.Repeat("9", 76), 5: "2000-02-29", 6: "2000-02-29 00:00:00.000000", 7: "2000-02-29 00:00:00.000000", 9: "x", 10: "1", 11: "\x00\x80\xff"}[k]
+		check(good, 0, 0, true)
+		check(good, 1, 0, false)
+		check(good, 0, 1, false)
+		if k == 11 {
+			if string(out.Rows[0][0].Value) != "[0,128,255]" || out.Rows[0][0].Type != "binary" {
+				t.Fatal(out)
+			}
+			zero, err := schema(11, 0, 1)
+			if err != nil || zero.Columns[0].Length == nil || *zero.Columns[0].Length != 0 || out.Columns[0].Length != nil {
+				t.Fatal(zero, err)
+			}
+			continue
+		}
+		check("\xff", 0, 0, false)
+		for _, bad := range map[byte][]string{4: {"", "-", "1.", "1.2", "1e5", "NaN", "abc", " 1"}, 5: {"0000-01-01", "2026-02-30"}, 6: {"bad", good + "0", "2000-02-29 00:00:00.000001"}, 7: {"bad", "2026-02-29 00:00:00.000000", "2000-02-29 00:00:00.000001"}}[k] {
+			check(bad, 0, 0, false)
+		}
+	}
+}
+
+func TestTypedExtended(t *testing.T) {
+	e, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	s, err := e.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	exec := func(q string) {
+		t.Helper()
+		if _, err := s.Execute(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	exec("SET time_zone = '+00:00'")
+	exec("CREATE TEMPORARY TABLE ext(id INT,a DECIMAL(10,0),b DECIMAL(10,2),c DECIMAL(65,10),d DATE,dt DATETIME(0),dt3 DATETIME(3),dt6 DATETIME(6),ts TIMESTAMP(0),ts6 TIMESTAMP(6),tm TIME(0),tm3 TIME(3),tm6 TIME(6),x BINARY(4),y VARBINARY(16),flag BOOL,n BIGINT UNSIGNED,f FLOAT,v VARCHAR(8),j JSON)")
+	exec(`INSERT INTO ext VALUES
+ (1,0,0,0,'0001-01-01','2026-12-23 17:30:45','2026-12-23 17:30:45.123','2026-12-23 17:30:45.123456','2026-12-23 01:02:03','2026-12-23 01:02:03.123456','00:00:00','-12:34:56.789','-12:34:56.789000',UNHEX('0080feff'),'',true,18446744073709551615,1.25,'a','{}'),
+ (2,42,1.25,1234567890.0123456789,'2026-12-23',NULL,NULL,NULL,NULL,NULL,'838:59:59','01:02:03.004','01:02:03.000001','ab',UNHEX('0080feff'),false,1,0,'b','[]'),
+ (3,-9999999999,-123.45,'-1234567890123456789012345678901234567890123456789012345.0123456789','9999-12-31',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+ (4,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)`)
+	for _, mode := range []string{"plain", "prepared"} {
+		execute, typed := s.Execute, s.ExecuteTyped
+		if mode == "prepared" {
+			execute, typed = s.ExecutePrepared, s.ExecutePreparedTyped
+		}
+		compare := func(name, q string, args ...any) Reply {
+			t.Helper()
+			if mode == "prepared" {
+				if _, err := s.Prepare(ctx, q); err != nil {
+					t.Fatal(q, err)
+				}
+			}
+			j, err := execute(ctx, q, args...)
+			if err != nil {
+				t.Fatal(q, err)
+			}
+			r, err := typed(ctx, q, args...)
+			if err != nil {
+				t.Fatal(q, err)
+			}
+			assertReplyParity(t, name, j, r)
+			t.Logf("%s %s json_sha256=%s typed_sha256=%s", mode, name, replyContentHash(j), replyContentHash(r))
+			return r
+		}
+		for _, zone := range []string{"+00:00", "+08:00"} {
+			exec("SET time_zone = '" + zone + "'")
+			r := compare("timestamp"+zone, "SELECT ts,ts6 FROM ext ORDER BY id")
+			hour := "01"
+			if zone == "+08:00" {
+				hour = "09"
+			}
+			if r.Columns[0].Scale == nil || *r.Columns[0].Scale != 0 || string(r.Rows[0][1].Value) != `"2026-12-23 `+hour+`:02:03.123456"` {
+				t.Fatal(r)
+			}
+		}
+		for _, tc := range []struct{ name, cols string }{
+			{"decimal", "a,b,c"}, {"date", "d"}, {"datetime", "dt,dt3,dt6"}, {"time", "tm,tm3,tm6"}, {"binary", "x,y"}, {"mixed", "*"},
+		} {
+			r := compare(tc.name, "SELECT "+tc.cols+" FROM ext ORDER BY id")
+			if len(r.Rows) != 4 || (tc.name != "mixed" && r.Rows[3][0].Type != "null") {
+				t.Fatal(r)
+			}
+			if tc.name == "mixed" {
+				for _, cell := range r.Rows[3][1:] {
+					if cell.Type != "null" {
+						t.Fatal(cell)
+					}
+				}
+				continue
+			}
+			c := r.Columns[0]
+			if c.Kind != tc.name {
+				t.Fatal(c)
+			}
+			switch tc.name {
+			case "decimal", "datetime", "time":
+				if c.Scale == nil || *c.Scale != 0 {
+					t.Fatal(c)
+				}
+				if tc.name == "datetime" && r.Rows[0][2].Type != "date_time" {
+					t.Fatal(r)
+				}
+				if tc.name == "decimal" && string(r.Rows[2][2].Value) != `"-1234567890123456789012345678901234567890123456789012345.0123456789"` {
+					t.Fatal(r)
+				}
+			case "binary":
+				if c.Length == nil || *c.Length != 4 || r.Rows[0][0].Type != "binary" || string(r.Rows[0][0].Value) != "[0,128,254,255]" || string(r.Rows[0][1].Value) != "[]" {
+					t.Fatal(r)
+				}
+			}
+		}
+		compare("dateLiterals", "SELECT DATE '0001-01-01', DATE '2026-12-23', DATE '9999-12-31'")
+		compare("decimalCast", "SELECT CAST(1.25 AS DECIMAL(10,2))")
+		compare("decimalParam", "SELECT CAST(? AS DECIMAL(10,2))", int64(42))
+		r := compare("decimal256", "SELECT c+c FROM ext ORDER BY id")
+		if r.Columns[0].Length == nil || *r.Columns[0].Length <= 38 {
+			t.Fatal(r)
+		}
+		// SQL CAST caps precision at 65, but Decimal256 products can have 76 digits.
+		product := "SELECT CAST('-1" + strings.Repeat("0", 38) + "' AS DECIMAL(65,0)) * CAST('1" + strings.Repeat("0", 37) + "' AS DECIMAL(65,0))"
+		r = compare("decimal76", product)
+		if string(r.Rows[0][0].Value) != `"-1`+strings.Repeat("0", 75)+`"` {
+			t.Fatal(r)
+		}
+		r = compare("binaryExpr", "SELECT CAST(UNHEX('0080feff') AS BINARY)")
+		if r.Columns[0].Kind != "binary" || r.Columns[0].Length != nil || r.Rows[0][0].Type != "binary" || string(r.Rows[0][0].Value) != "[0,128,254,255]" {
+			t.Fatal(r)
 		}
 	}
 }

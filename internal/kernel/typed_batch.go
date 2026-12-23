@@ -14,6 +14,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -254,6 +256,36 @@ func decodeTypedSchema(out *Reply, r *typedWireReader) error {
 			if e != nil {
 				return e
 			}
+		case 4, 5, 6, 7, 8, 11:
+			if dim != 0 {
+				return errors.New("unexpected typed dimension")
+			}
+			precision := uint32(scale)
+			switch kind {
+			case 4:
+				if width < 1 || width > 76 || precision > width {
+					return errors.New("invalid typed decimal metadata")
+				}
+				c.Kind, c.Length, c.Scale = "decimal", &width, &precision
+			case 5:
+				if width != 0 || scale != 0 {
+					return errors.New("invalid typed date metadata")
+				}
+				c.Kind = "date"
+			case 6, 7, 8:
+				if width != 0 || scale > 6 {
+					return errors.New("invalid typed temporal metadata")
+				}
+				c.Kind, c.Scale = [...]string{"datetime", "timestamp", "time"}[kind-6], &precision
+			case 11:
+				if width > 65535 || scale > 1 || (scale == 0 && width != 0) {
+					return errors.New("invalid typed binary metadata")
+				}
+				c.Kind = "binary"
+				if scale == 1 {
+					c.Length = &width
+				}
+			}
 		case 9:
 			c.Kind = "varchar"
 			if width != 0 {
@@ -310,6 +342,18 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 			expectedKind = 3
 		case "boolean", "int", "int8", "int16", "int24", "int32", "int64":
 			expectedKind = 1
+		case "decimal":
+			expectedKind = 4
+		case "date":
+			expectedKind = 5
+		case "datetime":
+			expectedKind = 6
+		case "timestamp":
+			expectedKind = 7
+		case "time":
+			expectedKind = 8
+		case "binary":
+			expectedKind = 11
 		case "varchar", "text":
 			expectedKind = 9
 		case "json":
@@ -337,12 +381,19 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 			return errors.New("invalid typed payload length")
 		}
 		var offsets []uint32
-		if kind == 9 || kind == 10 {
+		fixed := kind <= 3 || kind == 8
+		if !fixed {
 			offsets = make([]uint32, rows+1)
 			for i := range offsets {
 				offsets[i], e = r.u32()
 				if e != nil {
 					return e
+				}
+				if i == 0 && offsets[i] != 0 {
+					return errors.New("invalid typed first offset")
+				}
+				if i > 0 && bitmap[(i-1)/8]&(1<<uint((i-1)%8)) != 0 && offsets[i] != offsets[i-1] {
+					return errors.New("typed NULL has payload")
 				}
 				if i > 0 && offsets[i] < offsets[i-1] {
 					return errors.New("non-monotonic typed offsets")
@@ -356,7 +407,7 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 		if e != nil {
 			return e
 		}
-		if kind >= 1 && kind <= 3 {
+		if fixed {
 			nonnull := 0
 			for i := 0; i < rows; i++ {
 				if bitmap[i/8]&(1<<uint(i%8)) == 0 {
@@ -373,24 +424,16 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 				vals[i][c] = Cell{Type: "null"}
 				continue
 			}
-			switch kind {
-			case 1, 2, 3:
+			col := out.Columns[c]
+			if fixed {
 				bits := binary.LittleEndian.Uint64(payload[valueIndex*8:])
 				valueIndex++
-				vals[i][c], e = typedFixedCell(out.Columns[c].Kind, bits)
-				if e != nil {
-					return e
-				}
-			case 9, 10:
-				s := payload[offsets[i]:offsets[i+1]]
-				raw, _ := json.Marshal(string(s))
-				ct := "text"
-				if kind == 10 {
-					ct = "json"
-				}
-				vals[i][c] = Cell{Type: ct, Value: raw}
-			default:
-				return fmt.Errorf("unsupported typed batch kind %d", kind)
+				vals[i][c], e = typedFixedCell(col, bits)
+			} else {
+				vals[i][c], e = typedVariableCell(col, payload[offsets[i]:offsets[i+1]])
+			}
+			if e != nil {
+				return e
 			}
 		}
 	}
@@ -399,6 +442,61 @@ func decodeTypedBatch(out *Reply, r *typedWireReader) error {
 	}
 	out.Rows = append(out.Rows, vals...)
 	return nil
+}
+
+func typedVariableCell(c Column, b []byte) (Cell, error) {
+	if c.Kind == "binary" {
+		raw := make([]byte, 1, 2+4*len(b))
+		raw[0] = '['
+		for i, v := range b {
+			if i > 0 {
+				raw = append(raw, ',')
+			}
+			raw = strconv.AppendUint(raw, uint64(v), 10)
+		}
+		return Cell{Type: "binary", Value: append(raw, ']')}, nil
+	}
+	if !utf8.Valid(b) {
+		return Cell{}, errors.New("invalid typed UTF-8")
+	}
+	s := string(b)
+	ct := c.Kind
+	switch ct {
+	case "decimal":
+		whole, frac, dot := strings.Cut(strings.TrimPrefix(s, "-"), ".")
+		if c.Scale == nil || c.Length == nil || *c.Scale > *c.Length || whole == "" || (dot && frac == "") || len(frac) > int(*c.Scale) {
+			return Cell{}, errors.New("invalid typed decimal precision")
+		}
+		for _, part := range []string{whole, frac} {
+			for i := 0; i < len(part); i++ {
+				if part[i] < '0' || part[i] > '9' {
+					return Cell{}, errors.New("invalid typed decimal digit")
+				}
+			}
+		}
+	case "date", "datetime", "timestamp":
+		layout := time.DateOnly
+		if ct != "date" {
+			layout = "2006-01-02 15:04:05.000000"
+			if c.Scale == nil || *c.Scale > 6 || len(s) != len(layout) || strings.Trim(s[20+*c.Scale:], "0") != "" {
+				return Cell{}, errors.New("invalid typed fractional seconds")
+			}
+			if ct == "datetime" {
+				ct = "date_time"
+			}
+		}
+		v, err := time.Parse(layout, s)
+		if err != nil || v.Year() < 1 || v.Format(layout) != s {
+			return Cell{}, errors.New("invalid typed calendar value")
+		}
+	case "varchar":
+		ct = "text"
+	case "text", "json":
+	default:
+		return Cell{}, errors.New("unsupported typed variable column")
+	}
+	raw, _ := json.Marshal(s)
+	return Cell{Type: ct, Value: raw}, nil
 }
 
 func typedFixedKind(kind byte, width uint32) (string, error) {
@@ -428,8 +526,16 @@ func typedFixedKind(kind byte, width uint32) (string, error) {
 	return "", fmt.Errorf("invalid typed kind %d width %d", kind, width)
 }
 
-func typedFixedCell(kind string, bits uint64) (Cell, error) {
+func typedFixedCell(col Column, bits uint64) (Cell, error) {
+	kind := col.Kind
 	switch kind {
+	case "time":
+		const maxTime int64 = (2562047787*3600+59*60+59)*1000000 + 999999
+		v := int64(bits)
+		if col.Scale == nil || *col.Scale > 6 || v < -maxTime || v > maxTime || v%int64(math.Pow10(6-int(*col.Scale))) != 0 {
+			return Cell{}, errors.New("invalid typed time")
+		}
+		return Cell{Type: "time", Value: strconv.AppendInt(nil, v, 10)}, nil
 	case "uint64":
 		return Cell{Type: "uint", Value: strconv.AppendUint(nil, bits, 10)}, nil
 	case "float", "float32":
