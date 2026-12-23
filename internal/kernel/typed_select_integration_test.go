@@ -1182,7 +1182,7 @@ func TestTypedVector(t *testing.T) {
 	const wideJSON = "[0.0,-0.0,1.0,-42.0,0.1,3.14,16777217.0,1.0000000001,1e-6,9.999999999999999e-6,0.00001,1000000000000000.0,9999999999999998.0,1e+16,2.23e-308,1.7976931348623157e+308,5e-324]"
 	high32 := "[" + strings.Repeat("-1.2345678e-30,", 4095) + "0.1]"
 	high64 := "[" + strings.Repeat("1.0000000001,", 511) + "16777217.0]"
-	ids := make([]string, 200)
+	ids := make([]string, 260)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("(%d)", i+1)
 	}
@@ -1195,7 +1195,7 @@ func TestTypedVector(t *testing.T) {
 		"INSERT INTO vector_ids VALUES " + strings.Join(ids, ","),
 		"CREATE TEMPORARY TABLE vector_frames(id INT, a VECF32(4096), z VECF64(2))",
 		"INSERT INTO vector_frames SELECT id, a, NULL FROM vector_ids CROSS JOIN vector_high",
-		"INSERT INTO vector_frames VALUES (201, NULL, '[16777217,-0.0]')",
+		"INSERT INTO vector_frames VALUES (261, NULL, '[16777217,-0.0]')",
 	} {
 		if _, err := session.Execute(ctx, q); err != nil {
 			t.Fatal(err)
@@ -1232,7 +1232,7 @@ func TestTypedVector(t *testing.T) {
 			{"all_null", "SELECT a,z FROM vt WHERE id = 2", nil, 1, 2, []vectorColumn{a, z}},
 			{"mixed_width", "SELECT id,flag,n,b,a,z FROM vt WHERE id >= " + filter + " ORDER BY id", bind, 2, 6, []vectorColumn{{4, "a", 15, "vector"}, {5, "z", 17, "vector64"}}},
 			{"high_dim", "SELECT a,z FROM vector_high", nil, 1, 2, []vectorColumn{{0, "a", 4096, "vector"}, {1, "z", 512, "vector64"}}},
-			{"multiframe", "SELECT a,z FROM vector_frames WHERE id >= " + filter + " ORDER BY id", bind, 201, 2, []vectorColumn{{0, "a", 4096, "vector"}, {1, "z", 2, "vector64"}}},
+			{"multiframe", "SELECT a,z FROM vector_frames WHERE id >= " + filter + " ORDER BY id", bind, 261, 2, []vectorColumn{{0, "a", 4096, "vector"}, {1, "z", 2, "vector64"}}},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				if prepared {

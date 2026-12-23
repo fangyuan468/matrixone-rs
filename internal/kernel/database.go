@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -98,7 +99,8 @@ type Engine struct {
 	handle uint64
 }
 type Session struct {
-	initialWaitTimeout uint64
+	typedHits, jsonHits atomic.Uint64
+	initialWaitTimeout  uint64
 	// Calls serialize like a MySQL connection. State lock is never held across SQL execution.
 	callMu  sync.Mutex
 	stateMu sync.Mutex
@@ -492,6 +494,23 @@ func (s *Session) HasCurrentDatabase() (bool, error) {
 }
 
 func (s *Session) execute(ctx context.Context, sql string, args []any, prepare, preparedExecution bool) (Reply, error) {
+	return s.executeResult(ctx, sql, args, prepare, preparedExecution, nil)
+}
+
+// StreamHits returns per-session typed and fallback counts, including SQL errors.
+func (s *Session) StreamHits() (uint64, uint64) { return s.typedHits.Load(), s.jsonHits.Load() }
+
+// ExecuteStream runs once. Callbacks must not reenter the session or retain frame slices.
+func (s *Session) ExecuteStream(ctx context.Context, sql string, prepared bool, args []any, onSchema func([]Column) error, onBatch func(*TypedBatch) error) (Reply, bool, error) {
+	if onSchema == nil || onBatch == nil {
+		return Reply{}, false, errors.New("missing typed callback")
+	}
+	stream := &streamCallbacks{schema: onSchema, batch: onBatch}
+	reply, err := s.executeResult(ctx, sql, args, false, prepared, stream)
+	return reply, stream.used, err
+}
+
+func (s *Session) executeResult(ctx context.Context, sql string, args []any, prepare, preparedExecution bool, stream *streamCallbacks) (Reply, error) {
 	var result Reply
 	if !utf8.ValidString(sql) {
 		return result, errors.New("SQL must be UTF-8")
@@ -529,12 +548,16 @@ func (s *Session) execute(ctx context.Context, sql string, args []any, prepare, 
 		case <-stop:
 		}
 	}()
-	err = call(map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare, "prepared_execution": preparedExecution}, &result)
+	defer func() { close(stop); <-done }()
+	req := map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare, "prepared_execution": preparedExecution}
+	if stream != nil {
+		return s.adaptive(ctx, req, stream)
+	}
+	err = call(req, &result)
 	if err == nil {
 		err = s.drain(ctx, &result)
 	}
-	close(stop)
-	<-done // an old cancel cannot race the next request's reset
+
 	// Successful durable writes stay successful even if their context was cancelled after commit.
 	return result, err
 }
@@ -636,4 +659,37 @@ func parameter(value any) (Cell, error) {
 	}
 	data, err := json.Marshal(value)
 	return Cell{Type: kind, Value: data}, err
+}
+
+func (s *Session) adaptive(ctx context.Context, req map[string]any, stream *streamCallbacks) (out Reply, err error) {
+	req["result_format"] = "typed_batch_or_json"
+	defer func() {
+		if err != nil {
+			_ = call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
+		}
+	}()
+	data, err := nativeBytes(req)
+	if err != nil {
+		return out, err
+	}
+	if err = nativeError(data); err != nil {
+		s.jsonHits.Add(1)
+		return out, err
+	}
+	if len(data) >= 8 && string(data[:8]) == "MORSBCH1" {
+		stream.used = true
+		s.typedHits.Add(1)
+		return consumeTyped(ctx, req, data, stream)
+	}
+	s.jsonHits.Add(1)
+	var envelope struct{ Value *Reply }
+	if err = json.Unmarshal(data, &envelope); err != nil {
+		return out, err
+	}
+	if envelope.Value == nil {
+		return out, errors.New("missing native result")
+	}
+	out = *envelope.Value
+	err = s.drain(ctx, &out)
+	return out, err
 }

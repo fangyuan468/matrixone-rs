@@ -1,0 +1,411 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	"github.com/go-mysql-org/go-mysql/client"
+	"github.com/go-mysql-org/go-mysql/mysql"
+)
+
+func streamSession(t testing.TB, setup ...string) *kernel.Session {
+	t.Helper()
+	e, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := e.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	s, err := e.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, q := range setup {
+		if _, err = s.Execute(context.Background(), q); err != nil {
+			t.Fatalf("%.100s: %v", q, err)
+		}
+	}
+	return s
+}
+
+func streamQuery(s *kernel.Session, q string, bin, candidate bool, args ...any) (*mysql.Result, error) {
+	ctx := context.Background()
+	var reply kernel.Reply
+	var err error
+	if candidate {
+		builder := typedResult{binary: bin}
+		var typed bool
+		reply, typed, err = s.ExecuteStream(ctx, q, bin, args, builder.schema, builder.batch)
+		if typed && err == nil {
+			r := buildResultHeader(reply)
+			r.Resultset = builder.rs
+			return r, nil
+		}
+	} else if bin {
+		reply, err = s.ExecutePrepared(ctx, q, args...)
+	} else {
+		reply, err = s.Execute(ctx, q, args...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result(reply, bin)
+}
+
+func streamHash(r *mysql.Result) []byte {
+	h := sha256.New()
+	for _, n := range []uint64{uint64(r.Status), r.AffectedRows, r.InsertId, uint64(len(r.Fields)), uint64(len(r.RowDatas))} {
+		h.Write(binary.LittleEndian.AppendUint64(nil, n))
+	}
+	add := func(b []byte) { h.Write(binary.LittleEndian.AppendUint64(nil, uint64(len(b)))); h.Write(b) }
+	for _, f := range r.Fields {
+		add(f.Dump())
+	}
+	for _, row := range r.RowDatas {
+		add(row)
+	}
+	return h.Sum(nil)
+}
+
+func checkStream(t testing.TB, s *kernel.Session, q string, bin, typed bool, args ...any) int {
+	t.Helper()
+	old, err := streamQuery(s, q, bin, false, args...)
+	if err != nil {
+		t.Fatalf("baseline %.90s %v", q, err)
+	}
+	a, b := s.StreamHits()
+	got, err := streamQuery(s, q, bin, true, args...)
+	if err != nil {
+		t.Fatalf("candidate %.90s %v", q, err)
+	}
+	x, y := s.StreamHits()
+	if typed && (x != a+1 || y != b) || !typed && (x != a || y != b+1) {
+		t.Fatalf("%.90s binary=%v hits %d/%d fields %+v", q, bin, x-a, y-b, old.Fields[0])
+	}
+	if len(got.Fields) != len(old.Fields) || len(got.RowDatas) != len(old.RowDatas) || got.Status != old.Status || got.AffectedRows != old.AffectedRows || got.InsertId != old.InsertId {
+		t.Fatal("result shape/status mismatch")
+	}
+	for i, f := range old.Fields {
+		if !bytes.Equal(f.Dump(), got.Fields[i].Dump()) {
+			t.Fatalf("field %d: %+v vs %+v", i, f, got.Fields[i])
+		}
+	}
+	for i, row := range old.RowDatas {
+		if !bytes.Equal(row, got.RowDatas[i]) {
+			t.Fatalf("%.90s binary=%v row %d differs", q, bin, i)
+		}
+	}
+	if strings.HasSuffix(q, " AS big") && len(old.RowDatas[0]) < 4500000 {
+		t.Fatal("undersized fallback input")
+	}
+	hash := streamHash(old)
+	if !bytes.Equal(hash, streamHash(got)) {
+		t.Fatal("hash mismatch")
+	}
+	t.Logf("%.60s binary=%v hits typed=%d JSON=%d rows=%d SHA256=%x", q, bin, x-a, y-b, len(old.RowDatas), hash)
+	return len(old.RowDatas)
+}
+
+const largeStreamSQL = "SELECT repeat('z',60000) AS body FROM generate_series(1,100) g"
+
+func TestTypedStreamParity(t *testing.T) {
+	s := streamSession(t,
+		"CREATE TEMPORARY TABLE mix(a TINYINT,b SMALLINT,c INT,d BIGINT,e BOOL,u TINYINT UNSIGNED,v SMALLINT UNSIGNED,w INT UNSIGNED,z BIGINT UNSIGNED,f FLOAT,g DOUBLE,n DECIMAL(65,0),dt DATE,x BINARY(4),y VARBINARY(8),j JSON,t VARCHAR(10),txt TEXT,vec VECF32(2),wide VECF64(2))",
+		"INSERT INTO mix VALUES (-128,-32768,-2147483648,-99,true,255,65535,4294967295,18446744073709551615,-0.0,-0.0,-"+strings.Repeat("9", 65)+",'2000-02-29',unhex('0080feff'),'','{}','中文','abc','[1.25,-0.0]','[16777217,1e-9]')",
+		"INSERT INTO mix VALUES ("+strings.Repeat("NULL,", 19)+"NULL)",
+		"INSERT INTO mix VALUES (1,2,3,4,false,0,0,0,0,3.4028234e38,1e-20,0,'1900-03-01','a','abc','[]','','','[0,1]','[1,2]')",
+		"CREATE TEMPORARY TABLE unsupported(f FLOAT(6,2),d DOUBLE(10,2),x BLOB,v VECF32(2),ch CHAR(4))",
+		"INSERT INTO unsupported VALUES(1,1,'ab','[1,2]','a')")
+	for _, bin := range []bool{false, true} {
+		for _, q := range []string{"SELECT CAST('-1" + strings.Repeat("0", 38) + "' AS DECIMAL(65,0)) * CAST('1" + strings.Repeat("0", 37) + "' AS DECIMAL(65,0))", "SELECT * FROM mix", "SELECT * FROM mix WHERE a IS NULL", "SELECT * FROM mix WHERE a=72", "SELECT 1,CAST('' AS VARCHAR(0)),CAST(UNHEX('0080feff') AS BINARY)", largeStreamSQL} {
+			checkStream(t, s, q, bin, true)
+		}
+		checkStream(t, s, "SELECT 1,'',unhex('0080feff')", bin, false)
+		for _, expr := range []string{"L2_NORM(v)", "NORMALIZE_L2(v)", "SUBVECTOR(v,1,1)", "ch", "f", "d", "x"} {
+			checkStream(t, s, "SELECT "+expr+" FROM unsupported", bin, false)
+		}
+		checkStream(t, s, "SELECT 1 AS `"+strings.Repeat("a", 1025)+"`", bin, false)
+		checkStream(t, s, "SELECT ? AS big", bin, false, strings.Repeat("z", 4500000))
+	}
+}
+
+func TestTypedStreamTime(t *testing.T) {
+	s := streamSession(t, "SET time_zone='+00:00'")
+	for scale := 0; scale <= 6; scale++ {
+		table := fmt.Sprintf("temporal%d", scale)
+		frac := ".123456"[:scale+1]
+		if scale == 0 {
+			frac = ""
+		}
+		for _, q := range []string{fmt.Sprintf("CREATE TEMPORARY TABLE %s(a DATETIME(%d),b TIMESTAMP(%d),c TIME(%d))", table, scale, scale, scale),
+			fmt.Sprintf("INSERT INTO %s VALUES ('2000-02-29 12:34:56%s','2024-02-29 01:02:03%s','-838:59:59%s'),(NULL,NULL,'00:00:00'),(NULL,NULL,'01:02:03')", table, frac, frac, frac)} {
+			if _, err := s.Execute(context.Background(), q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, zone := range []string{"+08:00", "+00:00"} {
+			if _, err := s.Execute(context.Background(), "SET time_zone='"+zone+"'"); err != nil {
+				t.Fatal(err)
+			}
+			for _, bin := range []bool{false, true} {
+				checkStream(t, s, "SELECT * FROM "+table, bin, true)
+			}
+		}
+	}
+}
+
+func TestTypedStreamHandler(t *testing.T) {
+	s := streamSession(t)
+	h := handler{session: s, ctx: context.Background(), bounded: &boundedConn{}}
+	for i, q := range []string{"CREATE TABLE hits(id INT)", "INSERT INTO hits VALUES(1)", "SET wait_timeout=123", "SELECT * FROM missing_stream_table"} {
+		r, err := h.query(q, nil, false)
+		if (err != nil) != (i == 3) || i == 1 && r.AffectedRows != 1 {
+			t.Fatalf("%s %v", q, err)
+		}
+		if a, b := s.StreamHits(); a != 0 || b != uint64(i+1) {
+			t.Fatal(a, b)
+		}
+	}
+	for _, bin := range []bool{false, true} {
+		r, err := h.query("SELECT id FROM hits", nil, bin)
+		if err != nil || len(r.RowDatas) != 1 || h.idleTimeout != 123*time.Second {
+			t.Fatal(err, h.idleTimeout)
+		}
+	}
+	if a, b := s.StreamHits(); a != 2 || b != 4 {
+		t.Fatal(a, b)
+	} else {
+		t.Log("handler hits", a, b)
+	}
+}
+
+func BenchmarkGatewayTypedVsJSON(b *testing.B) {
+	s := streamSession(b,
+		"CREATE TEMPORARY TABLE mixed(i INT,f DOUBLE,t TIME(6))",
+		"INSERT INTO mixed SELECT result,1.25,'12:34:56.123456' FROM generate_series(1,1000) g",
+		"CREATE TEMPORARY TABLE strings_t(t VARCHAR(5000),n DECIMAL(18,4),x VARBINARY(32),ch CHAR(4))",
+		"INSERT INTO strings_t SELECT repeat('a',4096),123.4500,unhex('0080feff'),'test' FROM generate_series(1,100) g",
+		"CREATE TEMPORARY TABLE vectors(v VECF64(256))",
+		"INSERT INTO vectors SELECT '["+strings.Repeat("1.25,", 255)+"0]' FROM generate_series(1,100) g")
+	for _, tc := range []struct{ name, q string }{
+		{"narrow", "SELECT 1,'abc'"}, {"mixed", "SELECT * FROM mixed"}, {"wide", "SELECT t,n,x FROM strings_t"}, {"multi", largeStreamSQL}, {"vector", "SELECT v FROM vectors"}, {"fallback", "SELECT ch FROM strings_t"}} {
+		for _, bin := range []bool{false, true} {
+			checkStream(b, s, tc.q, bin, tc.name != "fallback")
+			for _, candidate := range []bool{false, true} {
+				mode := "text"
+				if bin {
+					mode = "binary"
+				}
+				path := "JSON"
+				if candidate {
+					path = "adaptive"
+				}
+				b.Run(tc.name+"/"+mode+"/"+path, func(b *testing.B) {
+					for b.Loop() {
+						if _, err := streamQuery(s, tc.q, bin, candidate); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTypedStreamClient(t *testing.T) {
+	c, err := client.Connect(longDataServer(t), "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	query := func(q string) *mysql.Result {
+		t.Helper()
+		r, err := c.Execute(q)
+		if err != nil {
+			t.Fatal(q, err)
+		}
+		return r
+	}
+	query("CREATE TABLE wire_hits(id INT PRIMARY KEY)")
+	query("INSERT INTO wire_hits VALUES (7)")
+	query("SET wait_timeout=123")
+	query("SET autocommit=0")
+	query("BEGIN")
+	const q = "SELECT id FROM wire_hits"
+	query("PREPARE p FROM '" + q + "'")
+	stmt, err := c.Prepare(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	a, b := query(q), query("EXECUTE p")
+	d, err := stmt.Execute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []*mysql.Result{a, b, d} {
+		n, err := r.GetInt(0, 0)
+		if err != nil || n != 7 || !bytes.Equal(a.Fields[0].Dump(), r.Fields[0].Dump()) || r.Status&(mysql.SERVER_STATUS_IN_TRANS|mysql.SERVER_STATUS_AUTOCOMMIT) != mysql.SERVER_STATUS_IN_TRANS {
+			t.Fatalf("value/status %d %v %d", n, err, r.Status)
+		}
+	}
+	if n, err := query("SELECT @@wait_timeout").GetString(0, 0); err != nil || n != "123" {
+		t.Fatal(n, err)
+	}
+	const bad = "INSERT INTO wire_hits VALUES(7)"
+	query("PREPARE duplicate_stmt FROM '" + bad + "'")
+	dup, err := c.Prepare(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dup.Close()
+	_, plainErr := c.Execute(bad)
+	_, sqlErr := c.Execute("EXECUTE duplicate_stmt")
+	_, binaryErr := dup.Execute()
+	var first *mysql.MyError
+	for _, err := range []error{plainErr, sqlErr, binaryErr} {
+		var e *mysql.MyError
+		if !errors.As(err, &e) || e.Code == 0 || len(e.State) != 5 {
+			t.Fatal(err)
+		}
+		if first == nil {
+			first = e
+		} else if first.Code != e.Code || first.State != e.State {
+			t.Fatalf("errors %v %v", first, e)
+		}
+	}
+	t.Log(first.Code, first.State)
+	query("ROLLBACK")
+}
+
+func TestTypedStreamDisconnect(t *testing.T) {
+	s := streamSession(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	peer, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	conn, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop := watchQueryConnection(&boundedConn{Conn: conn}, cancel)
+	defer stop()
+	batches := 0
+	_, typed, err := s.ExecuteStream(ctx, largeStreamSQL, false, nil, func([]kernel.Column) error { return nil }, func(*kernel.TypedBatch) error {
+		batches++
+		if err := peer.Close(); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(5 * time.Second):
+			return errors.New("disconnect missed")
+		}
+	})
+	if !typed || !errors.Is(err, context.Canceled) || batches != 1 {
+		t.Fatal(typed, err, batches)
+	}
+	checkStream(t, s, "SELECT 1", false, true)
+	if _, err = s.Execute(context.Background(), "SET wait_timeout=300"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTypedStreamVectorBoundary(t *testing.T) {
+	s := streamSession(t,
+		"CREATE TEMPORARY TABLE high(v VECF64(4096),a VECF32(4096))",
+		"INSERT INTO high VALUES ('["+strings.Repeat("0,", 4095)+"0]',NULL)",
+		"CREATE TEMPORARY TABLE all_vectors(id INT,v VECF64(4096),a VECF32(4096))",
+		"INSERT INTO all_vectors SELECT result,v,a FROM generate_series(1,129) g CROSS JOIN high",
+		"INSERT INTO all_vectors VALUES (130,NULL,'["+strings.Repeat("1,", 4095)+"0]')")
+	for _, bin := range []bool{false, true} {
+		if checkStream(t, s, "SELECT v,a FROM all_vectors ORDER BY id", bin, true) != 130 {
+			t.Fatal("lost rows")
+		}
+	}
+}
+
+func TestTypedStreamEdgeValues(t *testing.T) {
+	ptr := func(n uint32) *uint32 { return &n }
+	for _, bin := range []bool{false, true} {
+		for _, kind := range []string{"varchar", "text", "binary"} {
+			for _, width := range []*uint32{nil, ptr(0), ptr(64), ptr(math.MaxUint32)} {
+				if width != nil && *width == math.MaxUint32 && kind != "varchar" {
+					continue
+				}
+				col := kernel.Column{Kind: kind, Name: "v", Length: width}
+				cell := kernel.Cell{Type: "text", Value: []byte(`""`)}
+				k := byte(9)
+				if kind == "binary" {
+					cell = kernel.Cell{Type: "binary", Value: []byte("[]")}
+					k = 11
+				}
+				reply := kernel.Reply{Columns: []kernel.Column{col}, Rows: [][]kernel.Cell{{cell}}}
+				old, err := result(reply, bin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b := typedResult{binary: bin}
+				if err = b.schema(reply.Columns); err != nil {
+					t.Fatal(err)
+				}
+				if err = b.batch(&kernel.TypedBatch{RowCount: 1, Columns: []kernel.TypedColumn{{Kind: k, Nulls: []byte{0}, OffsetBytes: make([]byte, 8)}}}); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(old.Fields[0].Dump(), b.rs.Fields[0].Dump()) || !bytes.Equal(old.RowDatas[0], b.rs.RowDatas[0]) {
+					t.Fatal(col)
+				}
+			}
+		}
+		builder := typedResult{binary: bin}
+		for _, tc := range []struct {
+			kind string
+			n    float64
+		}{
+			{"float32", math.MaxFloat32}, {"float32", math.SmallestNonzeroFloat32}, {"float32", math.Copysign(0, -1)}, {"float", math.Copysign(0, -1)}, {"float", math.SmallestNonzeroFloat64}, {"float", math.MaxFloat64}, {"float", 1e-5}, {"float", 1e16}} {
+			col := kernel.Column{Kind: tc.kind}
+			want, err := encodeCell(kernel.Cell{Type: "float", Value: strconv.AppendFloat(nil, tc.n, 'g', -1, 64)}, col, bin)
+			got := builder.appendValue(nil, col, 3, binary.LittleEndian.AppendUint64(nil, math.Float64bits(tc.n)))
+			if err != nil || !bytes.Equal(want, got) {
+				t.Fatal(tc, err)
+			}
+		}
+		for _, n := range []int64{0, -1, (2562047787*3600+59*60+59)*1000000 + 999999} {
+			col := kernel.Column{Kind: "time", Scale: ptr(6)}
+			want, err := encodeCell(kernel.Cell{Type: "time", Value: strconv.AppendInt(nil, n, 10)}, col, bin)
+			got := builder.appendValue(nil, col, 8, binary.LittleEndian.AppendUint64(nil, uint64(n)))
+			if err != nil || !bytes.Equal(want, got) {
+				t.Fatal(n, err)
+			}
+		}
+	}
+}

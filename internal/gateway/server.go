@@ -392,15 +392,17 @@ func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Resul
 	defer cancel()
 	stop := watchQueryConnection(h.bounded, cancel)
 	defer stop()
-	execute := h.session.Execute
-	if binaryRows {
-		execute = h.session.ExecutePrepared
-	}
-	reply, err := execute(ctx, query, args...)
+	builder := typedResult{binary: binaryRows}
+	reply, typed, err := h.session.ExecuteStream(ctx, query, binaryRows, args, builder.schema, builder.batch)
 	if err != nil {
 		return nil, protocolError(err)
 	}
 	h.updateStatus(reply)
+	if typed {
+		out := buildResultHeader(reply)
+		out.Resultset = builder.rs
+		return out, nil
+	}
 	out, err := result(reply, binaryRows)
 	if err != nil {
 		return nil, protocolError(err)

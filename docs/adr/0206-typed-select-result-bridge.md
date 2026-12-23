@@ -134,3 +134,9 @@ The default JSON path, MySQL protocol, ABI layout, capability bit, and all 53
 C-09.1a fixtures are unchanged. `vector_metric`, BLOB, CHAR,
 FLOAT(M,D), DOUBLE(M,D), and typed ERROR frames remain out of scope.
 No benchmark was run and no performance result is claimed.
+
+## C-09.4a 网关结果流
+
+普通与二进制预处理执行选择 `typed_batch_or_json`。只执行一次，跳过严格 SELECT 预检，在同一 Reply 上核对 schema、所有值及单行容量，再决定首帧。无列、超限、非共同类型或附带未编码元数据时沿用 JSON。准备请求拒绝此模式。kind 9 的 scale 位 0 表示长度存在，位 1 表示 text，区分未指定长度和零。两端同步升级。detach_typed_batch 在每列 4 MiB、全帧 8 MiB、行数和单元格数各 1,048,576 内取最大前缀，计入位图和变长偏移。
+
+借鉴 MatrixOne pkg/frontend/output.go 的 ColumnSlices 和 pkg/frontend/mysql_protocol.go 的 appendNullBitMap2、appendResultSetBinaryRow2、appendResultSetTextRow2，按列缓存视图，定宽列仅非 NULL 推进游标，二进制 NULL 位偏移 2。避开 extractRowFromVector2 的行对象。借鉴 DuckDB src/include/duckdb/main/query_result_stream.hpp 的 StreamsByDefault 和 ResultStreamBase 分离元信息、批次及关闭责任。本地按执行后结果决定格式，失败重置 pending，保留已提交写的成功回执。Go 回调直接构造 MySQL 行，不恢复 [][]Cell。仍累积 MySQL RowDatas，Rust 仍物化 Reply.rows，列批直出留待 C-09.4b，不开启 capability bit。

@@ -9,7 +9,7 @@
 | 接口 | 调用者责任 |
 |---|---|
 | `mors_abi_version`、`mors_feature_bits`、`mors_kernel_version` | 启动时核对版本与能力。版本字符串在进程生命周期内有效，不释放 |
-| `mors_call` | 只在同步调用期间借用有效输入字节，检查返回状态、长度与 token。请求使用 UTF-8 JSON envelope。默认结果使用 JSON envelope，显式 `result_format: "typed_batch"` 的 plain 或 prepared SELECT 返回 `MORSBCH1` typed frames。两种结果都通过同一个 `MorsBuffer` 和 token 返回 |
+| `mors_call` | 只在同步调用期间借用有效输入字节，检查返回状态、长度与 token。请求使用 UTF-8 JSON envelope。默认结果使用 JSON envelope，显式 `result_format: "typed_batch"` 的 plain 或 prepared SELECT 返回 `MORSBCH1` typed frames。网关可显式选择 `typed_batch_or_json`。两种结果都通过同一个 `MorsBuffer` 和 token 返回 |
 | `mors_buffer_free` | 使用 Rust 返回的 token 恰好释放一次。禁止 C.free、释放后读取或复用 token |
 
 ## 从准备到取完结果
@@ -28,3 +28,9 @@
 ## 验收与后续
 
 接口改动按[开发门禁](development-gates.md)核对版本混用、C 布局、错误输入、重复释放、关闭与取消竞争、跨帧读取、真实驱动和恢复。阶段 C 的[二进制批量通道](roadmap.md#stage-c)分为两步。C-09.0 的 JSON 基线已完成，C-09.1a 定义并验证 typed column batch 契约，C-09.1b-1 接入显式、未广告的窄 plain SELECT 结果路径，C-09.2 接入已有 JSON Prepare 后的 typed prepared SELECT。默认 JSON 和 MySQL 网关协议保持不变，ABI 15.3 的布局和 `MorsBuffer` 所有权保持不变。C-09.3b 的 plain 和 prepared typed SELECT 支持 Decimal（精度 1–76）、Date、DateTime、Timestamp、Time 和 Binary。保留零 scale、会话时区显示和二进制长度有无，原始字节还原为 JSON 整数数组。C-09.3a typed 路径支持boolean（含 NULL）、uint8/16/32/64、无显示精度的 float32/float、有符号整数、NULL、文本/VARCHAR 和 JSON，并通过同一会话 fetch 读取后续批次。C-09.3c 为 plain 与 prepared SELECT 接入定长 VECF32(d) 和 VECF64(d)，维度为 1–4096，wire kind 分别为 12 和 13。SCHEMA 和 BATCH 携带相同维度，NULL 只占位图，每批单列 payload 上限 4 MiB。Go 恢复原有 vector 列与 vector 或 vector64 Cell，按锁定的 zmij 输出浮点 JSON，f32 的定点指数为 −6 到 12，f64 为 −5 到 15。typed capability bit 仍未广告，FLOAT(M,D)、DOUBLE(M,D)、vector_normalized、动态维度向量、vector_metric、BLOB、CHAR、其他未列出的 Cell 类型和 ERROR typed frame 未接入。53 个 C-09.1a fixture 不变。详见 [ADR 0206](adr/0206-typed-select-result-bridge.md)。本轮未跑 benchmark，无性能结论。取消、pending 清理、token 释放和 session 重用沿用 plain typed 生命周期。
+
+## C-09.4a 自适应结果
+
+`execute` 指定 `result_format: "typed_batch_or_json"` 时要求 `prepare: false`，否则返回 1235 / 0A000。普通和预处理执行均只运行一次 SQL，不调用严格 SELECT 预检。首帧以 MORSBCH1 开头时消费 SCHEMA → BATCH* → STATUS → END，序号从 0 递增。无列、超出准入限制或无法无损映射到网关时返回原 JSON 信封，错误也使用 JSON。后续 fetch 不切换格式。取消或消费失败用 reset_cancel 清理续批。已成功返回的单帧写入保留成功状态。
+
+kind 9 的 dimension 固定为 0。scale 为 0、1、2、3 分别表示无长度 VARCHAR、有长度 VARCHAR、无长度 TEXT、有长度 TEXT。无长度时 width 必须为 0，有长度时保留完整 u32（包括 0）。这是与 bridge 同步升级的内部约定，ABI 15.3 和 feature bits 不变。每批最多 1,048,576 行和 1,048,576 个单元格，最多 4096 列，单列数据最多 4 MiB，全帧含位图和偏移最多 8 MiB。定宽数据只存非 NULL 值，批次切片仅在回调期间有效。

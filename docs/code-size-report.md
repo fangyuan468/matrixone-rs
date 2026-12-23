@@ -10,9 +10,9 @@
 | [cmd/mors-compare/main.go](../cmd/mors-compare/main.go) | 83 |
 | [cmd/mors/main.go](../cmd/mors/main.go) | 154 |
 | [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 400 |
-| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 1181 |
+| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 1296 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 34 |
-| [crates/bridge/src/typed_batch.rs](../crates/bridge/src/typed_batch.rs) | 1009 |
+| [crates/bridge/src/typed_batch.rs](../crates/bridge/src/typed_batch.rs) | 1174 |
 | [crates/kernel/src/account_privileges.rs](../crates/kernel/src/account_privileges.rs) | 285 |
 | [crates/kernel/src/aes_functions.rs](../crates/kernel/src/aes_functions.rs) | 129 |
 | [crates/kernel/src/aggregate.rs](../crates/kernel/src/aggregate.rs) | 32 |
@@ -446,7 +446,7 @@
 | [internal/gateway/password_policy_test.go](../internal/gateway/password_policy_test.go) | 65 |
 | [internal/gateway/primary_key_update_test.go](../internal/gateway/primary_key_update_test.go) | 44 |
 | [internal/gateway/query_source_test.go](../internal/gateway/query_source_test.go) | 1458 |
-| [internal/gateway/result.go](../internal/gateway/result.go) | 561 |
+| [internal/gateway/result.go](../internal/gateway/result.go) | 765 |
 | [internal/gateway/result_frame_test.go](../internal/gateway/result_frame_test.go) | 34 |
 | [internal/gateway/rocks_load_crash_test.go](../internal/gateway/rocks_load_crash_test.go) | 224 |
 | [internal/gateway/rocks_load_snapshot_test.go](../internal/gateway/rocks_load_snapshot_test.go) | 77 |
@@ -457,7 +457,7 @@
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 154 |
 | [internal/gateway/secondary_indexes_test.go](../internal/gateway/secondary_indexes_test.go) | 42 |
 | [internal/gateway/semi_anti_test.go](../internal/gateway/semi_anti_test.go) | 48 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 601 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 603 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 803 |
 | [internal/gateway/show_index_test.go](../internal/gateway/show_index_test.go) | 90 |
 | [internal/gateway/sleep_test.go](../internal/gateway/sleep_test.go) | 94 |
@@ -489,6 +489,7 @@
 | [internal/gateway/time_test.go](../internal/gateway/time_test.go) | 133 |
 | [internal/gateway/timestamp_test.go](../internal/gateway/timestamp_test.go) | 86 |
 | [internal/gateway/transaction_add_column_test.go](../internal/gateway/transaction_add_column_test.go) | 123 |
+| [internal/gateway/typed_streaming_test.go](../internal/gateway/typed_streaming_test.go) | 411 |
 | [internal/gateway/unicode_identifiers_test.go](../internal/gateway/unicode_identifiers_test.go) | 54 |
 | [internal/gateway/unsigned_bigint_test.go](../internal/gateway/unsigned_bigint_test.go) | 30 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
@@ -502,7 +503,7 @@
 | [internal/kernel/c09_binary_batch_baseline_test.go](../internal/kernel/c09_binary_batch_baseline_test.go) | 586 |
 | [internal/kernel/c09_typed_json_benchmark_test.go](../internal/kernel/c09_typed_json_benchmark_test.go) | 368 |
 | [internal/kernel/current_database_test.go](../internal/kernel/current_database_test.go) | 61 |
-| [internal/kernel/database.go](../internal/kernel/database.go) | 639 |
+| [internal/kernel/database.go](../internal/kernel/database.go) | 695 |
 | [internal/kernel/database_test.go](../internal/kernel/database_test.go) | 354 |
 | [internal/kernel/local_load.go](../internal/kernel/local_load.go) | 112 |
 | [internal/kernel/local_load_test.go](../internal/kernel/local_load_test.go) | 150 |
@@ -511,9 +512,10 @@
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 273 |
 | [internal/kernel/rocks_statement_cancel_test.go](../internal/kernel/rocks_statement_cancel_test.go) | 107 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 138 |
-| [internal/kernel/typed_batch.go](../internal/kernel/typed_batch.go) | 608 |
+| [internal/kernel/typed_batch.go](../internal/kernel/typed_batch.go) | 746 |
 | [internal/kernel/typed_batch_codec_test.go](../internal/kernel/typed_batch_codec_test.go) | 515 |
 | [internal/kernel/typed_select_integration_test.go](../internal/kernel/typed_select_integration_test.go) | 1438 |
+| [internal/kernel/typed_stream_test.go](../internal/kernel/typed_stream_test.go) | 157 |
 | [scripts/TesterCleanupCheck.java](../scripts/TesterCleanupCheck.java) | 40 |
 | [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
 | [scripts/c08_multilane_summarize.py](../scripts/c08_multilane_summarize.py) | 694 |
@@ -565,6 +567,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 17 |
 
-合计 558 个代码文件，343969 行。
+合计 560 个代码文件，345217 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支；生产代码没有白名单以外的模块级 #![allow(dead_code)] 或 #![allow(unused)]。

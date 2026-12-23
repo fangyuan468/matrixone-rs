@@ -395,12 +395,13 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                     .pending
                     .lock()
                     .map_err(|_| internal("session poisoned"))? = None;
+                let adaptive = result_format.as_deref() == Some("typed_batch_or_json");
                 let typed = match result_format.as_deref().unwrap_or("json") {
-                    "json" => false,
+                    "json" | "typed_batch_or_json" => false,
                     "typed_batch" => true,
                     _ => return Err(internal("unknown result_format")),
                 };
-                if typed && prepare {
+                if (typed || adaptive) && prepare {
                     return Err(Error::unsupported("typed_batch prepare is not supported"));
                 }
                 if typed {
@@ -420,6 +421,7 @@ fn invoke_envelope(request: Request) -> Result<Vec<u8>> {
                 if typed {
                     typed_batch::validate_reply(&reply)?;
                 }
+                let typed = typed || (adaptive && typed_batch::can_stream_reply(&reply));
                 let status = TypedStatus::from_reply(&reply);
                 frame_reply(&connection, reply, if typed { 1 } else { 0 }, 0, status)
             }));
@@ -758,15 +760,11 @@ fn frame_reply(
         return frame;
     }
     if stage == 2 {
-        let columns = reply.columns.clone();
-        let next = reply.detach_continuation()?.map(|mut rest| {
-            rest.columns = columns;
-            Pending {
-                reply: rest,
-                stage: 2,
-                sequence: sequence + 1,
-                status,
-            }
+        let next = typed_batch::detach_typed_batch(&mut reply)?.map(|rest| Pending {
+            reply: rest,
+            stage: 2,
+            sequence: sequence + 1,
+            status,
         });
         let frame = typed_batch::encode_batch(&reply, sequence)?;
         *connection
@@ -1174,6 +1172,123 @@ mod tests {
         assert_eq!(mors_buffer_free(buffer.token), 0);
         assert_eq!(value["error"]["message"], "no result continuation");
         exec("SELECT 1");
+        invoke(Request::SessionClose { handle: session }).unwrap();
+        invoke(Request::EngineClose { handle: engine }).unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn typed_batch_or_json() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-frame-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let opened = native_value(json!({
+            "op": "engine_open",
+            "path": path.to_str().unwrap(),
+        }));
+        let engine = opened["handle"].as_u64().unwrap();
+        let session = native_value(json!({"op": "session_open", "engine": engine}))["handle"]
+            .as_u64()
+            .unwrap();
+
+        let request = |sql: &str, prepare: bool, prepared: bool| {
+            json!({
+                "op":"execute", "handle":session, "sql":sql, "prepare":prepare,
+                "prepared_execution":prepared, "result_format":"typed_batch_or_json"
+            })
+        };
+        let run = |sql: &str, prepare: bool, prepared: bool| {
+            invoke_envelope(serde_json::from_value(request(sql, prepare, prepared)).unwrap())
+        };
+        let fallback = |sql: &str| {
+            let bytes = run(sql, false, false).unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(
+                connection(session)
+                    .unwrap()
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .is_none()
+            );
+            value["value"].clone()
+        };
+        let e = run("SELECT 1", true, false).unwrap_err();
+        assert_eq!((e.code, e.state), (1235, "0A000"));
+        fallback("CREATE TABLE u(id INT,f FLOAT(6,2),x BLOB,v VECF32(2),ch CHAR(4))");
+        fallback("SET wait_timeout=99");
+        fallback("INSERT INTO u VALUES(1,1,'ab','[1,2]','a')");
+        for expr in [
+            "f",
+            "x",
+            "ch",
+            "L2_NORM(v)",
+            "NORMALIZE_L2(v)",
+            "SUBVECTOR(v,1,1)",
+        ] {
+            let reply = fallback(&format!("SELECT {expr} FROM u"));
+            assert_eq!(reply["rows"].as_array().unwrap().len(), 1);
+        }
+        fallback("UPDATE u SET id=2");
+        fallback("DELETE FROM u");
+        fallback(&format!("SELECT 1 AS `{}`", "x".repeat(1025)));
+        let mut large_request = request("SELECT ? AS big", false, false);
+        large_request["params"] = json!([{"type":"text","value":"z".repeat(4_500_000)}]);
+        let large = native_value(large_request);
+        assert_eq!(
+            large["rows"][0][0]["value"].as_str().unwrap().len(),
+            4500000
+        );
+        for prepared in [false, true] {
+            let bytes = run(
+                "SELECT repeat('a',60000) FROM generate_series(1,100) g",
+                false,
+                prepared,
+            )
+            .unwrap();
+            assert_eq!(&bytes[..8], b"MORSBCH1");
+            assert_eq!(bytes[10], 1);
+            for kind in [2, 2, 3, 5] {
+                let frame = invoke_envelope(Request::Fetch { handle: session }).unwrap();
+                assert_eq!(frame[10], kind);
+            }
+        }
+        // Exercise token ownership at the ABI boundary, including abandoned results.
+        let call = |input: Value| {
+            let bytes = serde_json::to_vec(&input).unwrap();
+            // SAFETY: the input is live for the entire synchronous call.
+            let buffer = unsafe { mors_call(bytes.as_ptr(), bytes.len() as u64) };
+            assert_eq!(buffer.status, 0);
+            let value = registry().unwrap().buffers[&buffer.token].to_vec();
+            assert_eq!(mors_buffer_free(buffer.token), 0);
+            assert!(!registry().unwrap().buffers.contains_key(&buffer.token));
+            value
+        };
+        assert_eq!(call(request("SELECT 1", false, false))[10], 1);
+        assert_eq!(call(json!({"op":"fetch","handle":session}))[10], 2);
+        call(json!({"op":"reset_cancel","handle":session}));
+        for input in [
+            json!({"op":"fetch","handle":session}),
+            request("SELECT * FROM missing_table", false, false),
+            request("SELECT (", false, false),
+        ] {
+            let error: Value = serde_json::from_slice(&call(input)).unwrap();
+            assert!(error["error"]["code"].is_number());
+        }
+        assert!(run("SELECT * FROM missing_table", false, false).is_err());
+        assert!(
+            connection(session)
+                .unwrap()
+                .pending
+                .lock()
+                .unwrap()
+                .is_none()
+        );
         invoke(Request::SessionClose { handle: session }).unwrap();
         invoke(Request::EngineClose { handle: engine }).unwrap();
         std::fs::remove_dir_all(path).unwrap();

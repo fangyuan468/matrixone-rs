@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-12-23 — C-09.4a MySQL 网关按批编码
+
+- 网关单次执行后选择 typed 或原 JSON，按二进制大小、行数和单元格数拆批，保留 VARCHAR 与 TEXT 的类型和长度状态。Go 直接编码文本及二进制行，遇到不支持的结果沿用 JSON。Rust 仍生成 Reply.rows，Go 仍累积协议行。ABI 15.3 和 feature bits 31 不变。
+- Linux arm64 容器中运行 `go test -run='^$' -bench=BenchmarkGatewayTypedVsJSON -benchmem -count=3 ./internal/gateway`。同进程先核对两路径结果哈希。三轮中位数中，千行混合文本从 5.80 降至 4.03 ms/op，分配从 1,366,204 降至 179,582 B/op。多帧文本从 47.59 降至 5.56 ms/op。窄行文本从 4,982 增至 5,448 B/op，CHAR 回退两种模式均多 3 次分配。只覆盖会话执行到 MySQL 结果构造，不含网络传输。
+- 通过 bridge 窄测、Go race、真实客户端三入口、53 份共享 fixture、`make check-docker` 和清单检查。尚未开启 typed capability，C-09.4b 再处理 Rust 执行器列批直出。
+
 ### 2026-12-23 — M-01 只读全量固定 MO 兼容基线摸底
 
 - 新增 [M-01 基线报告](docs/benchmarks/m01-mo-baseline.md)，同步兼容矩阵和执行路线。`a8e6e977` 冻结构件的 72 域直跑覆盖 1,009 份原例，281 份通过。45 份隔离重跑替换后 283 份通过，两个口径均有 42 份未报告。阶段 A 3a 的 8 份核心原例保持已登记计数。第 29 版对照有 13 条新增报差。

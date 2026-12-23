@@ -42,7 +42,11 @@ fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Err
         ("time", None, Some(s @ 0..=6)) => return Ok((8, 0, s, 0)),
         ("binary", None, None) => return Ok((11, 0, 0, 0)),
         ("binary", Some(w @ 0..=65535), None) => return Ok((11, w, 1, 0)),
-        ("varchar" | "text", _, _) | (_, None, None) => {}
+        ("varchar" | "text", length, None) if length.unwrap_or_default() <= u32::MAX as usize => {
+            let flags = usize::from(length.is_some()) + 2 * usize::from(c.kind == "text");
+            return Ok((9, length.unwrap_or_default(), flags, 0));
+        }
+        (_, None, None) => {}
         _ => {
             return Err(Error::unsupported(format!(
                 "typed {} column metadata",
@@ -64,8 +68,6 @@ fn wire_column(c: &Column) -> std::result::Result<(u8, usize, usize, usize), Err
         "uint64" => (2, 64, 0, 0),
         "float32" => (3, 32, 0, 0),
         "float" => (3, 64, 0, 0),
-        "varchar" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
-        "text" => (9, c.length.unwrap_or(0), c.scale.unwrap_or(0), 0),
         "json" => (10, 0, 0, 0),
         _ => return Err(Error::unsupported(format!("typed kind {}", c.kind))),
     })
@@ -177,18 +179,21 @@ enum CellPayload<'a> {
 }
 
 impl CellPayload<'_> {
-    fn append_to(self, data: &mut Vec<u8>) -> std::result::Result<(), Error> {
+    fn len(&self) -> usize {
         // Vector lengths have already been checked against the bounded schema dimension.
-        let bytes = match &self {
+        match self {
             Self::Fixed(bytes) => bytes.len(),
             Self::Variable(bytes) => bytes.len(),
             Self::Vector(values) => std::mem::size_of_val(*values),
             Self::Vector64(values) => std::mem::size_of_val(*values),
-        };
+        }
+    }
+    fn append_to(self, data: &mut Vec<u8>) -> std::result::Result<(), Error> {
+        let bytes = self.len();
         if data
             .len()
             .checked_add(bytes)
-            .is_none_or(|n| n > 4 * 1024 * 1024)
+            .is_none_or(|n| n > COLUMN_LIMIT)
         {
             return Err(Error::new(
                 1037,
@@ -268,9 +273,109 @@ pub(crate) fn validate_reply(reply: &Reply) -> std::result::Result<(), Error> {
     }
     Ok(())
 }
+
+const FRAME_LIMIT: usize = 8 * 1024 * 1024;
+const COLUMN_LIMIT: usize = 4 * 1024 * 1024;
+const CELL_LIMIT: usize = 1_048_576;
+
+// 49-byte frame header, two counts, then per-column kind, dimension,
+// bitmap length, bitmap, payload length and optional u32 offsets.
+fn overhead(cols: usize, variable_cols: usize, rows: usize) -> usize {
+    57 + cols * (17 + rows.div_ceil(8)) + variable_cols * 4 * (rows + 1)
+}
+
+fn batch_prefix(reply: &Reply, preflight: bool) -> std::result::Result<usize, Error> {
+    let cols = reply.columns.len();
+    if !(1..=4096).contains(&cols) {
+        return Err(Error::new(1037, "HY001", "invalid typed column count"));
+    }
+    let kinds = reply
+        .columns
+        .iter()
+        .map(wire_column)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let vars = kinds.iter().filter(|k| variable(k.0)).count();
+    let mut sizes = vec![0usize; cols];
+    let mut total = 0;
+    let too_large = || Error::new(1037, "HY001", "typed result cannot fit in one batch");
+    if overhead(cols, vars, 0) > FRAME_LIMIT {
+        return Err(too_large());
+    }
+    for (i, row) in reply.rows.iter().enumerate() {
+        // Admission checks each row in isolation before exposing the schema.
+        let count = if preflight { 1 } else { i + 1 };
+        if count > CELL_LIMIT / cols {
+            return Ok(i);
+        }
+        if preflight {
+            total = 0;
+        }
+        let mut oversized = false;
+        if row.len() != cols {
+            return Err(Error::unsupported("typed row column mismatch"));
+        }
+        for (j, cell) in row.iter().enumerate() {
+            if matches!(cell, Cell::Null) {
+                continue;
+            }
+            let (kind, _, _, dim) = kinds[j];
+            if preflight && let Cell::Int(v) = cell {
+                let valid = match reply.columns[j].kind.as_str() {
+                    "int8" => i8::try_from(*v).is_ok(),
+                    "int16" => i16::try_from(*v).is_ok(),
+                    "int32" => i32::try_from(*v).is_ok(),
+                    _ => true,
+                };
+                if !valid {
+                    return Err(Error::unsupported("integer out of range"));
+                }
+            }
+            let bytes = cell_payload(&reply.columns[j], kind, dim, cell)?.len();
+            sizes[j] = if preflight { bytes } else { sizes[j] + bytes };
+            total += bytes;
+            if sizes[j] > COLUMN_LIMIT {
+                oversized = true;
+                break;
+            }
+        }
+        if oversized || total + overhead(cols, vars, count) > FRAME_LIMIT {
+            return if preflight || i == 0 {
+                Err(too_large())
+            } else {
+                Ok(i)
+            };
+        }
+    }
+    Ok(reply.rows.len())
+}
+
+pub(crate) fn can_stream_reply(reply: &Reply) -> bool {
+    (1..=4096).contains(&reply.columns.len())
+        && reply
+            .columns
+            .iter()
+            .all(|c| c.name.len() <= 1024 && !matches!(c.kind.as_str(), "int24" | "int64"))
+        && encode_schema(reply).is_ok_and(|s| s.len() <= FRAME_LIMIT)
+        && validate_reply(reply).is_ok()
+        && batch_prefix(reply, true).is_ok()
+}
+
+pub(crate) fn detach_typed_batch(reply: &mut Reply) -> std::result::Result<Option<Reply>, Error> {
+    let count = batch_prefix(reply, false)?;
+    Ok((count < reply.rows.len()).then(|| {
+        let mut rest = Reply::default();
+        rest.columns = reply.columns.clone();
+        rest.rows = reply.rows.split_off(count);
+        rest
+    }))
+}
+
 pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u8>, Error> {
     let rows = reply.rows.len();
     let cols = reply.columns.len();
+    if !(1..=4096).contains(&cols) || rows > CELL_LIMIT / cols {
+        return Err(Error::new(1037, "HY001", "invalid typed batch shape"));
+    }
     let mut p = Vec::new();
     p.extend_from_slice(&(rows as u32).to_le_bytes());
     p.extend_from_slice(&(cols as u32).to_le_bytes());
@@ -304,7 +409,7 @@ pub(crate) fn encode_batch(reply: &Reply, seq: u64) -> std::result::Result<Vec<u
         }
         p.extend_from_slice(&data);
     }
-    if p.len() + 49 > 8 * 1024 * 1024 {
+    if p.len() + 49 > FRAME_LIMIT {
         return Err(Error::new(1037, "HY001", "typed frame exceeds 8 MiB"));
     }
     Ok(header(2, seq, &p))
@@ -715,12 +820,72 @@ mod encoder_tests {
         }
     }
     #[test]
+    fn binary_split_regression() {
+        let mut r = single("text", Cell::Text("x".repeat(60000)));
+        r.rows.resize(100, r.rows[0].clone());
+        // JSON fits in one response but cannot determine typed payload limits.
+        assert!(r.detach_continuation().unwrap().is_none());
+        assert_eq!(encode_batch(&r, 1).unwrap_err().code, 1037);
+        let rest = detach_typed_batch(&mut r).unwrap().unwrap();
+        assert_eq!(r.rows.len(), 69);
+        encode_batch(&r, 1).unwrap();
+        encode_batch(&rest, 2).unwrap();
+    }
+    #[test]
+    fn batch_limits() {
+        let mut r = single("int", Cell::Null);
+        r.columns.resize(1024, r.columns[0].clone());
+        r.rows = vec![vec![Cell::Null; 1024]; 1025];
+        assert!(can_stream_reply(&r));
+        assert!(encode_batch(&r, 1).is_err());
+        let rest = detach_typed_batch(&mut r).unwrap().unwrap();
+        assert_eq!((r.rows.len(), rest.rows.len()), (1024, 1));
+        let schema = vec![json!({"kind":1,"dimension":0}); 1024];
+        for part in [&r, &rest] {
+            decode_frame(&encode_batch(part, 1).unwrap(), &schema, 1).unwrap();
+        }
+        let mut r = single("text", Cell::Text("a".repeat(COLUMN_LIMIT + 1)));
+        assert!(!can_stream_reply(&r));
+        let err = detach_typed_batch(&mut r).err().unwrap();
+        assert_eq!((err.code, err.state, r.rows.len()), (1037, "HY001", 1));
+        r.rows.clear();
+        assert!(detach_typed_batch(&mut r).unwrap().is_none());
+        r.columns.resize(3, r.columns[0].clone());
+        r.rows = vec![vec![Cell::Text("a".repeat(1500000)); 3]; 2];
+        assert!(can_stream_reply(&r));
+        let mut rest = detach_typed_batch(&mut r).unwrap().unwrap();
+        assert_eq!(
+            encode_batch(&r, 1).unwrap().len(),
+            overhead(3, 3, 1) + 4500000
+        );
+        assert!(detach_typed_batch(&mut rest).unwrap().is_none());
+        encode_batch(&rest, 2).unwrap();
+        r.rows[0] = vec![Cell::Text("a".repeat(3000000)); 3];
+        assert!(!can_stream_reply(&r));
+        assert!(detach_typed_batch(&mut r).is_err());
+    }
+    #[test]
+    fn string_metadata() {
+        for (kind, flag) in [("varchar", 0), ("text", 2)] {
+            let mut r = single(kind, Cell::Null);
+            for w in [None, Some(0), Some(64), Some(1024), Some(u32::MAX as usize)] {
+                r.columns[0].length = w;
+                let frame = encode_schema(&r).unwrap();
+                assert_eq!(frame[55], 9);
+                assert_eq!(frame[56..60], (w.unwrap_or_default() as u32).to_le_bytes());
+                assert_eq!(frame[60], flag + u8::from(w.is_some()));
+            }
+            r.columns[0].length = Some(u32::MAX as usize + 1);
+            assert!(!can_stream_reply(&r));
+        }
+    }
+    #[test]
     fn metadata() {
         for kind in [
-            "boolean", "float", "float32", "int", "json", "uint64", "varchar",
+            "boolean", "float", "float32", "int", "json", "uint64", "varchar", "text",
         ] {
             for key in ["metadata", "length", "scale", "dimension"] {
-                if kind == "varchar" && key != "metadata" {
+                if matches!(kind, "varchar" | "text") && key == "length" {
                     continue;
                 }
                 let mut r = single(kind, Cell::Null);

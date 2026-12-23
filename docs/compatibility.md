@@ -2,6 +2,8 @@
 
 > [架构现状](architecture.md) · [开发路线](roadmap.md) · [证据口径](#基线与证据口径) · [最终替代判定](#最终替代判定)。以下各批记录仅适用于所列版本和用例。旧阶段编号、旧存储布局和当时的未提交候选不代表当前主线。
 
+**C-09.4a 网关结果传输。** 文本查询、二进制预处理对照原 JSON 路径的状态、字段和行字节，覆盖有符号和无符号整数、布尔、普通浮点、Decimal、日期时间、Binary、VARCHAR、TEXT、JSON 及定长 VECF32/VECF64。SQL PREPARE/EXECUTE 另以真实客户端核对。BLOB、CHAR、带显示精度的浮点、向量度量和归一化、动态维度、附带未编码元数据的列及超限单行保留 JSON。未广告 typed capability，未重新计算 M-01 匹配率。
+
 **M-01 全量固定 MO 基线摸底。** 源码 `a8e6e9774bc54b059e812e8c26e9910308b11d0e`，冻结 `binary_sha256` 为 `9fcb3db7b9fcd1f15e46e2486d434d0a2d530f001476d3e7fd3d39b148faaf35`。REPEATABLE READ 下，72 域的 1,009 份原例中，域直跑 281 份通过、42 份未报告，91,072 条语句中 65,508 成功、18,944 失败、796 忽略、5,824 异常。替换 45 份隔离重跑结果后，283 份通过、42 份未报告，91,072 条语句中 69,521 成功、20,357 失败、796 忽略、398 异常。阶段 A 3a 的 8 份核心原例保持已登记计数。相对第 29 版有 5 份文件、13 条新增报差，`pessimistic_transaction` 为唯一超时域。 [报告与逐文件对照](benchmarks/m01-mo-baseline.md)
 
 **C-09.3c 原生结果通道。** 显式 plain 和 prepared typed SELECT 支持 1–4096 维 VECF32/VECF64。以默认 JSON 结果验证完整 Reply 内容，覆盖浮点边界、0 行、全 NULL、参数化宽表、高维和首批全 NULL 的多帧结果。规范化向量、动态维度、vector_metric、BLOB、CHAR、带显示精度的浮点和 ERROR typed frame 仍未接入。验证限于原生结果通道，MySQL 网关协议与能力广告保持原样。见 [ADR 0206](adr/0206-typed-select-result-bridge.md)。

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 )
 
 // The native schema is authoritative even for empty/all-NULL results.
-func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
+func buildResultHeader(reply kernel.Reply) *mysql.Result {
 	status := uint16(0)
 	if reply.Autocommit {
 		status |= mysql.SERVER_STATUS_AUTOCOMMIT
@@ -22,12 +23,12 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 	if reply.InTransaction {
 		status |= mysql.SERVER_STATUS_IN_TRANS
 	}
-	out := &mysql.Result{Status: status, AffectedRows: reply.Affected, InsertId: reply.InsertID}
-	if len(reply.Columns) == 0 {
-		return out, nil
-	}
-	rs := mysql.NewResultset(len(reply.Columns))
-	for i, col := range reply.Columns {
+	return &mysql.Result{Status: status, AffectedRows: reply.Affected, InsertId: reply.InsertID}
+
+}
+func buildResultsetFields(columns []kernel.Column, binaryRows bool) (*mysql.Resultset, error) {
+	rs := mysql.NewResultset(len(columns))
+	for i, col := range columns {
 		field := &mysql.Field{Name: []byte(col.Name), Charset: 63, ColumnLength: 20, Flag: mysql.NUM_FLAG | mysql.BINARY_FLAG}
 		setFloatDisplay := func() error {
 			if col.Length != nil {
@@ -245,6 +246,17 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 		}
 		rs.Fields[i] = field
 		rs.FieldNames[col.Name] = i
+	}
+	return rs, nil
+}
+func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
+	out := buildResultHeader(reply)
+	if len(reply.Columns) == 0 {
+		return out, nil
+	}
+	rs, err := buildResultsetFields(reply.Columns, binaryRows)
+	if err != nil {
+		return nil, err
 	}
 	for _, values := range reply.Rows {
 		if len(values) != len(reply.Columns) {
@@ -558,4 +570,196 @@ func formatVector(cell kernel.Cell) ([]byte, error) {
 		text = strconv.AppendFloat(text, value, 'f', -1, bits)
 	}
 	return append(text, ']'), nil
+}
+
+type typedResult struct {
+	binary  bool
+	columns []kernel.Column
+	rs      *mysql.Resultset
+	scratch []byte
+}
+
+func (t *typedResult) schema(columns []kernel.Column) error {
+	t.columns = columns
+	var err error
+	t.rs, err = buildResultsetFields(columns, t.binary)
+	return err
+}
+
+func (t *typedResult) batch(b *kernel.TypedBatch) error {
+	if b.RowCount == 0 {
+		return nil
+	}
+	// Start with the wire payload and room for the row and length prefixes.
+	capacity := b.RowCount * (1 + len(b.Columns))
+	for i := range b.Columns {
+		capacity += len(b.Columns[i].Payload)
+	}
+	slab := make([]byte, 0, capacity)
+	t.rs.RowDatas = slices.Grow(t.rs.RowDatas, b.RowCount)
+	for i := 0; i < b.RowCount; i++ {
+		start := len(slab)
+		if t.binary {
+			slab = append(slab, make([]byte, 1+(len(b.Columns)+9)/8)...)
+		}
+		for j := range b.Columns {
+			c := &b.Columns[j]
+			if c.IsNull(i) {
+				if t.binary {
+					slab[start+1+(j+2)/8] |= 1 << ((j + 2) % 8)
+				} else {
+					slab = append(slab, 0xfb)
+				}
+				continue
+			}
+			slab = t.appendValue(slab, t.columns[j], c.Kind, c.Next(i))
+		}
+		t.rs.RowDatas = append(t.rs.RowDatas, slab[start:len(slab):len(slab)])
+	}
+	return nil
+}
+
+func appendLengthEncodedBytes(dst, src []byte) []byte {
+	if len(src) < 251 {
+		dst = append(dst, byte(len(src)))
+	} else {
+		dst = append(dst, mysql.PutLengthEncodedInt(uint64(len(src)))...)
+	}
+	return append(dst, src...)
+}
+
+// Values and offsets have already been checked by the shared frame decoder.
+func (t *typedResult) appendValue(dst []byte, col kernel.Column, k byte, raw []byte) []byte {
+	var buf [32]byte
+	text := buf[:0]
+	switch k {
+	case 1, 2:
+		if t.binary {
+			switch col.Kind {
+			case "boolean", "int8", "uint8":
+				return append(dst, raw[0])
+			case "int16", "uint16":
+				return append(dst, raw[:2]...)
+			case "int32", "uint32":
+				return append(dst, raw[:4]...)
+			default:
+				return append(dst, raw...)
+			}
+		}
+		n := binary.LittleEndian.Uint64(raw)
+		if k == 1 {
+			text = strconv.AppendInt(text, int64(n), 10)
+		} else {
+			text = strconv.AppendUint(text, n, 10)
+		}
+	case 3:
+		f := math.Float64frombits(binary.LittleEndian.Uint64(raw))
+		bits := 64
+		if col.Kind == "float32" {
+			bits = 32
+		}
+		if t.binary {
+			if bits == 32 {
+				return binary.LittleEndian.AppendUint32(dst, math.Float32bits(float32(f)))
+			}
+			return append(dst, raw...)
+		}
+		text = strconv.AppendFloat(text, f, 'f', -1, bits)
+	case 5, 6, 7:
+		if t.binary {
+			return appendCalendar(dst, raw)
+		}
+		text = raw
+		if k != 5 {
+			end := 19
+			if *col.Scale > 0 {
+				end += 1 + int(*col.Scale)
+			}
+			text = text[:end]
+		}
+	case 8:
+		return appendTimeValue(dst, int64(binary.LittleEndian.Uint64(raw)), int(*col.Scale), t.binary)
+	case 12, 13:
+		text = append(t.scratch[:0], '[')
+		for len(raw) > 0 {
+			if len(text) > 1 {
+				text = append(text, ',', ' ')
+			}
+			if k == 12 {
+				text = strconv.AppendFloat(text, float64(math.Float32frombits(binary.LittleEndian.Uint32(raw))), 'f', -1, 32)
+				raw = raw[4:]
+			} else {
+				text = strconv.AppendFloat(text, math.Float64frombits(binary.LittleEndian.Uint64(raw)), 'f', -1, 64)
+				raw = raw[8:]
+			}
+		}
+		text = append(text, ']')
+		t.scratch = text
+	default:
+		text = raw
+	}
+	return appendLengthEncodedBytes(dst, text)
+}
+
+func appendCalendar(dst, raw []byte) []byte {
+	pair := func(i int) byte { return (raw[i]-'0')*10 + raw[i+1] - '0' }
+	year := uint16(pair(0))*100 + uint16(pair(2))
+	pos := len(dst)
+	dst = append(dst, 4, byte(year), byte(year>>8), pair(5), pair(8))
+	if len(raw) == 10 {
+		return dst
+	}
+	dst[pos] = 7
+	dst = append(dst, pair(11), pair(14), pair(17))
+	us := uint32(pair(20))*10000 + uint32(pair(22))*100 + uint32(pair(24))
+	if us != 0 {
+		dst[pos] = 11
+		dst = binary.LittleEndian.AppendUint32(dst, us)
+	}
+	return dst
+}
+
+func appendTimeValue(dst []byte, v int64, scale int, bin bool) []byte {
+	neg := byte(0)
+	if v < 0 {
+		neg = 1
+		v = -v
+	}
+	sec, us := v/1000000, uint32(v%1000000)
+	if bin {
+		if v == 0 {
+			return append(dst, 0)
+		}
+		size := byte(8)
+		if us != 0 {
+			size = 12
+		}
+		dst = binary.LittleEndian.AppendUint32(append(dst, size, neg), uint32(sec/86400))
+		dst = append(dst, byte(sec/3600%24), byte(sec/60%60), byte(sec%60))
+		if us != 0 {
+			dst = binary.LittleEndian.AppendUint32(dst, us)
+		}
+		return dst
+	}
+	pos := len(dst)
+	dst = append(dst, 0)
+	if neg != 0 {
+		dst = append(dst, '-')
+	}
+	if sec < 36000 {
+		dst = append(dst, '0')
+	}
+	dst = strconv.AppendInt(dst, sec/3600, 10)
+	for _, n := range []int64{sec / 60 % 60, sec % 60} {
+		dst = append(dst, ':', '0'+byte(n/10), '0'+byte(n%10))
+	}
+	if scale > 0 {
+		dst = append(dst, '.')
+		for div := uint32(100000); scale > 0; scale-- {
+			dst = append(dst, '0'+byte(us/div%10))
+			div /= 10
+		}
+	}
+	dst[pos] = byte(len(dst) - pos - 1)
+	return dst
 }
