@@ -1,4 +1,4 @@
-# ADR 0206. C-09.2 typed prepared SELECT result bridge
+# ADR 0206. C-09.1b-1 / C-09.2 typed SELECT result bridge
 
 ## Decision
 

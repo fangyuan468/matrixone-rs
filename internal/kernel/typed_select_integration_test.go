@@ -29,6 +29,81 @@ func errorContentHash(err error) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func errorFrom(err error) *Error {
+	var native *Error
+	if errors.As(err, &native) {
+		return native
+	}
+	return nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func requireNativeError(t *testing.T, data []byte) *Error {
+	t.Helper()
+	err := nativeError(data)
+	if err == nil {
+		t.Fatalf("expected native error envelope, response=%q", data)
+	}
+	var native *Error
+	if !errors.As(err, &native) {
+		t.Fatalf("native error did not preserve Error type: %v", err)
+	}
+	return native
+}
+
+func requireNoContinuation(t *testing.T, session *Session) {
+	t.Helper()
+	data, err := nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
+	if err != nil {
+		t.Fatalf("fetch after pending cleanup: %v", err)
+	}
+	native := requireNativeError(t, data)
+	if !strings.Contains(native.Message, "no result continuation") {
+		t.Fatalf("unexpected fetch-after-cleanup error: %v", native)
+	}
+}
+
+func assertReplyParity(t *testing.T, label string, jsonReply, typedReply Reply) {
+	t.Helper()
+	if !reflect.DeepEqual(jsonReply.Columns, typedReply.Columns) {
+		t.Fatalf("%s columns mismatch JSON=%+v typed=%+v", label, jsonReply.Columns, typedReply.Columns)
+	}
+	if !reflect.DeepEqual(jsonReply.Rows, typedReply.Rows) {
+		t.Fatalf("%s rows mismatch JSON=%+v typed=%+v", label, jsonReply.Rows, typedReply.Rows)
+	}
+	if jsonReply.Affected != typedReply.Affected || jsonReply.InsertID != typedReply.InsertID ||
+		jsonReply.InTransaction != typedReply.InTransaction || jsonReply.Autocommit != typedReply.Autocommit ||
+		jsonReply.Parameters != typedReply.Parameters || jsonReply.WaitTimeout != typedReply.WaitTimeout {
+		t.Fatalf("%s status mismatch JSON=%+v typed=%+v", label, jsonReply, typedReply)
+	}
+	if replyContentHash(jsonReply) != replyContentHash(typedReply) {
+		t.Fatalf("%s hash mismatch JSON=%s typed=%s", label, replyContentHash(jsonReply), replyContentHash(typedReply))
+	}
+}
+
+type cancelOnErrCallContext struct {
+	context.Context
+	cancel    context.CancelFunc
+	cancelAt  int
+	errCalls  int
+	triggered bool
+}
+
+func (c *cancelOnErrCallContext) Err() error {
+	c.errCalls++
+	if c.errCalls == c.cancelAt {
+		c.triggered = true
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
 func TestTypedSelectJSONParity(t *testing.T) {
 	engine, err := Open(t.TempDir())
 	if err != nil {
@@ -340,9 +415,37 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 		t.Fatalf("prepare must stay JSON: err=%v response=%q", err, preparedJSON)
 	}
 	typedPrepare, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": "SELECT ?, ?", "params": []Cell{}, "prepare": true, "prepared_execution": false, "result_format": "typed_batch"})
-	if err != nil || nativeError(typedPrepare) == nil {
-		t.Fatalf("typed prepare should be rejected: err=%v response=%q", err, typedPrepare)
+	if err != nil {
+		t.Fatalf("typed prepare native call: %v", err)
 	}
+	typedPrepareError := requireNativeError(t, typedPrepare)
+	if typedPrepareError.Code != 1235 || typedPrepareError.State != "0A000" || !strings.Contains(typedPrepareError.Message, "prepare") {
+		t.Fatalf("unexpected typed prepare error: %v", typedPrepareError)
+	}
+	t.Logf("typed prepare error_sha256=%s code=%d state=%s", errorContentHash(nativeError(typedPrepare)), typedPrepareError.Code, typedPrepareError.State)
+	requireNoContinuation(t, session)
+	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("session unusable after typed prepare rejection: %v", err)
+	}
+
+	prepareSyntaxErr, err := session.Prepare(ctx, "SELECT FROM")
+	if err == nil {
+		t.Fatalf("invalid prepare unexpectedly succeeded: %+v", prepareSyntaxErr)
+	}
+	var native *Error
+	if !errors.As(err, &native) || native.Code == 0 || native.State == "" || native.Message == "" {
+		t.Fatalf("prepare syntax error lost fields: %v", err)
+	}
+	t.Logf("prepare syntax error_sha256=%s code=%d state=%s", errorContentHash(err), native.Code, native.State)
+	rawPrepareSyntax, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": "SELECT FROM", "params": []Cell{}, "prepare": true, "prepared_execution": false})
+	if err != nil {
+		t.Fatalf("raw prepare syntax call: %v", err)
+	}
+	rawPrepareSyntaxError := requireNativeError(t, rawPrepareSyntax)
+	if strings.HasPrefix(string(rawPrepareSyntax), "MORSBCH1") || rawPrepareSyntaxError.Code != native.Code || rawPrepareSyntaxError.State != native.State || rawPrepareSyntaxError.Message != native.Message {
+		t.Fatalf("raw prepare syntax error mismatch: typed=%v raw=%v", native, rawPrepareSyntaxError)
+	}
+	requireNoContinuation(t, session)
 	jsonWithoutPrepare, jsonErr := session.ExecutePrepared(ctx, "SELECT 1")
 	typedWithoutPrepare, typedErr := session.ExecutePreparedTyped(ctx, "SELECT 1")
 	if (jsonErr == nil) != (typedErr == nil) {
@@ -350,6 +453,17 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	}
 	if jsonErr == nil && !reflect.DeepEqual(jsonWithoutPrepare, typedWithoutPrepare) {
 		t.Fatalf("unprepared prepared reply mismatch\njson=%+v\ntyped=%+v", jsonWithoutPrepare, typedWithoutPrepare)
+	}
+	if jsonErr == nil && replyContentHash(jsonWithoutPrepare) != replyContentHash(typedWithoutPrepare) {
+		t.Fatalf("unprepared prepared hash mismatch JSON=%s typed=%s", replyContentHash(jsonWithoutPrepare), replyContentHash(typedWithoutPrepare))
+	}
+	if jsonErr != nil && typedErr != nil {
+		var jsonNative, typedNative *Error
+		if !errors.As(jsonErr, &jsonNative) || !errors.As(typedErr, &typedNative) ||
+			jsonNative.Code != typedNative.Code || jsonNative.State != typedNative.State || jsonNative.Message != typedNative.Message ||
+			errorContentHash(jsonErr) != errorContentHash(typedErr) {
+			t.Fatalf("unprepared prepared error mismatch JSON=%v typed=%v", jsonErr, typedErr)
+		}
 	}
 
 	if _, err := session.Prepare(ctx, "SELECT ?, ?"); err != nil {
@@ -374,10 +488,15 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if _, err := session.Prepare(ctx, "SELECT ?, ?"); err != nil {
 		t.Fatal(err)
 	}
+	jsonNull, err := session.ExecutePrepared(ctx, "SELECT ?, ?", nil, "text")
+	if err != nil {
+		t.Fatalf("json prepared NULL: %v", err)
+	}
 	withNull, err := session.ExecutePreparedTyped(ctx, "SELECT ?, ?", nil, "text")
 	if err != nil {
 		t.Fatalf("typed prepared NULL: %v", err)
 	}
+	assertReplyParity(t, "prepared NULL", jsonNull, withNull)
 	if len(withNull.Rows) != 1 || len(withNull.Rows[0]) != 2 || withNull.Rows[0][0].Value != nil {
 		t.Fatalf("typed prepared NULL was not preserved: %+v", withNull.Rows)
 	}
@@ -429,17 +548,48 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 		t.Fatalf("typed prepared DML had side effects: reply=%+v err=%v", count, err)
 	}
 
-	if _, err := session.ExecutePreparedTyped(ctx, "SELECT typed_prepared_missing"); err == nil {
-		t.Fatal("missing table should fail")
-	} else {
-		var native *Error
-		if !errors.As(err, &native) || native.Code == 0 || native.State == "" || native.Message == "" {
-			t.Fatalf("missing table error lost fields: %v", err)
-		}
-		t.Logf("prepared missing-table error_sha256=%s code=%d state=%s", errorContentHash(err), native.Code, native.State)
+	missingSQL := "SELECT * FROM typed_prepared_missing"
+	jsonMissingErr := errorFrom(func() error {
+		_, err := session.ExecutePrepared(ctx, missingSQL)
+		return err
+	}())
+	typedMissingErr := errorFrom(func() error {
+		_, err := session.ExecutePreparedTyped(ctx, missingSQL)
+		return err
+	}())
+	if jsonMissingErr == nil || typedMissingErr == nil {
+		t.Fatalf("missing table should fail in JSON and typed paths: JSON=%v typed=%v", jsonMissingErr, typedMissingErr)
 	}
+	if jsonMissingErr.Code != 1146 || jsonMissingErr.State != "42S02" || jsonMissingErr.Message == "" ||
+		typedMissingErr.Code != jsonMissingErr.Code || typedMissingErr.State != jsonMissingErr.State || typedMissingErr.Message != jsonMissingErr.Message ||
+		errorContentHash(jsonMissingErr) != errorContentHash(typedMissingErr) {
+		t.Fatalf("missing table error mismatch JSON=%v typed=%v", jsonMissingErr, typedMissingErr)
+	}
+	t.Logf("prepared missing-table error_sha256=%s code=%d state=%s", errorContentHash(jsonMissingErr), jsonMissingErr.Code, jsonMissingErr.State)
 	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
 		t.Fatalf("session unusable after typed prepared error: %v", err)
+	}
+	if _, err := session.Prepare(ctx, "SELECT TRUE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.ExecutePreparedTyped(ctx, "SELECT TRUE"); err == nil {
+		t.Fatal("prepared non-NULL boolean should be rejected")
+	} else {
+		var booleanNative *Error
+		if !errors.As(err, &booleanNative) || booleanNative.Code != 1235 || booleanNative.State != "0A000" || !strings.Contains(strings.ToLower(booleanNative.Message), "boolean") {
+			t.Fatalf("unexpected prepared boolean error: %v", err)
+		}
+		t.Logf("prepared boolean error_sha256=%s code=%d state=%s", errorContentHash(err), booleanNative.Code, booleanNative.State)
+	}
+	requireNoContinuation(t, session)
+	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("session unusable after prepared boolean rejection: %v", err)
+	}
+	if _, err := session.ExecuteTyped(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("typed session unusable after prepared boolean rejection: %v", err)
+	}
+	if _, err := session.ExecutePreparedTyped(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("prepared typed session unusable after prepared boolean rejection: %v", err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -466,6 +616,49 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	if err != nil || nativeError(preparedJSON) != nil {
 		t.Fatalf("large JSON prepare: err=%v response=%q", err, preparedJSON)
 	}
+	jsonPreparedLarge, err := session.ExecutePrepared(ctx, largeSQL)
+	if err != nil {
+		t.Fatalf("large JSON prepared: %v", err)
+	}
+	typedPreparedLarge, err := session.ExecutePreparedTyped(ctx, largeSQL)
+	if err != nil {
+		t.Fatalf("large typed prepared: %v", err)
+	}
+	assertReplyParity(t, "prepared large", jsonPreparedLarge, typedPreparedLarge)
+	if len(jsonPreparedLarge.Rows) != 140 || len(typedPreparedLarge.Rows) != 140 {
+		t.Fatalf("prepared large row count JSON=%d typed=%d", len(jsonPreparedLarge.Rows), len(typedPreparedLarge.Rows))
+	}
+	t.Logf("prepared large reply_sha256=%s", replyContentHash(typedPreparedLarge))
+
+	jsonRaw, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": false, "prepared_execution": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jsonEnvelope struct {
+		Value Reply  `json:"value"`
+		Error *Error `json:"error"`
+	}
+	if strings.HasPrefix(string(jsonRaw), "MORSBCH1") || json.Unmarshal(jsonRaw, &jsonEnvelope) != nil || jsonEnvelope.Error != nil || jsonEnvelope.Value.Cursor != 1 {
+		t.Fatalf("raw JSON prepared execute was not a pending JSON reply: %q", jsonRaw[:minInt(len(jsonRaw), 160)])
+	}
+	jsonFetches := 0
+	for jsonEnvelope.Value.Cursor != 0 {
+		jsonFetch, fetchErr := nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
+		if fetchErr != nil || strings.HasPrefix(string(jsonFetch), "MORSBCH1") {
+			t.Fatalf("raw JSON pending fetch changed format: err=%v response=%q", fetchErr, jsonFetch)
+		}
+		var nextJSON struct {
+			Value Reply  `json:"value"`
+			Error *Error `json:"error"`
+		}
+		if json.Unmarshal(jsonFetch, &nextJSON) != nil || nextJSON.Error != nil {
+			t.Fatalf("raw JSON pending fetch error: %q", jsonFetch)
+		}
+		jsonEnvelope.Value.Cursor = nextJSON.Value.Cursor
+		jsonFetches++
+	}
+	t.Logf("prepared JSON pending fetches=%d remained JSON envelope", jsonFetches)
+
 	frame, err := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": false, "prepared_execution": true, "result_format": "typed_batch"})
 	if err != nil {
 		t.Fatal(err)
@@ -476,6 +669,7 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 	}
 	batchCount := 0
 	expectedSequence := uint64(1)
+frameLoop:
 	for {
 		frame, err = nativeBytes(map[string]any{"op": "fetch", "handle": session.handle})
 		if err != nil {
@@ -494,10 +688,114 @@ func TestTypedPreparedSelectLifecycle(t *testing.T) {
 			}
 		case 5:
 			t.Logf("prepared raw frames batches=%d status_sequence=%d end_sequence=%d", batchCount, expectedSequence-1, typedSequence(frame))
-			return
+			requireNoContinuation(t, session)
+			pendingFrame, pendingErr := nativeBytes(map[string]any{"op": "execute", "handle": session.handle, "sql": largeSQL, "params": []Cell{}, "prepare": false, "prepared_execution": true, "result_format": "typed_batch"})
+			if pendingErr != nil {
+				t.Fatal(pendingErr)
+			}
+			pendingType, _, pendingParseErr := typedHeaderMinimal(pendingFrame)
+			if pendingParseErr != nil || pendingType != 1 {
+				t.Fatalf("pending setup did not return SCHEMA: type=%d err=%v", pendingType, pendingParseErr)
+			}
+			if _, err := session.ExecutePreparedTyped(ctx, "INSERT INTO typed_prepared_guard VALUES (?)", int64(2)); err == nil {
+				t.Fatal("typed prepared DML should clear an existing pending result and fail")
+			}
+			requireNoContinuation(t, session)
+			count, err := session.Execute(ctx, "SELECT COUNT(*) FROM typed_prepared_guard")
+			if err != nil || len(count.Rows) != 1 || string(count.Rows[0][0].Value) != "0" {
+				t.Fatalf("failed typed prepared DML had side effects: reply=%+v err=%v", count, err)
+			}
+			if _, err := session.ExecutePrepared(ctx, "SELECT 1"); err != nil {
+				t.Fatalf("JSON prepared after typed prepared: %v", err)
+			}
+			if _, err := session.ExecutePreparedTyped(ctx, "SELECT 1"); err != nil {
+				t.Fatalf("typed prepared after JSON prepared: %v", err)
+			}
+			break frameLoop
 		default:
 			t.Fatalf("unexpected prepared frame type=%d", typ)
 		}
 		expectedSequence++
 	}
+
+	cancelBase, cancelFetch := context.WithCancel(ctx)
+	cancelCtx := &cancelOnErrCallContext{Context: cancelBase, cancel: cancelFetch, cancelAt: 4}
+	if _, err := session.ExecutePreparedTyped(cancelCtx, largeSQL); !errors.Is(err, context.Canceled) {
+		t.Fatalf("fetch-time cancel error=%v", err)
+	}
+	if !cancelCtx.triggered {
+		t.Fatal("fetch-time cancellation context was not triggered")
+	}
+	t.Logf("fetch-time cancellation triggered after Err calls=%d", cancelCtx.errCalls)
+	requireNoContinuation(t, session)
+	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("session unusable after fetch-time cancel JSON: %v", err)
+	}
+	if _, err := session.ExecutePreparedTyped(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("session unusable after fetch-time cancel typed prepared: %v", err)
+	}
+
+	session2, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session2.Execute(ctx, "CREATE TEMPORARY TABLE typed_prepared_close(id INT, v1 VARCHAR(50000), v2 VARCHAR(50000))"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session2.Execute(ctx, "INSERT INTO typed_prepared_close VALUES "+strings.Join(values, ",")); err != nil {
+		t.Fatal(err)
+	}
+	closeSQL := "SELECT id, v1, v2 FROM typed_prepared_close ORDER BY id"
+	if _, err := session2.Prepare(ctx, closeSQL); err != nil {
+		t.Fatal(err)
+	}
+	closeSchema, err := nativeBytes(map[string]any{"op": "execute", "handle": session2.handle, "sql": closeSQL, "params": []Cell{}, "prepare": false, "prepared_execution": true, "result_format": "typed_batch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeType, _, err := typedHeaderMinimal(closeSchema)
+	if err != nil || closeType != 1 {
+		t.Fatalf("close test schema type=%d err=%v", closeType, err)
+	}
+	closeBatch, err := nativeBytes(map[string]any{"op": "fetch", "handle": session2.handle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBatchType, _, err := typedHeaderMinimal(closeBatch)
+	if err != nil || closeBatchType != 2 {
+		t.Fatalf("close test first batch type=%d err=%v", closeBatchType, err)
+	}
+	if err := session2.Close(); err != nil {
+		t.Fatalf("close pending session: %v", err)
+	}
+	closedFetch, err := nativeBytes(map[string]any{"op": "fetch", "handle": session2.handle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedNative := requireNativeError(t, closedFetch)
+	if !strings.Contains(closedNative.Message, "invalid or closed native handle") {
+		t.Fatalf("unexpected closed session fetch error: %v", closedNative)
+	}
+	t.Logf("close pending cleanup error_sha256=%s code=%d state=%s", errorContentHash(closedNative), closedNative.Code, closedNative.State)
+	if _, err := session.Execute(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("original session unusable after session close: %v", err)
+	}
+	session3, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session3.Close()
+	if _, err := session3.Prepare(ctx, "SELECT ?"); err != nil {
+		t.Fatal(err)
+	}
+	json3, err := session3.ExecutePrepared(ctx, "SELECT ?", int64(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed3, err := session3.ExecutePreparedTyped(ctx, "SELECT ?", int64(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertReplyParity(t, "session3 prepared", json3, typed3)
+	t.Logf("session3 prepared reply_sha256=%s", replyContentHash(typed3))
 }

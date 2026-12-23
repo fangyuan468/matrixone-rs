@@ -80,7 +80,7 @@ A-4 移除 `MORS_EXEC_ENGINE` 及编译后转旧执行器的分流。普通执�
 | 顺序 | 实施方向 | 验收证据 |
 |---|---|---|
 | 08 多核执行（已完成基础收口） | 统一 worker 上限，沿现有列批路径调度数据块，检查 Budget、spill、ObjectCache 和取消清理 | 已验证冷块扫描与 ORDER BY 输入扫描的 lane 命中、并发取消、资源归还和 cancel-and-drain。Hash Join、ORDER BY 主体和关联子查询主体的生产并行化仍待实测 |
-| 09 二进制批量通道（C-09.2 已接入） | C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 显式 plain SELECT typed 链路、C-09.2 typed prepared SELECT 和同输入性能门禁 | 已验证 plain 与 prepared 的多帧 fetch、大结果完整内容、NULL、Reply 状态、取消、错误 code/SQLSTATE、无副作用 guard、格式隔离和 session 重用。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 没有变化。非 NULL boolean、float、decimal、日期时间、binary、vector、其他未列 Cell 类型和 ERROR typed frame 仍未接入，单个变长列的 4 MiB payload 限制仍待处理。C-09.2 没有性能收益结论 |
+| 09 二进制批量通道（C-09.2 已接入） | C-09.0 JSON 基线、C-09.1a codec 契约、C-09.1b-1 显式 plain SELECT typed 链路、C-09.2 typed prepared SELECT 和同输入性能门禁 | 已验证 plain 与 prepared 的多帧 fetch、大结果完整内容、NULL、Reply 状态、fetch 中取消、连接关闭、错误 code/SQLSTATE、无副作用 guard、失败 pending 清理、格式隔离和 session 重用。默认 JSON、MySQL 网关协议、ABI 布局和 capability bit 没有变化。非 NULL boolean、float、decimal、日期时间、binary、vector、其他未列 Cell 类型和 ERROR typed frame 仍未接入，单个变长列的 4 MiB payload 限制仍待处理。C-09.2 没有性能收益结论 |
 | 10 成本优化 | 盘点已有统计、裁剪、推下、Join 选择和运行时过滤。先修基数估算误差最大的路径，再评估索引和 Top-N 成本 | 同一数据比较估计与实际行数、访问量、内存和耗时。禁止按基准表名、列名或题号特判 |
 
 C-09.0 的基线必须区分 SQL 执行成本和 Go↔Rust 通道成本，覆盖当前 `Cell` 类型、列元数据、NULL、Vector、Vector64、8 MiB 分帧、fetch、慢消费、取消、断连和连接重用。没有同输入前后对照时，只记录基线和设计结论，不宣称优化收益。
